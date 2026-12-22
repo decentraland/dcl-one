@@ -4,6 +4,8 @@
 //! `ts-rs` (scripts/gen-ts-bindings.sh) to generate the TypeScript the react-web
 //! page and bridge scene consume. `system_bridge` re-exports everything here.
 
+#![forbid(unsafe_code)]
+
 pub mod languages;
 pub mod launch_options;
 pub mod services;
@@ -15,6 +17,52 @@ use dcl_component::proto_components::{
 };
 use serde::{Deserialize, Serialize};
 use strum_macros::EnumIter;
+
+/// The nametag a system scene puts on one of its avatars (`SystemApi::SetAvatarShapeNametag`): the
+/// Explorer's own tag, which the engine draws over the avatar's head. A system scene's avatars get
+/// none from their `AvatarShape` name, only this way.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct AvatarShapeNametag {
+    /// The name, as a player's tag reads it: whatever follows a `#` is dropped.
+    pub name: String,
+    /// A claimed NAME: the tag carries the verified badge and no suffix. One that isn't is followed
+    /// by `#` and the end of the avatar's id, as a scene avatar's is.
+    pub claimed: bool,
+    /// The name's colour, each channel held to 0..=1; a channel that isn't finite reads 0. Absent,
+    /// the engine's own for that name: the name's hue when claimed, the name's and the id's
+    /// otherwise.
+    #[serde(default)]
+    #[ts(optional)]
+    pub color: Option<NameColor>,
+    /// The tag's size on screen, as a multiple of the in-world tag's: 1 is a player's tag.
+    pub scale: f32,
+}
+
+/// The safe connectivity snapshot shared by the HUD and diagnostic console.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConnectivitySnapshot {
+    pub connection_lost: bool,
+    pub probing: bool,
+    pub ever_connected: bool,
+    pub suppressed: bool,
+    /// Another sign-in of this account ended the session, and `alfa-stop-on-duplicate-identity`
+    /// turns the Session Ended dialog on.
+    pub session_ended: bool,
+    pub rooms: Vec<ConnectivityRoomStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConnectivityRoomStatus {
+    pub scope: String,
+    pub state: String,
+    pub retry_at: Option<f64>,
+}
 
 /// A Color3 with a `clear` flag, distinguishing "set this color" from "clear the
 /// stored color" while remaining representable in JSON (where an absent field
@@ -48,8 +96,8 @@ impl ClearableColor3 {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[ts(export)]
 pub struct SetAvatarData {
-    /// Body shape, colors and name. An empty `body_shape_urn` and absent colors are "unchanged",
-    /// so a name-only edit needn't restate the avatar.
+    /// An empty body shape or name and absent colors keep their current values.
+    /// Only a nonempty name can change the claimed-name flag.
     #[ts(optional)]
     pub base: Option<PbAvatarBase>,
     #[ts(optional)]
@@ -74,10 +122,79 @@ pub struct LiveSceneInfo {
     pub title: String,
     pub parcels: Vec<Vector2>,
     pub is_portable: bool,
+    /// A portable backing an equipped or previewed smart wearable.
+    pub is_smart_wearable: bool,
     pub is_broken: bool,
     pub is_blocked: bool,
     pub is_super: bool,
     pub sdk_version: String,
+}
+
+/// A portable the player can see and stop: every portable but startup ones and the HUD's own
+/// scene, and the smart wearables stopped while still equipped.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PortableInfo {
+    /// The live scene hash, which `/stop_portable` takes. `None` for a smart wearable that is not
+    /// loaded (stopped, or waiting for its wearable data).
+    pub hash: Option<String>,
+    /// A smart wearable's urn; a scene portable's urn or ens.
+    pub pid: String,
+    /// The wearable's name; a scene portable's title, else its ens or pid.
+    pub name: String,
+    pub kind: PortableInfoKind,
+    pub state: PortableState,
+    /// Why a portable failed, when known.
+    pub reason: Option<String>,
+    /// Smart wearables only: why the engine holds it.
+    pub source: Option<SmartWearableSource>,
+}
+
+/// A map pin (`MapPin`) of a portable experience whose scene.json declares
+/// `isPortableExperience: true`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MapPinInfo {
+    /// `<scene hash>:<scene entity>`.
+    pub id: String,
+    pub x: i32,
+    pub y: i32,
+    /// At most 100 characters.
+    pub title: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum PortableInfoKind {
+    Scene,
+    SmartWearable,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum PortableState {
+    Loading,
+    Running,
+    Failed,
+    /// Paused while the player stands in a scene with `portableExperiences: disabled`.
+    Blocked,
+    /// A smart wearable stopped while still equipped; it can be restarted.
+    Stopped,
+}
+
+/// Why the engine holds a smart wearable: the profile equips it, a console `run`, or the realm's
+/// `/preview-wearables`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum SmartWearableSource {
+    Equipped,
+    Console,
+    Preview,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, ts_rs::TS)]
@@ -85,6 +202,25 @@ pub struct LiveSceneInfo {
 pub struct HomeScene {
     pub realm: String,
     pub parcel: Vector2,
+    /// False when the account has no home: `realm` and `parcel` are then where it starts, the
+    /// default realm on 0,0.
+    pub pinned: bool,
+    /// False when no account is signed in or the session is a guest with no account: setting and
+    /// clearing a home then change nothing.
+    pub pinnable: bool,
+}
+
+/// The lobby's 3D stage, drawn around the system scene's preview avatar for the camera that
+/// renders the scene's `layer`.
+#[derive(Serialize, Deserialize, Clone, Debug, ts_rs::TS)]
+#[ts(export)]
+pub struct LobbyStage {
+    /// The look's id, as the HUD's Settings lists it; an unknown id shows the first look.
+    pub preset: String,
+    /// The system scene's camera layer the preview camera and avatar render on.
+    pub layer: u32,
+    /// The avatar's feet, in the system scene's coordinates.
+    pub feet: Vector3,
 }
 
 /// What the welcome page must show for the signed-in account.
@@ -111,6 +247,16 @@ pub struct SatelliteView {
     pub top_left_offset: Vector2,
 }
 
+/// A community whose chat channel the local user listens to.
+#[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct ListenedCommunity {
+    pub id: String,
+    /// The community's name, shown with its messages over their authors' nametags; `None`
+    /// when the HUD doesn't know it.
+    pub name: Option<String>,
+}
+
 #[derive(Clone, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct ChatMessage {
@@ -133,12 +279,252 @@ pub struct ChatReactionData {
     pub remove: bool,
 }
 
+/// A situational reaction as it plays: an emoji shown for `from`, the local user or a peer.
+#[derive(Clone, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ReactionData {
+    pub from: String,
+    pub emoji: String,
+}
+
 #[derive(Clone, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct VoiceMessage {
     pub sender_address: String,
     pub channel: String,
     pub active: bool,
+}
+
+/// Where the call stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum VoiceChatStatus {
+    #[default]
+    Disconnected,
+    /// A private call is ringing for the local user.
+    ReceivedCall,
+    /// The start / join / accept procedure is in flight.
+    StartingCall,
+    /// A private call is ringing on the other side.
+    StartedCall,
+    InCall,
+    EndingCall,
+    RejectingCall,
+    /// The other side (or the local user) is already in a call.
+    Busy,
+    GenericError,
+}
+
+impl VoiceChatStatus {
+    /// A new call may start.
+    pub fn is_not_connected(self) -> bool {
+        matches!(self, Self::Disconnected | Self::Busy | Self::GenericError)
+    }
+}
+
+/// The kind of call (nearby voice is the existing, separate feature).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum VoiceChatKind {
+    #[default]
+    None,
+    Private,
+    Community,
+}
+
+/// A participant's community role, from the participant metadata `role`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum VoiceChatRole {
+    #[default]
+    None,
+    User,
+    Moderator,
+    Owner,
+}
+
+impl VoiceChatRole {
+    pub fn parse(role: &str) -> Self {
+        match role.to_ascii_lowercase().as_str() {
+            "user" | "member" => Self::User,
+            "moderator" => Self::Moderator,
+            "owner" => Self::Owner,
+            _ => Self::None,
+        }
+    }
+
+    /// A moderator or the owner.
+    pub fn is_moderator(self) -> bool {
+        matches!(self, Self::Moderator | Self::Owner)
+    }
+}
+
+/// The call's LiveKit room.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum VoiceChatConnection {
+    #[default]
+    None,
+    Connecting,
+    Connected,
+    /// Dropped, and being re-dialled.
+    Reconnecting,
+}
+
+/// A participant of the voice room the local user is in (a private call's peer, or a community
+/// stream's speakers and listeners), as the gatekeeper's participant metadata describes them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct VoiceChatParticipant {
+    pub address: String,
+    pub name: String,
+    pub has_claimed_name: bool,
+    pub profile_picture_url: String,
+    pub role: VoiceChatRole,
+    pub is_speaker: bool,
+    pub is_requesting_to_speak: bool,
+    pub is_muted: bool,
+    pub is_speaking: bool,
+}
+
+/// The voice chat the local user is in or being offered: one snapshot per change
+/// (`GetVoiceChatStateStream`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct VoiceChatState {
+    pub status: VoiceChatStatus,
+    pub kind: VoiceChatKind,
+    /// The private call's id.
+    pub call_id: Option<String>,
+    /// The community whose stream this is.
+    pub community_id: Option<String>,
+    /// The other party of a private call.
+    pub peer: Option<String>,
+    pub connection: VoiceChatConnection,
+    pub participants: Vec<VoiceChatParticipant>,
+    /// The call microphone is publishing.
+    pub mic_enabled: bool,
+    /// The local user may publish (always in a private call; a community speaker).
+    pub local_speaker: bool,
+    /// The local user's role in the community.
+    pub local_role: VoiceChatRole,
+    pub local_requesting_to_speak: bool,
+    /// Why the last action failed, why the call ended in busy / error, or how the call room
+    /// went away.
+    pub error: Option<String>,
+    /// `error` tells how the call ended (hung up, removed, joined elsewhere), not a failure.
+    pub error_is_notice: bool,
+    /// Counts the errors set, so the same message twice in a row is two failures.
+    pub error_seq: u32,
+}
+
+/// Whether a community voice chat opened or closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum CommunityVoiceStatus {
+    Started,
+    Ended,
+}
+
+/// A community voice chat started or ended (`GetCommunityVoiceUpdateStream`), as the social
+/// service broadcasts it: to everyone for a public listed community, to members otherwise.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct CommunityVoiceUpdate {
+    pub community_id: String,
+    pub status: CommunityVoiceStatus,
+    pub created_at: i64,
+    pub ended_at: Option<i64>,
+    /// Parcels ("x,y") of the community's places, sent to non-members.
+    pub positions: Vec<String>,
+    /// World names of the community's places, sent to non-members.
+    pub worlds: Vec<String>,
+    pub is_member: bool,
+    pub community_name: String,
+    pub community_image: Option<String>,
+}
+
+/// What the HUD asks of the voice chat (`SystemApi::VoiceChatAction`); outcomes arrive on the
+/// state stream.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "op")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum VoiceChatAction {
+    /// Ring a user (opens a private call).
+    #[serde(rename_all = "camelCase")]
+    StartPrivateCall {
+        address: String,
+    },
+    AcceptCall,
+    RejectCall,
+    /// Hang up a private call, at any stage.
+    EndCall,
+    /// Open a community's stream (owner or moderator).
+    #[serde(rename_all = "camelCase")]
+    StartCommunityCall {
+        community_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    JoinCommunityCall {
+        community_id: String,
+    },
+    /// Leave the community stream (no server call).
+    LeaveCall,
+    /// Close the community's stream for everyone (owner or moderator).
+    EndCommunityCall,
+    /// Raise (`true`) or lower the hand in a community stream.
+    #[serde(rename_all = "camelCase")]
+    RequestToSpeak {
+        raise: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    PromoteSpeaker {
+        address: String,
+    },
+    /// Demote a speaker; the local user's own address leaves the stage.
+    #[serde(rename_all = "camelCase")]
+    DemoteSpeaker {
+        address: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    KickPlayer {
+        address: String,
+    },
+    /// Mark a speaker muted (`true`) or unmuted; the speaker's own client takes its mic down.
+    #[serde(rename_all = "camelCase")]
+    MuteSpeaker {
+        address: String,
+        muted: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    RejectSpeakRequest {
+        address: String,
+    },
+    /// Publish or stop publishing the call microphone.
+    #[serde(rename_all = "camelCase")]
+    SetMic {
+        enabled: bool,
+    },
+    /// Clear a busy / error status.
+    DismissError,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
@@ -207,6 +593,29 @@ pub struct ProximityEvent {
     pub actions: Vec<HoverAction>,
 }
 
+/// Photo mode as the HUD shows it: whether the in-world camera is open, what it is doing with
+/// the last photo, and how much room the player has. `event_seq` increments on each `event`,
+/// which carries the capture's preview (base64 JPEG) or the upload's failure message.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct PhotoModeState {
+    pub active: bool,
+    pub hud_hidden: bool,
+    pub cursor_locked: bool,
+    /// `idle`, `capturing`, `encoding` or `uploading`.
+    pub phase: String,
+    pub storage_current: u32,
+    pub storage_max: u32,
+    pub storage_loaded: bool,
+    /// `none`, `captured`, `uploaded` or `uploadFailed`.
+    pub event: String,
+    pub event_seq: u32,
+    pub preview_jpeg_base64: String,
+    pub message: String,
+}
+
 /// A profile the engine holds was inserted or replaced: a foreign player's, or the local
 /// player's own. Carries only the address and the new version; a consumer holding an older
 /// version re-reads the profile itself.
@@ -244,6 +653,42 @@ pub struct AnalyticsEvent {
     pub properties: serde_json::Value,
 }
 
+/// Where the preview server's background texture import is: encoding, finished with new
+/// optimized files in place (the scene shows them on its next reload), or failed.
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum TextureOptimizationState {
+    Running,
+    Ready,
+    Failed,
+}
+
+/// The preview server's texture import status for one scene, as the preview socket delivered it
+/// (its `TEXTURE_OPTIMIZATION` text frame). `done`, `total` and `failed` count this run's
+/// textures; `bytesBefore` and `bytesAfter` are the converted images' source and KTX2 sizes;
+/// `enabled` is whether the project serves the optimized files. `replay` marks the server's last
+/// status, sent again as the socket (re)connected, not news.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct TextureOptimizationStatus {
+    pub scene_id: String,
+    pub state: TextureOptimizationState,
+    pub done: u32,
+    pub total: u32,
+    pub failed: u32,
+    // f64: a plain JS number on every runtime (exact below 2^53 bytes)
+    pub bytes_before: f64,
+    pub bytes_after: f64,
+    pub enabled: bool,
+    pub replay: bool,
+}
+
+/// A remote player the HUD must treat differently. `moderated` is set while moderation hides the
+/// player (blocked either way, or banned from the scene room); such a player is left out of Nearby.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 #[derive(ts_rs::TS)]
@@ -252,9 +697,11 @@ pub struct AvatarModifierState {
     pub user_id: String,
     pub hide_avatar: bool,
     pub hide_profile: bool,
+    pub pulse_absent: bool,
+    pub moderated: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(ts_rs::TS)]
 #[ts(export)]
@@ -396,6 +843,20 @@ pub struct DmReactionData {
     pub from: Vec<String>,
 }
 
+/// A community member came online or went offline (the social service's
+/// `SubscribeToCommunityMemberConnectivityUpdates`; `away` is never relayed). The local user's own
+/// updates tell which communities they are in.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct CommunityMemberConnectivityData {
+    pub community_id: String,
+    pub address: String,
+    /// "online" or "offline"
+    pub status: String,
+}
+
 /// Whether the local user can DM `address`, and why not; emitted for the watched recipient.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -405,7 +866,8 @@ pub struct DmUserStateData {
     pub address: String,
     /// "notConnected" (the local user is not in the private chat room), "connected",
     /// "blockedByOwnUser", "privateMessagesBlockedByOwnUser", "privateMessagesBlocked",
-    /// "disconnected" or "otherClient"
+    /// "disconnected" or "otherClient"; for a community channel (`community:<id>`),
+    /// "notConnected", "noRouter" (no message router in the room) or "connected"
     pub state: String,
     /// In the private chat room and not blocked by the local user.
     pub online: bool,
@@ -423,6 +885,55 @@ pub struct FriendConnectivityEvent {
     pub name_color: Option<NameColor>,
     /// "online", "offline", or "away"
     pub status: String,
+}
+
+/// The signed-in wallet's platform ban. `banned` is false while the check is unknown or
+/// failed. Dates are the gatekeeper's ISO strings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct PlatformBanNotice {
+    pub banned: bool,
+    /// Empty when the record was withheld or the ban is known only from a refusal
+    pub reason: String,
+    pub custom_message: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+/// What Auto Graphics has lowered for the session, sent when it starts lowering graphics and
+/// when it stops on lower graphics. The player's saved settings are unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct AutoGraphicsNotice {
+    /// Graphics are still being lowered: the rest is what is lowered so far
+    pub lowering: bool,
+    pub shadows_off: bool,
+    /// The render resolution as a percentage; absent when it was not lowered
+    pub render_scale_percent: Option<u32>,
+    pub bloom_off: bool,
+}
+
+/// What refused the signed-in wallet as banned: the scene, or the world it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum SceneBanScope {
+    Scene,
+    World,
+}
+
+/// The current scene's room refused the signed-in wallet as banned from the scene or its
+/// world. `scope` is null while there is no such refusal; a platform ban is not one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct SceneBanNotice {
+    pub scope: Option<SceneBanScope>,
 }
 
 /// The engine needs a password to enter a world (see `ipfs::world_access`); answered with
@@ -451,6 +962,48 @@ pub enum WorldAccessEvent {
     Cancelled,
 }
 
+/// Whether the local user may enter a world, by the check a realm change runs before entering.
+/// `invited`: let in by its allow-list. `failed`: the check could not tell; the world decides on
+/// arrival.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum WorldAccessVerdict {
+    Allowed,
+    Invited,
+    Denied,
+    Password,
+    Failed,
+}
+
+/// A feature flag as the session has it, after the `ff` launch overrides. A name the client doesn't
+/// read is off, with no variant.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, ts_rs::TS)]
+#[ts(export)]
+pub struct FeatureFlag {
+    pub name: String,
+    pub on: bool,
+    pub variant: Option<FeatureFlagVariant>,
+}
+
+/// A flag's variant. Unleash names the variant of a switched-off toggle `disabled`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, ts_rs::TS)]
+#[ts(export)]
+pub struct FeatureFlagVariant {
+    pub name: String,
+    pub enabled: bool,
+    pub payload: Option<FeatureFlagPayload>,
+}
+
+/// A variant's payload. `type` is Unleash's: `string`, `json`, `csv` or `number`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, ts_rs::TS)]
+#[ts(export)]
+pub struct FeatureFlagPayload {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub value: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, ts_rs::TS)]
 pub enum PermissionValue {
     Allow,
@@ -476,6 +1029,9 @@ pub enum PermissionType {
     Websocket,
     OpenUrl,
     OpenExplorerUi,
+    /// Sending other players what names the files of a scene served by a local dev server: its
+    /// `b64-` hashes hold each file's absolute path on this machine.
+    SendLocalFilePaths,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
@@ -493,11 +1049,14 @@ pub struct PermanentPermissionItem {
 }
 
 #[derive(Clone, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct PermissionRequest {
     pub ty: PermissionType,
     pub additional: Option<String>,
     pub scene: String,
+    /// A portable experience asks: no realm rule applies to it.
+    pub is_portable: bool,
     pub id: usize,
 }
 
@@ -511,6 +1070,86 @@ pub enum PermissionRequestEvent {
     // permanent rule set for an earlier request now covers it, or the scene went away)
     #[serde(rename = "cancelled")]
     Cancelled { id: usize },
+}
+
+/// A scene asked to open the purchase confirmation for one item. The engine has applied its
+/// gates and parsed the item from the scene's urn; `item` is None when the urn names no
+/// purchasable collection item. The HUD answers each request with [`SetItemPurchaseState`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ItemPurchaseRequest {
+    pub id: u32,
+    pub item: Option<ItemPurchaseItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ItemPurchaseItem {
+    /// collection contract, `0x` + 40 hex digits
+    pub contract: String,
+    /// the item's id within the collection, decimal digits
+    pub item_id: String,
+}
+
+/// The HUD's report on an [`ItemPurchaseRequest`]: first `accepted` (the confirmation is
+/// showing) or `unavailable` (this host cannot buy), then for an accepted request exactly one
+/// of the outcomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ItemPurchaseState {
+    Accepted,
+    Unavailable,
+    Purchased,
+    Dismissed,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct SetItemPurchaseState {
+    pub id: u32,
+    pub state: ItemPurchaseState,
+}
+
+/// A scene asked to open the Shop on one of its sections. The engine has applied its gates.
+/// A HUD that shows it reports the Shop as its open menu page; one that does not answers with
+/// [`SetShopRequestRefused`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ShopRequest {
+    pub id: u32,
+    pub section: ShopSection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ShopSection {
+    /// the Shop's home
+    Overview,
+    /// where a NAME is claimed
+    Names,
+}
+
+/// Why a HUD did not open the Shop for a [`ShopRequest`]: `unavailable` (this host has no Shop
+/// with these sections) or `busy` (another HUD surface holds the screen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ShopRefusal {
+    Unavailable,
+    Busy,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct SetShopRequestRefused {
+    pub id: u32,
+    pub reason: ShopRefusal,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
@@ -528,14 +1167,14 @@ pub struct SetPermanentPermission {
     pub allow: Option<PermissionValue>,
 }
 
-#[derive(Serialize, Deserialize, Clone, ts_rs::TS)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, ts_rs::TS)]
 #[ts(export)]
 pub struct NamedVariant {
     pub name: String,
     pub description: String,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 #[derive(ts_rs::TS)]
 #[ts(export)]
@@ -549,4 +1188,74 @@ pub struct SettingInfo {
     pub step_size: f32,
     pub value: f32,
     pub default: f32,
+    /// True while another setting's value overrides this one.
+    pub disabled: bool,
+}
+
+/// A color as the catalyst `outfits` entity stores it. Other explorers read a missing `a` as 0.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, ts_rs::TS)]
+#[ts(export)]
+pub struct OutfitColor {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    #[serde(default = "opaque")]
+    pub a: f32,
+}
+
+fn opaque() -> f32 {
+    1.0
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, ts_rs::TS)]
+#[ts(export)]
+pub struct OutfitColored {
+    pub color: OutfitColor,
+}
+
+/// One saved look, as the catalyst `outfits` entity stores it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OutfitData {
+    pub body_shape: String,
+    pub eyes: OutfitColored,
+    pub hair: OutfitColored,
+    pub skin: OutfitColored,
+    pub wearables: Vec<String>,
+    #[serde(default)]
+    pub force_render: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, ts_rs::TS)]
+#[ts(export)]
+pub struct OutfitSlotData {
+    pub slot: u32,
+    pub outfit: OutfitData,
+}
+
+/// The local player's saved outfits: the metadata of their catalyst `outfits` entity. Fields
+/// other explorers add are dropped on the next deploy.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OutfitsData {
+    pub outfits: Vec<OutfitSlotData>,
+    pub names_for_extra_slots: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SetAvatarData;
+
+    #[test]
+    fn an_equip_without_the_wearables_list_deserializes() {
+        let patch: SetAvatarData = serde_json::from_value(serde_json::json!({
+            "equip": { "wearableUrns": ["urn:hat"], "emoteUrns": [], "forceRender": ["hair"] }
+        }))
+        .unwrap();
+        let equip = patch.equip.unwrap();
+        assert_eq!(equip.force_render, vec!["hair"]);
+        assert!(equip.wearables.is_empty());
+    }
 }

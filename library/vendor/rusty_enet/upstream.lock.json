@@ -11,7 +11,7 @@
   "normalization": "Exact upstream and patched file bytes. Repository .gitattributes disables newline conversion for this subtree. SHA256 manifests are UTF-8 with LF lines and lexicographically sorted repository-relative paths. No Git metadata or Cargo cache marker is imported.",
   "manifests": {
     "upstream-files.sha256": "7bce19bf15feb754a84a36ffd7e17f1d2a540cda764a2f7179b69021c3394fca",
-    "checksums.sha256": "0e460ae4b4d714d631ef01f5809809431bc171f6a69b341cf83b9ce4f9874f88"
+    "checksums.sha256": "1e412a9fbf19ccc7c8ffecf2ffa8ff208bb9d6e2c11c3beb9154d6416905bb9a"
   },
   "patches": [
     {
@@ -26,7 +26,7 @@
     },
     {
       "path": "patches/0002-receive-policy.patch",
-      "sha256": "eed7118abfbce595c696c3298bdaef1d0c5b0200dd079aaf2ff28c09e5bd6440",
+      "sha256": "a8fa0140ff977366d695c22c207a84ed74800b81fd68acb9eda8aab98ec6ecb4",
       "changes": [
         "Optional per-host incoming payload and charged queued byte/command limits; defaults and outgoing sends preserved",
         "Preallocation admission, exact owning-command accounting and all queue release paths",
@@ -57,6 +57,27 @@
       "sha256": "f136948351b53762596f1b006772918d0ab8dc4dd82c8e641ec668eca2afe7c0",
       "changes": [
         "Poll the host for up to five seconds in the oversized-declaration test instead of once: macOS delivers loopback datagrams asynchronously, so a single non-blocking poll after send_to raced and failed on the macOS runners"
+      ]
+    },
+    {
+      "path": "patches/0006-quiet-toolchain-1-99-warnings.patch",
+      "sha256": "b1050b7ef9938f49b2e7253e40db112a8645567c10b71a06fc0ac0b0805a9e8e",
+      "changes": [
+        "Name the elided lifetime of Event in check_events and service, and allow the range coder's unused final byte assignment, so the 1.99 toolchain compiles the crate without warnings"
+      ]
+    },
+    {
+      "path": "patches/0007-explicit-connected-event-lifetimes.patch",
+      "sha256": "07f82e57096294f3383128ce75ba7a177cab5a20b81febc2c4bceda26356b3b8",
+      "changes": [
+        "Name the borrowed Event lifetime in the connected host's handle_event, check_events and service return types, matching the host's Rust 1.99 lifetime syntax fix"
+      ]
+    },
+    {
+      "path": "patches/0008-peer-unacknowledged-reliable.patch",
+      "sha256": "73ed0eeecb249514b8ca3e3d0b3e54bcaa6e767c1166fa97107d09930eeb372a",
+      "changes": [
+        "Read-only peer accessors for a client's uplink gate: whether any reliable command is unacknowledged, how many reliable packet commands are, and when the peer last acknowledged one"
       ]
     }
   ],

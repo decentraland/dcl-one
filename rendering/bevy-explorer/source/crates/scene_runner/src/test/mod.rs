@@ -1,52 +1,24 @@
-use std::{path::PathBuf, sync::Mutex, time::Instant};
+use std::collections::BTreeMap;
 
-use std::{collections::BTreeMap, fs::File, io::Write};
-
+use alloy_core::primitives::Address;
+use bevy::transform::TransformPlugin;
 use bevy::{
-    app::{PluginGroupBuilder, ScheduleRunnerPlugin},
-    diagnostic::{DiagnosticsPlugin, FrameCountPlugin},
-    gizmos::GizmoPlugin,
-    gltf::GltfPlugin,
-    input::InputPlugin,
-    log::LogPlugin,
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::mesh::MeshPlugin,
-    scene::ScenePlugin,
-    state::app::StatesPlugin,
-    time::TimePlugin,
-};
-use bevy_dui::DuiPlugin;
-use dcl_deno_ipc::init_runtime;
-use itertools::Itertools;
-use once_cell::sync::Lazy;
-use scene_material::SceneBoundPlugin;
-use spin_sleep::SpinSleeper;
-use system_bridge::SystemBridgePlugin;
-use ui_core::{scrollable::ScrollTargetEvent, stretch_uvs_image::StretchUvMaterial};
-
-use crate::{
-    initialize_scene::{PointerResult, ScenePointers},
-    permissions::PermissionManager,
-    process_scene_entity_lifecycle,
-    update_world::{
-        transform_and_parent::process_transform_and_parent_updates, CrdtStateComponent,
-    },
-    DeletedSceneEntities, RendererSceneContext, SceneEntity, SceneLoopLabel, SceneLoopSchedule,
-    SceneRunnerPlugin, SceneUpdates,
 };
 use common::{
-    inputs::InputMap,
     rpc::RpcCallEvent,
-    sets::RealmLifecycle,
-    structs::{
-        AppConfig, CurrentRealm, CursorLocks, GraphicsSettings, PermissionUsed, PreviewMode,
-        PrimaryCamera, PrimaryPlayerRes, SceneGlobalLight, SceneLoadDistance, ServerConfiguration,
-        TimeOfDay, ToolTips,
-    },
+    structs::{CurrentRealm, NoRenderApp, PreviewMode, PrimaryCamera, PrimaryUser},
 };
-use comms::CommsPlugin;
-use console::{self, ConsolePlugin};
+use comms::{
+    chat_reaction::ChatReactionEvent,
+    global_crdt::{
+        CrdtContexts, ForeignPlayer, GlobalCrdtPlugin, GlobalCrdtState, NetworkUpdate,
+        PlayerMessage, PlayerUpdate,
+    },
+    scene_messages::SceneMessageTraffic,
+    SceneRoomConnection, ServerSceneRooms, Transport, TransportType,
+};
 use dcl_component::{
     transform_and_parent::DclTransformAndParent, DclReader, DclWriter, SceneComponentId,
     SceneCrdtTimestamp, SceneEntityId,
@@ -54,195 +26,58 @@ use dcl_component::{
 use dcl_types::{
     crdt::lww::CrdtLWWState,
     interface::{CrdtStore, CrdtType},
+    SceneId,
 };
-use input_manager::{CumulativeAxisData, InputPriorities};
-use ipfs::{IpfsIoPlugin, IpfsResource, ServerAbout};
-use wallet::WalletPlugin;
+use itertools::Itertools;
+use system_bridge::SystemApi;
 
-use super::{initialize_scene::SceneLoading, PrimaryUser};
-
-pub struct TestPlugins;
-
-pub static LOG_ADDED: Lazy<Mutex<bool>> = Lazy::new(Default::default);
-
-impl PluginGroup for TestPlugins {
-    fn build(self) -> PluginGroupBuilder {
-        let builder = PluginGroupBuilder::start::<Self>();
-
-        let mut log_added = LOG_ADDED.lock().unwrap();
-        let builder = if !*log_added {
-            *log_added = true;
-            builder.add(LogPlugin::default())
-        } else {
-            builder
-        };
-
-        let mut test_path = std::env::current_dir().unwrap();
-        test_path.push("src");
-        test_path.push("test");
-        test_path.push("test_assets");
-
-        builder
-            .add(TaskPoolPlugin::default())
-            .add(FrameCountPlugin)
-            .add(TimePlugin)
-            .add(ScheduleRunnerPlugin::default())
-            .add(TransformPlugin)
-            .add(DiagnosticsPlugin)
-            .add(IpfsIoPlugin {
-                preview: false,
-                assets_root: test_path.to_str().map(ToOwned::to_owned),
-                starting_realm: Default::default(),
-                num_slots: 8,
-                content_server_override: None,
-            })
-            .add(AssetPlugin::default())
-            .add(MeshPlugin)
-            .add(
-                GltfPlugin::default()
-                    .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri)),
-            )
-            .add(AnimationPlugin)
-            .add(InputPlugin)
-            .add(ScenePlugin)
-            .add(StatesPlugin)
-            .add(ConsolePlugin {
-                add_bevy_console: false,
-            })
-            .add(WalletPlugin)
-            .add(CommsPlugin)
-            .add(DuiPlugin)
-            .add(SystemBridgePlugin { bare: true })
-    }
-}
-
-fn init_test_app(entity_json: &str) -> App {
-    init_runtime().unwrap();
-    let mut app = App::new();
-
-    // Add our systems
-    app.insert_resource(AppConfig {
-        graphics: GraphicsSettings {
-            fps_target: 0,
-            ..Default::default()
+use crate::{
+    process_scene_entity_lifecycle,
+    renderer_context::RendererSceneContext,
+    update_world::{
+        transform_and_parent::{
+            process_transform_and_parent_updates, ForeignPlayerProxy, TransformAndParentPlugin,
         },
-        ..Default::default()
-    });
-    app.add_plugins(TestPlugins);
-    app.init_asset::<Shader>();
-    app.init_asset::<AnimationClip>();
-    app.init_asset::<Image>();
-    app.init_asset::<StretchUvMaterial>();
-    // resources update_text_shapes needs from bevy's text stack; we don't add
-    // the full TextPlugin as its text2d layout system pulls in sprite/atlas deps
-    app.init_asset::<bevy::text::Font>();
-    app.init_resource::<bevy::text::TextPipeline>();
-    app.init_resource::<bevy::text::CosmicFontSystem>();
-    app.add_plugins(MaterialPlugin::<StandardMaterial>::default());
-    app.add_plugins(GizmoPlugin);
-    app.add_plugins(SceneRunnerPlugin);
-    app.add_plugins(SceneBoundPlugin);
-    app.insert_resource(PrimaryPlayerRes(Entity::PLACEHOLDER));
-    app.init_resource::<PermissionManager>();
-    app.init_resource::<InputMap>();
-    app.init_resource::<InputPriorities>();
-    app.init_resource::<CumulativeAxisData>();
-    app.init_resource::<ToolTips>();
-    app.init_resource::<SceneGlobalLight>();
-    app.insert_resource(TimeOfDay {
-        time: 10.0 * 3600.0,
-    });
-    app.add_event::<RpcCallEvent>();
-    app.add_event::<ScrollTargetEvent>();
-    app.add_event::<PermissionUsed>();
-    app.insert_resource(SceneLoadDistance {
-        load: 1.0,
-        unload: 0.0,
-        load_imposter: 0.0,
-    });
-    app.init_resource::<PreviewMode>();
-    app.init_resource::<CursorLocks>();
-    app.finish();
+        CrdtExtractors, CrdtStateComponent,
+    },
+    DeletedSceneEntities, SceneEntity, SceneLoopLabel, SceneLoopSchedule,
+};
 
-    let mut test_path = std::env::current_dir().unwrap();
-    test_path.push("src");
-    test_path.push("test");
-    test_path.push("test_assets");
-
-    let ipfs = app.world().resource::<IpfsResource>();
-    let urn = format!("urn:decentraland:entity:{entity_json}");
-    ipfs.set_realm_about(ServerAbout {
-        content: None,
-        configurations: Some(ServerConfiguration {
-            scenes_urn: Some(vec![urn.clone()]),
-            local_scene_parcels: Some(vec!["0,0".to_owned()]),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
-
-    // a realm change clears the pointers, so place the scene once the realm is applied
-    let hash = entity_json.to_owned();
-    app.add_systems(
-        PostUpdate,
-        (move |realm: Res<CurrentRealm>, mut pointers: ResMut<ScenePointers>| {
-            if realm.is_changed() && !realm.about_url.is_empty() {
-                pointers.insert(
-                    IVec2::ZERO,
-                    PointerResult::Exists {
-                        hash: hash.clone(),
-                        urn: Some(urn.clone()),
-                    },
-                );
-            }
-        })
-        .after(RealmLifecycle),
+fn init_test_app() -> App {
+    test_logging::init();
+    let mut app = App::new();
+    let root = app.world_mut().spawn(Visibility::default()).id();
+    let scene_id = SceneId(root);
+    let context = RendererSceneContext::new(
+        scene_id,
+        "hash".to_owned(),
+        "storage_root".to_owned(),
+        false,
+        0,
+        "title".to_owned(),
+        IVec2::ZERO,
+        HashSet::from_iter([IVec2::ZERO]),
+        vec![],
+        Default::default(),
+        vec![],
+        root,
+        0.0,
+        false,
+        "sdk_version",
+        false,
+        false,
     );
-
-    // startup system to create camera and fire load event
-    app.add_systems(Startup, move |mut commands: Commands| {
-        commands.spawn((
-            Transform::default(),
-            Visibility::default(),
-            PrimaryUser::default(),
-            PrimaryCamera::default(),
-        ));
-    });
-
-    // replace the scene loop schedule with a dummy so we can better control it
+    app.world_mut().entity_mut(root).insert((
+        context,
+        DeletedSceneEntities::default(),
+        SceneEntity {
+            root,
+            scene_id,
+            id: SceneEntityId::ROOT,
+        },
+    ));
     app.world_mut()
-        .remove_resource::<SceneLoopSchedule>()
-        .unwrap();
-    let mut skip_loop_schedule = Schedule::new(SceneLoopLabel);
-    skip_loop_schedule.add_systems(|mut updates: ResMut<SceneUpdates>| {
-        updates.eligible_jobs = 0;
-    });
-    app.world_mut().insert_resource(SceneLoopSchedule {
-        schedule: skip_loop_schedule,
-        next_frame_end: Instant::now(),
-        sleeper: SpinSleeper::default(),
-    });
-
-    // run app once to get the scene initialized
-    let mut q = app
-        .world_mut()
-        .query_filtered::<&RendererSceneContext, Without<SceneLoading>>();
-    while q.single(app.world_mut()).is_err() {
-        app.update();
-        // if let Ok(loading) = app.world.query::<&SceneLoading>().single(&mut app.world) {
-        //     warn!("load state: {loading:?}");
-        // }
-        // if let Ok(context) = app.world.query::<&RendererSceneContext>().single(&mut app.world) {
-        //     warn!("context tick: {:?} (blocked: {:?})", context.tick_number, context.blocked);
-        // }
-    }
-
-    app.world_mut().insert_resource(SceneLoopSchedule {
-        schedule: Schedule::new(SceneLoopLabel),
-        next_frame_end: Instant::now(),
-        sleeper: SpinSleeper::default(),
-    });
-
+        .spawn((PrimaryUser::default(), PrimaryCamera::default()));
     app
 }
 
@@ -258,8 +93,10 @@ macro_rules! assert_output_eq {
 }
 
 // write output to file
-#[allow(dead_code)]
+#[cfg(feature = "gen-tests")]
 fn write_expected(expected: String, filename: &str) {
+    use std::{fs::File, io::Write, path::PathBuf};
+
     let mut path = PathBuf::from(file!());
     path.pop();
     path.push(filename);
@@ -341,119 +178,6 @@ fn make_reparent_buffer(parent: u16) -> Vec<u8> {
     buf
 }
 
-// fn run_single_update(app: &mut App) {
-//     // run once
-//     while app
-//         .world
-//         .resource_mut::<SceneUpdates>()
-//         .jobs_in_flight
-//         .is_empty()
-//     {
-//         // set last update time to zero so the scheduler doesn't freak out
-//         app.world
-//             .query::<&mut RendererSceneContext>()
-//             .single_mut(&mut app.world)
-//             .last_sent = 0.0;
-//         Schedule::new(SceneLoopLabel)
-//             .add_systems((update_scene_priority, send_scene_updates).chain())
-//             .run(&mut app.world);
-//     }
-//     assert_eq!(
-//         app.world
-//             .resource_mut::<SceneUpdates>()
-//             .jobs_in_flight
-//             .len(),
-//         1
-//     );
-
-//     while app
-//         .world
-//         .resource_mut::<SceneUpdates>()
-//         .jobs_in_flight
-//         .len()
-//         == 1
-//     {
-//         // run the receiver and lifecycle part of the schedule
-//         Schedule::new(SceneLoopLabel)
-//             .add_systems(
-//                 (
-//                     receive_scene_updates,
-//                     process_scene_entity_lifecycle,
-//                     apply_deferred,
-//                     process_transform_and_parent_updates,
-//                 )
-//                     .chain(),
-//             )
-//             .run(&mut app.world);
-//     }
-
-//     // make sure we got the one response
-//     assert!(app
-//         .world
-//         .resource_mut::<SceneUpdates>()
-//         .jobs_in_flight
-//         .is_empty());
-// }
-
-// basic hierarchy test
-// #[test]
-// fn flat_hierarchy() {
-//     // Setup app
-//     let mut app = init_test_app("flat_hierarchy");
-
-//     let graph = make_graph(&mut app);
-//     check_or_write!(graph, "expected/flat_hierarchy_onStart.dot");
-
-//     info!("running update");
-
-//     // onUpdate
-//     run_single_update(&mut app);
-
-//     let graph = make_graph(&mut app);
-//     check_or_write!(graph, "expected/flat_hierarchy_onUpdate.dot");
-// }
-
-// // test moving entities out of a hierarchy
-// #[test]
-// fn reparenting() {
-//     // Setup app
-//     let mut app = init_test_app("reparenting");
-
-//     // onUpdate
-//     run_single_update(&mut app);
-
-//     let graph = make_graph(&mut app);
-//     check_or_write!(graph, "expected/reparenting_1.dot");
-
-//     // onUpdate
-//     run_single_update(&mut app);
-//     let graph = make_graph(&mut app);
-//     check_or_write!(graph, "expected/reparenting_2.dot");
-// }
-
-// // test creating parents late
-// #[test]
-// fn late_entities() {
-//     // Setup app
-//     let mut app = init_test_app("late_entities");
-
-//     // onUpdate
-//     run_single_update(&mut app);
-
-//     let graph = make_graph(&mut app);
-//     check_or_write!(graph, "expected/late_entities_1.dot");
-
-//     // onUpdate
-//     run_single_update(&mut app);
-//     let graph = make_graph(&mut app);
-//     check_or_write!(graph, "expected/late_entities_2.dot");
-
-//     // onUpdate
-//     run_single_update(&mut app);
-//     let graph = make_graph(&mut app);
-//     check_or_write!(graph, "expected/late_entities_3.dot");
-// }
-
 #[test]
 fn cyclic_recovery() {
     let states = [(603, 601), (601, 602), (602, 603), (603, 0)]
@@ -472,7 +196,7 @@ fn cyclic_recovery() {
 
     for messages in states.permutations(4) {
         // create new app instance
-        let mut app = init_test_app("empty_scene.entity_definition");
+        let mut app = init_test_app();
         // add lww state
         let scene_entity = app
             .world_mut()
@@ -535,6 +259,124 @@ fn cyclic_recovery() {
     }
 }
 
+/// One scene tick: writes each `(entity, parent)` as a transform, then runs the lifecycle and
+/// parenting systems.
+fn set_parents(app: &mut App, store: &mut CrdtStore, tick: u32, parents: &[(u16, u16)]) {
+    let (scene, mut context) = app
+        .world_mut()
+        .query::<(Entity, &mut RendererSceneContext)>()
+        .single_mut(app.world_mut())
+        .unwrap();
+    for &(id, parent) in parents {
+        let entity = SceneEntityId { id, generation: 0 };
+        if context.bevy_entity(entity).is_none() {
+            context.nascent.insert(entity);
+        }
+        store.try_update(
+            SceneComponentId::TRANSFORM,
+            CrdtType::LWW_ENT,
+            entity,
+            SceneCrdtTimestamp(tick),
+            Some(&mut DclReader::new(&make_reparent_buffer(parent))),
+        );
+    }
+    let updates = store
+        .take_updates()
+        .lww
+        .get(&SceneComponentId::TRANSFORM)
+        .cloned()
+        .unwrap_or_default();
+    app.world_mut()
+        .entity_mut(scene)
+        .insert(CrdtStateComponent::<CrdtLWWState, DclTransformAndParent>::new(updates));
+    Schedule::new(SceneLoopLabel)
+        .add_systems(
+            (
+                process_scene_entity_lifecycle,
+                process_transform_and_parent_updates,
+            )
+                .chain(),
+        )
+        .run(app.world_mut());
+}
+
+/// The scene id of the parent of every scene entity below the root.
+fn parents(app: &mut App) -> BTreeMap<u16, u16> {
+    let world = app.world_mut();
+    let mut entities = world.query::<(&SceneEntity, &ChildOf)>();
+    entities
+        .iter(world)
+        .filter_map(|(entity, parent)| {
+            let parent = world.get::<SceneEntity>(parent.parent())?;
+            Some((entity.id.id, parent.id.id))
+        })
+        .collect()
+}
+
+#[test]
+fn flat_hierarchy() {
+    let mut app = init_test_app();
+    let cubes = (512..528).map(|id| (id, 0)).collect::<Vec<_>>();
+    set_parents(&mut app, &mut CrdtStore::default(), 0, &cubes);
+    assert_eq!(parents(&mut app), BTreeMap::from_iter(cubes));
+}
+
+#[test]
+fn reparenting() {
+    let mut app = init_test_app();
+    let mut store = CrdtStore::default();
+    let mut chain = [
+        (512, 0),
+        (513, 512),
+        (514, 513),
+        (515, 514),
+        (516, 515),
+        (517, 516),
+    ];
+    set_parents(&mut app, &mut store, 0, &chain);
+    assert_eq!(parents(&mut app), BTreeMap::from(chain));
+
+    chain[2] = (514, 0);
+    set_parents(&mut app, &mut store, 1, &chain[2..3]);
+    assert_eq!(parents(&mut app), BTreeMap::from(chain));
+}
+
+#[test]
+fn late_entities() {
+    let mut app = init_test_app();
+    let mut store = CrdtStore::default();
+    // a parent the scene has not sent yet is created below the root
+    set_parents(
+        &mut app,
+        &mut store,
+        0,
+        &[(515, 514), (516, 515), (517, 516)],
+    );
+    assert_eq!(
+        parents(&mut app),
+        BTreeMap::from([(514, 0), (515, 514), (516, 515), (517, 516)])
+    );
+
+    set_parents(&mut app, &mut store, 1, &[(514, 513)]);
+    assert_eq!(
+        parents(&mut app),
+        BTreeMap::from([(513, 0), (514, 513), (515, 514), (516, 515), (517, 516)])
+    );
+
+    set_parents(&mut app, &mut store, 2, &[(513, 512), (512, 0)]);
+    assert_eq!(
+        parents(&mut app),
+        BTreeMap::from([
+            (512, 0),
+            (513, 512),
+            (514, 513),
+            (515, 514),
+            (516, 515),
+            (517, 516)
+        ])
+    );
+}
+
 #[test]
 fn lifecycle_cleans_dead_entities_from_crdt_store() {
     let mut world = World::new();
@@ -569,12 +411,12 @@ fn lifecycle_cleans_dead_entities_from_crdt_store() {
             Some(&mut DclReader::new(&make_reparent_buffer(0))),
         );
         // grow-only entries are kept per entity too
-        for _ in 0..2 {
+        for sequence in 0..2u8 {
             context.crdt_store.force_update(
                 SceneComponentId::POINTER_RESULT,
                 CrdtType::GO_ENT,
                 id,
-                Some(&mut DclReader::new(&[1, 2, 3])),
+                Some(&mut DclReader::new(&[1, 2, sequence])),
             );
         }
     }
@@ -711,4 +553,331 @@ fn test_scene_ray() {
     assert_eq!(results[1].0, IVec2::new(0, -2));
     assert_eq!(results[0].1, 0.0);
     assert!((results[1].1 - f32::sqrt(8.0 * 8.0 * 2.0)).abs() < 0.01);
+}
+
+/// A client with real comms: `join` brings a player in over a transport in `context`.
+fn app_with_comms() -> App {
+    let mut app = init_test_app();
+    app.add_plugins(TransformPlugin)
+        .insert_resource(NoRenderApp)
+        .init_resource::<Time>()
+        .init_resource::<CurrentRealm>()
+        .init_resource::<PreviewMode>()
+        .init_resource::<SceneRoomConnection>()
+        .init_resource::<ServerSceneRooms>()
+        .init_resource::<SceneMessageTraffic>()
+        .add_event::<RpcCallEvent>()
+        .add_event::<ChatReactionEvent>()
+        .add_event::<SystemApi>()
+        .init_resource::<SceneLoopSchedule>()
+        .init_resource::<CrdtExtractors>()
+        .add_plugins((GlobalCrdtPlugin, TransformAndParentPlugin));
+    let root = scene_root(&mut app);
+    app.world_mut()
+        .entity_mut(root)
+        .insert(Transform::default());
+    app
+}
+
+fn scene_root(app: &mut App) -> Entity {
+    app.world_mut()
+        .query_filtered::<Entity, With<RendererSceneContext>>()
+        .single(app.world())
+        .unwrap()
+}
+
+/// A player joins over a new transport in `context`; returns the player's transport,
+/// entity and scene id.
+fn join(app: &mut App, context: Entity, address_byte: u8) -> (Entity, Entity, SceneEntityId) {
+    let (sender, _) = tokio::sync::mpsc::channel(1);
+    let transport = app
+        .world_mut()
+        .spawn(Transport {
+            transport_type: TransportType::Livekit,
+            sender,
+            control: None,
+            context,
+        })
+        .id();
+    let address = Address::repeat_byte(address_byte);
+    context_sender(app, context)
+        .send(
+            PlayerUpdate {
+                transport_id: transport,
+                address,
+                message: PlayerMessage::Joined,
+            }
+            .into(),
+        )
+        .unwrap();
+    app.update();
+    let (player, id) = app
+        .world_mut()
+        .query::<(Entity, &ForeignPlayer)>()
+        .iter(app.world())
+        .find(|(_, player)| player.address == address)
+        .map(|(entity, player)| (entity, player.scene_id))
+        .unwrap();
+    (transport, player, id)
+}
+
+fn context_sender(app: &App, context: Entity) -> tokio::sync::mpsc::UnboundedSender<NetworkUpdate> {
+    app.world()
+        .get::<GlobalCrdtState>(context)
+        .unwrap()
+        .get_sender()
+}
+
+fn leave(app: &mut App, context: Entity, transport: Entity, player: Entity) {
+    let address = app.world().get::<ForeignPlayer>(player).unwrap().address;
+    context_sender(app, context)
+        .send(NetworkUpdate::PlayerLeft {
+            transport_id: transport,
+            address,
+        })
+        .unwrap();
+    app.update();
+    assert!(app.world().get_entity(player).is_err());
+}
+
+fn move_player(app: &mut App, player: Entity, translation: Vec3) {
+    app.world_mut()
+        .get_mut::<Transform>(player)
+        .unwrap()
+        .translation = translation;
+}
+
+/// The scene reports `id` dead, as it does once the player's departure reaches it.
+fn scene_deletes(app: &mut App, id: SceneEntityId) {
+    let root = scene_root(app);
+    app.world_mut()
+        .get_mut::<RendererSceneContext>(root)
+        .unwrap()
+        .death_row
+        .insert(id);
+    Schedule::new(SceneLoopLabel)
+        .add_systems(process_scene_entity_lifecycle)
+        .run(app.world_mut());
+}
+
+/// The scene creates `id`; returns its entity.
+fn scene_spawns(app: &mut App, id: SceneEntityId) -> Entity {
+    let root = scene_root(app);
+    app.world_mut()
+        .get_mut::<RendererSceneContext>(root)
+        .unwrap()
+        .nascent
+        .insert(id);
+    Schedule::new(SceneLoopLabel)
+        .add_systems(process_scene_entity_lifecycle)
+        .run(app.world_mut());
+    app.world()
+        .get::<RendererSceneContext>(root)
+        .unwrap()
+        .bevy_entity(id)
+        .unwrap()
+}
+
+/// Adds a box (512) to the scene, parented to the scene id `parent_of_box`.
+fn add_box_on(app: &mut App, parent_of_box: SceneEntityId) -> Entity {
+    let root = scene_root(app);
+    let mut store = CrdtStore::default();
+    let box_id = SceneEntityId::new(512, 0);
+    app.world_mut()
+        .get_mut::<RendererSceneContext>(root)
+        .unwrap()
+        .nascent
+        .insert(box_id);
+    let mut buf = Vec::new();
+    DclWriter::new(&mut buf).write(&DclTransformAndParent {
+        parent: parent_of_box,
+        translation: dcl_component::transform_and_parent::DclTranslation([0.0, 2.0, 0.0]),
+        ..Default::default()
+    });
+    store.try_update(
+        SceneComponentId::TRANSFORM,
+        CrdtType::LWW_ENT,
+        box_id,
+        SceneCrdtTimestamp(0),
+        Some(&mut DclReader::new(&buf)),
+    );
+    let updates = store
+        .take_updates()
+        .lww
+        .get(&SceneComponentId::TRANSFORM)
+        .cloned()
+        .unwrap_or_default();
+    app.world_mut()
+        .entity_mut(root)
+        .insert(CrdtStateComponent::<CrdtLWWState, DclTransformAndParent>::new(updates));
+    Schedule::new(SceneLoopLabel)
+        .add_systems(
+            (
+                process_scene_entity_lifecycle,
+                process_transform_and_parent_updates,
+            )
+                .chain(),
+        )
+        .run(app.world_mut());
+
+    app.world_mut()
+        .query::<(Entity, &SceneEntity)>()
+        .iter(app.world())
+        .find(|(_, e)| e.id == box_id)
+        .unwrap()
+        .0
+}
+
+fn the_proxy(app: &mut App) -> Entity {
+    app.world_mut()
+        .query_filtered::<Entity, With<ForeignPlayerProxy>>()
+        .single(app.world())
+        .unwrap()
+}
+
+fn box_translation(app: &App, box_entity: Entity) -> Vec3 {
+    app.world()
+        .get::<GlobalTransform>(box_entity)
+        .unwrap()
+        .translation()
+}
+
+#[test]
+fn a_child_of_another_player_follows_that_player() {
+    let mut app = app_with_comms();
+    let context = app.world().resource::<CrdtContexts>().shared();
+    let (transport, player, player_id) = join(&mut app, context, 0x11);
+    let box_entity = add_box_on(&mut app, player_id);
+
+    move_player(&mut app, player, Vec3::new(10.0, 0.0, -5.0));
+    app.update();
+    app.update();
+    assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(10.0, 2.0, -5.0), 1e-4));
+
+    move_player(&mut app, player, Vec3::new(-3.0, 1.0, 7.0));
+    app.update();
+    assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(-3.0, 3.0, 7.0), 1e-4));
+
+    // what follows a player takes their visibility on this client
+    let proxy = the_proxy(&mut app);
+    for (player_visibility, proxy_visibility) in [
+        (InheritedVisibility::VISIBLE, Visibility::Visible),
+        (InheritedVisibility::HIDDEN, Visibility::Hidden),
+    ] {
+        app.world_mut().entity_mut(player).insert(player_visibility);
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(proxy),
+            Some(&proxy_visibility)
+        );
+    }
+
+    // the player leaves and the scene deletes their id: the proxy goes, the box stays put
+    // at the scene root
+    leave(&mut app, context, transport, player);
+    scene_deletes(&mut app, player_id);
+    app.update();
+    assert!(app.world().get_entity(proxy).is_err());
+    let root = scene_root(&mut app);
+    assert_eq!(
+        app.world().get::<ChildOf>(box_entity).map(ChildOf::parent),
+        Some(root)
+    );
+    assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(0.0, 2.0, 0.0), 1e-4));
+
+    // they come back on the same id, next generation, and the scene parents the box again
+    let (_, player, rejoined_id) = join(&mut app, context, 0x11);
+    assert_eq!(rejoined_id.id, player_id.id);
+    assert_eq!(rejoined_id.generation, player_id.generation + 1);
+    let box_entity = add_box_on(&mut app, rejoined_id);
+    move_player(&mut app, player, Vec3::new(4.0, 0.0, 4.0));
+    app.update();
+    app.update();
+    assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(4.0, 2.0, 4.0), 1e-4));
+}
+
+#[test]
+fn a_child_of_another_player_ignores_other_generations_and_contexts() {
+    let mut app = app_with_comms();
+    let shared = app.world().resource::<CrdtContexts>().shared();
+    let (transport, player, player_id) = join(&mut app, shared, 0x11);
+    // the same id in another room's context
+    let other_context = app.world_mut().spawn(GlobalCrdtState::new(None)).id();
+    let (_, other, other_id) = join(&mut app, other_context, 0x22);
+    assert_eq!(other_id, player_id);
+    // the box is on a later generation of the player's id
+    let box_entity = add_box_on(
+        &mut app,
+        SceneEntityId::new(player_id.id, player_id.generation + 1),
+    );
+    move_player(&mut app, player, Vec3::new(10.0, 0.0, -5.0));
+    move_player(&mut app, other, Vec3::new(10.0, 0.0, -5.0));
+
+    app.update();
+    app.update();
+    assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(0.0, 2.0, 0.0), 1e-4));
+
+    // the player on that generation arrives after the box was parented to it
+    leave(&mut app, shared, transport, player);
+    scene_deletes(&mut app, player_id);
+    let (_, later, later_id) = join(&mut app, shared, 0x33);
+    assert_eq!(
+        later_id,
+        SceneEntityId::new(player_id.id, player_id.generation + 1)
+    );
+    move_player(&mut app, later, Vec3::new(-6.0, 0.0, 3.0));
+    app.update();
+    app.update();
+    assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(-6.0, 2.0, 3.0), 1e-4));
+}
+
+#[test]
+fn a_player_proxy_without_children_follows_that_player() {
+    let mut app = app_with_comms();
+    let context = app.world().resource::<CrdtContexts>().shared();
+    let (_, player, player_id) = join(&mut app, context, 0x11);
+    let proxy = scene_spawns(&mut app, player_id);
+    assert!(app.world().get::<Children>(proxy).is_none());
+
+    move_player(&mut app, player, Vec3::new(10.0, 0.0, -5.0));
+    app.update();
+    app.update();
+    assert_eq!(
+        app.world().get::<Transform>(proxy).unwrap().translation,
+        Vec3::new(10.0, 0.0, -5.0)
+    );
+}
+
+#[test]
+fn a_player_proxy_is_written_only_when_its_player_changes() {
+    let mut app = app_with_comms();
+    let context = app.world().resource::<CrdtContexts>().shared();
+    let (_, player, player_id) = join(&mut app, context, 0x11);
+    let proxy = scene_spawns(&mut app, player_id);
+    app.world_mut()
+        .entity_mut(player)
+        .insert(InheritedVisibility::HIDDEN);
+    move_player(&mut app, player, Vec3::new(10.0, 0.0, -5.0));
+    app.update();
+    app.update();
+    assert_eq!(
+        app.world().get::<Visibility>(proxy),
+        Some(&Visibility::Hidden)
+    );
+    let last_changed = |app: &App| {
+        let proxy = app.world().entity(proxy);
+        (
+            proxy.get_ref::<Transform>().unwrap().last_changed(),
+            proxy.get_ref::<Visibility>().unwrap().last_changed(),
+        )
+    };
+
+    let settled = last_changed(&app);
+    app.update();
+    assert_eq!(last_changed(&app), settled);
+
+    move_player(&mut app, player, Vec3::new(-3.0, 1.0, 7.0));
+    app.update();
+    let (moved, _) = last_changed(&app);
+    assert_ne!(moved, settled.0);
 }

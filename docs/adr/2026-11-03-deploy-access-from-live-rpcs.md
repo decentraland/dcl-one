@@ -22,8 +22,8 @@ remembers the blocks it read.
 
 - Every node has both RPCs, as the reference does with `L1_HTTP_PROVIDER_URL` and
   `L2_HTTP_PROVIDER_URL`: left unset or empty, they are
-  `https://rpc.decentraland.org/{mainnet,polygon}?project=catalyst-content` on mainnet and
-  `.../{sepolia,amoy}?project=catalyst-content` on any other network. The island and journey
+  `https://rpc.decentraland.org/{mainnet,polygon}?project=dcl-one` on mainnet and
+  `.../{sepolia,amoy}?project=dcl-one` on any other network. The island and journey
   postures dial no outside host, so they get no default.
 
 - LAND is granted per parcel at either block. Names, and the items of each chain, must all pass
@@ -42,7 +42,10 @@ remembers the blocks it read.
   refused. Outside island and journey the defaults satisfy this. The journey posture sets
   `IGNORE_BLOCKCHAIN_ACCESS_CHECKS`, since it reads no chain; an island taking deploys needs it
   too, or loopback https RPCs.
-- The escrow leases in `shop.usage_grants` still count as ownership of the leased item.
+- The chain alone decides ownership of every worn item that lives on chain (base wearables and
+  other off-chain items are not asked), for local deploys and for entities from peers alike. No
+  local record counts as ownership: peers that check on chain only would reject an entity valid
+  only through one, and the network would diverge.
 
 ## Consequences
 
@@ -68,3 +71,5 @@ remembers the blocks it read.
   then one Checker multicall or one item batch per block, plus two probe batches the first time
   a third-party contract is seen.
 - The LAND index stays for worlds, comms and the unpublish route; it no longer decides deploys.
+- A Credits purchase goes through `CreditsManager.useCredits`, which delivers the item to the
+  buyer's wallet: it is wearable once the chain shows the buyer owns it.

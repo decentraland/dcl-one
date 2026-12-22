@@ -9,14 +9,15 @@ use std::{
     sync::OnceLock,
 };
 
+use bevy::log::tracing_subscriber::{Layer, Registry};
 use bevy::{
     app::AppExit,
-    log::{tracing_subscriber::Layer, LogPlugin},
+    log::{tracing_subscriber::fmt::writer::BoxMakeWriter, BoxedLayer},
     prelude::*,
 };
 use clap::Parser;
-use common::structs::AppConfig;
-use dcl_deno_ipc::init_runtime;
+use console::log_ring::LogRingLayer;
+use dcl_deno_ipc::{init_runtime, InvalidSandboxOverride, SandboxRefused};
 use mimalloc::MiMalloc;
 use perf_output::{
     layer::PerfLogLayer,
@@ -24,10 +25,16 @@ use perf_output::{
 };
 use system_ui::crash_report;
 use webgpu_build::{
-    DecentralandApp, DecentralandAppConfig, DecentralandArguments, CONFIG_READ_ATTEMPTS,
-    CONFIG_READ_RETRY_PAUSE,
+    logging::Logging, serialized_app_config, DecentralandApp, DecentralandAppConfig,
+    DecentralandArguments,
 };
 
+// mimalloc; with the profiler, wrapped to count every allocation and its bytes
+#[cfg(feature = "performance-profiler")]
+#[global_allocator]
+static GLOBAL: webgpu_build::perf::allocation_counter::CountingAllocator<MiMalloc> =
+    webgpu_build::perf::allocation_counter::CountingAllocator(MiMalloc);
+#[cfg(not(feature = "performance-profiler"))]
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
@@ -36,7 +43,155 @@ static SESSION_LOG: OnceLock<String> = OnceLock::new();
 /// where it goes.
 static BENCHMARK_LOG: DeferredSink = DeferredSink::new();
 
+#[cfg(target_os = "linux")]
+static DISPLAY_BACKEND_NOTICE: OnceLock<&'static str> = OnceLock::new();
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+struct DisplayBackendDecision {
+    remove_wayland_display: bool,
+    notice: Option<&'static str>,
+}
+
+/// Decides whether `WAYLAND_DISPLAY` should be removed and what fallback notice to emit before
+/// threads start, so winit and CEF (`ozone_platform`) always choose the same display server.
+/// (`WAYLAND_SOCKET` is always removed by [`select_display_backend`] before probing.)
+///
+/// `winit` checks `std::env::var("WAYLAND_DISPLAY")` (UTF-8 only), so a non-UTF-8
+/// `WAYLAND_DISPLAY` is removed even if a raw OS socket at that path could be opened.
+#[cfg(target_os = "linux")]
+fn decide_display_backend(
+    wayland_socket: Option<&std::ffi::OsStr>,
+    wayland_display: Option<&std::ffi::OsStr>,
+    x11_display: Option<&std::ffi::OsStr>,
+    can_connect_wayland: impl FnOnce() -> bool,
+) -> DisplayBackendDecision {
+    let had_wayland_socket = wayland_socket.is_some_and(|v| !v.is_empty());
+    // winit reads `DISPLAY` with `std::env::var` too: a value that is not UTF-8 names no display.
+    let has_x11 = x11_display
+        .and_then(|v| v.to_str())
+        .is_some_and(|v| !v.is_empty());
+
+    match wayland_display {
+        Some(raw) => match raw.to_str() {
+            Some(display) if !display.is_empty() => {
+                if can_connect_wayland() {
+                    DisplayBackendDecision {
+                        remove_wayland_display: false,
+                        notice: None,
+                    }
+                } else if has_x11 {
+                    DisplayBackendDecision {
+                        remove_wayland_display: true,
+                        notice: Some(
+                            "the Wayland session cannot be reached, or libwayland-client is missing: starting on X11",
+                        ),
+                    }
+                } else {
+                    DisplayBackendDecision {
+                        remove_wayland_display: false,
+                        notice: Some(
+                            "the Wayland session cannot be reached, or libwayland-client is missing, and DISPLAY names no X11 display",
+                        ),
+                    }
+                }
+            }
+            None => DisplayBackendDecision {
+                remove_wayland_display: true,
+                notice: Some(if has_x11 {
+                    "WAYLAND_DISPLAY is not valid UTF-8: starting on X11"
+                } else {
+                    "WAYLAND_DISPLAY is not valid UTF-8: set a UTF-8 WAYLAND_DISPLAY or DISPLAY"
+                }),
+            },
+            Some(_) => DisplayBackendDecision {
+                remove_wayland_display: false,
+                notice: had_wayland_socket.then_some(if has_x11 {
+                    "WAYLAND_SOCKET without WAYLAND_DISPLAY is not supported with the HUD browser: starting on X11"
+                } else {
+                    "WAYLAND_SOCKET without WAYLAND_DISPLAY is not supported: set WAYLAND_DISPLAY or DISPLAY"
+                }),
+            },
+        },
+        None => DisplayBackendDecision {
+            remove_wayland_display: false,
+            notice: had_wayland_socket.then_some(if has_x11 {
+                "WAYLAND_SOCKET without WAYLAND_DISPLAY is not supported with the HUD browser: starting on X11"
+            } else {
+                "WAYLAND_SOCKET without WAYLAND_DISPLAY is not supported: set WAYLAND_DISPLAY or DISPLAY"
+            }),
+        },
+    }
+}
+
+/// The descriptor that an inherited `WAYLAND_SOCKET` names, when the value is the number of one
+/// above the standard streams.
+#[cfg(target_os = "linux")]
+fn inherited_wayland_socket(value: &std::ffi::OsStr) -> Option<libc::c_int> {
+    let fd = value.to_str().and_then(|v| v.parse::<libc::c_int>().ok());
+    fd.filter(|fd| *fd > libc::STDERR_FILENO)
+}
+
+/// Closes the descriptor that an inherited `WAYLAND_SOCKET` names. `wayland-client` owns that
+/// descriptor when it connects through the variable. With the variable removed nothing else
+/// closes it, and every child process would inherit the connection to the compositor.
+#[cfg(target_os = "linux")]
+fn close_inherited_wayland_socket(value: &std::ffi::OsStr) {
+    if let Some(fd) = inherited_wayland_socket(value) {
+        // SAFETY: the parent process passed this descriptor for this process to own, and no
+        // thread that could use it has started. `close` on a number that is not open fails.
+        unsafe { libc::close(fd) };
+    }
+}
+
+/// Keeps winit and the HUD browser (`cef_offscreen` `ozone_platform`) on one display server, and
+/// avoids multi-threaded environment mutation.
+///
+/// 1. `WAYLAND_SOCKET` is removed, and its descriptor closed, before any thread starts: an
+///    inherited single-client socket cannot be shared with CEF (which connects only via
+///    `WAYLAND_DISPLAY`), and `wayland-client::Connection::connect_to_env` calls
+///    `env::remove_var("WAYLAND_SOCKET")` later when winit builds its event loop after logging
+///    and V8 threads have already started.
+/// 2. When `WAYLAND_DISPLAY` is set, normalize non-UTF-8 values (which winit ignores via
+///    `std::env::var`) and probe the Wayland connection with `wayland-client`. If it cannot be
+///    reached (stale variable, wrong `XDG_RUNTIME_DIR`, or missing `libwayland-client`) and
+///    `DISPLAY` is set, remove `WAYLAND_DISPLAY` so both winit and CEF start on X11.
+///
+/// Must run first in `main` while the process is single-threaded.
+#[cfg(target_os = "linux")]
+fn select_display_backend() {
+    use wayland_client::Connection;
+
+    let wayland_socket = std::env::var_os("WAYLAND_SOCKET");
+    let wayland_display = std::env::var_os("WAYLAND_DISPLAY");
+    let x11_display = std::env::var_os("DISPLAY");
+
+    // Clear WAYLAND_SOCKET before probing WAYLAND_DISPLAY so connect_to_env probes WAYLAND_DISPLAY
+    // instead of consuming WAYLAND_SOCKET.
+    if let Some(socket) = &wayland_socket {
+        std::env::remove_var("WAYLAND_SOCKET");
+        close_inherited_wayland_socket(socket);
+    }
+
+    let decision = decide_display_backend(
+        wayland_socket.as_deref(),
+        wayland_display.as_deref(),
+        x11_display.as_deref(),
+        || Connection::connect_to_env().is_ok(),
+    );
+    if decision.remove_wayland_display {
+        std::env::remove_var("WAYLAND_DISPLAY");
+    }
+    if let Some(notice) = decision.notice {
+        eprintln!("{notice}");
+        let _ = DISPLAY_BACKEND_NOTICE.set(notice);
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    select_display_backend();
+
     // As the registered `decentraland://` handler (windows/linux) the OS spawns a fresh process
     // per link: a sign-in link belongs to the running explorer, hand it over through the launcher
     // bridge file and stop here. Any other link is a place to boot into (`deep_link` below).
@@ -52,27 +207,35 @@ fn main() {
     create_logs_folder();
     create_log_files();
 
-    let decentraland_app = DecentralandApp::new(LogPlugin {
-        filter: "wgpu=error,naga=error,bevy_animation=error,matrix=error,symphonia=warn"
-            .to_string(),
-        custom_layer: move |_| {
-            // appending, as `startup_error` does, so neither writes over the other's lines
-            let (non_blocking, guard) = tracing_appender::non_blocking(
-                File::options()
-                    .append(true)
-                    .open(SESSION_LOG.get().unwrap())
-                    .unwrap(),
+    let decentraland_app = DecentralandApp::new(Logging {
+        // `RUST_LOG`, when set, replaces the default filter
+        filter: std::env::var("RUST_LOG")
+            .ok()
+            .filter(|filter| !filter.is_empty())
+            .unwrap_or_else(|| {
+                "info,wgpu=error,naga=error,bevy_animation=error,matrix=error,symphonia=warn"
+                    .to_owned()
+            }),
+        record_layer: {
+            // the benchmark log, then the ring `/scene_logs` reads
+            let layer = <PerfLogLayer as Layer<Registry>>::and_then(
+                PerfLogLayer::new(&BENCHMARK_LOG),
+                LogRingLayer::new(),
             );
-            Box::leak(guard.into());
-            Some(Box::new(
-                bevy::log::tracing_subscriber::fmt::layer()
-                    .with_writer(non_blocking)
-                    .with_ansi(false)
-                    .and_then(PerfLogLayer::new(&BENCHMARK_LOG)),
-            ))
+            #[cfg(feature = "performance-profiler")]
+            let layer = Layer::<Registry>::and_then(
+                layer,
+                webgpu_build::perf::profiled_scopes::profiled_scopes_layer(),
+            );
+            Some(Box::new(layer) as BoxedLayer)
         },
-        ..default()
+        session_log: Some(BoxMakeWriter::new(session_log_writer())),
     });
+
+    #[cfg(target_os = "linux")]
+    if let Some(notice) = DISPLAY_BACKEND_NOTICE.get() {
+        warn!("{notice}");
+    }
 
     // requires local version of `bevy_mod_debugdump` due to once_cell version conflict.
     // probably resolved by updating deno. TODO: add feature flag for this after bumping deno
@@ -85,16 +248,24 @@ fn main() {
     // args first, so --help and a bad flag answer without spawning the scene runtime
     let exit_code = match decentraland_app_config() {
         Ok(decentraland_app_config) => {
-            // initialize v8 runtime from main thread
-            init_runtime().unwrap();
-            // the autopilot ends its run with a code, success or failure
-            let exit = decentraland_app.build(decentraland_app_config).run();
-            // the app is gone: stop the video helper process it spawned
-            #[cfg(feature = "uuav")]
-            media::uuav_shutdown();
-            match exit {
-                AppExit::Success => 0,
-                AppExit::Error(code) => code.get().into(),
+            // start the scene host, running scenes in V8 where asked to
+            dcl_deno_ipc::SCENES_IN_V8.store(
+                decentraland_app_config.arguments.v8,
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            if let Err(error) = init_runtime() {
+                scene_runtime_startup_error(error)
+            } else {
+                // the autopilot ends its run with a code, success or failure
+                let exit = decentraland_app.build(decentraland_app_config).run();
+                // the app is gone, so its av threads are leaving: let them, rather than have
+                // process teardown kill one inside ffmpeg
+                #[cfg(feature = "ffmpeg")]
+                av::video_stream::join_av_threads(std::time::Duration::from_secs(2));
+                match exit {
+                    AppExit::Success => 0,
+                    AppExit::Error(code) => code.get().into(),
+                }
             }
         }
         // No need to generate a crash report if the failure is due to an user error
@@ -112,6 +283,19 @@ fn main() {
     }
 }
 
+/// The session log, appended to as `startup_error` appends, so neither writes over the other's
+/// lines.
+fn session_log_writer() -> tracing_appender::non_blocking::NonBlocking {
+    let (non_blocking, guard) = tracing_appender::non_blocking(
+        File::options()
+            .append(true)
+            .open(SESSION_LOG.get().unwrap())
+            .unwrap(),
+    );
+    Box::leak(guard.into());
+    non_blocking
+}
+
 fn decentraland_app_config() -> Result<DecentralandAppConfig, UserError> {
     let mut arguments = decentraland_app_arguments()?;
     open_benchmark_log(
@@ -120,7 +304,7 @@ fn decentraland_app_config() -> Result<DecentralandAppConfig, UserError> {
         arguments.client.autopilot,
     )?;
     check_csv_folder(arguments.csv.as_deref(), arguments.client.autopilot)?;
-    let app_config = decentraland_serialized_app_config();
+    let app_config = serialized_app_config();
     let crash_file = decentraland_crash_file();
 
     // the analytics session, in the crash marker so the next run reports a crash under it
@@ -135,39 +319,6 @@ fn decentraland_app_config() -> Result<DecentralandAppConfig, UserError> {
     Ok(DecentralandAppConfig::new(
         app_config, arguments, crash_file,
     ))
-}
-
-fn decentraland_serialized_app_config() -> AppConfig {
-    let config_file = platform::project_directories()
-        .unwrap()
-        .config_dir()
-        .join("config.json");
-    let mut base_config = read_config_file(&config_file)
-        .map(|f| {
-            info!("config file loaded from {config_file:?}");
-            AppConfig::from_json(&f)
-        })
-        .unwrap_or_else(|| {
-            warn!("config file not read from {config_file:?}, generating default");
-            Default::default()
-        });
-    base_config.reset_outdated_settings();
-
-    base_config
-}
-
-fn read_config_file(config_file: &std::path::Path) -> Option<Vec<u8>> {
-    for _ in 0..CONFIG_READ_ATTEMPTS {
-        match std::fs::read(config_file) {
-            Ok(f) => return Some(f),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(e) => {
-                warn!("failed to read config.json: {e}");
-                std::thread::sleep(CONFIG_READ_RETRY_PAUSE);
-            }
-        }
-    }
-    None
 }
 
 /// `--log-file`: the whole session in the benchmark harness's line format.
@@ -229,6 +380,16 @@ fn check_csv_folder(path: Option<&std::path::Path>, autopilot: bool) -> Result<(
     Err(UserError(BENCHMARK_OUTPUT_ERROR))
 }
 
+fn scene_runtime_startup_error(error: anyhow::Error) -> i32 {
+    let message = format!("failed to start the scene runtime: {error:#}");
+    startup_error(&message);
+    if error.is::<InvalidSandboxOverride>() || error.is::<SandboxRefused>() {
+        return 1;
+    }
+    // Preserve the crash marker and panic diagnostics for an unexpected startup failure.
+    panic!("{message}");
+}
+
 /// The reason a launch stops before the app runs. It is logged, and also appended to the session
 /// log at once: the logger's writer to that file is non-blocking and the process exits right
 /// after, before the writer would get to it, and a Windows build has no console to show it.
@@ -277,16 +438,27 @@ fn decentraland_app_arguments() -> Result<DecentralandArguments, UserError> {
             error!("{link}: {e}");
             UserError(USAGE_ERROR)
         })?;
-        // explicit flags win over the link
-        args.launch.realm = args.launch.realm.take().or(place.realm);
-        args.launch.position = args.launch.position.take().or(place.position);
-        args.launch.base_domain = args.launch.base_domain.take().or(place.base_domain);
+        if args.client.referrer.is_none() {
+            args.client.referrer = place.referrer.clone();
+        }
+        apply_place_link(&mut args.launch, place).map_err(|e| {
+            error!("{link}: {e}");
+            UserError(USAGE_ERROR)
+        })?;
     }
 
-    webgpu_build::launch::latch(&args.launch).map_err(|e| {
+    webgpu_build::launch::latch(&args.launch, None).map_err(|e| {
         error!("{e}");
         UserError(USAGE_ERROR)
     })?;
+
+    if let Some(port) = args.network_devtools {
+        let address = platform::devtools::start(port).map_err(|e| {
+            error!("Could not start Network inspector: {e}");
+            UserError(USAGE_ERROR)
+        })?;
+        info!("Explorer Network inspector http://{address}/json/list");
+    }
 
     // An explicit --system-scene (a scene source, or "none" for the engine's builtin ui) opts out of the
     // react HUD entirely — the given ui scene drives instead (see lib.rs).
@@ -294,28 +466,66 @@ fn decentraland_app_arguments() -> Result<DecentralandArguments, UserError> {
     if args.client.system_scene.is_none() {
         args.client.system_scene = default_ui_scene();
     }
+    if args.launch.bundled_portables.is_none() {
+        args.launch.bundled_portables = bundled_realm(native_hud_roots(), MOVEMENT_SCENE);
+    }
     Ok(args)
 }
 
+/// A place link's launch options, under the explicit flags, which win. The link's gateway applies
+/// only without `--gateway`, and must then be one [`common::gateway::Gateway::parse_link`] accepts
+/// for the session's base domain.
+fn apply_place_link(
+    launch: &mut system_api_types::launch_options::LaunchOptions,
+    place: platform::deeplink::PlaceLink,
+) -> Result<(), String> {
+    launch.realm = launch.realm.take().or(place.realm);
+    launch.position = launch.position.take().or(place.position);
+    launch.base_domain = launch.base_domain.take().or(place.base_domain);
+    if launch.gateway.is_none() {
+        if let Some(gateway) = place.gateway {
+            let base_domain = common::base_domain::normalize(
+                launch
+                    .base_domain
+                    .as_deref()
+                    .unwrap_or(common::base_domain::DEFAULT),
+            );
+            common::gateway::Gateway::parse_link(&gateway, &base_domain)?;
+            launch.gateway = Some(gateway);
+        }
+    }
+    Ok(())
+}
+
 /// react HUD builds default to the bundled bridge-scene static export (a file realm, loaded with
-/// no server; `npm run bundle:native` in react-web generates it). Checked against the cwd
-/// (packaged runs) and the compile-time checkout dir (dev `cargo run` from any directory). If
-/// absent there is NO ui scene — the react HUD's built-in fallback relay covers login/chat/loading.
+/// no server; `pnpm run bundle:native` in react-web generates it). If absent there is NO ui
+/// scene — the react HUD's built-in fallback relay covers login/chat/loading.
 fn default_ui_scene() -> Option<String> {
     #[cfg(feature = "react-hud-cef")]
     {
-        for root in native_hud_roots() {
-            let local = root.join("assets/bridge-scene/BevyExplorerUI");
-            if local.join("about").is_file() {
-                return Some(local.to_string_lossy().into_owned());
-            }
-        }
-        None
+        bundled_realm(native_hud_roots(), "assets/bridge-scene/BevyExplorerUI")
     }
     #[cfg(not(feature = "react-hud-cef"))]
-    Some(String::from(
-        "https://dcl-regenesislabs.github.io/bevy-ui-scene/BevyUiScene",
-    ))
+    None
+}
+
+/// The movement scene this build ships, the default portable when `--portables` is absent: its
+/// static export (`pnpm run export-native` in movement-scene writes it), a file realm like the
+/// bundled bridge scene. Absent, the engine's default stands (`DEFAULT_PORTABLES`, the movement
+/// scene's world).
+const MOVEMENT_SCENE: &str = "assets/movement-scene/MovementScene";
+
+/// A file realm the build ships, `realm` under the first of `roots` that has its `about`. The
+/// bridge scene and the movement scene both resolve here, so they share roots and order.
+fn bundled_realm(
+    roots: impl IntoIterator<Item = std::path::PathBuf>,
+    realm: &str,
+) -> Option<String> {
+    roots
+        .into_iter()
+        .map(|root| root.join(realm))
+        .find(|realm| realm.join("about").is_file())
+        .map(|realm| realm.to_string_lossy().into_owned())
 }
 
 #[inline(always)]
@@ -391,9 +601,8 @@ impl Display for UserError {
 
 impl Error for UserError {}
 
-// Roots to search for the bundled native HUD files: cwd, the executable's directory (packaged
-// layouts), and the dev checkout (`cargo run` from any directory).
-#[cfg(feature = "react-hud-cef")]
+// Roots to search for the bundled native HUD files and movement scene: cwd, the dev checkout
+// (`cargo run` from any directory), and the executable's directory (packaged layouts).
 fn native_hud_roots() -> Vec<std::path::PathBuf> {
     let mut roots = vec![
         std::path::PathBuf::from("."),
@@ -413,6 +622,41 @@ mod tests {
     use std::{ffi::OsString, path::Path};
 
     use super::*;
+
+    #[test]
+    fn scene_runtime_configuration_failures_exit_gracefully() {
+        let invalid_override =
+            anyhow::anyhow!("unknown sandbox mode").context(InvalidSandboxOverride);
+        assert_eq!(scene_runtime_startup_error(invalid_override), 1);
+        assert_eq!(scene_runtime_startup_error(SandboxRefused.into()), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "failed to start the scene runtime: missing sidecar")]
+    fn unexpected_scene_runtime_startup_failures_preserve_the_crash_path() {
+        scene_runtime_startup_error(anyhow::anyhow!("missing sidecar"));
+    }
+
+    #[test]
+    fn the_first_root_with_an_exported_movement_scene_is_the_default_portable() {
+        let base = std::env::temp_dir().join(format!("bundled_movement_{}", std::process::id()));
+        let (empty, bundled, later) =
+            (base.join("empty"), base.join("bundled"), base.join("later"));
+        for root in [&bundled, &later] {
+            let realm = root.join("assets/movement-scene/MovementScene");
+            std::fs::create_dir_all(&realm).unwrap();
+            std::fs::write(realm.join("about"), "{}").unwrap();
+        }
+        std::fs::create_dir_all(empty.join("assets/movement-scene/MovementScene")).unwrap();
+        let found = bundled_realm([empty.clone(), bundled.clone(), later], MOVEMENT_SCENE);
+        let none = bundled_realm([empty], MOVEMENT_SCENE);
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(
+            found.map(std::path::PathBuf::from),
+            Some(bundled.join("assets/movement-scene/MovementScene"))
+        );
+        assert_eq!(none, None);
+    }
 
     fn spelled(args: &[&str]) -> Vec<OsString> {
         harness_spellings(args.iter().map(OsString::from)).collect()
@@ -472,6 +716,136 @@ mod tests {
         assert_eq!(args.log_file.as_deref(), Some(Path::new("out/build_0.log")));
     }
 
+    #[test]
+    fn gateway_is_a_launch_option() {
+        let args = DecentralandArguments::try_parse_from([
+            "explorer",
+            "--gateway",
+            "https://gateway.example.test",
+            "--places",
+            "https://custom.test/base",
+        ])
+        .unwrap();
+        assert_eq!(
+            args.launch.gateway.as_deref(),
+            Some("https://gateway.example.test")
+        );
+        assert_eq!(
+            args.launch.services.places.as_deref(),
+            Some("https://custom.test/base")
+        );
+    }
+
+    #[test]
+    fn a_link_selects_only_a_decentraland_gateway_and_the_flag_wins() {
+        use system_api_types::launch_options::LaunchOptions;
+        let link = |raw: &str| platform::deeplink::parse_place_link(raw).unwrap();
+
+        let mut launch = LaunchOptions::default();
+        apply_place_link(
+            &mut launch,
+            link("decentraland://open?position=1,2&gateway=https://gateway.decentraland.org"),
+        )
+        .unwrap();
+        assert_eq!(
+            launch.gateway.as_deref(),
+            Some("https://gateway.decentraland.org")
+        );
+        assert_eq!(launch.position.as_deref(), Some("1,2"));
+
+        for raw in [
+            "decentraland://open?gateway=https://gateway.example.test",
+            // an org session never moves onto zone's gateway by link
+            "decentraland://open?gateway=https://gateway.decentraland.zone",
+        ] {
+            let refused = apply_place_link(&mut LaunchOptions::default(), link(raw)).unwrap_err();
+            assert!(refused.contains("--gateway"), "{raw}: {refused}");
+        }
+        let mut zone = LaunchOptions::default();
+        apply_place_link(
+            &mut zone,
+            link("decentraland://open?dclenv=zone&gateway=https://gateway.decentraland.zone"),
+        )
+        .unwrap();
+        assert_eq!(
+            zone.gateway.as_deref(),
+            Some("https://gateway.decentraland.zone")
+        );
+
+        // the flag wins, so the link's gateway is never applied nor refused
+        let mut flagged = LaunchOptions {
+            gateway: Some("https://gateway.example.test".to_owned()),
+            ..Default::default()
+        };
+        let foreign = link("decentraland://open?gateway=https://other.example.test");
+        apply_place_link(&mut flagged, foreign).unwrap();
+        assert_eq!(
+            flagged.gateway.as_deref(),
+            Some("https://gateway.example.test")
+        );
+    }
+
+    #[test]
+    fn signing_follows_the_resolved_gateway_route_including_explicit_overrides() {
+        use common::base_domain::{self, Service};
+        let gateway = "https://gateway.example.test";
+        base_domain::set_gateway(gateway).unwrap();
+        base_domain::set_services([
+            (Service::Places, gateway),
+            (
+                Service::SocialApi,
+                "https://private:secret@custom.example/override",
+            ),
+            (
+                Service::PreviewGatekeeper,
+                "https://gateway.example.test/comms-gatekeeper-local/custom",
+            ),
+        ])
+        .unwrap();
+        let bases: std::collections::HashMap<_, _> =
+            base_domain::hud_services().into_iter().collect();
+        assert_eq!(bases["socialApi"], "https://custom.example/override");
+        assert_eq!(bases["events"], format!("{gateway}/events"));
+        assert_eq!(
+            bases["cameraReel"],
+            format!("{gateway}/camera-reel-service")
+        );
+        assert_eq!(bases["reels"], "https://decentraland.org/reels");
+        let notices = format!(
+            "{}/notifications/read?private=value",
+            bases["notifications"]
+        );
+        assert_eq!(
+            base_domain::gateway_signed_path(&notices)
+                .unwrap()
+                .as_deref(),
+            Some("/notifications/read")
+        );
+        assert!(!serde_json::to_string(&bases).unwrap().contains("secret"));
+        let adapter = base_domain::url(Service::CommsGatekeeper, "/get-scene-adapter");
+        assert_eq!(
+            base_domain::gateway_signed_path(&adapter)
+                .unwrap()
+                .as_deref(),
+            Some("/get-scene-adapter")
+        );
+        let preview = base_domain::url(Service::PreviewGatekeeper, "/adapter");
+        assert_eq!(
+            base_domain::gateway_signed_path(&preview)
+                .unwrap()
+                .as_deref(),
+            Some("/custom/adapter")
+        );
+        assert_eq!(
+            base_domain::gateway_signed_path(&bases["socialApi"]).unwrap(),
+            None
+        );
+        assert_eq!(
+            base_domain::url(Service::Places, "/tiles"),
+            format!("{gateway}/tiles")
+        );
+    }
+
     fn log_file_in_a_missing_folder() -> std::path::PathBuf {
         std::env::temp_dir()
             .join(format!("no_such_folder_{}", std::process::id()))
@@ -529,8 +903,145 @@ mod tests {
     }
 
     #[test]
+    fn network_inspection_requires_an_explicit_native_flag() {
+        let link = DecentralandArguments::try_parse_from([
+            "explorer",
+            "decentraland://?position=1,2&networkDevtools=9223&network-devtools=9223",
+        ])
+        .unwrap();
+        assert!(link.network_devtools.is_none());
+        let args =
+            DecentralandArguments::try_parse_from(["explorer", "--network-devtools", "9223"])
+                .unwrap();
+        assert_eq!(args.network_devtools, Some(9223));
+        assert!(DecentralandArguments::try_parse_from(
+            ["explorer", "--network-devtools", "65536",]
+        )
+        .is_err());
+    }
+
+    #[test]
     fn the_flag_as_the_harness_spells_it_is_not_clap_s_own() {
         // why `harness_spellings` exists
         assert!(DecentralandArguments::try_parse_from(["x", "-logFile", "run.log"]).is_err());
+    }
+
+    #[test]
+    fn the_headless_only_service_flags_are_unknown_to_the_client() {
+        for flag in ["--storage", "--credits"] {
+            assert!(
+                DecentralandArguments::try_parse_from(["x", flag, "https://example.org"]).is_err()
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_inherited_wayland_socket_is_closed() {
+        use std::io::Read;
+        use std::os::fd::IntoRawFd;
+        use std::os::unix::net::UnixStream;
+
+        let (inherited, mut peer) = UnixStream::pair().unwrap();
+        let fd = inherited.into_raw_fd();
+        close_inherited_wayland_socket(std::ffi::OsStr::new(&fd.to_string()));
+        // The peer reads the end of the stream only when the other end is closed. An end that
+        // stays open fails the read at the timeout.
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
+
+        // Values that name no descriptor of this kind are left alone.
+        for value in ["", "x", "-1", "0", "2"] {
+            assert_eq!(
+                inherited_wayland_socket(std::ffi::OsStr::new(value)),
+                None,
+                "{value:?}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn display_backend_selection_normalizes_wayland_and_falls_back_to_x11() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let w = Some(OsStr::new("wayland-1"));
+        let x = Some(OsStr::new(":0"));
+        let bad_utf8 = Some(OsStr::from_bytes(b"wayland-\xff"));
+
+        // Reachable UTF-8 WAYLAND_DISPLAY stays on Wayland.
+        assert_eq!(
+            decide_display_backend(Some(OsStr::new("7")), w, x, || true),
+            DisplayBackendDecision {
+                remove_wayland_display: false,
+                notice: None,
+            }
+        );
+
+        // Unreachable WAYLAND_DISPLAY with DISPLAY falls back to X11.
+        assert_eq!(
+            decide_display_backend(None, w, x, || false),
+            DisplayBackendDecision {
+                remove_wayland_display: true,
+                notice: Some(
+                    "the Wayland session cannot be reached, or libwayland-client is missing: starting on X11"
+                ),
+            }
+        );
+
+        // Unreachable WAYLAND_DISPLAY without DISPLAY stays intact and reports the missing fallback.
+        let no_fallback = DisplayBackendDecision {
+            remove_wayland_display: false,
+            notice: Some(
+                "the Wayland session cannot be reached, or libwayland-client is missing, and DISPLAY names no X11 display",
+            ),
+        };
+        assert_eq!(decide_display_backend(None, w, None, || false), no_fallback);
+        // winit ignores a DISPLAY that is not UTF-8, so it is no fallback: WAYLAND_DISPLAY stays.
+        assert_eq!(
+            decide_display_backend(None, w, Some(OsStr::from_bytes(b":\xff")), || false),
+            no_fallback
+        );
+
+        // Non-UTF-8 WAYLAND_DISPLAY is removed even if a socket probe would succeed, because winit
+        // uses `std::env::var` (UTF-8 only) and would otherwise split from CEF.
+        assert_eq!(
+            decide_display_backend(None, bad_utf8, x, || true),
+            DisplayBackendDecision {
+                remove_wayland_display: true,
+                notice: Some("WAYLAND_DISPLAY is not valid UTF-8: starting on X11"),
+            }
+        );
+        assert_eq!(
+            decide_display_backend(None, bad_utf8, None, || true),
+            DisplayBackendDecision {
+                remove_wayland_display: true,
+                notice: Some(
+                    "WAYLAND_DISPLAY is not valid UTF-8: set a UTF-8 WAYLAND_DISPLAY or DISPLAY"
+                ),
+            }
+        );
+
+        // WAYLAND_SOCKET without WAYLAND_DISPLAY reports fallback/guidance.
+        assert_eq!(
+            decide_display_backend(Some(OsStr::new("7")), None, x, || true),
+            DisplayBackendDecision {
+                remove_wayland_display: false,
+                notice: Some(
+                    "WAYLAND_SOCKET without WAYLAND_DISPLAY is not supported with the HUD browser: starting on X11"
+                ),
+            }
+        );
+        assert_eq!(
+            decide_display_backend(Some(OsStr::new("7")), Some(OsStr::new("")), None, || true),
+            DisplayBackendDecision {
+                remove_wayland_display: false,
+                notice: Some(
+                    "WAYLAND_SOCKET without WAYLAND_DISPLAY is not supported: set WAYLAND_DISPLAY or DISPLAY"
+                ),
+            }
+        );
     }
 }

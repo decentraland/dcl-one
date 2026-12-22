@@ -1,14 +1,11 @@
-//! The subgraph readers: owned wearables/emotes and per-owner ownership checks
-//! from the L1/L2 collections subgraphs, ENS names from the marketplace
-//! subgraph. The old handlers read these from the squid mirror
-//! (`squid_marketplace.nft`, `mv.owned_nft`) and had no subgraph path for
-//! them; these queries are the ones the reference lambdas ran against the
-//! same subgraphs. Every call goes through the shared client with the SSRF
-//! guard, the retry ladder for 429/5xx and an 8 MiB body cap; answers are
-//! memoized per owner for [`OWNED_TTL`] so a profile burst costs one round
-//! trip per network.
+//! The subgraph readers: ENS names, LAND parcels and their owners from the
+//! marketplace subgraph, and the collections subgraph client the builder's
+//! catalogue reads. Wearable and emote ownership is the shop's, read from
+//! its `nft` index (`shop::market::owned_items`). Every call goes through
+//! the shared client with the SSRF guard, the retry ladder for 429/5xx and
+//! an 8 MiB body cap; answers are memoized per owner for [`OWNED_TTL`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,18 +20,26 @@ use crate::shared::identity::is_valid_eth_address;
 use super::ChainIndex;
 
 pub const THE_GRAPH_PAGE_SIZE: i64 = 1000;
-/// Pages walked per owner and network before the answer is cut off: 10,000
-/// tokens, past which the explorer paginates a truncated set rather than the
-/// node walking a whale's inventory on every request.
+/// Pages walked per owner before the name reads (comms admission, the
+/// worlds NAME owner, the profiles' claimed names) and the parcel lookups are cut off.
 const MAX_PAGES: usize = 10;
+/// Pages walked for the lambdas `/names` and `/lands` lists, which lamb2
+/// walks to the end (`fetchAllNFTs`): a guard against a subgraph that never
+/// answers a short page, not a cut-off: its 100,000 rows are more than the
+/// 90,601 parcels LAND has. Each page is one sequential GraphQL request of
+/// 1000 rows per uncached owner, so only those routes walk this far;
+/// admission, ownership checks and profiles keep [`MAX_PAGES`].
+pub(crate) const FULL_WALK_PAGES: usize = 100;
 const BODY_CAP: usize = 8 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY_ATTEMPTS: u32 = 3;
 const RETRY_BASE_MS: u64 = 500;
 pub const OWNED_TTL: Duration = Duration::from_secs(30);
+/// How long after its fetch the lambdas `/users/{a}/names` route still
+/// answers an owner's names when the subgraph fails: lamb2's `maxAge +
+/// maxStaleAge` (`elements-fetcher.ts`, `ELEMENTS_CACHE_DEFAULTS`).
+pub const NAMES_STALE_MAX_AGE: Duration = Duration::from_secs(120);
 const OWNED_CACHE_MAX_ENTRIES: usize = 20_000;
-/// Owners folded into one aliased ownership document.
-const OWNERS_PER_QUERY: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Network {
@@ -77,21 +82,6 @@ impl Network {
     }
 }
 
-/// One owned copy of a collection item, the columns the old owner queries projected.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OwnedCopy {
-    pub urn: String,
-    pub token_id: String,
-    pub transferred_at: i64,
-    pub price: String,
-    pub rarity: String,
-    pub name: String,
-    pub category: String,
-    /// The subgraph's `itemType` (`wearable_v1`, `wearable_v2`,
-    /// `smart_wearable_v1`, `emote_v1`); empty when unknown.
-    pub item_type: String,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct OwnedName {
     pub name: String,
@@ -101,17 +91,6 @@ pub struct OwnedName {
     pub token_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price: Option<String>,
-}
-
-/// A Genesis parcel as the marketplace subgraph indexes it: the parcel NFT's
-/// owner (the estate contract when the parcel sits in an estate) and, then,
-/// the estate's owner.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LandParcel {
-    pub x: i32,
-    pub y: i32,
-    pub owner: String,
-    pub estate_owner: Option<String>,
 }
 
 /// One parcel or estate NFT the owner holds, as the marketplace subgraph
@@ -124,31 +103,44 @@ pub struct OwnedLand {
     pub name: Option<String>,
     pub x: Option<i32>,
     pub y: Option<i32>,
-    /// `Some` when the LAND carries a data record (its description, possibly empty).
-    pub description: Option<String>,
+    /// `Some` when the LAND carries a data record, holding its description
+    /// (`None` for a null one, answered `null` as lamb2's `fetch-lands.ts`
+    /// passes it through); `None` without a record (no key).
+    pub description: Option<Option<String>>,
     pub price: Option<String>,
+    /// The subgraph's `nft.image` (the map service's PNG), which lamb2's
+    /// `/lands` answers as is; `None` on the index path, which synthesizes it.
+    pub image: Option<String>,
     pub transferred_at: i64,
 }
 
 pub struct Caches {
-    /// `(owner, category)` -> every copy the owner holds across both networks.
-    owned: TtlMap<(String, String), Arc<Vec<OwnedCopy>>>,
-    /// `owner` -> the ENS names the owner holds.
+    /// `owner` -> the complete ENS names read within [`MAX_PAGES`].
     pub names: TtlMap<String, Arc<Vec<OwnedName>>>,
-    /// The sorted coordinate list of a place -> its parcels and their owners.
-    land: TtlMap<Vec<(i32, i32)>, Arc<Vec<LandParcel>>>,
+    /// `owner` -> every ENS name the owner holds ([`FULL_WALK_PAGES`]).
+    all_names: TtlMap<String, Arc<Vec<OwnedName>>>,
     /// lowercased DCL name -> its holder.
-    name_owner: TtlMap<String, Arc<Option<String>>>,
+    pub name_owner: TtlMap<String, Arc<Option<String>>>,
     /// `owner` -> the parcels and estates the owner holds, newest transfer first.
     lands: TtlMap<String, Arc<Vec<OwnedLand>>>,
+}
+
+impl Caches {
+    /// Ages `owner`'s names and lands entries by `by`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn backdate_owner_for_tests(&self, owner: &str, by: Duration) {
+        let owner = owner.to_lowercase();
+        self.names.backdate(&owner, by);
+        self.all_names.backdate(&owner, by);
+        self.lands.backdate(&owner, by);
+    }
 }
 
 impl Default for Caches {
     fn default() -> Self {
         Self {
-            owned: TtlMap::bounded(OWNED_TTL, OWNED_CACHE_MAX_ENTRIES),
             names: TtlMap::bounded(OWNED_TTL, OWNED_CACHE_MAX_ENTRIES),
-            land: TtlMap::bounded(OWNED_TTL, OWNED_CACHE_MAX_ENTRIES),
+            all_names: TtlMap::bounded(OWNED_TTL, OWNED_CACHE_MAX_ENTRIES),
             name_owner: TtlMap::bounded(OWNED_TTL, OWNED_CACHE_MAX_ENTRIES),
             lands: TtlMap::bounded(OWNED_TTL, OWNED_CACHE_MAX_ENTRIES),
         }
@@ -171,125 +163,281 @@ pub async fn graph_query(
     query: &str,
     variables: Value,
 ) -> Result<Value, String> {
+    graph_query_classified(state, url, query, variables)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum GraphQueryError {
+    #[error("{0}")]
+    Transient(String),
+    #[error("{0}")]
+    Invalid(String),
+    /// The subgraph answered, with GraphQL `errors`: it refused the query
+    /// (a block it does not serve, say), as opposed to not answering.
+    #[error("{0}")]
+    Refused(String),
+}
+
+/// Retains the transport/response distinction for durable retry queues.
+pub async fn graph_query_classified(
+    state: &ChainIndex,
+    url: &str,
+    query: &str,
+    variables: Value,
+) -> Result<Value, GraphQueryError> {
     if !state.upstream_allowed(url) {
-        return Err("subgraph URL is not a publicly routable http(s) endpoint".to_string());
+        return Err(GraphQueryError::Invalid(
+            "subgraph URL is not a publicly routable http(s) endpoint".into(),
+        ));
     }
     let client = &state.http;
     let body = json!({ "query": query, "variables": variables });
+    let label = url_label(url);
+    let label = label.as_str();
     let outcome = retry_with_backoff("subgraph", RETRY_ATTEMPTS, RETRY_BASE_MS, || {
         let body = body.clone();
         async move {
-            let resp = match client
-                .post(url)
-                .timeout(REQUEST_TIMEOUT)
-                .json(&body)
-                .send()
-                .await
-            {
-                Ok(resp) => resp,
-                Err(e) if e.is_connect() || e.is_timeout() || e.is_request() => {
-                    tracing::debug!(error = %e, "subgraph request failed; retrying");
-                    return Ok(RetryDecision::Retry {
-                        after: None,
-                        rate_limited: false,
-                    });
-                }
-                Err(e) => return Err(anyhow::anyhow!("subgraph request failed: {e}")),
-            };
-            let status = resp.status();
-            if is_transient_status(status) {
-                let after = resp
-                    .headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(parse_retry_after);
-                return Ok(RetryDecision::Retry {
-                    after,
-                    rate_limited: status == reqwest::StatusCode::TOO_MANY_REQUESTS,
-                });
+            let timer = AttemptTimer::start(label);
+            let (attempt, kind) = graph_attempt(client, url, &body).await;
+            drop(timer);
+            if !matches!(attempt, Ok(RetryDecision::Done(_))) {
+                subgraph_error(label, kind);
             }
-            if !status.is_success() {
-                return Err(anyhow::anyhow!("subgraph returned HTTP {status}"));
-            }
-            let bytes = read_body_capped(resp, BODY_CAP).await?;
-            let parsed: Value = serde_json::from_slice(&bytes)
-                .map_err(|e| anyhow::anyhow!("failed to parse subgraph response: {e}"))?;
-            Ok(RetryDecision::Done(parsed))
+            attempt
         }
     })
     .await
-    .map_err(|e| e.to_string())?;
-    let body = outcome.ok_or_else(|| "subgraph unavailable after retries".to_string())?;
-    if let Some(errors) = body
-        .get("errors")
-        .and_then(Value::as_array)
-        .filter(|e| !e.is_empty())
-    {
-        return Err(format!("subgraph errors: {}", Value::Array(errors.clone())));
+    .map_err(|e| {
+        if e.downcast_ref::<reqwest::Error>().is_some() {
+            // Interrupted response bodies are retryable after headers were received.
+            GraphQueryError::Transient(e.to_string())
+        } else {
+            GraphQueryError::Invalid(e.to_string())
+        }
+    })?;
+    let body = outcome
+        .ok_or_else(|| GraphQueryError::Transient("subgraph unavailable after retries".into()))?;
+    // As `@dcl/thegraph-component` 0.1.2: any `errors` key, even `[]`, fails
+    // the answer.
+    if let Some(errors) = body.get("errors") {
+        let errors = errors.to_string();
+        let kind = if errors.contains("Failed to decode `block.number`") {
+            "invalid_block"
+        } else if errors.contains("Unexpected `") {
+            "syntax_error"
+        } else {
+            "unknown"
+        };
+        subgraph_error(label, kind);
+        return Err(GraphQueryError::Refused(format!(
+            "subgraph errors: {errors}"
+        )));
     }
-    body.get("data")
-        .cloned()
-        .filter(|d| !d.is_null())
-        .ok_or_else(|| format!("subgraph response without data: {body}"))
+    let data = body.get("data").filter(|d| has_data(d)).cloned();
+    match &data {
+        Some(_) => SUBGRAPH_OK
+            .handle_owned([label.to_owned().into()])
+            .increment(1),
+        None => subgraph_error(label, "unknown"),
+    }
+    data.ok_or_else(|| GraphQueryError::Invalid(format!("subgraph response without data: {body}")))
 }
 
-const QUERY_OWNED: &str = r#"
-query owned($owner: String!, $idFrom: ID!, $first: Int!) {
-  nfts(where: { owner: $owner, category: "CATEGORY", id_gt: $idFrom }, orderBy: id, orderDirection: asc, first: $first) {
-    id
-    urn
-    tokenId
-    itemType
-    transferredAt
-    item { rarity price }
-    metadata { wearable { name category } emote { name category } }
-  }
-}"#;
+/// The subgraph series lamb2 and the content server exported
+/// (`@dcl/thegraph-component` 0.1.2), labelled by the configured subgraph URL
+/// without any key it may carry ([`url_label`]):
+/// every attempt's duration, each valid answer, and each failed attempt or
+/// invalid answer by `kind` (`timeout`, `rate_limited` for an HTTP 429,
+/// `invalid_block`, `syntax_error`, `unknown`). The in-flight gauge counts
+/// the attempts awaiting their answer, under the same label.
+const SUBGRAPH_OK: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "subgraph_ok_total",
+    "Subgraph request counter",
+    None,
+    &["url"],
+);
+const SUBGRAPH_ERRORS: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
+    "subgraph_errors_total",
+    "Subgraph error counter",
+    None,
+    &["url", "kind"],
+);
+const SUBGRAPH_DURATION: dcl_metrics::HistogramFamily<1> = dcl_metrics::HistogramFamily::new(
+    "subgraph_query_duration_seconds",
+    "Request duration in seconds.",
+    Some(dcl_metrics::Unit::Seconds),
+    &["url"],
+    &[0.1, 0.3, 0.5, 1., 2., 5., 10., 20., 30., 60.],
+);
+const SUBGRAPH_IN_FLIGHT: dcl_metrics::GaugeFamily<1> = dcl_metrics::GaugeFamily::new(
+    "dcl_subgraph_requests_in_flight",
+    "Subgraph requests awaiting their answer.",
+    None,
+    &["url"],
+);
+pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
+    SUBGRAPH_OK.descriptor,
+    SUBGRAPH_ERRORS.descriptor,
+    SUBGRAPH_DURATION.descriptor,
+    SUBGRAPH_IN_FLIGHT.descriptor,
+];
+
+/// Whether `data` holds an answer, as 0.1.2 judged it (`!data ||
+/// Object.keys(data).length === 0` fails): `null`, `{}`, `[]`, `""`, a number
+/// or a boolean does not.
+fn has_data(data: &Value) -> bool {
+    match data {
+        Value::Object(fields) => !fields.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::String(text) => !text.is_empty(),
+        _ => false,
+    }
+}
+
+/// The `url` label of a subgraph URL, without the places a URL can carry a
+/// secret, so no key reaches a scrape: userinfo (`user:token@`), the query
+/// string and the fragment are dropped, and the path segment after `/api/`,
+/// where a gateway URL carries its API key (`/api/<key>/subgraphs/id/<id>`),
+/// reads `[redacted]`. A keyless gateway URL (`/api/subgraphs/...`,
+/// `/api/deployments/...`) keeps its path.
+fn url_label(url: &str) -> String {
+    let url = &url[..url.find(['?', '#']).unwrap_or(url.len())];
+    let authority = url.find("://").map_or(0, |scheme| scheme + 3);
+    let path = url[authority..]
+        .find('/')
+        .map_or(url.len(), |at| authority + at);
+    let host = url[authority..path]
+        .rfind('@')
+        .map_or(authority, |at| authority + at + 1);
+    let label = format!("{}{}", &url[..authority], &url[host..]);
+    let path = path - (host - authority);
+    let Some(api) = label[path..].find("/api/") else {
+        return label;
+    };
+    let key = path + api + "/api/".len();
+    match label[key..].find('/') {
+        Some(end) if !matches!(&label[key..key + end], "" | "subgraphs" | "deployments") => {
+            format!("{}[redacted]{}", &label[..key], &label[key + end..])
+        }
+        _ => label,
+    }
+}
+
+/// Counts an attempt in flight while it lives and records its duration when
+/// dropped, so an attempt whose caller stops waiting is timed and released
+/// too, as 0.1.2 timed every attempt in a `finally`.
+struct AttemptTimer<'a> {
+    url: &'a str,
+    started: std::time::Instant,
+}
+
+impl<'a> AttemptTimer<'a> {
+    fn start(url: &'a str) -> Self {
+        SUBGRAPH_IN_FLIGHT
+            .handle_owned([url.to_owned().into()])
+            .increment(1.0);
+        Self {
+            url,
+            started: std::time::Instant::now(),
+        }
+    }
+}
+
+impl Drop for AttemptTimer<'_> {
+    fn drop(&mut self) {
+        SUBGRAPH_IN_FLIGHT
+            .handle_owned([self.url.to_owned().into()])
+            .decrement(1.0);
+        SUBGRAPH_DURATION
+            .handle_owned([self.url.to_owned().into()])
+            .record(self.started.elapsed().as_secs_f64());
+    }
+}
+
+fn subgraph_error(url: &str, kind: &'static str) {
+    SUBGRAPH_ERRORS
+        .handle_owned([url.to_owned().into(), kind.into()])
+        .increment(1);
+}
+
+/// One subgraph request, and the `subgraph_errors_total` kind of one that
+/// brought no answer: `timeout`, `rate_limited` (HTTP 429) or `unknown`.
+async fn graph_attempt(
+    client: &crate::http::Outbound,
+    url: &str,
+    body: &Value,
+) -> (anyhow::Result<RetryDecision<Value>>, &'static str) {
+    let kind = |timed_out| if timed_out { "timeout" } else { "unknown" };
+    let resp = match client
+        .post(url)
+        .timeout(REQUEST_TIMEOUT)
+        .json(body)
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(e) if e.is_connect() || e.is_timeout() || e.is_request() => {
+            tracing::debug!(error = %e, "subgraph request failed; retrying");
+            let retry = RetryDecision::Retry {
+                after: None,
+                rate_limited: false,
+            };
+            return (Ok(retry), kind(e.is_timeout()));
+        }
+        Err(e) => {
+            return (
+                Err(anyhow::anyhow!("subgraph request failed: {e}")),
+                "unknown",
+            );
+        }
+    };
+    let status = resp.status();
+    if is_transient_status(status) {
+        let after = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_retry_after);
+        let rate_limited = status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+        let retry = RetryDecision::Retry {
+            after,
+            rate_limited,
+        };
+        return (
+            Ok(retry),
+            if rate_limited {
+                "rate_limited"
+            } else {
+                "unknown"
+            },
+        );
+    }
+    if !status.is_success() {
+        return (
+            Err(anyhow::anyhow!("subgraph returned HTTP {status}")),
+            "unknown",
+        );
+    }
+    let parsed = async {
+        let bytes = read_body_capped(resp, BODY_CAP).await?;
+        serde_json::from_slice::<Value>(&bytes)
+            .map_err(|e| anyhow::anyhow!("failed to parse subgraph response: {e}"))
+    };
+    match parsed.await {
+        Ok(parsed) => (Ok(RetryDecision::Done(parsed)), "unknown"),
+        Err(e) => {
+            let timed_out = e
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_timeout);
+            (Err(e), kind(timed_out))
+        }
+    }
+}
 
 fn str_of(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or("").to_string()
-}
-
-fn int_of(v: &Value, key: &str) -> i64 {
-    match v.get(key) {
-        Some(Value::String(s)) => s.parse().unwrap_or(0),
-        Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-pub(crate) fn parse_owned_copies(data: &Value, category: &str) -> Vec<OwnedCopy> {
-    let meta_key = if category == "emote" {
-        "emote"
-    } else {
-        "wearable"
-    };
-    data.get("nfts")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|nft| {
-            let urn = nft.get("urn").and_then(Value::as_str)?;
-            let item = nft.get("item").filter(|i| !i.is_null());
-            let meta = nft
-                .get("metadata")
-                .and_then(|m| m.get(meta_key))
-                .filter(|m| !m.is_null());
-            Some(OwnedCopy {
-                urn: normalize_urn(urn),
-                token_id: str_of(nft, "tokenId"),
-                transferred_at: int_of(nft, "transferredAt"),
-                price: item
-                    .map(|i| str_of(i, "price"))
-                    .filter(|p| !p.is_empty())
-                    .unwrap_or_else(|| "0".into()),
-                rarity: item.map(|i| str_of(i, "rarity")).unwrap_or_default(),
-                name: meta.map(|m| str_of(m, "name")).unwrap_or_default(),
-                category: meta.map(|m| str_of(m, "category")).unwrap_or_default(),
-                item_type: str_of(nft, "itemType"),
-            })
-        })
-        .collect()
 }
 
 fn last_id(data: &Value) -> Option<String> {
@@ -301,157 +449,33 @@ fn last_id(data: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn page_len(data: &Value) -> usize {
-    data.get("nfts")
+/// A short NFT page proves completion. A full page needs a usable continuation.
+fn next_nft_cursor(data: &Value, previous: &str) -> Result<Option<String>, String> {
+    let rows = data
+        .get("nfts")
         .and_then(Value::as_array)
-        .map(Vec::len)
-        .unwrap_or(0)
-}
-
-async fn owned_on_network(
-    state: &ChainIndex,
-    network: Network,
-    owner: &str,
-    category: &str,
-) -> Result<Vec<OwnedCopy>, String> {
-    let Some(url) = network.url(state) else {
-        return Ok(Vec::new());
-    };
-    let query = QUERY_OWNED.replace("CATEGORY", category);
-    let mut out = Vec::new();
-    let mut id_from = String::new();
-    for _ in 0..MAX_PAGES {
-        let data = graph_query(
-            state,
-            url,
-            &query,
-            json!({ "owner": owner, "idFrom": id_from, "first": THE_GRAPH_PAGE_SIZE }),
-        )
-        .await?;
-        let n = page_len(&data);
-        out.extend(parse_owned_copies(&data, category));
-        if (n as i64) < THE_GRAPH_PAGE_SIZE {
-            return Ok(out);
-        }
-        match last_id(&data) {
-            Some(id) => id_from = id,
-            None => return Ok(out),
-        }
+        .ok_or("subgraph response without nfts")?;
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "THE_GRAPH_PAGE_SIZE is the constant 1000"
+    )]
+    let page = THE_GRAPH_PAGE_SIZE as usize;
+    match rows.len().cmp(&page) {
+        std::cmp::Ordering::Less => Ok(None),
+        std::cmp::Ordering::Greater => Err("subgraph returned more NFTs than requested".into()),
+        std::cmp::Ordering::Equal => last_id(data)
+            .filter(|id| id.as_str() > previous)
+            .map(Some)
+            .ok_or_else(|| "NFT cursor is missing or does not advance".into()),
     }
-    tracing::warn!(
-        owner,
-        category,
-        ?network,
-        "owned items cut off at {MAX_PAGES} pages"
-    );
-    Ok(out)
 }
 
-/// Every copy of `category` (`wearable` | `emote`) the owner holds on both
-/// networks, newest transfer first. `Ok(empty)` when no subgraph is configured.
-pub async fn owned_copies(
-    state: &ChainIndex,
-    owner: &str,
-    category: &str,
-) -> Result<Arc<Vec<OwnedCopy>>, String> {
-    let owner = owner.to_lowercase();
-    let key = (owner.clone(), category.to_string());
-    state
-        .graph
-        .owned
-        .get_or_fetch(key, || async move {
-            let (eth, matic) = tokio::join!(
-                owned_on_network(state, Network::Ethereum, &owner, category),
-                owned_on_network(state, Network::Matic, &owner, category),
-            );
-            let mut all = eth?;
-            all.extend(matic?);
-            all.sort_by(|a, b| {
-                b.transferred_at
-                    .cmp(&a.transferred_at)
-                    .then_with(|| a.token_id.cmp(&b.token_id))
-                    .then_with(|| a.price.cmp(&b.price))
-            });
-            Ok::<_, String>(Arc::new(all))
-        })
-        .await
-}
-
+/// Whether a collections subgraph is configured: the lambdas catalogue
+/// falls back to it (never ownership).
 pub fn any_collections_reader(state: &ChainIndex) -> bool {
     state.settings.eth_collections_subgraph_url.is_some()
         || state.settings.matic_collections_subgraph_url.is_some()
-}
-
-fn alias(i: usize) -> String {
-    format!("o{i}")
-}
-
-/// One aliased document per network and chunk of owners: `oN: nfts(where:
-/// {owner, urn_in}) { urn }`. Owners are validated hex addresses and the
-/// URNs are JSON-encoded, so the inlined literals cannot break the document.
-fn ownership_document(chunk: &[(&str, &[String])]) -> String {
-    let mut doc = String::from("query {");
-    for (i, (owner, urns)) in chunk.iter().enumerate() {
-        let urns = serde_json::to_string(urns).unwrap_or_else(|_| "[]".to_string());
-        doc.push_str(&format!(
-            " {}: nfts(first: 1000, where: {{ owner: \"{}\", urn_in: {} }}) {{ urn }}",
-            alias(i),
-            owner,
-            urns
-        ));
-    }
-    doc.push_str(" }");
-    doc
-}
-
-/// Which of the requested `(owner, urn)` pairs the subgraphs confirm: the
-/// answer maps each owner to the normalized URNs it holds. Third-party and
-/// off-chain URNs have no reader and never come back owned. An owner whose
-/// address is not hex is skipped (nothing owned).
-pub async fn owned_urns(
-    state: &ChainIndex,
-    requested: &HashSet<(String, String)>,
-) -> Result<HashMap<String, HashSet<String>>, String> {
-    let mut by_network: HashMap<Network, HashMap<String, Vec<String>>> = HashMap::new();
-    for (owner, urn) in requested {
-        if !is_valid_eth_address(owner) {
-            continue;
-        }
-        let Some(network) = Network::of_urn(urn) else {
-            continue;
-        };
-        by_network
-            .entry(network)
-            .or_default()
-            .entry(owner.to_lowercase())
-            .or_default()
-            .push(normalize_urn(urn));
-    }
-    let mut owned: HashMap<String, HashSet<String>> = HashMap::new();
-    for (network, owners) in by_network {
-        let Some(url) = network.url(state) else {
-            continue;
-        };
-        let mut owners: Vec<(&str, &[String])> = owners
-            .iter()
-            .map(|(o, u)| (o.as_str(), u.as_slice()))
-            .collect();
-        owners.sort();
-        for chunk in owners.chunks(OWNERS_PER_QUERY) {
-            let data = graph_query(state, url, &ownership_document(chunk), json!({})).await?;
-            for (i, (owner, _)) in chunk.iter().enumerate() {
-                let urns = data
-                    .get(alias(i))
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|n| n.get("urn").and_then(Value::as_str))
-                    .map(normalize_urn);
-                owned.entry((*owner).to_string()).or_default().extend(urns);
-            }
-        }
-    }
-    Ok(owned)
 }
 
 const QUERY_NAMES: &str = r#"
@@ -486,13 +510,29 @@ pub(crate) fn parse_names(data: &Value) -> Vec<OwnedName> {
         .collect()
 }
 
-/// The ENS names the owner holds, in subgraph id order. `Ok(empty)` when no
-/// marketplace subgraph is configured.
+/// The ENS names the owner holds, in subgraph id order. An incomplete walk at
+/// [`MAX_PAGES`] returns an error. `Ok(empty)` when no marketplace subgraph is configured.
 pub async fn owned_names(state: &ChainIndex, owner: &str) -> Result<Arc<Vec<OwnedName>>, String> {
+    walk_names(state, &state.graph.names, owner, MAX_PAGES).await
+}
+
+/// Every ENS name the owner holds, for the lambdas `/names` list, which
+/// lamb2 walks to the end ([`FULL_WALK_PAGES`]).
+pub async fn all_owned_names(
+    state: &ChainIndex,
+    owner: &str,
+) -> Result<Arc<Vec<OwnedName>>, String> {
+    walk_names(state, &state.graph.all_names, owner, FULL_WALK_PAGES).await
+}
+
+async fn walk_names(
+    state: &ChainIndex,
+    cache: &TtlMap<String, Arc<Vec<OwnedName>>>,
+    owner: &str,
+    max_pages: usize,
+) -> Result<Arc<Vec<OwnedName>>, String> {
     let owner = owner.to_lowercase();
-    state
-        .graph
-        .names
+    cache
         .get_or_fetch(owner.clone(), || async move {
             let Some(url) = state.settings.marketplace_subgraph_url.as_deref() else {
                 return Ok(Arc::new(Vec::new()));
@@ -502,7 +542,7 @@ pub async fn owned_names(state: &ChainIndex, owner: &str) -> Result<Arc<Vec<Owne
             }
             let mut out = Vec::new();
             let mut id_from = String::new();
-            for _ in 0..MAX_PAGES {
+            for _ in 0..max_pages {
                 let data = graph_query(
                     state,
                     url,
@@ -510,119 +550,43 @@ pub async fn owned_names(state: &ChainIndex, owner: &str) -> Result<Arc<Vec<Owne
                     json!({ "owner": owner, "idFrom": id_from, "first": THE_GRAPH_PAGE_SIZE }),
                 )
                 .await?;
-                let n = page_len(&data);
+                let next = next_nft_cursor(&data, &id_from)?;
                 out.extend(parse_names(&data));
-                if (n as i64) < THE_GRAPH_PAGE_SIZE {
-                    break;
-                }
-                match last_id(&data) {
+                match next {
                     Some(id) => id_from = id,
-                    None => break,
+                    None => return Ok(Arc::new(out)),
                 }
             }
-            Ok::<_, String>(Arc::new(out))
+            Err(format!("no terminal NFT page after {max_pages} pages"))
         })
         .await
 }
 
-/// The parcel NFTs standing on the requested coordinates. `searchParcelX_in`
-/// x `searchParcelY_in` is a superset (the cross product of the distinct
-/// columns and rows), filtered back to the requested pairs here; the old
-/// comms crate ran the same shape over the squid `nft` table
-/// (`search_parcel_x/y`, `search_parcel_estate_id`).
-const QUERY_PARCELS_AT: &str = r#"
-query parcelsAt($xs: [BigInt!]!, $ys: [BigInt!]!, $idFrom: ID!, $first: Int!) {
-  nfts(where: { category: parcel, searchParcelX_in: $xs, searchParcelY_in: $ys, id_gt: $idFrom }, orderBy: id, orderDirection: asc, first: $first) {
-    id
-    searchParcelX
-    searchParcelY
-    owner { id }
-    parcel { estate { owner { id } } }
-  }
-}"#;
-
-pub(crate) fn parse_parcels(data: &Value) -> Vec<LandParcel> {
-    data.get("nfts")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|nft| {
-            let coord = |key: &str| -> Option<i32> {
-                match nft.get(key)? {
-                    Value::String(s) => s.parse().ok(),
-                    Value::Number(n) => i32::try_from(n.as_i64()?).ok(),
-                    _ => None,
-                }
-            };
-            let (x, y) = (coord("searchParcelX")?, coord("searchParcelY")?);
-            let owner = nft.get("owner")?.get("id")?.as_str()?.to_lowercase();
-            let estate_owner = nft
-                .pointer("/parcel/estate/owner/id")
-                .and_then(Value::as_str)
-                .map(str::to_lowercase);
-            Some(LandParcel {
-                x,
-                y,
-                owner,
-                estate_owner,
-            })
-        })
-        .collect()
-}
-
-/// The parcels at `coords` (deduplicated, sorted), from the marketplace
-/// subgraph. `Ok(empty)` when no marketplace subgraph is configured, so a
-/// caller deciding ownership refuses rather than guesses.
-pub async fn parcels_at(
-    state: &ChainIndex,
-    coords: &[(i32, i32)],
-) -> Result<Arc<Vec<LandParcel>>, String> {
-    let mut key: Vec<(i32, i32)> = coords.to_vec();
-    key.sort_unstable();
-    key.dedup();
-    if key.is_empty() {
-        return Ok(Arc::new(Vec::new()));
-    }
+/// Whether [`all_owned_names`] would answer from its memo, without a subgraph call.
+pub fn all_owned_names_memoized(state: &ChainIndex, owner: &str) -> bool {
     state
         .graph
-        .land
-        .get_or_fetch(key.clone(), || async move {
-            let Some(url) = state.settings.marketplace_subgraph_url.as_deref() else {
-                return Ok(Arc::new(Vec::new()));
-            };
-            let mut xs: Vec<String> = key.iter().map(|(x, _)| x.to_string()).collect();
-            let mut ys: Vec<String> = key.iter().map(|(_, y)| y.to_string()).collect();
-            xs.sort_unstable();
-            xs.dedup();
-            ys.sort_unstable();
-            ys.dedup();
-            let mut out = Vec::new();
-            let mut id_from = String::new();
-            for _ in 0..MAX_PAGES {
-                let data = graph_query(
-                    state,
-                    url,
-                    QUERY_PARCELS_AT,
-                    json!({ "xs": xs, "ys": ys, "idFrom": id_from, "first": THE_GRAPH_PAGE_SIZE }),
-                )
-                .await?;
-                let n = page_len(&data);
-                out.extend(
-                    parse_parcels(&data)
-                        .into_iter()
-                        .filter(|p| key.binary_search(&(p.x, p.y)).is_ok()),
-                );
-                if (n as i64) < THE_GRAPH_PAGE_SIZE {
-                    break;
-                }
-                match last_id(&data) {
-                    Some(id) => id_from = id,
-                    None => break,
-                }
-            }
-            Ok::<_, String>(Arc::new(out))
-        })
-        .await
+        .all_names
+        .get_fresh(&owner.to_lowercase())
+        .is_some()
+}
+
+/// [`all_owned_names`] for the lambdas `/users/{a}/names` list alone: when the
+/// subgraph fails, the last good list fetched within
+/// [`NAMES_STALE_MAX_AGE`], as lamb2 serves its stale entry. Never for an
+/// ownership decision (worlds' NAME owner, comms admission, profiles), which
+/// reads [`owned_names`] and fails on an outage.
+pub async fn owned_names_or_stale(
+    state: &ChainIndex,
+    owner: &str,
+) -> Result<Arc<Vec<OwnedName>>, String> {
+    all_owned_names(state, owner).await.or_else(|err| {
+        state
+            .graph
+            .all_names
+            .get_within(&owner.to_lowercase(), NAMES_STALE_MAX_AGE)
+            .ok_or(err)
+    })
 }
 
 /// The ENS name's holder: `searchText` is the subgraph's lowercased name, so
@@ -660,6 +624,75 @@ pub async fn name_owner(state: &ChainIndex, name: &str) -> Result<Option<String>
         .map(|a| (*a).clone())
 }
 
+const QUERY_NAME_OWNERS: &str = r#"
+query nameOwners($names: [String!]!, $idFrom: ID!, $first: Int!) {
+  nfts(where: { category: ens, searchText_in: $names, id_gt: $idFrom }, orderBy: id, orderDirection: asc, first: $first) {
+    id
+    searchText
+    owner { id }
+  }
+}"#;
+
+/// DCL names asked about in one subgraph query by [`name_owners`].
+const NAMES_PER_QUERY: usize = 100;
+
+/// [`name_owner`] for many names at once, uncached (the background reconcile):
+/// each lowercased name maps to its first holder by id, `None` when nobody holds it.
+pub async fn name_owners(
+    state: &ChainIndex,
+    names: &[String],
+) -> Result<HashMap<String, Option<String>>, String> {
+    let mut names: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut out: HashMap<String, Option<String>> =
+        names.iter().map(|n| (n.clone(), None)).collect();
+    let Some(url) = state.settings.marketplace_subgraph_url.as_deref() else {
+        return Ok(out);
+    };
+    for chunk in names.chunks(NAMES_PER_QUERY) {
+        let mut id_from = String::new();
+        for page in 1..=MAX_PAGES {
+            let data = graph_query(
+                state,
+                url,
+                QUERY_NAME_OWNERS,
+                json!({ "names": chunk, "idFrom": id_from, "first": THE_GRAPH_PAGE_SIZE }),
+            )
+            .await?;
+            let next = next_nft_cursor(&data, &id_from)?;
+            for nft in data
+                .get("nfts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let (Some(name), Some(owner)) = (
+                    nft.get("searchText").and_then(Value::as_str),
+                    nft.pointer("/owner/id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty()),
+                ) else {
+                    return Err("name owner row without name or holder".into());
+                };
+                if let Some(slot @ None) = out.get_mut(&name.to_lowercase()) {
+                    *slot = Some(owner.to_lowercase());
+                }
+            }
+            let Some(next) = next else {
+                break;
+            };
+            if page == MAX_PAGES {
+                return Err(format!(
+                    "no terminal NAME owner page after {MAX_PAGES} pages"
+                ));
+            }
+            id_from = next;
+        }
+    }
+    Ok(out)
+}
+
 const QUERY_OWNED_LANDS: &str = r#"
 query ownedLands($owner: String!, $idFrom: ID!, $first: Int!) {
   nfts(where: { owner: $owner, category_in: [parcel, estate], id_gt: $idFrom }, orderBy: id, orderDirection: asc, first: $first) {
@@ -674,6 +707,7 @@ query ownedLands($owner: String!, $idFrom: ID!, $first: Int!) {
     parcel { data { description } }
     estate { data { description } }
     activeOrder { price }
+    image
   }
 }"#;
 
@@ -691,8 +725,7 @@ pub(crate) fn parse_owned_lands(data: &Value) -> Vec<OwnedLand> {
             .map(|d| {
                 d.get("description")
                     .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string()
+                    .map(str::to_string)
             })
     };
     data.get("nfts")
@@ -713,6 +746,11 @@ pub(crate) fn parse_owned_lands(data: &Value) -> Vec<OwnedLand> {
                     .filter(|o| !o.is_null())
                     .map(|o| str_of(o, "price"))
                     .filter(|p| !p.is_empty()),
+                image: nft
+                    .get("image")
+                    .and_then(Value::as_str)
+                    .filter(|i| !i.is_empty())
+                    .map(str::to_string),
                 transferred_at: nft
                     .get("transferredAt")
                     .and_then(Value::as_str)
@@ -725,7 +763,7 @@ pub(crate) fn parse_owned_lands(data: &Value) -> Vec<OwnedLand> {
 }
 
 /// The parcels and estates `owner` holds, newest transfer first (the old
-/// `transferred_at DESC`), walked in id pages up to [`MAX_PAGES`].
+/// `transferred_at DESC`), walked in id pages to the end ([`FULL_WALK_PAGES`]).
 /// `Ok(empty)` when no marketplace subgraph is configured.
 pub async fn owned_lands(state: &ChainIndex, owner: &str) -> Result<Arc<Vec<OwnedLand>>, String> {
     let owner = owner.to_lowercase();
@@ -741,7 +779,7 @@ pub async fn owned_lands(state: &ChainIndex, owner: &str) -> Result<Arc<Vec<Owne
             }
             let mut out = Vec::new();
             let mut id_from = String::new();
-            for _ in 0..MAX_PAGES {
+            for page in 1..=FULL_WALK_PAGES {
                 let data = graph_query(
                     state,
                     url,
@@ -749,15 +787,17 @@ pub async fn owned_lands(state: &ChainIndex, owner: &str) -> Result<Arc<Vec<Owne
                     json!({ "owner": owner, "idFrom": id_from, "first": THE_GRAPH_PAGE_SIZE }),
                 )
                 .await?;
-                let n = page_len(&data);
+                let next = next_nft_cursor(&data, &id_from)?;
                 out.extend(parse_owned_lands(&data));
-                if (n as i64) < THE_GRAPH_PAGE_SIZE {
+                let Some(next) = next else {
                     break;
+                };
+                if page == FULL_WALK_PAGES {
+                    return Err(format!(
+                        "no terminal LAND NFT page after {FULL_WALK_PAGES} pages"
+                    ));
                 }
-                match last_id(&data) {
-                    Some(id) => id_from = id,
-                    None => break,
-                }
+                id_from = next;
             }
             out.sort_by(|a, b| {
                 b.transferred_at
@@ -770,26 +810,83 @@ pub async fn owned_lands(state: &ChainIndex, owner: &str) -> Result<Arc<Vec<Owne
         .await
 }
 
-/// Whether `owner` holds any of the parcels at `coords`, directly or through
-/// the estate the parcel sits in: the LAND half of "scene owner".
-pub async fn owns_land_at(
+/// [`owned_lands`] for the lambdas `/users/{a}/lands` list: when the
+/// subgraph fails, the last good list whatever its age. lamb2's lands cache
+/// (`createLegacyElementsFetcherComponent`) stores the stale value again on
+/// a failed refresh, so it answers it for as long as the outage lasts.
+pub async fn owned_lands_or_stale(
     state: &ChainIndex,
     owner: &str,
-    coords: &[(i32, i32)],
-) -> Result<bool, String> {
-    if !is_valid_eth_address(owner) {
-        return Ok(false);
-    }
-    let owner = owner.to_lowercase();
-    let parcels = parcels_at(state, coords).await?;
-    Ok(parcels
-        .iter()
-        .any(|p| p.owner == owner || p.estate_owner.as_deref() == Some(owner.as_str())))
+) -> Result<Arc<Vec<OwnedLand>>, String> {
+    owned_lands(state, owner).await.or_else(|err| {
+        state
+            .graph
+            .lands
+            .get_stale(&owner.to_lowercase())
+            .ok_or(err)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const KEY: &str = "gateway-key-0123456789abcdef";
+
+    async fn index_over(app: axum::Router) -> (ChainIndex, String) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let index = ChainIndex::new(
+            crate::http::Outbound::for_tests(),
+            super::super::IndexSettings::for_tests(),
+        );
+        index.allow_loopback_for_tests();
+        (
+            index,
+            format!("http://{addr}/api/{KEY}/subgraphs/id/collections"),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_failed_subgraph_read_never_names_its_url() {
+        let path = format!("/api/{KEY}/subgraphs/id/collections");
+        let looping = axum::Router::new().route(
+            &path,
+            axum::routing::post({
+                let path = path.clone();
+                move || async move {
+                    (
+                        axum::http::StatusCode::TEMPORARY_REDIRECT,
+                        [(axum::http::header::LOCATION, path)],
+                    )
+                }
+            }),
+        );
+        let (index, url) = index_over(looping).await;
+        let error = graph_query(&index, &url, "{ rarities { id } }", json!({}))
+            .await
+            .unwrap_err();
+        assert!(!error.contains(KEY), "{error}");
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let error = graph_query(
+            &index,
+            &format!("http://127.0.0.1:{port}{path}"),
+            "{ rarities { id } }",
+            json!({}),
+        )
+        .await
+        .unwrap_err();
+        assert!(!error.contains(KEY), "{error}");
+        let broken = axum::Router::new().route(&path, axum::routing::post(|| async { "not json" }));
+        let (index, url) = index_over(broken).await;
+        let error = graph_query(&index, &url, "{ rarities { id } }", json!({}))
+            .await
+            .unwrap_err();
+        assert!(!error.contains(KEY), "{error}");
+    }
 
     #[test]
     fn name_owner_is_the_first_ens_holder_lowercased() {
@@ -811,7 +908,10 @@ mod tests {
             { "id": "parcel-0xF87E-5", "name": null, "contractAddress": "0xF87E", "tokenId": "5", "category": "parcel", "searchParcelX": "15", "searchParcelY": "-73",
               "transferredAt": "1693411667", "parcel": { "data": null }, "estate": null, "activeOrder": null },
             { "id": "estate-0x959e-9", "name": "Home", "contractAddress": "0x959e", "tokenId": "9", "category": "estate", "searchParcelX": null, "searchParcelY": null,
-              "transferredAt": "1700000000", "parcel": null, "estate": { "data": { "description": "" } }, "activeOrder": { "price": "1000" } }
+              "transferredAt": "1700000000", "parcel": null, "estate": { "data": { "description": "" } }, "activeOrder": { "price": "1000" },
+              "image": "https://api.decentraland.org/v1/estates/9/map.png" },
+            { "id": "parcel-0xF87E-6", "name": null, "contractAddress": "0xF87E", "tokenId": "6", "category": "parcel", "searchParcelX": "15", "searchParcelY": "-72",
+              "transferredAt": "1693411667", "parcel": { "data": { "description": null } }, "estate": null, "activeOrder": null }
         ] });
         let lands = parse_owned_lands(&data);
         assert_eq!(
@@ -825,6 +925,7 @@ mod tests {
                 y: Some(-73),
                 description: None,
                 price: None,
+                image: None,
                 transferred_at: 1693411667
             }
         );
@@ -837,39 +938,16 @@ mod tests {
                 name: Some("Home".into()),
                 x: None,
                 y: None,
-                description: Some(String::new()),
+                description: Some(Some(String::new())),
                 price: Some("1000".into()),
+                image: Some("https://api.decentraland.org/v1/estates/9/map.png".into()),
                 transferred_at: 1700000000
             }
         );
-    }
-
-    #[test]
-    fn parcels_parse_the_owner_and_the_estate_owner() {
-        let data = json!({ "nfts": [
-            { "id": "0xland-1", "searchParcelX": "10", "searchParcelY": "20", "owner": { "id": "0xAAAA" }, "parcel": { "estate": null } },
-            { "id": "0xland-2", "searchParcelX": 10, "searchParcelY": 21, "owner": { "id": "0xestatecontract" },
-              "parcel": { "estate": { "owner": { "id": "0xBBBB" } } } },
-            { "id": "no-coords", "owner": { "id": "0xcccc" } },
-            { "id": "no-owner", "searchParcelX": "1", "searchParcelY": "1" }
-        ]});
-        let parcels = parse_parcels(&data);
         assert_eq!(
-            parcels,
-            vec![
-                LandParcel {
-                    x: 10,
-                    y: 20,
-                    owner: "0xaaaa".into(),
-                    estate_owner: None
-                },
-                LandParcel {
-                    x: 10,
-                    y: 21,
-                    owner: "0xestatecontract".into(),
-                    estate_owner: Some("0xbbbb".into())
-                },
-            ]
+            lands[2].description,
+            Some(None),
+            "a null description stays null"
         );
     }
 
@@ -908,45 +986,6 @@ mod tests {
     }
 
     #[test]
-    fn owned_copies_parse_the_item_and_metadata_legs() {
-        let data = json!({ "nfts": [
-            { "id": "0xc0ffee-1", "urn": "urn:decentraland:matic:collections-v2:0xc0ffee:1", "tokenId": "7",
-              "itemType": "smart_wearable_v1", "transferredAt": "100", "item": { "rarity": "epic", "price": "10" },
-              "metadata": { "wearable": { "name": "Hat", "category": "hat" }, "emote": null } },
-            { "id": "0xold-1", "urn": "urn:decentraland:mainnet:collections-v1:oldies:hat", "tokenId": "1",
-              "transferredAt": 50, "item": null, "metadata": null },
-            { "id": "no-urn", "tokenId": "2" }
-        ]});
-        let copies = parse_owned_copies(&data, "wearable");
-        assert_eq!(copies.len(), 2, "a copy without a urn is dropped");
-        assert_eq!(copies[0].name, "Hat");
-        assert_eq!(copies[0].category, "hat");
-        assert_eq!(copies[0].rarity, "epic");
-        assert_eq!(copies[0].price, "10");
-        assert_eq!(copies[0].transferred_at, 100);
-        assert_eq!(copies[0].item_type, "smart_wearable_v1");
-        assert_eq!(copies[1].item_type, "", "an unknown type is empty");
-        assert_eq!(
-            copies[1].urn,
-            "urn:decentraland:ethereum:collections-v1:oldies:hat"
-        );
-        assert_eq!(copies[1].price, "0", "no item row means price 0");
-        assert_eq!(
-            (copies[1].name.as_str(), copies[1].rarity.as_str()),
-            ("", "")
-        );
-        assert_eq!(last_id(&data).as_deref(), Some("no-urn"));
-        assert_eq!(page_len(&data), 3);
-
-        let data = json!({ "nfts": [ { "id": "e", "urn": "urn:decentraland:matic:collections-v2:0xc0ffee:3",
-            "tokenId": "1", "transferredAt": "400", "item": { "rarity": "rare", "price": "5" },
-            "metadata": { "wearable": null, "emote": { "name": "Dance", "category": "dance" } } } ]});
-        let emotes = parse_owned_copies(&data, "emote");
-        assert_eq!(emotes[0].name, "Dance");
-        assert_eq!(emotes[0].category, "dance");
-    }
-
-    #[test]
     fn names_parse_the_active_order_price_when_present() {
         let data = json!({ "nfts": [
             { "id": "1", "name": "alice", "contractAddress": "0xens", "tokenId": "11", "activeOrder": { "price": "1000" } },
@@ -963,16 +1002,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn ownership_document_aliases_each_owner_with_json_encoded_urns() {
-        let a = vec!["urn:decentraland:matic:collections-v2:0xa:1".to_string()];
-        let b = vec!["urn:x\"y".to_string(), "urn:z".to_string()];
-        let doc = ownership_document(&[("0xaaaa", &a), ("0xbbbb", &b)]);
-        assert!(doc.starts_with("query { o0: nfts(first: 1000, where: { owner: \"0xaaaa\", urn_in: [\"urn:decentraland:matic:collections-v2:0xa:1\"] }) { urn }"), "{doc}");
-        assert!(doc.contains(" o1: nfts(first: 1000, where: { owner: \"0xbbbb\", urn_in: [\"urn:x\\\"y\",\"urn:z\"] }) { urn }"), "{doc}");
-        assert!(doc.ends_with(" }"));
-    }
-
     #[tokio::test]
     async fn unsafe_subgraph_urls_are_refused_before_any_request() {
         let state = ChainIndex::new(
@@ -984,12 +1013,353 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("not a publicly routable"), "{err}");
     }
+
+    fn subgraph_recorder() -> dcl_metrics::PrometheusRecorder {
+        dcl_metrics::Registry::new(&[FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder()
+    }
+
+    /// A subgraph whose paths answer each failure the series classify:
+    /// `/flaky` a 503 on its first call then data, `/limited` a 429 to retry
+    /// at once, `/stall` never.
+    async fn failing_subgraph() -> String {
+        use axum::response::IntoResponse;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let answer = |body: Value| axum::routing::post(move || async move { axum::Json(body) });
+        let failed_once = Arc::new(AtomicBool::new(false));
+        let app = axum::Router::new()
+            .route(
+                "/syntax",
+                answer(json!({ "errors": [{ "message": "Unexpected `}`" }] })),
+            )
+            .route(
+                "/block",
+                answer(
+                    json!({ "errors": [{ "message": "Failed to decode `block.number` value" }] }),
+                ),
+            )
+            .route("/null-data", answer(json!({ "data": null })))
+            .route("/empty-data", answer(json!({ "data": {} })))
+            .route(
+                "/empty-errors",
+                answer(json!({ "errors": [], "data": { "nfts": [] } })),
+            )
+            .route(
+                "/flaky",
+                axum::routing::post(move || async move {
+                    if failed_once.swap(true, Ordering::Relaxed) {
+                        axum::Json(json!({ "data": { "nfts": [] } })).into_response()
+                    } else {
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    }
+                }),
+            )
+            .route(
+                "/limited",
+                axum::routing::post(|| async {
+                    (
+                        axum::http::StatusCode::TOO_MANY_REQUESTS,
+                        [(axum::http::header::RETRY_AFTER, "0")],
+                    )
+                }),
+            )
+            .route(
+                "/stall",
+                axum::routing::post(std::future::pending::<axum::Json<Value>>),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        base
+    }
+
+    fn assert_rendered(rendered: &str, lines: &[String]) {
+        for line in lines {
+            assert!(rendered.contains(line), "missing {line}:\n{rendered}");
+        }
+    }
+
+    /// The legacy subgraph series: a valid answer counts in `subgraph_ok_total`,
+    /// each invalid answer in `subgraph_errors_total{kind}` as 0.1.2 classified
+    /// it (`errors: []` and `data: {}` included), and each attempt in the
+    /// duration histogram with its declared buckets, labelled by URL. A 503
+    /// counts `unknown` and a duration for its attempt, then the retry's.
+    #[tokio::test(flavor = "current_thread")]
+    async fn subgraph_queries_record_the_legacy_series() {
+        let recorder = subgraph_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let (index, _) = test_support::index_with_names().await;
+        let good = index.settings.marketplace_subgraph_url.clone().unwrap();
+        graph_query(&index, &good, "{ nfts { id } }", json!({}))
+            .await
+            .unwrap();
+        let base = failing_subgraph().await;
+        for (path, kind) in [
+            ("syntax", "syntax_error"),
+            ("block", "invalid_block"),
+            ("null-data", "unknown"),
+            ("empty-data", "unknown"),
+            ("empty-errors", "unknown"),
+        ] {
+            let url = format!("{base}/{path}");
+            graph_query(&index, &url, "{ nfts { id } }", json!({}))
+                .await
+                .unwrap_err();
+            assert_rendered(
+                &handle.render(),
+                &[
+                    format!("subgraph_errors_total{{url=\"{url}\",kind=\"{kind}\"}} 1"),
+                    format!("subgraph_query_duration_seconds_count{{url=\"{url}\"}} 1"),
+                ],
+            );
+        }
+        let flaky = format!("{base}/flaky");
+        graph_query(&index, &flaky, "{ nfts { id } }", json!({}))
+            .await
+            .unwrap();
+        let rendered = handle.render();
+        assert_rendered(
+            &rendered,
+            &[
+                format!("subgraph_ok_total{{url=\"{good}\"}} 1"),
+                format!("subgraph_query_duration_seconds_count{{url=\"{good}\"}} 1"),
+                format!("subgraph_query_duration_seconds_bucket{{url=\"{good}\",le=\"60\"}} 1"),
+                format!("subgraph_errors_total{{url=\"{flaky}\",kind=\"unknown\"}} 1"),
+                format!("subgraph_ok_total{{url=\"{flaky}\"}} 1"),
+                format!("subgraph_query_duration_seconds_count{{url=\"{flaky}\"}} 2"),
+            ],
+        );
+        assert!(
+            !rendered.contains(&format!("subgraph_ok_total{{url=\"{base}/empty")),
+            "{rendered}"
+        );
+    }
+
+    /// Every attempt that times out counts `kind="timeout"` and its duration.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn timed_out_attempts_count_as_timeouts() {
+        let recorder = subgraph_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let (index, _) = test_support::index_with_names().await;
+        let stall = format!("{}/stall", failing_subgraph().await);
+        graph_query(&index, &stall, "{ nfts { id } }", json!({}))
+            .await
+            .unwrap_err();
+        assert_rendered(
+            &handle.render(),
+            &[
+                format!(
+                    "subgraph_errors_total{{url=\"{stall}\",kind=\"timeout\"}} {RETRY_ATTEMPTS}"
+                ),
+                format!(
+                    "subgraph_query_duration_seconds_count{{url=\"{stall}\"}} {RETRY_ATTEMPTS}"
+                ),
+            ],
+        );
+    }
+
+    /// Every attempt the subgraph answers 429 counts `kind="rate_limited"`,
+    /// through the longer ladder a rate limit gets.
+    #[tokio::test(flavor = "current_thread")]
+    async fn rate_limited_attempts_count_as_rate_limited() {
+        let recorder = subgraph_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let (index, _) = test_support::index_with_names().await;
+        let limited = format!("{}/limited", failing_subgraph().await);
+        graph_query(&index, &limited, "{ nfts { id } }", json!({}))
+            .await
+            .unwrap_err();
+        let rendered = handle.render();
+        assert_rendered(
+            &rendered,
+            &[
+                format!("subgraph_errors_total{{url=\"{limited}\",kind=\"rate_limited\"}} 5"),
+                format!("subgraph_query_duration_seconds_count{{url=\"{limited}\"}} 5"),
+                format!("dcl_subgraph_requests_in_flight{{url=\"{limited}\"}} 0"),
+            ],
+        );
+        assert!(!rendered.contains("kind=\"unknown\""), "{rendered}");
+    }
+
+    /// A query its caller stops waiting for still records the attempt's
+    /// duration, and no error: the attempt has no outcome. The gauge counts
+    /// it while it waits and releases it with the caller.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_abandoned_attempt_records_its_duration() {
+        let recorder = subgraph_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let (index, _) = test_support::index_with_names().await;
+        let stall = format!("{}/stall", failing_subgraph().await);
+        let in_flight = |n| format!("dcl_subgraph_requests_in_flight{{url=\"{stall}\"}} {n}");
+        let mut query = Box::pin(graph_query(&index, &stall, "{ nfts { id } }", json!({})));
+        tokio::time::timeout(Duration::from_millis(200), &mut query)
+            .await
+            .unwrap_err();
+        assert_rendered(&handle.render(), &[in_flight(1)]);
+        drop(query);
+        let rendered = handle.render();
+        assert_rendered(
+            &rendered,
+            &[
+                format!("subgraph_query_duration_seconds_count{{url=\"{stall}\"}} 1"),
+                in_flight(0),
+            ],
+        );
+        assert!(!rendered.contains("subgraph_errors_total{"), "{rendered}");
+    }
+
+    /// A subgraph that never answers a short page costs the lambdas `/names`
+    /// and `/lands` walks [`FULL_WALK_PAGES`] requests each, then they fail;
+    /// an owner whose rows end is read in one request per page.
+    #[tokio::test]
+    async fn the_full_walks_stop_at_their_page_cap() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        async fn walks(full_pages: usize) -> (ChainIndex, Arc<AtomicUsize>) {
+            let requests = Arc::new(AtomicUsize::new(0));
+            let counted = requests.clone();
+            let app = axum::Router::new().route(
+                "/subgraph",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let from = body["variables"]["idFrom"].as_str().unwrap_or("");
+                    let page: usize = from.get(..4).map_or(0, |p| p.parse().unwrap());
+                    let rows = if page < full_pages { 1000 } else { 3 };
+                    let nfts: Vec<Value> = (0..rows)
+                        .map(
+                            |row| json!({ "id": format!("{:04}-{row:04}", page + 1), "name": "n" }),
+                        )
+                        .collect();
+                    axum::Json(json!({ "data": { "nfts": nfts } }))
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/subgraph", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let index = ChainIndex::new(
+                crate::http::Outbound::for_tests(),
+                super::super::IndexSettings {
+                    marketplace_subgraph_url: Some(url),
+                    ..super::super::IndexSettings::for_tests()
+                },
+            );
+            index.allow_loopback_for_tests();
+            (index, requests)
+        }
+        let owner = "0x00000000000000000000000000000000000000aa";
+        let (index, requests) = walks(12).await;
+        assert_eq!(all_owned_names(&index, owner).await.unwrap().len(), 12_003);
+        assert_eq!(requests.swap(0, Ordering::SeqCst), 13);
+        assert_eq!(owned_lands(&index, owner).await.unwrap().len(), 12_003);
+        assert_eq!(requests.swap(0, Ordering::SeqCst), 13);
+        let (index, requests) = walks(usize::MAX).await;
+        all_owned_names(&index, owner).await.unwrap_err();
+        assert_eq!(requests.swap(0, Ordering::SeqCst), FULL_WALK_PAGES);
+        owned_lands(&index, owner).await.unwrap_err();
+        assert_eq!(requests.swap(0, Ordering::SeqCst), FULL_WALK_PAGES);
+    }
+
+    #[test]
+    fn the_url_label_drops_every_place_a_key_can_hide() {
+        for (url, label) in [
+            (
+                "https://gateway.thegraph.com/api/example-key-123/subgraphs/id/Qm1",
+                "https://gateway.thegraph.com/api/[redacted]/subgraphs/id/Qm1",
+            ),
+            (
+                "https://api.studio.thegraph.com/query/1/names/v1",
+                "https://api.studio.thegraph.com/query/1/names/v1",
+            ),
+            ("http://api/api/", "http://api/api/"),
+            (
+                "https://gateway.thegraph.com/api/subgraphs/id/Qm1",
+                "https://gateway.thegraph.com/api/subgraphs/id/Qm1",
+            ),
+            ("http://127.0.0.1:1/subgraph", "http://127.0.0.1:1/subgraph"),
+            (
+                "https://api.example.com/subgraphs/name/x?api-key=example-key-123",
+                "https://api.example.com/subgraphs/name/x",
+            ),
+            (
+                "https://api.example.com/subgraphs/name/x#example-key-123",
+                "https://api.example.com/subgraphs/name/x",
+            ),
+            (
+                "https://user:example-key-123@api.example.com/subgraphs/name/x",
+                "https://api.example.com/subgraphs/name/x",
+            ),
+            (
+                "https://example-key-123@api.example.com",
+                "https://api.example.com",
+            ),
+            (
+                "https://user:example-key-123@gateway.example.com/api/example-key-123/subgraphs/id/Qm1?token=example-key-123",
+                "https://gateway.example.com/api/[redacted]/subgraphs/id/Qm1",
+            ),
+        ] {
+            assert_eq!(url_label(url), label);
+        }
+    }
+
+    /// A keyed URL's series carry the redacted label and never the key.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_keyed_subgraph_url_never_shows_its_key() {
+        let recorder = subgraph_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let (index, _) = test_support::index_with_names().await;
+        let app = axum::Router::new().route(
+            "/api/{key}/subgraphs/id/names",
+            axum::routing::post(|| async { axum::Json(json!({ "data": { "nfts": [] } })) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let keyed = format!(
+            "http://{}/api/example-key-123/subgraphs/id/names",
+            listener.local_addr().unwrap()
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        graph_query(&index, &keyed, "{ nfts { id } }", json!({}))
+            .await
+            .unwrap();
+        let rendered = handle.render();
+        let redacted = keyed.replace("example-key-123", "[redacted]");
+        assert_rendered(
+            &rendered,
+            &[format!("subgraph_ok_total{{url=\"{redacted}\"}} 1")],
+        );
+        assert!(!rendered.contains("example-key-123"), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn name_owners_answers_many_names_in_one_query_without_caching() {
+        let (index, names) = test_support::index_with_names().await;
+        let holder =
+            crate::shared::identity::Address::parse("0x00000000000000000000000000000000000000aa")
+                .unwrap();
+        names.set(&holder, "Alpha");
+        let asked = ["alpha".to_string(), "BETA".to_string()];
+        let owners = name_owners(&index, &asked).await.unwrap();
+        assert_eq!(owners.len(), 2);
+        assert_eq!(owners["alpha"].as_deref(), Some(holder.as_str()));
+        assert_eq!(owners["beta"], None);
+        assert!(
+            index.graph.name_owner.is_empty(),
+            "the admission memo is untouched"
+        );
+    }
 }
 
 /// A loopback marketplace subgraph answering the `names` query from a
 /// mutable registry: the name authority of the worlds tests (the old tests
 /// seeded squid's `ens`/`nft` tables).
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, reason = "test support")]
 pub mod test_support {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
@@ -1016,6 +1386,27 @@ pub mod test_support {
                 .or_default()
                 .push(label.to_string());
         }
+        /// Makes `owner` the label's only holder.
+        pub fn transfer(&self, owner: &Address, label: &str) {
+            for labels in self.0.lock().unwrap().values_mut() {
+                labels.retain(|l| !l.eq_ignore_ascii_case(label));
+            }
+            self.set(owner, label);
+        }
+
+        #[cfg(test)]
+        fn holders(&self, label: &str) -> Vec<String> {
+            let mut holders: Vec<String> = self
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, labels)| labels.iter().any(|l| l.eq_ignore_ascii_case(label)))
+                .map(|(owner, _)| owner.clone())
+                .collect();
+            holders.sort();
+            holders
+        }
         pub fn forget(&self, owner: &Address) {
             self.0.lock().unwrap().remove(owner.as_str());
         }
@@ -1026,7 +1417,53 @@ pub mod test_support {
         axum::Json(body): axum::Json<Value>,
     ) -> axum::response::Response {
         let query = body["query"].as_str().unwrap_or("");
-        let nfts: Vec<Value> = if query.contains("names(") {
+        let nfts: Vec<Value> = if query.contains("nameOwners(") {
+            if !body["variables"]["idFrom"]
+                .as_str()
+                .unwrap_or("")
+                .is_empty()
+            {
+                return axum::Json(json!({ "data": { "nfts": [] } })).into_response();
+            }
+            let wanted: Vec<String> = body["variables"]["names"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_lowercase)
+                .collect();
+            let registry = names.0.lock().unwrap();
+            let mut out: Vec<Value> = registry
+                .iter()
+                .flat_map(|(owner, labels)| {
+                    labels
+                        .iter()
+                        .map(|l| l.to_lowercase())
+                        .filter(|l| wanted.contains(l))
+                        .map(move |l| json!({ "id": format!("0xname-{l}-{owner}"), "searchText": l, "owner": { "id": owner } }))
+                })
+                .collect();
+            out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+            out
+        } else if query.contains("nameOwner(") {
+            let name = body["variables"]["name"]
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase();
+            let registry = names.0.lock().unwrap();
+            let mut owners: Vec<&String> = registry
+                .iter()
+                .filter(|(_, labels)| labels.iter().any(|l| l.eq_ignore_ascii_case(&name)))
+                .map(|(owner, _)| owner)
+                .collect();
+            owners.sort();
+            owners
+                .first()
+                .map(|owner| {
+                    vec![json!({ "id": format!("0xname-{name}"), "owner": { "id": owner } })]
+                })
+                .unwrap_or_default()
+        } else if query.contains("names(") {
             let owner = body["variables"]["owner"]
                 .as_str()
                 .unwrap_or("")
@@ -1051,10 +1488,14 @@ pub mod test_support {
     }
 
     pub async fn fake_names_subgraph(names: Names) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        serve_names(listener, names)
+    }
+
+    fn serve_names(listener: tokio::net::TcpListener, names: Names) -> String {
         let app = Router::new()
             .route("/subgraph", post(answer))
             .with_state(names);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         format!("http://{addr}/subgraph")
@@ -1064,6 +1505,19 @@ pub mod test_support {
     pub async fn index_with_names() -> (Arc<ChainIndex>, Names) {
         let names = Names::default();
         let subgraph = fake_names_subgraph(names.clone()).await;
+        (names_index(subgraph), names)
+    }
+
+    /// A chain index reading `names`, built from a synchronous caller inside
+    /// a Tokio runtime.
+    pub fn index_reading(names: Names) -> Arc<ChainIndex> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        names_index(serve_names(listener, names))
+    }
+
+    fn names_index(subgraph: String) -> Arc<ChainIndex> {
         let settings = IndexSettings {
             marketplace_subgraph_url: Some(subgraph),
             eth_network: "mainnet".to_string(),
@@ -1071,6 +1525,34 @@ pub mod test_support {
         };
         let index = ChainIndex::new(Outbound::for_tests(), settings);
         index.allow_loopback_for_tests();
-        (Arc::new(index), names)
+        Arc::new(index)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn address(byte: char) -> Address {
+            Address::parse(&format!("0x{}", byte.to_string().repeat(40))).unwrap()
+        }
+
+        #[test]
+        fn transfer_leaves_the_new_owner_as_the_only_holder() {
+            let names = Names::default();
+            let (previous, current) = (address('a'), address('b'));
+            names.set(&previous, "label");
+            names.set(&previous, "kept");
+            names.transfer(&current, "LABEL");
+            assert_eq!(names.holders("label"), vec![current.as_str().to_string()]);
+            assert_eq!(names.holders("kept"), vec![previous.as_str().to_string()]);
+        }
+
+        #[test]
+        fn set_adds_a_holder() {
+            let names = Names::default();
+            names.set(&address('a'), "label");
+            names.set(&address('b'), "label");
+            assert_eq!(names.holders("label").len(), 2);
+        }
     }
 }

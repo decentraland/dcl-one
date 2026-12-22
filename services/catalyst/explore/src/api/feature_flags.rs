@@ -1,174 +1,142 @@
 // from: catalyrst/crates/catalyrst-explorer-api/src/modules/feature_flags.rs (document and route shapes; the served document is the mirrored upstream one with feature_flags_local applied, the embedded asset only the fallback before the first pass)
-//! `GET /<app>.json` and `GET /flags/{name}`. Upstream serves the full flag set
-//! (including `explorer-alfa-minimum-requirements`) only to the
-//! `referer: https://decentraland.org` hostname strategy, so the mirror pass
-//! sends that header and this node serves the full set to everyone. The
+//! `GET /<app>.json` and `GET /flags/{name}` serve the Explorer snapshot.
+//! The publisher uses one configured site origin for all applications. The
 //! document is kept as received (`explore_api.feature_flags`, one row per app)
 //! so a key upstream adds reaches the client; `feature_flags_local` overrides
 //! individual flags.
 
-use std::sync::Arc;
-
-use anyhow::Context as _;
+use crate::shared::routing::get;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
 use axum::{Json, Router};
-use parking_lot::RwLock;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{Shared, mirror};
-use crate::jobs::JobContext;
+use super::Shared;
+pub use crate::shared::feature_flags::{
+    Snapshot, clear_local_flag, set_local_flag, validate, with_local_overrides,
+};
 
 pub const MIRROR: &str = "feature-flags";
-const BODY_CAP: usize = 4 << 20;
+/// The builder's application, whose document the pass also stores for the
+/// builder to read its automated review's flag from.
+pub const BUILDER_APP: &str = "builder";
 const EMBEDDED_FLAGS: &str = include_str!("feature-flags.explorer.json");
 
 pub fn embedded_document() -> Value {
     serde_json::from_str(EMBEDDED_FLAGS).expect("feature-flags.explorer.json parses")
 }
 
-/// A flags document: an object with `flags` (name -> bool) and `variants` objects.
-pub fn validate(doc: &Value) -> anyhow::Result<()> {
-    let flags = doc
-        .get("flags")
-        .and_then(Value::as_object)
-        .context("document has no `flags` object")?;
-    if let Some((name, value)) = flags.iter().find(|(_, v)| !v.is_boolean()) {
-        anyhow::bail!("flag {name} is not a boolean: {value}");
-    }
-    doc.get("variants")
-        .and_then(Value::as_object)
-        .context("document has no `variants` object")?;
-    Ok(())
+/// The mirrored row for `app` (the embedded asset when there is none yet)
+/// with every local override applied to `flags`, into `snapshot`.
+pub async fn reload(snapshot: &Snapshot, pool: &PgPool, app: &str) -> sqlx::Result<()> {
+    reload_observed(snapshot, pool, app).await.map(drop)
 }
 
-pub struct Snapshot {
-    doc: RwLock<Arc<Value>>,
-}
-
-impl Default for Snapshot {
-    fn default() -> Self {
-        Self {
-            doc: RwLock::new(Arc::new(embedded_document())),
-        }
+/// Follow changes and return the latest upstream publication time for freshness metrics.
+pub async fn reload_observed(
+    snapshot: &Snapshot,
+    pool: &PgPool,
+    app: &str,
+) -> sqlx::Result<Option<f64>> {
+    let mut installed = snapshot.lock_reload().await;
+    // A first mirror can have identical bytes to the bundled defaults. Its
+    // source can therefore change without advancing the document revision.
+    let (revision, published, sourced): (i64, Option<f64>, bool) = sqlx::query_as(
+        "SELECT COALESCE((SELECT revision FROM meta.projection_revisions WHERE name='flags'),0),
+                EXTRACT(EPOCH FROM f.fetched_at)::float8, f.app IS NOT NULL AND NOT f.document_is_bundled
+         FROM (SELECT $1::text AS app) requested LEFT JOIN explore_api.feature_flags f USING (app)",
+    ).bind(app).fetch_one(pool).await?;
+    if installed.as_ref().is_some_and(|(held_app, seen)| {
+        held_app == app && *seen == revision && snapshot.is_sourced() == sourced
+    }) {
+        return Ok(published);
     }
-}
-
-impl Snapshot {
-    /// An application without a bundled document starts with every flag off.
-    /// Explorer's bundled defaults must never enable another application's flags.
-    pub fn empty() -> Self {
-        Self {
-            doc: RwLock::new(Arc::new(json!({"flags": {}, "variants": {}}))),
-        }
-    }
-
-    pub fn document(&self) -> Arc<Value> {
-        self.doc.read().clone()
-    }
-
-    /// `@dcl/features-component` 1.0.2 addresses flags by `<app>-<feature>`.
-    pub fn enabled(&self, app: &str, feature: &str) -> bool {
-        self.document()["flags"][format!("{app}-{feature}")]
-            .as_bool()
-            .unwrap_or(false)
-    }
-
-    /// The SDK exposes variants only while the document's flag is enabled.
-    /// Its payload is a comma-separated string; CRLF/LF is stripped before
-    /// splitting, and even empty list entries are retained by the adapter.
-    pub fn variant_values(&self, app: &str, feature: &str) -> Option<Vec<String>> {
-        let doc = self.document();
-        let key = format!("{app}-{feature}");
-        if doc["flags"][&key].as_bool() != Some(true) {
-            return None;
-        }
-        let value = doc["variants"][&key]["payload"]["value"].as_str()?;
-        if value.is_empty() {
-            return None;
-        }
-        Some(
-            value
-                .replace("\r\n", "")
-                .replace('\n', "")
-                .split(',')
-                .map(|value| {
-                    value
-                        .to_lowercase()
-                        .trim_matches(|c: char| {
-                            c == '\u{feff}' || c != '\u{85}' && c.is_whitespace()
-                        })
-                        .to_string()
-                })
-                .collect(),
-        )
-    }
-
-    /// The mirrored row for `app` (the embedded asset when there is none yet)
-    /// with every local override applied to `flags`.
-    pub async fn reload(&self, pool: &PgPool, app: &str) -> sqlx::Result<()> {
-        let row: Option<(Value,)> =
-            sqlx::query_as("SELECT document FROM explore_api.feature_flags WHERE app = $1")
-                .bind(app)
-                .fetch_optional(pool)
-                .await?;
-        let mut doc = row.map(|(d,)| d).unwrap_or_else(|| {
-            if app == "explorer" {
-                embedded_document()
-            } else {
-                json!({"flags": {}, "variants": {}})
-            }
-        });
-        let overrides: Vec<(String, bool)> = sqlx::query_as(
-            "SELECT name, value FROM explore_api.feature_flags_local WHERE app = $1 ORDER BY name",
-        )
-        .bind(app)
-        .fetch_all(pool)
-        .await?;
-        if !overrides.is_empty() {
-            let flags = doc
-                .as_object_mut()
-                .map(|o| o.entry("flags").or_insert_with(|| json!({})))
-                .and_then(Value::as_object_mut);
-            if let Some(flags) = flags {
-                for (name, value) in overrides {
-                    flags.insert(name, Value::Bool(value));
-                }
-            }
-        }
-        *self.doc.write() = Arc::new(doc);
-        Ok(())
-    }
-}
-
-pub async fn set_local_flag(pool: &PgPool, app: &str, name: &str, value: bool) -> sqlx::Result<()> {
-    sqlx::query(
-        "INSERT INTO explore_api.feature_flags_local (app, name, value)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (app, name) DO UPDATE
-         SET value = EXCLUDED.value, updated_at = timezone('UTC', now())",
+    let (row, overrides): (Option<Value>, Value) = sqlx::query_as(
+        "SELECT (SELECT document FROM explore_api.feature_flags WHERE app = $1 AND NOT document_is_bundled),
+                COALESCE((SELECT jsonb_object_agg(name, value)
+                          FROM explore_api.feature_flags_local WHERE app = $1), '{}'::jsonb)",
     )
     .bind(app)
-    .bind(name)
-    .bind(value)
-    .execute(pool)
+    .fetch_one(pool)
     .await?;
-    Ok(())
+    let sourced = row.is_some();
+    let mut doc = row.unwrap_or_else(|| {
+        if app == "explorer" {
+            embedded_document()
+        } else {
+            json!({"flags": {}, "variants": {}})
+        }
+    });
+    if let (Some(flags), Some(overrides)) = (
+        doc.get_mut("flags").and_then(Value::as_object_mut),
+        overrides.as_object(),
+    ) {
+        flags.extend(
+            overrides
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+    }
+    snapshot.replace_sourced(doc, sourced);
+    *installed = Some((app.to_owned(), revision));
+    Ok(published)
 }
 
-pub async fn clear_local_flag(pool: &PgPool, app: &str, name: &str) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM explore_api.feature_flags_local WHERE app = $1 AND name = $2")
-        .bind(app)
-        .bind(name)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
+/// Write an unstamped row to exercise upgrades from older deployments.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn store(pool: &PgPool, app: &str, doc: &Value, etag: Option<&str>) -> sqlx::Result<()> {
+    store_on(pool, app, doc, etag).await
+}
+
+/// Publish only while `fence` is the lease's latest claim. A
+/// document read before another process took the lease does not replace the
+/// one that process stored after it.
+pub async fn store_fenced(
+    pool: &PgPool,
+    app: &str,
+    doc: &Value,
+    etag: Option<&str>,
+    credits_only: bool,
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<()> {
+    // Credits can request explorer.json while the Explorer mirror is off.
+    // Old replicas read document directly. Give them a valid base on the
+    // first insert, and mark it so new replicas can use their own defaults.
+    // Subsequent policy writes preserve the base and its origin together.
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO explore_api.feature_flags AS held
+            (app, document, etag, fetched_at, published_at, credits_only_document, document_is_bundled)
+         VALUES ($1, COALESCE($4::text::jsonb, $2::jsonb), $3, timezone('UTC', now()), timezone('UTC', now()),
+                 CASE WHEN $4::text IS NOT NULL THEN $2::jsonb END, $4::text IS NOT NULL)
+         ON CONFLICT (app) DO UPDATE SET
+            document = CASE WHEN EXCLUDED.credits_only_document IS NULL
+                            THEN EXCLUDED.document ELSE held.document END,
+            document_is_bundled = EXCLUDED.document_is_bundled AND held.document_is_bundled,
+            credits_only_document = EXCLUDED.credits_only_document,
+            etag = EXCLUDED.etag, fetched_at = EXCLUDED.fetched_at,
+            published_at = EXCLUDED.published_at, failed = false",
+    )
+    .bind(app)
+    .bind(doc)
+    .bind(etag)
+    .bind(credits_only.then_some(EMBEDDED_FLAGS))
+    .execute(&mut *tx)
+    .await?;
+    crate::mirror_state::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn store_on<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    app: &str,
+    doc: &Value,
+    etag: Option<&str>,
+) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO explore_api.feature_flags (app, document, etag, fetched_at)
          VALUES ($1, $2, $3, timezone('UTC', now()))
@@ -178,142 +146,28 @@ pub async fn store(pool: &PgPool, app: &str, doc: &Value, etag: Option<&str>) ->
     .bind(app)
     .bind(doc)
     .bind(etag)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
 
-/// Refresh a separate application's document through the same outbound client,
-/// bounded body reader and persisted flag store as Explorer. A failed fetch or
-/// validation leaves both the persisted and process snapshots unchanged.
-pub async fn refresh_app(
-    state: &Shared,
-    snapshot: &Snapshot,
-    app: &str,
-    url: &str,
-    referer: &str,
-    timeout: std::time::Duration,
-) -> anyhow::Result<()> {
-    let target = state.settings.guarded_url(url)?;
-    let response = state
-        .http
-        .get(target)
-        .header("referer", referer)
-        .timeout(timeout)
-        .send()
-        .await
-        .context("fetching application feature flags")?;
-    if !response.status().is_success() {
-        anyhow::bail!("application feature flags answered {}", response.status());
+/// The sibling document of the same feature-flags service: the source names
+/// one `<app>.json`; `builder.json` lives beside it.
+pub(super) fn sibling_document(url: &str, app: &str) -> Option<String> {
+    let (dir, file) = url.rsplit_once('/')?;
+    if dir.is_empty() || !file.ends_with(".json") {
+        return None;
     }
-    let body = crate::http::read_body_capped(response, BODY_CAP)
-        .await
-        .context("reading application feature flags")?;
-    let doc: Value = serde_json::from_slice(&body).context("feature flags are not JSON")?;
-    validate(&doc)?;
-    store(&state.pool, app, &doc, None).await?;
-    snapshot.reload(&state.pool, app).await?;
-    Ok(())
+    Some(format!("{dir}/{app}.json"))
 }
 
-#[cfg(test)]
-mod application_tests {
-    use super::*;
-
-    #[test]
-    fn sdk_app_keys_and_enabled_variants_are_independent() {
-        let snapshot = Snapshot::empty();
-        assert!(!snapshot.enabled("dapps", "communities_ai_compliance"));
-        *snapshot.doc.write() = Arc::new(json!({
-            "flags": {
-                "communities_ai_compliance": true,
-                "explorer-communities_ai_compliance": true,
-                "dapps-communities_ai_compliance": false,
-                "dapps-communities_global_moderators": true
-            },
-            "variants": {"dapps-communities_global_moderators": {
-                "payload": {"value": " 0xAbC,\r\n0xDeF, ,"}
-            }}
-        }));
-        assert!(!snapshot.enabled("dapps", "communities_ai_compliance"));
-        assert_eq!(
-            snapshot.variant_values("dapps", "communities_global_moderators"),
-            Some(vec!["0xabc".into(), "0xdef".into(), "".into(), "".into()])
-        );
-        assert!(
-            snapshot
-                .variant_values("explorer", "communities_global_moderators")
-                .is_none()
-        );
-        *snapshot.doc.write() = Arc::new(json!({"flags": {}, "variants": {
-            "dapps-communities_global_moderators": {"payload": {"value": "0xabc"}}
-        }}));
-        assert!(
-            snapshot
-                .variant_values("dapps", "communities_global_moderators")
-                .is_none()
-        );
-    }
-}
-
-/// One pass: the document with the referer strategy header, validated and
-/// stored as received; `If-None-Match` from the stored etag makes an
-/// unchanged upstream a 304 that only refreshes `fetched_at`.
-pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
-    mirror::run(&state.pool, MIRROR, ctx, || async {
-        let app = state.settings.feature_flags_app.as_str();
-        let url = state.settings.sources.feature_flags.as_str();
-        let stored: Option<(Option<String>,)> =
-            sqlx::query_as("SELECT etag FROM explore_api.feature_flags WHERE app = $1")
-                .bind(app)
-                .fetch_optional(&state.pool)
-                .await
-                .context("reading the stored feature flags etag")?;
-        let etag = stored.and_then(|(e,)| e);
-        let mut headers: Vec<(&str, &str)> = vec![
-            ("referer", "https://decentraland.org"),
-            ("x-debug", "false"),
-        ];
-        if let Some(etag) = etag.as_deref() {
-            headers.push(("if-none-match", etag));
-        }
-        let fetched = mirror::fetch(
-            &state.http,
-            &state.settings,
-            reqwest::Method::GET,
-            url,
-            None,
-            &headers,
-            BODY_CAP,
-        )
-        .await?;
-        if fetched.status == reqwest::StatusCode::NOT_MODIFIED {
-            sqlx::query("UPDATE explore_api.feature_flags SET fetched_at = timezone('UTC', now()) WHERE app = $1")
-                .bind(app)
-                .execute(&state.pool)
-                .await
-                .context("touching the feature flags row")?;
-        } else {
-            let doc: Value = serde_json::from_slice(&fetched.body)
-                .with_context(|| format!("{}: body is not JSON", mirror::shown(url)))?;
-            validate(&doc).with_context(|| format!("{}: not a flags document", mirror::shown(url)))?;
-            store(&state.pool, app, &doc, fetched.etag.as_deref())
-                .await
-                .context("storing explore_api.feature_flags")?;
-        }
-        state
-            .flags
-            .reload(&state.pool, app)
-            .await
-            .context("reloading the feature flags")?;
-        let doc = state.flags.document();
-        let count = |key: &str| doc.get(key).and_then(Value::as_object).map_or(0, |o| o.len()) as i64;
-        Ok(mirror::PassOutcome {
-            items: count("flags") + count("variants"),
-            cursor: fetched.etag.or(etag),
-        })
-    })
-    .await
+pub(super) fn count_entries(doc: &Value) -> i64 {
+    let count = |key: &str| {
+        doc.get(key)
+            .and_then(Value::as_object)
+            .map_or(0, |o| crate::casts::len_i64(o.len()))
+    };
+    count("flags") + count("variants")
 }
 
 pub fn routes() -> Router<Shared> {
@@ -346,4 +200,29 @@ async fn get_flag(State(state): State<Shared>, Path(name): Path<String>) -> Resp
         Json(json!({ "error": "flag_not_found", "name": name })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BUILDER_APP, sibling_document};
+
+    #[test]
+    fn the_builder_document_sits_beside_the_explorer_one() {
+        assert_eq!(
+            sibling_document(
+                "https://feature-flags.decentraland.org/explorer.json",
+                BUILDER_APP
+            ),
+            Some("https://feature-flags.decentraland.org/builder.json".into())
+        );
+        assert_eq!(
+            sibling_document("http://127.0.0.1:9/flags/explorer.json", BUILDER_APP),
+            Some("http://127.0.0.1:9/flags/builder.json".into())
+        );
+        assert_eq!(sibling_document("explorer.json", BUILDER_APP), None);
+        assert_eq!(
+            sibling_document("https://x.example/flags", BUILDER_APP),
+            None
+        );
+    }
 }

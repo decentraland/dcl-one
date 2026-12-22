@@ -1,5 +1,10 @@
+#![forbid(unsafe_code)]
+
 pub mod avatar_movement;
-pub mod camera;
+mod camera;
+mod camera_collision;
+mod camera_look;
+mod camera_zoom;
 mod debug_panel;
 pub mod point_at;
 
@@ -10,12 +15,15 @@ use camera::update_cursor_lock;
 use common::{
     sets::{PostUpdateSets, SceneSets},
     structs::{
-        CursorLocks, EngineMovementControl, PlayerModifiers, PrimaryCamera, PrimaryUser,
-        PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
+        CursorLocks, EngineMovementControl, HidePlayerAvatar, PhotoMode, PlayerModifiers,
+        PrimaryCamera, PrimaryUser, PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
     },
 };
 use console::DoAddConsoleCommand;
-use scene_runner::{update_scene::pointer_lock::update_pointer_lock, OutOfWorld};
+use scene_runner::{
+    update_scene::pointer_lock::update_pointer_lock,
+    update_world::mesh_collider::PlayerCollisionToggled, OutOfWorld,
+};
 
 use crate::avatar_movement::AvatarMovementPlugin;
 use crate::point_at::PointAtPlugin;
@@ -30,7 +38,7 @@ pub struct UserInputPlugin;
 impl Plugin for UserInputPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((AvatarMovementPlugin, PointAtPlugin));
-        debug_panel::register(app);
+        app.add_plugins(debug_panel::InputDebugPanelPlugin);
         app.add_systems(
             Update,
             update_camera
@@ -47,17 +55,26 @@ impl Plugin for UserInputPlugin {
             )
                 .chain(),
         );
+        app.add_event::<PlayerCollisionToggled>();
+        app.add_systems(PostUpdate, camera_collision::tag_camera_obstacle_meshes);
         app.init_resource::<EngineMovementControl>()
-            .init_resource::<CursorLocks>();
+            .init_resource::<CursorLocks>()
+            .init_resource::<camera_collision::CameraCollision>();
+        require_camera_state(app);
         app.add_preview_console_command::<NoClipCommand, _>(no_clip);
         app.add_preview_console_command::<SpeedCommand, _>(speed_cmd);
         app.add_preview_console_command::<JumpCommand, _>(jump_cmd);
     }
 }
 
-#[allow(clippy::type_complexity)]
+fn require_camera_state(app: &mut App) {
+    app.register_required_components::<PrimaryCamera, camera_zoom::CameraZoom>()
+        .register_required_components::<PrimaryCamera, camera_look::LookAxes>()
+        .register_required_components::<PrimaryCamera, camera_collision::CameraCollisionState>();
+}
+
 fn manage_player_visibility(
-    camera: Query<&GlobalTransform, With<PrimaryCamera>>,
+    camera: Query<(&GlobalTransform, Has<PhotoMode>), With<PrimaryCamera>>,
     mut player: Query<
         (
             &GlobalTransform,
@@ -65,15 +82,18 @@ fn manage_player_visibility(
             &mut Propagate<RenderLayers>,
             Has<OutOfWorld>,
             &PlayerModifiers,
+            Has<HidePlayerAvatar>,
         ),
         With<PrimaryUser>,
     >,
 ) {
-    if let (Ok(cam_transform), Ok((player_transform, mut vis, mut layers, is_oow, modifiers))) =
-        (camera.single(), player.single_mut())
+    if let (
+        Ok((cam_transform, photo_mode)),
+        Ok((player_transform, mut vis, mut layers, is_oow, modifiers, debug_hidden)),
+    ) = (camera.single(), player.single_mut())
     {
         #[allow(clippy::collapsible_else_if)]
-        if is_oow || modifiers.hide {
+        if is_oow || modifiers.hide || debug_hidden {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }
@@ -84,12 +104,14 @@ fn manage_player_visibility(
             }
         }
 
-        let distance =
-            (cam_transform.translation() - player_transform.translation() - Vec3::Y * 1.81)
-                .length();
+        let distance = (cam_transform.translation()
+            - player_transform.translation()
+            - Vec3::Y * camera_zoom::FOCUS_HEIGHT)
+            .length();
 
+        // the photo camera may pass through the head; the avatar stays whole for the photo
         #[allow(clippy::collapsible_else_if)]
-        if distance < 0.5 {
+        if distance < 0.5 && !photo_mode {
             layers.0 = layers
                 .0
                 .clone()
@@ -142,13 +164,16 @@ pub(crate) fn speed_cmd(
     mut user: Query<&mut PrimaryUser>,
 ) {
     if let Some(Ok(command)) = input.take() {
-        let mut user = user.single_mut().unwrap();
+        let Ok(mut user) = user.single_mut() else {
+            input.reply_failed("player not found");
+            return;
+        };
         user.run_speed = command.run;
         user.walk_speed = command.walk;
         user.jog_speed = command.jog;
         input.reply_ok(format!(
             "run speed: {}, jog speed: {}, walk speed: {}",
-            command.run, command.walk, command.jog
+            command.run, command.jog, command.walk
         ));
     }
 }
@@ -163,12 +188,53 @@ pub(crate) struct JumpCommand {
 
 pub(crate) fn jump_cmd(mut input: ConsoleCommand<JumpCommand>, mut user: Query<&mut PrimaryUser>) {
     if let Some(Ok(command)) = input.take() {
-        let mut user = user.single_mut().unwrap();
+        let Ok(mut user) = user.single_mut() else {
+            input.reply_failed("player not found");
+            return;
+        };
         user.jump_height = command.jump_height;
         user.run_jump_height = command.run_jump_height;
         input.reply_ok(format!(
             "jump height: {}, running jump height: {}",
             command.jump_height, command.run_jump_height
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    /// A debug tool's hide keeps the player's avatar hidden while the player's visibility is set
+    /// every frame, and the avatar shows again once the hide is gone.
+    #[test]
+    fn a_debug_hidden_avatar_stays_hidden() {
+        let mut world = World::new();
+        world.spawn((
+            PrimaryCamera::default(),
+            GlobalTransform::from_xyz(0.0, 2.0, 5.0),
+        ));
+        let player = world
+            .spawn((
+                PrimaryUser::default(),
+                GlobalTransform::default(),
+                Visibility::Inherited,
+                Propagate(RenderLayers::default()),
+                PlayerModifiers::default(),
+                HidePlayerAvatar,
+            ))
+            .id();
+        for _ in 0..2 {
+            world.run_system_once(manage_player_visibility).unwrap();
+            assert_eq!(world.get::<Visibility>(player), Some(&Visibility::Hidden));
+        }
+        world.entity_mut(player).remove::<HidePlayerAvatar>();
+        world.run_system_once(manage_player_visibility).unwrap();
+        assert_eq!(
+            world.get::<Visibility>(player),
+            Some(&Visibility::Inherited)
+        );
     }
 }

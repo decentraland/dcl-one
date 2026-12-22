@@ -1,7 +1,6 @@
 //! The connector's side of the island feed. Over `serve`'s one NATS link, the gatekeeper's
 //! (`gatekeeper::bus`, core NATS, no JetStream or durable consumer acknowledgement), inbound
-//! carries the topology and service-discovery snapshots the stats surface serves
-//! ([`dispatch`]) and outbound its realm owners' control positions ([`Outbox`]).
+//! validates the island and discovery messages ([`dispatch`]) and outbound its realm owners' control positions ([`Outbox`]).
 //!
 //! The island subscriber lives in the same process, so the rest is calls: it hands each minted
 //! assignment to the sockets ([`IslandSockets`], [`route_island`]), and the connector announces
@@ -23,7 +22,7 @@ use crate::archipelago::state::{AppState, AppStateInner};
 use crate::gatekeeper::admission::cluster::sockets::{IslandDelivery, IslandSockets};
 use crate::gatekeeper::bus::{NatsBus, NatsHandler, NatsSubscription, PublishOutcome};
 use crate::jobs::Jobs;
-use crate::protocol::archipelago::archipelago::{IslandChangedMessage, ServiceDiscoveryMessage};
+use crate::protocol::archipelago::archipelago::IslandChangedMessage;
 use crate::protocol::bus::BusError;
 use crate::protocol::bus::control_position::{
     ControlPosition, SUBJECT as CONTROL_POSITION_SUBJECT,
@@ -31,10 +30,12 @@ use crate::protocol::bus::control_position::{
 use crate::protocol::bus::topology::{
     DISCOVERY_SUBJECT, ISLANDS_SUBJECT, decode_discovery, decode_islands,
 };
-use parking_lot::{Mutex, RwLock};
+use parking_lot::Mutex;
 use prost::Message as _;
 use serde::Serialize;
 use std::sync::Arc;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -49,11 +50,6 @@ const RECONCILE_PACING: Duration = Duration::from_millis(10);
 const READINESS_POLL: Duration = Duration::from_millis(100);
 
 pub const SUBSCRIPTIONS: [&str; 2] = [ISLANDS_SUBJECT, DISCOVERY_SUBJECT];
-
-/// How long a service discovery heartbeat stands before the core reads as unhealthy. Absolute
-/// delta on purpose: the timestamp is stamped on the publisher's host, so forward clock skew must
-/// not read as fresh.
-pub const DISCOVERY_FRESHNESS_MS: i64 = 90_000;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct IslandReport {
@@ -77,6 +73,10 @@ pub fn decode_islands_report(data: &[u8]) -> Result<Vec<IslandReport>, BusError>
                 peers: island.peers,
                 max_peers: island.max_peers,
                 center: [center.x, center.y, center.z],
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "an island radius is metres across the map; f32 is its wire type"
+                )]
                 radius: island.radius as f32,
             })
         })
@@ -87,8 +87,8 @@ pub fn decode_islands_report(data: &[u8]) -> Result<Vec<IslandReport>, BusError>
 pub enum Routed {
     /// Accepted by the socket mailbox, not a WebSocket write or a client receipt.
     Delivered,
-    /// Replaced a pending absolute assignment; arrival order is not a source revision.
-    Coalesced,
+    /// No output credit was available; this assignment was not accepted.
+    Full,
     TooLarge,
     NoSessionSocket,
     NoSocket,
@@ -98,66 +98,43 @@ pub enum Routed {
     Ignored,
 }
 
-/// The latest topology and service-discovery snapshots the feed carried, and the counters that
-/// tell a silent feed apart from one whose assignments reach no socket.
+/// Social online status and delivery counters; the population lives in Pulse.
 #[derive(Default)]
 pub struct FeedCache {
-    /// Shared complete-wallet view; fed by this existing subscription on every replica.
+    /// Who is online, answered from the population view (`comms::population`).
     pub topology: Arc<crate::topology::Topology>,
-    islands: RwLock<Vec<IslandReport>>,
-    discovery: RwLock<Option<ServiceDiscoveryMessage>>,
     delivered: AtomicU64,
     no_session_socket: AtomicU64,
     deduplicated: AtomicU64,
     undecodable: AtomicU64,
-    coalesced: AtomicU64,
+    assignment_full: AtomicU64,
     assignment_oversized: AtomicU64,
     socket_write_timeout: AtomicU64,
+    dropped_close: AtomicU64,
     socket_assignments_written: AtomicU64,
+    #[cfg(any(test, feature = "test-support"))]
+    restoration_complete: AtomicBool,
+    #[cfg(any(test, feature = "test-support"))]
+    link_observed: AtomicBool,
 }
 
 impl FeedCache {
-    pub fn islands(&self) -> Vec<IslandReport> {
-        self.islands.read().clone()
+    /// A cache whose online status reads `population`.
+    pub fn new(population: Arc<crate::population::View>) -> Self {
+        Self {
+            topology: Arc::new(crate::topology::Topology::new(population)),
+            ..Self::default()
+        }
     }
 
-    pub fn island(&self, id: &str) -> Option<IslandReport> {
-        self.islands
-            .read()
-            .iter()
-            .find(|island| island.id == id)
-            .cloned()
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn restoration_complete(&self) -> bool {
+        self.restoration_complete.load(Ordering::Acquire)
     }
 
-    pub fn islands_count(&self) -> usize {
-        self.islands.read().len()
-    }
-
-    pub fn on_islands(&self, islands: Vec<IslandReport>) {
-        *self.islands.write() = islands;
-    }
-
-    pub fn on_discovery(&self, message: ServiceDiscoveryMessage) {
-        *self.discovery.write() = Some(message);
-    }
-
-    pub fn is_core_healthy(&self, now_ms: i64) -> bool {
-        self.discovery
-            .read()
-            .as_ref()
-            .and_then(|m| m.status.as_ref())
-            .is_some_and(|status| {
-                (now_ms - status.current_time as i64).abs() < DISCOVERY_FRESHNESS_MS
-            })
-    }
-
-    pub fn core_user_count(&self) -> u32 {
-        self.discovery
-            .read()
-            .as_ref()
-            .and_then(|m| m.status.as_ref())
-            .map(|status| status.user_count)
-            .unwrap_or(0)
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn link_observed(&self) -> bool {
+        self.link_observed.load(Ordering::Acquire)
     }
 
     pub fn delivered_count(&self) -> u64 {
@@ -183,12 +160,24 @@ impl FeedCache {
         self.undecodable.load(Ordering::Relaxed)
     }
 
+    /// Retained for health-response compatibility; accepted assignments are never coalesced.
     pub fn coalesced_count(&self) -> u64 {
-        self.coalesced.load(Ordering::Relaxed)
+        0
+    }
+
+    pub fn assignment_full_count(&self) -> u64 {
+        self.assignment_full.load(Ordering::Relaxed)
     }
 
     pub fn assignment_oversized_count(&self) -> u64 {
         self.assignment_oversized.load(Ordering::Relaxed)
+    }
+
+    pub fn dropped_close_count(&self) -> u64 {
+        self.dropped_close.load(Ordering::Relaxed)
+    }
+    pub(crate) fn on_dropped_close(&self) {
+        self.dropped_close.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn socket_write_timeout_count(&self) -> u64 {
@@ -213,23 +202,12 @@ impl FeedCache {
 /// payload costs its own message and nothing else.
 pub fn dispatch(state: &AppState, subject: &str, data: &[u8]) -> Routed {
     match subject {
-        ISLANDS_SUBJECT => match state
-            .feed
-            .topology
-            .receive(data)
-            .and_then(|_| decode_islands_report(data))
-        {
-            Ok(islands) => {
-                state.feed.on_islands(islands);
-                Routed::Topology
-            }
+        ISLANDS_SUBJECT => match decode_islands_report(data) {
+            Ok(_) => Routed::Topology,
             Err(e) => undecodable(state, subject, &e),
         },
         DISCOVERY_SUBJECT => match decode_discovery(data) {
-            Ok(message) => {
-                state.feed.on_discovery(message);
-                Routed::Discovery
-            }
+            Ok(_) => Routed::Discovery,
             Err(e) => undecodable(state, subject, &e),
         },
         _ => Routed::Ignored,
@@ -243,9 +221,26 @@ fn undecodable(state: &AppState, subject: &str, error: &BusError) -> Routed {
 }
 
 /// The island subscriber's hand-off: every assignment it mints reaches the connector's sockets
-/// through this call. Queued or coalesced into a socket's mailbox is a delivery; no socket of
+/// through this call. Accepted into a socket's bounded mailbox is a local delivery; no socket of
 /// that wallet (or session) here, a closed one or an oversized assignment is not.
 impl IslandSockets for AppStateInner {
+    fn selected_transport_is_current(
+        &self,
+        snapshot: &crate::protocol::pulse::decentraland::pulse::PeerClusterSnapshot,
+    ) -> bool {
+        use crate::gatekeeper::admission::cluster::fence::SelectedRoomOrigin;
+        let origin = SelectedRoomOrigin::from_wire(snapshot.selected_origin);
+        origin == SelectedRoomOrigin::Native
+            || (origin == SelectedRoomOrigin::LegacyIntentV2
+                && snapshot.selected_identity.is_some_and(|epoch| {
+                    self.registry.selected_legacy_is_current(
+                        &snapshot.wallet,
+                        &snapshot.session,
+                        epoch,
+                    )
+                }))
+    }
+
     fn deliver_island(
         &self,
         wallet: &str,
@@ -261,7 +256,7 @@ impl IslandSockets for AppStateInner {
             assignment,
             pulse_admission.cloned(),
         ) {
-            Routed::Delivered | Routed::Coalesced => IslandDelivery::Delivered,
+            Routed::Delivered => IslandDelivery::Delivered,
             _ => IslandDelivery::Undelivered,
         }
     }
@@ -317,9 +312,9 @@ fn deliver(
     }
     let outcome = match link.send_assignment(&data, pulse_admission) {
         AssignmentSend::Queued => Routed::Delivered,
-        AssignmentSend::Coalesced => {
-            state.feed.coalesced.fetch_add(1, Ordering::Relaxed);
-            Routed::Coalesced
+        AssignmentSend::Full => {
+            state.feed.assignment_full.fetch_add(1, Ordering::Relaxed);
+            return Routed::Full;
         }
         AssignmentSend::TooLarge => {
             state
@@ -330,14 +325,28 @@ fn deliver(
         }
         AssignmentSend::Closed => return Routed::NoSocket,
     };
-    state.peers.set_island(address, &assignment.island_id);
+    if !state.registry.with_session_link(address, link, || {
+        state.enforcement.set_island(address, &assignment.island_id)
+    }) {
+        return Routed::NoSocket;
+    }
     state.feed.delivered.fetch_add(1, Ordering::Relaxed);
     outcome
 }
 
 pub struct ControlPositionAnnouncement {
     payload: Vec<u8>,
-    permit: ControlPositionPermit,
+    permit: Option<ControlPositionPermit>,
+    subject: &'static str,
+    legacy: Option<LegacyAnnouncement>,
+}
+
+struct LegacyAnnouncement {
+    address: String,
+    session: String,
+    link_id: u64,
+    epoch: u64,
+    close: bool,
 }
 
 impl ControlPositionAnnouncement {
@@ -348,7 +357,26 @@ impl ControlPositionAnnouncement {
         }
         Some(Self {
             payload: record.encode()?,
-            permit,
+            permit: Some(permit),
+            subject: CONTROL_POSITION_SUBJECT,
+            legacy: None,
+        })
+    }
+    pub(crate) fn legacy(
+        record: crate::protocol::bus::control_position::LegacyRoomIntent,
+        link_id: u64,
+    ) -> Option<Self> {
+        Some(Self {
+            payload: record.encode()?,
+            permit: None,
+            subject: crate::protocol::bus::control_position::LegacyRoomIntent::SUBJECT,
+            legacy: Some(LegacyAnnouncement {
+                address: record.wallet,
+                session: record.session,
+                link_id,
+                epoch: record.candidate_epoch,
+                close: record.position.is_none(),
+            }),
         })
     }
 }
@@ -385,9 +413,9 @@ impl Outbox {
         true
     }
 
-    /// Whether the link is configured and ready, a broker round trip confirmed on its current
-    /// connection: what a position needs to be queued, what the reconciliation cycle needs to
-    /// announce, and what `/stats/health` reports as `feed_connected`.
+    /// A broker round trip on the current connection confirms readiness.
+    /// `/stats/health` reports this as `feed_connected` on every replica.
+    /// Only connector candidates keep a position queue open for publication.
     pub fn is_linked(&self) -> bool {
         self.bus.is_enabled() && self.bus.is_ready()
     }
@@ -411,17 +439,16 @@ impl Outbox {
     }
 }
 
-/// Registers the feed's subscriptions on the gatekeeper's link, dials it (the island subscriber
-/// dials it too; connecting is idempotent) and spawns `archipelago-feed`, the job that owns the
-/// subscriptions, drains the outbox and runs the reconciliation cycle. Without a configured link
-/// nothing is subscribed and no job runs, which is byte-identical to not wiring the feed at all.
-pub(crate) fn start(state: &AppState, jobs: &Jobs) -> bool {
+/// Every configured replica subscribes to diagnostics and connects the shared link.
+/// Only connector candidates run `archipelago-feed` to publish positions and reconcile
+/// sessions. Taking the receiver starts the feed at most once on either role.
+pub(crate) fn start(state: &AppState, jobs: &Jobs) {
     let bus = Arc::clone(&state.gatekeeper.bus);
     if !bus.is_enabled() {
-        return false;
+        return;
     }
     let Some(rx) = state.outbox.rx.lock().take() else {
-        return false;
+        return;
     };
     let feed = Arc::downgrade(state);
     let handler: NatsHandler = Arc::new(move |subject: &str, payload: &[u8]| {
@@ -434,16 +461,33 @@ pub(crate) fn start(state: &AppState, jobs: &Jobs) -> bool {
         .map(|subject| bus.subscribe(subject, None, Arc::clone(&handler)))
         .collect();
     bus.connect();
+    if !state.primary {
+        // This process never accepts sockets. Reject any accidental enqueue while
+        // keeping the diagnostic subscriptions until connector shutdown.
+        drop(rx);
+        *state.diagnostic_subscriptions.lock() = subscriptions;
+        return;
+    }
     let state = Arc::clone(state);
     jobs.spawn("archipelago-feed", move |ctx| async move {
         tokio::select! {
             _ = run(&state, rx) => {}
+            _ = run_legacy_producer(&state) => {}
             _ = ctx.cancel.cancelled() => {}
         }
         drop(subscriptions);
         Ok(())
     });
-    true
+}
+
+async fn run_legacy_producer(state: &AppState) {
+    let mut producer = crate::archipelago::ws::control_position::LegacyProducer::default();
+    let mut positions = tokio::time::interval(Duration::from_millis(500));
+    positions.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        positions.tick().await;
+        producer.publish_current(state).await;
+    }
 }
 
 /// Drains the outbox one publish at a time and runs the reconciliation cycle, until the job is
@@ -463,6 +507,14 @@ async fn run(state: &AppState, mut rx: mpsc::Receiver<ControlPositionAnnouncemen
     let mut reconcile = tokio::time::interval(RECONCILE_INTERVAL);
     reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            state
+                .feed
+                .restoration_complete
+                .store(linked && pending.restoration_complete(), Ordering::Release);
+            state.feed.link_observed.store(linked, Ordering::Release);
+        }
         tokio::select! {
             _ = readiness.tick() => {
                 sample(state, &mut linked, &mut pending);
@@ -475,7 +527,7 @@ async fn run(state: &AppState, mut rx: mpsc::Receiver<ControlPositionAnnouncemen
             announcement = rx.recv() => {
                 let Some(announcement) = announcement else { return };
                 if !control_position_announcement_is_current(&state.registry, &announcement)
-                    || bus.publish(CONTROL_POSITION_SUBJECT, announcement.payload).await
+                    || bus.publish(announcement.subject, announcement.payload).await
                         != PublishOutcome::Submitted
                 {
                     state.outbox.drop_one();
@@ -516,8 +568,18 @@ fn control_position_announcement_is_current(
     registry: &PeersRegistry,
     announcement: &ControlPositionAnnouncement,
 ) -> bool {
-    announcement.permit.is_close()
-        || registry.control_position_permit_is_current(&announcement.permit)
+    if let Some(legacy) = &announcement.legacy {
+        return legacy.close
+            || registry.legacy_candidate_is_current(
+                &legacy.address,
+                &legacy.session,
+                legacy.link_id,
+                legacy.epoch,
+            );
+    }
+    announcement.permit.as_ref().is_some_and(|permit| {
+        permit.is_close() || registry.control_position_permit_is_current(permit)
+    })
 }
 
 #[cfg(test)]
@@ -525,11 +587,13 @@ mod tests {
     use super::*;
     use crate::archipelago::config::Settings;
     use crate::archipelago::registry::{PeerLink, SocketEvents};
-    use crate::archipelago::test_support::{state_on, state_over, state_with_island_feed};
+    use crate::archipelago::test_support::{
+        state_for_role, state_on, state_over, state_with_island_feed,
+    };
     use crate::gatekeeper::bus::{InProcessBus, RequestError};
     use crate::protocol::archipelago::Position;
     use crate::protocol::archipelago::archipelago::{
-        IslandData, IslandStatusMessage, ServiceStatus,
+        IslandData, IslandStatusMessage, ServiceDiscoveryMessage, ServiceStatus,
     };
     use crate::protocol::bus::cluster::ClusterLookup;
     use crate::protocol::pulse::decentraland::pulse::PeerClusterSnapshot;
@@ -586,31 +650,11 @@ mod tests {
         assert_eq!(report[0].radius, 8.0);
     }
 
-    #[test]
-    fn the_core_is_healthy_only_while_its_heartbeat_is_fresh() {
-        let cache = FeedCache::default();
-        assert!(!cache.is_core_healthy(1_000_000));
-        assert_eq!(cache.core_user_count(), 0);
-
-        let message = ServiceDiscoveryMessage::decode(status_message(1_000_000, 42).as_slice())
-            .expect("decodes");
-        cache.on_discovery(message);
-        assert!(cache.is_core_healthy(1_000_000));
-        assert!(cache.is_core_healthy(1_000_000 + DISCOVERY_FRESHNESS_MS - 1));
-        assert!(!cache.is_core_healthy(1_000_000 + DISCOVERY_FRESHNESS_MS));
-        assert!(
-            !cache.is_core_healthy(1_000_000 - DISCOVERY_FRESHNESS_MS),
-            "a heartbeat from the future is not fresh either"
-        );
-        assert_eq!(cache.core_user_count(), 42);
-    }
-
-    /// The gatekeeper's link as an in-process bus that also records every subscription asked of
-    /// it, with its queue group.
     #[derive(Default)]
     struct Recorded {
         bus: InProcessBus,
         subscribed: Mutex<Vec<(String, Option<String>)>>,
+        connects: AtomicU64,
     }
 
     #[async_trait::async_trait]
@@ -627,7 +671,9 @@ mod tests {
             self.bus.is_ready()
         }
 
-        fn connect(&self) {}
+        fn connect(&self) {
+            self.connects.fetch_add(1, Ordering::Relaxed);
+        }
 
         fn subscribe(
             &self,
@@ -650,29 +696,151 @@ mod tests {
         }
     }
 
-    /// On the gatekeeper's link the connector takes the two topology snapshots, every replica a
-    /// copy (no queue group), and nothing else: no island assignment and no connect cross it.
-    #[tokio::test]
-    async fn the_connector_subscribes_to_the_topology_snapshots_alone() {
-        let bus = Arc::new(Recorded::default());
-        let _state = state_over(Settings::for_tests(), bus.clone()).await;
+    /// The link connects once, with one subscription each for statistics, islands and discovery.
+    fn assert_one_feed(bus: &Recorded) {
+        assert_eq!(bus.connects.load(Ordering::Relaxed), 1);
         assert_eq!(
             *bus.subscribed.lock(),
             vec![
+                (
+                    crate::protocol::bus::statistics::SNAPSHOTS_SUBJECT.to_owned(),
+                    None
+                ),
                 (ISLANDS_SUBJECT.to_owned(), None),
                 (DISCOVERY_SUBJECT.to_owned(), None)
             ]
         );
     }
 
+    #[tokio::test]
+    async fn subscriptions_do_not_keep_a_replica_alive_on_early_drop() {
+        let bus = Arc::new(InProcessBus::new());
+        let jobs = Jobs::new();
+        let state = state_for_role(bus.clone(), false, &jobs).await;
+        let connector = Arc::downgrade(&state);
+        let reader = Arc::downgrade(&state.statistics);
+        drop(state);
+        assert!(connector.upgrade().is_none());
+        assert!(reader.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn replica_keeps_diagnostics_until_shutdown_and_closes_the_outbox() {
+        let jobs = Jobs::new();
+        let bus = Arc::new(Recorded::default());
+        bus.bus.set_connected(false);
+        let state = state_for_role(bus.clone(), false, &jobs).await;
+        assert_one_feed(&bus);
+        start(&state, &jobs);
+        assert_one_feed(&bus);
+        assert_eq!(
+            get_json(&state, "/stats/health").await["feed_connected"],
+            false
+        );
+
+        bus.bus.set_connected(true);
+        bus.bus.inject(ISLANDS_SUBJECT, &islands_message());
+        bus.bus.inject(DISCOVERY_SUBJECT, &status_message(1, 9));
+        let health = get_json(&state, "/stats/health").await;
+        assert_eq!(health["feed_connected"], true);
+        assert_eq!(health["feed_undecodable"], 0);
+        assert_eq!(health["feed_publish_dropped"], 0);
+        assert!(health["peers_total"].is_null());
+        bus.bus.inject(ISLANDS_SUBJECT, &[0xff]);
+        assert_eq!(state.feed.undecodable_count(), 1);
+        bus.bus.set_connected(false);
+        assert!(!state.outbox.is_linked());
+        bus.bus.set_connected(true);
+        bus.bus.inject(DISCOVERY_SUBJECT, &[0xff]);
+        assert_eq!(
+            get_json(&state, "/stats/health").await["feed_undecodable"],
+            2
+        );
+        assert_one_feed(&bus);
+
+        // Even a valid position must not enter a queue with no consumer.
+        let (_link, _events, permit) = realm_owner(&state.registry);
+        assert!(state.outbox.is_linked());
+        assert!(!state.outbox.publish_control_position(position(&permit, 1)));
+        assert_eq!(state.outbox.queued(), 0);
+        assert_eq!(state.outbox.dropped(), 1);
+        assert!(jobs.report().is_empty());
+
+        crate::archipelago::shutdown(&state).await;
+        for subject in SUBSCRIPTIONS {
+            bus.bus.inject(subject, &[0xff]);
+        }
+        assert_eq!(state.feed.undecodable_count(), 2);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+        let connector = Arc::downgrade(&state);
+        let link = Arc::downgrade(&bus);
+        drop(state);
+        assert!(connector.upgrade().is_none());
+        drop(bus);
+        assert!(link.upgrade().is_none());
+    }
+
+    /// Exercise local term changes. The `connector_takeover` integration tests cover lease handoff.
     #[tokio::test(start_paused = true)]
-    async fn social_replica_uses_existing_unqueued_subscription_independently_of_primary_mounts() {
+    async fn candidate_publishes_across_connector_terms_on_one_feed() {
+        let bus = Arc::new(Recorded::default());
+        let jobs = Jobs::new();
+        let state = state_for_role(bus.clone(), true, &jobs).await;
+        state.restart.close_term();
+        let feed_started_at = || {
+            let report = jobs.report();
+            assert_eq!(report.len(), 1);
+            assert_eq!(report[0].name, "archipelago-feed");
+            assert_eq!(report[0].state, crate::jobs::JobState::Running);
+            report[0].started_at
+        };
+        let started = feed_started_at();
+        assert_one_feed(&bus);
+        start(&state, &jobs);
+        assert_eq!(feed_started_at(), started);
+        assert_one_feed(&bus);
+        for sequence in 1..=2 {
+            crate::archipelago::begin_term(&state).await;
+            assert!(!state.restart.is_cancelled());
+            let (link, _events, permit) = realm_owner(&state.registry);
+            let announcement = position(&permit, sequence);
+            let payload = announcement.payload.clone();
+            assert!(state.outbox.publish_control_position(announcement));
+            settled(|| state.outbox.queued() == 0).await;
+            assert_eq!(
+                published_on(&bus.bus, CONTROL_POSITION_SUBJECT).last(),
+                Some(&payload)
+            );
+            state.registry.on_v4_peer_disconnected(WALLET, link.id);
+            crate::archipelago::end_term(&state).await;
+            assert!(state.restart.is_cancelled());
+            assert_eq!(feed_started_at(), started);
+            assert_one_feed(&bus);
+            let before = state.feed.undecodable_count();
+            bus.bus.inject(ISLANDS_SUBJECT, &[0xff]);
+            assert_eq!(state.feed.undecodable_count(), before + 1);
+        }
+        assert_eq!(published_on(&bus.bus, CONTROL_POSITION_SUBJECT).len(), 2);
+        crate::archipelago::shutdown(&state).await;
+        let before = state.feed.undecodable_count();
+        bus.bus.inject(DISCOVERY_SUBJECT, &[0xff]);
+        assert_eq!(state.feed.undecodable_count(), before + 1);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+        for subject in SUBSCRIPTIONS {
+            bus.bus.inject(subject, &[0xff]);
+        }
+        assert_eq!(state.feed.undecodable_count(), before + 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn social_online_status_follows_the_statistics_stream_not_the_island_frames() {
+        use crate::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snapshot, frames};
         use crate::protocol::pulse::decentraland::kernel::comms::v3::{
             IslandData, IslandStatusMessage,
         };
         let bus = Arc::new(Recorded::default());
-        let state = state_over(Settings::for_tests(), bus.clone()).await;
-        let _mounts = crate::archipelago::mounts(state.clone(), false);
+        let jobs = Jobs::new();
+        let state = state_for_role(bus.clone(), false, &jobs).await;
         let bytes = IslandStatusMessage {
             data: vec![IslandData {
                 peers: vec![WALLET.into()],
@@ -682,23 +850,43 @@ mod tests {
         .encode_to_vec();
         bus.bus.inject(ISLANDS_SUBJECT, &bytes);
         assert!(
-            state.feed.topology.snapshot().is_online(WALLET),
-            "centerless membership is still social truth"
+            !state.feed.topology.snapshot().is_online(WALLET),
+            "an island frame is not a source of online status"
         );
-        assert_eq!(
-            bus.subscribed
-                .lock()
-                .iter()
-                .filter(|(subject, _)| subject == ISLANDS_SUBJECT)
-                .count(),
-            1
-        );
-        tokio::time::advance(crate::topology::TOPOLOGY_RECEIPT_TTL).await;
-        // Healthy discovery cannot renew stopped topology.
-        bus.bus.inject(
-            DISCOVERY_SUBJECT,
-            &crate::protocol::bus::topology::encode_discovery("pulse", "pin", 1, 1),
-        );
+        assert_one_feed(&bus);
+        let world_wallet = "0x000000000000000000000000000000000000000c";
+        let snapshot = Snapshot {
+            members: [(WALLET, "main"), (world_wallet, "island.dcl.eth")]
+                .into_iter()
+                .map(|(wallet, realm)| Member {
+                    wallet: wallet.into(),
+                    realm: Some(realm.into()),
+                    position: [0.0; 3],
+                    parcel: Some((0, 0)),
+                    updated_ms: 1,
+                })
+                .collect(),
+            taken_at_ms: 1,
+            ..Snapshot::default()
+        };
+        let producer = uuid::Uuid::new_v4();
+        for frame in frames(&snapshot, producer, 1, 64 * 1024).unwrap() {
+            bus.bus.inject(SNAPSHOTS_SUBJECT, &frame);
+        }
+        assert!(state.feed.topology.snapshot().is_online(WALLET));
+        assert!(state.feed.topology.snapshot().is_online(world_wallet));
+        assert_eq!(get_json(&state, "/core-status").await["userCount"], 2);
+        assert_eq!(get_json(&state, "/stats/health").await["peers_total"], 1);
+        let peers = get_json(&state, "/peers").await;
+        assert_eq!(peers["peers"].as_array().unwrap().len(), 1);
+        assert_eq!(peers["peers"][0]["address"], WALLET);
+
+        // The statistics guard belongs to the retained state, independently of diagnostics.
+        crate::archipelago::shutdown(&state).await;
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+        for frame in frames(&Snapshot::default(), producer, 2, 64 * 1024).unwrap() {
+            bus.bus.inject(SNAPSHOTS_SUBJECT, &frame);
+        }
         assert!(!state.feed.topology.snapshot().is_online(WALLET));
     }
 
@@ -758,13 +946,16 @@ mod tests {
 
     #[tokio::test]
     async fn an_unconfigured_link_subscribes_nothing_and_runs_no_job() {
-        let state = state_over(
-            Settings::for_tests(),
-            Arc::new(crate::gatekeeper::bus::DisabledBus),
-        )
-        .await;
-        assert!(state.outbox.rx.lock().is_some(), "no job took the outbox");
-        assert!(!start(&state, &Jobs::new()));
+        for primary in [false, true] {
+            let jobs = Jobs::new();
+            let bus = Arc::new(crate::gatekeeper::bus::DisabledBus);
+            let state = state_for_role(bus, primary, &jobs).await;
+            assert!(state.outbox.rx.lock().is_some(), "no job took the outbox");
+            start(&state, &jobs);
+            assert!(state.outbox.rx.lock().is_some());
+            assert!(!state.outbox.is_linked());
+            assert!(jobs.report().is_empty());
+        }
     }
 
     #[test]
@@ -834,15 +1025,20 @@ mod tests {
     }
 
     async fn get_json(state: &AppState, path: &str) -> serde_json::Value {
-        let response = crate::archipelago::mounts(state.clone(), true)
-            .stats
-            .oneshot(
-                axum::http::Request::get(path)
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let response = crate::archipelago::mounts(
+            state.clone(),
+            state.primary,
+            Default::default(),
+            Arc::new(crate::content::Denylist::default()),
+        )
+        .root
+        .oneshot(
+            axum::http::Request::get(path)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .unwrap();
@@ -854,12 +1050,42 @@ mod tests {
         let (state, bus) = linked().await;
         let now = chrono::Utc::now().timestamp_millis();
         bus.inject(ISLANDS_SUBJECT, &islands_message());
-        bus.inject(DISCOVERY_SUBJECT, &status_message(now as u64, 7));
+        bus.inject(
+            DISCOVERY_SUBJECT,
+            &status_message(u64::try_from(now).unwrap(), 7),
+        );
 
+        // `/core-status` counts the members Pulse published, not the discovery beacon.
+        let members = (0..7)
+            .map(|i| crate::protocol::bus::statistics::Member {
+                wallet: format!("0x{i:040x}").into(),
+                realm: Some("main".into()),
+                position: [0.; 3],
+                parcel: Some((0, 0)),
+                updated_ms: now,
+            })
+            .collect();
+        let snapshot = crate::protocol::bus::statistics::Snapshot {
+            members,
+            // The island lists a Genesis member, so it is public.
+            islands: {
+                let mut message =
+                    IslandStatusMessage::decode(islands_message().as_slice()).unwrap();
+                message.data[0].peers = vec![format!("0x{:040x}", 0)];
+                message.encode_to_vec()
+            },
+            discovery: status_message(u64::try_from(now).unwrap(), 7),
+            ..Default::default()
+        };
+        for frame in
+            crate::protocol::bus::statistics::frames(&snapshot, uuid::Uuid::new_v4(), 1, 65536)
+                .unwrap()
+        {
+            bus.inject(crate::protocol::bus::statistics::SNAPSHOTS_SUBJECT, &frame);
+        }
         let islands = get_json(&state, "/islands").await;
         assert_eq!(islands["islands"].as_array().unwrap().len(), 1);
         assert_eq!(islands["islands"][0]["id"], "island-C1");
-        assert!(state.feed.is_core_healthy(now));
         let core = get_json(&state, "/core-status").await;
         assert_eq!(core["healthy"], true);
         assert_eq!(core["userCount"], 7);
@@ -927,16 +1153,17 @@ mod tests {
         bus.set_connected(false);
         assert_eq!(connected(state).await, false);
 
-        let unconfirmed = state_over(
-            Settings::for_tests(),
-            Arc::new(Unconfirmed(InProcessBus::new())),
-        )
-        .await;
-        assert_eq!(
-            connected(unconfirmed).await,
-            false,
-            "connected is not ready until the broker round trip"
-        );
+        for primary in [false, true] {
+            let jobs = Jobs::new();
+            let bus = Arc::new(Unconfirmed(InProcessBus::new()));
+            let unconfirmed = state_for_role(bus, primary, &jobs).await;
+            assert_eq!(
+                connected(unconfirmed).await,
+                false,
+                "connected is not ready until the broker round trip"
+            );
+            assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+        }
     }
 
     /// The link outlives the connector's job, not its owners: the running job owns the
@@ -949,7 +1176,7 @@ mod tests {
         let state = state_on(Settings::for_tests(), bus.clone(), &jobs).await;
         let (_link, _events, permit) = realm_owner(&state.registry);
         assert!(state.outbox.publish_control_position(position(&permit, 1)));
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        settled(|| state.outbox.queued() == 0).await;
 
         let link = Arc::downgrade(&bus);
         let connector = Arc::downgrade(&state);
@@ -977,7 +1204,7 @@ mod tests {
         state.gatekeeper.announce_session(WALLET, SESSION);
         let (_owner, _owner_events, permit) = realm_owner(&state.registry);
         assert!(state.outbox.publish_control_position(position(&permit, 1)));
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        settled(|| state.outbox.queued() == 0).await;
 
         let subscriber = state.gatekeeper.island_subscriber();
         let gatekeeper = Arc::downgrade(&state.gatekeeper);
@@ -1083,6 +1310,9 @@ mod tests {
                     .cloned()
                     .unwrap_or_else(|| "c1".to_owned());
                 Ok(PeerClusterSnapshot {
+                    selected_origin: 1,
+                    selected_identity: Some(1),
+                    assignment_state: 1,
                     wallet: lookup.wallet,
                     session: lookup.session,
                     cluster_id,
@@ -1215,6 +1445,10 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(11)).await;
         let first = island_in(&mut events).expect("the socket got its first island");
         assert_eq!(first.island_id, "island-c1");
+        // Model the writer consuming every accepted follow-up, including repeats.
+        while let Some(repeated) = island_in(&mut events) {
+            assert_eq!(repeated.island_id, "island-c1");
+        }
         socket.assignment_sent();
 
         // Down from 16 s to 19 s; Pulse moves the wallet to c2 meanwhile, and the cluster change
@@ -1239,7 +1473,10 @@ mod tests {
             "livekit:wss://sfu.invalid?access_token=token-for-island-c2"
         );
         assert_eq!(moved.from_island_id.as_deref(), Some("island-c1"));
-        assert_eq!(state.peers.island_of(MOVED).as_deref(), Some("island-c2"));
+        assert_eq!(
+            state.enforcement.island_of(MOVED).as_deref(),
+            Some("island-c2")
+        );
         assert!(bus.published().is_empty(), "an announce crosses no broker");
         jobs.shutdown(Duration::from_secs(5)).await;
     }
@@ -1318,7 +1555,7 @@ mod tests {
         assert!(newer_events.try_recv().is_err());
         assert_eq!(state.feed.delivered_count(), 1);
         assert_eq!(
-            state.peers.island_of(WALLET).as_deref(),
+            state.enforcement.island_of(WALLET).as_deref(),
             Some("island-session")
         );
 

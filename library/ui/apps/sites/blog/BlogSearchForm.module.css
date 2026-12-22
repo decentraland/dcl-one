@@ -1,0 +1,118 @@
+.form {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-12);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.field {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--dcl-space-8);
+  min-width: 0;
+  border-radius: var(--dcl-radius-full);
+  color: var(--dcl-neutrals-gray);
+}
+
+.outline .field {
+  padding: 11px var(--dcl-space-16);
+  border: 1px solid var(--dcl-border-default);
+}
+
+.field:focus-within {
+  outline: 2px solid var(--dcl-text-primary);
+  outline-offset: 2px;
+}
+
+.icon {
+  flex: none;
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dcl-text-primary);
+  font: inherit;
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 26px;
+  letter-spacing: -0.2px;
+}
+
+.input::placeholder {
+  color: var(--dcl-neutrals-gray);
+  opacity: 1;
+}
+
+.input:focus {
+  outline: none;
+}
+
+.bar {
+  width: min(480px, 38vw);
+}
+
+.preview {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 10px);
+  right: 0;
+  width: 100%;
+  box-sizing: border-box;
+  max-height: min(75dvh, 600px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--dcl-space-8);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-bg-surface-overlay);
+  backdrop-filter: blur(12.5px);
+  box-shadow: 0 4px 8px var(--dcl-transparencies-black-40);
+}
+
+.results:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dcl-space-4);
+}
+
+.status {
+  padding: var(--dcl-space-12);
+  text-align: center;
+  color: var(--dcl-text-secondary);
+}
+
+.option {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+.more {
+  padding: var(--dcl-space-12) var(--dcl-space-8);
+  box-shadow: inset 0 1px 0 var(--dcl-border-subtle);
+  text-align: center;
+  color: var(--dcl-action-primary);
+}
+
+.more:hover,
+.more[aria-selected='true'] {
+  background: var(--dcl-bg-hover);
+}
+
+@media (forced-colors: active) {
+  .option[aria-selected='true'] {
+    outline: 2px solid Highlight;
+  }
+}

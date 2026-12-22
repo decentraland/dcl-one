@@ -1,0 +1,198 @@
+/* from: marketplace@3bf3662f:webapp/src/components/SettingsPage/SettingsPage.css,
+         webapp/src/components/SettingsPage/Authorization/Authorization.css;
+         ui@8a63476:src/components/Page (the Container it sits in: semantic's 1127/933/723px widths)
+   Marketplace UI: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd.
+   The Marketplace settings page on the Shop's purple field. Scoped to the Shop frame. */
+
+.shop-chrome .shop-settings,
+.shop-settings {
+  --shop-settings-muted: #a09ba8;
+  --shop-settings-primary: #ff2d55;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1127px;
+  margin: 0 auto;
+  padding: 14px 0 48px;
+  font-family: var(--shop-sans, inherit);
+  color: var(--shop-soft-white, #fcfcfc);
+}
+
+.shop-settings.shop-settings--signed-out {
+  max-width: none;
+  padding: 0;
+}
+
+.shop-settings__row {
+  display: flex;
+  padding: 14px 0;
+  margin-bottom: 70px;
+}
+
+.shop-settings__label {
+  flex: 0 0 25%;
+  box-sizing: border-box;
+  padding: 0 14px;
+  color: var(--shop-settings-muted);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4285em;
+  text-transform: uppercase;
+}
+
+.shop-settings__value {
+  flex: 0 0 75%;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 0 14px;
+}
+
+.shop-settings__address-row {
+  display: flow-root;
+}
+
+.shop-settings__blockie {
+  float: left;
+  margin-right: 24px;
+}
+
+.shop-settings__address-container {
+  float: left;
+  max-width: 100%;
+  margin-top: 7px;
+}
+
+.shop-settings__address {
+  margin-bottom: 8px;
+  font-size: 21px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.shop-settings__address-short {
+  display: none;
+}
+
+.shop-settings__checks > .shop-settings__group {
+  display: block;
+  margin-bottom: 17px;
+  color: var(--shop-settings-muted);
+  font-size: 17px;
+  text-transform: capitalize;
+}
+
+.shop-settings .flow-banner,
+.shop-settings__value > [role="note"],
+.shop-settings__value > [role="status"] {
+  margin-bottom: 24px;
+}
+
+.shop-settings-auth {
+  /* The switch's width, so its loader and the lines under its name keep their place; a finger gets a wider one. */
+  --auth-switch: 40px;
+  margin: 32px;
+}
+
+@media (pointer: coarse) {
+  .shop-settings-auth {
+    --auth-switch: 44px;
+  }
+}
+
+.shop-settings-auth__field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 26px;
+}
+
+.shop-settings-auth:not(:last-child) {
+  margin-bottom: 28px;
+}
+
+.shop-settings-auth__loader {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--auth-switch);
+}
+
+.shop-settings-auth__label {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 18px;
+}
+
+.shop-settings-auth__description {
+  margin: 0 0 0 calc(var(--auth-switch) + var(--dcl-space-12));
+  color: var(--shop-settings-muted);
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.shop-settings-auth__description a {
+  color: var(--shop-settings-primary);
+  text-decoration: none;
+}
+
+.shop-settings-auth__description a:hover {
+  text-decoration: underline;
+}
+
+.shop-settings-auth__error {
+  margin: var(--dcl-space-8) 0 0 calc(var(--auth-switch) + var(--dcl-space-12));
+  color: #ffa900;
+  font-size: 14px;
+}
+
+@media (max-width: 1199px) {
+  .shop-settings {
+    max-width: 933px;
+  }
+}
+
+@media (max-width: 992px) {
+  .shop-settings {
+    max-width: 723px;
+  }
+  .shop-settings__row {
+    flex-direction: column;
+    margin-bottom: 48px;
+  }
+  .shop-settings__label {
+    margin-bottom: 16px;
+  }
+  .shop-settings__label,
+  .shop-settings__value {
+    flex-basis: auto;
+    width: 100%;
+  }
+  .shop-settings__blockie {
+    float: none;
+    display: block;
+  }
+}
+
+@media (max-width: 768px) {
+  .shop-settings {
+    max-width: none;
+    padding: 0 2px 48px;
+  }
+  .shop-settings__address-container {
+    float: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    margin-top: 24px;
+  }
+  .shop-settings__address {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .shop-settings__address-full {
+    display: none;
+  }
+  .shop-settings__address-short {
+    display: inline;
+  }
+}

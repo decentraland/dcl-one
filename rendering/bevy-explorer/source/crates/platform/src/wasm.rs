@@ -3,17 +3,11 @@ use std::{
     time::Duration,
 };
 
+use crate::CameraLook;
 use anyhow::anyhow;
-use bevy::log::warn;
+use bevy::log::{error, warn};
 use bevy::{
-    core_pipeline::{
-        bloom::Bloom,
-        prepass::{DepthPrepass, NormalPrepass},
-        tonemapping::{DebandDither, Tonemapping},
-    },
-    ecs::bundle::Bundle,
-    pbr::ShadowFilteringMethod,
-    render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection},
+    core_pipeline::tonemapping::DebandDither, ecs::bundle::Bundle, pbr::ShadowFilteringMethod,
 };
 
 use futures_util::{
@@ -23,6 +17,21 @@ use futures_util::{
 use serde::Serialize;
 pub use tungstenite::client::IntoClientRequest;
 use ws_stream_wasm::{WsMessage, WsMeta, WsStream};
+
+pub(crate) struct Trace;
+
+impl Trace {
+    pub(crate) fn start(_request: &reqwest::Request) -> Option<Self> {
+        None
+    }
+
+    pub(crate) fn response(&self, _response: &reqwest::Response) {}
+
+    pub(crate) fn finish(&mut self, _size: u64) {}
+
+    pub(crate) fn fail(&mut self, _reason: &str) {}
+}
+
 pub struct WebSocket {
     _meta: WsMeta,
     stream: WsStream,
@@ -141,9 +150,15 @@ pub fn compat<F>(f: F) -> F {
 pub fn project_directories() -> Option<directories::ProjectDirs> {
     None
 }
-pub fn write_config_file<T: Serialize + Clone + 'static>(config: &T) {
+pub fn write_config_file<T: Serialize>(config: &T) {
     use futures_lite::io::AsyncWriteExt;
-    let config = config.clone();
+    let json = match serde_json::to_string(config) {
+        Ok(json) => json,
+        Err(e) => {
+            error!("couldn't serialize config file: {e:?}");
+            return;
+        }
+    };
 
     // Systems may run on a compute worker; the io pool drives this on the engine worker's event loop.
     bevy::tasks::IoTaskPool::get()
@@ -156,10 +171,7 @@ pub fn write_config_file<T: Serialize + Clone + 'static>(config: &T) {
                 }
             };
 
-            if let Err(e) = f
-                .write_all(serde_json::to_string(&config).unwrap().as_bytes())
-                .await
-            {
+            if let Err(e) = f.write_all(json.as_bytes()).await {
                 warn!("couldn't write config file: {e:?}");
             }
         })
@@ -236,38 +248,17 @@ pub fn system_language() -> Option<String> {
         .and_then(|scope| scope.navigator().language())
 }
 
+/// A camera's components for the explorer's look: [`CameraLook`], and the components it sets
+/// with its values, for cameras that nothing composes.
 pub fn default_camera_components() -> impl Bundle {
+    let look = CameraLook::default();
     (
-        Tonemapping::AcesFitted,
+        look.tonemapping,
         DebandDither::Enabled,
-        ColorGrading {
-            // ACES tonemapping with slightly deepened midtones; tune live with
-            // /tonemap /exposure /gamma /saturation
-            global: ColorGradingGlobal {
-                exposure: 0.0,
-                ..Default::default()
-            },
-            shadows: ColorGradingSection {
-                gamma: 0.9,
-                ..Default::default()
-            },
-            midtones: ColorGradingSection {
-                gamma: 0.9,
-                ..Default::default()
-            },
-            highlights: ColorGradingSection {
-                gamma: 0.9,
-                ..Default::default()
-            },
-        },
-        Bloom {
-            // tune live with /bloom
-            intensity: 0.15,
-            ..Bloom::OLD_SCHOOL
-        },
+        look.grading.clone(),
+        look.bloom.clone().unwrap_or_default(),
         ShadowFilteringMethod::Gaussian,
-        DepthPrepass,
-        NormalPrepass,
+        look,
     )
 }
 
@@ -327,6 +318,13 @@ mod web_dm_history {
         pub async fn read(account: &str, partner: &str) -> Result<JsValue, JsValue>;
         #[wasm_bindgen(catch, js_name = dmHistoryDelete)]
         pub async fn delete(account: &str, partner: &str) -> Result<(), JsValue>;
+        #[wasm_bindgen(catch, js_name = dmHistoryTrim)]
+        pub async fn trim(
+            account: &str,
+            partner: &str,
+            keep: u32,
+            keep_records: u32,
+        ) -> Result<(), JsValue>;
     }
 }
 
@@ -357,6 +355,24 @@ pub async fn dm_history_delete(account: &str, partner: &str) -> Result<(), Strin
         .map_err(|e| js_error_message(&e))
 }
 
+/// Keeps only the last `keep` messages of a conversation and the reactions to them, within the
+/// last `keep_records` records.
+pub async fn dm_history_trim(
+    account: &str,
+    partner: &str,
+    keep: usize,
+    keep_records: usize,
+) -> Result<(), String> {
+    web_dm_history::trim(
+        account,
+        partner,
+        keep.min(u32::MAX as usize) as u32,
+        keep_records.min(u32::MAX as usize) as u32,
+    )
+    .await
+    .map_err(|e| js_error_message(&e))
+}
+
 fn js_error_message(e: &wasm_bindgen::JsValue) -> String {
     e.as_string()
         .or_else(|| {
@@ -381,4 +397,31 @@ pub mod deeplink {
     ) -> Result<String, anyhow::Error> {
         anyhow::bail!("deep-link sign-in is not available on web")
     }
+}
+
+mod web_client_logins {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen(module = "/src/web_client_logins.js")]
+    extern "C" {
+        #[wasm_bindgen(catch, js_name = clientLoginsRead)]
+        pub async fn read() -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch, js_name = clientLoginsWrite)]
+        pub async fn write(json: &str) -> Result<JsValue, JsValue>;
+    }
+}
+
+pub async fn client_logins_read() -> Result<String, String> {
+    web_client_logins::read()
+        .await
+        .map_err(|e| js_error_message(&e))?
+        .as_string()
+        .ok_or_else(|| "invalid login queue".into())
+}
+
+pub async fn client_logins_write(json: String) -> Result<String, String> {
+    web_client_logins::write(&json)
+        .await
+        .map_err(|e| js_error_message(&e))?
+        .as_string()
+        .ok_or_else(|| "invalid login queue receipt".into())
 }

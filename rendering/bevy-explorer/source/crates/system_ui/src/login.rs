@@ -7,19 +7,19 @@ use bevy::{
     app::AppExit,
     prelude::*,
     tasks::{IoTaskPool, Task},
-    window::PrimaryWindow,
 };
 use bevy_dui::{DuiCommandsExt, DuiEntityCommandsExt, DuiProps, DuiRegistry};
 use common::{
     autopilot::Autopilot,
     profile::SerializedProfile,
     rpc::{RpcResultReceiver, RpcResultSender},
+    runtime_analytics::AvatarLoadReport,
     sets::SceneSets,
     structs::{
-        ActiveDialog, AppConfig, ChainLink, CurrentRealm, DialogPermit, PreviewMode, PreviousLogin,
-        SystemAudio, WorldHold, ZOrder, TERMS_VERSION,
+        ActiveDialog, AppConfig, ChainLink, CurrentRealm, PreviewMode, PreviousLogin,
+        RequestClientWindowFocus, SystemAudio, WorldHold, ZOrder, TERMS_VERSION,
     },
-    util::{TaskCompat, TaskExt},
+    util::{AsH160, TaskCompat, TaskExt},
 };
 use comms::profile::{
     get_default_look, get_remote_profile, CurrentUserProfile, UserProfile, DEFAULT_LOOKS,
@@ -39,12 +39,17 @@ use wallet::{
     Wallet,
 };
 
-use crate::version_check::check_update;
+#[path = "client_login.rs"]
+pub(crate) mod client_login;
 
 pub struct LoginPlugin;
 
 impl Plugin for LoginPlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins((
+            client_login::ClientLoginPlugin,
+            crate::referral::ReferralPlugin,
+        ));
         app.add_event::<LoginType>().add_systems(
             Update,
             (
@@ -63,7 +68,6 @@ enum LoginType {
     Cancel,
 }
 
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn login(
     mut commands: Commands,
     wallet: Res<Wallet>,
@@ -75,7 +79,6 @@ fn login(
     dui: Res<DuiRegistry>,
     active_dialog: Res<ActiveDialog>,
     mut motd_shown: Local<bool>,
-    mut update_check: Local<Option<bevy::tasks::Task<Option<(String, String)>>>>,
     mut bridge: EventWriter<SystemApi>,
     native_active: Res<NativeUi>,
     config: Res<AppConfig>,
@@ -85,55 +88,22 @@ fn login(
     }
 
     if !*motd_shown {
-        // don't block the main thread on the github release check
-        let task = update_check.get_or_insert_with(|| IoTaskPool::get().spawn(check_update()));
-        let Some(update) = task.complete() else {
+        let Some(permit) = active_dialog.try_acquire() else {
             return;
         };
-        *update_check = None;
-        let permit = active_dialog.try_acquire().unwrap();
-
-        if let Some((desc, url)) = update {
-            let components = commands
-                .spawn_template(
-                    &dui,
-                    "update-available",
-                    DuiProps::new()
-                        .with_prop("download", url)
-                        .with_prop("body", desc)
-                        .with_prop("buttons", vec![DuiButton::new_enabled("Ok", (|mut commands: Commands, dui: Res<DuiRegistry>, mut permit: Query<&mut DialogPermit>| {
-                            let mut permit = permit.single_mut().unwrap();
-                            let permit = permit.take();
-                            let components = commands
-                                .spawn_template(
-                                    &dui,
-                                    "motd",
-                                    DuiProps::default()
-                                        .with_prop("buttons", vec![DuiButton::new_enabled("Ok", close_ui_happy)]),
-                                )
-                                .unwrap();
-                            commands.entity(components.root).try_insert((permit, ZOrder::Login.default()));
-                        }).pipe(close_ui_happy))]),
-                )
-                .unwrap();
-            commands
-                .entity(components.root)
-                .try_insert((permit, ZOrder::Login.default()));
-        } else {
-            let components = commands
-                .spawn_template(
-                    &dui,
-                    "motd",
-                    DuiProps::default().with_prop(
-                        "buttons",
-                        vec![DuiButton::new_enabled("Ok", close_ui_happy)],
-                    ),
-                )
-                .unwrap();
-            commands
-                .entity(components.root)
-                .try_insert((permit, ZOrder::Login.default()));
-        }
+        let components = commands
+            .spawn_template(
+                &dui,
+                "motd",
+                DuiProps::default().with_prop(
+                    "buttons",
+                    vec![DuiButton::new_enabled("Ok", close_ui_happy)],
+                ),
+            )
+            .unwrap();
+        commands
+            .entity(components.root)
+            .try_insert((permit, ZOrder::Login.default()));
         *motd_shown = true;
         return;
     }
@@ -233,9 +203,7 @@ fn login(
         match login {
             LoginType::ExistingRemote => {
                 info!("existing remote");
-                commands.send_event(SystemAudio(
-                    "embedded://sounds/ui/toggle_enable.wav".to_owned(),
-                ));
+                commands.send_event(SystemAudio::new("embedded://sounds/ui/toggle_enable.wav"));
                 let (sx, rx) = RpcResultSender::<Result<(), String>>::channel();
                 bridge.write(SystemApi::LoginPrevious(false, sx));
                 *req_done = Some(rx);
@@ -243,9 +211,7 @@ fn login(
             LoginType::NewRemote => {
                 info!("new remote");
 
-                commands.send_event(SystemAudio(
-                    "embedded://sounds/ui/toggle_enable.wav".to_owned(),
-                ));
+                commands.send_event(SystemAudio::new("embedded://sounds/ui/toggle_enable.wav"));
                 let (scode, rcode) = RpcResultSender::<Result<Option<i32>, String>>::channel();
                 let (sx, rx) = RpcResultSender::<Result<(), String>>::channel();
                 bridge.write(SystemApi::LoginNew(false, scode, sx));
@@ -277,25 +243,20 @@ fn login(
                     "login profile",
                     "Warning: Guest profile will not persist beyond the current session",
                 );
-                commands.send_event(SystemAudio(
-                    "embedded://sounds/ui/toggle_enable.wav".to_owned(),
-                ));
+                commands.send_event(SystemAudio::new("embedded://sounds/ui/toggle_enable.wav"));
                 bridge.write(SystemApi::LoginGuest);
             }
             LoginType::Cancel => {
                 *req_code = None;
                 *req_done = None;
                 *dialog = None;
-                commands.send_event(SystemAudio(
-                    "embedded://sounds/ui/toggle_disable.wav".to_owned(),
-                ));
+                commands.send_event(SystemAudio::new("embedded://sounds/ui/toggle_disable.wav"));
                 bridge.write(SystemApi::LoginCancel);
             }
         }
     }
 }
 
-#[allow(clippy::type_complexity)]
 fn update_profile_for_realm(
     realm: Res<CurrentRealm>,
     wallet: Res<Wallet>,
@@ -305,20 +266,22 @@ fn update_profile_for_realm(
 ) {
     if realm.is_changed() && !wallet.is_guest() {
         if let Some(address) = wallet.address() {
-            *task = Some(IoTaskPool::get().spawn_compat(get_remote_profile(
-                address,
-                ipfas.ipfs().clone(),
-                None,
-            )));
+            *task = Some(
+                IoTaskPool::get().spawn_compat(get_remote_profile(address, ipfas.ipfs().clone())),
+            );
         }
     }
 
     if let Some(mut t) = task.take() {
         match t.complete() {
-            Some(Ok(Some(profile))) => {
-                current_profile.profile = Some(profile);
-                current_profile.is_deployed = true;
-                current_profile.deploy_held = false;
+            Some(Ok(Some(mut profile))) => {
+                if wallet
+                    .address()
+                    .is_some_and(|address| profile.content.eth_address.as_h160() == Some(address))
+                {
+                    mark_account(&mut profile, wallet.is_guest_account());
+                    current_profile.adopt_server_profile(profile);
+                }
             }
             Some(Ok(None)) | Some(Err(_)) => {
                 // keep existing profile
@@ -394,8 +357,6 @@ fn parse_auth_identity(payload: &str) -> Result<(Address, EphemeralKey, Vec<Chai
 async fn get_profile_with_retry(
     address: Address,
     ipfs: std::sync::Arc<IpfsIo>,
-    default_on_error: bool,
-    endpoint: Option<String>,
 ) -> Result<Option<UserProfile>, String> {
     const ATTEMPTS: u32 = 5;
     let mut last_error = String::default();
@@ -403,14 +364,10 @@ async fn get_profile_with_retry(
         if attempt > 0 {
             async_std::task::sleep(std::time::Duration::from_secs(2)).await;
         }
-        match get_remote_profile(address, ipfs.clone(), endpoint.clone()).await {
+        match get_remote_profile(address, ipfs.clone()).await {
             Ok(maybe_profile) => return Ok(maybe_profile),
             Err(e) => last_error = e.to_string(),
         }
-    }
-    if default_on_error {
-        warn!("continuing with default profile after fetch failure: {last_error}");
-        return Ok(None);
     }
     Err(format!("{PROFILE_FETCH_FAILED}: {last_error}"))
 }
@@ -420,7 +377,12 @@ enum LoginProfile {
     /// On the server.
     Deployed(UserProfile),
     /// Built here for an account with none; deployed on entry, or by the welcome page.
-    New(UserProfile),
+    /// `confirmed_new` is false if the profile read failed (`default_on_error`), the check was
+    /// skipped (a guest) or the catalyst could not confirm the account has no active entity.
+    New {
+        profile: UserProfile,
+        confirmed_new: bool,
+    },
 }
 
 async fn login_profile(
@@ -428,21 +390,44 @@ async fn login_profile(
     ipfs: std::sync::Arc<IpfsIo>,
     default_on_error: bool,
     pick: Option<NewAccountPick>,
-    endpoint: Option<String>,
+    confirm_absent: bool,
 ) -> Result<LoginProfile, String> {
-    match get_profile_with_retry(root_address, ipfs.clone(), default_on_error, endpoint).await? {
-        Some(profile) => Ok(LoginProfile::Deployed(profile)),
-        None => Ok(LoginProfile::New(
-            new_account_profile(root_address, ipfs, pick).await,
-        )),
-    }
+    let absent = match get_profile_with_retry(root_address, ipfs.clone()).await {
+        Ok(Some(profile)) => return Ok(LoginProfile::Deployed(profile)),
+        Ok(None) => true,
+        Err(error) if default_on_error => {
+            warn!("continuing with default profile after fetch failure: {error}");
+            false
+        }
+        Err(error) => return Err(error),
+    };
+    let address = format!("{root_address:#x}");
+    let confirmed =
+        async { absent && confirm_absent && crate::referral::confirm_new(&address).await };
+    let (profile, confirmed_new) = bevy::tasks::futures_lite::future::zip(
+        new_account_profile(root_address, ipfs, pick),
+        confirmed,
+    )
+    .await;
+    Ok(LoginProfile::New {
+        profile,
+        confirmed_new,
+    })
+}
+
+/// Records in the profile whether the account is a guest's, whatever an earlier deploy said: a
+/// guest account has not connected web3. True when a guest account's saved copy said otherwise
+/// (one made before the flag was kept), so the login saves it again and other clients see a guest.
+fn mark_account(profile: &mut UserProfile, guest_account: bool) -> bool {
+    let resave = guest_account && profile.content.has_connected_web3 != Some(false);
+    profile.content.has_connected_web3 = Some(!guest_account);
+    resave
 }
 
 fn new_profile(address: Address, ipfs: &IpfsIo) -> UserProfile {
     UserProfile {
         version: 0,
         content: SerializedProfile {
-            has_connected_web3: Some(true),
             eth_address: format!("{address:#x}"),
             user_id: Some(format!("{address:#x}")),
             ..Default::default()
@@ -601,11 +586,16 @@ fn remember_login(
     }
 }
 
+/// A person signing out: the stored login goes, as unity-explorer's logout clears its identity. The
+/// benchmark guest's root key stays: it is not a sign-in.
+fn forget_login(config: &mut AppConfig) -> bool {
+    config.previous_login.take().is_some()
+}
+
 fn account_locked(wallet: &Wallet, world_hold: &Option<Res<WorldHold>>) -> bool {
     world_hold.is_none() && wallet.address().is_some()
 }
 
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn process_login_bridge(
     mut e: EventReader<SystemApi>,
     ipfas: IpfsAssetServer,
@@ -628,20 +618,23 @@ fn process_login_bridge(
     >,
     mut wallet: ResMut<Wallet>,
     mut segment_config: ResMut<SegmentConfig>,
+    avatar_reports: Res<Events<AvatarLoadReport>>,
+    mut login_events: ResMut<client_login::ClientLoginDelivery>,
     mut current_profile: ResMut<CurrentUserProfile>,
-    mut window: Query<&mut Window, With<PrimaryWindow>>,
+    mut commands: Commands,
     mut config: ResMut<AppConfig>,
     world_hold: Option<Res<WorldHold>>,
     preview: Res<PreviewMode>,
     autopilot: Option<Res<Autopilot>>,
+    (mut referral, launch_referrer): (
+        ResMut<crate::referral::ReferralRegistration>,
+        Res<crate::referral::LaunchReferrer>,
+    ),
 ) {
     for ev in e.read().cloned() {
         match ev {
-            SystemApi::CheckForUpdate(rpc_result_sender) => IoTaskPool::get()
-                .spawn(async move {
-                    rpc_result_sender.send(check_update().await);
-                })
-                .detach(),
+            // Desktop packages have no published update feed.
+            SystemApi::CheckForUpdate(sender) => sender.send(None),
             SystemApi::MOTD(rpc_result_sender) => {
                 rpc_result_sender.send("".to_owned());
             }
@@ -657,14 +650,14 @@ fn process_login_bridge(
             SystemApi::AcceptTerms(sender) => {
                 if !config.terms_accepted() {
                     config.accepted_terms = Some(TERMS_VERSION);
-                    platform::write_config_file(&*config);
+                    config.save();
                 }
                 sender.send(());
             }
             // the account can only change while the world is held (the lobby): once in
             // world, comms and scenes are bound to the wallet that entered
             SystemApi::LoginPrevious(_, sender)
-            | SystemApi::LoginWithIdentity(_, _, _, _, _, sender)
+            | SystemApi::LoginWithIdentity(_, _, _, _, sender)
                 if account_locked(&wallet, &world_hold) =>
             {
                 sender.send(Err(ACCOUNT_LOCKED.to_owned()));
@@ -688,7 +681,9 @@ fn process_login_bridge(
             SystemApi::LoginLocalGuest(sender) if autopilot.is_none() => {
                 sender.send(Err(LOCAL_GUEST_AUTOPILOT_ONLY.to_owned()));
             }
-            SystemApi::LoginGuest | SystemApi::Logout if account_locked(&wallet, &world_hold) => {
+            SystemApi::LoginGuest | SystemApi::Logout | SystemApi::ForgetLogin
+                if account_locked(&wallet, &world_hold) =>
+            {
                 warn!("{ACCOUNT_LOCKED}");
             }
             SystemApi::LoginPrevious(default_on_error, rpc_result_sender) => {
@@ -707,18 +702,36 @@ fn process_login_bridge(
                         guest_account,
                     } = previous_login;
 
-                    let profile =
-                        match login_profile(root_address, ipfs, default_on_error, None, None).await
-                        {
-                            Ok(profile) => profile,
-                            Err(e) => {
-                                rpc_result_sender.send(Err(e));
-                                return Err(());
-                            }
-                        };
+                    let confirm_absent = !guest_account;
+                    let profile = match login_profile(
+                        root_address,
+                        ipfs,
+                        default_on_error,
+                        None,
+                        confirm_absent,
+                    )
+                    .await
+                    {
+                        Ok(profile) => profile,
+                        Err(e) => {
+                            rpc_result_sender.send(Err(e));
+                            return Err(());
+                        }
+                    };
 
-                    let local_wallet =
-                        PrivateKeySigner::from_bytes(&B256::from_slice(&ephemeral_key)).unwrap();
+                    // the stored key must be exactly 32 bytes
+                    let local_wallet = match B256::try_from(ephemeral_key.as_slice())
+                        .map_err(|e| e.to_string())
+                        .and_then(|key| {
+                            PrivateKeySigner::from_bytes(&key).map_err(|e| e.to_string())
+                        }) {
+                        Ok(local_wallet) => local_wallet,
+                        Err(e) => {
+                            rpc_result_sender
+                                .send(Err(format!("Previous login has an invalid key: {e}")));
+                            return Err(());
+                        }
+                    };
 
                     Ok((
                         previous_login.root_address,
@@ -732,6 +745,7 @@ fn process_login_bridge(
             }
             SystemApi::LoginNew(default_on_error, code_sender, result_sender) => {
                 let ipfs = ipfas.ipfs().clone();
+                let confirm_absent = true;
                 *login_task = Some(IoTaskPool::get().spawn_compat(async move {
                     let req = init_remote_ephemeral_request().await;
                     let req = match req {
@@ -756,15 +770,21 @@ fn process_login_bridge(
                             }
                         };
 
-                    let profile =
-                        match login_profile(root_address, ipfs, default_on_error, None, None).await
-                        {
-                            Ok(profile) => profile,
-                            Err(e) => {
-                                result_sender.send(Err(e));
-                                return Err(());
-                            }
-                        };
+                    let profile = match login_profile(
+                        root_address,
+                        ipfs,
+                        default_on_error,
+                        None,
+                        confirm_absent,
+                    )
+                    .await
+                    {
+                        Ok(profile) => profile,
+                        Err(e) => {
+                            result_sender.send(Err(e));
+                            return Err(());
+                        }
+                    };
 
                     Ok((
                         root_address,
@@ -781,13 +801,13 @@ fn process_login_bridge(
                 default_on_error,
                 guest_account,
                 pick,
-                profiles,
                 rpc_result_sender,
             ) => {
                 // The web page already holds a signed AuthIdentity (read from localStorage,
                 // produced by whatever sign-in method the user used) — finalize the wallet
                 // from it directly, no auth-server request/poll. Mirrors LoginPrevious.
                 let ipfs = ipfas.ipfs().clone();
+                let confirm_absent = !guest_account;
                 *login_task = Some(IoTaskPool::get().spawn_compat(async move {
                     let (root_address, ephemeral_key, auth) = match parse_auth_identity(&payload) {
                         Ok(parts) => parts,
@@ -797,16 +817,21 @@ fn process_login_bridge(
                         }
                     };
 
-                    let profile =
-                        match login_profile(root_address, ipfs, default_on_error, pick, profiles)
-                            .await
-                        {
-                            Ok(profile) => profile,
-                            Err(e) => {
-                                rpc_result_sender.send(Err(e));
-                                return Err(());
-                            }
-                        };
+                    let profile = match login_profile(
+                        root_address,
+                        ipfs,
+                        default_on_error,
+                        pick,
+                        confirm_absent,
+                    )
+                    .await
+                    {
+                        Ok(profile) => profile,
+                        Err(e) => {
+                            rpc_result_sender.send(Err(e));
+                            return Err(());
+                        }
+                    };
 
                     Ok((
                         root_address,
@@ -830,7 +855,7 @@ fn process_login_bridge(
                     }
                 };
                 if created {
-                    platform::write_config_file(&*config);
+                    config.save();
                 }
                 let root_address = root.address();
                 let now_millis = web_time::SystemTime::now()
@@ -846,7 +871,8 @@ fn process_login_bridge(
                             return Err(());
                         }
                     };
-                    let profile = match login_profile(root_address, ipfs, false, None, None).await {
+                    let profile = match login_profile(root_address, ipfs, false, None, false).await
+                    {
                         Ok(profile) => profile,
                         Err(e) => {
                             rpc_result_sender.send(Err(e));
@@ -865,8 +891,14 @@ fn process_login_bridge(
             }
             SystemApi::LoginGuest => {
                 *login_task = None;
+                login_events.pause();
+                referral.reset();
                 wallet.finalize_as_guest();
-                segment_config.update_identity(format!("{:#x}", wallet.address().unwrap()), true);
+                segment_config.update_identity(
+                    format!("{:#x}", wallet.address().unwrap()),
+                    true,
+                    &avatar_reports,
+                );
                 current_profile.profile = Some(UserProfile {
                     version: 0,
                     content: SerializedProfile {
@@ -878,16 +910,23 @@ fn process_login_bridge(
                 });
                 current_profile.is_deployed = true;
                 current_profile.deploy_held = false;
+                current_profile.reset_saves();
             }
             SystemApi::LoginCancel => {
                 *login_task = None;
             }
             SystemApi::Logout => {
                 *login_task = None;
+                login_events.pause();
+                referral.reset();
                 wallet.disconnect();
-                segment_config.reset_identity();
+                segment_config.reset_identity(&avatar_reports);
                 current_profile.profile = None;
                 current_profile.deploy_held = false;
+                current_profile.reset_saves();
+            }
+            SystemApi::ForgetLogin if forget_login(&mut config) => {
+                config.save();
             }
             _ => (),
         }
@@ -900,9 +939,7 @@ fn process_login_bridge(
                 sender.send(Err(ACCOUNT_LOCKED.to_owned()));
             }
             Some(Ok((root_address, ephemeral_key, auth, guest_account, profile, sender))) => {
-                if let Ok(mut window) = window.single_mut() {
-                    window.focused = true;
-                }
+                commands.trigger(RequestClientWindowFocus);
 
                 if remember_login(
                     &mut config,
@@ -912,7 +949,7 @@ fn process_login_bridge(
                     &auth,
                     guest_account,
                 ) {
-                    platform::write_config_file(&*config);
+                    config.save();
                 }
                 match ephemeral_key {
                     EphemeralKey::Local(local_wallet) => {
@@ -927,16 +964,31 @@ fn process_login_bridge(
                         );
                     }
                 }
-                segment_config
-                    .update_identity(format!("{:#x}", wallet.address().unwrap()), guest_account);
-                let (profile, deployed) = match profile {
-                    LoginProfile::Deployed(profile) => (profile, true),
-                    LoginProfile::New(profile) => (profile, false),
+                login_events.completed(&wallet);
+                segment_config.update_identity(
+                    format!("{:#x}", wallet.address().unwrap()),
+                    guest_account,
+                    &avatar_reports,
+                );
+                let (mut profile, deployed, confirmed_new) = match profile {
+                    LoginProfile::Deployed(profile) => (profile, true, false),
+                    LoginProfile::New {
+                        profile,
+                        confirmed_new,
+                    } => (profile, false, confirmed_new),
                 };
+                referral.login_completed(&wallet, guest_account, confirmed_new, &launch_referrer);
+                let resave = mark_account(&mut profile, guest_account);
                 current_profile.profile = Some(profile);
                 current_profile.is_deployed = deployed;
                 // held, the host shows its welcome page, which deploys the new profile
                 current_profile.deploy_held = !deployed && world_hold.is_some();
+                current_profile.reset_saves();
+                if deployed && resave {
+                    // as any deploying edit: peers hear the saved version number (already marked
+                    // as a guest's here) until the re-save lands, and a failed one goes back to it
+                    current_profile.queue_guest_resave();
+                }
 
                 sender.send(Ok(()));
             }
@@ -944,11 +996,27 @@ fn process_login_bridge(
             None => *login_task = Some(task),
         }
     }
+    login_events.hold(referral.holds_login_report());
+    login_events.drive(&wallet);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guest_account_is_marked_and_an_old_copy_saved_again() {
+        let mut old = UserProfile::default();
+        old.content.has_connected_web3 = Some(true);
+        assert!(mark_account(&mut old, true));
+        assert_eq!(old.content.has_connected_web3, Some(false));
+        // already marked: nothing to save
+        assert!(!mark_account(&mut old, true));
+        // a signed-in account is marked as connected and never saved for it
+        let mut account = UserProfile::default();
+        assert!(!mark_account(&mut account, false));
+        assert_eq!(account.content.has_connected_web3, Some(true));
+    }
 
     #[test]
     fn guest_names_are_valid_unclaimed_names() {
@@ -1020,6 +1088,17 @@ mod tests {
             ..Default::default()
         };
         (config, account.address())
+    }
+
+    #[test]
+    fn signing_out_forgets_the_stored_login_and_keeps_the_benchmark_guest_key() {
+        let (mut config, _) = config_with_an_account_and_a_guest_key();
+        let guest_key = config.guest_root_key.clone();
+        assert!(forget_login(&mut config));
+        assert!(get_previous_login(&config).is_none());
+        assert_eq!(config.guest_root_key, guest_key);
+        // nothing left to forget: the config is not written again
+        assert!(!forget_login(&mut config));
     }
 
     fn a_guest_identity() -> (Address, EphemeralKey, Vec<ChainLink>) {

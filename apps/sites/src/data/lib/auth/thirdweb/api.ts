@@ -1,9 +1,9 @@
-import { check } from "@ui/validate";
+import { check } from "@web-core/validate";
 import {
   EnclaveSignatureSchema,
   ThirdwebAuthResultSchema,
   WalletsMeSchema,
-} from "@ui/data/auth/thirdwebSchema";
+} from "@web-core/auth/thirdwebSchema";
 
 import { THIRDWEB_API_BASE, thirdwebClientId } from "./config";
 
@@ -176,6 +176,12 @@ export async function signTypedDataEnclave(
   return out.result.signature;
 }
 
+function walletOf(raw: unknown): string | null {
+  const out = check(WalletsMeSchema, raw, "external-http/thirdweb/wallets-me");
+  const addr = out.result?.address ?? out.address ?? null;
+  return typeof addr === "string" ? addr.toLowerCase() : null;
+}
+
 export async function getWalletForToken(
   token: string,
   signal?: AbortSignal,
@@ -186,7 +192,10 @@ export async function getWalletForToken(
   } catch {
     return null;
   }
-  const out = check(WalletsMeSchema, raw, "external-http/thirdweb/wallets-me");
-  const addr = out.result?.address ?? out.address ?? null;
-  return typeof addr === "string" ? addr.toLowerCase() : null;
+  return walletOf(raw);
+}
+
+/** The token's wallet, or the vendor's error: unlike getWalletForToken, an outage is not a rejected token. */
+export async function requireWalletForToken(token: string, signal?: AbortSignal): Promise<string | null> {
+  return walletOf(await twFetch("/v1/wallets/me", { method: "GET", token, signal }));
 }

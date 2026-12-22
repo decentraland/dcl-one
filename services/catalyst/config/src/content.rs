@@ -4,12 +4,28 @@ use clap::Args;
 
 /// Content: peer sync and its failed-deployment retry, snapshot generation, the history
 /// prune and the chain endpoint local deploys verify contract-wallet signatures against.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ContentConfig {
     /// Comma-separated peer content URLs (`https://host/content`). Plaintext
     /// http:// is accepted for loopback hosts only. Empty: no sync configured.
+    /// Sync, read-through and their retries dial a host at private addresses
+    /// only when it is named here (or in WORLDS_CONTENT_MIRROR_SOURCE with the
+    /// read-through on, or ETH_RPC_URL with SYNC_FROM_DAO on), and never
+    /// through a proxy: list a peer that is private or behind split-horizon
+    /// DNS here. A redirect to another origin must reach a public host.
     #[arg(long, env = "SYNC_SOURCE", default_value = "http://127.0.0.1:5140")]
     pub sync_source: String,
+
+    /// Sync from the DAO catalyst list: the L1 Catalyst registry read over
+    /// ETH_RPC_URL (mainnet or sepolia by ETH_NETWORK) when the worker starts
+    /// and every 30 minutes, without this node's own entry (PUBLIC_URL,
+    /// CONTENT_URL) and without entries that are not public https names.
+    /// Peers join and leave the running worker, during its bootstrap too.
+    /// SYNC_SOURCE is the list used while no registry read
+    /// has succeeded (no ETH_RPC_URL, another network, a failing RPC, a list
+    /// naming only this node); read-through keeps reading SYNC_SOURCE.
+    #[arg(long, env = "SYNC_FROM_DAO", default_value_t = false, action = clap::ArgAction::Set)]
+    pub sync_from_dao: bool,
 
     /// Comma-separated subset of scene,wearable,emote,store,outfits,profile;
     /// empty syncs every type. Snapshots are marked processed for this subset
@@ -27,11 +43,35 @@ pub struct ContentConfig {
     #[arg(long, env = "PHASED_SYNC", default_value_t = true, action = clap::ArgAction::Set)]
     pub phased_sync: bool,
 
+    /// Seconds after initial bootstrap before rechecking snapshots from syncing peers.
+    #[arg(
+        long,
+        env = "SYNC_SNAPSHOT_RESYNC_INITIAL_DELAY_SECS",
+        default_value_t = 3_600,
+        value_parser = clap::value_parser!(u32).range(60..)
+    )]
+    pub sync_snapshot_resync_initial_delay_secs: u32,
+
+    /// Seconds between subsequent peer snapshot checks.
+    #[arg(long, env = "SYNC_SNAPSHOT_RESYNC_INTERVAL_SECS", default_value_t = 14 * 86_400, value_parser = clap::value_parser!(u32).range(60..))]
+    pub sync_snapshot_resync_interval_secs: u32,
+
+    /// Seconds between steady-state pointer-change polls.
+    #[arg(
+        long,
+        env = "SYNC_POINTER_CHANGES_POLL_INTERVAL_SECS",
+        default_value_t = 5,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub sync_pointer_changes_poll_interval_secs: u32,
+
     /// https L1 JSON-RPC endpoint: the EIP-1654 (contract wallet) signature
     /// check and the L1 deploy access checks (LAND, names, v1 items) of local
-    /// deployments; the L2 checks use RPC_ENDPOINT_POLYGON. Plaintext http://
-    /// is refused at startup. Unset or empty:
-    /// https://rpc.decentraland.org/<mainnet|sepolia>?project=catalyst-content
+    /// deployments; the L2 checks use RPC_ENDPOINT_POLYGON. It must serve
+    /// historical state: a contract wallet refused at latest is asked again at
+    /// the entity's block, and a node that cannot answer there leaves the
+    /// deploy undecided (503). Plaintext http:// is refused at startup. Unset or empty:
+    /// https://rpc.decentraland.org/<mainnet|sepolia>?project=dcl-one
     /// by ETH_NETWORK, except under NODE_POSTURE island and journey. May come
     /// from ETH_RPC_URL_FILE; an empty file fails startup.
     #[arg(long, env = "ETH_RPC_URL", hide_env_values = true)]
@@ -76,14 +116,6 @@ pub struct ContentConfig {
     #[arg(long, env = "SYNC_PROFILE_MAX_AGE_DAYS", default_value_t = 365)]
     pub sync_profile_max_age_days: u32,
 
-    /// Bloom filter capacity for the already-deployed probe.
-    #[arg(
-        long,
-        env = "BLOOM_FILTER_EXPECTED_ELEMENTS",
-        default_value_t = 10_000_000
-    )]
-    pub bloom_filter_expected_elements: usize,
-
     /// Run the failed-deployments retry loop beside the sync worker.
     #[arg(long, env = "RETRY_FAILED_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub retry_failed_enabled: bool,
@@ -106,11 +138,13 @@ pub struct ContentConfig {
     #[arg(long, env = "SNAPSHOT_GENERATION_INTERVAL_HOURS", default_value_t = 6)]
     pub snapshot_generation_interval_hours: u64,
 
-    // content history prune (src/content/history_prune.rs): a sync-only node
-    // drops the deployments no pointer is served by any more (superseded or
+    // content history prune (src/content/history_prune.rs): drops the
+    // deployments no pointer is served by any more (superseded or
     // unpublished), their content_files and the blobs nothing else names.
-    // Off by default, and never beside CONTENT_WRITES_ENABLED: an
-    // authoritative node keeps its history.
+    // Off by default and independent of CONTENT_WRITES_ENABLED: local scenes
+    // and the rows they superseded always stay. It also makes the retry
+    // worker discard a failed deployment a newer active entity overtook,
+    // instead of storing it as a superseded row.
     #[arg(long, env = "CONTENT_HISTORY_PRUNE_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub content_history_prune_enabled: bool,
 
@@ -139,6 +173,15 @@ pub struct ContentConfig {
     #[arg(long, env = "READ_THROUGH_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub read_through_enabled: bool,
 
+    /// Remote moderation denylists, separated by commas or whitespace: each
+    /// answers a JSON array of `{"entity_id": ...}` (the asset-bundle-registry's
+    /// `GET /denylist`), fetched at boot and every 120 s through the outbound
+    /// guard. The ids are hidden from the reads as the operator's
+    /// `content.denylist` is, but kept in memory only; a failed fetch keeps
+    /// that URL's last good list. Empty: none.
+    #[arg(long, env = "DENYLIST_URLS", default_value = "")]
+    pub denylist_urls: String,
+
     /// Non-file fields a `POST /entities` form may carry: `entityId` and the
     /// `type`/`payload`/`signature` of up to ten auth-chain links, and one spare.
     #[arg(long, env = "MAX_UPLOAD_FIELD_COUNT", default_value_t = 2 + 3 * 10)]
@@ -148,9 +191,46 @@ pub struct ContentConfig {
     #[arg(long, env = "MAX_UPLOAD_FIELD_SIZE", default_value_t = 32 * 1024)]
     pub max_upload_field_size: usize,
 
-    /// Bytes of `POST /entities` bodies held in memory at once across every
-    /// request, each holding at least 16 MiB; never below one maximum-size
-    /// deployment. A request that does not fit answers 503 unread.
+    /// Files a `POST /entities` form may carry.
+    #[arg(long, env = "MAX_UPLOAD_FILE_COUNT", default_value_t = 3000)]
+    pub max_upload_file_count: usize,
+
+    /// Bytes one `POST /entities` file may hold.
+    #[arg(long, env = "MAX_UPLOAD_FILE_SIZE", default_value_t = 100 * 1024 * 1024)]
+    pub max_upload_file_size: usize,
+
+    /// Bytes of every file and field value one `POST /entities` form may
+    /// carry together (2 GiB); the route's body limit is this plus the
+    /// multipart framing of its parts. The files are spooled to
+    /// `UPLOAD_SPOOL_FOLDER`, so this bounds a deploy's disk, not its memory.
+    /// The gateway's body cap on the route (`CONTENT_DEPLOY_CAP` in
+    /// `infra/gateway/gateway.py`) is set for the default and must follow a
+    /// change; a route limit past it is logged at startup.
+    #[arg(
+        long,
+        env = "MAX_UPLOAD_TOTAL_SIZE",
+        default_value_t = 2 * 1024 * 1024 * 1024
+    )]
+    pub max_upload_total_size: usize,
+
+    /// Where `POST /entities` spools its files while a form is read, one
+    /// directory per request removed when it ends; directories a crashed
+    /// process left are removed at startup once older than an hour. Unset,
+    /// `<STORAGE_ROOT_FOLDER>/tmp/content-uploads`: the blob store's
+    /// filesystem, so its disk is the one the deploy fills anyway, and never
+    /// the OS temp dir, which may be memory-backed.
+    #[arg(long, env = "UPLOAD_SPOOL_FOLDER")]
+    pub upload_spool_folder: Option<std::path::PathBuf>,
+
+    /// Bytes `POST /entities` requests buffer in memory at once: a request is
+    /// admitted when 16 MiB for its fields and parsing fits, and once its
+    /// form is read reserves that, its entity file and the largest file its
+    /// validation reads (an item's thumbnail, a profile's face256); the other
+    /// files stay spooled on disk.
+    /// Never below one request's most (16 MiB plus twice
+    /// `MAX_UPLOAD_FILE_SIZE`), so a form within the limits always fits an
+    /// idle node. A request that does not fit answers 503 (unread when it
+    /// does not fit on arrival).
     #[arg(
         long,
         env = "MAX_IN_MEMORY_DEPLOYMENT_BYTES",
@@ -166,6 +246,58 @@ pub struct ContentConfig {
     #[arg(long, env = "POST_ENTITIES_DAILY_QUOTA_MAX", default_value_t = 300)]
     pub post_entities_daily_quota_max: u32,
 
+    /// `POST /entities` requests one client address (IPv6 by /64) may make per
+    /// `POST_ENTITIES_RATE_LIMIT_WINDOW_SECONDS`, every request counted, before
+    /// a 429 with `Retry-After`; upstream's burst limit. 0 turns it off. Kept
+    /// per process, like the daily quota.
+    #[arg(long, env = "POST_ENTITIES_RATE_LIMIT_MAX", default_value_t = 200)]
+    pub post_entities_rate_limit_max: u32,
+
+    /// The burst limit's fixed window, in seconds.
+    #[arg(
+        long,
+        env = "POST_ENTITIES_RATE_LIMIT_WINDOW_SECONDS",
+        default_value_t = 60
+    )]
+    pub post_entities_rate_limit_window_seconds: u64,
+
+    /// `GET`/`HEAD /contents/{hash}` requests one client (IPv6 by
+    /// `CONTENT_GET_RATE_LIMIT_IPV6_PREFIX_LENGTH`) may make per
+    /// `CONTENT_GET_RATE_LIMIT_WINDOW_SECONDS`, the burst bucket. Upstream's
+    /// names and defaults; every limit must be at least 1.
+    #[arg(long, env = "CONTENT_GET_RATE_LIMIT_MAX", default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..))]
+    pub content_get_rate_limit_max: u32,
+
+    #[arg(long, env = "CONTENT_GET_RATE_LIMIT_WINDOW_SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..))]
+    pub content_get_rate_limit_window_seconds: u32,
+
+    /// The hourly quota on `/contents/{hash}`, a bucket of its own after the burst.
+    #[arg(long, env = "CONTENT_GET_HOURLY_QUOTA_MAX", default_value_t = 3000, value_parser = clap::value_parser!(u32).range(1..))]
+    pub content_get_hourly_quota_max: u32,
+
+    /// The daily quota on `/contents/{hash}`, after the hourly one.
+    #[arg(long, env = "CONTENT_GET_DAILY_QUOTA_MAX", default_value_t = 20000, value_parser = clap::value_parser!(u32).range(1..))]
+    pub content_get_daily_quota_max: u32,
+
+    /// IPv6 clients of the `/contents` limit are counted per network of this
+    /// prefix length (1-128); IPv4 per address.
+    #[arg(long, env = "CONTENT_GET_RATE_LIMIT_IPV6_PREFIX_LENGTH", default_value_t = 64, value_parser = clap::value_parser!(u8).range(1..=128))]
+    pub content_get_rate_limit_ipv6_prefix_length: u8,
+
+    /// Comma list of the addresses or networks (CIDR) of peers that sync from
+    /// this node: never limited on `/contents`. Invalid entries are dropped
+    /// with a warning.
+    #[arg(long, env = "TRUSTED_SYNC_PEER_IPS", default_value = "")]
+    pub trusted_sync_peer_ips: String,
+
+    /// The header whose rightmost entry is the client address of the
+    /// `/contents` limit, read only from a peer in `HTTP_TRUSTED_PROXY_CIDRS`.
+    /// Unset, such a peer's one `X-Real-IP`; any other peer is its socket
+    /// address.
+    #[arg(long, env = "TRUSTED_CLIENT_IP_HEADER")]
+    pub trusted_client_ip_header: Option<String>,
+
+    // Worlds' partial uploads also read these (not the cleanup interval or pointer cap) as their own budget.
     /// Milliseconds a partial (multi-request) upload lives from its first
     /// batch; batches do not extend it.
     #[arg(long, env = "PENDING_DEPLOYMENT_TTL", default_value_t = 60 * 60 * 1000)]
@@ -197,9 +329,132 @@ pub struct ContentConfig {
     #[arg(long, env = "MAX_PENDING_BYTES", default_value_t = 50 * 1024 * 1024 * 1024)]
     pub max_pending_bytes: u64,
 
-    /// Partial-upload batch bytes one account may send per minute.
-    #[arg(long, env = "MAX_PARTIAL_UPLOAD_BYTES_PER_MINUTE", default_value_t = 512 * 1024 * 1024)]
+    /// Partial-upload batch bytes one account may send per minute; at least
+    /// a batch of the entity file (10 MiB) and one 100 MiB file, or startup
+    /// fails, as upstream's.
+    #[arg(
+        long,
+        env = "MAX_PARTIAL_UPLOAD_BYTES_PER_MINUTE",
+        default_value_t = 512 * 1024 * 1024,
+        value_parser = clap::value_parser!(u64).range(MIN_PARTIAL_UPLOAD_BYTES_PER_MINUTE..)
+    )]
     pub max_partial_upload_bytes_per_minute: u64,
+
+    /// `POST /entities` bodies one client address (IPv6 by /64) may have in
+    /// flight at once on the node, before a 429 with `Retry-After: 5`. Each
+    /// process admits its share among `FLEET_API_PROCESSES`, rounded up and
+    /// never below 1; with a share of 1, two uploads of one address that
+    /// reach the same process are one too many there. Upstream's catalyst and
+    /// worlds-content-server read the same variable, so the worlds multipart
+    /// uploads take it too.
+    #[arg(
+        long,
+        env = "MAX_CONCURRENT_UPLOADS_PER_SOURCE",
+        default_value_t = 4,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub max_concurrent_uploads_per_source: u32,
+
+    /// Bytes of `POST /entities` bodies one client address may have in
+    /// flight, its share of the upload spool. A content upload is admitted
+    /// when its declared length (else `MAX_UPLOAD_TOTAL_SIZE`) fits beside the
+    /// bytes the source's uploads have received, and then holds only the bytes
+    /// it receives (429 once they outgrow the share), so a slow sender does not
+    /// hold what it has not sent. The worlds uploads read it too, so a set
+    /// value must fit one 350 MiB world deploy (below that the config is
+    /// refused); a value below `MAX_UPLOAD_TOTAL_SIZE` is logged at startup,
+    /// since a larger content upload is then always refused. Unset, each route
+    /// keeps one maximum-size upload of its own (content
+    /// `MAX_UPLOAD_TOTAL_SIZE`, worlds 350 MiB); raise it to let one source
+    /// upload several large bodies at once. Each process applies its share
+    /// among `FLEET_API_PROCESSES`, never below one maximum-size upload of
+    /// the route, so the unset value is whole in every process.
+    #[arg(
+        long,
+        env = "MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE",
+        value_parser = clap::value_parser!(u64).range(MIN_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE..)
+    )]
+    pub max_in_flight_upload_bytes_per_source: Option<u64>,
+
+    /// How old an entity's timestamp may be when deployed (a duration such
+    /// as `20m`, or milliseconds).
+    #[arg(long, env = "REQUEST_TTL_BACKWARDS", default_value = "20m", value_parser = ms_duration)]
+    pub request_ttl_backwards_ms: u64,
+
+    /// The per-pointer deploy rate limit (upstream's names) of an entity
+    /// type outside the per-type table below: a pointer deployed within the
+    /// window (a duration) is refused, as is any deploy while more than
+    /// `_MAX` pointers are held. As upstream's, every deployable type is in
+    /// that table, so a type without its own setting keeps its built-in
+    /// window whatever these say.
+    #[arg(long, env = "DEPLOYMENTS_DEFAULT_RATE_LIMIT_TTL", value_parser = ms_duration)]
+    pub deployments_default_rate_limit_ttl_ms: Option<u64>,
+    #[arg(long, env = "DEPLOYMENTS_DEFAULT_RATE_LIMIT_MAX")]
+    pub deployments_default_rate_limit_max: Option<u64>,
+
+    /// Per-type overrides of the deploy rate limit (`DEPLOYMENT_RATE_LIMIT_TTL_<TYPE>`, a
+    /// duration, and `DEPLOYMENT_RATE_LIMIT_MAX_<TYPE>`).
+    #[arg(long, env = "DEPLOYMENT_RATE_LIMIT_TTL_SCENE", value_parser = ms_duration)]
+    pub deployment_rate_limit_ttl_scene_ms: Option<u64>,
+    #[arg(long, env = "DEPLOYMENT_RATE_LIMIT_TTL_PROFILE", value_parser = ms_duration)]
+    pub deployment_rate_limit_ttl_profile_ms: Option<u64>,
+    #[arg(long, env = "DEPLOYMENT_RATE_LIMIT_TTL_WEARABLE", value_parser = ms_duration)]
+    pub deployment_rate_limit_ttl_wearable_ms: Option<u64>,
+    #[arg(long, env = "DEPLOYMENT_RATE_LIMIT_TTL_STORE", value_parser = ms_duration)]
+    pub deployment_rate_limit_ttl_store_ms: Option<u64>,
+    #[arg(long, env = "DEPLOYMENT_RATE_LIMIT_TTL_EMOTE", value_parser = ms_duration)]
+    pub deployment_rate_limit_ttl_emote_ms: Option<u64>,
+    #[arg(long, env = "DEPLOYMENT_RATE_LIMIT_TTL_OUTFITS", value_parser = ms_duration)]
+    pub deployment_rate_limit_ttl_outfits_ms: Option<u64>,
+    #[arg(long, env = "DEPLOYMENT_RATE_LIMIT_MAX_SCENE")]
+    pub deployment_rate_limit_max_scene: Option<u64>,
+    #[arg(long, env = "DEPLOYMENT_RATE_LIMIT_MAX_PROFILE")]
+    pub deployment_rate_limit_max_profile: Option<u64>,
+    #[arg(long, env = "DEPLOYMENT_RATE_LIMIT_MAX_WEARABLE")]
+    pub deployment_rate_limit_max_wearable: Option<u64>,
+    #[arg(long, env = "DEPLOYMENT_RATE_LIMIT_MAX_STORE")]
+    pub deployment_rate_limit_max_store: Option<u64>,
+    #[arg(long, env = "DEPLOYMENT_RATE_LIMIT_MAX_EMOTE")]
+    pub deployment_rate_limit_max_emote: Option<u64>,
+    #[arg(long, env = "DEPLOYMENT_RATE_LIMIT_MAX_OUTFITS")]
+    pub deployment_rate_limit_max_outfits: Option<u64>,
+}
+
+/// The least `MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE`: one maximum-size world
+/// deploy (worlds' `MAX_UPLOAD_SIZE_BYTES`, 350 MiB); the content route's
+/// `MAX_UPLOAD_TOTAL_SIZE` is checked at startup
+/// ([`ContentConfig::check_upload_limits`]).
+const MIN_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE: u64 = 350 * 1024 * 1024;
+
+/// A partial batch of the entity file (10 MiB) and one maximum-size
+/// (100 MiB) file.
+const MIN_PARTIAL_UPLOAD_BYTES_PER_MINUTE: u64 = (10 + 100) * 1024 * 1024;
+
+/// A duration as the `ms` package reads one: a number with an optional
+/// unit (`ms`, `s`, `m`, `h`, `d`, `w`, `y` and their long forms), bare
+/// milliseconds without one.
+fn ms_duration(raw: &str) -> Result<u64, String> {
+    let text = raw.trim().to_ascii_lowercase();
+    let split = text
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let value: f64 = number
+        .parse()
+        .map_err(|_| format!("expected a duration such as 20m or 1200000, got {raw:?}"))?;
+    let unit_ms = match unit.trim() {
+        "" | "ms" | "msec" | "msecs" | "millisecond" | "milliseconds" => 1.0,
+        "s" | "sec" | "secs" | "second" | "seconds" => 1e3,
+        "m" | "min" | "mins" | "minute" | "minutes" => 60e3,
+        "h" | "hr" | "hrs" | "hour" | "hours" => 3_600e3,
+        "d" | "day" | "days" => 86_400e3,
+        "w" | "week" | "weeks" => 604_800e3,
+        "y" | "yr" | "yrs" | "year" | "years" => 31_557_600e3,
+        other => return Err(format!("unknown duration unit {other:?} in {raw:?}")),
+    };
+    Ok(catalyst_shared::casts::f64_to_u64(
+        (value * unit_ms).round(),
+    ))
 }
 
 impl ContentConfig {
@@ -228,15 +483,76 @@ impl ContentConfig {
         }
         Ok(Some(raw.to_string()))
     }
+
+    /// `MAX_PARTIAL_UPLOAD_BYTES_PER_MINUTE` must fit a batch of the entity
+    /// file (10 MiB) and one `MAX_UPLOAD_FILE_SIZE` file, or such a batch
+    /// would wait forever.
+    pub fn check_upload_limits(&self) -> anyhow::Result<()> {
+        let batch = 10 * 1024 * 1024 + self.max_upload_file_size as u64;
+        anyhow::ensure!(
+            self.max_partial_upload_bytes_per_minute >= batch,
+            "MAX_PARTIAL_UPLOAD_BYTES_PER_MINUTE ({}) must fit the entity file and one \
+             MAX_UPLOAD_FILE_SIZE file ({batch} bytes)",
+            self.max_partial_upload_bytes_per_minute
+        );
+        Ok(())
+    }
+
+    /// What the startup log warns about in the `POST /entities` limits: a set
+    /// `MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE` below `MAX_UPLOAD_TOTAL_SIZE`
+    /// refuses (429) every upload declaring more than it, which is the
+    /// operator's choice to make, not a reason to stop.
+    pub fn upload_limit_warnings(&self) -> Vec<String> {
+        let total = self.max_upload_total_size as u64;
+        self.max_in_flight_upload_bytes_per_source
+            .filter(|&per_source| per_source < total)
+            .map(|per_source| {
+                format!(
+                    "MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE ({per_source}) is below \
+                     MAX_UPLOAD_TOTAL_SIZE ({total}): POST /entities uploads of more than \
+                     {per_source} bytes are refused"
+                )
+            })
+            .into_iter()
+            .collect()
+    }
+
+    /// `DENYLIST_URLS`: the URLs, split on commas and whitespace (upstream
+    /// splits on whitespace), deduplicated in order. Each must be an http(s)
+    /// URL, checked at startup (`posture::check`); the outbound guard decides
+    /// at fetch time whether its host may be dialled. The error never echoes
+    /// the value: a URL may carry a token.
+    pub fn denylist_urls(&self) -> anyhow::Result<Vec<String>> {
+        let mut urls: Vec<String> = Vec::new();
+        for token in self
+            .denylist_urls
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|t| !t.is_empty())
+        {
+            let url = url::Url::parse(token).map_err(|_| {
+                anyhow::anyhow!(
+                    "DENYLIST_URLS holds a value that is not a URL (not echoed: it may carry a token)"
+                )
+            })?;
+            anyhow::ensure!(
+                matches!(url.scheme(), "http" | "https"),
+                "DENYLIST_URLS: only http(s) URLs are allowed"
+            );
+            if !urls.iter().any(|u| u == token) {
+                urls.push(token.to_string());
+            }
+        }
+        Ok(urls)
+    }
 }
 
 /// The content validator: the access policy of local deploys.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ValidatorConfig {
     // content validator (src/content/validator): the access policy of local
     // deploys (the old catalyrst-server names); its chain checks read
     // ETH_RPC_URL and RPC_ENDPOINT_POLYGON.
-    /// Third Party Registry subgraph on L2 (the approved providers the shop lists); public https.
+    /// Legacy URL accepted for configuration compatibility. Startup still requires HTTPS and a public host outside this node. Shop and Builder read the published registry index.
     #[arg(
         long,
         env = "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
@@ -245,6 +561,7 @@ pub struct ValidatorConfig {
     pub third_party_registry_l2_subgraph_url: Option<String>,
 
     /// Skip the chain-derived access checks of local deploys (LAND, names, items, collections, third party); the pointer-ownership rule still runs.
+    /// Also lets `WORLDS_WRITES_ENABLED=true` start without a DCL NAME reader (the nft index or `MARKETPLACE_SUBGRAPH_URL`), with personal worlds only.
     #[arg(long, env = "IGNORE_BLOCKCHAIN_ACCESS_CHECKS", default_value_t = false, action = clap::ArgAction::Set)]
     pub ignore_blockchain_access_checks: bool,
 
@@ -347,6 +664,106 @@ mod tests {
     }
 
     #[test]
+    fn write_path_limits_read_upstreams_names_and_refuse_what_cannot_work() {
+        let base = ["x", "--database-url", "postgres:///catalyst"];
+        let cli = parse(&base).unwrap();
+        assert_eq!(cli.content.request_ttl_backwards_ms, 20 * 60 * 1000);
+        assert_eq!(cli.content.max_concurrent_uploads_per_source, 4);
+        assert_eq!(cli.content.max_in_flight_upload_bytes_per_source, None);
+        assert_eq!(cli.content.upload_spool_folder, None);
+        assert_eq!(cli.content.deployments_default_rate_limit_ttl_ms, None);
+        let with = |extra: &[&str]| parse(&[&base[..], extra].concat());
+        let cli = with(&[
+            "--request-ttl-backwards-ms",
+            "90s",
+            "--deployments-default-rate-limit-ttl-ms",
+            "1m",
+            "--deployment-rate-limit-ttl-profile-ms",
+            "1500",
+        ])
+        .unwrap();
+        assert_eq!(cli.content.request_ttl_backwards_ms, 90_000);
+        assert_eq!(
+            cli.content.deployments_default_rate_limit_ttl_ms,
+            Some(60_000)
+        );
+        assert_eq!(cli.content.deployment_rate_limit_ttl_profile_ms, Some(1500));
+        assert!(with(&["--request-ttl-backwards-ms", "soon"]).is_err());
+        // A rate below one entity file and one maximal file, a source share
+        // below one maximal upload of either route (a world deploy, 350 MiB),
+        // or no upload at all refuse to start.
+        assert!(with(&["--max-partial-upload-bytes-per-minute", "1048576"]).is_err());
+        assert!(with(&["--max-in-flight-upload-bytes-per-source", "1048576"]).is_err());
+        let mib = |n: u64| (n * 1024 * 1024).to_string();
+        assert!(with(&["--max-in-flight-upload-bytes-per-source", &mib(300)]).is_err());
+        assert_eq!(
+            with(&["--max-in-flight-upload-bytes-per-source", &mib(350)])
+                .unwrap()
+                .content
+                .max_in_flight_upload_bytes_per_source,
+            Some(350 * 1024 * 1024)
+        );
+        assert!(with(&["--max-concurrent-uploads-per-source", "0"]).is_err());
+        // A source share below one MAX_UPLOAD_TOTAL_SIZE form starts with a
+        // warning; a partial rate below the entity file and one
+        // MAX_UPLOAD_FILE_SIZE file is refused at startup.
+        let warned = |extra: &[&str]| with(extra).unwrap().content.upload_limit_warnings();
+        let checked = |extra: &[&str]| with(extra).unwrap().content.check_upload_limits();
+        assert!(warned(&[]).is_empty());
+        let warning = warned(&["--max-in-flight-upload-bytes-per-source", &mib(350)]);
+        assert_eq!(warning.len(), 1);
+        assert!(warning[0].contains("are refused"), "{warning:?}");
+        assert!(checked(&["--max-in-flight-upload-bytes-per-source", &mib(350)]).is_ok());
+        assert!(
+            warned(&[
+                "--max-in-flight-upload-bytes-per-source",
+                &mib(350),
+                "--max-upload-total-size",
+                &mib(350),
+            ])
+            .is_empty()
+        );
+        assert!(checked(&["--max-upload-file-size", &mib(600)]).is_err());
+        assert!(
+            checked(&[
+                "--max-upload-file-size",
+                &mib(600),
+                "--max-partial-upload-bytes-per-minute",
+                &mib(610),
+            ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn denylist_urls_split_on_commas_and_whitespace() {
+        let urls = |raw: &str| {
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///catalyst",
+                "--denylist-urls",
+                raw,
+            ])
+            .unwrap()
+            .content
+            .denylist_urls()
+        };
+        assert!(urls("").unwrap().is_empty());
+        assert_eq!(
+            urls("https://a.example/denylist, https://b.example/x\nhttps://a.example/denylist")
+                .unwrap(),
+            vec![
+                "https://a.example/denylist".to_string(),
+                "https://b.example/x".to_string()
+            ]
+        );
+        assert!(urls("ftp://a.example/list").is_err());
+        let err = urls("not-a-url?token=SECRET").unwrap_err().to_string();
+        assert!(!err.contains("SECRET"), "{err}");
+    }
+
+    #[test]
     fn sync_defaults_are_the_old_binary_values() {
         let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
         let c = cli;
@@ -354,6 +771,9 @@ mod tests {
         assert_eq!(c.content.sync_entity_types, "");
         assert!(c.content.phased_sync);
         assert_eq!(c.content.sync_from_timestamp_ms, 0);
+        assert_eq!(c.content.sync_snapshot_resync_initial_delay_secs, 3_600);
+        assert_eq!(c.content.sync_snapshot_resync_interval_secs, 14 * 86_400);
+        assert_eq!(c.content.sync_pointer_changes_poll_interval_secs, 5);
         assert!(c.content.eth_rpc_url.is_none());
         assert_eq!(c.content.concurrent_sync_downloads, 200);
         assert_eq!(c.content.connections_max_idle, 25);
@@ -363,17 +783,40 @@ mod tests {
         assert_eq!(c.content.sync_flush_concurrency, 8);
         assert_eq!(c.content.sync_inflight_bytes_max, 1024 * 1024 * 1024);
         assert_eq!(c.content.sync_flush_backlog_max, 4096);
-        assert_eq!(c.content.bloom_filter_expected_elements, 10_000_000);
         assert_eq!(c.content.sync_profile_max_age_days, 365);
         assert!(!c.content.read_through_enabled);
+        assert_eq!(
+            (
+                c.content.max_upload_file_count,
+                c.content.max_upload_file_size,
+                c.content.max_upload_total_size,
+            ),
+            (3000, 100 * 1024 * 1024, 2 * 1024 * 1024 * 1024)
+        );
+        assert!(c.content.check_upload_limits().is_ok());
         assert_eq!(
             (
                 c.content.max_upload_field_count,
                 c.content.max_upload_field_size,
                 c.content.max_in_memory_deployment_bytes,
-                c.content.post_entities_daily_quota_max
+                c.content.post_entities_daily_quota_max,
+                c.content.post_entities_rate_limit_max,
+                c.content.post_entities_rate_limit_window_seconds
             ),
-            (32, 32 * 1024, 2 * 1024 * 1024 * 1024, 300)
+            (32, 32 * 1024, 2 * 1024 * 1024 * 1024, 300, 200, 60)
+        );
+        assert_eq!(
+            (
+                c.content.content_get_rate_limit_max,
+                c.content.content_get_rate_limit_window_seconds,
+                c.content.content_get_hourly_quota_max,
+                c.content.content_get_daily_quota_max,
+                c.content.content_get_rate_limit_ipv6_prefix_length,
+                c.content.trusted_sync_peer_ips.as_str(),
+                c.content.trusted_client_ip_header.as_deref()
+            ),
+            (1000, 60, 3000, 20000, 64, "", None),
+            "upstream's GET /contents limit defaults"
         );
         assert!(c.content.retry_failed_enabled);
         assert_eq!(c.content.max_failed_deployment_retries, 10);
@@ -410,6 +853,28 @@ mod tests {
     }
 
     #[test]
+    fn sync_poll_intervals_enforce_their_minimums() {
+        let cli =
+            |flag, value| parse(&["x", "--database-url", "postgres:///catalyst", flag, value]);
+        for flag in [
+            "--sync-snapshot-resync-initial-delay-secs",
+            "--sync-snapshot-resync-interval-secs",
+        ] {
+            assert!(cli(flag, "59").is_err(), "{flag}");
+            assert!(cli(flag, "60").is_ok(), "{flag}");
+        }
+        let flag = "--sync-pointer-changes-poll-interval-secs";
+        assert!(cli(flag, "0").is_err());
+        assert_eq!(
+            cli(flag, "17")
+                .unwrap()
+                .content
+                .sync_pointer_changes_poll_interval_secs,
+            17
+        );
+    }
+
+    #[test]
     fn data_plane_defaults_are_the_old_binaries_values_and_writes_are_off() {
         let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
         let c = cli;
@@ -419,5 +884,36 @@ mod tests {
                 && c.validator.additional_decentraland_address.is_none(),
             "local deploys run every access check"
         );
+    }
+
+    /// As upstream, a zero limit or a prefix outside 1-128 fails at startup
+    /// rather than rejecting every download.
+    #[test]
+    fn content_get_limits_refuse_zero_and_bad_prefixes() {
+        for (flag, value) in [
+            ("--content-get-rate-limit-max", "0"),
+            ("--content-get-rate-limit-window-seconds", "0"),
+            ("--content-get-hourly-quota-max", "0"),
+            ("--content-get-daily-quota-max", "0"),
+            ("--content-get-rate-limit-ipv6-prefix-length", "0"),
+            ("--content-get-rate-limit-ipv6-prefix-length", "129"),
+        ] {
+            assert!(
+                parse(&["x", "--database-url", "postgres:///catalyst", flag, value]).is_err(),
+                "{flag}={value}"
+            );
+        }
+        let c = parse(&[
+            "x",
+            "--database-url",
+            "postgres:///catalyst",
+            "--content-get-rate-limit-ipv6-prefix-length",
+            "128",
+            "--trusted-sync-peer-ips",
+            "203.0.113.5, 2001:db8::1",
+        ])
+        .unwrap();
+        assert_eq!(c.content.content_get_rate_limit_ipv6_prefix_length, 128);
+        assert_eq!(c.content.trusted_sync_peer_ips, "203.0.113.5, 2001:db8::1");
     }
 }

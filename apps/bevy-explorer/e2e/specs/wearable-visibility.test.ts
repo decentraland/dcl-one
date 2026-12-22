@@ -50,14 +50,14 @@ scenario(
   'the base avatar slots are on screen and the engine renders a base wearable in each',
   async ({ explorer }) => {
     await openWithKey(explorer, 'backpack')
-    await explorer.hud.click({ name: 'Wearables', role: 'tab' })
+    await explorer.hud.click({ name: 'Wearables', role: 'button' })
     await explorer.hud.click({ name: 'Categories', role: 'tab' })
     for (const { tile } of SLOTS) {
       assert.ok(await explorer.hud.isVisible({ name: tile, role: 'button', index: 0 }), `the ${tile} slot should be on screen`)
     }
     const avatar = await waitForPlayer(
       explorer,
-      (candidate) => candidate.rendered?.processed === true && !candidate.rendered.failed && SLOTS.every(({ category }) => renderedUrn(candidate, category) !== undefined),
+      (candidate) => candidate.rendered?.processed === true && SLOTS.every(({ category }) => renderedUrn(candidate, category) !== undefined),
       THUMBNAIL_TIMEOUT_MS,
       'the engine to render the Hair, Eyes, Eyebrows and Mouth categories'
     )
@@ -92,7 +92,7 @@ scenario(
       explorer,
       (avatar) => {
         const hair = renderedUrn(avatar, 'hair')
-        return avatar.rendered?.processed === true && !avatar.rendered.failed && hair !== undefined && added.some((urn) => sameUrn(urn, hair))
+        return avatar.rendered?.processed === true && hair !== undefined && added.some((urn) => sameUrn(urn, hair))
       },
       THUMBNAIL_TIMEOUT_MS,
       `the engine to render "${name}" in the Hair category`

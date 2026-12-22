@@ -3,8 +3,16 @@ name = "livestream_manager"
 version = "0.1.0"
 edition = "2021"
 
+[lints]
+workspace = true
+
 [dependencies]
+common = { workspace = true }
+dcl_component = { workspace = true }
+
 bevy = { workspace = true }
+tokio = { workspace = true }
 
 [dev-dependencies]
+test_logging = { workspace = true }
 wasm-bindgen-test = { workspace = true }

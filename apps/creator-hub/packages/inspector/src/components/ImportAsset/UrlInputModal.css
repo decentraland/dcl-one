@@ -1,0 +1,5 @@
+/* URL modal, in the Creator Hub modal pattern without a title bar (Modal.css) */
+
+.UrlInputModalContent .error {
+  margin: 0;
+}

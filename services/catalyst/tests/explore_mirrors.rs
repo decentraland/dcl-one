@@ -22,23 +22,29 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
+use catalyst::auth::signed_fetch::build_payload_v6;
+use catalyst::auth::{Wallet, create_simple_auth_chain};
 use catalyst::explore::events::mirror as events_mirror;
 use catalyst::explore::events::{EventListFilters, EventListType, EventsComponent};
 use catalyst::explore::places::mirror as places_mirror;
 use catalyst::explore::places::mirror::{Leg, SweepOutcome};
 use catalyst::explore::{ExploreState, MirrorSource, Settings, mirror_state, router};
+use catalyst::jobs::{JobState, Jobs};
 
-#[path = "support/db.rs"]
-mod db;
+use crate::db;
 
 const WORLDS_PAGE: &str = include_str!("fixtures/explore_mirrors/worlds_page.json");
 const ACTIVE_PAGE: &str =
     include_str!("fixtures/explore_mirrors/upstream_events_active_page0.json");
 const HOUR: Duration = Duration::from_secs(3600);
+/// The production retry count without its 2+4+8 s of sleeps.
+const RETRY: [Duration; 3] = [Duration::ZERO; 3];
 
 fn fixture_worlds() -> Vec<Value> {
     let body: Value = serde_json::from_str(WORLDS_PAGE).unwrap();
-    places_mirror::parse_page(&body).unwrap()
+    let mut worlds = places_mirror::parse_page(&body).unwrap();
+    worlds.sort_by_key(|world| world["created_at"].as_str().unwrap_or_default().to_owned());
+    worlds
 }
 
 fn fixture_events() -> Vec<Value> {
@@ -86,6 +92,8 @@ fn json_eq(a: &Value, b: &Value) -> bool {
 #[derive(serde::Deserialize)]
 struct Q {
     offset: Option<i64>,
+    order_by: Option<String>,
+    order: Option<String>,
 }
 
 /// One canned answer of the stub upstream's detail endpoint for an unlisted id.
@@ -102,6 +110,7 @@ struct Upstream {
     addr: SocketAddr,
     seen: Arc<std::sync::Mutex<Vec<i64>>>,
     hold: Arc<tokio::sync::Notify>,
+    total: Arc<AtomicUsize>,
 }
 
 async fn serve_upstream(
@@ -117,13 +126,21 @@ async fn serve_upstream(
     let held = Arc::new(AtomicUsize::new(0));
     let details = Arc::new(details);
     let pages = Arc::new(pages);
-    let total: usize = pages.iter().map(Vec::len).sum();
+    let total = Arc::new(AtomicUsize::new(pages.iter().map(Vec::len).sum()));
     let list = {
         let (seen, hold, held, pages) = (seen.clone(), hold.clone(), held.clone(), pages.clone());
+        let total = total.clone();
         get(move |Query(q): Query<Q>| {
             let (seen, hold, held, pages) =
                 (seen.clone(), hold.clone(), held.clone(), pages.clone());
+            let total = total.clone();
             async move {
+                if route == "/api/worlds"
+                    && (q.order_by.as_deref() != Some("created_at")
+                        || q.order.as_deref() != Some("asc"))
+                {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
                 let offset = q.offset.unwrap_or(0);
                 seen.lock().unwrap().push(offset);
                 if hold_at == Some(offset) && held.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -133,9 +150,11 @@ async fn serve_upstream(
                 if offset == 0 && fail_first_page {
                     return Err(StatusCode::INTERNAL_SERVER_ERROR);
                 }
-                let index = (offset / page) as usize;
+                let index = usize::try_from(offset / page).unwrap();
                 let data = pages.get(index).cloned().unwrap_or_default();
-                Ok(Json(json!({"ok": true, "total": total, "data": data})))
+                Ok(Json(
+                    json!({"ok": true, "total": total.load(Ordering::Relaxed), "data": data}),
+                ))
             }
         })
     };
@@ -163,7 +182,12 @@ async fn serve_upstream(
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    Upstream { addr, seen, hold }
+    Upstream {
+        addr,
+        seen,
+        hold,
+        total,
+    }
 }
 
 impl Upstream {
@@ -203,7 +227,10 @@ async fn mirrored_worlds_serve_the_upstream_shape() {
     let (status, body) = get_json(&pool, "/api/worlds?limit=100&offset=0").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["ok"], Value::Bool(true));
-    assert_eq!(body["total"].as_i64(), Some(rows.len() as i64));
+    assert_eq!(
+        body["total"].as_i64(),
+        Some(i64::try_from(rows.len()).unwrap())
+    );
     let served = body["data"].as_array().expect("data array");
     assert_eq!(served.len(), rows.len());
     for upstream in &rows {
@@ -238,7 +265,6 @@ async fn mirrored_worlds_serve_the_upstream_shape() {
             "single_player",
             "skybox_time",
             "user_visits",
-            "user_count",
             "user_favorite",
             "user_like",
             "user_dislike",
@@ -250,6 +276,8 @@ async fn mirrored_worlds_serve_the_upstream_shape() {
                 upstream[key]
             );
         }
+        // Never upstream's headcount: the population's, and nobody is counted here.
+        assert_eq!(world["user_count"], 0, "{id}");
         for key in ["created_at", "updated_at", "deployed_at"] {
             assert_eq!(
                 as_ts(&world[key]),
@@ -265,7 +293,13 @@ async fn mirrored_worlds_serve_the_upstream_shape() {
     }
     let (_, named) = get_json(&pool, "/api/worlds?names=metadynelabs.dcl.eth").await;
     assert_eq!(named["data"].as_array().map(Vec::len), Some(1));
-    let (status, one) = get_json(&pool, "/api/worlds/MetadyneLabs.dcl.eth").await;
+    let (status, _) = get_json(&pool, "/api/worlds/MetadyneLabs.dcl.eth").await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "the detail takes the id verbatim"
+    );
+    let (status, one) = get_json(&pool, "/api/worlds/metadynelabs.dcl.eth").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(one["data"]["id"], "metadynelabs.dcl.eth");
     let (status, missing) = get_json(&pool, "/api/worlds/nowhere.dcl.eth").await;
@@ -273,16 +307,12 @@ async fn mirrored_worlds_serve_the_upstream_shape() {
     assert_eq!(missing["ok"], Value::Bool(false));
     let (_, names) = get_json(&pool, "/api/world_names").await;
     assert_eq!(names["total"].as_i64(), Some(5));
-    let (_, destinations) = get_json(
-        &pool,
-        "/api/destinations?kinds=world&with=live_events,next_event",
-    )
-    .await;
+    let (_, destinations) = get_json(&pool, "/api/destinations?with=live_events,next_event").await;
     assert_eq!(destinations["total"].as_i64(), Some(5), "{destinations}");
     let first = &destinations["data"][0];
-    assert_eq!(first["kind"], "world");
+    assert_eq!(first["world"], Value::Bool(true));
     assert_eq!(first["live"], Value::Bool(false));
-    assert_eq!(first["next_event"], Value::Null);
+    assert!(first.get("next_event").is_none(), "{first}");
     db.teardown().await;
 }
 
@@ -308,7 +338,7 @@ async fn worlds_sweep_deletes_unseen_worlds_but_spares_locals_and_places() {
     sqlx::query(
         "INSERT INTO explore.place_world_local \
          (id, base_position, deployed_at, raw, world, world_name, fetched_at) \
-         VALUES ('world:local.dcl.eth', '0,0', timezone('UTC', now()), \
+         VALUES ('local.dcl.eth', '0,0', timezone('UTC', now()), \
                  '{\"world\": true, \"world_name\": \"local.dcl.eth\"}', true, 'local.dcl.eth', \
                  timezone('UTC', now()) - interval '3 days')",
     )
@@ -381,7 +411,7 @@ async fn worlds_sweep_deletes_unseen_worlds_but_spares_locals_and_places() {
         );
     }
     assert!(
-        ids.contains(&"world:local.dcl.eth"),
+        ids.contains(&"local.dcl.eth"),
         "place_world_local is outside the mirror's sweep"
     );
     assert!(
@@ -427,6 +457,7 @@ async fn worlds_pass_pages_upserts_sweeps_twice_missed_and_records_a_complete_pa
         &pool,
         &up.source(),
         HOUR,
+        &RETRY,
         &CancellationToken::new(),
     )
     .await
@@ -489,6 +520,7 @@ async fn worlds_pass_fails_open_never_sweeps_and_reports_incomplete() {
         &pool,
         &up.source(),
         HOUR,
+        &RETRY,
         &CancellationToken::new(),
     )
     .await
@@ -519,6 +551,115 @@ async fn worlds_pass_fails_open_never_sweeps_and_reports_incomplete() {
             .is_some_and(|e| e.contains("failed pages")),
         "{worlds:?}"
     );
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn worlds_pass_with_a_repeated_id_across_pages_keeps_unseen_rows() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    sqlx::query(
+        "INSERT INTO explore.place (id, base_position, raw, fetched_at) \
+         VALUES ('unseen.dcl.eth', '0,0', '{\"world\": true, \"world_name\": \"unseen.dcl.eth\"}', timezone('UTC', now()) - interval '3 days')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let example = &fixture_worlds()[0];
+    let first_page: Vec<_> = (0..100)
+        .map(|index| {
+            let mut row = example.clone();
+            let name = json!(format!("world-{index:03}.dcl.eth"));
+            row["world_name"] = name.clone();
+            row["id"] = name;
+            row
+        })
+        .collect();
+    let repeated = first_page[99].clone();
+    let up = serve_upstream(
+        "/api/worlds",
+        vec![first_page, vec![repeated]],
+        100,
+        false,
+        vec![],
+        None,
+    )
+    .await;
+    let out = places_mirror::run_worlds_pass(
+        &client(),
+        &pool,
+        &up.source(),
+        HOUR,
+        &RETRY,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(up.offsets(), vec![0, 100]);
+    assert!(!out.complete);
+    assert_eq!(out.swept, 0);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM explore.place WHERE world").await,
+        101
+    );
+    let status = mirror_state::status(&pool).await.unwrap();
+    let worlds = status.iter().find(|m| m.mirror == "worlds").unwrap();
+    assert_eq!(worlds.last_pass_complete, Some(false));
+    assert!(
+        worlds
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("1 duplicate world IDs"))
+    );
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn inconsistent_worlds_order_or_total_prevents_a_sweep() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let mut newer = synthetic_world(1);
+    let mut older = synthetic_world(2);
+    newer["created_at"] = json!("2026-01-02T00:00:00Z");
+    older["created_at"] = json!("2026-01-01T00:00:00Z");
+    for (rows, misses_world, expected_error) in [
+        (
+            vec![newer.clone(), older.clone()],
+            false,
+            "creation order went backwards",
+        ),
+        (vec![older, newer], true, "inconsistent catalogue total"),
+    ] {
+        let up = serve_upstream("/api/worlds", vec![rows], 100, false, vec![], None).await;
+        if misses_world {
+            up.total.store(3, Ordering::Relaxed);
+        }
+        let out = places_mirror::run_worlds_pass(
+            &client(),
+            &pool,
+            &up.source(),
+            HOUR,
+            &RETRY,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(!out.complete);
+        assert_eq!(out.swept, 0);
+        let status = mirror_state::status(&pool).await.unwrap();
+        let worlds = status.iter().find(|m| m.mirror == "worlds").unwrap();
+        assert!(
+            worlds
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains(expected_error))
+        );
+    }
     db.teardown().await;
 }
 
@@ -582,8 +723,8 @@ async fn sweep_fuse_refuses_mass_deletion_but_allows_small_sweeps() {
 
 /// The restart/resume proof: shutdown cancels the worlds pass after the first
 /// page; the cursor and pass start persist; the next run resumes at page 2
-/// (never re-fetching page 1), completes, and the sweep honours the original
-/// pass start.
+/// (never re-fetching page 1) and finishes, but incomplete: the cursor cannot
+/// prove the interrupted run skipped nothing.
 #[tokio::test]
 async fn a_cancelled_worlds_pass_resumes_from_its_persisted_cursor() {
     let Some(db) = db::scratch_database().await else {
@@ -600,7 +741,7 @@ async fn a_cancelled_worlds_pass_resumes_from_its_persisted_cursor() {
     let run = {
         let (pool, source, cancel) = (pool.clone(), up.source(), cancel.clone());
         tokio::spawn(async move {
-            places_mirror::run_worlds_pass(&client(), &pool, &source, HOUR, &cancel).await
+            places_mirror::run_worlds_pass(&client(), &pool, &source, HOUR, &RETRY, &cancel).await
         })
     };
     up.hold.notified().await;
@@ -623,12 +764,13 @@ async fn a_cancelled_worlds_pass_resumes_from_its_persisted_cursor() {
         &pool,
         &up.source(),
         HOUR,
+        &RETRY,
         &CancellationToken::new(),
     )
     .await
     .unwrap();
     assert_eq!(out.resumed_from, Some(100));
-    assert!(out.complete);
+    assert!(!out.complete, "a resumed pass never counts as complete");
     assert_eq!(
         out.upserted, 250,
         "the resumed pass counts the rows before the kill"
@@ -651,8 +793,110 @@ async fn a_cancelled_worlds_pass_resumes_from_its_persisted_cursor() {
         Some(started),
         "the resumed pass keeps its original start"
     );
-    assert_eq!(marker.last_complete_pass_rows, Some(250));
+    assert_eq!(marker.last_pass_complete, Some(false));
+    assert_eq!(marker.last_pass_rows, Some(250));
+    assert_eq!(marker.last_complete_pass_at, None);
+    assert_eq!(marker.lag_secs, None);
+
+    let out = places_mirror::run_worlds_pass(
+        &client(),
+        &pool,
+        &up.source(),
+        HOUR,
+        &RETRY,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(out.complete && out.resumed_from.is_none());
+    let status = mirror_state::status(&pool).await.unwrap();
+    let marker = status.iter().find(|m| m.mirror == "worlds").unwrap();
+    assert_eq!(
+        marker.last_complete_pass_rows,
+        Some(250),
+        "the next fresh pass restores the marker"
+    );
     assert!(marker.lag_secs.is_some());
+    db.teardown().await;
+}
+
+/// A page skipped before an interruption is not in the persisted cursor, so
+/// the resumed pass must not report the catalogue fresh nor sweep: here the
+/// first page fails and is skipped, shutdown lands on the second, and the
+/// resumed run fetches the rest cleanly.
+#[tokio::test]
+async fn a_resumed_worlds_pass_after_a_skipped_page_is_incomplete_and_never_sweeps() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    // A row of the failing first page last stamped by an earlier pass beyond
+    // the grace window: a complete pass would sweep it.
+    assert!(
+        places_mirror::upsert_world(&pool, &synthetic_world(0))
+            .await
+            .unwrap()
+    );
+    sqlx::query(
+        "UPDATE explore.place SET fetched_at = timezone('UTC', now()) - interval '3 hours' WHERE world",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let pages: Vec<Vec<Value>> = vec![
+        (0..100).map(synthetic_world).collect(),
+        (100..200).map(synthetic_world).collect(),
+        (200..250).map(synthetic_world).collect(),
+    ];
+    let up = serve_upstream("/api/worlds", pages, 100, true, vec![], Some(100)).await;
+    let cancel = CancellationToken::new();
+    let run = {
+        let (pool, source, cancel) = (pool.clone(), up.source(), cancel.clone());
+        tokio::spawn(async move {
+            places_mirror::run_worlds_pass(&client(), &pool, &source, HOUR, &RETRY, &cancel).await
+        })
+    };
+    up.hold.notified().await;
+    cancel.cancel();
+    let out = run.await.unwrap().unwrap();
+    assert!(out.cancelled && out.failed_pages == 1 && !out.fetched_all);
+
+    let out = places_mirror::run_worlds_pass(
+        &client(),
+        &pool,
+        &up.source(),
+        HOUR,
+        &RETRY,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.resumed_from, Some(100));
+    assert_eq!(out.failed_pages, 0, "the resumed run itself saw no failure");
+    assert!(out.fetched_all, "it fetched every page it asked for");
+    assert!(!out.complete);
+    assert_eq!(out.swept, 0);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM explore.place WHERE id = 'w000.dcl.eth'"
+        )
+        .await,
+        1,
+        "the row of the skipped page survives"
+    );
+    let status = mirror_state::status(&pool).await.unwrap();
+    let marker = status.iter().find(|m| m.mirror == "worlds").unwrap();
+    assert_eq!(marker.last_pass_complete, Some(false));
+    assert_eq!(marker.last_complete_pass_at, None);
+    assert!(
+        marker
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("resumed at offset 100")),
+        "{:?}",
+        marker.last_error
+    );
     db.teardown().await;
 }
 
@@ -726,6 +970,7 @@ async fn a_complete_places_pass_replaces_the_derived_rows_keeps_worlds_and_serve
         &pool,
         &up.source(),
         HOUR,
+        &RETRY,
         &CancellationToken::new(),
     )
     .await
@@ -745,7 +990,9 @@ async fn a_complete_places_pass_replaces_the_derived_rows_keeps_worlds_and_serve
     );
     assert_eq!(p["positions"], json!(["0,0", "0,1"]));
     assert_eq!(p["owner"], "0xabc");
-    assert_eq!(p["user_count"], 7);
+    // The mirrored headcount (7) is never served: live counts are this
+    // deployment's population, and none is attached here.
+    assert_eq!(p["user_count"], 0);
     assert_eq!(p["like_score"], 0.9);
     let (status, one) = get_json(
         &pool,
@@ -753,11 +1000,8 @@ async fn a_complete_places_pass_replaces_the_derived_rows_keeps_worlds_and_serve
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    // A place with users lists this realm with its count, as upstream does.
-    assert_eq!(
-        one["data"]["realms_detail"],
-        json!([{ "serverName": "main", "usersCount": 7 }])
-    );
+    // Nor does it list this realm: nobody is counted here.
+    assert_eq!(one["data"]["realms_detail"], json!([]));
     let alias = catalyst::explore::places::parcel_place_id("0,0");
     let (status, aliased) = get_json(&pool, &format!("/api/places/{alias}")).await;
     assert_eq!(
@@ -776,13 +1020,15 @@ async fn a_complete_places_pass_replaces_the_derived_rows_keeps_worlds_and_serve
         feed["total"], 1,
         "the content gate keeps the thumbnail-less world out of the generic feed: {feed}"
     );
-    assert_eq!(feed["data"][0]["kind"], "place");
+    assert!(feed["data"][0].get("kind").is_none(), "{feed}");
+    let (_, v1) = get_json(&pool, "/v1/destinations").await;
+    assert_eq!(v1["data"][0]["kind"], "place");
     let (_, named) = get_json(&pool, "/api/destinations?world_names=Harbour.dcl.eth").await;
     assert_eq!(
         named["total"], 1,
         "a name lookup is exempt from the gate: {named}"
     );
-    assert_eq!(named["data"][0]["kind"], "world");
+    assert_eq!(named["data"][0]["world"], Value::Bool(true));
     db.teardown().await;
 }
 
@@ -850,13 +1096,14 @@ async fn a_places_mirror_serves_its_copy_with_as_of_and_503_before_its_first_pas
         assert_eq!(body["configure"], "PLACES_UPSTREAM_URL", "{uri}");
     }
     seed_places(&pool).await;
-    for (method, uri) in lists
-        .iter()
-        .copied()
-        .chain([("GET", "/api/places/derived-0-0")])
-    {
+    for (method, uri) in lists {
         let (status, body) = get_json_with(configured(), method, uri).await;
-        assert_eq!(status, StatusCode::OK, "{method} {uri}: {body}");
+        let want = if method == "POST" {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(status, want, "{method} {uri}: {body}");
         assert!(
             body.get("as_of").is_none(),
             "derived rows are live: {uri}: {body}"
@@ -879,6 +1126,7 @@ async fn a_places_mirror_serves_its_copy_with_as_of_and_503_before_its_first_pas
         &pool,
         &up.source(),
         HOUR,
+        &RETRY,
         &CancellationToken::new(),
     )
     .await
@@ -898,7 +1146,12 @@ async fn a_places_mirror_serves_its_copy_with_as_of_and_503_before_its_first_pas
         ("GET", "/v1/destinations"),
     ] {
         let (status, body) = get_json_with(configured(), method, uri).await;
-        assert_eq!(status, StatusCode::OK, "{method} {uri}: {body}");
+        let want = if method == "POST" {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(status, want, "{method} {uri}: {body}");
         assert_eq!(body["as_of"], at.as_str(), "{method} {uri}");
         assert_eq!(
             body["stale_after_secs"],
@@ -917,15 +1170,17 @@ async fn a_places_mirror_serves_its_copy_with_as_of_and_503_before_its_first_pas
         at.as_str(),
         "the mirror switched off: still a copy"
     );
+    let own_id = catalyst::explore::places::parcel_place_id("5,5");
     sqlx::query(
         "INSERT INTO explore.place (id, base_position, title, raw) VALUES \
-         ('own-5-5', '5,5', 'Own scene', \
+         ($1, '5,5', 'Own scene', \
           jsonb_build_object('source', 'content', 'local', true, 'world', false, 'positions', jsonb_build_array('5,5')))",
     )
+    .bind(&own_id)
     .execute(&pool)
     .await
     .unwrap();
-    let (status, own) = get_json_with(configured(), "GET", "/api/places/own-5-5").await;
+    let (status, own) = get_json_with(configured(), "GET", &format!("/api/places/{own_id}")).await;
     assert_eq!(status, StatusCode::OK, "{own}");
     assert!(own.get("as_of").is_none(), "this node's own scene: {own}");
     let (_, mirrored) = get_json_with(
@@ -998,7 +1253,7 @@ async fn an_event_written_here_and_a_world_hosted_here_are_live_before_any_pass(
     );
     sqlx::query(
         "INSERT INTO explore.place_world_local (id, base_position, title, raw, world, world_name) \
-         VALUES ('hosted-world', '0,0', 'Hosted', '{}', true, $1)",
+         VALUES (lower($1), '0,0', 'Hosted', '{}', true, $1)",
     )
     .bind(world)
     .execute(&pool)
@@ -1026,7 +1281,7 @@ async fn a_list_before_the_first_complete_pass_serves_only_this_nodes_rows() {
     let hosted = "hosted.dcl.eth";
     sqlx::query(
         "INSERT INTO explore.place_world_local (id, base_position, title, raw, world, world_name) \
-         VALUES ('hosted-world', '0,0', 'Hosted', '{}', true, $1)",
+         VALUES (lower($1), '0,0', 'Hosted', '{}', true, $1)",
     )
     .bind(hosted)
     .execute(&pool)
@@ -1078,7 +1333,7 @@ async fn a_list_before_the_first_complete_pass_serves_only_this_nodes_rows() {
     for (uri, want) in [
         ("/api/events?list=all&limit=500", vec![local.to_string()]),
         ("/api/places?limit=100", vec![DERIVED_PLAZA.to_string()]),
-        ("/api/worlds?limit=100", vec!["hosted-world".to_string()]),
+        ("/api/worlds?limit=100", vec![hosted.to_string()]),
     ] {
         let (status, body) = get_json_with(configured(), "GET", uri).await;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
@@ -1110,7 +1365,7 @@ async fn a_list_before_the_first_complete_pass_serves_only_this_nodes_rows() {
             .await
             .expect("body");
         let by_id: Value = serde_json::from_slice(&bytes).expect("json body");
-        assert_eq!(status, StatusCode::OK, "{uri}: {by_id}");
+        assert_eq!(status, StatusCode::CREATED, "{uri}: {by_id}");
         assert_eq!(
             ids(&by_id),
             vec![DERIVED_PLAZA.to_string()],
@@ -1153,6 +1408,7 @@ async fn an_empty_upstream_answer_leaves_the_derived_rows_in_place() {
         &pool,
         &up.source(),
         HOUR,
+        &RETRY,
         &CancellationToken::new(),
     )
     .await
@@ -1174,6 +1430,7 @@ async fn a_failed_places_page_keeps_the_cursor_and_the_next_run_resumes_there() 
         &pool,
         &up.source(),
         HOUR,
+        &RETRY,
         &CancellationToken::new(),
     )
     .await
@@ -1211,8 +1468,12 @@ async fn upsert_real_page_is_idempotent_and_serves() {
         "upsert is idempotent"
     );
 
-    let component =
-        EventsComponent::new(pool.clone(), None, "https://events.decentraland.org".into());
+    let component = EventsComponent::new(
+        pool.clone(),
+        None,
+        None,
+        "https://events.decentraland.org".into(),
+    );
     let sample_id = events[0]["id"].as_str().unwrap();
     let rec = component
         .get(sample_id)
@@ -1248,9 +1509,10 @@ async fn upsert_real_page_is_idempotent_and_serves() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(one["data"]["id"], sample_id);
     assert!(one["data"]["attending"].is_boolean());
-    let (status, none) = get_json(&pool, "/api/events/no-such-event").await;
+    let missing = "00000000-0000-4000-8000-000000000000";
+    let (status, none) = get_json(&pool, &format!("/api/events/{missing}")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(none["error"], "Not found event \"no-such-event\"");
+    assert_eq!(none["error"], format!("Not found event \"{missing}\""));
     let (_, attendees) = get_json(&pool, &format!("/api/events/{sample_id}/attendees")).await;
     assert_eq!(
         attendees["data"].as_array().map(Vec::len),
@@ -1608,7 +1870,11 @@ async fn an_unlisted_row_is_settled_by_the_upstream_detail_in_the_same_pass() {
         "a detail 404 hides the row and leaves it to the grace sweep"
     );
     let (status, _) = get_json(&pool, &format!("/api/events/{gone_id}")).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the detail serves a soft-deleted event"
+    );
     let (raw, origin): (Value, String) =
         sqlx::query_as("SELECT raw, origin FROM explore.event WHERE id = $1")
             .bind(legacy_id)
@@ -1678,10 +1944,10 @@ async fn an_unlisted_row_is_settled_by_the_upstream_detail_in_the_same_pass() {
     let (status, one) = get_json(&pool, &format!("/api/events/{deleted_id}")).await;
     assert_eq!(
         status,
-        StatusCode::NOT_FOUND,
-        "a soft-deleted event is invisible to an anonymous viewer"
+        StatusCode::OK,
+        "the detail serves a soft-deleted event: {one}"
     );
-    assert_eq!(one["ok"], Value::Bool(false));
+    assert_eq!(one["data"]["deleted_by_user"], Value::Bool(true));
     db.teardown().await;
 }
 
@@ -1949,12 +2215,151 @@ async fn a_cancelled_events_pass_resumes_from_its_persisted_cursor() {
     .await
     .unwrap();
     assert_eq!(out.resumed_from, Some(500));
-    assert!(out.complete);
+    assert!(!out.complete, "a resumed pass never counts as complete");
     assert_eq!(out.upserted, 540);
     assert_eq!(up.offsets(), vec![0, 500, 500]);
     assert_eq!(
         count(&pool, "SELECT count(*) FROM explore.event").await,
         540
+    );
+    let marker = mirror_state::status(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m.mirror == "events")
+        .unwrap();
+    assert_eq!(marker.last_pass_complete, Some(false));
+    assert_eq!(marker.last_complete_pass_at, None);
+    db.teardown().await;
+}
+
+/// A resumed pass that stops at the offset ceiling fails no page or row, yet
+/// it did not reach the listing's end: `fetched_all` says so, and the job
+/// reports it as a failure rather than a clean resume.
+#[tokio::test]
+async fn a_resumed_worlds_pass_stopped_at_the_offset_ceiling_did_not_fetch_all() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let up = serve_upstream("/api/worlds", vec![], 100, false, vec![], None).await;
+    let source = up.source();
+    mirror_state::begin_pass(&pool, places_mirror::WORLDS_MIRROR, source.base())
+        .await
+        .unwrap();
+    mirror_state::advance(&pool, places_mirror::WORLDS_MIRROR, 100_000, 0)
+        .await
+        .unwrap();
+
+    let out = places_mirror::run_worlds_pass(
+        &client(),
+        &pool,
+        &source,
+        HOUR,
+        &RETRY,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.resumed_from, Some(100_000));
+    assert_eq!((out.failed_pages, out.failed_rows), (0, 0));
+    assert!(!out.fetched_all && !out.complete && !out.cancelled);
+    assert!(up.offsets().is_empty(), "{:?}", up.offsets());
+    db.teardown().await;
+}
+
+/// The events leg of the skipped-page resume: the first page fails and is
+/// skipped, shutdown lands on the second, and the resumed run fetches the
+/// rest cleanly. The pass stays incomplete, so neither the unlisted check nor
+/// the sweep touches a row the skipped page would have refreshed.
+#[tokio::test]
+async fn a_resumed_events_pass_after_a_skipped_page_is_incomplete_and_never_sweeps() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    // A row of the failing first page last stamped by an earlier pass beyond
+    // the grace window: a complete pass would sweep it.
+    sqlx::query(
+        "INSERT INTO explore.event (id, name, raw, fetched_at) \
+         VALUES ('stale', 'stale', '{}', timezone('UTC', now()) - interval '3 hours')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let events = fixture_events();
+    let first: Vec<Value> = (0..5)
+        .flat_map(|copy| {
+            events.iter().enumerate().map(move |(i, e)| {
+                let mut e = e.clone();
+                e["id"] = Value::String(format!("first-page-{copy}-{i}"));
+                e
+            })
+        })
+        .collect();
+    let mut second: Vec<Value> = events.iter().take(40).cloned().collect();
+    for (i, e) in second.iter_mut().enumerate() {
+        e["id"] = Value::String(format!("second-page-{i}"));
+    }
+    let up = serve_upstream(
+        "/api/events",
+        vec![first, second],
+        500,
+        true,
+        vec![],
+        Some(500),
+    )
+    .await;
+    let cancel = CancellationToken::new();
+    let run = {
+        let (pool, source, cancel) = (pool.clone(), up.source(), cancel.clone());
+        tokio::spawn(async move {
+            events_mirror::run_pass(&client(), &pool, &source, HOUR, &cancel).await
+        })
+    };
+    up.hold.notified().await;
+    cancel.cancel();
+    let out = run.await.unwrap().unwrap();
+    assert!(out.cancelled && out.failed_pages == 1 && !out.fetched_all);
+
+    let out = events_mirror::run_pass(
+        &client(),
+        &pool,
+        &up.source(),
+        HOUR,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.resumed_from, Some(500));
+    assert_eq!(out.failed_pages, 0, "the resumed run itself saw no failure");
+    assert!(out.fetched_all, "it fetched every page it asked for");
+    assert!(!out.complete);
+    assert_eq!((out.swept, out.unlisted_gone), (0, 0));
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM explore.event WHERE id = 'stale'"
+        )
+        .await,
+        1,
+        "the row of the skipped page survives"
+    );
+    let marker = mirror_state::status(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m.mirror == "events")
+        .unwrap();
+    assert_eq!(marker.last_pass_complete, Some(false));
+    assert_eq!(marker.last_complete_pass_at, None);
+    assert!(
+        marker
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("resumed at offset 500")),
+        "{:?}",
+        marker.last_error
     );
     db.teardown().await;
 }
@@ -1997,8 +2402,12 @@ async fn the_viewers_attendance_rides_in_the_list_and_get_statements() {
     .execute(&pool)
     .await
     .unwrap();
-    let component =
-        EventsComponent::new(pool.clone(), None, "https://events.decentraland.org".into());
+    let component = EventsComponent::new(
+        pool.clone(),
+        None,
+        None,
+        "https://events.decentraland.org".into(),
+    );
 
     let filters = EventListFilters {
         limit: 200,
@@ -2109,12 +2518,12 @@ async fn the_viewers_attendance_rides_in_the_list_and_get_statements() {
     let (cancelled_page, _) = component.query(&cancelled_filter, false).await.unwrap();
     assert!(!cancelled_page.iter().any(|event| event.id == id));
     assert!(
-        !component
+        component
             .attending(upstream_user)
             .await
             .unwrap()
             .iter()
-            .any(|event| event.id == id)
+            .any(|event| event.id == id && !event.attending)
     );
     events_mirror::upsert_event(&pool, &events[0])
         .await
@@ -2249,10 +2658,9 @@ async fn destinations_decorate_live_and_next_events_from_the_mirrored_catalogue(
         .expect("the place is in the feed");
     assert_eq!(place["live"], Value::Bool(true));
     assert_eq!(place["live_event_name"], "Movie Night");
-    assert_eq!(
-        place["next_event"],
-        Value::Null,
-        "a live event is not upcoming"
+    assert!(
+        place.get("next_event").is_none(),
+        "the old feed carries no next event: {place}"
     );
     let world = data
         .iter()
@@ -2260,6 +2668,17 @@ async fn destinations_decorate_live_and_next_events_from_the_mirrored_catalogue(
         .expect("the world is in the feed");
     assert_eq!(world["live"], Value::Bool(false));
     assert_eq!(world["live_event_name"], Value::Null);
+    let (status, body) = get_json(&pool, "/v1/destinations?with=live_events,next_event").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data = body["data"].as_array().unwrap();
+    let place = data.iter().find(|d| d["id"] == "place-1").unwrap();
+    assert_eq!(place["live"], Value::Bool(true));
+    assert_eq!(
+        place["next_event"],
+        Value::Null,
+        "a live event is not upcoming"
+    );
+    let world = data.iter().find(|d| d["id"] == "my-world.dcl.eth").unwrap();
     assert_eq!(world["next_event"]["id"], "ev-next");
     assert_eq!(world["next_event"]["name"], "World Party");
 
@@ -2271,16 +2690,44 @@ async fn destinations_decorate_live_and_next_events_from_the_mirrored_catalogue(
         .map(|e| e["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, vec!["ev-live"], "a rejected event never lists");
-    let (_, by_place) = get_json(
-        &pool,
-        "/api/events?list=all&places_ids=place-1&places_ids=My-World.dcl.eth",
-    )
-    .await;
-    assert_eq!(by_place["data"]["total"], 2, "{by_place}");
+    // The old GET list ignores a `places_ids` query; the search takes the
+    // body and matches `place_id` verbatim (`Event/model.ts:268-270`): a
+    // world name or a differently cased id finds nothing.
+    for (ids, total) in [
+        (json!(["PLACE-1"]), 1),
+        (json!(["place-1", "my-world.dcl.eth"]), 0),
+    ] {
+        let res = router(state(&pool))
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/events/search?list=all")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "placeIds": ids }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let by_place: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(by_place["data"]["total"], total, "{ids} {by_place}");
+    }
+    // `limit=0` answers before the only_attendee check (getEventList.ts:188,259).
+    let (status, body) = get_json(&pool, "/api/events?only_attendee=true&limit=0").await;
+    assert_eq!(
+        (status, body["data"].clone()),
+        (StatusCode::OK, json!([])),
+        "{body}"
+    );
+    let (status, _) = get_json(&pool, "/api/events?only_attendee=true").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     db.teardown().await;
 }
 
-/// Opt-in (`cargo test --test explore_mirrors -- --ignored live_`): one bounded
+/// Opt-in (`cargo test --test node_1 -- --ignored explore_mirrors::live_`): one bounded
 /// live pass of the worlds mirror against places.decentraland.org (about 1.6k
 /// worlds, 17 pages of 100), through the checked source and the real client,
 /// then the routes over the mirrored rows and the status markers.
@@ -2298,15 +2745,24 @@ async fn live_worlds_pass_against_places_decentraland_org() {
     .unwrap();
     let client = catalyst::http::Outbound::new(catalyst::http::HttpClientCfg::serve(4)).unwrap();
     let started = std::time::Instant::now();
-    let out =
-        places_mirror::run_worlds_pass(&client, &pool, &source, HOUR, &CancellationToken::new())
-            .await
-            .unwrap();
+    let out = places_mirror::run_worlds_pass(
+        &client,
+        &pool,
+        &source,
+        HOUR,
+        &places_mirror::PAGE_RETRY_DELAYS,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     eprintln!("live worlds pass: {out:?} in {:?}", started.elapsed());
     assert!(out.complete, "{out:?}");
     assert!(out.upserted > 1000, "{out:?}");
     let mirrored = count(&pool, "SELECT count(*) FROM explore.place WHERE world").await;
-    assert_eq!(mirrored, out.upserted as i64 - out.skipped_rows as i64);
+    assert_eq!(
+        mirrored,
+        i64::try_from(out.upserted).unwrap() - i64::try_from(out.skipped_rows).unwrap()
+    );
     let (status, body) = get_json(&pool, "/api/worlds?limit=3&order_by=most_active").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["total"].as_i64(), Some(mirrored));
@@ -2346,6 +2802,7 @@ async fn a_local_rsvp_outside_the_upstream_preview_keeps_the_signed_delta_estima
     events_mirror::upsert_event(&db.pool, &event).await.unwrap();
     let component = EventsComponent::new(
         db.pool.clone(),
+        None,
         None,
         "https://events.decentraland.org".into(),
     );
@@ -2398,5 +2855,747 @@ async fn a_local_rsvp_outside_the_upstream_preview_keeps_the_signed_delta_estima
             .iter()
             .any(|address| address.eq_ignore_ascii_case(USER))
     );
+    db.teardown().await;
+}
+
+/// A wallet's signed fetch of the events routes (`x-identity-*`), the body
+/// JSON when given.
+async fn signed_json(
+    state: Arc<ExploreState>,
+    wallet: &Wallet,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let timestamp = Utc::now().timestamp_millis().to_string();
+    let payload = build_payload_v6(method, path, &timestamp, "{}");
+    let chain = create_simple_auth_chain(wallet, &payload).expect("sign");
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .header("x-identity-timestamp", timestamp)
+        .header("x-identity-metadata", "{}");
+    for (i, link) in chain.as_array().unwrap().iter().enumerate() {
+        request = request.header(format!("x-identity-auth-chain-{i}"), link.to_string());
+    }
+    let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+    let res = router(state)
+        .oneshot(request.body(body).unwrap())
+        .await
+        .expect("route response");
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .expect("body");
+    (status, serde_json::from_slice(&bytes).expect("json body"))
+}
+
+/// A serve start of the explore state: its jobs spawned and, with
+/// `events_adopt`, the one-shot adoption (the `events-mirror` job of a node
+/// without an events upstream) run to its end.
+async fn started(pool: &PgPool, settings: Settings) -> Arc<ExploreState> {
+    let adopting = settings.events_adopt;
+    let state = Arc::new(ExploreState::new(pool.clone(), settings, None));
+    let jobs = Jobs::new();
+    state.spawn_jobs(&jobs, client());
+    if !adopting {
+        return state;
+    }
+    for _ in 0..400 {
+        let adopt = jobs
+            .report()
+            .into_iter()
+            .find(|j| j.name == "events-mirror");
+        match adopt.map(|j| j.state) {
+            Some(JobState::Finished) => return state,
+            Some(JobState::Failed) => panic!("events-mirror failed: {:?}", jobs.report()),
+            _ => tokio::time::sleep(Duration::from_millis(25)).await,
+        }
+    }
+    panic!("events-mirror did not finish: {:?}", jobs.report());
+}
+
+/// The cut-over is an opt-in: a node that starts with no events upstream and
+/// `events_adopt` adopts the rows the mirror wrote as its own, once, and from
+/// then on their owners edit and delete them where the mirror answered 409;
+/// their RSVPs and moderation stay, a start without the opt-in adopts
+/// nothing, and once recorded the adoption never runs again.
+#[tokio::test]
+async fn starting_with_the_opt_in_adopts_the_mirrored_rows_for_their_owners_once() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let owner =
+        Wallet::from_hex("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
+            .unwrap();
+    let mut events = fixture_events()[..2].to_vec();
+    // The owner's, of no community (the edit validates one it names), with
+    // an occurrence the edit's date checks accept.
+    let (start, finish) = (
+        Utc::now() + chrono::Duration::days(1),
+        Utc::now() + chrono::Duration::days(1) + chrono::Duration::hours(2),
+    );
+    for e in &mut events {
+        e["user"] = json!(owner.address());
+        e["community_id"] = Value::Null;
+        e["start_at"] = json!(start);
+        e["next_start_at"] = json!(start);
+        e["finish_at"] = json!(finish);
+        e["next_finish_at"] = json!(finish);
+        e["duration"] = json!(7_200_000);
+        e["recurrent"] = json!(false);
+        e["recurrent_dates"] = json!([]);
+    }
+    let edited = events[0]["id"].as_str().unwrap().to_string();
+    let deleted = events[1]["id"].as_str().unwrap().to_string();
+    let up = serve_upstream(
+        "/api/events",
+        vec![events.clone()],
+        500,
+        false,
+        vec![],
+        None,
+    )
+    .await;
+    let out = events_mirror::run_pass(
+        &client(),
+        &pool,
+        &up.source(),
+        HOUR,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(out.complete);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM explore.event WHERE origin = 'upstream'"
+        )
+        .await,
+        2
+    );
+    sqlx::query(
+        "INSERT INTO explore.event_attendance_local (event_id, signer, action) VALUES ($1, $2, 'going')",
+    )
+    .bind(&edited)
+    .bind(USER.to_lowercase())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO explore.event_moderation (event_id, trending, set_by) VALUES ($1, true, $2)",
+    )
+    .bind(&deleted)
+    .bind(USER.to_lowercase())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut settings = Settings::for_tests();
+    settings.user_writes_enabled = true;
+    let edit = json!({"name": "Edited here"});
+    let path = format!("/api/events/{edited}");
+
+    // While the mirror is on, nothing changes: the owner's edit answers 409.
+    let mut mirroring = settings.clone();
+    mirroring.events_upstream = Some(up.source());
+    let mirroring = Arc::new(ExploreState::new(pool.clone(), mirroring, None));
+    let (status, body) = signed_json(mirroring, &owner, "PATCH", &path, Some(edit.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM explore.event WHERE origin = 'upstream'"
+        )
+        .await,
+        2
+    );
+
+    // Without the opt-in a start adopts nothing.
+    drop(started(&pool, settings.clone()).await);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM explore.event WHERE origin = 'upstream'"
+        )
+        .await,
+        2
+    );
+    settings.events_adopt = true;
+    let state = started(&pool, settings.clone()).await;
+    let origins: Vec<String> = sqlx::query_scalar("SELECT origin FROM explore.event ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        origins,
+        ["local", "local"],
+        "the mirror's rows are this node's"
+    );
+
+    let (status, body) =
+        signed_json(state.clone(), &owner, "PATCH", &path, Some(edit.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["data"]["name"], "Edited here");
+    let (status, body) = signed_json(state.clone(), &owner, "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["name"], "Edited here", "the edit is served");
+
+    let (status, body) = signed_json(
+        state.clone(),
+        &owner,
+        "DELETE",
+        &format!("/api/events/{deleted}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        count(
+            &pool,
+            &format!("SELECT count(*) FROM explore.event WHERE id = '{deleted}' AND deleted")
+        )
+        .await
+            == 1,
+        "the owner's delete lands"
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM explore.event_attendance_local").await,
+        1,
+        "the RSVP survives the cut-over and the edit"
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM explore.event_moderation WHERE trending"
+        )
+        .await,
+        1,
+        "the moderation row survives the cut-over and the delete"
+    );
+
+    // The adoption is recorded: a later start changes nothing, and a pass
+    // against an upstream afterwards writes nothing.
+    let mut late = events[0].clone();
+    late["id"] = json!("8d3a6b4e-0f8f-4a7e-9c62-3f7b1d2e5a90");
+    let up = serve_upstream("/api/events", vec![vec![late]], 500, false, vec![], None).await;
+    let out = events_mirror::run_pass(
+        &client(),
+        &pool,
+        &up.source(),
+        HOUR,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(out.adopted && out.complete, "{out:?}");
+    let before: Vec<(String, String, Value)> =
+        sqlx::query_as("SELECT id, origin, raw FROM explore.event ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    drop(state);
+    let _again = started(&pool, settings).await;
+    let after: Vec<(String, String, Value)> =
+        sqlx::query_as("SELECT id, origin, raw FROM explore.event ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(before, after);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM explore.event WHERE origin = 'upstream'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM explore.mirror_state WHERE mirror = 'events' AND adopted_at IS NOT NULL"
+        )
+        .await,
+        1
+    );
+    db.teardown().await;
+}
+
+/// A fence of `name` that another acquisition of the lease has replaced, as a
+/// pass holds it once a second process took its lease; the jobs keep the
+/// session.
+async fn superseded_fence(pool: &PgPool, name: &str) -> (Jobs, catalyst::jobs::Fence) {
+    let namespace = format!("explore-mirrors-{}-{name}", std::process::id());
+    let jobs = Jobs::with_leases(
+        pool.clone(),
+        catalyst::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    );
+    let guard = jobs
+        .leases()
+        .unwrap()
+        .try_acquire(name)
+        .await
+        .unwrap()
+        .unwrap();
+    let fence = guard.fence().clone();
+    let claimed = sqlx::query(
+        "UPDATE ops.job_lease_fence SET generation = generation + 1 \
+         WHERE namespace = $1 AND name = $2",
+    )
+    .bind(&namespace)
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed.rows_affected(), 1);
+    (jobs, fence)
+}
+
+/// A worlds page read before another process took the lease lands after that
+/// process's newer one: its `disabled = true` would start a removal of a world
+/// the upstream lists. The fenced pass writes no row, cursor or pass marker.
+#[tokio::test]
+async fn a_worlds_pass_whose_lease_was_taken_writes_nothing_and_starts_no_removal() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let world = synthetic_world(1);
+    let id = world["id"].as_str().unwrap().to_string();
+    assert!(places_mirror::upsert_world(&pool, &world).await.unwrap());
+    let before: (bool, chrono::NaiveDateTime) =
+        sqlx::query_as("SELECT disabled, fetched_at FROM explore.place WHERE id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!before.0);
+
+    let mut stale = world.clone();
+    stale["disabled"] = json!(true);
+    let up = serve_upstream(
+        "/api/worlds",
+        vec![vec![stale, synthetic_world(2)]],
+        100,
+        false,
+        vec![],
+        None,
+    )
+    .await;
+    let (jobs, fence) = superseded_fence(&pool, "worlds-mirror").await;
+    let refused = places_mirror::run_worlds_pass_fenced(
+        &client(),
+        &pool,
+        &up.source(),
+        HOUR,
+        &RETRY,
+        &CancellationToken::new(),
+        Some(&fence),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("was taken again"),
+        "{refused:#}"
+    );
+    let after: (bool, chrono::NaiveDateTime) =
+        sqlx::query_as("SELECT disabled, fetched_at FROM explore.place WHERE id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(after, before, "the listed world keeps the newer read");
+    assert_eq!(count(&pool, "SELECT count(*) FROM explore.place").await, 1);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM explore.place_removal_pending").await,
+        0
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM explore.mirror_state \
+             WHERE mirror = 'worlds' AND (next_offset <> 0 OR last_pass_at IS NOT NULL)"
+        )
+        .await,
+        0,
+        "the cursor stays where the pass found it"
+    );
+
+    // The places leg makes the same check.
+    let up = serve_upstream(
+        "/api/places",
+        vec![vec![json!({"id": "stale-place", "base_position": "1,1"})]],
+        100,
+        false,
+        vec![],
+        None,
+    )
+    .await;
+    let refused = places_mirror::run_places_pass_fenced(
+        &client(),
+        &pool,
+        &up.source(),
+        HOUR,
+        &RETRY,
+        &CancellationToken::new(),
+        Some(&fence),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("was taken again"),
+        "{refused:#}"
+    );
+    assert_eq!(count(&pool, "SELECT count(*) FROM explore.place").await, 1);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM explore.mirror_state \
+             WHERE mirror = 'places' AND (last_error IS NOT NULL OR last_pass_at IS NOT NULL)"
+        )
+        .await,
+        0,
+        "a fenced pass records nothing over the pass that replaced it"
+    );
+    jobs.shutdown(Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+/// An events pass another process replaced writes no row, and a page read
+/// before the adoption inserts no `origin = 'upstream'` row after it: nothing
+/// would adopt that row again.
+#[tokio::test]
+async fn an_events_page_after_the_lease_was_taken_or_the_adoption_inserts_nothing() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let events = fixture_events();
+    let up = serve_upstream(
+        "/api/events",
+        vec![events[..3].to_vec()],
+        500,
+        false,
+        vec![],
+        None,
+    )
+    .await;
+    let (jobs, fence) = superseded_fence(&pool, "events-mirror").await;
+    let refused = events_mirror::run_pass_fenced(
+        &client(),
+        &pool,
+        &up.source(),
+        HOUR,
+        &CancellationToken::new(),
+        Some(&fence),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("was taken again"),
+        "{refused:#}"
+    );
+    assert_eq!(count(&pool, "SELECT count(*) FROM explore.event").await, 0);
+
+    // The same page, current this time, then the adoption.
+    assert!(
+        events_mirror::upsert_event(&pool, &events[0])
+            .await
+            .unwrap()
+    );
+    assert_eq!(events_mirror::adopt_upstream(&pool).await.unwrap(), Some(1));
+    let late = events_mirror::upsert_event(&pool, &events[1])
+        .await
+        .unwrap_err();
+    assert!(format!("{late:#}").contains("adopted"), "{late:#}");
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM explore.event WHERE origin = 'local'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(count(&pool, "SELECT count(*) FROM explore.event").await, 1);
+    jobs.shutdown(Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+/// Every `explore.mirror_state` row, whole, to compare before and after.
+async fn mirror_rows(pool: &PgPool) -> String {
+    sqlx::query_scalar(
+        "SELECT string_agg(row_to_json(m)::text, ',' ORDER BY mirror) FROM explore.mirror_state m",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A worlds catalogue mirrored by one complete pass, and a row of this
+/// node's that an older binary left `origin = 'upstream'` (what the pass's
+/// RECLAIM_LOCAL reclassifies).
+async fn mirrored_worlds(pool: &PgPool) -> Upstream {
+    let up = serve_upstream(
+        "/api/worlds",
+        vec![fixture_worlds()],
+        100,
+        false,
+        vec![],
+        None,
+    )
+    .await;
+    let out = places_mirror::run_worlds_pass(
+        &client(),
+        pool,
+        &up.source(),
+        HOUR,
+        &RETRY,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(out.complete, "{out:?}");
+    sqlx::query(
+        "INSERT INTO explore.place (id, base_position, raw, origin) \
+         VALUES ('left-upstream', '0,0', '{\"local\": true}', 'upstream')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    up
+}
+
+/// Every place row's id and row version: an update of any row changes it.
+async fn row_versions(pool: &PgPool) -> String {
+    sqlx::query_scalar(
+        "SELECT string_agg(id || ':' || xmin::text, ',' ORDER BY id) FROM explore.place",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn unreclaimed(pool: &PgPool) -> i64 {
+    count(
+        pool,
+        "SELECT count(*) FROM explore.place WHERE id = 'left-upstream' AND origin = 'upstream'",
+    )
+    .await
+}
+
+#[tokio::test]
+async fn retiring_an_incomplete_catalogue_does_not_make_it_live() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO explore.mirror_state (mirror, source_url) VALUES ('places', 'https://places.example.org')",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let state = Arc::new(ExploreState::new(
+        db.pool.clone(),
+        Settings::for_tests(),
+        None,
+    ));
+    let (status, _) = get_json_with(state, "GET", "/api/places?limit=10").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn a_start_never_registers_discovery_imports() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let worlds = mirrored_worlds(&pool).await;
+    let asked = worlds.offsets();
+    let places = serve_upstream("/api/places", vec![], 100, false, vec![], None).await;
+    let events = serve_upstream("/api/events", vec![], 500, false, vec![], None).await;
+    for (mirror, up) in [
+        (places_mirror::PLACES_MIRROR, &places),
+        (events_mirror::EVENTS_MIRROR, &events),
+    ] {
+        sqlx::query(
+            "INSERT INTO explore.mirror_state \
+               (mirror, source_url, last_pass_at, last_pass_complete, last_complete_pass_at) \
+             VALUES ($1, $2, timezone('UTC', now()), true, timezone('UTC', now()))",
+        )
+        .bind(mirror)
+        .bind(up.source().base())
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let markers = mirror_rows(&pool).await;
+    let versions = row_versions(&pool).await;
+
+    let mut settings = Settings::for_tests();
+    settings.worlds_upstream = Some(worlds.source());
+    settings.worlds_interval = HOUR;
+    settings.places_upstream = Some(places.source());
+    settings.places_interval = HOUR;
+    settings.events_upstream = Some(events.source());
+    settings.events_interval = HOUR;
+    let state = Arc::new(ExploreState::new(pool.clone(), settings, None));
+    let jobs = Jobs::new().with_first_pass_now(true);
+    state.spawn_jobs(&jobs, client());
+    for name in ["places-mirror", "worlds-mirror", "events-mirror"] {
+        assert!(jobs.report().iter().all(|job| job.name != name));
+    }
+
+    assert_eq!(worlds.offsets(), asked, "no worlds page was read");
+    assert!(places.offsets().is_empty(), "no places page was read");
+    assert!(events.offsets().is_empty(), "no events page was read");
+    assert_eq!(
+        mirror_rows(&pool).await,
+        markers,
+        "no pass marker was written"
+    );
+    assert_eq!(unreclaimed(&pool).await, 1, "RECLAIM_LOCAL did not run");
+    assert_eq!(row_versions(&pool).await, versions, "no row was rewritten");
+    jobs.shutdown(Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+/// Only a complete pass from the same source, younger than the interval and
+/// with no pass in flight, defers the next one. Anything else passes at
+/// once, as every start did before: no pass yet, a cursor to resume, another
+/// source, an incomplete last pass (even after a recent complete one), a last
+/// pass an interval old, a last pass past the database clock (the clock
+/// stepped back), or a complete one whose `last_pass_at` an operator cleared
+/// to force a pass (DATABASE.md).
+#[tokio::test]
+async fn a_mirror_passes_at_once_without_a_recent_complete_pass_from_its_source() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    const WORLDS: &str = places_mirror::WORLDS_MIRROR;
+    let runs = AtomicUsize::new(0);
+    let scheduled = |base: String| {
+        let (pool, runs) = (&pool, &runs);
+        async move {
+            mirror_state::scheduled(pool, WORLDS, &base, HOUR, || async {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let set = |sql: &'static str| {
+        let pool = &pool;
+        async move {
+            sqlx::query(sql).bind(WORLDS).execute(pool).await.unwrap();
+        }
+    };
+
+    assert!(
+        matches!(
+            scheduled("http://never.example".into()).await,
+            mirror_state::Scheduled::Ran(())
+        ),
+        "no pass yet"
+    );
+
+    // A worlds pass whose page failed finishes incomplete (the leg fails
+    // open), and moves `last_pass_at` all the same.
+    let failing = serve_upstream(
+        "/api/worlds",
+        vec![fixture_worlds()],
+        100,
+        true,
+        vec![],
+        None,
+    )
+    .await;
+    let out = places_mirror::run_worlds_pass(
+        &client(),
+        &pool,
+        &failing.source(),
+        HOUR,
+        &RETRY,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(!out.complete);
+    let base = failing.source().base().to_string();
+    set("UPDATE explore.mirror_state SET last_complete_pass_at = timezone('UTC', now()) - interval '5 minutes' WHERE mirror = $1").await;
+    assert!(
+        matches!(
+            scheduled(base.clone()).await,
+            mirror_state::Scheduled::Ran(())
+        ),
+        "an incomplete last pass, after a complete one five minutes before"
+    );
+
+    // The same marker, complete: deferred for the rest of the hour.
+    set("UPDATE explore.mirror_state SET last_pass_complete = true, last_pass_at = timezone('UTC', now()) - interval '50 minutes' WHERE mirror = $1").await;
+    match scheduled(base.clone()).await {
+        mirror_state::Scheduled::Deferred(wait) => assert!(
+            wait > Duration::from_secs(9 * 60) && wait <= Duration::from_secs(10 * 60),
+            "{wait:?}"
+        ),
+        ran => panic!("a complete pass 50 minutes old defers: {ran:?}"),
+    }
+    assert!(
+        matches!(
+            scheduled("http://other.example".into()).await,
+            mirror_state::Scheduled::Ran(())
+        ),
+        "another source"
+    );
+
+    set("UPDATE explore.mirror_state SET next_offset = 100, pass_started_at = timezone('UTC', now()) WHERE mirror = $1").await;
+    assert!(
+        matches!(
+            scheduled(base.clone()).await,
+            mirror_state::Scheduled::Ran(())
+        ),
+        "a cursor in flight resumes"
+    );
+
+    set("UPDATE explore.mirror_state SET next_offset = NULL, last_pass_at = timezone('UTC', now()) - interval '61 minutes' WHERE mirror = $1").await;
+    assert!(
+        matches!(
+            scheduled(base.clone()).await,
+            mirror_state::Scheduled::Ran(())
+        ),
+        "a last pass an interval old"
+    );
+
+    set("UPDATE explore.mirror_state SET last_pass_at = timezone('UTC', now()) + interval '5 minutes' WHERE mirror = $1").await;
+    assert!(
+        matches!(
+            scheduled(base.clone()).await,
+            mirror_state::Scheduled::Ran(())
+        ),
+        "a last pass past the clock (the clock stepped back)"
+    );
+
+    // A complete pass a minute old defers; clearing its `last_pass_at`, and
+    // nothing else, makes the next start pass.
+    set("UPDATE explore.mirror_state SET last_pass_at = timezone('UTC', now()) - interval '1 minute' WHERE mirror = $1").await;
+    assert!(matches!(
+        scheduled(base.clone()).await,
+        mirror_state::Scheduled::Deferred(_)
+    ));
+    set("UPDATE explore.mirror_state SET last_pass_at = NULL WHERE mirror = $1").await;
+    assert!(
+        matches!(
+            scheduled(base.clone()).await,
+            mirror_state::Scheduled::Ran(())
+        ),
+        "a complete pass whose last_pass_at was cleared"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 7);
     db.teardown().await;
 }

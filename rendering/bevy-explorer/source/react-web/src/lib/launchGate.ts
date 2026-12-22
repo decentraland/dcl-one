@@ -3,18 +3,19 @@
 // it is decided here, because trust is a property of the host: the editor app trusts its editor
 // scene, this app trusts its bundled bridge scene and Decentraland's own deployments.
 
-import { SERVICES, type ServiceDef } from '../engine/generated'
-import { BASE_DOMAIN, hostBaseDomain, isTrustedBaseDomain, normaliseServiceUrl } from './baseDomain'
+import { SERVICES, type ServiceDef } from '@explorer-core/engine/generated'
+import { BASE_DOMAIN, GATEWAY, hostBaseDomain, isTrustedBaseDomain, normaliseServiceUrl, serviceUrl } from './baseDomain'
 import { bootMode } from './bootMode'
 import { isTrustedSystemScene } from './systemScene'
-import { webParam } from './webParams'
+import { webParam } from '@explorer-core/lib/webParams'
+import { gatewayLaunchValue, gatewayLaunchWarning, isTrustedGatewayLaunchValue } from '@explorer-core/lib/gateway'
+import type { UntrustedParam } from '@explorer-core/hostContract'
+import { launchRealmTrust, REALM_HELD_PARAM, type PendingRealmTrust } from '@explorer-core/lib/trustedRealm'
+import { entryRealm } from './entryParams'
+import { PAGE_DIR } from './publicUrl'
 
-export interface UntrustedParam {
-  name: string
-  value: string
-  /** what the param would let the link do — the gate's copy */
-  warning: string
-}
+export type { UntrustedParam }
+
 
 interface Gate {
   warning: string
@@ -22,6 +23,10 @@ interface Gate {
    *  the ENTRY url on first use — a later history.replaceState can't retire a warning. */
   read: (native: boolean) => string | null
   isTrusted: (value: string) => boolean
+  /** Whether the gate may not offer to stop asking about `value` (lib/launchAllowed.ts): the row
+   *  has no value of its own, the Explorer ignores the one it has, or it takes over the session.
+   *  Absent: it may. */
+  askEveryTime?: (value: string) => boolean
 }
 
 // Keyed by the table's param name (checked at module load).
@@ -31,7 +36,10 @@ const GATES: Record<string, Gate> = {
     warning:
       "Replaces the Explorer's interface with a scene loaded from this address. It can move your avatar, change your profile, and answer permission prompts on your behalf.",
     read: () => bootMode().systemScene,
-    isTrusted: isTrustedSystemScene
+    isTrusted: isTrustedSystemScene,
+    // it replaces the super-user scene: whoever serves this address at a later launch would take
+    // the session over unasked, so an answer covers this launch only
+    askEveryTime: () => true
   },
   // The HUD consumes this one itself (its own backend urls), so the value is the resolved
   // BASE_DOMAIN — normalised by the engine's rule, or derived from the origin when the param is
@@ -43,12 +51,33 @@ const GATES: Record<string, Gate> = {
     read: (native) => (native ? null : BASE_DOMAIN),
     isTrusted: isTrustedBaseDomain
   },
+  // Not read on native. The value is the parsed prefix, or the raw value the parse refuses.
+  // Trusted: `https://gateway.<base>` of the session's Decentraland deployment
+  // (isTrustedGatewayPrefix).
+  gateway: {
+    warning: gatewayLaunchWarning(GATEWAY),
+    read: (native) => (native ? null : gatewayLaunchValue(new URLSearchParams(location.search).get('gateway'), GATEWAY)),
+    // a value the parse refused is ignored: continuing allows nothing, so there is nothing to remember
+    askEveryTime: () => GATEWAY == null,
+    isTrusted: (value) => isTrustedGatewayLaunchValue(value, GATEWAY, BASE_DOMAIN)
+  },
   // Repoints every scene and asset fetch at one server while everything else looks normal.
   contentServer: {
     warning:
       'Fetches every scene and asset from this server instead of the realm’s own. Whoever runs it decides what you see and what runs.',
     read: () => new URLSearchParams(location.search).get('contentServer'),
     isTrusted: isTrustedContentServer
+  },
+  // Swaps the textures and models of scenes, wearables and emotes for the ones this server
+  // lists. They are trusted by their path on this server and rejected only when they fail to
+  // decode: nothing checks them against the original files, so the server decides what scenes
+  // and avatars look like. Same rule as the content server.
+  bevyVariants: {
+    warning:
+      'Replaces the textures and models of the scenes you visit and the avatars you see with versions from this server. Whoever runs it decides what they look like.',
+    read: () => new URLSearchParams(location.search).get('bevyVariants'),
+    // `off` only turns the default (the asset-bundle generator's CDN) off
+    isTrusted: (url) => url.trim().toLowerCase() === 'off' || isTrustedContentServer(url)
   }
 }
 
@@ -96,6 +125,18 @@ GATES.pulseCertificateHash = {
   read: (native) => (native ? null : new URLSearchParams(location.search).get('pulseCertificateHash')),
   isTrusted: () => false
 }
+// Another PAGE param: scenes run in the worker's own javascript engine, where the browser's
+// debugger can step through one, and not in the scene container that confines them. A developer
+// debugging a scene clicks through once; no link is trusted to ask. Read by its presence: it
+// takes no value.
+GATES.sceneJs = {
+  warning:
+    'Runs every scene directly in the browser’s JavaScript engine, for debugging one, instead of inside the Explorer’s scene container. Scenes are less tightly confined there.',
+  read: (native) => (native || !new URLSearchParams(location.search).has('sceneJs') ? null : 'on'),
+  isTrusted: () => false,
+  // it takes no value, so remembering it would cover the whole param
+  askEveryTime: () => true
+}
 
 /** The gated params whose entry-url value this front-end doesn't recognise. Empty = boot. */
 export function untrustedLaunchParams({ native }: { native: boolean }): UntrustedParam[] {
@@ -103,7 +144,30 @@ export function untrustedLaunchParams({ native }: { native: boolean }): Untruste
   for (const [name, gate] of Object.entries(GATES)) {
     const value = gate.read(native)
     if (value == null || value === '' || gate.isTrusted(value)) continue
-    out.push({ name, value, warning: gate.warning })
+    out.push({ name, value, warning: gate.warning, canRemember: !(gate.askEveryTime?.(value) ?? false) })
   }
   return out
+}
+
+// The start-up realm (`realm`, or `world` as a name): the one gate that may need a lookup, so it is
+// apart from the table above. The rule is in lib/trustedRealm.ts: world names,
+// loopback, Decentraland's named hosts, the session's own base domain and services pass at once;
+// anything else is asked of the catalyst server list, and the gate shows it when the list does not
+// name it. The list is read only from a catalyst the gate does not ask about itself: with an
+// untrusted `baseDomain`, `gateway` or `catalyst` in the link nothing is fetched and the realm is
+// shown. `preview` and `editor` do not exempt a realm here: a link can set them. The scene
+// editor's own preview realm needs no exemption: the service worker serves it under this page
+// (deploy/web/PREVIEW_REALM.md), out of what the editor stored in this browser. On native the
+// engine decides whether there is a question at all (its `--preview` and `--editor` are the user's
+// own flags): it holds the world and says so with `realmHeld`.
+export function untrustedLaunchRealm({ native }: { native: boolean }): PendingRealmTrust | null {
+  const q = new URLSearchParams(location.search)
+  if (native && q.get(REALM_HELD_PARAM) !== '1') return null
+  return launchRealmTrust(entryRealm(q), {
+    baseDomain: BASE_DOMAIN,
+    customBaseDomain: hostBaseDomain(BASE_DOMAIN) == null,
+    serviceUrl,
+    ownRealms: [`${PAGE_DIR}preview`],
+    untrusted: untrustedLaunchParams({ native })
+  })
 }

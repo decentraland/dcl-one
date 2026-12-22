@@ -1,15 +1,18 @@
-use std::sync::Arc;
+use std::{num::NonZeroU64, sync::Arc};
 
 use bevy::{platform::collections::HashSet, prelude::*};
 
 use common::{
-    structs::SpawnPoint,
+    structs::{names_local_file_paths, PortableExperiencesToggle, SpawnPoint},
     util::{dcl_assert, RingBuffer},
 };
-use dcl_component::{DclReader, DclWriter, SceneComponentId, SceneEntityId, ToDclWriter};
+use console::log_ring;
+use dcl_component::{
+    DclReader, DclWriter, SceneComponentId, SceneCrdtTimestamp, SceneEntityId, ToDclWriter,
+};
 use dcl_types::{
     interface::{CrdtStore, CrdtType},
-    RendererResponse, SceneId, SceneLogMessage, SceneResourceCounters,
+    RendererResponse, SceneId, SceneLogMessage, SceneResourceCounters, SceneWake,
 };
 use scene_material::{BoundRegion, SceneBounds};
 
@@ -17,7 +20,7 @@ use crate::{
     primary_entities::PrimaryEntities,
     update_world::{
         mesh_collider::DisableCollisions,
-        transform_and_parent::{ParentPositionSync, SceneProxyStage},
+        transform_and_parent::{ForeignPlayerProxy, ParentPositionSync, SceneProxyStage},
     },
     ContainerEntity, SceneEntity, SceneThreadHandle, TargetParent,
 };
@@ -30,7 +33,9 @@ use crate::{
 // Bevy entities are only created on a PUT of a component we care about in the renderer,
 // or if they are required for hierarchy parenting
 // TODO - consider Vec<Option<page>>
-type LiveEntityTable = Vec<(u16, Option<Entity>)>;
+// one slot per u16 id, so indexing with an id is always in bounds. The bevy entity is kept as its
+// bits, never zero, so the table is allocated zeroed and only the pages a scene uses are mapped
+type LiveEntityTable = Box<[(u16, Option<NonZeroU64>); SceneEntityId::LIVE_TABLE_LEN]>;
 
 // scene worker lifecycle. `Broken` consumes the thread handle, so marking a scene broken
 // structurally drops the renderer channel, which signals the scene host to terminate the
@@ -67,6 +72,9 @@ pub struct RendererSceneContext {
     pub scene_bounds: SceneBounds,
     pub spawn_points: Vec<SpawnPoint>,
     pub priority: f32,
+    /// This scene's `featureToggles.portableExperiences`, applied to portables while the
+    /// player stands in it.
+    pub portable_experiences: PortableExperiencesToggle,
 
     // entities waiting to be born in bevy
     pub nascent: HashSet<SceneEntityId>,
@@ -116,7 +124,7 @@ pub struct RendererSceneContext {
     pub last_update_dt: f64,
 
     // message buffer
-    pub logs: RingBuffer<SceneLogMessage>,
+    pub logs: RingBuffer<SceneLogLine>,
     log_to_stdout: bool,
 
     // last time a pointer event occurred
@@ -139,6 +147,13 @@ pub struct RendererSceneContext {
     pub(crate) crdt_bytes_per_second: Option<f64>,
 }
 
+/// A scene's log line, with the seq `/scene_logs` reads it by.
+#[derive(Clone, Debug)]
+pub struct SceneLogLine {
+    pub seq: u64,
+    pub log: SceneLogMessage,
+}
+
 /// Block reason used by /freeze_scene and /tick_scene.
 pub const FROZEN_BLOCK: &str = "frozen";
 
@@ -155,23 +170,62 @@ pub const SCENE_LOG_BUFFER_SIZE: usize = 100;
 
 // A scene tick that has been in-flight (sent to the scene, no response yet) for longer than this
 // is treated as "not responding": update_scene_priority marks the scene broken and frees its
-// thread slot, handle_out_of_world stops holding the player behind the loading screen, and the
-// loading UI surfaces a countdown to this timeout.
+// thread slot (a super-user scene has the longer limit below), handle_out_of_world stops
+// holding the player behind the loading screen, and the loading UI surfaces a countdown to this
+// timeout.
 pub const SCENE_NOT_RESPONDING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+// The not-responding limit for a super-user scene (the HUD's bridge scene). Its first tick on a
+// cold, busy page can take longer than the ordinary timeout, but a wedged one is still marked
+// broken, which terminates its worker and frees its thread slot.
+pub const SUPER_USER_SCENE_NOT_RESPONDING_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(120);
 
 // Don't surface the "not responding" message until a tick has been in-flight at least this long,
 // so a normal slow frame doesn't flicker the warning.
 pub const SCENE_NOT_RESPONDING_DISPLAY_AFTER: std::time::Duration =
     std::time::Duration::from_secs(2);
 
+/// The ticks a scene runs before it counts as started ([`RendererSceneContext::started`]): its
+/// content is shown, and the teleport releases the player onto it, once it has run past this many.
+pub(crate) const STARTUP_TICKS: u32 = 5;
+
 impl RendererSceneContext {
     pub fn broken(&self) -> bool {
         matches!(self.state, SceneState::Broken)
     }
 
+    /// Whether the player is asked (`SendLocalFilePaths`) before what the scene plays on them goes
+    /// out to other players: it is a portable served by a local dev server. Any other scene of such
+    /// a server is the realm's own, and the players in that realm have it from the same server,
+    /// paths and all.
+    pub fn asks_to_send_local_file_paths(&self) -> bool {
+        self.is_portable && names_local_file_paths(&self.hash)
+    }
+
+    /// The scene has run past its [`STARTUP_TICKS`] with nothing blocking it (its glTFs loaded).
+    pub(crate) fn started(&self) -> bool {
+        self.tick_number > STARTUP_TICKS && self.blocked.is_empty()
+    }
+
+    /// The scene's content is on screen: it has [`started`](Self::started), or it is broken or
+    /// frozen and never will. Its stand-ins (an imposter tile, a near LOD) go when this holds.
+    pub fn content_shown(&self) -> bool {
+        self.broken() || self.blocked.contains(FROZEN_BLOCK) || self.started()
+    }
+
     pub fn sender(&self) -> Option<&tokio::sync::mpsc::UnboundedSender<RendererResponse>> {
         match &self.state {
             SceneState::Live { handle, .. } => Some(&handle.sender),
+            _ => None,
+        }
+    }
+
+    /// Whether the engine wakes the scene's runtime when it sends it something, while the scene
+    /// runs.
+    pub(crate) fn wake(&self) -> Option<&SceneWake> {
+        match &self.state {
+            SceneState::Live { handle, .. } => Some(&handle.wake),
             _ => None,
         }
     }
@@ -193,7 +247,6 @@ impl RendererSceneContext {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         scene_id: SceneId,
         hash: String,
@@ -225,11 +278,16 @@ impl RendererSceneContext {
             bounds,
             scene_bounds,
             spawn_points,
+            portable_experiences: PortableExperiencesToggle::default(),
             nascent: Default::default(),
             death_row: Default::default(),
             outbound_born: Default::default(),
             outbound_died: Default::default(),
-            live_entities: vec![(0, None); SceneEntityId::LIVE_TABLE_LEN],
+            // through a Vec: the 1 MiB array is never built on the stack
+            live_entities: vec![(0, None); SceneEntityId::LIVE_TABLE_LEN]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap(),
             unparented_entities: HashSet::new(),
             hierarchy_changed: false,
             last_sent: 0.0,
@@ -256,19 +314,24 @@ impl RendererSceneContext {
             crdt_bytes_per_second: None,
         };
 
-        new_context.live_entities[SceneEntityId::ROOT.id as usize] =
-            (SceneEntityId::ROOT.generation, Some(root));
+        new_context.set_entity_entry(
+            SceneEntityId::ROOT.id,
+            SceneEntityId::ROOT.generation,
+            Some(root),
+        );
         new_context
     }
 
-    fn entity_entry(&self, id: u16) -> &(u16, Option<Entity>) {
-        // SAFETY: live_entities has LIVE_TABLE_LEN (u16::MAX + 1) entries, so any u16 index is in bounds
-        unsafe { self.live_entities.get_unchecked(id as usize) }
+    fn entity_entry(&self, id: u16) -> (u16, Option<Entity>) {
+        let (generation, bits) = self.live_entities[id as usize];
+        (generation, bits.map(|bits| Entity::from_bits(bits.get())))
     }
 
-    fn entity_entry_mut(&mut self, id: u16) -> &mut (u16, Option<Entity>) {
-        // SAFETY: live_entities has LIVE_TABLE_LEN (u16::MAX + 1) entries, so any u16 index is in bounds
-        unsafe { self.live_entities.get_unchecked_mut(id as usize) }
+    fn set_entity_entry(&mut self, id: u16, generation: u16, bevy_entity: Option<Entity>) {
+        self.live_entities[id as usize] = (
+            generation,
+            bevy_entity.and_then(|entity| NonZeroU64::new(entity.to_bits())),
+        );
     }
 
     pub fn associate_bevy_entity(&mut self, scene_entity: SceneEntityId, bevy_entity: Entity) {
@@ -278,21 +341,19 @@ impl RendererSceneContext {
         );
         dcl_assert!(self.entity_entry(scene_entity.id).0 <= scene_entity.generation);
         dcl_assert!(self.entity_entry(scene_entity.id).1.is_none());
-        *self.entity_entry_mut(scene_entity.id) = (scene_entity.generation, Some(bevy_entity));
+        self.set_entity_entry(scene_entity.id, scene_entity.generation, Some(bevy_entity));
     }
 
     pub fn bevy_entity(&self, scene_entity: SceneEntityId) -> Option<Entity> {
         match self.entity_entry(scene_entity.id) {
-            (gen, Some(bevy_entity)) if *gen == scene_entity.generation => Some(*bevy_entity),
+            (gen, Some(bevy_entity)) if gen == scene_entity.generation => Some(bevy_entity),
             _ => None,
         }
     }
 
     pub fn set_dead(&mut self, entity: SceneEntityId) {
-        let entry = self.entity_entry_mut(entity.id);
-        if entry.0 == entity.generation {
-            entry.0 += 1;
-            entry.1 = None;
+        if self.entity_entry(entity.id).0 == entity.generation {
+            self.set_entity_entry(entity.id, entity.generation + 1, None);
         }
     }
 
@@ -358,6 +419,10 @@ impl RendererSceneContext {
                 DisableCollisions,
             ));
         }
+        if SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&id.id) {
+            // synced to that player by `follow_foreign_players`
+            commands.entity(spawned).try_insert(ForeignPlayerProxy);
+        }
 
         commands.entity(root).add_child(spawned);
 
@@ -381,11 +446,11 @@ impl RendererSceneContext {
         crdt_type: CrdtType,
         id: SceneEntityId,
         data: &impl ToDclWriter,
-    ) {
+    ) -> SceneCrdtTimestamp {
         let mut buf = Vec::new();
         DclWriter::new(&mut buf).write(data);
         self.crdt_store
-            .force_update(component_id, crdt_type, id, Some(&mut DclReader::new(&buf)));
+            .force_update(component_id, crdt_type, id, Some(&mut DclReader::new(&buf)))
     }
 
     pub fn update_crdt_if_different(
@@ -424,17 +489,38 @@ impl RendererSceneContext {
             };
             match log.level {
                 dcl_types::SceneLogLevel::Log => {
-                    info!("[{} {:.2}] {}", base, log.timestamp, log.message)
+                    info!(
+                        target: log_ring::SCENE_ECHO_TARGET,
+                        "[{} {:.2}] {}",
+                        base,
+                        log.timestamp,
+                        log.message
+                    )
                 }
                 dcl_types::SceneLogLevel::SceneError => {
-                    warn!("[{} {:.2}] {}", base, log.timestamp, log.message)
+                    warn!(
+                        target: log_ring::SCENE_ECHO_TARGET,
+                        "[{} {:.2}] {}",
+                        base,
+                        log.timestamp,
+                        log.message
+                    )
                 }
                 dcl_types::SceneLogLevel::SystemError => {
-                    error!("[{} {:.2}] {}", base, log.timestamp, log.message)
+                    error!(
+                        target: log_ring::SCENE_ECHO_TARGET,
+                        "[{} {:.2}] {}",
+                        base,
+                        log.timestamp,
+                        log.message
+                    )
                 }
             }
         }
 
-        self.logs.send(log);
+        self.logs.send(SceneLogLine {
+            seq: log_ring::next_seq(),
+            log,
+        });
     }
 }

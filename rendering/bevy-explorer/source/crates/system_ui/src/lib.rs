@@ -1,10 +1,14 @@
+#![forbid(unsafe_code)]
+
 pub mod change_realm;
 pub mod chat;
 pub mod crash_report;
+mod feature_flags;
+pub mod lobby_stage;
 pub mod login;
 pub mod oow;
+pub mod referral;
 pub mod sysinfo;
-pub mod version_check;
 
 use std::collections::BTreeMap;
 
@@ -20,7 +24,9 @@ use common::{
 use input_manager::{InputManager, InputPriority, MouseInteractionComponent};
 use login::LoginPlugin;
 use scene_runner::{
-    permissions::PermissionManager, renderer_context::RendererSceneContext, Toaster,
+    permissions::{PermissionManager, PermissionsInForce},
+    renderer_context::RendererSceneContext,
+    Toaster,
 };
 use system_bridge::{
     NativeUi, PermanentPermissionItem, PermissionLevel, PermissionRequestEvent, PermissionValue,
@@ -52,6 +58,8 @@ impl Plugin for SystemUiPlugin {
             LoginPlugin,
             ChangeRealmPlugin,
             OowUiPlugin,
+            lobby_stage::LobbyStagePlugin,
+            feature_flags::FeatureFlagsApiPlugin,
         ));
 
         app.add_systems(PostUpdate, handle_scene_permissions);
@@ -61,7 +69,6 @@ impl Plugin for SystemUiPlugin {
 #[derive(Resource)]
 struct SystemUiRoot(Entity);
 
-#[allow(clippy::type_complexity)]
 fn setup(mut commands: Commands, mut ui_root: ResMut<SystemUiRoot>, native_ui: Res<NativeUi>) {
     let show = native_ui.login;
 
@@ -117,7 +124,6 @@ fn toggle_system_ui(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn handle_scene_permissions(
     mut manager: ResMut<PermissionManager>,
     mut config: ResMut<AppConfig>,
@@ -130,6 +136,7 @@ pub fn handle_scene_permissions(
     scenes: Query<&RendererSceneContext>,
     current_realm: Res<CurrentRealm>,
     mut uses: EventReader<PermissionUsed>,
+    in_force: Res<PermissionsInForce>,
 ) {
     // gather any resolved permissions in order
     // (manager.pending index => result)
@@ -155,6 +162,7 @@ pub fn handle_scene_permissions(
                             ty: req.ty,
                             additional: req.additional.clone(),
                             scene: hash.to_string(),
+                            is_portable: req.is_portable,
                             id: *handle,
                         },
                     ));
@@ -162,7 +170,13 @@ pub fn handle_scene_permissions(
 
                 requests_streams.push(stream.clone())
             }
-            SystemApi::GetPermissionUsedStream(stream) => used_streams.push(stream.clone()),
+            SystemApi::GetPermissionUsedStream(stream) => {
+                // what acts on the player already, which a new stream has not been told
+                for start in in_force.starts() {
+                    let _ = stream.send(start);
+                }
+                used_streams.push(stream.clone())
+            }
             SystemApi::SetSinglePermission(result) => {
                 let Some((index, _)) = permission_ids
                     .iter()
@@ -199,7 +213,7 @@ pub fn handle_scene_permissions(
                 } else {
                     store.remove(&result.ty);
                 }
-                platform::write_config_file(&*config);
+                config.save();
             }
             SystemApi::GetPermanentPermissions(level, sender) => {
                 let perms = match level {
@@ -275,6 +289,7 @@ pub fn handle_scene_permissions(
                         ty: req.ty,
                         additional: req.additional.clone(),
                         scene: hash.to_string(),
+                        is_portable: req.is_portable,
                         id: next_id,
                     },
                 ));
@@ -315,5 +330,121 @@ pub fn handle_scene_permissions(
         for used_stream in used_streams.iter() {
             let _ = used_stream.send(usage.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use common::{rpc::RpcResultSender, structs::PermissionType};
+    use scene_runner::permissions::PermissionRequest;
+
+    use super::*;
+
+    #[test]
+    fn a_used_stream_that_attaches_is_told_what_is_in_force_already() {
+        let mut app = App::new();
+        app.init_resource::<PermissionManager>()
+            .init_resource::<AppConfig>()
+            .init_resource::<CurrentRealm>()
+            .insert_resource(PermissionsInForce(vec![(
+                "scene".to_owned(),
+                PermissionType::ForceCamera,
+            )]))
+            .add_event::<SystemApi>()
+            .add_event::<PermissionUsed>()
+            .add_systems(Update, handle_scene_permissions);
+        app.update();
+
+        let (sender, mut receiver) = RpcStreamSender::channel();
+        app.world_mut()
+            .send_event(SystemApi::GetPermissionUsedStream(sender));
+        app.update();
+        let told = std::iter::from_fn(|| receiver.try_recv().ok())
+            .map(|used| (used.scene, used.ty, used.in_force))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            told,
+            [("scene".to_owned(), PermissionType::ForceCamera, Some(true))]
+        );
+    }
+
+    /// Why the HUD offers no "Always for Realm" on a portable's prompt, which each request stream
+    /// is told it is: the rule would leave the request open.
+    #[test]
+    fn a_realm_rule_settles_a_scenes_request_and_not_a_portables() {
+        let mut app = App::new();
+        app.init_resource::<PermissionManager>()
+            .init_resource::<AppConfig>()
+            .init_resource::<CurrentRealm>()
+            .init_resource::<PermissionsInForce>()
+            .add_event::<SystemApi>()
+            .add_event::<PermissionUsed>()
+            .add_systems(Update, handle_scene_permissions);
+        let realm = app.world().resource::<CurrentRealm>().about_url.clone();
+
+        let mut answers = [false, true].map(|is_portable| {
+            let scene = app
+                .world_mut()
+                .spawn(RendererSceneContext::new(
+                    dcl_types::SceneId::DUMMY,
+                    format!("portable: {is_portable}"),
+                    String::new(),
+                    is_portable,
+                    0,
+                    String::new(),
+                    IVec2::ZERO,
+                    default(),
+                    Vec::new(),
+                    default(),
+                    Vec::new(),
+                    Entity::PLACEHOLDER,
+                    0.0,
+                    false,
+                    "",
+                    false,
+                    false,
+                ))
+                .id();
+            let (sender, receiver) = RpcResultSender::channel();
+            app.world_mut()
+                .resource_mut::<PermissionManager>()
+                .pending
+                .push_back(PermissionRequest {
+                    realm: realm.clone(),
+                    scene,
+                    is_portable,
+                    additional: None,
+                    ty: PermissionType::OpenUrl,
+                    sender,
+                });
+            receiver
+        });
+        // one stream is there when the requests arrive, the other attaches to them open
+        for _ in 0..2 {
+            let (sender, mut receiver) = RpcStreamSender::channel();
+            app.world_mut()
+                .send_event(SystemApi::GetPermissionRequestStream(sender));
+            app.update();
+            let told = std::iter::from_fn(|| receiver.try_recv().ok())
+                .map(|event| match event {
+                    PermissionRequestEvent::Request(request) => request.is_portable,
+                    PermissionRequestEvent::Cancelled { .. } => panic!("no request is settled yet"),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(told, [false, true]);
+        }
+
+        app.world_mut()
+            .resource_mut::<AppConfig>()
+            .realm_permissions
+            .insert(
+                realm,
+                [(PermissionType::OpenUrl, PermissionValue::Allow)].into(),
+            );
+        app.update();
+        assert_eq!(
+            answers.each_mut().map(|answer| answer.try_recv().ok()),
+            [Some(true), None]
+        );
     }
 }

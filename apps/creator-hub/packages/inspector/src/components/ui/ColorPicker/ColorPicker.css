@@ -1,0 +1,35 @@
+.ColorPickerContainer {
+  display: flex;
+  position: relative;
+  flex-grow: 1;
+  gap: 0;
+}
+
+.ColorPickerContainer .ColorPickerTextField .InputContainer,
+.ColorPickerContainer .ColorPickerTextField .input {
+  cursor: pointer;
+}
+
+.ColorPickerContainer.disabled .ColorPickerTextField .InputContainer,
+.ColorPickerContainer.disabled .ColorPickerTextField .input {
+  cursor: default;
+}
+
+.ColorPickerContainer .ColorPickerTextField .input {
+  text-transform: uppercase;
+}
+
+/* The swatch of Figma's editor/input: 16px, radius 4, a White 20 edge. */
+.ColorPickerContainer .ColorPickerTextField .ColorPreview {
+  display: block;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  border: 1px solid var(--palette-whiteTransparent-soft);
+  border-radius: 4px;
+}
+
+/* No single colour to show: mixed across the selection, or unset. */
+.ColorPickerContainer .ColorPickerTextField .ColorPreview[data-unset] {
+  border-style: dashed;
+}

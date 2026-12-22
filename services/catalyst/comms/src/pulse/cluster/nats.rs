@@ -8,10 +8,11 @@
 //! returns, and a task of its own drains it. A stalled broker therefore costs pending messages,
 //! never a slowed pass.
 
+use parking_lot::Mutex;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use async_nats::PublishErrorKind;
 use futures::StreamExt;
@@ -19,14 +20,15 @@ use prost::Message;
 use tokio::sync::Notify;
 
 use crate::protocol::bus::REQUEST_DEADLINE;
-use crate::protocol::bus::cluster::{ClusterLookup, MAX_REPLY_BYTES};
+use crate::protocol::bus::cluster::{ClusterLookup, MAX_REPLY_BYTES, SelectionRetirementLookup};
+use crate::protocol::bus::statistics::Member;
 use crate::protocol::bus::topology::{DISCOVERY_SUBJECT, encode_discovery};
 use crate::pulse::cluster::control::{
     ControlPositions, ControlSnapshot, DEFAULT_CONTROL_POSITION_CAPACITY,
 };
 use crate::pulse::cluster::feed::{
     ClusterFeedPublisher, ClusterOutbox, CurrentAssignment, CurrentAssignments, QueueOutcome,
-    encode_topology,
+    topology_message,
 };
 use crate::pulse::cluster::{ClusterPass, ClusterSession};
 
@@ -47,7 +49,9 @@ pub const DEFAULT_DISCOVERY_INTERVAL_MS: u64 = 10_000;
 /// Long enough that a broker restart is not hammered, short enough that a recovered one is picked
 /// up inside two clustering passes. Only ever waited on before a connection has been built at all:
 /// once one exists, reconnection is the client's own job.
-const RECONNECT_BACKOFF: Duration = Duration::from_secs(5);
+const RECONNECT_BACKOFF: Duration = Duration::from_millis(250);
+/// The backoff's cap, and how long a link holds before the backoff resets.
+const RECONNECT_CAP: Duration = Duration::from_secs(5);
 const LOOKUP_CAPACITY: usize = 128;
 
 #[derive(Debug, Clone)]
@@ -57,6 +61,10 @@ pub struct NatsFeedOptions {
     pub commit_hash: String,
     pub discovery_interval_ms: u64,
     pub capacity: usize,
+    /// Serve only the statistics stream: no assignments, lookups, completions, control
+    /// positions, topology or discovery. For a Pulse that runs no clustering but has a broker,
+    /// so its native members still reach every `serve`.
+    pub statistics_only: bool,
 }
 
 impl Default for NatsFeedOptions {
@@ -67,29 +75,60 @@ impl Default for NatsFeedOptions {
             commit_hash: DEFAULT_COMMIT_HASH.to_string(),
             discovery_interval_ms: DEFAULT_DISCOVERY_INTERVAL_MS,
             capacity: DEFAULT_CHANNEL_CAPACITY,
+            statistics_only: false,
         }
     }
 }
 
 struct Shared {
+    generation: Option<Arc<dyn crate::interfaces::PulseGeneration>>,
     outbox: Mutex<ClusterOutbox>,
     pending: Notify,
     user_count: AtomicU32,
-    current: CurrentAssignments,
-    control: Mutex<ControlPositions>,
+    current: Arc<CurrentAssignments>,
+    // std on purpose: control positions fail closed once poisoned.
+    control: std::sync::Mutex<ControlPositions>,
     control_enabled: Notify,
+    control_poison_logged: AtomicBool,
+    statistics: Mutex<crate::pulse::statistics::Statistics>,
+    statistics_epoch: uuid::Uuid,
+    statistics_sequence: AtomicU64,
+    statistics_pending: Notify,
+}
+
+impl Shared {
+    // Poison is permanent: revoke the generation so the process exits and is restarted.
+    fn control_poisoned(&self) {
+        if self.control_poison_logged.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let Some(authority) = &self.generation else {
+            tracing::error!("control positions lock poisoned");
+            return;
+        };
+        if authority.lost().is_cancelled() {
+            tracing::error!(
+                "control positions lock poisoned; the Pulse generation was already lost"
+            );
+        } else {
+            tracing::error!("control positions lock poisoned; revoking the Pulse generation");
+        }
+        authority.lost().cancel();
+    }
 }
 
 /// Holds the outbox and the handle to the task draining it. Dropping it aborts that task, so the
 /// feed lives exactly as long as the server that owns it.
 pub struct NatsClusterFeed {
     shared: Arc<Shared>,
-    drain: tokio::task::JoinHandle<()>,
+    drain: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Drop for NatsClusterFeed {
     fn drop(&mut self) {
-        self.drain.abort();
+        if let Some(drain) = self.drain.get_mut().take() {
+            drain.abort();
+        }
     }
 }
 
@@ -97,24 +136,50 @@ impl NatsClusterFeed {
     /// Returns immediately: the first connection is established by the drain task, so a broker
     /// that is down at boot delays no startup and needs no ordering against it in the unit file.
     pub fn spawn(options: NatsFeedOptions) -> Self {
+        Self::spawn_with_generation(options, None)
+    }
+    pub fn spawn_with_generation(
+        options: NatsFeedOptions,
+        generation: Option<Arc<dyn crate::interfaces::PulseGeneration>>,
+    ) -> Self {
+        let current = Arc::new(match &generation {
+            Some(authority) => {
+                CurrentAssignments::with_source(authority.binding().source_incarnation.clone())
+            }
+            None => CurrentAssignments::default(),
+        });
+        let statistics_epoch = uuid::Uuid::new_v4();
         let shared = Arc::new(Shared {
+            generation,
             outbox: Mutex::new(ClusterOutbox::new(options.capacity)),
             pending: Notify::new(),
             user_count: AtomicU32::new(0),
-            current: CurrentAssignments::default(),
-            control: Mutex::new(ControlPositions::default()),
+            current,
+            control: std::sync::Mutex::new(ControlPositions::default()),
             control_enabled: Notify::new(),
+            control_poison_logged: AtomicBool::new(false),
+            statistics: Mutex::new(crate::pulse::statistics::Statistics::new()),
+            statistics_epoch,
+            statistics_sequence: AtomicU64::new(0),
+            statistics_pending: Notify::new(),
         });
-        let drain = tokio::spawn(supervise(shared.clone(), options));
-        Self { shared, drain }
+        let drain = crate::shared::task::spawn(supervise(shared.clone(), options));
+        Self {
+            shared,
+            drain: Mutex::new(Some(drain)),
+        }
     }
 
     pub fn pending_changes(&self) -> usize {
-        self.shared.outbox.lock().unwrap().pending_changes()
+        self.shared.outbox.lock().pending_changes()
     }
 
     pub fn enable_control_positions(&self, audience: &str) -> Result<(), &'static str> {
-        self.shared.control.lock().unwrap().enable(audience)?;
+        self.shared
+            .control
+            .lock()
+            .map_err(|_| "control positions lock poisoned")?
+            .enable(audience)?;
         self.shared.control_enabled.notify_waiters();
         Ok(())
     }
@@ -129,8 +194,25 @@ fn record(outcome: QueueOutcome) {
 }
 
 impl ClusterFeedPublisher for NatsClusterFeed {
+    fn shutdown(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        let drain = self.drain.lock().take();
+        Box::pin(async move {
+            if let Some(drain) = drain {
+                drain.abort();
+                let _ = drain.await;
+            }
+        })
+    }
+    fn current_assignments(&self) -> Option<Arc<CurrentAssignments>> {
+        Some(self.shared.current.clone())
+    }
     fn control_snapshot(&self) -> ControlSnapshot {
-        self.shared.control.lock().unwrap().snapshot()
+        // Poisoned: no control member joins the pass.
+        let Ok(mut control) = self.shared.control.lock() else {
+            self.shared.control_poisoned();
+            return ControlSnapshot::default();
+        };
+        control.snapshot()
     }
 
     fn replace_assignments(
@@ -139,7 +221,21 @@ impl ClusterFeedPublisher for NatsClusterFeed {
         valid_for: Duration,
         assignments: Vec<CurrentAssignment>,
     ) {
-        for snapshot in self.shared.current.replace(pass, valid_for, assignments) {
+        if self
+            .shared
+            .generation
+            .as_ref()
+            .is_some_and(|authority| authority.lost().is_cancelled())
+        {
+            return;
+        }
+
+        for snapshot in self.shared.current.replace_checked(
+            pass,
+            valid_for,
+            assignments,
+            Some(&self.shared.control),
+        ) {
             queue_snapshot(&self.shared, snapshot);
         }
     }
@@ -159,16 +255,24 @@ impl ClusterFeedPublisher for NatsClusterFeed {
         self.shared
             .user_count
             .store(active_peers, Ordering::Relaxed);
-        let payload = match encode_topology(pass) {
-            Ok(payload) => payload,
-            Err(error) => {
-                crate::pulse::metrics::nats_publish_failed();
-                tracing::warn!(%error, "complete topology exceeds broker payload cap; dropping");
-                return;
-            }
-        };
-        record(self.shared.outbox.lock().unwrap().queue_topology(payload));
+        let payload = topology_message(pass).encode_to_vec();
+        self.shared.statistics.lock().topology(payload.clone());
+        self.shared.statistics_pending.notify_one();
+        if payload.len() > crate::protocol::bus::topology::MAX_ISLANDS_BYTES {
+            crate::pulse::metrics::nats_publish_failed();
+            tracing::warn!(
+                "complete topology exceeds single-frame cap; statistics retains the full report"
+            );
+            return;
+        }
+        record(self.shared.outbox.lock().queue_topology(payload));
         self.shared.pending.notify_one();
+    }
+
+    fn publish_members(&self, taken_at_ms: i64, members: Vec<Member>) {
+        if self.shared.statistics.lock().members(taken_at_ms, members) {
+            self.shared.statistics_pending.notify_one();
+        }
     }
 }
 
@@ -267,6 +371,7 @@ fn connect_options(
 /// a rotation into an operator-visible outage.
 async fn supervise(shared: Arc<Shared>, options: NatsFeedOptions) {
     let ever_connected = Arc::new(AtomicBool::new(false));
+    let mut delay = RECONNECT_BACKOFF;
     loop {
         match connect_options(&options, ever_connected.clone())
             .connect(&options.url)
@@ -275,11 +380,22 @@ async fn supervise(shared: Arc<Shared>, options: NatsFeedOptions) {
             Ok(client) => {
                 shared.pending.notify_one();
                 tracing::info!("cluster feed connected");
-                tokio::select! {
-                    _ = drain(&shared, &options, &client) => {}
-                    _ = serve_lookups(&shared, &client) => {}
-                    _ = serve_completions(&shared, &client) => {}
-                    _ = serve_control_positions(&shared, &client) => {}
+                let connected = Instant::now();
+                if options.statistics_only {
+                    publish_statistics(&shared, &client).await;
+                } else {
+                    tokio::select! {
+                        _ = drain(&shared, &options, &client) => {}
+                        _ = serve_lookups(&shared, &client) => {}
+                        _ = serve_completions(&shared, &client) => {}
+                        _ = serve_control_positions(&shared, &client) => {}
+                        _ = publish_statistics(&shared, &client) => {}
+                    }
+                }
+                // A socket the server accepts and drops at once is a failure
+                // for the backoff: the delay resets after a link that held.
+                if connected.elapsed() >= RECONNECT_CAP {
+                    delay = RECONNECT_BACKOFF;
                 }
                 crate::pulse::metrics::nats_connected(false);
             }
@@ -288,7 +404,132 @@ async fn supervise(shared: Arc<Shared>, options: NatsFeedOptions) {
                 tracing::warn!("cluster feed connect failed");
             }
         }
-        tokio::time::sleep(RECONNECT_BACKOFF).await;
+        tokio::time::sleep(delay.mul_f64(0.5 + rand::random::<f64>() * 0.5)).await;
+        delay = delay.saturating_mul(2).min(RECONNECT_CAP);
+    }
+}
+
+/// Publishes the statistics stream on Pulse's connection: changes as they arrive, a full
+/// checkpoint every few seconds, and a recovery snapshot after a reconnect.
+async fn publish_statistics(shared: &Shared, client: &async_nats::Client) {
+    use crate::protocol::bus::statistics::SNAPSHOTS_SUBJECT;
+    publish_statistics_with(
+        shared,
+        || {
+            (client.connection_state() == async_nats::connection::State::Connected)
+                .then(|| client.max_payload())
+        },
+        |parts| async {
+            for part in parts {
+                if client.connection_state() != async_nats::connection::State::Connected {
+                    return false;
+                }
+                if !matches!(
+                    tokio::time::timeout(
+                        REQUEST_DEADLINE,
+                        client.publish(SNAPSHOTS_SUBJECT, part.into())
+                    )
+                    .await,
+                    Ok(Ok(()))
+                ) {
+                    return false;
+                }
+            }
+            true
+        },
+    )
+    .await;
+}
+
+/// The transport adapter lets tests control arrivals at actual transfer boundaries.
+/// Scheduling, checkpoint selection, encoding and the send deadline stay here.
+async fn publish_statistics_with<F: Future<Output = bool>>(
+    shared: &Shared,
+    ready: impl Fn() -> Option<usize>,
+    mut send: impl FnMut(crate::protocol::bus::statistics::Frames) -> F,
+) {
+    use crate::protocol::bus::statistics::{Change, Frames, TRANSFER_TIMEOUT, Update};
+    let mut interval = tokio::time::interval(Duration::from_secs(5));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut recovery = true;
+    let mut pending = false;
+    loop {
+        let full = tokio::select! {
+            biased;
+            _ = interval.tick() => true,
+            _ = shared.statistics_pending.notified() => false,
+            _ = std::future::ready(()), if pending => false,
+        };
+        let Some(limit) = ready() else {
+            recovery = true;
+            pending = false;
+            continue;
+        };
+        // The first snapshot of a producer is the cold start, not a forced recovery. The mark
+        // lives with the statistics, so a restart of this loop after a reconnect counts alike.
+        let (update, forced) = {
+            let mut statistics = shared.statistics.lock();
+            let forced = recovery && statistics.has_started();
+            if recovery {
+                statistics.require_recovery();
+            }
+            let update = statistics.next_update(full);
+            if update.is_some() {
+                statistics.mark_started();
+            }
+            (update, forced)
+        };
+        if forced {
+            crate::pulse::metrics::statistics_forced_recovery(
+                crate::pulse::metrics::RECOVERY_TRANSFER,
+            );
+        }
+        pending = update.is_some();
+        let Some(update) = update else {
+            continue;
+        };
+        let measured: Option<fn(usize)> = match &update {
+            Update::Snapshot { .. } => Some(crate::pulse::metrics::statistics_checkpoint_bytes),
+            Update::Change {
+                change: Change::Members { .. },
+                ..
+            } => Some(crate::pulse::metrics::statistics_members_change_bytes),
+            Update::Change { .. } => None,
+        };
+        let Ok(previous) =
+            shared
+                .statistics_sequence
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+        else {
+            return;
+        };
+        let producer = shared.statistics_epoch;
+        // Await one encoding at a time; a cancelled blocking task may still finish.
+        let Ok(Some(parts)) = tokio::task::spawn_blocking(move || {
+            Frames::new(&update, producer, previous + 1, limit)
+        })
+        .await
+        else {
+            recovery = true;
+            pending = false;
+            tracing::warn!("statistics transfer exceeds supported capacity or frame budget");
+            continue;
+        };
+        let size = parts.payload_len();
+        recovery = !matches!(
+            tokio::time::timeout(TRANSFER_TIMEOUT, send(parts)).await,
+            Ok(true)
+        );
+        // Only a transfer that completed counts toward the size series.
+        if let (false, Some(record)) = (recovery, measured) {
+            record(size);
+        }
+        if recovery {
+            pending = false;
+            tracing::warn!("statistics transfer interrupted; awaiting complete recovery");
+            continue;
+        }
+        tokio::task::yield_now().await;
     }
 }
 
@@ -297,25 +538,59 @@ async fn serve_control_positions(shared: &Shared, client: &async_nats::Client) {
         let enabled = shared.control_enabled.notified();
         tokio::pin!(enabled);
         enabled.as_mut().enable();
-        if shared.control.lock().unwrap().is_enabled() {
-            break;
+        let enabled_now = shared.control.lock().ok().map(|c| c.is_enabled());
+        match enabled_now {
+            Some(true) => break,
+            Some(false) => {}
+            None => return control_poisoned(shared).await,
         }
         enabled.await;
     }
-    let Ok(mut updates) = client
+    let Ok(updates) = client
         .subscribe(crate::protocol::bus::control_position::SUBJECT)
         .await
     else {
         return;
     };
-    while let Some(message) = updates.next().await {
-        let Some(update) =
-            crate::protocol::bus::control_position::ControlPosition::decode(&message.payload)
-        else {
-            continue;
-        };
-        shared.control.lock().unwrap().ingest(update);
+    let Ok(intents) = client
+        .subscribe(crate::protocol::bus::control_position::LegacyRoomIntent::SUBJECT)
+        .await
+    else {
+        return;
+    };
+    let mut updates = futures::stream::select(updates, intents);
+    let mut poisoned = false;
+    while !poisoned && let Some(message) = updates.next().await {
+        use crate::protocol::bus::control_position::{ControlPosition, LegacyRoomIntent};
+        match message.subject.as_str() {
+            crate::protocol::bus::control_position::SUBJECT => {
+                if let Some(update) = ControlPosition::decode(&message.payload) {
+                    poisoned = shared.control.lock().map(|mut c| c.ingest(update)).is_err();
+                }
+            }
+            LegacyRoomIntent::SUBJECT => {
+                if let Some(update) = LegacyRoomIntent::decode(&message.payload) {
+                    poisoned = shared
+                        .control
+                        .lock()
+                        .map(|mut c| c.ingest_intent(update))
+                        .is_err();
+                }
+            }
+            _ => {}
+        }
     }
+    if poisoned {
+        // Unpolled subscriptions would fill and turn into slow-consumer drops.
+        drop(updates);
+        control_poisoned(shared).await;
+    }
+}
+
+// Parks rather than returning, which would rebuild the link against the same poisoned lock.
+async fn control_poisoned(shared: &Shared) {
+    shared.control_poisoned();
+    std::future::pending().await
 }
 
 fn snapshot_change(
@@ -338,7 +613,6 @@ fn snapshot_change(
             token_not_before: snapshot.token_not_before,
             assignment_version: snapshot.assignment_version,
             source_incarnation: snapshot.source_incarnation,
-            ..Default::default()
         },
     }
 }
@@ -352,7 +626,6 @@ fn queue_snapshot(
         shared
             .outbox
             .lock()
-            .unwrap()
             .queue_change(change.subject(), change.encode()),
     );
     shared.pending.notify_one();
@@ -363,28 +636,44 @@ async fn serve_completions(shared: &Shared, client: &async_nats::Client) {
     let Ok(mut completions) = client.subscribe(Completion::SUBJECTS).await else {
         return;
     };
-    let mut retry = tokio::time::interval(Duration::from_millis(1000));
-    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut retries = std::pin::pin!(retry_takeovers(shared));
     loop {
         tokio::select! {
             message = completions.next() => {
                 let Some(message) = message else { return };
                 let Some(completion) = Completion::decode(message.subject.as_str(), &message.payload) else { continue };
-                if let Some(snapshot) = shared.current.complete(&completion.wallet, &completion.completion) {
+                if let Some(snapshot) = shared.current.complete_checked(&completion.wallet, &completion.completion, Some(&shared.control)) {
                     queue_snapshot(shared, snapshot);
                 }
             }
-            _ = retry.tick() => {
-                let budget = shared.outbox.lock().unwrap().capacity();
-                for snapshot in shared.current.retained_hints(budget) {
-                    let change = snapshot_change(snapshot);
-                    let admitted = shared.outbox.lock().unwrap()
-                        .try_queue_retry(change.subject(), change.encode());
-                    if let Some(outcome) = admitted {
-                        record(outcome);
-                        shared.pending.notify_one();
-                    }
-                }
+            _ = &mut retries => return,
+        }
+    }
+}
+
+/// Reconnect immediately recovers outstanding work. A live feed already
+/// queued the first hint, so throttle retries even during a burst of changes.
+async fn retry_takeovers(shared: &Shared) {
+    let mut retry = shared.current.retry_signal();
+    let mut reconnect = *retry.borrow();
+    while retry.wait_for(|armed| *armed).await.is_ok() {
+        if !reconnect {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        reconnect = false;
+        let budget = shared.outbox.lock().capacity();
+        for snapshot in shared
+            .current
+            .retained_hints_checked(budget, Some(&shared.control))
+        {
+            let change = snapshot_change(snapshot);
+            let admitted = shared
+                .outbox
+                .lock()
+                .try_queue_retry(change.subject(), change.encode());
+            if let Some(outcome) = admitted {
+                record(outcome);
+                shared.pending.notify_one();
             }
         }
     }
@@ -403,37 +692,113 @@ fn private_reply(subject: &str) -> bool {
 }
 
 async fn serve_lookups(shared: &Shared, client: &async_nats::Client) {
-    let Ok(Ok(mut requests)) =
+    let Ok(Ok(requests)) =
         tokio::time::timeout(REQUEST_DEADLINE, client.subscribe(ClusterLookup::SUBJECTS)).await
     else {
         return;
     };
+    let Ok(Ok(retirements)) = tokio::time::timeout(
+        REQUEST_DEADLINE,
+        client.subscribe(SelectionRetirementLookup::SUBJECTS),
+    )
+    .await
+    else {
+        return;
+    };
+    let mut requests = futures::stream::select(requests, retirements).boxed();
+    if let Some(authority) = &shared.generation {
+        let scope = crate::protocol::bus::selection_view::source_subject(authority.binding(), "*");
+        let Ok(Ok(scoped)) = tokio::time::timeout(REQUEST_DEADLINE, client.subscribe(scope)).await
+        else {
+            return;
+        };
+        requests = futures::stream::select(requests, scoped).boxed();
+    }
+    let mut selection_view: Option<(
+        tokio::time::Instant,
+        crate::protocol::bus::selection_view::SelectionView,
+    )> = None;
     while let Some(request) = requests.next().await {
+        if shared
+            .generation
+            .as_ref()
+            .is_some_and(|authority| authority.lost().is_cancelled())
+        {
+            continue;
+        }
         let Some(reply) = request
             .reply
             .filter(|subject| private_reply(subject.as_str()))
         else {
             continue;
         };
-        let Ok(lookup) = ClusterLookup::decode(request.subject.as_str(), &request.payload) else {
-            continue;
-        };
-        crate::pulse::metrics::cluster_lookup_requested();
-        let Some(snapshot) = shared.current.lookup(&lookup.wallet, &lookup.session) else {
-            continue;
-        };
-        if let Some((epoch, native)) = shared.current.registration_identity(&lookup.wallet) {
-            if !shared.control.lock().unwrap().allows_assignment(
-                &lookup.wallet,
-                &lookup.session,
-                &snapshot.realm,
-                epoch,
-                native,
+        let payload = if let Some(view_request) =
+            crate::protocol::bus::selection_view::ViewRequest::decode(
+                request.subject.as_str(),
+                &request.payload,
             ) {
+            let Some(authority) = &shared.generation else {
+                continue;
+            };
+            if &view_request.generation != authority.binding() {
                 continue;
             }
-        }
-        let payload = snapshot.encode_to_vec();
+            let Some(payload) = crate::protocol::bus::selection_view::SelectionView::cached_page(
+                &mut selection_view,
+                &view_request,
+                || {
+                    shared
+                        .current
+                        .selection_view_checked(authority.binding(), Some(&shared.control))
+                },
+            ) else {
+                continue;
+            };
+            payload
+        } else if let Some(lookup) = crate::protocol::bus::selection_view::FencedLookup::decode(
+            request.subject.as_str(),
+            &request.payload,
+        ) {
+            let Some(authority) = &shared.generation else {
+                continue;
+            };
+            if &lookup.generation != authority.binding() {
+                continue;
+            }
+            let Some(snapshot) = shared.current.lookup_checked(
+                &lookup.wallet,
+                &lookup.session,
+                Some(&shared.control),
+            ) else {
+                continue;
+            };
+            snapshot.encode_to_vec()
+        } else if let Some(lookup) =
+            SelectionRetirementLookup::decode(request.subject.as_str(), &request.payload)
+        {
+            let Some(payload) = shared
+                .current
+                .lookup_retirement_checked(&lookup, Some(&shared.control))
+                .and_then(|reply| reply.encode())
+            else {
+                continue;
+            };
+            payload
+        } else {
+            let Ok(lookup) = ClusterLookup::decode(request.subject.as_str(), &request.payload)
+            else {
+                continue;
+            };
+            crate::pulse::metrics::cluster_lookup_requested();
+            let Some(snapshot) = shared.current.lookup_checked(
+                &lookup.wallet,
+                &lookup.session,
+                Some(&shared.control),
+            ) else {
+                continue;
+            };
+            snapshot.encode_to_vec()
+        };
         if payload.len() > MAX_REPLY_BYTES {
             continue;
         }
@@ -527,11 +892,13 @@ async fn drain<S: FeedSink + Sync>(shared: &Arc<Shared>, options: &NatsFeedOptio
                 let payload = encode_discovery(
                     &options.server_name,
                     &options.commit_hash,
-                    chrono::Utc::now().timestamp_millis().max(0) as u64,
+                    crate::casts::unix_millis(),
                     shared.user_count.load(Ordering::Relaxed),
                 );
+                shared.statistics.lock().discovery(payload.clone());
+                shared.statistics_pending.notify_one();
                 let error = match tokio::time::timeout(
-                    crate::topology::TOPOLOGY_RECEIPT_TTL, sink.send(DISCOVERY_SUBJECT.to_string(), payload)
+                    crate::topology::STATUS_DELIVERY_DEADLINE, sink.send(DISCOVERY_SUBJECT.to_string(), payload)
                 ).await {
                     Ok(error) => error,
                     Err(_) => { crate::pulse::metrics::nats_publish_failed(); return; }
@@ -557,12 +924,62 @@ async fn next_heartbeat(timer: Option<&mut tokio::time::Interval>) {
 
 /// The lock is taken and released inside this call so no guard is ever held across an await.
 fn next(shared: &Arc<Shared>) -> Option<(String, Vec<u8>, tokio::time::Instant)> {
-    shared.outbox.lock().unwrap().try_dequeue_next_timed()
+    shared.outbox.lock().try_dequeue_next_timed()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_outstanding_takeovers_arm_retries_and_reconnect_recovers_them() {
+        let shared = feed_shared(1);
+        let install = |pass, session: &str| {
+            shared.current.replace(
+                pass,
+                Duration::from_secs(30),
+                vec![CurrentAssignment {
+                    wallet: "wallet".into(),
+                    session: session.into(),
+                    realm: "realm".into(),
+                    cluster_id: "room".into(),
+                    owner_epoch: 1,
+                    selected_origin: 2,
+                    owner_peer: 0,
+                    registration: None,
+                }],
+            )
+        };
+        install(1, "first");
+        let takeover = {
+            let mut retries = std::pin::pin!(retry_takeovers(&shared));
+            assert!(futures::poll!(&mut retries).is_pending());
+            tokio::time::advance(Duration::from_secs(60)).await;
+            assert!(futures::poll!(&mut retries).is_pending());
+            assert!(next(&shared).is_none());
+            let changed = install(2, "second");
+            assert!(futures::poll!(&mut retries).is_pending());
+            assert!(next(&shared).is_none());
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(futures::poll!(&mut retries).is_pending());
+            assert!(next(&shared).is_some());
+            changed[0].pending_takeovers[0].takeover_id.clone()
+        };
+        let mut retries = std::pin::pin!(retry_takeovers(&shared));
+        assert!(futures::poll!(&mut retries).is_pending());
+        assert!(next(&shared).is_some());
+        shared.current.complete(
+            "wallet",
+            &crate::protocol::pulse::decentraland::pulse::TakeoverCompleted {
+                takeover_id: takeover,
+                revoke_before: 100,
+            },
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(futures::poll!(&mut retries).is_pending());
+        assert!(next(&shared).is_none());
+        assert!(!*shared.current.retry_signal().borrow());
+    }
 
     #[test]
     fn replies_stay_in_private_inboxes() {
@@ -674,20 +1091,116 @@ mod tests {
 
     impl FeedSink for FlakySink {
         async fn send(&self, subject: String, _: Vec<u8>) -> Option<PublishErrorKind> {
-            self.sent.lock().unwrap().push(subject);
+            self.sent.lock().push(subject);
             self.reject
         }
     }
 
-    fn feed_shared(capacity: usize) -> Arc<Shared> {
+    pub(super) fn feed_shared(capacity: usize) -> Arc<Shared> {
         Arc::new(Shared {
+            generation: None,
             outbox: Mutex::new(ClusterOutbox::new(capacity)),
             pending: Notify::new(),
             user_count: AtomicU32::new(0),
-            current: CurrentAssignments::default(),
-            control: Mutex::new(ControlPositions::default()),
+            current: Arc::new(CurrentAssignments::default()),
+            control: std::sync::Mutex::new(ControlPositions::default()),
             control_enabled: Notify::new(),
+            control_poison_logged: AtomicBool::new(false),
+            statistics: Mutex::new(crate::pulse::statistics::Statistics::default()),
+            statistics_epoch: uuid::Uuid::nil(),
+            statistics_sequence: AtomicU64::new(0),
+            statistics_pending: Notify::new(),
         })
+    }
+
+    struct Generation {
+        binding: crate::interfaces::PulseGenerationBinding,
+        lost: tokio_util::sync::CancellationToken,
+    }
+
+    impl crate::interfaces::PulseGeneration for Generation {
+        fn binding(&self) -> &crate::interfaces::PulseGenerationBinding {
+            &self.binding
+        }
+        fn lost(&self) -> &tokio_util::sync::CancellationToken {
+            &self.lost
+        }
+    }
+
+    fn poison_control(shared: &Shared) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = shared.control.lock();
+            panic!("poison the control lock");
+        }));
+        assert!(shared.control.is_poisoned());
+    }
+
+    #[test]
+    fn a_poisoned_control_lock_fails_closed() {
+        let shared = feed_shared(8);
+        poison_control(&shared);
+        let feed = NatsClusterFeed {
+            shared: shared.clone(),
+            drain: Mutex::new(None),
+        };
+
+        assert_eq!(feed.control_snapshot(), ControlSnapshot::default());
+        assert!(feed.enable_control_positions("audience").is_err());
+        let selected = CurrentAssignment {
+            wallet: "wallet".into(),
+            session: "session".into(),
+            realm: "realm".into(),
+            cluster_id: "room".into(),
+            owner_epoch: 1,
+            selected_origin: 2,
+            owner_peer: 0,
+            registration: None,
+        };
+        assert!(
+            shared
+                .current
+                .replace_checked(
+                    1,
+                    Duration::from_secs(2),
+                    vec![selected.clone()],
+                    Some(&shared.control)
+                )
+                .is_empty()
+        );
+        assert!(
+            !shared
+                .current
+                .replace_checked(1, Duration::from_secs(2), vec![selected], None)
+                .is_empty(),
+            "admitted without the control filter"
+        );
+    }
+
+    #[test]
+    fn a_poisoned_control_lock_revokes_the_generation() {
+        let lost = tokio_util::sync::CancellationToken::new();
+        let mut shared = Arc::into_inner(feed_shared(8)).expect("fresh shared state");
+        shared.generation = Some(Arc::new(Generation {
+            binding: crate::interfaces::PulseGenerationBinding {
+                audience: "audience".into(),
+                epoch: 1,
+                source_incarnation: uuid::Uuid::new_v4().to_string(),
+            },
+            lost: lost.clone(),
+        }));
+        let shared = Arc::new(shared);
+        poison_control(&shared);
+        let feed = NatsClusterFeed {
+            shared,
+            drain: Mutex::new(None),
+        };
+
+        assert_eq!(feed.control_snapshot(), ControlSnapshot::default());
+        assert!(lost.is_cancelled(), "the pass fences and ends this process");
+        assert!(feed.shared.control_poison_logged.load(Ordering::Relaxed));
+        // Later passes still fail closed without logging again.
+        assert_eq!(feed.control_snapshot(), ControlSnapshot::default());
+        assert!(feed.shared.control_poison_logged.load(Ordering::Relaxed));
     }
 
     // On a paused clock the 50 ms window only closes once the drain loop is idle, after it
@@ -700,7 +1213,7 @@ mod tests {
         };
         let shared = feed_shared(8);
         {
-            let mut outbox = shared.outbox.lock().unwrap();
+            let mut outbox = shared.outbox.lock();
             outbox.queue_topology(vec![9]);
             for peer in 0..3u32 {
                 outbox.queue_change(format!("peer.0x{peer}.cluster_change"), vec![1, 2, 3]);
@@ -717,7 +1230,7 @@ mod tests {
                 .is_err();
         assert!(survived, "a rejected payload must not end the drain loop");
         assert_eq!(
-            sink.sent.lock().unwrap().len(),
+            sink.sent.lock().len(),
             4,
             "every queued message is attempted despite the first one failing"
         );
@@ -726,7 +1239,6 @@ mod tests {
         shared
             .outbox
             .lock()
-            .unwrap()
             .queue_change("peer.0xa.cluster_change".to_string(), vec![1]);
         shared.pending.notify_one();
         let sink = FlakySink {
@@ -751,3 +1263,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "statistics_tests.rs"]
+mod statistics_tests;

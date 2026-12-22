@@ -1,0 +1,177 @@
+/* The navigation column, as unity-explorer's sidebar: 42px circles at x=10 with 8px between them, a
+   top group 13px from the top and a bottom group 16px from the bottom, on no surface of its own. translateZ(0)/contain isolate hover paints
+   from the engine's per-frame work on the shared main thread (same document). */
+.root {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 52px;
+  /* A reference-height box scaled by --ui-scale, so the column and what opens beside it track
+     the viewport together. */
+  height: calc(100% / var(--ui-scale));
+  /* Above the minimap and chat, so the hover labels aren't covered. */
+  z-index: calc(var(--z-hud) + 1);
+  transform: scale(var(--ui-scale)) translateZ(0);
+  transform-origin: top left;
+  contain: layout;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 13px 0 18.5px 10px; /* the bottom group's last button 18.5px from the bottom */
+  box-sizing: border-box;
+  /* the world between the two groups takes the pointer */
+  pointer-events: none;
+  /* the hover labels: 36px high, 13px from the edge to the text, 12px corners (the shared Tooltip
+     reads these) */
+  --tooltip-pad: 9.5px 13px;
+  --tooltip-radius: var(--r-md);
+  /* Auto-hide: slide the column off-screen; `translate` composes with the scale transform. */
+  transition: translate 0.2s ease;
+}
+.root[data-hidden='true'] {
+  translate: -100% 0;
+}
+/* With auto-hide on, the whole column takes the pointer: entering and leaving it drive the hide. */
+.root[data-autohide='true'] {
+  pointer-events: auto;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 42px;
+  pointer-events: auto;
+}
+/* Chat closes the bottom group; its badge sits lower than the bell's (IconButton reads these). */
+.group:not(.top) > :last-child {
+  --rail-badge-top: 7.4px;
+  --rail-badge-right: 5.5px;
+}
+
+/* The optional debug launcher at the screen's bottom right. */
+button.debugLauncher {
+  position: fixed;
+  right: calc(8px * var(--ui-scale));
+  bottom: calc(8px * var(--ui-scale));
+  z-index: var(--z-hud);
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: var(--r-button);
+  background: var(--panel-translucent);
+  transform: scale(var(--ui-scale));
+  transform-origin: bottom right;
+}
+
+/* The second copy of a raster glyph, over the first (see RasterButton). */
+.root button > .overlay {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+
+/* The "..." handle: a 36x16 pill, 8px above the Me button. It looks the same at rest, under the
+   pointer and while its menu is open. */
+.root button.handle,
+.root button.handle:hover:not(:disabled) {
+  width: 36px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.handlePill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 16px;
+  border-radius: var(--r-xs);
+  background: var(--rail-bg);
+  color: var(--text);
+}
+
+/* Invisible strip on the screen edge that brings a hidden column back. */
+.reveal {
+  position: fixed;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  z-index: var(--z-hud);
+}
+
+/* What a button opens beside the column. useRailPopover sets top and left: 12px right of the
+   button, the top level with the button's top, or the bottom with its bottom. */
+.panelHost {
+  position: fixed;
+  z-index: calc(var(--z-hud) + 1);
+  transform: scale(var(--ui-scale));
+  transform-origin: top left;
+}
+/* The "..." menu, the design's menu surface: its top level with the handle's and its left 44px from the
+   handle's. The surface, its rows and the divider are the shared menu's. */
+.config {
+  position: fixed;
+  left: calc(57px * var(--ui-scale));
+  top: calc(13px * var(--ui-scale));
+  z-index: calc(var(--z-hud) + 1);
+  transform: scale(var(--ui-scale));
+  transform-origin: top left;
+}
+/* Under the open menu: a press outside it closes the menu and goes no further, so the menu's rows
+   never share a hit area with what they lie over. */
+.configBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-hud) + 1);
+}
+/* Nearby Voice while the player hears nobody: the glyph steps back. */
+.root .voiceOff > img {
+  opacity: 0.5;
+}
+/* Speaking bars on the voice button, where the glyph's sound waves are: 2px dots while quiet, a
+   ping-pong wave while heard. */
+.root .bars {
+  position: absolute;
+  left: 27px;
+  top: 50%;
+  display: flex;
+  align-items: center;
+  gap: 1.54px;
+  height: 10px;
+  transform: translateY(-50%);
+}
+.bars i {
+  width: 2px;
+  height: 2px;
+  border-radius: var(--r-pill);
+  background: var(--voice-green);
+  transition: height 100ms linear;
+}
+.bars[data-live='true'] i {
+  animation: bar-edge 300ms ease-in-out infinite alternate;
+}
+.bars[data-live='true'] i:nth-child(2) {
+  animation-name: bar-mid;
+}
+@keyframes bar-edge {
+  from {
+    height: 4px;
+  }
+  to {
+    height: 10px;
+  }
+}
+@keyframes bar-mid {
+  from {
+    height: 10px;
+  }
+  to {
+    height: 4px;
+  }
+}

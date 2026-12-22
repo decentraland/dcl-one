@@ -15,16 +15,15 @@
 //! the reference catalyst's on-chain validator does ([`onchain`], `chain.rs`
 //! has the table): the Checker contract and the item contracts over
 //! `ETH_RPC_URL` (L1) and `RPC_ENDPOINT_POLYGON` (L2) at the block of the
-//! entity timestamp, then five minutes before it; the escrow lease overlay
-//! (`shop.usage_grants`) over the ONE pool, content probes against the ONE
-//! blob store, every RPC call through the ONE `http::Outbound`.
+//! entity timestamp, then five minutes before it; content probes against
+//! the ONE blob store, every RPC call through the ONE `http::Outbound`.
 //!
 //! Each error has a kind ([`ValidationError`]): `Rejected` is the
 //! deployment's fault (400); `Unavailable` means this node could not decide
 //! (its store could not be read, a source is unset or failed, a
 //! contract-wallet signature could not be asked about) and the write path
 //! answers 503 with `Retry-After`. The old validator rejected on a checker
-//! failure ("Error checking ...: ..."); the same text is now `Unavailable`.
+//! failure; it is now `Unavailable` with a fixed sentence, the cause logged.
 //!
 //! Not carried: `squid_checker.rs` (replaced as above), the squid root
 //! source of third-party wearables and its refresh job, `land_rights.rs`
@@ -42,7 +41,7 @@ pub(crate) mod fake_chain;
 mod helpers;
 pub mod image_metadata;
 mod item_hash;
-mod jsjson;
+pub(crate) mod jsjson;
 pub mod merkle;
 mod metadata_schema;
 pub(crate) mod onchain;
@@ -52,6 +51,7 @@ mod spring_bones;
 pub mod synced;
 pub mod third_party;
 pub mod types;
+pub(crate) mod urn;
 
 #[cfg(test)]
 mod tests;
@@ -61,7 +61,6 @@ use std::sync::Arc;
 
 use anyhow::bail;
 use async_trait::async_trait;
-use sqlx::PgPool;
 
 use crate::auth::{AuthChain, AuthError, Eip1654Validator};
 use crate::http::Outbound;
@@ -69,10 +68,13 @@ use crate::storage::{Storage, StorageError};
 
 pub use chain::DECENTRALAND_ADDRESS;
 pub use error::{ValidationError, ValidationResponse, ValidatorError};
+pub use helpers::{is_relative_thumbnail_path, navmap_thumbnail_error};
+pub use metadata_schema::validate_scene_metadata;
 pub use rules::{ContentValidator, ExternalCalls};
 pub use spring_bones::validate_spring_bones_metadata;
 pub use synced::{SyncedContent, validate_synced};
 pub use types::{Deployment, Entity, EntityType};
+pub use urn::parse_urn;
 
 /// The validator's configuration, under the old environment names.
 #[derive(Clone, Default)]
@@ -127,14 +129,16 @@ impl Settings {
                 .map(str::to_string)
         };
         let required = content_writes && !ignore_blockchain_access;
-        let eth_network = eth_network.trim().to_string();
+        let eth_network = crate::shared::network::ChainPair::from_eth_network(eth_network)
+            .map_or(eth_network.trim(), |pair| pair.names().0)
+            .to_string();
         let l2_raw = clean(l2_rpc_url);
         let l2_https = l2_raw
             .as_deref()
             .is_some_and(|url| url::Url::parse(url).is_ok_and(|u| u.scheme() == "https"));
         if required {
             let fix = "or set IGNORE_BLOCKCHAIN_ACCESS_CHECKS=true";
-            if !matches!(eth_network.as_str(), "mainnet" | "sepolia") {
+            if crate::shared::network::ChainPair::from_eth_network(&eth_network).is_none() {
                 bail!(
                     "ETH_NETWORK={eth_network} has no checker contracts (mainnet|sepolia): \
                      local deploys could not be checked; set it {fix}"
@@ -181,7 +185,7 @@ impl Settings {
             return Ok(());
         }
         let fix = "or set IGNORE_BLOCKCHAIN_ACCESS_CHECKS=true";
-        if !matches!(self.eth_network.as_str(), "mainnet" | "sepolia") {
+        if crate::shared::network::ChainPair::from_eth_network(&self.eth_network).is_none() {
             bail!(
                 "ETH_NETWORK={} has no checker contracts (mainnet|sepolia): synced entities \
                  could not be checked; set it {fix}",
@@ -201,12 +205,10 @@ impl Settings {
     }
 }
 
-/// What the validator reads, built once by `serve`: the ONE pool (the
-/// `shop.usage_grants` overlay), the ONE blob store, the shared EIP-1654
-/// validator (`None` without `ETH_RPC_URL`: a contract-wallet link is then
-/// undecidable) and the chain access checks over the ONE client.
+/// What the validator reads, built once by `serve`: the ONE blob store, the
+/// shared EIP-1654 validator (`None` without `ETH_RPC_URL`: a contract-wallet
+/// link is then undecidable) and the chain access checks over the ONE client.
 pub struct Sources {
-    pool: PgPool,
     storage: Arc<Storage>,
     eip1654: Option<Arc<dyn Eip1654Validator>>,
     access: Arc<onchain::OnChainAccess>,
@@ -216,7 +218,6 @@ pub struct Sources {
 
 impl Sources {
     pub fn new(
-        pool: PgPool,
         storage: Arc<Storage>,
         http: Outbound,
         eip1654: Option<Arc<dyn Eip1654Validator>>,
@@ -229,7 +230,6 @@ impl Sources {
             settings.l2_rpc_url,
         );
         Self {
-            pool,
             storage,
             eip1654,
             access: Arc::new(access),
@@ -269,7 +269,7 @@ impl ExternalCalls for Sources {
 
     async fn fetch_content_file_size(&self, hash: &str) -> Result<Option<usize>, String> {
         match self.storage.file_info(hash).await {
-            Ok(info) => Ok(info.map(|i| i.size as usize)),
+            Ok(info) => Ok(info.map(|i| crate::shared::casts::to_usize(i.size))),
             Err(StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
@@ -284,13 +284,94 @@ impl ExternalCalls for Sources {
         auth_chain: &AuthChain,
         timestamp: types::Timestamp,
     ) -> Result<(), AuthError> {
-        crate::auth::verify_auth_chain_async(
+        verify_local_entity_chain(
             auth_chain,
             entity_id,
-            Some(timestamp),
-            self.eip1654.as_deref(),
+            timestamp,
+            self.eip1654(),
+            Some(&self.access),
         )
         .await
+    }
+}
+
+/// A local entity's chain: a contract-wallet link refused at latest is asked again at the
+/// L1 block `@dcl/crypto` selects for the entity timestamp, found by the access checks'
+/// search when `access` is given.
+pub(crate) async fn verify_local_entity_chain(
+    auth_chain: &AuthChain,
+    entity_id: &str,
+    timestamp_ms: i64,
+    eip1654: Option<&dyn Eip1654Validator>,
+    access: Option<&onchain::OnChainAccess>,
+) -> Result<(), AuthError> {
+    let at_entity_time = eip1654.zip(access).map(|(inner, access)| AtEntityTime {
+        inner,
+        access,
+        without_l1: WithoutL1::Delegate,
+    });
+    let eip1654 = match &at_entity_time {
+        Some(v) => Some(v as &dyn Eip1654Validator),
+        None => eip1654,
+    };
+    crate::auth::verify_entity_auth_chain(auth_chain, entity_id, timestamp_ms, eip1654).await
+}
+
+/// What [`AtEntityTime`] does when the node has no L1 RPC.
+#[derive(Clone, Copy)]
+pub(crate) enum WithoutL1 {
+    /// Ask the inner validator's own selector (local deploys).
+    Delegate,
+    /// Undecidable (synced entities).
+    Undecidable,
+}
+
+/// The node's EIP-1654 validator, its historical block taken from the access checks' L1
+/// search ([`onchain::OnChainAccess::l1_verification_block`]). A failed search is undecidable.
+/// The block is chosen even when the inner validator's own selector answers `None`: an inner
+/// validator without history then fails the call there (undecidable) instead of its latest
+/// refusal standing.
+pub(crate) struct AtEntityTime<'a> {
+    pub(crate) inner: &'a dyn Eip1654Validator,
+    pub(crate) access: &'a onchain::OnChainAccess,
+    pub(crate) without_l1: WithoutL1,
+}
+
+#[async_trait]
+impl Eip1654Validator for AtEntityTime<'_> {
+    async fn validate_signature(
+        &self,
+        contract_address: &str,
+        hash: &[u8],
+        signature: &[u8],
+    ) -> Result<bool, AuthError> {
+        self.inner
+            .validate_signature(contract_address, hash, signature)
+            .await
+    }
+
+    async fn validate_signature_at_block(
+        &self,
+        contract_address: &str,
+        hash: &[u8],
+        signature: &[u8],
+        block: u64,
+    ) -> Result<bool, AuthError> {
+        self.inner
+            .validate_signature_at_block(contract_address, hash, signature, block)
+            .await
+    }
+
+    async fn verification_time_block(&self, timestamp_ms: i64) -> Result<Option<u64>, AuthError> {
+        match self.access.l1_verification_block(timestamp_ms).await {
+            Ok(block) => Ok(Some(block)),
+            Err(ValidatorError::Unconfigured(_))
+                if matches!(self.without_l1, WithoutL1::Delegate) =>
+            {
+                self.inner.verification_time_block(timestamp_ms).await
+            }
+            Err(e) => Err(AuthError::Eip1654ValidationFailed(e.to_string())),
+        }
     }
 }
 
@@ -306,7 +387,7 @@ pub struct Context<'a> {
 /// kind.
 pub async fn validate(
     entity: &Entity,
-    files: &HashMap<String, bytes::Bytes>,
+    files: &HashMap<String, types::UploadedFile>,
     ctx: &Context<'_>,
 ) -> Result<(), Vec<ValidationError>> {
     let deployment = Deployment {
@@ -321,7 +402,37 @@ pub async fn validate(
         synced: false,
         access_passed: false,
     }
-    .validate(&deployment)
+    .validate_with_storage(&deployment, Some(&ctx.sources.storage))
+    .await
+    .into_result()
+}
+
+/// The access step alone, asked of the chain as it stands now instead of at
+/// the entity timestamp: a deployer must still hold the pointers of an
+/// entity published after `REQUEST_TTL_BACKWARDS` (a partial upload). The
+/// block five minutes before now still grants, as for every access check.
+pub async fn validate_current_access(
+    entity: &Entity,
+    ctx: &Context<'_>,
+) -> Result<(), Vec<ValidationError>> {
+    let now = Entity {
+        timestamp: chrono::Utc::now().timestamp_millis(),
+        ..entity.clone()
+    };
+    let files = HashMap::new();
+    let deployment = Deployment {
+        entity: &now,
+        files: &files,
+        auth_chain: ctx.auth_chain,
+    };
+    ContentValidator {
+        external_calls: ctx.sources,
+        blockchain_checker: ctx.sources,
+        ignore_blockchain_access: ctx.sources.ignore_blockchain_access,
+        synced: false,
+        access_passed: false,
+    }
+    .validate_access_only(&deployment)
     .await
     .into_result()
 }
@@ -331,7 +442,7 @@ pub async fn validate(
 /// (their bytes are not read).
 pub async fn validate_staging(
     entity: &Entity,
-    files: &HashMap<String, bytes::Bytes>,
+    files: &HashMap<String, types::UploadedFile>,
     ctx: &Context<'_>,
     include_access: bool,
 ) -> Result<(), Vec<ValidationError>> {
@@ -365,6 +476,6 @@ pub fn into_deploy_failure(errors: Vec<ValidationError>) -> super::write_deploye
     } else if unverifiable {
         DeployFailure::Unverifiable(messages)
     } else {
-        DeployFailure::Rejected(messages)
+        DeployFailure::Rejected(super::write_deployer::RejectionKind::Validation, messages)
     }
 }

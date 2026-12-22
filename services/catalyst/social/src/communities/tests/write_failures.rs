@@ -18,9 +18,9 @@ async fn ban_and_privacy_write_failures_preserve_source_committed_stages() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
-    rig.state.pass_markers.insert(None, None);
-    let sns = super::sns_parity::Sns::new().await;
-    rig.state.referral.set_publisher(sns.publisher.clone());
+    rig.state
+        .pass_markers
+        .insert(None, crate::shared::as_of::Freshness::Live);
     let voice = Arc::new(AtomicUsize::new(0));
     rig.state
         .set_voice_eviction(Arc::new(VoiceCalls(voice.clone())));
@@ -123,7 +123,6 @@ async fn ban_and_privacy_write_failures_preserve_source_committed_stages() {
         let mut owner_updates = updates.subscribe(owner.address.as_str());
         let mut member_updates = updates.subscribe(member.address.as_str());
         let old_voice = voice.load(Ordering::SeqCst);
-        let old_sns = sns.events().len();
         let path = format!("/social-api/v1/communities/{id}");
         let call = if name.starts_with("ban-") {
             Case::new("post", format!("{path}/members/{}/bans", member.address))
@@ -180,9 +179,16 @@ async fn ban_and_privacy_write_failures_preserve_source_committed_stages() {
             "extra analytics for {name}"
         );
         let state:(bool,i64,i64,i64,i64,Option<Vec<String>>)=sqlx::query_as("SELECT (SELECT private FROM social.communities WHERE id=$1),(SELECT count(*) FROM social.community_members WHERE community_id=$1 AND member_address=$2),(SELECT count(*) FROM social.community_post_likes WHERE post_id=$3 AND user_address=$2),(SELECT count(*) FROM social.community_bans WHERE community_id=$1 AND active),(SELECT count(*) FROM social.community_requests WHERE community_id=$1),(SELECT array_agg(place_id ORDER BY place_id) FROM social.community_places WHERE community_id=$1)").bind(id).bind(&member.address).bind(post).fetch_one(&rig.pool).await.unwrap();
+        let mut expected = case["state"].clone();
+        if name == "update-place-insert-failure" {
+            // the place replacement is one transaction here: a failed insert keeps the places it would remove
+            let mut places = vec![old_place, new_place];
+            places.sort();
+            expected["places"] = json!(places);
+        }
         assert_eq!(
             json!({"private":state.0,"members":state.1,"likes":state.2,"bans":state.3,"requests":state.4,"places":state.5}),
-            case["state"],
+            expected,
             "{name}"
         );
         if case["response"]["status"] == 500 {
@@ -199,7 +205,6 @@ async fn ban_and_privacy_write_failures_preserve_source_committed_stages() {
                 member_updates.try_recv().is_err(),
                 "member pubsub after failed {name}"
             );
-            assert_eq!(sns.events().len(), old_sns, "SNS after failed {name}");
             let inbox: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM social.notifications WHERE metadata->>'communityId'=$1",
             )
@@ -212,13 +217,15 @@ async fn ban_and_privacy_write_failures_preserve_source_committed_stages() {
             assert_eq!(voice.load(Ordering::SeqCst), old_voice + 1);
             assert!(owner_updates.try_recv().is_ok());
             assert!(member_updates.try_recv().is_ok());
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                while sns.events().len() == old_sns {
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await
-                }
-            })
-            .await
-            .unwrap();
+            let rows: Vec<(String,String,Value)> = sqlx::query_as("SELECT n.address,n.type,n.metadata FROM social.notifications n JOIN social.notification_deliveries d ON d.notification_id=n.id WHERE n.metadata->>'communityId'=$1").bind(id.to_string()).fetch_all(&rig.pool).await.unwrap();
+            assert_eq!(
+                rows,
+                vec![(
+                    member.address.to_string(),
+                    "community_member_banned".into(),
+                    json!({"communityId":id.as_uuid(), "communityName":"Fixture community", "thumbnailUrl":rig.state.thumbnail_url(id)})
+                )]
+            );
         }
         if let Some((table, _, _)) = fault {
             sqlx::raw_sql(sqlx::AssertSqlSafe(format!(

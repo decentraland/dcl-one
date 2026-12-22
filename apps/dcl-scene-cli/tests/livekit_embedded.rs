@@ -8,6 +8,8 @@
 //! that directory with no flags at all. Skips (through the test gate) on a
 //! build that embeds no server and finds none on PATH, which is what macOS
 //! gets.
+#![allow(clippy::unwrap_used, reason = "test support")]
+
 mod common {
     pub mod preview;
     pub mod testgate;
@@ -44,8 +46,10 @@ fn write(path: &Path, contents: &str) {
 }
 
 fn fresh_tmp(name: &str) -> PathBuf {
-    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("dcl-scene-cli-livekit-{name}-{}", std::process::id()));
+    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "dcl-scene-cli-livekit-{name}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     tmp
@@ -137,6 +141,7 @@ fn signed(
 
 /// Everything a preview with its own server must do, from `/about` to the
 /// scene gatekeeper. `None` is the gated skip of a build without a server.
+#[allow(clippy::print_stdout, reason = "test progress notes")]
 async fn assert_voice(base: &str, client: &reqwest::Client, log: &Path) -> Option<String> {
     let about = wait_for_about(base, client, log).await;
     let fixed = about["comms"]["fixedAdapter"]
@@ -251,6 +256,8 @@ async fn assert_voice(base: &str, client: &reqwest::Client, log: &Path) -> Optio
 }
 
 /// The server is the preview's: a clean stop takes it down too.
+#[allow(unsafe_code, reason = "signals the preview through libc")]
+#[allow(clippy::print_stdout, reason = "test progress notes")]
 async fn assert_dies_with_preview(
     guard: &mut ChildGuard,
     client: &reqwest::Client,
@@ -259,7 +266,8 @@ async fn assert_dies_with_preview(
 ) {
     #[cfg(unix)]
     {
-        let pid = guard.0.id() as i32;
+        let pid = i32::try_from(guard.0.id()).unwrap();
+        // SAFETY: kill(2) takes plain integers and reads no memory of ours.
         assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
         common::wait::until(Duration::from_secs(20), async || {
             guard.0.try_wait().unwrap().map(drop)

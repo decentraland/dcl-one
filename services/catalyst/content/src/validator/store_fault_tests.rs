@@ -206,7 +206,7 @@ async fn an_unreadable_store_never_reports_referenced_content_as_missing() {
     );
     let errors = result.errors().unwrap();
     assert!(
-        errors[0].contains("could not read its own content store") && errors[0].contains(FAULT),
+        errors[0].contains("could not read its own content store") && !errors[0].contains(FAULT),
         "unexpected error: {}",
         errors[0]
     );
@@ -303,6 +303,64 @@ async fn an_unreadable_store_never_reports_a_wearable_thumbnail_as_missing() {
     );
 }
 
+/// A spooled thumbnail is read from its file only when the rule inspects it;
+/// one the disk cannot give back is this node's 503 (the spool's text), not
+/// the depositor's fault.
+#[tokio::test]
+async fn a_spooled_thumbnail_is_read_from_disk_and_an_unreadable_one_is_unavailable() {
+    let external = StubExternalCalls::with_stored(CONTENT_HASH, false);
+    let v = validator(&external);
+    let dir = std::env::temp_dir().join(format!("catalyst-thumb-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let thumbnail = png(64, 64);
+    std::fs::write(dir.join("0"), &thumbnail).unwrap();
+    let mut d = deployment(
+        EntityType::Wearable,
+        vec![mapping("thumbnail.png", CONTENT_HASH)],
+        HashMap::new(),
+        Some(serde_json::json!({ "thumbnail": "thumbnail.png" })),
+    );
+    assert_eq!(inspected_hashes(&d.entity), [CONTENT_HASH]);
+    let spooled = |name: &str| UploadedFile::Spooled {
+        len: thumbnail.len() as u64,
+        path: dir.join(name),
+    };
+
+    d.files.insert(CONTENT_HASH.to_string(), spooled("0"));
+    let read = v.validate_item_thumbnail(&d.view()).await;
+    assert!(read.is_ok(), "{read}");
+
+    d.files.insert(CONTENT_HASH.to_string(), spooled("missing"));
+    let unreadable = v.validate_item_thumbnail(&d.view()).await;
+    assert!(unreadable.is_unavailable(), "{unreadable}");
+    assert_eq!(
+        unreadable.errors().unwrap(),
+        [crate::create_entity::SPOOL_UNAVAILABLE_MESSAGE]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a validation may read besides the entity file: an item's thumbnail
+/// and a profile's face256 snapshots; nothing for any other type.
+#[test]
+fn the_inspected_files_are_the_thumbnails() {
+    let face = "bafkreiface";
+    let profile = deployment(
+        EntityType::Profile,
+        vec![],
+        HashMap::new(),
+        Some(face_metadata(face)),
+    );
+    assert_eq!(inspected_hashes(&profile.entity), [face]);
+    let scene = deployment(
+        EntityType::Scene,
+        vec![mapping("thumbnail.png", CONTENT_HASH)],
+        HashMap::new(),
+        Some(serde_json::json!({ "thumbnail": "thumbnail.png" })),
+    );
+    assert!(inspected_hashes(&scene.entity).is_empty());
+}
+
 #[tokio::test]
 async fn an_unreadable_store_never_reports_a_face_thumbnail_as_missing() {
     let external = StubExternalCalls::faulting_exist();
@@ -343,6 +401,81 @@ async fn a_face_thumbnail_in_hand_is_checked_rather_than_blocked_by_a_store_faul
     );
 }
 
+struct TestRoot(std::path::PathBuf);
+
+impl Drop for TestRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn batch_store() -> (TestRoot, crate::storage::Storage) {
+    let root =
+        TestRoot(std::env::temp_dir().join(format!("deployment-sizes-{}", uuid::Uuid::new_v4())));
+    let storage = crate::storage::Storage::from_config(&root.0).await.unwrap();
+    (root, storage)
+}
+
+#[tokio::test]
+async fn deployment_sizes_count_each_uploaded_and_stored_hash_once() {
+    let (_root, storage) = batch_store().await;
+    storage
+        .store(CONTENT_HASH, bytes::Bytes::from_static(b"abc"))
+        .await
+        .unwrap();
+    let external = StubExternalCalls::default();
+    let v = validator(&external);
+    let d = deployment(
+        EntityType::Scene,
+        vec![
+            mapping("a", CONTENT_HASH),
+            mapping("b", CONTENT_HASH),
+            mapping("c", ENTITY_HASH),
+            mapping("d", ENTITY_HASH),
+        ],
+        HashMap::from([(ENTITY_HASH.to_owned(), vec![1, 2])]),
+        None,
+    );
+    assert_eq!(
+        v.calculate_deployment_size(&d.view(), Some(&storage))
+            .await
+            .unwrap(),
+        5
+    );
+    storage.denylist().add(CONTENT_HASH);
+    let refused = v.validate_size(&d.view(), Some(&storage)).await;
+    assert!(refused.errors().unwrap()[0].contains(CONTENT_HASH));
+}
+
+#[tokio::test]
+async fn deployment_sizes_distinguish_absent_and_unreadable_files() {
+    let (_root, storage) = batch_store().await;
+    let external = StubExternalCalls::default();
+    let v = validator(&external);
+    let d = deployment(
+        EntityType::Scene,
+        vec![
+            mapping("scene.glb", CONTENT_HASH),
+            mapping("another", ENTITY_HASH),
+        ],
+        HashMap::new(),
+        None,
+    );
+    let missing = v.validate_size(&d.view(), Some(&storage)).await;
+    assert!(!missing.is_unavailable());
+    assert!(missing.errors().unwrap()[0].contains(CONTENT_HASH));
+
+    storage
+        .store(CONTENT_HASH, bytes::Bytes::from_static(b"abc"))
+        .await
+        .unwrap();
+    let path = storage.file_path(CONTENT_HASH).await.unwrap().unwrap();
+    tokio::fs::remove_file(&path).await.unwrap();
+    tokio::fs::create_dir(&path).await.unwrap();
+    let fault = v.validate_size(&d.view(), Some(&storage)).await;
+    assert!(fault.is_unavailable(), "{fault}");
+}
+
 #[tokio::test]
 async fn an_unreadable_store_never_reports_a_referenced_size_as_unfetchable() {
     let external = StubExternalCalls {
@@ -357,7 +490,7 @@ async fn an_unreadable_store_never_reports_a_referenced_size_as_unfetchable() {
         None,
     );
 
-    let result = v.validate_size(&d.view()).await;
+    let result = v.validate_size(&d.view(), None).await;
 
     assert!(result.is_unavailable(), "{result}");
     assert!(
@@ -380,7 +513,7 @@ async fn a_size_the_store_provably_lacks_is_still_the_depositors_rejection() {
         None,
     );
 
-    let result = v.validate_size(&d.view()).await;
+    let result = v.validate_size(&d.view(), None).await;
 
     assert!(!result.is_unavailable(), "a plain miss is not a node fault");
     assert!(result.errors().unwrap()[0].contains("Couldn't fetch content file with hash"));

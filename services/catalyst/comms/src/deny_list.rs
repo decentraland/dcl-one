@@ -28,7 +28,9 @@ pub struct DenyList {
     url: Option<String>,
     http: Outbound,
     ttl: Duration,
-    cache: TtlCell<HashSet<String>>,
+    // A read clones the handle under the TTL lock. Wallet lookups share the
+    // immutable set and a refresh replaces it atomically for future readers.
+    cache: TtlCell<Arc<HashSet<String>>>,
 }
 
 impl DenyList {
@@ -50,22 +52,30 @@ impl DenyList {
         self.url.is_some()
     }
 
-    pub async fn is_denied(&self, address: &str) -> bool {
-        if self.url.is_none() {
-            return false;
-        }
-        let Some(normalized) = normalize_eth_address(address) else {
-            return true;
-        };
-        let wallets = self.current().await;
-        wallets.contains(&normalized)
+    /// Whether this list reads `url` (unset and empty are the same).
+    pub fn reads(&self, url: Option<&str>) -> bool {
+        self.url.as_deref() == url.filter(|u| !u.is_empty())
     }
 
-    async fn current(&self) -> HashSet<String> {
+    /// Boxed so its awaiters don't re-prove the future `Send`.
+    pub fn is_denied<'a>(&'a self, address: &'a str) -> futures::future::BoxFuture<'a, bool> {
+        Box::pin(async move {
+            if self.url.is_none() {
+                return false;
+            }
+            let Some(normalized) = normalize_eth_address(address) else {
+                return true;
+            };
+            self.current()
+                .await
+                .is_some_and(|wallets| wallets.contains(&normalized))
+        })
+    }
+
+    async fn current(&self) -> Option<Arc<HashSet<String>>> {
         self.cache
-            .get_or_refresh_backoff(self.ttl, || self.fetch())
+            .get_or_refresh_backoff(self.ttl, || async { self.fetch().await.map(Arc::new) })
             .await
-            .unwrap_or_default()
     }
 
     async fn fetch(&self) -> anyhow::Result<HashSet<String>> {
@@ -173,22 +183,7 @@ impl<T: Clone> TtlCell<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-    use std::sync::Mutex;
-
-    #[derive(Clone, Default)]
-    struct LogBuffer(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for LogBuffer {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
+    use crate::test_logs::LogBuffer;
 
     fn http() -> Outbound {
         Outbound::for_tests().allowing_private_hosts()
@@ -198,15 +193,7 @@ mod tests {
     async fn deny_list_transport_logs_never_retain_the_configured_url() {
         const CANARY: &str = "archipelago-ban-private-material-canary";
         let base = format!("http://127.0.0.1:1/{CANARY}");
-        let buffer = LogBuffer::default();
-        let writer = buffer.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .without_time()
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (logs, _capture) = LogBuffer::capture(tracing::Level::TRACE);
 
         let deny_list = DenyList::with_ttl(
             Some(format!("{base}/deny-list")),
@@ -215,9 +202,20 @@ mod tests {
         );
         assert!(deny_list.fetch().await.is_err());
 
-        let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        let logs = logs.text();
         assert!(logs.contains("deny list fetch failed, keeping last known list"));
         assert!(!logs.contains(CANARY), "configured URL survived in {logs}");
+    }
+
+    #[test]
+    fn a_list_reads_its_own_url_and_unset_is_empty() {
+        let armed = DenyList::new(Some("https://lists.example/deny".to_string()), http());
+        assert!(armed.reads(Some("https://lists.example/deny")));
+        assert!(!armed.reads(Some("https://lists.example/other")));
+        assert!(!armed.reads(None));
+        let disarmed = DenyList::new(Some(String::new()), http());
+        assert!(disarmed.reads(None) && disarmed.reads(Some("")));
+        assert!(!disarmed.reads(Some("https://lists.example/deny")));
     }
 
     #[tokio::test]
@@ -228,6 +226,32 @@ mod tests {
             Duration::from_secs(300),
         );
         assert!(deny.is_denied("not-an-address").await);
+    }
+
+    #[tokio::test]
+    async fn wallet_lookups_share_the_same_cached_set_even_after_a_failed_refresh() {
+        let deny = DenyList::new(Some("https://lists.example/deny".into()), http());
+        let wallet = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+        let cached = Arc::new(HashSet::from([wallet.to_owned()]));
+        deny.cache
+            .get_or_refresh_backoff(deny.ttl, || async { Ok::<_, &str>(cached.clone()) })
+            .await
+            .unwrap();
+
+        assert!(Arc::ptr_eq(&cached, &deny.current().await.unwrap()));
+        assert!(deny.is_denied(wallet).await);
+        assert!(
+            !deny
+                .is_denied("0x1111111111111111111111111111111111111111")
+                .await
+        );
+        let stale = deny
+            .cache
+            .get_or_refresh_backoff(Duration::ZERO, || async { Err("unavailable") })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&cached, &stale));
+        assert!(deny.is_denied(wallet).await);
     }
 
     #[tokio::test]

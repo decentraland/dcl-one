@@ -1,0 +1,61 @@
+/* The design's access notice: a 24px lock and 14px bold capitals, in White 60 (green once invited). */
+.access {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  color: var(--place-access-restricted);
+  font-size: var(--type-14);
+  font-weight: 700;
+  line-height: 24px;
+  text-transform: uppercase;
+}
+.accessOpen {
+  color: var(--place-access-open);
+}
+.creator {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--type-18);
+}
+.creator b {
+  font-weight: 600;
+}
+.creatorPicture {
+  border-radius: var(--r-pill);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  overflow: hidden;
+  border: 2px solid var(--creator-color);
+  background: var(--creator-color);
+  cursor: pointer;
+}
+.creatorAvatar {
+  border: none;
+}
+
+.action {
+  flex: 1;
+  height: 48px;
+}
+.wide {
+  height: 48px;
+  gap: 8px;
+  font-size: var(--type-15);
+  font-weight: 600;
+}
+.navigation {
+  text-transform: uppercase;
+}
+
+.shareMenu {
+  position: fixed;
+  top: var(--menu-top);
+  left: var(--menu-left);
+  width: 180px;
+  transform: scale(var(--ui-scale));
+  transform-origin: top left;
+}

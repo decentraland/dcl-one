@@ -1,0 +1,26 @@
+.Label {
+  display: flex;
+  align-items: center;
+  color: var(--palette-neutral-gray4);
+  font-size: 12px;
+  font-weight: 400;
+  font-style: normal;
+  line-height: 1.5;
+  text-wrap: nowrap;
+  gap: 6px;
+}
+
+.Label.Header {
+  border-bottom: 1px solid var(--base-14);
+  padding-bottom: 12px;
+  margin-bottom: 8px;
+}
+
+.Label > .InfoTooltipTrigger > svg {
+  width: 12px;
+  height: 12px;
+}
+
+.Field > .Label {
+  margin-bottom: var(--label-margin-bottom);
+}

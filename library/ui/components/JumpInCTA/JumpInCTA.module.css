@@ -1,0 +1,128 @@
+/* Buttons / JumpInCTA. Sizes follow the Figma component through the foundations tokens and text
+   styles; where decentraland.org renders a parity page differently, its value is used and named in a
+   comment ("reference"). A consumer sets only layout (width, placement) on top. */
+@layer dcl.reset, dcl.foundations, dcl.components;
+
+@layer dcl.components {
+  .root {
+    composes: face from '../CtaButton/CtaButton.module.css';
+    position: relative;
+    margin: 0;
+    border: none;
+    background-color: var(--dcl-primary-primary);
+    color: var(--dcl-neutrals-white);
+    text-decoration: none;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    --cta-spinner-head: var(--dcl-neutrals-white);
+
+    &:hover:not(:disabled, [data-disabled], [data-loading]) {
+      background-color: var(--dcl-primary-primary-light-1);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--dcl-neutrals-white);
+      outline-offset: 2px;
+    }
+
+    &:disabled,
+    &[data-disabled] {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    &[data-loading] {
+      cursor: progress;
+    }
+  }
+
+  .xl {
+    composes: xl from '../CtaButton/CtaButton.module.css';
+  }
+
+  .lg {
+    composes: lg from '../CtaButton/CtaButton.module.css';
+  }
+
+  /* The mobile height of Button's lg, for a CTA that sits beside one. */
+  @media (max-width: 767px), (pointer: coarse) {
+    .lg[data-viewport='responsive'] {
+      height: 52px;
+    }
+  }
+
+  .md {
+    composes: md from '../CtaButton/CtaButton.module.css';
+  }
+
+  .sm {
+    composes: sm from '../CtaButton/CtaButton.module.css';
+  }
+
+  /* xl: the place card's CTA as decentraland.org renders it (Figma xl: 56px tall, gap 12px, 32px mark). */
+  .root.xl {
+    --cta-height: 46px; /* reference 46px, no size token */
+    --cta-gap: var(--dcl-space-8);
+    --cta-icon: 24px;
+  }
+
+  /* Not in Figma: the Explorer HUD's Jump In on its cards. Its 6px radius and its pressed red have no
+     token. */
+  .root.hud {
+    --cta-padding: var(--dcl-space-0);
+    --cta-radius: 6px;
+  }
+
+  .hud {
+    box-shadow: 0 2px 2px rgba(0, 0, 0, 0.05);
+    color: var(--dcl-neutrals-snow);
+    font-family: inherit;
+    font-weight: 700;
+    line-height: normal;
+    letter-spacing: normal;
+    text-transform: none;
+    transition: background-color 100ms;
+
+    &:hover:not(:disabled, [data-disabled], [data-loading]) {
+      background-color: var(--dcl-primary-primary-light-1);
+    }
+
+    &:active:not(:disabled, [data-disabled], [data-loading]) {
+      background-color: rgb(200, 35, 67);
+    }
+
+    &:disabled,
+    &[data-disabled] {
+      opacity: 0.5;
+      cursor: default;
+    }
+
+    &.xl {
+      gap: var(--dcl-space-8);
+      height: 46px;
+      font-size: 16px;
+    }
+
+    &.md {
+      gap: 6px;
+      height: 40px;
+      font-size: 14px;
+    }
+  }
+
+  .icon {
+    flex-shrink: 0;
+    width: var(--cta-icon);
+    height: var(--cta-icon);
+  }
+
+  /* The reference icon: a #fcfcfc frame at 30% and a #fcfcfc arrow (Figma: a filled primary square). */
+  .iconFrame {
+    stroke: var(--dcl-neutrals-snow);
+    stroke-opacity: 0.3;
+  }
+
+  .iconArrow {
+    fill: var(--dcl-neutrals-snow);
+  }
+}

@@ -1,0 +1,80 @@
+/* The What's On section; the owning route's animation sits behind the content. */
+.root {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-48);
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--dcl-space-48) var(--dcl-space-16);
+  overflow: hidden;
+  color: var(--dcl-text-primary);
+}
+
+.background {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.title {
+  margin: 0;
+  color: var(--dcl-neutrals-white);
+  font-size: var(--dcl-font-size-heading-1);
+  font-weight: 700;
+  line-height: 1.167;
+  letter-spacing: normal;
+  text-align: center;
+}
+
+/* Desktop: the cards share one row; phones: source's carousel instead. */
+.grid {
+  display: none;
+  gap: var(--dcl-space-24);
+  justify-content: center;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.carousel {
+  width: 100%;
+}
+
+/* Each slot holds the shared EventCard's live day card; the design's large card is at most 629px wide. */
+.card {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  max-width: 629px;
+  margin-inline: auto;
+}
+
+.card > * {
+  flex: 1;
+}
+
+/* Source's useDesktopMediaQuery: the row replaces the carousel. */
+@media (min-width: 991px) {
+  .root {
+    padding: 80px var(--dcl-space-64);
+  }
+
+  .title {
+    font-size: var(--dcl-font-size-heading-lg);
+  }
+
+  .grid {
+    display: flex;
+  }
+
+  .carousel {
+    display: none;
+  }
+}

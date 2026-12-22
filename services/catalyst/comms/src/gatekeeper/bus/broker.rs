@@ -3,15 +3,16 @@ use super::{
     invoke,
 };
 use futures::StreamExt;
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout, timeout_at};
 
-const RECONNECT_DELAY: Duration = Duration::from_secs(5);
+const RECONNECT_DELAY: Duration = Duration::from_millis(250);
 const PROBE_INTERVAL: Duration = Duration::from_secs(5);
 /// The message set's lookup deadline also bounds local publish submission.
 const BROKER_DEADLINE: Duration = crate::protocol::bus::REQUEST_DEADLINE;
@@ -28,6 +29,24 @@ struct Registration {
     queue: Option<String>,
     handler: NatsHandler,
     live: Option<JoinHandle<()>>,
+    restoration: Option<Restoration>,
+}
+
+struct Restoration {
+    signal: Arc<Notify>,
+    last_fence: Option<(Weak<Link>, u64)>,
+}
+
+impl Restoration {
+    fn fenced(&mut self, link: &Arc<Link>, connects: u64) {
+        if let Some((previous, count)) = &self.last_fence {
+            if previous.as_ptr() == Arc::as_ptr(link) && *count == connects {
+                return;
+            }
+            self.signal.notify_one();
+        }
+        self.last_fence = Some((Arc::downgrade(link), connects));
+    }
 }
 
 struct Link {
@@ -117,11 +136,81 @@ struct PendingRequest {
     result: oneshot::Sender<Result<Vec<u8>, RequestError>>,
 }
 
+/// One deadline shared by this link's bounded set of reply slots.
+#[derive(Default)]
+struct Pending {
+    slots: HashMap<String, PendingRequest>,
+    next: Option<Instant>,
+}
+
+impl Pending {
+    fn insert(&mut self, subject: String, request: PendingRequest) {
+        self.next = Some(
+            self.next
+                .map_or(request.deadline, |at| at.min(request.deadline)),
+        );
+        self.slots.insert(subject, request);
+    }
+
+    fn remove(&mut self, subject: &str) -> Option<PendingRequest> {
+        let request = self.slots.remove(subject)?;
+        if self.next == Some(request.deadline) {
+            self.next = self.slots.values().map(|r| r.deadline).min();
+        }
+        Some(request)
+    }
+
+    /// Expire before restoring a lost link. An unrelated reply or publish
+    /// can cancel this wait and the next iteration uses the updated deadline.
+    async fn wait_for_expiry(&mut self, link: &Link) -> bool {
+        let changed = tokio::select! {
+            _ = link.changed.notified() => true,
+            _ = async {
+                match self.next {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => false,
+        };
+        self.expire(link);
+        changed
+    }
+
+    fn expire(&mut self, link: &Link) {
+        let revision = link.revision.load(Ordering::SeqCst);
+        self.expire_at(Instant::now(), link.ready().then_some(revision));
+    }
+
+    fn expire_at(&mut self, now: Instant, revision: Option<u64>) {
+        self.next = None;
+        for (_, request) in self.slots.extract_if(|_, request| {
+            if Some(request.revision) != revision
+                || request.result.is_closed()
+                || now >= request.deadline
+            {
+                return true;
+            }
+            self.next = Some(
+                self.next
+                    .map_or(request.deadline, |at| at.min(request.deadline)),
+            );
+            false
+        }) {
+            let reason = if Some(request.revision) != revision {
+                RequestError::NoConnection
+            } else {
+                RequestError::TimedOut
+            };
+            let _ = request.result.send(Err(reason));
+        }
+    }
+}
+
 struct Requests {
     inbox: String,
     replies: async_nats::Subscriber,
     sequence: u64,
-    pending: HashMap<String, PendingRequest>,
+    pending: Pending,
 }
 
 impl Requests {
@@ -135,35 +224,12 @@ impl Requests {
             inbox,
             replies,
             sequence: 0,
-            pending: HashMap::new(),
+            pending: Pending::default(),
         })
     }
 
-    fn expire(&mut self, link: &Link) {
-        let expired: Vec<_> = self
-            .pending
-            .iter()
-            .filter_map(|(subject, request)| {
-                let reason =
-                    if !link.ready() || request.revision != link.revision.load(Ordering::SeqCst) {
-                        Some(RequestError::NoConnection)
-                    } else if request.result.is_closed() || Instant::now() >= request.deadline {
-                        Some(RequestError::TimedOut)
-                    } else {
-                        None
-                    };
-                reason.map(|reason| (subject.clone(), reason))
-            })
-            .collect();
-        for (subject, reason) in expired {
-            if let Some(request) = self.pending.remove(&subject) {
-                let _ = request.result.send(Err(reason));
-            }
-        }
-    }
-
     async fn submit(&mut self, client: &async_nats::Client, link: &Arc<Link>, request: Request) {
-        self.expire(link);
+        self.pending.expire(link);
         if request.result.is_closed() {
             return;
         }
@@ -177,7 +243,7 @@ impl Requests {
             Some(RequestError::NoConnection)
         } else if Instant::now() >= request.deadline {
             Some(RequestError::TimedOut)
-        } else if self.pending.len() >= MAX_PENDING_REQUESTS {
+        } else if self.pending.slots.len() >= MAX_PENDING_REQUESTS {
             Some(RequestError::Overloaded)
         } else {
             None
@@ -254,7 +320,7 @@ struct Shared {
 
 impl Shared {
     fn link(&self) -> Option<Arc<Link>> {
-        self.link.lock().unwrap().clone()
+        self.link.lock().clone()
     }
 
     fn invalidate(&self) {
@@ -267,7 +333,7 @@ impl Shared {
 
 impl SubscriptionRegistry for Shared {
     fn cancel(&self, id: u64) {
-        let registration = self.registrations.lock().unwrap().remove(&id);
+        let registration = self.registrations.lock().remove(&id);
         if let Some(registration) = registration {
             self.invalidate();
             if let Some(task) = registration.live {
@@ -301,6 +367,70 @@ impl BrokerBus {
             task: Mutex::new(None),
         }
     }
+
+    fn register(
+        &self,
+        subject: &str,
+        queue: Option<&str>,
+        handler: NatsHandler,
+        restored: Option<Arc<Notify>>,
+    ) -> NatsSubscription {
+        let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
+        self.shared.registrations.lock().insert(
+            id,
+            Registration {
+                subject: subject.into(),
+                queue: queue.map(str::to_string),
+                handler,
+                live: None,
+                restoration: restored.map(|signal| Restoration {
+                    signal,
+                    last_fence: None,
+                }),
+            },
+        );
+        self.shared.invalidate();
+        NatsSubscription {
+            registry: Arc::downgrade(&self.shared) as Weak<dyn SubscriptionRegistry>,
+            id,
+        }
+    }
+
+    async fn exchange(&self, subject: &str, payload: Vec<u8>) -> Result<Vec<u8>, RequestError> {
+        let Some(link) = self.shared.link().filter(|link| link.ready()) else {
+            return Err(RequestError::NoConnection);
+        };
+        if subject.len().saturating_add(payload.len()) > MAX_PUBLISH_BYTES {
+            return Err(RequestError::Invalid);
+        }
+        let (result, receive) = oneshot::channel();
+        let deadline = Instant::now() + BROKER_DEADLINE;
+        let revision = link.revision.load(Ordering::SeqCst);
+        self.shared
+            .tx
+            .try_send(Outbound::Request(Request {
+                subject: subject.into(),
+                payload: payload.into_boxed_slice(),
+                link: Arc::downgrade(&link),
+                revision,
+                deadline,
+                result,
+            }))
+            .map_err(|_| RequestError::Overloaded)?;
+        let owner = Arc::downgrade(&link);
+        drop(link);
+        let result = timeout_at(deadline, receive)
+            .await
+            .map_err(|_| RequestError::TimedOut)?
+            .unwrap_or(Err(RequestError::NoConnection));
+        if !owner
+            .upgrade()
+            .is_some_and(|link| link.ready() && link.revision.load(Ordering::SeqCst) == revision)
+        {
+            return Err(RequestError::NoConnection);
+        }
+        result
+    }
 }
 
 impl Drop for BrokerBus {
@@ -308,7 +438,7 @@ impl Drop for BrokerBus {
         if let Some(link) = self.shared.link() {
             link.break_link();
         }
-        if let Some(task) = self.task.lock().unwrap().take() {
+        if let Some(task) = self.task.lock().take() {
             task.abort();
         }
     }
@@ -332,9 +462,12 @@ impl NatsBus for BrokerBus {
         if !self.is_enabled() {
             return;
         }
-        let mut task = self.task.lock().unwrap();
-        if let Some(rx) = self.shared.rx.lock().unwrap().take() {
-            *task = Some(tokio::spawn(supervise(self.shared.clone(), rx)));
+        let mut task = self.task.lock();
+        if let Some(rx) = self.shared.rx.lock().take() {
+            *task = Some(crate::shared::task::spawn(supervise(
+                self.shared.clone(),
+                rx,
+            )));
         }
     }
 
@@ -344,21 +477,17 @@ impl NatsBus for BrokerBus {
         queue: Option<&str>,
         handler: NatsHandler,
     ) -> NatsSubscription {
-        let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
-        self.shared.registrations.lock().unwrap().insert(
-            id,
-            Registration {
-                subject: subject.into(),
-                queue: queue.map(str::to_string),
-                handler,
-                live: None,
-            },
-        );
-        self.shared.invalidate();
-        NatsSubscription {
-            registry: Arc::downgrade(&self.shared) as Weak<dyn SubscriptionRegistry>,
-            id,
-        }
+        self.register(subject, queue, handler, None)
+    }
+
+    fn subscribe_with_restore(
+        &self,
+        subject: &str,
+        queue: Option<&str>,
+        handler: NatsHandler,
+        restored: Arc<Notify>,
+    ) -> NatsSubscription {
+        self.register(subject, queue, handler, Some(restored))
     }
 
     async fn publish(&self, subject: &str, payload: Vec<u8>) -> PublishOutcome {
@@ -402,40 +531,21 @@ impl NatsBus for BrokerBus {
         }
     }
 
-    async fn request(&self, subject: &str, payload: Vec<u8>) -> Result<Vec<u8>, RequestError> {
+    async fn flush(&self) -> bool {
         let Some(link) = self.shared.link().filter(|link| link.ready()) else {
-            return Err(RequestError::NoConnection);
+            return false;
         };
-        if subject.len().saturating_add(payload.len()) > MAX_PUBLISH_BYTES {
-            return Err(RequestError::Invalid);
-        }
-        let (result, receive) = oneshot::channel();
-        let deadline = Instant::now() + BROKER_DEADLINE;
         let revision = link.revision.load(Ordering::SeqCst);
-        self.shared
-            .tx
-            .try_send(Outbound::Request(Request {
-                subject: subject.into(),
-                payload: payload.into_boxed_slice(),
-                link: Arc::downgrade(&link),
-                revision,
-                deadline,
-                result,
-            }))
-            .map_err(|_| RequestError::Overloaded)?;
-        let owner = Arc::downgrade(&link);
-        drop(link);
-        let result = timeout_at(deadline, receive)
-            .await
-            .map_err(|_| RequestError::TimedOut)?
-            .unwrap_or(Err(RequestError::NoConnection));
-        if !owner
-            .upgrade()
-            .is_some_and(|link| link.ready() && link.revision.load(Ordering::SeqCst) == revision)
-        {
-            return Err(RequestError::NoConnection);
-        }
-        result
+        let Some(client) = link.client.get() else {
+            return false;
+        };
+        matches!(timeout(BROKER_DEADLINE, client.flush()).await, Ok(Ok(())))
+            && link.ready()
+            && link.revision.load(Ordering::SeqCst) == revision
+    }
+
+    async fn request(&self, subject: &str, payload: Vec<u8>) -> Result<Vec<u8>, RequestError> {
+        self.exchange(subject, payload).await
     }
 }
 
@@ -444,8 +554,8 @@ struct LinkLifetime(Arc<Shared>, Arc<Link>);
 impl Drop for LinkLifetime {
     fn drop(&mut self) {
         self.1.break_link();
-        self.0.link.lock().unwrap().take();
-        for registration in self.0.registrations.lock().unwrap().values_mut() {
+        self.0.link.lock().take();
+        for registration in self.0.registrations.lock().values_mut() {
             if let Some(task) = registration.live.take() {
                 task.abort();
             }
@@ -513,28 +623,43 @@ fn options(shared: &Shared, link: &Arc<Link>) -> async_nats::ConnectOptions {
 }
 
 async fn supervise(shared: Arc<Shared>, mut rx: mpsc::Receiver<Outbound>) {
+    // connect() spawns this only for an enabled bus.
+    let Some(url) = shared.url.clone() else {
+        tracing::error!("NATS link supervisor started without a URL");
+        return;
+    };
+    let mut delay = RECONNECT_DELAY;
     loop {
         let link = Arc::new(Link::default());
-        *shared.link.lock().unwrap() = Some(link.clone());
+        *shared.link.lock() = Some(link.clone());
         let lifetime = LinkLifetime(shared.clone(), link.clone());
-        match options(&shared, &link)
-            .connect(shared.url.as_ref().unwrap())
-            .await
-        {
+        match options(&shared, &link).connect(&url).await {
             Ok(client) => {
                 let _ = link.client.set(client);
                 tracing::info!("NATS link socket connected; awaiting broker round trip");
+                let connected = Instant::now();
                 run(&shared, &link, &mut rx).await;
+                // A socket the broker accepts and drops at once is a failure
+                // for the backoff: the delay resets after a link that held.
+                if connected.elapsed() >= PROBE_INTERVAL {
+                    delay = RECONNECT_DELAY;
+                }
                 tracing::warn!("NATS link broker exchange ended; rebuilding");
             }
             Err(_) => tracing::warn!("NATS link broker connect failed"),
         }
         drop(lifetime);
         drop(link);
-        while let Ok(outbound) = rx.try_recv() {
-            outbound.disconnected();
-        }
-        tokio::time::sleep(RECONNECT_DELAY).await;
+        fail_queued(&mut rx);
+        tokio::time::sleep(delay.mul_f64(0.5 + rand::random::<f64>() * 0.5)).await;
+        delay = delay.saturating_mul(2).min(Duration::from_secs(5));
+    }
+}
+
+/// Answers every command queued while the link was down: it was built for that link.
+fn fail_queued(rx: &mut mpsc::Receiver<Outbound>) {
+    while let Ok(outbound) = rx.try_recv() {
+        outbound.disconnected();
     }
 }
 
@@ -542,7 +667,6 @@ async fn activate(shared: &Shared, link: &Arc<Link>) -> Result<(), ()> {
     let registrations: Vec<_> = shared
         .registrations
         .lock()
-        .unwrap()
         .iter()
         .filter(|(_, registration)| registration.live.is_none())
         .map(|(id, registration)| {
@@ -562,7 +686,7 @@ async fn activate(shared: &Shared, link: &Arc<Link>) -> Result<(), ()> {
         }
         .map_err(|_| ())?;
         let current_link = Arc::downgrade(link);
-        let live = tokio::spawn(async move {
+        let live = crate::shared::task::spawn(async move {
             while let Some(message) = subscriber.next().await {
                 invoke(&handler, message.subject.as_str(), &message.payload);
             }
@@ -570,7 +694,7 @@ async fn activate(shared: &Shared, link: &Arc<Link>) -> Result<(), ()> {
                 link.break_link();
             }
         });
-        match shared.registrations.lock().unwrap().get_mut(&id) {
+        match shared.registrations.lock().get_mut(&id) {
             Some(registration) => registration.live = Some(live),
             None => live.abort(),
         }
@@ -584,40 +708,51 @@ async fn restore(shared: &Shared, link: &Arc<Link>, fence: &mut Fence) -> Result
         return Ok(());
     }
     let revision = link.revision.load(Ordering::SeqCst);
+    let client = link.client.get().ok_or(())?;
+    let stats = client.statistics();
+    let connects = stats.connects.load(Ordering::Relaxed);
     timeout(BROKER_DEADLINE, async {
         activate(shared, link).await?;
-        fence.confirm(link.client.get().ok_or(())?).await
+        fence.confirm(client).await
     })
     .await
     .map_err(|_| ())??;
-    let registrations_live = shared
-        .registrations
-        .lock()
-        .unwrap()
-        .values()
-        .all(|registration| {
-            registration
-                .live
-                .as_ref()
-                .is_some_and(|task| !task.is_finished())
-        });
+    let mut registrations = shared.registrations.lock();
+    let registrations_live = registrations.values().all(|registration| {
+        registration
+            .live
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+    });
     if registrations_live {
         link.ready_revision.store(revision, Ordering::SeqCst);
+        // The supervisor can replace a client, and the SDK can reconnect within one client.
+        // A registration change or a periodic probe on the same connection only renews readiness.
+        if link.ready() && stats.connects.load(Ordering::Relaxed) == connects {
+            for restoration in registrations
+                .values_mut()
+                .filter_map(|r| r.restoration.as_mut())
+            {
+                restoration.fenced(link, connects);
+            }
+        }
     }
+    drop(registrations);
     super::metrics::nats_connected(link.ready());
     Ok(())
 }
 
 async fn run(shared: &Shared, link: &Arc<Link>, rx: &mut mpsc::Receiver<Outbound>) {
-    let client = link.client.get().unwrap();
+    let Some(client) = link.client.get() else {
+        tracing::error!("NATS link ran without a connected client");
+        return;
+    };
     let Ok(Ok(mut fence)) = timeout(BROKER_DEADLINE, Fence::new(client)).await else {
         return;
     };
     let Ok(Ok(mut requests)) = timeout(BROKER_DEADLINE, Requests::new(client)).await else {
         return;
     };
-    let mut expiry = tokio::time::interval(Duration::from_millis(100));
-    expiry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut probe = tokio::time::interval(PROBE_INTERVAL);
     probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -625,16 +760,17 @@ async fn run(shared: &Shared, link: &Arc<Link>, rx: &mut mpsc::Receiver<Outbound
             return;
         }
         tokio::select! {
-            _ = expiry.tick() => requests.expire(link),
+            changed = requests.pending.wait_for_expiry(link) => {
+                if changed && (link.broken.load(Ordering::SeqCst) || restore(shared, link, &mut fence).await.is_err()) {
+                    return;
+                }
+            }
             reply = requests.replies.next() => {
                 let Some(reply) = reply else { return };
                 requests.receive(link, reply);
             }
             _ = probe.tick() => {
                 if restore(shared, link, &mut fence).await.is_err() { return; }
-            }
-            _ = link.changed.notified() => {
-                if link.broken.load(Ordering::SeqCst) || restore(shared, link, &mut fence).await.is_err() { return; }
             }
             _ = shared.changed.notified() => {
                 if restore(shared, link, &mut fence).await.is_err() { return; }
@@ -681,6 +817,69 @@ async fn run(shared: &Shared, link: &Arc<Link>, rx: &mut mpsc::Receiver<Outbound
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_expiry_follows_the_earliest_live_reply_slot() {
+        let now = Instant::now();
+        let mut pending = Pending::default();
+        let mut request = |name: &str, deadline| {
+            let (result, receiver) = oneshot::channel();
+            pending.insert(
+                name.into(),
+                PendingRequest {
+                    revision: 1,
+                    deadline,
+                    result,
+                },
+            );
+            receiver
+        };
+        let mut late = request("late", now + BROKER_DEADLINE);
+        let mut early = request("early", now);
+        drop(request("cancelled", now + BROKER_DEADLINE));
+        assert_eq!(pending.next, Some(now));
+        pending.expire_at(now, Some(1));
+        assert_eq!(early.try_recv().unwrap(), Err(RequestError::TimedOut));
+        assert_eq!(pending.slots.len(), 1);
+        assert_eq!(pending.next, Some(now + BROKER_DEADLINE));
+        pending.expire_at(now, Some(2));
+        assert_eq!(late.try_recv().unwrap(), Err(RequestError::NoConnection));
+        assert_eq!(pending.next, None);
+        assert!(pending.remove("late").is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn invalidation_wakes_requests_before_their_deadline_and_deadlines_wake_without_a_probe()
+    {
+        let mut pending = Pending::default();
+        let link = Link::default();
+        let now = Instant::now();
+        let (result, receiver) = oneshot::channel();
+        pending.insert(
+            "pending".into(),
+            PendingRequest {
+                revision: 1,
+                deadline: now + BROKER_DEADLINE,
+                result,
+            },
+        );
+        link.invalidate();
+        assert!(pending.wait_for_expiry(&link).await);
+        assert_eq!(receiver.await.unwrap(), Err(RequestError::NoConnection));
+        assert_eq!(Instant::now(), now);
+        let (result, _receiver) = oneshot::channel();
+        pending.insert(
+            "next".into(),
+            PendingRequest {
+                revision: 2,
+                deadline: now + BROKER_DEADLINE,
+                result,
+            },
+        );
+        assert!(!pending.wait_for_expiry(&link).await);
+        assert_eq!(Instant::now(), now + BROKER_DEADLINE);
+        assert!(pending.slots.is_empty());
+    }
 
     #[tokio::test]
     #[ignore = "requires BUS_PUBLISH_TEST_URL pointing to an isolated test-owned broker"]
@@ -757,7 +956,7 @@ mod tests {
         for racer in racers {
             subscriptions.push(racer.await.unwrap());
         }
-        let registrations = bus.shared.registrations.lock().unwrap();
+        let registrations = bus.shared.registrations.lock();
         assert_eq!(registrations.len(), 8);
         assert!(
             registrations
@@ -766,7 +965,7 @@ mod tests {
         );
         drop(registrations);
         drop(subscriptions);
-        assert!(bus.shared.registrations.lock().unwrap().is_empty());
+        assert!(bus.shared.registrations.lock().is_empty());
     }
 }
 

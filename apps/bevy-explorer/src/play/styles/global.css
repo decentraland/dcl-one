@@ -1,0 +1,7 @@
+@import '@hud/styles/tokens.css';
+@import '@hud/styles/page.css';
+
+/* This host's public files, which the shared HUD's stylesheets read. */
+:root {
+  --hud-logo: url('/play/assets/logo.png');
+}

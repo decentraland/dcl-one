@@ -1,15 +1,15 @@
 //! Referral-only Slack effects at social-service-ea b6b2cef. The installed
 //! source SDK's payloads and failure classifications use the existing Outbound.
 //! Awaited effects have a finite budget, including admission and retries, so a
-//! Slack outage cannot hold referral HTTP requests or the SQS consumer forever.
+//! Slack outage cannot hold referral HTTP requests forever.
 use crate::http::Outbound;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::Instant;
 
 // Operational safety bounds, not a delivery SLO. Keep each effect well below
-// the legacy queue's 60-second visibility and do not detach persisted effects.
-const EFFECT_TIMEOUT: Duration = Duration::from_secs(10);
+// a request lifetime; milestone alerts run after the grant commits.
+pub(super) const EFFECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(2);
 const MAX_ATTEMPTS: usize = 3;
 
@@ -34,6 +34,7 @@ pub(super) struct Adapter {
     settings: Settings,
     endpoint: String,
     slots: tokio::sync::Semaphore,
+    milestone_slots: std::sync::Arc<tokio::sync::Semaphore>,
     paused_until: tokio::sync::Mutex<Option<Instant>>,
 }
 impl Adapter {
@@ -43,6 +44,7 @@ impl Adapter {
             settings,
             endpoint: "https://slack.com/api/chat.postMessage".into(),
             slots: tokio::sync::Semaphore::new(100),
+            milestone_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(8)),
             paused_until: Default::default(),
         }
     }
@@ -59,13 +61,29 @@ impl Adapter {
     pub fn milestone(&self, referrer: &str) -> Value {
         milestone_message(&self.settings, referrer)
     }
+    /// Optional milestone alerts never queue unbounded background tasks.
+    pub fn send_milestone(self: &std::sync::Arc<Self>, referrer: &str) {
+        if self.settings.token.is_none() {
+            return;
+        }
+        let Ok(permit) = self.milestone_slots.clone().try_acquire_owned() else {
+            tracing::warn!("referral milestone alert omitted: all eight delivery slots are busy");
+            return;
+        };
+        let adapter = self.clone();
+        let message = self.milestone(referrer);
+        crate::shared::task::spawn(async move {
+            let _permit = permit;
+            adapter.send(message).await;
+        });
+    }
     pub async fn send(&self, message: Value) {
         let delays = retry_delays(|| {
             let bytes = uuid::Uuid::new_v4().into_bytes();
             let sample = bytes[..6]
                 .iter()
                 .fold(0_u64, |value, byte| value * 256 + u64::from(*byte));
-            sample as f64 / (1_u64 << 48) as f64
+            crate::casts::approx_u64_f64(sample) / crate::casts::approx_u64_f64(1_u64 << 48)
         });
         if let Err(error) = self.send_with_delays(message, &delays).await {
             // The source awaits and swallows these effects after its SQL write.
@@ -167,9 +185,10 @@ fn js_truthy(value: &Value) -> bool {
 fn retry_delays(mut random: impl FnMut() -> f64) -> Vec<Duration> {
     let mut delays = (0..MAX_ATTEMPTS - 1)
         .map(|attempt| {
-            Duration::from_millis(
-                ((random() + 1.0) * 1000.0 * 1.96821_f64.powi(attempt as i32)).round() as u64,
-            )
+            let exponent = i32::try_from(attempt).unwrap_or(i32::MAX);
+            Duration::from_millis(crate::casts::f64_to_u64(
+                ((random() + 1.0) * 1000.0 * 1.96821_f64.powi(exponent)).round(),
+            ))
         })
         .collect::<Vec<_>>();
     delays.sort();
@@ -263,7 +282,8 @@ fn action(settings: &Settings, style: &str) -> Value {
     json!({"type":"actions","elements":[{"type":"button","text":{"type":"plain_text","text":"View Referral Dashboard","emoji":true},"url":settings.dashboard,"style":style}]})
 }
 fn timing_message(settings: &Settings, referrer: &str, newest: i64, previous: i64) -> Value {
-    let minutes = (((newest - previous) as f64 / 60_000.0) * 100.0).round() / 100.0;
+    let minutes =
+        ((crate::casts::approx_f64(newest - previous) / 60_000.0) * 100.0).round() / 100.0;
     let iso = |ms| {
         chrono::DateTime::from_timestamp_millis(ms)
             .expect("database timestamp")
@@ -288,6 +308,13 @@ fn milestone_message(settings: &Settings, referrer: &str) -> Value {
         section("*📊 Details:*\n• Referrer has successfully invited 100 users\n• Tier milestone unlocked\n• Ready for outreach and communication\n\n*💬 Next Steps:*\n• Monitor for email submission from referrer".into()),action(settings,"primary") ]})
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,13 +600,16 @@ mod tests {
         server.abort();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn slack_effect_budget_cancels_stalled_headers_and_bodies_and_releases_permits() {
         let fixture: Value = serde_json::from_str(include_str!(concat!(env!("DCL_ONE_ROOT"),
             "/services/catalyst/tests/fixtures/conformance/social/provider-boundary-source-cases.json"))).unwrap();
         // This source capture remains unchanged: our finite budget is deliberate.
         assert_eq!(fixture["slack"]["axios_timeout_ms"], 0);
         for stalled_body in [false, true] {
+            // Keep the same clock for the entire request. Real socket I/O
+            // must reach the stall before virtual time can advance.
+            let hold = crate::shared::test_wait::hold_paused_clock();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}/chat.postMessage", listener.local_addr().unwrap());
             let (entered, received) = tokio::sync::oneshot::channel();
@@ -587,7 +617,8 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut buffer = [0; 4096];
-                socket.read(&mut buffer).await.unwrap();
+                let read = socket.read(&mut buffer).await.unwrap();
+                assert!(read > 0, "the request reached the fake Slack");
                 if stalled_body {
                     socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{\"ok\":").await.unwrap();
                 }
@@ -615,7 +646,8 @@ mod tests {
                 (started.elapsed(), result)
             });
             received.await.unwrap();
-            tokio::time::pause();
+            hold.send(())
+                .expect("the paused clock guard expired before Slack stalled");
             // Awaiting the task lets the runtime drive its timer and advance
             // only to the next deadline. advance()+yield_now() does not promise
             // that expired timers have run. The driver rounds both the deadline
@@ -624,15 +656,43 @@ mod tests {
             let error = result.unwrap_err();
             assert!(error.to_string().contains("time budget"), "{error}");
             assert!(
-                elapsed <= EFFECT_TIMEOUT + Duration::from_millis(2),
+                (EFFECT_TIMEOUT..=EFFECT_TIMEOUT + Duration::from_millis(2)).contains(&elapsed),
                 "Slack effect took {elapsed:?} with stalled_body={stalled_body}"
             );
             eprintln!("Slack stalled_body={stalled_body}: budget error after {elapsed:?}");
             assert_eq!(adapter.slots.available_permits(), 100);
-            tokio::time::resume();
             release.send(()).unwrap();
             server.await.unwrap();
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn milestone_background_admission_is_bounded_before_spawning() {
+        let adapter = Arc::new(Adapter::new(
+            Outbound::for_tests(),
+            Settings {
+                token: Some("fixture-token".into()),
+                ..Default::default()
+            },
+        ));
+        let held = adapter.slots.acquire_many(100).await.unwrap();
+        for _ in 0..1000 {
+            adapter.send_milestone("fixture-wallet");
+        }
+        assert_eq!(adapter.milestone_slots.available_permits(), 0);
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(EFFECT_TIMEOUT + Duration::from_secs(1)).await;
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            adapter.milestone_slots.available_permits(),
+            8,
+            "every admitted background effect times out and releases its permit"
+        );
+        drop(held);
     }
 
     #[tokio::test(start_paused = true)]
@@ -761,6 +821,13 @@ mod tests {
         .await
         .unwrap();
         assert!(granted);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while requests.lock().await.len() < 4 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         let captured = requests.lock().await;
         assert_eq!(captured.len(), 4);
         assert!(

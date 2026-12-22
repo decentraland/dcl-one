@@ -3,11 +3,10 @@ name = "world_ui"
 version = "0.1.0"
 edition = "2021"
 
+[lints]
+workspace = true
+
 [lib]
 
 [dependencies]
-common = { workspace = true }
-scene_material = { workspace = true }
-
 bevy = { workspace = true }
-boimp = { workspace = true }

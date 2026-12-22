@@ -1,0 +1,119 @@
+/* The wallets section (Figma Account Settings > Wallets): one translucent card per network, with
+ * its balance (wallet-balance) beside its actions and its transfers below. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-16);
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-16);
+  min-width: 0;
+  padding: var(--dcl-space-16);
+  border-radius: var(--dcl-radius-lg);
+  background: var(--dcl-transparencies-black-20);
+}
+
+/* The balance, with the card's actions under it on a phone and at the end of its row from 1024px. */
+.head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-16);
+}
+
+.balance {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-8);
+  min-width: 0;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dcl-space-12);
+}
+
+/* On a phone the actions share the card's width, as Figma's row of buttons does. */
+@media (max-width: 1023.98px) {
+  .actions > * {
+    flex: 1;
+  }
+}
+
+.network {
+  composes: text626f64792f736d2d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-8);
+  margin: 0;
+}
+
+.amount {
+  composes: text68656164696e672f31 from '../../../foundations/typography/text-styles.module.css';
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-8);
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.mana {
+  flex: none;
+}
+
+.mana[data-accent='true'] {
+  color: var(--dcl-action-primary);
+}
+
+.skeleton {
+  display: block;
+  width: 140px;
+  height: 40px;
+}
+
+.unavailable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dcl-space-12);
+}
+
+.note {
+  composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
+  margin: 0;
+  color: var(--dcl-text-secondary);
+}
+
+@media (min-width: 1024px) {
+  .panel {
+    gap: var(--dcl-space-32);
+  }
+
+  .card {
+    gap: var(--dcl-space-32);
+    padding: var(--dcl-space-24) var(--dcl-space-12) var(--dcl-space-12) var(--dcl-space-24);
+  }
+
+  .head {
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--dcl-space-12);
+  }
+
+  .actions {
+    flex: none;
+    justify-content: flex-end;
+  }
+}
+
+.srOnly {
+  composes: visuallyHidden from '../shared/a11y.module.css';
+}

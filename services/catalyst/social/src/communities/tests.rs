@@ -36,6 +36,7 @@ mod full_http_parity;
 mod gateway_auth;
 mod membership_concurrency;
 mod mute_body;
+mod native_notifications;
 mod owner_parity;
 mod post_create;
 mod post_edit;
@@ -45,7 +46,6 @@ mod referral_lifecycle;
 mod registry_errors;
 mod request_lifecycle;
 mod selected_community;
-mod sns_parity;
 mod social_api_parity;
 mod upstream_rules;
 mod upstream_writes;
@@ -86,7 +86,7 @@ async fn signed_headers(w: &Wallet, method: &str, path: &str) -> Vec<(String, St
         AuthLink {
             link_type: AuthLinkType::SIGNER,
             payload: format!("{:#x}", w.signer.address()),
-            signature: None,
+            signature: Some(String::new()),
         },
         AuthLink {
             link_type: AuthLinkType::EcdsaSignedEntity,
@@ -223,6 +223,8 @@ struct Rig {
     app: Router,
     state: Arc<State>,
     storage_dir: std::path::PathBuf,
+    /// The node's DCL NAME source.
+    names: Arc<super::test_names::Held>,
 }
 
 impl Rig {
@@ -241,7 +243,7 @@ impl Rig {
     }
 
     /// On `pool`, e.g. an owned database that no other fixture's voice poll
-    /// sweeps (`rpc::tests::fanout::OwnedDatabase`).
+    /// sweeps (`db::scratch::OwnedDatabase`).
     async fn with_pool(
         settings: Settings,
         explore: impl FnOnce(&PgPool) -> crate::explore::SharedState,
@@ -262,10 +264,8 @@ impl Rig {
             &crate::http::Outbound::for_tests(),
             explore(&pool),
         ));
-        state.set_chain_index(Arc::new(crate::chain_index::ChainIndex::new(
-            crate::http::Outbound::for_tests(),
-            crate::chain_index::IndexSettings::for_tests(),
-        )));
+        let names = Arc::new(super::test_names::Held::default());
+        state.set_name_authority(names.clone());
         let app = Router::new().merge(router(state.clone())).nest(
             "/social-api",
             crate::social_api_gateway(router(state.clone())),
@@ -275,6 +275,7 @@ impl Rig {
             app,
             state,
             storage_dir,
+            names,
         }
     }
 
@@ -384,15 +385,7 @@ impl Rig {
     }
 
     fn name_owner(&self, wallet: &Wallet, name: &str) {
-        self.state.chain_index.get().unwrap().graph.names.insert(
-            wallet.address.as_str().to_string(),
-            Arc::new(vec![crate::chain_index::graph::OwnedName {
-                name: name.to_string(),
-                contract_address: "0x0000000000000000000000000000000000000001".to_string(),
-                token_id: "1".to_string(),
-                price: None,
-            }]),
-        );
+        self.names.grant(wallet.address.as_str(), name);
     }
 
     async fn voice(&self, id: CommunityId, w: &Wallet, status: &str, moderator: bool) {
@@ -408,32 +401,32 @@ impl Rig {
         .unwrap();
     }
 
-    /// A world place in the catalogue, attached to the community; returns
-    /// the world name (`clear_world_place` removes the catalogue row).
-    async fn world_place(&self, id: CommunityId, owner: &Wallet) -> (Uuid, String) {
-        let place = Uuid::new_v4();
-        let world = format!("w{}.dcl.eth", &place.simple().to_string()[..12]);
-        social_api_parity::seed_destination(
-            &self.pool,
-            &place.to_string(),
-            "a world",
-            false,
-            Some(&world),
-        )
-        .await;
+    /// A world of the catalogue, attached to the community by its name as
+    /// `PlacesComponent::owns_places` keys a world and as production stores
+    /// one (`community_places.place_id` = the `*.eth` name). The catalogue
+    /// keys the row by the lowercased name (places `World/model.ts:466-469`),
+    /// which is what the destinations lookup answers for a world
+    /// (`World/model.ts:132-135`): a world scene's UUID row of the places
+    /// table is not a destination (`Place/model.ts:149`). Returns the world
+    /// name (`clear_world_place` removes the catalogue row).
+    async fn world_place(&self, id: CommunityId, owner: &Wallet) -> String {
+        let tag = Uuid::new_v4().simple().to_string();
+        let world = format!("w{}.dcl.eth", &tag[..12]);
+        social_api_parity::seed_destination(&self.pool, &world, "a world", false, Some(&world))
+            .await;
         sqlx::query("INSERT INTO social.community_places (place_id, community_id, added_by) VALUES ($1, $2, $3)")
-            .bind(place.to_string())
+            .bind(&world)
             .bind(id)
             .bind(&owner.address)
             .execute(&self.pool)
             .await
             .unwrap();
-        (place, world)
+        world
     }
 
-    async fn clear_world_place(&self, place: Uuid) {
+    async fn clear_world_place(&self, world: &str) {
         sqlx::query("DELETE FROM explore.place WHERE id = $1")
-            .bind(place.to_string())
+            .bind(world)
             .execute(&self.pool)
             .await
             .unwrap();
@@ -487,6 +480,39 @@ fn assert_forged_401(status: StatusCode, body: &Value, what: &str) {
         "{what}: {body}"
     );
     assert_eq!(body["message"], ADR44_MESSAGE, "{what}");
+}
+
+#[tokio::test]
+async fn mute_pages_order_tied_addresses_consistently() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let user = wallet();
+    sqlx::query(
+        "INSERT INTO social.user_mutes(muter_address, muted_address, muted_at)
+         SELECT $1, '0x' || lpad(to_hex(i), 40, '0'), timestamp '2026-01-01'
+         FROM generate_series(1, 4) i ORDER BY i DESC",
+    )
+    .bind(&user.address)
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    for offset in [0, 2] {
+        let (status, body) = hit(
+            &rig.app,
+            Case::new("get", format!("/v1/mutes?limit=2&offset={offset}"))
+                .signed(&user)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["total"], 4);
+        let rows = body["data"]["results"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for (row, i) in rows.iter().zip(offset + 1..=offset + 2) {
+            assert_eq!(row["address"], format!("0x{i:040x}"));
+        }
+    }
 }
 
 #[tokio::test]
@@ -579,11 +605,9 @@ async fn a_deleted_community_does_not_suppress_a_live_one_for_the_same_wallet() 
 }
 
 /// GET /v1/referral-progress marks the stats viewed only while social
-/// writes go through: off or held, the stats still answer and nothing is
-/// marked.
+/// writes go through: off, the stats still answer and nothing is marked.
 #[tokio::test]
 async fn the_referral_viewed_mark_waits_for_social_writes() {
-    use crate::shared::writes::restore::{lab::StampLab, scoped};
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
@@ -603,14 +627,8 @@ async fn the_referral_viewed_mark_waits_for_social_writes() {
     let on = crate::writes::guard(router(rig.state.clone()), true);
     let (status, _) = hit(&off, Case::new("get", path).signed(&referrer).await).await;
     assert_eq!(status, StatusCode::OK, "off: the stats still answer");
-    let lab = StampLab::new();
-    let case = Case::new("get", path).signed(&referrer).await;
-    let (status, _) = scoped(lab.stamps.clone(), hit(&on, case)).await;
-    assert_eq!(status, StatusCode::OK, "held: the stats still answer");
     assert_eq!(marked().await, 0);
-    let lab = StampLab::fresh();
-    let case = Case::new("get", path).signed(&referrer).await;
-    let (status, _) = scoped(lab.stamps.clone(), hit(&on, case)).await;
+    let (status, _) = hit(&on, Case::new("get", path).signed(&referrer).await).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(marked().await, 1);
     rig.finish();
@@ -847,9 +865,11 @@ async fn every_route_answers_its_contract() {
 
     // thumbnail seeded through the store, as an upload would leave it
     let thumb = png(2048);
-    super::thumbnail::store_thumbnail(&rig.pool, &rig.state.storage, c1, &thumb)
+    let mut tx = rig.pool.begin().await.unwrap();
+    super::thumbnail::store_thumbnail(&mut tx, &rig.state.storage, c1, &thumb)
         .await
         .unwrap();
+    tx.commit().await.unwrap();
 
     // The list reads search this test's own rows: sibling tests seed the same
     // scratch database, and their communities would page c1 out.
@@ -1115,6 +1135,24 @@ async fn every_route_answers_its_contract() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "not accepted friends");
+    sqlx::query("INSERT INTO social.blocks (blocker_address, blocked_address) VALUES ($1, $2)")
+        .bind(friend.address.as_str())
+        .bind(user.address.as_str())
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    let (status, _) = hit(app, Case::new("get", &messages).signed(&user).await).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a block closes the friend DM"
+    );
+    sqlx::query("DELETE FROM social.blocks WHERE blocker_address = $1 AND blocked_address = $2")
+        .bind(friend.address.as_str())
+        .bind(user.address.as_str())
+        .execute(&rig.pool)
+        .await
+        .unwrap();
 
     let (status, _) = hit(
         app,
@@ -1252,8 +1290,10 @@ async fn every_route_answers_its_contract() {
     let with_thumb = v["data"]["id"].as_str().unwrap().to_string();
     assert_eq!(
         v["data"]["thumbnails"]["raw"],
-        rig.state
-            .thumbnail_url(CommunityId::parse(&with_thumb).unwrap())
+        rig.state.versioned_thumbnail_url(
+            CommunityId::parse(&with_thumb).unwrap(),
+            Some(&super::thumbnail::thumbnail_hash(&png(1500)))
+        )
     );
     let (status, _) = hit(
         app,
@@ -2387,7 +2427,7 @@ async fn voice_status_derives_from_the_presence_rows() {
     let (owner, a, b, gone, viewer) = (wallet(), wallet(), wallet(), wallet(), wallet());
     let c = rig.community(&owner, false).await;
     // a non-member sees the room through the community's places
-    let (place, world) = rig.world_place(c, &owner).await;
+    let world = rig.world_place(c, &owner).await;
     rig.voice(c, &owner, "connected", true).await;
     rig.voice(c, &a, "connected", false).await;
     rig.voice(c, &b, "connection_interrupted", false).await;
@@ -2440,7 +2480,7 @@ async fn voice_status_derives_from_the_presence_rows() {
         v["data"]["voiceChatStatus"],
         json!({"isActive":false,"participantCount":0,"moderatorCount":0})
     );
-    rig.clear_world_place(place).await;
+    rig.clear_world_place(&world).await;
     rig.finish();
 }
 
@@ -2456,7 +2496,7 @@ async fn an_unlisted_room_is_listed_only_for_members() {
     let app = &rig.app;
     let (owner, member, viewer) = (wallet(), wallet(), wallet());
     let c = rig.community(&owner, false).await;
-    let (place, _) = rig.world_place(c, &owner).await;
+    let world = rig.world_place(c, &owner).await;
     rig.member(c, &member, "member").await;
     rig.voice(c, &owner, "connected", true).await;
     let listed = |v: &serde_json::Value| {
@@ -2496,7 +2536,7 @@ async fn an_unlisted_room_is_listed_only_for_members() {
     )
     .await;
     assert!(listed(&v), "{v}");
-    rig.clear_world_place(place).await;
+    rig.clear_world_place(&world).await;
     rig.finish();
 }
 
@@ -2594,9 +2634,266 @@ fn settings_fold_restricted_names_and_validate_moderators() {
         super::thumbnail_url("http://cdn/", "x"),
         "http://cdn/social/communities/x/raw-thumbnail.png"
     );
+    assert_eq!(
+        super::versioned_thumbnail_url("http://cdn/", "x", Some("bafkreiabc")),
+        "http://cdn/social/communities/x/raw-thumbnail.png?v=bafkreiabc"
+    );
+    for bare in [None, Some(""), Some("a&b"), Some("a b")] {
+        assert_eq!(
+            super::versioned_thumbnail_url("http://cdn/", "x", bare),
+            "http://cdn/social/communities/x/raw-thumbnail.png",
+            "{bare:?}"
+        );
+    }
+}
+
+/// The raw thumbnail's caching: long only for the current hash's URL, short
+/// with an ETag otherwise, and an update moves the versioned URL.
+#[tokio::test]
+async fn raw_thumbnail_cache_control_follows_the_url_version() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let get = |path: String, if_none_match: Option<String>| {
+        let app = rig.app.clone();
+        async move {
+            let mut builder = Request::builder().method("GET").uri(path);
+            if let Some(tag) = if_none_match {
+                builder = builder.header(header::IF_NONE_MATCH, tag);
+            }
+            let response = app
+                .oneshot(builder.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let header_of = |name: header::HeaderName| {
+                response
+                    .headers()
+                    .get(name)
+                    .map(|v| v.to_str().unwrap().to_string())
+            };
+            (
+                response.status(),
+                header_of(header::CACHE_CONTROL),
+                header_of(header::ETAG),
+            )
+        }
+    };
+    let owner = wallet();
+    let c = rig.community(&owner, false).await;
+    let path = format!("/social/communities/{c}/raw-thumbnail.png");
+
+    let (status, cache, _) = get(path.clone(), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        cache.as_deref(),
+        Some("public, max-age=60"),
+        "a miss is short-cached"
+    );
+
+    let first = png(1500);
+    let mut conn = rig.pool.acquire().await.unwrap();
+    let old_hash = super::thumbnail::store_thumbnail(&mut conn, &rig.state.storage, c, &first)
+        .await
+        .unwrap();
+    drop(conn);
+    let (status, cache, etag) = get(path.clone(), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cache.as_deref(), Some("public, max-age=60"));
+    assert_eq!(etag, Some(format!("\"{old_hash}\"")));
+    let (status, cache, _) = get(format!("{path}?v={old_hash}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        cache.as_deref(),
+        Some("public, max-age=86400, immutable"),
+        "the current version is long-cached"
+    );
+    let (status, cache, _) = get(path.clone(), Some(format!("\"{old_hash}\""))).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(cache.as_deref(), Some("public, max-age=60"));
+
+    let mut conn = rig.pool.acquire().await.unwrap();
+    let new_hash = super::thumbnail::store_thumbnail(&mut conn, &rig.state.storage, c, &png(1600))
+        .await
+        .unwrap();
+    drop(conn);
+    assert_ne!(old_hash, new_hash);
+    let (status, cache, etag) = get(format!("{path}?v={old_hash}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        cache.as_deref(),
+        Some("public, max-age=60"),
+        "a stale version serves the new image short-cached"
+    );
+    assert_eq!(etag, Some(format!("\"{new_hash}\"")));
+    let (status, _, _) = get(path.clone(), Some(format!("\"{old_hash}\""))).await;
+    assert_eq!(status, StatusCode::OK, "the old ETag no longer matches");
+    assert_eq!(
+        rig.state.versioned_thumbnail_url(c, Some(&new_hash)),
+        format!(
+            "{}{path}?v={new_hash}",
+            rig.state.settings.cdn_url.trim_end_matches('/')
+        )
+    );
+
+    // an update answers the URL of the new version
+    let third = png(1700);
+    let (mp, ct) = multipart(&[("thumbnail", &third)]);
+    let (status, v) = hit(
+        &rig.app,
+        Case::new("put", format!("/v1/communities/{c}"))
+            .signed(&owner)
+            .await
+            .body(mp, &ct),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let third_hash = super::thumbnail::thumbnail_hash(&third);
+    assert_eq!(
+        v["data"]["thumbnails"]["raw"],
+        rig.state.versioned_thumbnail_url(c, Some(&third_hash))
+    );
+    let (_, cache, _) = get(format!("{path}?v={third_hash}"), None).await;
+    assert_eq!(cache.as_deref(), Some("public, max-age=86400, immutable"));
+
+    // a rename sent with a thumbnail announces the new version
+    let fourth = png(1800);
+    let (mp, ct) = multipart(&[("name", b"Renamed With Thumb"), ("thumbnail", &fourth)]);
+    let (status, v) = hit(
+        &rig.app,
+        Case::new("put", format!("/v1/communities/{c}"))
+            .signed(&owner)
+            .await
+            .body(mp, &ct),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let renamed_to = |name: &'static str| {
+        let pool = rig.pool.clone();
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let row: Option<Value> = sqlx::query_scalar(
+                        "SELECT metadata FROM social.notifications \
+                         WHERE type = 'community_renamed' AND metadata->>'communityId' = $1 \
+                           AND metadata->>'newName' = $2 LIMIT 1",
+                    )
+                    .bind(c.to_string())
+                    .bind(name)
+                    .fetch_optional(&pool)
+                    .await
+                    .unwrap();
+                    if let Some(row) = row {
+                        return row;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("rename notification")
+        }
+    };
+    let renamed = renamed_to("Renamed With Thumb").await;
+    assert_eq!(
+        renamed["thumbnailUrl"],
+        rig.state
+            .versioned_thumbnail_url(c, Some(&super::thumbnail::thumbnail_hash(&fourth)))
+    );
+
+    // a thumbnail that fails to store leaves the rename on the stored version
+    let collector = crate::storage::gc::lock_store_exclusive(&rig.pool)
+        .await
+        .unwrap();
+    let (mp, ct) = multipart(&[("name", b"Renamed Again"), ("thumbnail", &png(1900))]);
+    let (status, v) = hit(
+        &rig.app,
+        Case::new("put", format!("/v1/communities/{c}"))
+            .signed(&owner)
+            .await
+            .body(mp, &ct),
+    )
+    .await;
+    drop(collector);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(
+        renamed_to("Renamed Again").await["thumbnailUrl"],
+        rig.state
+            .versioned_thumbnail_url(c, Some(&super::thumbnail::thumbnail_hash(&fourth)))
+    );
+    rig.finish();
 }
 
 mod friendship_parity;
 
 mod member_friendship_fields;
 mod member_request_pages;
+
+/// A community thumbnail found stored is not unlinked before its row
+/// commits: the write waits while an unlink batch holds the exclusive store
+/// lock, then stores again what the batch removed.
+#[tokio::test]
+async fn a_thumbnail_waits_for_an_unlink_batch_and_stores_what_it_removed() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let owner = wallet();
+    let community = rig.community(&owner, false).await;
+    let thumb = png(2049);
+    let hash = super::thumbnail::thumbnail_hash(&thumb);
+    rig.state
+        .storage
+        .store(&hash, thumb.clone().into())
+        .await
+        .unwrap();
+
+    let batch = crate::storage::gc::lock_store_exclusive(&rig.pool)
+        .await
+        .unwrap();
+    let mut tx = rig.pool.begin().await.unwrap();
+    {
+        let write =
+            super::thumbnail::store_thumbnail(&mut tx, &rig.state.storage, community, &thumb);
+        tokio::pin!(write);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(300), &mut write)
+                .await
+                .is_err(),
+            "the write waits for the unlink batch"
+        );
+        rig.state.storage.delete_strict(&hash).await.unwrap();
+        batch.commit().await.unwrap();
+        assert_eq!(write.await.unwrap(), hash);
+    }
+    tx.commit().await.unwrap();
+    assert!(
+        rig.state.storage.exist(&hash).await.unwrap(),
+        "stored again"
+    );
+    rig.finish();
+}
+
+#[tokio::test]
+async fn registers_a_file_sweep_instead_of_a_standalone_job() {
+    let jobs = crate::jobs::Jobs::new();
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    super::fed::spawn_job(&rig.state, &jobs);
+    crate::jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+    assert!(
+        jobs.file_maintenance_reports()
+            .iter()
+            .any(|report| report.name == "community-content-gc" && report.fleet_wide)
+    );
+    assert!(
+        !jobs
+            .report()
+            .iter()
+            .any(|report| report.name == "community-content-gc")
+    );
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+    rig.finish();
+}

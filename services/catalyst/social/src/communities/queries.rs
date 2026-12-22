@@ -34,14 +34,6 @@ fn members_count_sql(alias: &str) -> String {
     )
 }
 
-/// A mirrored community's upstream thumbnail URL (`None` for a local one or
-/// before the mirror found it).
-fn mirror_thumbnail_sql(alias: &str) -> String {
-    format!(
-        "(SELECT mm.thumbnail_url FROM social.community_mirror mm WHERE mm.community_id = {alias}.id)"
-    )
-}
-
 /// Companion voice SQL failures are an idle/empty provider result. Keep this
 /// query separate from core community reads so their errors remain fallible.
 async fn voice_statuses(
@@ -155,13 +147,14 @@ pub async fn members_gate(
     .await
 }
 
-pub async fn is_private(pool: &PgPool, id: CommunityId) -> sqlx::Result<bool> {
-    let row: Option<bool> =
-        sqlx::query_scalar("SELECT private FROM social.communities WHERE id = $1 AND active")
-            .bind(id)
-            .fetch_optional(pool)
-            .await?;
-    Ok(row.unwrap_or(false))
+/// The community's privacy; `None` when it is missing, inactive or suspended.
+pub async fn is_private(pool: &PgPool, id: CommunityId) -> sqlx::Result<Option<bool>> {
+    sqlx::query_scalar(
+        "SELECT private FROM social.communities WHERE id = $1 AND active AND NOT suspended",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
 }
 
 pub(crate) async fn banned(pool: &PgPool, id: CommunityId, wallet: &Address) -> sqlx::Result<bool> {
@@ -196,7 +189,6 @@ type DetailRow = (
     Option<bool>,
     i64,
     bool,
-    Option<String>,
 );
 
 /// The private gate is the WHERE predicate: a viewer who is neither a member
@@ -208,12 +200,11 @@ pub async fn get_by_id(
     cfg: VoiceDbConfig,
 ) -> sqlx::Result<Option<CommunityDetail>> {
     let members_count = members_count_sql("c");
-    let mirror_thumbnail = mirror_thumbnail_sql("c");
     let sql = format!(
         "SELECT c.id, c.name, c.description, c.owner_address, c.private, c.active, c.unlisted, \
                 m.role, b.active, \
                 {members_count}, \
-                (t.community_id IS NOT NULL), {mirror_thumbnail} \
+                (t.community_id IS NOT NULL) \
          FROM social.communities c \
          LEFT JOIN social.community_members m ON m.community_id = c.id AND m.member_address = $2 \
          LEFT JOIN social.community_bans b ON b.community_id = c.id AND b.banned_address = $2 \
@@ -241,7 +232,6 @@ pub async fn get_by_id(
         banned,
         members_count,
         has_thumbnail,
-        mirror_thumbnail,
     )) = row
     else {
         return Ok(None);
@@ -259,7 +249,7 @@ pub async fn get_by_id(
         visibility: None,
         role: None,
         is_banned: None,
-        thumbnail_url: mirror_thumbnail,
+        thumbnail_url: None,
         owner_name: None,
         is_hosting_live_event: None,
         has_thumbnail,
@@ -298,14 +288,13 @@ type ListRow = (
     bool,
     bool,
     bool,
-    Option<String>,
     i64,
     String,
     bool,
     i64,
 );
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "one argument per list filter")]
 pub async fn list(
     pool: &PgPool,
     pagination: &Pagination,
@@ -430,29 +419,32 @@ pub async fn list(
         )
     };
     let members_count = members_count_sql("p");
-    let mirror_thumbnail = mirror_thumbnail_sql("p");
     // The member count is derived per page row, after the LIMIT: a CTE
     // grouping every membership row cost 17.7 of a 20.8 ms page at 137k
     // memberships and grew with the table, not the page (METRICS.md,
     // "Stage 5: social bundle").
+    let total_column = if only_with_active_voice_chat {
+        "0::bigint"
+    } else {
+        "COUNT(*) OVER ()"
+    };
     let select_sql = format!(
         "WITH page AS ( \
          SELECT c.id, c.name, c.description, c.owner_address, c.private, c.active, c.unlisted, \
                 {role_select} AS role, \
                 (t.community_id IS NOT NULL) AS has_thumbnail, \
-                COUNT(*) OVER () AS total, \
+                {total_column} AS total, \
                 c.editors_choice, c.ranking_score \
          FROM social.communities c \
          LEFT JOIN social.community_thumbnails t ON t.community_id = c.id \
          WHERE {where_sql} \
-         ORDER BY {inner_order} \
+         ORDER BY {inner_order}, c.id \
          LIMIT ${limit_idx} OFFSET ${offset_idx}) \
          SELECT p.id, p.name, p.description, p.owner_address, p.private, p.active, p.unlisted, \
-                {mirror_thumbnail}, \
                 {members_count} AS members_count, \
                 p.role, p.has_thumbnail, p.total \
          FROM page p \
-         ORDER BY {outer_order}"
+         ORDER BY {outer_order}, p.id"
     );
     let mut q = sqlx::query_as::<_, ListRow>(sqlx::AssertSqlSafe(select_sql));
     for p in &params {
@@ -461,15 +453,19 @@ pub async fn list(
     q = q.bind(pagination.limit).bind(pagination.offset);
     let rows = q.fetch_all(pool).await?;
 
-    let total = page_total(rows.first().map(|r| r.11), pagination.offset, async {
-        let count_sql = format!("SELECT COUNT(*) FROM social.communities c WHERE {where_sql}");
-        let mut cq = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
-        for p in &params {
-            cq = cq.bind(p);
-        }
-        cq.fetch_one(pool).await
-    })
-    .await?;
+    let total = if only_with_active_voice_chat {
+        0
+    } else {
+        page_total(rows.first().map(|r| r.10), pagination.offset, async {
+            let count_sql = format!("SELECT COUNT(*) FROM social.communities c WHERE {where_sql}");
+            let mut cq = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
+            for p in &params {
+                cq = cq.bind(p);
+            }
+            cq.fetch_one(pool).await
+        })
+        .await?
+    };
 
     // The source includes friendship facts in its fallible core query, even
     // for an empty page. Active-provider early returns above skip this read.
@@ -497,7 +493,7 @@ pub async fn list(
     let results: Vec<_> = rows
         .into_iter()
         .filter(|row| {
-            !only_with_active_voice_chat || !signed || row.9 != "none" || (!row.4 && !row.6)
+            !only_with_active_voice_chat || !signed || row.8 != "none" || (!row.4 && !row.6)
         })
         .map(
             |(
@@ -508,7 +504,6 @@ pub async fn list(
                 private,
                 active,
                 unlisted,
-                mirror_thumbnail,
                 members_count,
                 role,
                 has_thumbnail,
@@ -544,7 +539,7 @@ pub async fn list(
                         .then(|| if unlisted { "unlisted" } else { "all" }.to_string()),
                     role: signed.then_some(role),
                     is_banned: None,
-                    thumbnail_url: mirror_thumbnail,
+                    thumbnail_url: None,
                     owner_name: None,
                     friends: signed.then(|| {
                         friends
@@ -561,7 +556,7 @@ pub async fn list(
         )
         .collect();
     let total = if only_with_active_voice_chat {
-        results.len() as i64
+        crate::casts::len_i64(results.len())
     } else {
         total
     };
@@ -685,7 +680,7 @@ pub async fn admin_list(
                 COUNT(*) OVER () AS total \
          FROM social.communities c \
          WHERE {where_sql} \
-         ORDER BY c.created_at DESC \
+         ORDER BY c.created_at DESC, c.id \
          LIMIT ${limit_idx} OFFSET ${offset_idx}"
     );
     let mut q = sqlx::query_as::<_, AdminRow>(sqlx::AssertSqlSafe(select_sql));
@@ -747,7 +742,8 @@ pub async fn admin_list(
 }
 
 /// The suspension CHECK ties `suspended_at`/`suspended_by` to the flag, so
-/// both directions set all four columns together.
+/// both directions set all four columns together. Suspension is local
+/// moderation and leaves the import's metadata edit timestamp intact.
 pub async fn set_suspended(
     pool: &PgPool,
     id: CommunityId,
@@ -759,7 +755,7 @@ pub async fn set_suspended(
         sqlx::query(
             "UPDATE social.communities \
              SET suspended = TRUE, suspended_at = timezone('UTC', now()), suspended_by = $2, \
-                 suspension_reason = $3, updated_at = timezone('UTC', now()) \
+                 suspension_reason = $3 \
              WHERE id = $1",
         )
         .bind(id)
@@ -772,7 +768,7 @@ pub async fn set_suspended(
         sqlx::query(
             "UPDATE social.communities \
              SET suspended = FALSE, suspended_at = NULL, suspended_by = NULL, \
-                 suspension_reason = NULL, updated_at = timezone('UTC', now()) \
+                 suspension_reason = NULL \
              WHERE id = $1",
         )
         .bind(id)
@@ -849,7 +845,7 @@ pub async fn search_communities(
                 c.private, COUNT(*) OVER () AS total \
          FROM social.communities c {ban_join} \
          WHERE {where_sql} \
-         ORDER BY c.name ASC \
+         ORDER BY c.name ASC, c.id \
          LIMIT ${limit_idx} OFFSET ${offset_idx}"
     );
     let mut q =
@@ -894,7 +890,7 @@ pub(crate) fn normalize_role(role: &str) -> String {
     .to_string()
 }
 
-const MEMBER_ORDER: &str = "ORDER BY CASE role WHEN 'owner' THEN 1 WHEN 'moderator' THEN 2 WHEN 'member' THEN 3 ELSE 4 END ASC, joined_at ASC";
+const MEMBER_ORDER: &str = "ORDER BY CASE role WHEN 'owner' THEN 1 WHEN 'moderator' THEN 2 WHEN 'member' THEN 3 ELSE 4 END ASC, joined_at ASC, member_address ASC";
 
 type MemberRow = (Uuid, String, String, NaiveDateTime, i64);
 
@@ -935,10 +931,15 @@ pub async fn list_members(
 pub async fn list_online_members(
     pool: &PgPool,
     id: CommunityId,
-    online: &[String],
+    online: &std::collections::BTreeSet<String>,
     pagination: &Pagination,
 ) -> sqlx::Result<(Vec<CommunityMember>, i64)> {
-    let filter: Vec<String> = online.iter().map(|a| a.to_lowercase()).collect();
+    // nobody online: no member can be, and the database need not say so
+    if online.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+    // the topology's wallets are lowercased already
+    let filter: Vec<&str> = online.iter().map(String::as_str).collect();
     let sql = format!(
         "SELECT community_id, member_address, role, joined_at, COUNT(*) OVER () AS total \
          FROM social.community_members WHERE community_id = $1 AND member_address = ANY($2::text[]) \
@@ -987,7 +988,7 @@ pub async fn list_requests_by_community(
     let offset_idx = limit_idx + 1;
     let select_sql = format!(
         "SELECT id, community_id, member_address, status, type, created_at, updated_at \
-         FROM social.community_requests WHERE {where_sql} ORDER BY created_at DESC LIMIT ${limit_idx} OFFSET ${offset_idx}"
+         FROM social.community_requests WHERE {where_sql} ORDER BY created_at DESC, id LIMIT ${limit_idx} OFFSET ${offset_idx}"
     );
     let count_sql = format!("SELECT COUNT(*) FROM social.community_requests WHERE {where_sql}");
     let mut q = sqlx::query_as::<_, RequestRow>(sqlx::AssertSqlSafe(select_sql)).bind(id);
@@ -1040,7 +1041,7 @@ pub async fn list_requests_by_member(
     let select_sql = format!(
         "SELECT id, community_id, member_address, status, type \
          FROM social.community_requests WHERE {where_sql} \
-         ORDER BY created_at DESC LIMIT ${limit_idx} OFFSET ${offset_idx}"
+         ORDER BY created_at DESC, id LIMIT ${limit_idx} OFFSET ${offset_idx}"
     );
     let count_sql = format!("SELECT COUNT(*) FROM social.community_requests WHERE {where_sql}");
     let mut q =
@@ -1153,7 +1154,7 @@ pub async fn list_places(
 ) -> sqlx::Result<(Vec<CommunityPlace>, i64)> {
     let rows = sqlx::query_as::<_, (String, String, NaiveDateTime)>(
         "SELECT place_id, added_by, added_at FROM social.community_places \
-         WHERE community_id = $1 ORDER BY added_at DESC LIMIT $2 OFFSET $3",
+         WHERE community_id = $1 ORDER BY added_at DESC, place_id LIMIT $2 OFFSET $3",
     )
     .bind(id)
     .bind(pagination.limit)
@@ -1184,7 +1185,7 @@ pub async fn list_bans(
     let rows = sqlx::query_as::<_, (Uuid, String, String, NaiveDateTime, Option<String>)>(
         "SELECT community_id, banned_address, banned_by, banned_at, reason \
          FROM social.community_bans WHERE community_id = $1 AND active \
-         ORDER BY banned_at ASC LIMIT $2 OFFSET $3",
+         ORDER BY banned_at ASC, banned_address LIMIT $2 OFFSET $3",
     )
     .bind(id)
     .bind(pagination.limit)
@@ -1332,8 +1333,8 @@ pub async fn active_voice_for_user(
                     community_id: status.community_id.as_uuid(),
                     community_name: name.clone(),
                     is_member: *member,
-                    participant_count: status.participant_count as i32,
-                    moderator_count: status.moderator_count as i32,
+                    participant_count: crate::casts::clamp_i32(status.participant_count),
+                    moderator_count: crate::casts::clamp_i32(status.moderator_count),
                 })
         })
         .collect())
@@ -1393,6 +1394,62 @@ mod page_total_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tied_community_and_member_sort_keys_paginate_in_id_order() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let ids: Vec<_> = (1..=5).map(Uuid::from_u128).collect();
+        let addresses: Vec<_> = (1..=5).map(|n| format!("0x{n:040x}")).collect();
+        for id in ids.iter().rev() {
+            sqlx::query("INSERT INTO social.communities (id, name, owner_address) VALUES ($1, 'Tied community', $2)")
+                .bind(id).bind(&addresses[0]).execute(&pool).await.unwrap();
+        }
+        for address in addresses.iter().rev() {
+            sqlx::query("INSERT INTO social.community_members (community_id, member_address, role, joined_at) VALUES ($1, $2, 'member', '2026-01-01')")
+                .bind(ids[0]).bind(address).execute(&pool).await.unwrap();
+        }
+
+        for offset in [0usize, 2, 4, 6] {
+            let page = Pagination {
+                limit: 2,
+                offset: i64::try_from(offset).unwrap(),
+            };
+            let (communities, community_total) = list(
+                &pool,
+                &page,
+                None,
+                None,
+                false,
+                false,
+                &[],
+                None,
+                VoiceDbConfig::default(),
+            )
+            .await
+            .unwrap();
+            let (members, member_total) =
+                list_members(&pool, CommunityId::from_uuid(ids[0]), &page)
+                    .await
+                    .unwrap();
+
+            let range = offset.min(ids.len())..(offset + 2).min(ids.len());
+            assert_eq!(community_total, 5);
+            assert_eq!(member_total, 5);
+            assert_eq!(
+                communities.into_iter().map(|c| c.id).collect::<Vec<_>>(),
+                ids[range.clone()]
+            );
+            assert_eq!(
+                members
+                    .into_iter()
+                    .map(|m| m.member_address)
+                    .collect::<Vec<_>>(),
+                addresses[range]
+            );
+        }
+    }
 
     #[test]
     fn default_authenticated_listing_excludes_unlisted() {

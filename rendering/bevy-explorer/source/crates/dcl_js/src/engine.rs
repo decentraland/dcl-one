@@ -77,15 +77,15 @@ fn localize_crdt_message(
     // Rebuild the message with the new payload
     let entity_id: dcl_component::SceneEntityId = {
         let mut r = DclReader::new(&data[8..12]);
-        r.read().unwrap()
+        r.read().unwrap() // not a std lock
     };
     let component_id: dcl_component::SceneComponentId = {
         let mut r = DclReader::new(&data[12..16]);
-        r.read().unwrap()
+        r.read().unwrap() // not a std lock
     };
     let timestamp: dcl_component::SceneCrdtTimestamp = {
         let mut r = DclReader::new(&data[16..20]);
-        r.read().unwrap()
+        r.read().unwrap() // not a std lock
     };
 
     put_component(&entity_id, &component_id, &timestamp, Some(&new_payload))
@@ -188,6 +188,7 @@ pub fn crdt_send_to_renderer(op_state: Rc<RefCell<impl State>>, messages: &[u8])
     if let Some(budget) = op_state.try_borrow_mut::<super::comms::CommsSendBudget>() {
         budget.sent = 0;
     }
+    super::comms_api::drain_topic_inbox(&mut *op_state);
 
     let sender = op_state.borrow_mut::<SceneResponseSender>();
     sender
@@ -297,6 +298,10 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
                     .borrow_mut::<SceneResponseSender>()
                     .try_send(SceneResponse::CrdtSnapshot(snapshot))
                     .expect("failed to send crdt snapshot");
+                continue;
+            }
+            Some(RendererResponse::Profile { millis }) => {
+                crate::profile::asked(&mut *op_state.borrow_mut(), millis);
                 continue;
             }
             Some(RendererResponse::AllocateEntity {
@@ -453,6 +458,8 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
         }
         // GetCrdtSnapshot is handled before this match in the loop above.
         Some(RendererResponse::GetCrdtSnapshot) => unreachable!(),
+        // and so is Profile
+        Some(RendererResponse::Profile { .. }) => unreachable!(),
     };
 
     let mut global_update_receiver =
@@ -484,8 +491,7 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
                     results.push(data);
                 }
                 GlobalCrdtStateUpdate::Time(time) => {
-                    let time_of_day = op_state.borrow_mut::<TimeOfDay>();
-                    time_of_day.time = time;
+                    *op_state.borrow_mut::<TimeOfDay>() = time;
                 }
                 GlobalCrdtStateUpdate::CameraFov(fov_y) => {
                     let camera_fov = op_state.borrow_mut::<CameraFov>();

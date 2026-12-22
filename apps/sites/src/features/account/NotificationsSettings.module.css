@@ -1,0 +1,163 @@
+/* The notifications section (Figma Account Settings > Notifications): the email card, then
+ * the notification categories, in two columns from 1024px that each grow on their own when a
+ * category opens. */
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-24);
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.cardDescription {
+  composes: text626f64792f6d64 from '@dcl/one-ui/text-styles.module.css';
+  margin: 0;
+}
+
+.hint {
+  composes: text626f64792f736d from '@dcl/one-ui/text-styles.module.css';
+  margin: 0;
+  color: var(--dcl-text-secondary);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-16);
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--dcl-space-16);
+  border: 0.5px solid var(--dcl-transparencies-white-20);
+  border-radius: var(--dcl-radius-lg);
+  background: var(--dcl-transparencies-black-20);
+}
+
+.cardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcl-space-16);
+}
+
+.cardTitle {
+  composes: text626f64792f736d2d7374726f6e67 from '@dcl/one-ui/text-styles.module.css';
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dcl-space-8);
+  margin: 0;
+}
+
+.badgeConfirmed,
+.badgePending {
+  composes: text6c6162656c2f746167 from '@dcl/one-ui/text-styles.module.css';
+  padding: 2px var(--dcl-space-8);
+  border-radius: var(--dcl-radius-full);
+  text-transform: uppercase;
+}
+
+.badgeConfirmed {
+  background: var(--dcl-feedback-success-subtle);
+  color: var(--dcl-feedback-success);
+}
+
+.badgePending {
+  background: var(--dcl-feedback-warning-subtle);
+  color: var(--dcl-feedback-warning);
+}
+
+/* The address field with Save beside it, the two starting on one line. */
+.emailForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--dcl-space-12);
+}
+
+.emailField {
+  flex: 1;
+  min-width: 0;
+  /* Twice the design's 220px, as the designer asked. */
+  max-width: 440px;
+}
+
+/* Beside the field, so as tall as it: 48px at every width (the md button alone is 40px on desktop). */
+.emailSave {
+  min-height: var(--dcl-space-48);
+}
+
+.error {
+  composes: text626f64792f736d from '@dcl/one-ui/text-styles.module.css';
+  margin: 0;
+  color: var(--dcl-feedback-error);
+}
+
+.loadError {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dcl-space-12);
+}
+
+.columns {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-8);
+}
+
+.column {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--dcl-space-8);
+  min-width: 0;
+}
+
+.loading {
+  display: grid;
+  gap: var(--dcl-space-12);
+}
+
+.skeleton {
+  display: block;
+  width: 100%;
+  height: 56px;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (min-width: 1024px) {
+  /* Figma's desktop card: 16px of padding around an inner block with 8px more at the start, top and bottom, its
+     parts 20px apart, and the title and switch in a 36px row inset 12px. */
+  .card {
+    gap: calc(var(--dcl-space-16) + var(--dcl-space-4));
+    padding: var(--dcl-space-24) var(--dcl-space-16) var(--dcl-space-24) var(--dcl-space-24);
+  }
+
+  .cardHeader {
+    min-height: 36px;
+    padding: 0 var(--dcl-space-12);
+  }
+
+  /* The switch keeps to the 36px row; its own 44px is for a phone. */
+  .masterSwitch {
+    min-height: 36px;
+  }
+
+  .columns {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: var(--dcl-space-16);
+  }
+
+  .column {
+    gap: var(--dcl-space-8);
+  }
+}

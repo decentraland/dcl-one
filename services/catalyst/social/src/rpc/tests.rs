@@ -34,6 +34,14 @@ use super::{Settings, State};
 use crate::comms::gatekeeper::voice::db::{PendingPrivateCall, VoiceDb};
 use crate::jobs::Jobs;
 
+/// A pool on a closed port: every acquire fails after 500 ms instead of sqlx's 30 s default.
+pub(crate) fn closed_pool() -> sqlx::PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_lazy("postgres://localhost/unused")
+        .unwrap()
+}
+
 mod auxiliary_source_cases;
 mod community_voice;
 mod connectivity;
@@ -196,24 +204,26 @@ fn procedure_ctx(ctx: &Context, me: &str, transport_id: u32) -> ProcedureContext
 }
 
 #[tokio::test]
-async fn is_friendship_blocked_is_bidirectional() {
+async fn friendship_probe_reads_blocks_in_both_directions() {
     let Some(pool) = scratch_pool().await else {
         return;
     };
     let db = Db::new(pool);
     let (a, b) = (addr("fb01"), addr("fb02"));
-    assert!(!db.is_friendship_blocked(&a, &b).await.unwrap());
+    let probe = db.friendship_probe(&a, &b).await.unwrap();
+    assert!(!probe.blocked && !probe.blocked_by);
     db.block_user(&a, &b).await.unwrap();
     assert!(
-        db.is_friendship_blocked(&a, &b).await.unwrap(),
+        db.friendship_probe(&a, &b).await.unwrap().blocked,
         "blocker side"
     );
     assert!(
-        db.is_friendship_blocked(&b, &a).await.unwrap(),
+        db.friendship_probe(&b, &a).await.unwrap().blocked_by,
         "blocked side too"
     );
     db.unblock_user(&a, &b).await.unwrap();
-    assert!(!db.is_friendship_blocked(&a, &b).await.unwrap());
+    let probe = db.friendship_probe(&a, &b).await.unwrap();
+    assert!(!probe.blocked && !probe.blocked_by);
     cleanup_pair(&db, &a, &b).await;
 }
 
@@ -265,17 +275,18 @@ async fn friends_are_newest_first_and_blocked_pairs_are_left_out() {
     let Some(pool) = scratch_pool().await else {
         return;
     };
-    let db = Db::new(pool);
+    let db = Db::new(pool.clone());
     let (a, b) = (addr("fb20"), addr("fb21"));
     let friends = [addr("fb22"), addr("fb23"), addr("fb24")];
-    for f in &friends {
+    for (index, f) in friends.iter().enumerate() {
         db.apply_friendship_action(&a, f, "accept", true, None, None)
             .await
             .unwrap();
         db.apply_friendship_action(&b, f, "accept", true, None, None)
             .await
             .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        sqlx::query("UPDATE social.friendships SET created_at=timestamp '2020-01-01'+$2*interval '1 second' WHERE address_requester=$1 OR address_requested=$1")
+            .bind(f).bind(index as f64).execute(&pool).await.unwrap();
     }
     let newest_first: Vec<String> = friends.iter().rev().cloned().collect();
     assert_eq!(db.get_friends(&a, 10, 0).await.unwrap(), (newest_first, 3));
@@ -468,12 +479,21 @@ async fn block_and_unblock_return_the_latest_action_in_one_statement() {
     let Some(pool) = scratch_pool().await else {
         return;
     };
-    let db = Db::new(pool);
+    let db = Db::new(pool.clone());
     let (a, b) = (addr("fb12"), addr("fb13"));
-    let (first_at, last) = db.block_user_and_last(&a, &b).await.unwrap();
+    let (_, last) = db.block_user_and_last(&a, &b).await.unwrap();
     assert!(last.is_none(), "no friendship row yet");
     assert!(db.is_blocked(&a, &b).await.unwrap());
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let first_at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+    sqlx::query(
+        "UPDATE social.blocks SET blocked_at=$3 WHERE blocker_address=$1 AND blocked_address=$2",
+    )
+    .bind(&a)
+    .bind(&b)
+    .bind(first_at.naive_utc())
+    .execute(&pool)
+    .await
+    .unwrap();
     let (again_at, _) = db
         .block_user_and_last(&a, &b)
         .await
@@ -531,17 +551,7 @@ async fn connectivity_friend_pages_and_delivery_predicate_revoke_blocks_in_both_
             vec![actor.clone()]
         );
         let ctx = test_ctx(db.clone(), Arc::new(FakeVoiceRooms::new(pool.clone())));
-        let bytes =
-            crate::comms::protocol::pulse::decentraland::kernel::comms::v3::IslandStatusMessage {
-                data: vec![
-                    crate::comms::protocol::pulse::decentraland::kernel::comms::v3::IslandData {
-                        peers: vec![actor.clone()],
-                        ..Default::default()
-                    },
-                ],
-            }
-            .encode_to_vec();
-        ctx.topology().receive(&bytes).unwrap();
+        ctx.topology().set_members_for_tests([actor.as_str()]);
         let generation = ctx.topology().snapshot().generation;
         let mut rx = ctx.pubsub().subscribe(&recipient);
         let queued_guard =
@@ -630,7 +640,7 @@ async fn private_messages_settings_keeps_input_order_and_schema_defaults() {
             .is_empty()
     );
     assert_eq!(
-        db.friend_addresses_unblocked(&me).await.unwrap(),
+        db.connectivity_friends_page(&me, "", true).await.unwrap(),
         vec![friend.clone()],
         "a block in either direction hides the friend"
     );
@@ -816,6 +826,42 @@ async fn sweep_releases_expired_pending_calls() {
 }
 
 #[tokio::test]
+async fn private_voice_sweep_rearms_on_cancellation_and_keeps_earlier_starts() {
+    let db = Db::new(closed_pool());
+    let claim = db.claim_private_voice_sweep();
+    assert!(!db.private_voice_sweep_due(1));
+    drop(claim);
+    assert!(db.private_voice_sweep_due(1));
+
+    let claim = db.claim_private_voice_sweep();
+    db.note_private_voice_due(5);
+    claim.finish(30);
+    assert!(!db.private_voice_sweep_due(4));
+    assert!(db.private_voice_sweep_due(5));
+}
+
+#[tokio::test]
+async fn private_voice_sweep_retries_delete_failure_on_the_dispatcher_interval() {
+    let pool = closed_pool();
+    pool.close().await;
+    let db = Db::new(pool.clone());
+    let ctx = test_ctx(db.clone(), Arc::new(FakeVoiceRooms::new(pool)));
+    assert!(
+        ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
+            .await
+            .is_err()
+    );
+    assert!(db.private_voice_sweep_due(chrono::Utc::now().timestamp_millis()));
+    let tick = std::time::Duration::from_secs(1);
+    assert_eq!(super::private_voice_delay(0, 20, true, tick), tick);
+    assert_eq!(
+        super::private_voice_delay(1, 20, true, tick),
+        std::time::Duration::from_millis(10)
+    );
+    assert_eq!(super::private_voice_delay(1, 20, false, tick), tick);
+}
+
+#[tokio::test]
 async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
     let Some(pool) = scratch_pool().await else {
         return;
@@ -827,7 +873,8 @@ async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
 
     // A fresh process sweeps on its first tick; then the idle cadence arms.
     ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
-        .await;
+        .await
+        .unwrap();
     let now = chrono::Utc::now().timestamp_millis();
     assert!(
         !db.private_voice_sweep_due(now + 1_000),
@@ -854,7 +901,8 @@ async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
     backdate(&db, id, EXPIRATION_MS + 5_000).await;
     assert_eq!(
         ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
-            .await,
+            .await
+            .unwrap(),
         0,
         "a tick before the noted due instant issues no DELETE"
     );
@@ -863,6 +911,7 @@ async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
     assert!(
         ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
             .await
+            .unwrap()
             >= 1
     );
     assert!(!call_exists(&db, id).await);
@@ -870,9 +919,7 @@ async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
 
 #[tokio::test]
 async fn self_call_is_forbidden_before_any_read() {
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .connect_lazy("postgres://localhost/unused")
-        .unwrap();
+    let pool = closed_pool();
     let ctx = test_ctx(
         Db::new(pool.clone()),
         Arc::new(FakeVoiceRooms::new(pool.clone())),
@@ -902,9 +949,7 @@ async fn self_call_is_forbidden_before_any_read() {
 
 #[tokio::test]
 async fn a_missing_voice_runtime_refuses_the_call_explicitly() {
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .connect_lazy("postgres://localhost/unused")
-        .unwrap();
+    let pool = closed_pool();
     let ctx = test_ctx(
         Db::new(pool),
         Arc::new(crate::comms::gatekeeper::voice::rooms::NoVoiceRuntime),
@@ -1147,6 +1192,11 @@ async fn reject_and_disconnect_delete_through_voice_owner_before_signalling() {
 
 async fn seed_community(pool: &PgPool, active: bool, address: &str, role: &str) -> Uuid {
     let id = Uuid::new_v4();
+    seed_community_with_id(pool, id, active, address, role).await;
+    id
+}
+
+async fn seed_community_with_id(pool: &PgPool, id: Uuid, active: bool, address: &str, role: &str) {
     sqlx::query(
         "INSERT INTO social.communities (id, name, description, owner_address, private, active, unlisted) \
          VALUES ($1, 'Voice Soft Delete Community', 'description', $2, FALSE, $3, FALSE)",
@@ -1164,7 +1214,6 @@ async fn seed_community(pool: &PgPool, active: bool, address: &str, role: &str) 
         .execute(pool)
         .await
         .unwrap();
-    id
 }
 
 async fn drop_community(pool: &PgPool, id: Uuid) {
@@ -1175,7 +1224,7 @@ async fn drop_community(pool: &PgPool, id: Uuid) {
 }
 
 #[tokio::test]
-async fn community_role_ignores_members_of_a_soft_deleted_community() {
+async fn community_voice_gate_ignores_members_of_a_soft_deleted_community() {
     let Some(pool) = scratch_pool().await else {
         return;
     };
@@ -1183,14 +1232,20 @@ async fn community_role_ignores_members_of_a_soft_deleted_community() {
     let owner = addr("cv01");
     let live = seed_community(&pool, true, &owner, "owner").await;
     assert_eq!(
-        db.community_role(&live.to_string(), &owner).await.unwrap(),
+        db.community_voice_gate(live, &owner, &owner)
+            .await
+            .unwrap()
+            .a
+            .role,
         Some("owner".to_string())
     );
     let deleted = seed_community(&pool, false, &owner, "owner").await;
     assert_eq!(
-        db.community_role(&deleted.to_string(), &owner)
+        db.community_voice_gate(deleted, &owner, &owner)
             .await
-            .unwrap(),
+            .unwrap()
+            .a
+            .role,
         None,
         "a soft-deleted community grants no role"
     );
@@ -1327,9 +1382,13 @@ async fn a_former_owner_cannot_start_or_end_voice_chat_in_a_deleted_community() 
 
 #[tokio::test]
 async fn community_voice_start_join_and_ban_semantics() {
-    let Some(pool) = scratch_pool().await else {
+    // Other fixtures' fake media pollers must not clear this room's generation.
+    let Some(database) =
+        fanout::OwnedDatabase::new("fanout", crate::db::scratch::Schema::Full, 8).await
+    else {
         return;
     };
+    let pool = database.pool.clone();
     let db = Db::new(pool.clone());
     let voice = Arc::new(FakeVoiceRooms::new(pool.clone()));
     let ctx = test_ctx(db.clone(), voice.clone());
@@ -1352,12 +1411,7 @@ async fn community_voice_start_join_and_ban_semantics() {
     let cid = community.to_string();
     // the opener, a member and a stranger online: only the member is notified
     ctx.topology()
-        .receive(&pulse_frame(vec![
-            owner.clone(),
-            member.clone(),
-            stranger.clone(),
-        ]))
-        .unwrap();
+        .set_members_for_tests([owner.as_str(), member.as_str(), stranger.as_str()]);
 
     let mut member_rx = ctx.pubsub().subscribe(&member);
     let response = SocialServiceImpl
@@ -1508,6 +1562,7 @@ async fn community_voice_start_join_and_ban_semantics() {
     );
 
     drop_community(&pool, community).await;
+    database.drop().await;
 }
 
 struct Server {
@@ -1530,19 +1585,27 @@ async fn spawn_server_with(
     settings: Settings,
     eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
 ) -> Server {
-    let pool = pool.unwrap_or_else(|| {
-        sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://localhost/unused")
-            .unwrap()
-    });
-    let ctx = test_ctx(
-        Db::new(pool.clone()),
-        Arc::new(FakeVoiceRooms::new(pool.clone())),
-    );
+    // Transport-only fixtures have no database for voice membership.
+    let ctx = match pool {
+        Some(pool) => test_ctx(Db::new(pool.clone()), Arc::new(FakeVoiceRooms::new(pool))),
+        None => test_ctx(
+            Db::new(closed_pool()),
+            Arc::new(crate::comms::gatekeeper::voice::rooms::NoVoiceRuntime),
+        ),
+    };
+    spawn_server_with_context(settings, ctx, eip1654).await
+}
+
+async fn spawn_server_with_context(
+    settings: Settings,
+    ctx: Context,
+    eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
+) -> Server {
     let state = Arc::new(State::with_context(settings, ctx, eip1654));
     let jobs = Jobs::new();
     state.start_topology(&jobs, Arc::new(crate::comms::topology::Topology::default()));
     state.spawn_jobs(&jobs);
+    jobs.start_expiry_dispatcher();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = super::router(state.clone());
@@ -1637,6 +1700,7 @@ async fn ws_handshake_timeout_closes_connection() {
 /// ping and pong are skipped, a close ends it.
 #[derive(Default)]
 struct SocketReadGate {
+    withhold_data_ack: std::sync::atomic::AtomicBool,
     pause_after_response: std::sync::atomic::AtomicBool,
     paused: std::sync::atomic::AtomicBool,
     closed: std::sync::atomic::AtomicBool,
@@ -1670,16 +1734,16 @@ impl Transport for TungsteniteTransport {
             }
             match self.read.lock().await.next().await {
                 Some(Ok(WsMessage::Binary(b))) => {
-                    if let Some(gate) = &self.gate {
-                        if matches!(
+                    if let Some(gate) = &self.gate
+                        && matches!(
                             crate::rpc::drpc::rpc_protocol::parse::parse_header(&b),
                             Some((crate::rpc::drpc::rpc_protocol::RpcMessageTypes::Response, _))
-                        ) && gate
+                        )
+                        && gate
                             .pause_after_response
                             .swap(false, std::sync::atomic::Ordering::SeqCst)
-                        {
-                            gate.paused.store(true, std::sync::atomic::Ordering::SeqCst);
-                        }
+                    {
+                        gate.paused.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                     return Ok(b.to_vec());
                 }
@@ -1704,6 +1768,17 @@ impl Transport for TungsteniteTransport {
     }
 
     async fn send(&self, message: TransportMessage) -> Result<(), TransportError> {
+        use crate::rpc::drpc::rpc_protocol::{RpcMessageTypes, StreamMessage, parse::parse_header};
+        if self.gate.as_ref().is_some_and(|gate| {
+            gate.withhold_data_ack
+                .load(std::sync::atomic::Ordering::Acquire)
+        }) && matches!(
+            parse_header(&message),
+            Some((RpcMessageTypes::StreamAck, _))
+        ) && StreamMessage::decode(message.as_slice()).is_ok_and(|msg| msg.sequence_id > 0)
+        {
+            return Ok(());
+        }
         self.write
             .lock()
             .await
@@ -1850,18 +1925,16 @@ async fn subscribed<T>(
     generator
 }
 
-/// A Pulse island frame naming `wallets` as present.
-fn pulse_frame(wallets: Vec<String>) -> Vec<u8> {
-    use crate::comms::protocol::pulse::decentraland::kernel::comms::v3::{
-        IslandData, IslandStatusMessage,
-    };
-    IslandStatusMessage {
-        data: vec![IslandData {
-            peers: wallets,
-            ..Default::default()
-        }],
-    }
-    .encode_to_vec()
+/// The wallets as an owned list, for `set_members_for_tests`.
+fn pulse_members(wallets: Vec<String>) -> Vec<String> {
+    wallets
+}
+
+/// Adds `wallet` to the population's current members.
+fn add_pulse_member(topology: &crate::comms::topology::Topology, wallet: &str) {
+    let mut members: Vec<String> = topology.snapshot().wallets.iter().cloned().collect();
+    members.push(wallet.to_owned());
+    topology.set_members_for_tests(members.iter().map(String::as_str));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1891,8 +1964,7 @@ async fn two_explorers_exchange_a_friend_request_over_the_socket() {
         .state
         .ctx
         .topology()
-        .receive(&pulse_frame(vec![alice.clone(), bob.clone()]))
-        .unwrap();
+        .set_members_for_tests([alice.as_str(), bob.as_str()]);
     assert!(server.state.ctx.is_online(&alice) && server.state.ctx.is_online(&bob));
 
     // Bob listens; Alice requests; Bob's stream carries the request with Alice's address and message.
@@ -2006,8 +2078,7 @@ async fn two_explorers_exchange_a_friend_request_over_the_socket() {
         .state
         .ctx
         .topology()
-        .receive(&pulse_frame(vec![alice.clone(), bob.clone()]))
-        .unwrap();
+        .set_members_for_tests([alice.as_str(), bob.as_str()]);
     let mut alice_connectivity = alice_social
         .subscribe_to_friend_connectivity_updates()
         .await;
@@ -2024,8 +2095,7 @@ async fn two_explorers_exchange_a_friend_request_over_the_socket() {
         .state
         .ctx
         .topology()
-        .receive(&pulse_frame(vec![alice.clone()]))
-        .unwrap();
+        .set_members_for_tests([alice.as_str()]);
     // A complete Pulse omission, rather than socket closure, fans out OFFLINE.
     let update = loop {
         let update = next_update(&mut alice_connectivity).await;
@@ -2048,11 +2118,7 @@ async fn a_malformed_request_body_is_a_400_remote_error() {
     let mut def = super::drpc::service_module_definition::ServiceModuleDefinition::<Context>::new();
     let svc = Arc::new(SocialServiceImpl);
     let ctx = test_ctx(
-        Db::new(
-            sqlx::postgres::PgPoolOptions::new()
-                .connect_lazy("postgres://localhost/unused")
-                .unwrap(),
-        ),
+        Db::new(closed_pool()),
         Arc::new(crate::comms::gatekeeper::voice::rooms::NoVoiceRuntime),
     );
     {
@@ -2084,4 +2150,58 @@ async fn a_malformed_request_body_is_a_400_remote_error() {
         .await
         .unwrap_err();
     assert_eq!(err.error_code, 400);
+}
+
+/// Communities' online members come from the Pulse topology `start_topology` hands the
+/// social RPC: whichever of the two is attached first, the communities state reads it.
+#[tokio::test]
+async fn communities_read_the_topology_whichever_is_attached_first() {
+    const WALLET: &str = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let dir = std::env::temp_dir().join(format!("catalyst-topology-wiring-{}", Uuid::new_v4()));
+    let storage = Arc::new(crate::storage::Storage::from_config(&dir).await.unwrap());
+    let communities = || {
+        let pool = closed_pool();
+        Arc::new(crate::communities::State::new(
+            pool.clone(),
+            storage.clone(),
+            crate::communities::Settings::for_tests(),
+            None,
+            &crate::http::Outbound::for_tests(),
+            crate::communities::State::explore_for_tests(&pool),
+        ))
+    };
+    let rpc = || {
+        let pool = closed_pool();
+        Arc::new(State::with_context(
+            Settings::default(),
+            test_ctx(Db::new(pool.clone()), Arc::new(FakeVoiceRooms::new(pool))),
+            None,
+        ))
+    };
+    let jobs = Jobs::new();
+
+    // serve's order: the communities first, then the topology
+    let (state, attached) = (rpc(), communities());
+    state.ctx.set_communities(attached.clone());
+    let topology = Arc::new(crate::comms::topology::Topology::default());
+    state.start_topology(&jobs, topology.clone());
+    topology.set_members_for_tests([WALLET]);
+    assert_eq!(
+        attached.online_wallets().iter().collect::<Vec<_>>(),
+        vec![WALLET]
+    );
+
+    // the topology first, then the communities
+    let (state, attached) = (rpc(), communities());
+    let topology = Arc::new(crate::comms::topology::Topology::default());
+    state.start_topology(&jobs, topology.clone());
+    state.ctx.set_communities(attached.clone());
+    topology.set_members_for_tests([WALLET]);
+    assert_eq!(
+        attached.online_wallets().iter().collect::<Vec<_>>(),
+        vec![WALLET]
+    );
+
+    jobs.shutdown(Duration::from_secs(2)).await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

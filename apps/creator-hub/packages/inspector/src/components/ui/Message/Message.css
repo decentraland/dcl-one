@@ -1,0 +1,50 @@
+/* Field feedback (design system `editor/input`, error state): a 14px glyph and
+   the message in body/xs, 6px apart and 4px under the field. The glyph sits at
+   the top of the text box, so a message that wraps keeps it beside its first
+   line; 2px down centres it on that 18px line. */
+.Message {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: var(--s-1);
+}
+
+.Message span {
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.Message.error {
+  color: var(--error-main);
+}
+
+.Message.info,
+.Message.question {
+  color: var(--base-06);
+}
+
+.Message.warning {
+  color: var(--warning-main);
+}
+
+.Message a {
+  color: var(--base-06);
+  text-decoration: underline;
+  font-weight: 700;
+}
+
+.Message a:hover {
+  color: var(--base-06);
+  text-decoration: none;
+}
+
+.Message svg {
+  flex-shrink: 0;
+  margin: 2px 0 0 !important;
+  height: 14px;
+  width: 14px;
+  min-width: 14px;
+  min-height: 14px;
+}

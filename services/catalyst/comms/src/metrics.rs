@@ -1,195 +1,179 @@
-//! One Prometheus exporter installer for the Pulse and serve processes.
-use crate::pulse::metrics::{CLUSTER_SIZE_BUCKETS, RESYNC_SEQ_GAP_BUCKETS};
-pub use metrics_exporter_prometheus::PrometheusHandle;
-use metrics_exporter_prometheus::{BuildError, Matcher, PrometheusBuilder};
+//! Pulse recorder setup and Prometheus builder for compatibility tests.
+pub use dcl_metrics::PrometheusHandle;
+use dcl_metrics::{PrometheusBuilder, Registry};
 use std::net::SocketAddr;
 
-/// The social sockets' lifetime buckets (upstream social-service-ea
-/// `ws_connection_duration_seconds_by_protocol`, seconds).
-const SOCIAL_SOCKET_DURATION_BUCKETS: [f64; 11] = [
-    1.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0, 1800.0, 3600.0, 7200.0, 14400.0,
-];
-/// Source transport send-attempt sizes, including accepted and dropped frames.
-const SOCIAL_MESSAGE_SIZE_BUCKETS: [f64; 9] = [
-    64.0, 128.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0, 8192.0, 16384.0,
-];
+pub(crate) mod declarations;
+pub use declarations::FAMILIES;
 
-/// Preserve aggregatable Pulse and social histograms in every recorder, including tests.
-pub fn prometheus_builder() -> Result<PrometheusBuilder, BuildError> {
-    let mut builder = PrometheusBuilder::new();
-    for name in [
-        "ws_connection_duration_seconds_by_protocol",
-        "ws_connection_duration_seconds",
-    ] {
-        builder = builder
-            .set_buckets_for_metric(Matcher::Full(name.into()), &SOCIAL_SOCKET_DURATION_BUCKETS)?;
-    }
-    for name in [
-        "ws_message_size_bytes",
-        "rpc_in_procedure_call_size_bytes",
-        "rpc_out_procedure_call_size_bytes",
-    ] {
-        builder = builder
-            .set_buckets_for_metric(Matcher::Full(name.into()), &SOCIAL_MESSAGE_SIZE_BUCKETS)?;
-    }
-    for name in ["http_request_duration_seconds", "http_request_size_bytes"] {
-        builder = builder.set_buckets_for_metric(
-            Matcher::Full(name.into()),
-            &[
-                0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
-            ],
-        )?;
-    }
-    builder
-        .set_buckets_for_metric(
-            Matcher::Full("rpc_procedure_call_duration_seconds".into()),
-            &[0.01, 0.05, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0],
-        )?
-        .set_buckets_for_metric(
-            Matcher::Full("ai_compliance_validation_duration_seconds".into()),
-            &[0.01, 0.05, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0],
-        )?
-        .set_buckets_for_metric(
-            Matcher::Full("pulse_resync_seq_gap".into()),
-            &RESYNC_SEQ_GAP_BUCKETS,
-        )?
-        .set_buckets_for_metric(
-            Matcher::Full("pulse_cluster_size".into()),
-            &CLUSTER_SIZE_BUCKETS,
-        )
+/// The exporter starts before the connector. A scrape must never keep
+/// the connector alive or wait behind another scrape for a pool slot.
+pub struct ServeSample {
+    connector: std::sync::Weak<crate::archipelago::AppStateInner>,
+    pool: sqlx::PgPool,
+    last: std::sync::Arc<tokio::sync::Mutex<Option<tokio::time::Instant>>>,
 }
 
-/// Install once during fatal process startup, inside Tokio. Callers must propagate
-/// an error to process termination, never retry in a surviving runtime: the pinned
-/// exporter starts detached upkeep in `build`, even when binding subsequently fails.
-/// Both production callers propagate through `main`, which drops that runtime.
-/// Duplicate recorder rejection drops the unspawned HTTP listener, but its upkeep
-/// also lasts until runtime exit. This is not a reusable/recoverable installer.
+impl ServeSample {
+    pub fn new(
+        connector: std::sync::Weak<crate::archipelago::AppStateInner>,
+        pool: sqlx::PgPool,
+    ) -> Self {
+        Self {
+            connector,
+            pool,
+            last: Default::default(),
+        }
+    }
+
+    pub async fn refresh(&self) {
+        use std::time::Duration;
+        let Ok(mut last) = self.last.clone().try_lock_owned() else {
+            return;
+        };
+        if last.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+            return;
+        }
+        let cold = last.is_none();
+        *last = Some(tokio::time::Instant::now());
+        if let Some(state) = self.connector.upgrade() {
+            crate::archipelago::metrics::record_diagnostics(&state);
+        }
+        let pool = self.pool.clone();
+        let refresh = async move {
+            // Hold the slot until the query finishes, including on warm scrapes.
+            let _guard = last;
+            record_budget_sample(crate::gatekeeper::webhook::durable::sample_budget(&pool)).await;
+        };
+        // Only the first scrape needs to wait for an initial observation.
+        let task = crate::shared::task::spawn(refresh);
+        if cold && let Err(error) = task.await {
+            tracing::warn!(%error, "webhook budget sampling task failed");
+        }
+    }
+}
+
+/// Record failures inside the task because warm scrapes do not await the handle.
+async fn record_budget_sample(query: impl Future<Output = Result<(), sqlx::Error>>) {
+    use futures::FutureExt;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        std::panic::AssertUnwindSafe(query).catch_unwind(),
+    )
+    .await;
+    let ok = match result {
+        Ok(Ok(Ok(()))) => true,
+        Ok(Ok(Err(error))) => {
+            tracing::warn!(%error, "webhook budget sample failed");
+            false
+        }
+        Ok(Err(_)) => {
+            tracing::warn!("webhook budget sample panicked");
+            false
+        }
+        Err(_) => {
+            tracing::warn!("webhook budget sample timed out");
+            false
+        }
+    };
+    declarations::WEBHOOK_BUDGET_SAMPLE_OK
+        .handle([])
+        .set(if ok { 1.0 } else { 0.0 });
+}
+
+pub fn prometheus_builder() -> anyhow::Result<PrometheusBuilder> {
+    Registry::new(&[
+        crate::pulse::metrics::FAMILIES,
+        dcl_metrics::legacy_http::FAMILIES,
+    ])?
+    .builder(PrometheusBuilder::new())
+}
+
+/// Install Pulse's global exporter with its compatibility histogram buckets.
 pub fn install_prometheus_exporter(bind: SocketAddr) -> anyhow::Result<PrometheusHandle> {
-    let runtime = tokio::runtime::Handle::try_current()?;
-    let (recorder, exporter) = prometheus_builder()?
-        .with_http_listener(bind)
-        .build()
-        .map_err(|e| anyhow::anyhow!("failed to bind prometheus exporter on {bind}: {e}"))?;
-    let handle = recorder.handle();
-    metrics::set_global_recorder(recorder)
-        .map_err(|e| anyhow::anyhow!("failed to install prometheus recorder: {e}"))?;
-    runtime.spawn(exporter);
-    Ok(handle)
+    dcl_metrics::Registry::new(&[crate::pulse::metrics::FAMILIES])?
+        .listen(PrometheusBuilder::new(), bind)
 }
 
-/// Serve's exporter is operator-local; exposing it requires an explicit proxy.
 pub fn serve_metrics_bind(raw: &str) -> anyhow::Result<SocketAddr> {
-    let bind: SocketAddr = raw
-        .parse()
-        .map_err(|e| anyhow::anyhow!("SERVE_METRICS_BIND `{raw}`: {e}"))?;
-    anyhow::ensure!(
-        bind.ip().is_loopback(),
-        "SERVE_METRICS_BIND must use a loopback address"
-    );
-    Ok(bind)
+    dcl_metrics::loopback_bind("SERVE_METRICS_BIND", raw)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
-    #[test]
-    fn social_message_histogram_matches_source_wire_buckets_counts_and_sums() {
-        let capture: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            env!("DCL_ONE_ROOT"),
-            "/services/catalyst/tests/fixtures/conformance/social/ws-metrics-source-cases.json"
-        )))
-        .unwrap();
-        assert_eq!(
-            capture["baseline"]["revision"],
-            "b6b2cefefdf727b2ed47ddb887e77d226a41eea6"
-        );
-        let recorder = prometheus_builder().unwrap().build_recorder();
-        let handle = recorder.handle();
-        metrics::with_local_recorder(&recorder, || {
-            for observation in capture["observations"].as_array().unwrap() {
-                metrics::histogram!(
-                    "ws_message_size_bytes",
-                    "result" => observation["result"].as_str().unwrap().to_owned()
-                )
-                .record(observation["bytes"].as_f64().unwrap());
-            }
-        });
-
-        // Compare parsed wire types, exact label sets (including le), and every
-        // cumulative bucket, count and sum. Label ordering and HELP text may differ.
-        fn parse(body: &str) -> (String, BTreeMap<(String, BTreeMap<String, String>), f64>) {
-            let mut kind = None;
-            let mut samples = BTreeMap::new();
-            for line in body.lines() {
-                if let Some(value) = line.strip_prefix("# TYPE ws_message_size_bytes ") {
-                    assert!(kind.replace(value.to_owned()).is_none());
-                } else if line.starts_with("ws_message_size_bytes") {
-                    let (series, value) = line.split_once(' ').unwrap();
-                    let (name, labels) = series.split_once('{').unwrap();
-                    let labels = labels
-                        .strip_suffix('}')
-                        .unwrap()
-                        .split(',')
-                        .map(|label| {
-                            let (key, value) = label.split_once('=').unwrap();
-                            (key.to_owned(), value.trim_matches('"').to_owned())
-                        })
-                        .collect();
-                    assert!(
-                        samples
-                            .insert((name.to_owned(), labels), value.parse().unwrap())
-                            .is_none()
-                    );
-                }
-            }
-            (kind.expect("histogram TYPE metadata"), samples)
-        }
-        let expected = parse(capture["prometheus"].as_str().unwrap());
-        assert_eq!(expected.0, "histogram");
-        assert_eq!(parse(&handle.render()), expected);
+    #[tokio::test]
+    async fn concurrent_scrapes_skip_inflight_and_recent_budget_samples() {
+        let sample = ServeSample {
+            connector: Default::default(),
+            pool: crate::archipelago::test_support::lazy_pool(),
+            last: Default::default(),
+        };
+        let guard = sample.last.lock().await;
+        sample.refresh().await;
+        assert!(guard.is_none());
+        drop(guard);
+        sample.refresh().await;
+        let first = *sample.last.lock().await;
+        assert!(first.is_some());
+        sample.refresh().await;
+        assert_eq!(*sample.last.lock().await, first);
     }
 
-    #[test]
-    fn all_nine_social_histograms_export_the_source_bucket_vectors() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(env!("DCL_ONE_ROOT"), "/services/catalyst/tests/fixtures/conformance/social/application-metrics-source-cases.json"))).unwrap();
-        assert_eq!(fixture["histograms"].as_array().unwrap().len(), 9);
-        let recorder = prometheus_builder().unwrap().build_recorder();
-        let handle = recorder.handle();
-        metrics::with_local_recorder(&recorder, || {
-            for item in fixture["histograms"].as_array().unwrap() {
-                metrics::histogram!(item["name"].as_str().unwrap().to_owned()).record(1.0);
-            }
-        });
-        let rendered = handle.render();
-        for item in fixture["histograms"].as_array().unwrap() {
-            let name = item["name"].as_str().unwrap();
-            assert!(
-                rendered.contains(&format!("# TYPE {name} histogram")),
-                "{name}"
-            );
-            let prefix = format!("{name}_bucket{{le=\"");
-            let actual = rendered
-                .lines()
-                .filter_map(|line| line.strip_prefix(&prefix))
-                .map(|line| line.split('"').next().unwrap().to_owned())
-                .collect::<Vec<_>>();
-            let expected = item["buckets"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| {
-                    if value == "+Inf" {
-                        "+Inf".to_owned()
-                    } else {
-                        value.as_f64().unwrap().to_string()
-                    }
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(actual, expected, "{name}");
-        }
+    #[tokio::test]
+    async fn a_panicking_budget_sample_clears_the_previous_success() {
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        record_budget_sample(async { Ok(()) }).await;
+        assert!(
+            recorder
+                .handle()
+                .render()
+                .contains("comms_webhook_budget_sample_ok 1")
+        );
+        record_budget_sample(async { panic!("budget query panic") }).await;
+        assert!(
+            recorder
+                .handle()
+                .render()
+                .contains("comms_webhook_budget_sample_ok 0")
+        );
+    }
+
+    #[tokio::test]
+    async fn scrape_records_diagnostics_from_the_live_connector() {
+        use crate::archipelago::{Settings, test_support};
+        use crate::gatekeeper::bus::InProcessBus;
+        use std::sync::Arc;
+
+        let jobs = crate::jobs::Jobs::new();
+        let state =
+            test_support::state_on(Settings::for_tests(), Arc::new(InProcessBus::new()), &jobs)
+                .await;
+        let sample = ServeSample::new(Arc::downgrade(&state), test_support::lazy_pool());
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        sample.refresh().await;
+        let rendered = recorder.handle().render();
+        assert!(rendered.contains("dcl_connector_islands 0"), "{rendered}");
+        assert!(rendered.contains("comms_population_known 0"), "{rendered}");
+        assert!(
+            rendered.lines().any(|line| line
+                .strip_prefix("dcl_connector_start_time_seconds ")
+                .is_some_and(|value| value.parse::<f64>().is_ok_and(|v| v > 0.0))),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("dcl_connector_uptime_seconds "),
+            "{rendered}"
+        );
+        crate::archipelago::shutdown(&state).await;
+        assert!(
+            jobs.shutdown(std::time::Duration::from_secs(5))
+                .await
+                .is_empty()
+        );
     }
 
     #[test]

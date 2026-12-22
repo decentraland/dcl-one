@@ -1,0 +1,57 @@
+/* Single emote slot card (faithful Figma EmoteWheelSlot rebuild). A tilted card's box is the
+   square around it, which overlaps its neighbours on the wheel: the pointer goes only to the
+   card's own box (`.hit`, tilted with the card). */
+.slot {
+  position: relative;
+  font-family: var(--font-family);
+  pointer-events: none;
+}
+/* The card's shadow is drawn in the SVG (EmoteSlot.tsx): a CSS filter here would make the browser
+   resample a tilted card, which blurs it. The shadow paints past the box. */
+.bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.hit {
+  pointer-events: all;
+}
+
+/* Slot number at the inner edge, centred on the point EmoteSlot.tsx sets inline (with its
+   font-size, which scales with the card); it is never rotated. */
+.num {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  font-weight: 800;
+  color: rgba(15, 12, 22, 0.72);
+}
+.numWheel {
+  font-weight: 500;
+  color: rgba(15, 12, 22, 0.85);
+}
+
+/* On the wheel, under the pointer: the thumbnail grows about its own centre, a little more than
+   the card does around it, and the rim takes the brand gradient at once. */
+.thumb {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform var(--dur-hover) var(--ease-inout);
+}
+.thumbHighlighted {
+  transform: scale(1.05);
+}
+.rimFrom {
+  stop-color: var(--brand);
+}
+.rimTo {
+  stop-color: var(--lavender);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thumb {
+    transition: none;
+  }
+}

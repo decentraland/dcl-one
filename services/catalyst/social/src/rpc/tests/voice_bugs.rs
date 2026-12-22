@@ -227,12 +227,40 @@ async fn an_accepted_call_is_never_swept_as_expired() {
         rig.ctx.pubsub().subscribe(&caller),
         rig.ctx.pubsub().subscribe(&callee),
     );
-    rig.ctx.expire_private_voice_chats(EXPIRATION_MS, 20).await;
+    rig.ctx
+        .expire_private_voice_chats(EXPIRATION_MS, 20)
+        .await
+        .unwrap();
     let expired = PrivateVoiceChatStatus::VoiceChatExpired as i32;
     let (caller_heard, callee_heard) = (statuses(&mut to_caller), statuses(&mut to_callee));
     rig.finish(&[&caller, &callee]).await;
     assert!(!caller_heard.contains(&expired), "{caller_heard:?}");
     assert!(!callee_heard.contains(&expired), "{callee_heard:?}");
+}
+
+/// A callee that is not a wallet, or a wallet with padding the stored row
+/// would keep, is refused before any call is written.
+#[tokio::test]
+async fn a_callee_that_is_not_a_wallet_is_refused() {
+    let Some(rig) = Rig::new().await else {
+        return;
+    };
+    let _turn = VOICE_TABLE.lock().await;
+    let caller = addr("vb9a");
+    let mut refusals = Vec::new();
+    for callee in ["not-a-wallet".to_string(), format!(" {}", addr("vb9b"))] {
+        let outcome =
+            crate::rpc::service::ops::start_private_voice_chat(&rig.ctx, &caller, &callee).await;
+        refusals.push(
+            outcome
+                .map(|_| ())
+                .map_err(|refusal| refusal.message().to_string()),
+        );
+    }
+    rig.finish(&[&caller]).await;
+    for refusal in refusals {
+        assert_eq!(refusal, Err("Invalid Gatekeeper user address".to_string()));
+    }
 }
 
 /// An accepted call older than the pending TTL remains unavailable while its
@@ -274,7 +302,8 @@ async fn an_old_accepted_call_does_not_arm_the_sweep() {
     let next = rig.db.private_voice_next_expiry_ms(EXPIRATION_MS).await;
     rig.ctx
         .sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
-        .await;
+        .await
+        .unwrap();
     let due_soon = rig
         .db
         .private_voice_sweep_due(chrono::Utc::now().timestamp_millis() + 1_000);
@@ -384,7 +413,7 @@ async fn accept_and_reject_race_has_one_winner_without_resurrection() {
         );
         assert!(
             rig.db
-                .incoming_private_voice_chat(&callee)
+                .incoming_private_voice_chat(&callee, EXPIRATION_MS)
                 .await
                 .unwrap()
                 .is_none()

@@ -33,6 +33,15 @@ END $$;
 CREATE SCHEMA content;
 CREATE SCHEMA meta;
 
+-- Provider identity only, never the credential-bearing URL.
+CREATE TABLE meta.index_head (
+    endpoint bytea NOT NULL CHECK (octet_length(endpoint) = 32),
+    chain_id bigint NOT NULL,
+    height bigint NOT NULL CHECK (height >= 0),
+    observed_at timestamp without time zone NOT NULL,
+    PRIMARY KEY (endpoint, chain_id)
+);
+
 CREATE TABLE meta.schema (
     id integer PRIMARY KEY CHECK (id = 1),
     identity text NOT NULL,
@@ -55,6 +64,30 @@ CREATE TABLE meta.schema_steps (
 );
 
 -- ── content: entities, pointers, files ─────────────────────────────────────
+
+-- Operator intent survives process restarts. Only table creation seeds defaults.
+CREATE TABLE content.sync_control (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    paused boolean NOT NULL DEFAULT false,
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    force_generation bigint NOT NULL DEFAULT 0 CHECK (force_generation >= 0),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp())
+);
+INSERT INTO content.sync_control (singleton) VALUES (true);
+
+CREATE TABLE content.snapshot_control (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    requested_generation bigint NOT NULL DEFAULT 0 CHECK (requested_generation >= 0),
+    completed_generation bigint NOT NULL DEFAULT 0 CHECK (completed_generation >= 0 AND completed_generation <= requested_generation),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp())
+);
+INSERT INTO content.snapshot_control (singleton) VALUES (true);
+
+CREATE TABLE content.deployment_cache_control (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0)
+);
+INSERT INTO content.deployment_cache_control (singleton) VALUES (true);
 
 CREATE SEQUENCE content.deployments_id_seq
     AS integer START WITH 1 INCREMENT BY 1 NO MINVALUE NO MAXVALUE CACHE 1;
@@ -112,6 +145,7 @@ CREATE TABLE content.failed_deployments (
 CREATE TABLE content.processed_snapshots (
     hash text NOT NULL,
     process_time timestamp without time zone NOT NULL,
+    entity_types text[] DEFAULT '{}',
     CONSTRAINT processed_snapshots_pkey PRIMARY KEY (hash)
 );
 
@@ -122,6 +156,7 @@ CREATE TABLE content.snapshots (
     replaced_hashes text[] NOT NULL,
     number_of_entities integer NOT NULL,
     generation_time timestamp without time zone NOT NULL,
+    outdated boolean NOT NULL DEFAULT false,
     CONSTRAINT snapshots_pkey PRIMARY KEY (init_timestamp, end_timestamp)
 );
 
@@ -130,6 +165,12 @@ CREATE TABLE content.system_properties (
     value text NOT NULL,
     CONSTRAINT system_properties_pkey PRIMARY KEY (key)
 );
+-- A new database queues every deployment row it ever holds (the deleter
+-- queue's triggers below), so the one-time repair of the rows a database held
+-- before those triggers has nothing to do on it: recorded as done, at the
+-- version that repair belongs to (`DELETER_REPAIR_VERSION` in
+-- content/src/sync/repository.rs; a test pins the two).
+INSERT INTO content.system_properties (key, value) VALUES ('deleter_repair_version', '3');
 
 -- Per-peer confirmed resume point, advanced GREATEST-monotonically at the same
 -- durable points as the global 'sync_frontier' system property. Rows outlive
@@ -144,8 +185,12 @@ CREATE TABLE content.server_sync_cursors (
 -- ── content: local authority and audit ─────────────────────────────────────
 
 -- Provenance for entities published directly against this node's write API,
--- as opposed to rows mirrored from peers by sync. Additive: the shared tables
--- above are untouched.
+-- as opposed to rows mirrored from peers by sync: scenes, wearables and emotes
+-- (a profile, store or outfits entity records none). Additive: the shared
+-- tables above are untouched. `tombstoned_at` is a scene's unpublish; `origin`
+-- is its default, 'land-publish', for every row, a wearable's or an emote's
+-- included: it marks what the write API accepted. The history prune deletes the row of a
+-- wearable or emote with its superseded deployment and never a scene's.
 CREATE TABLE content.local_entities (
     entity_id text PRIMARY KEY,
     signer text NOT NULL,
@@ -169,25 +214,35 @@ CREATE TABLE content.denylist (
     CONSTRAINT denylist_id_check CHECK (id <> '' AND octet_length(id) <= 512)
 );
 
--- The upstream forwarding outbox (src/content/forward.rs): one row per local
--- deploy (`POST /entities`) this node sends on, unchanged, to
--- CONTENT_FORWARD_UPSTREAM_URL. The deploy statement inserts it beside the
--- deployment (write_deployer.rs wraps the deploy function), so a committed
--- local deployment has its row and a refused one never does. The leased
--- `content-forward` worker claims one due row at a time (queued, or sending
--- past its send lease), sends after the claim committed and records the
--- outcome; `attempts` fences a late finish. `target` is the upstream base the
--- row was queued for and a worker sends only its own target's rows; another
--- target's open rows are closed `failed` once no upstream takes their entity
--- (created over 35 minutes ago: the upstream's 20-minute age window plus the
--- 15 minutes a timestamp may lead). Terminal rows (accepted, rejected,
--- failed, superseded) are deleted 30 days after their last update. No FK to
--- content.deployments: the row is the forwarding record and outlives a
--- deployment an operator removes; the worker reads a missing, overwritten or
--- unpublished (tombstoned) deployment as superseded and never sends it. The
--- operator's requeue (`POST /content/forwarding/{entityId}/retry`) puts a
--- queued, rejected or failed row back in the queue while its entity is inside
--- the upstream's window.
+-- Case-insensitive pointer checks use the same indexed authority as exact ids.
+CREATE INDEX content_denylist_lower_id_idx ON content.denylist (lower(id));
+
+-- The remote moderation lists (DENYLIST_URLS, src/content/denylist.rs) as one
+-- process of the node last fetched them, so every process hides the same ids
+-- and the node asks each URL once per interval. `source` is the SHA-256 of
+-- the list's URL, never the URL: its query may carry a credential. A source
+-- row with no id rows is a list that answered empty. The leased
+-- `content-denylist-remote` job alone writes both tables, each list replaced
+-- in one fenced transaction; every process reads them every 30 s. A cache of
+-- upstream lists: not local authority, never the operator's `content.denylist`.
+CREATE TABLE content.denylist_remote_source (
+    source text NOT NULL,
+    fetched_at timestamp without time zone NOT NULL,
+    CONSTRAINT denylist_remote_source_pkey PRIMARY KEY (source),
+    CONSTRAINT denylist_remote_source_check CHECK (source ~ '^[0-9a-f]{64}$')
+);
+
+CREATE TABLE content.denylist_remote (
+    source text NOT NULL,
+    id text NOT NULL,
+    CONSTRAINT denylist_remote_pkey PRIMARY KEY (source, id),
+    CONSTRAINT denylist_remote_source_fkey FOREIGN KEY (source)
+        REFERENCES content.denylist_remote_source (source) ON DELETE CASCADE,
+    CONSTRAINT denylist_remote_id_check CHECK (id <> '' AND octet_length(id) <= 512)
+);
+
+-- Historical forwarding records retained for authenticated admin reads.
+-- Current servers no longer enqueue, send, retry or prune these rows.
 CREATE TABLE content.forward_outbox (
     id bigint GENERATED ALWAYS AS IDENTITY,
     entity_id text NOT NULL,
@@ -280,6 +335,14 @@ CREATE INDEX deployments_entity_pointers_index ON content.deployments USING gin 
 CREATE INDEX deployments_entity_timestamp_entity_id_idx ON content.deployments USING btree (entity_timestamp DESC, entity_id DESC);
 CREATE INDEX deployments_entity_type_index ON content.deployments USING btree (entity_type);
 CREATE INDEX deployments_full_snapshots_ix ON content.deployments USING btree (deleter_deployment DESC, local_timestamp) INCLUDE (entity_type);
+-- The snapshot generator's inactive-entities count (snapshot_gen.rs
+-- has_inactive_entities: deleter_deployment IS NULL AND entity_timestamp
+-- BETWEEN $1 AND $2, anti-joined to tombstoned local_entities on entity_id),
+-- run per pass for each window generated over a month ago: an index-only
+-- range scan of the active rows. Overwritten rows leave it. Created on an
+-- existing database by the object pass of `catalyst schema migrate`.
+-- Measured in METRICS.md ("Snapshot inactive-entities count").
+CREATE INDEX deployments_active_entity_timestamp_idx ON content.deployments USING btree (entity_timestamp) INCLUDE (entity_id) WHERE deleter_deployment IS NULL;
 CREATE INDEX deployments_local_timestamp_lower_entity_id_idx ON content.deployments USING btree (local_timestamp DESC, lower(entity_id) DESC);
 CREATE INDEX deployments_type_entity_ts_idx ON content.deployments USING btree (entity_type, entity_timestamp DESC, entity_id DESC);
 CREATE INDEX deployments_type_local_ts_idx ON content.deployments USING btree (entity_type, local_timestamp DESC, lower(entity_id) DESC);
@@ -296,6 +359,8 @@ CREATE INDEX local_entities_tombstoned_idx ON content.local_entities (tombstoned
 -- a claim never walks the rows queued for another upstream.
 CREATE INDEX forward_outbox_due_idx ON content.forward_outbox USING btree (target, next_attempt_at, id)
     WHERE status IN ('queued', 'sending');
+CREATE INDEX forward_outbox_retention_idx ON content.forward_outbox (updated_at, id)
+    WHERE status NOT IN ('queued', 'sending');
 -- The expiry sweep's keyset page (created_at < $cutoff ORDER BY created_at,
 -- entity_id) and the server-wide oldest upload a quota 429 waits on.
 CREATE INDEX pending_deployments_created_at_idx ON content.pending_deployments USING btree (created_at, entity_id);
@@ -308,7 +373,8 @@ CREATE INDEX pending_deployment_files_hash_idx ON content.pending_deployment_fil
 
 -- ── content: cache invalidation ────────────────────────────────────────────
 
--- Every new deployment row wakes the in-process entity cache listener.
+-- Every new deployment row is announced as `<entity type>:<entity id>`; the
+-- comms gatekeeper listens for the scenes (DATABASE.md "Stream key notifications").
 CREATE FUNCTION content.notify_new_deployment() RETURNS trigger AS $$
 BEGIN
     PERFORM pg_notify('new_deployment', NEW.entity_type || ':' || NEW.entity_id);
@@ -320,10 +386,55 @@ CREATE TRIGGER deployment_notify_trigger
     AFTER INSERT ON content.deployments
     FOR EACH ROW EXECUTE FUNCTION content.notify_new_deployment();
 
+-- ── content: the deleter queue ─────────────────────────────────────────────
+
+-- The deployment rows whose overwrites the deleter drain has not checked yet
+-- (content/src/sync/deleter_drain.rs, DATABASE.md "The deleter queue"). The
+-- sync flush and the local deploy function each resolve their own rows'
+-- overwrites under per-pointer advisory locks; the queue is the guard for a
+-- writer that would skip them. Every inserted row is queued here, whatever
+-- its deleter, in the same transaction as the row: a superseded row still
+-- supersedes the rows older than it. The drain resolves each queued row's
+-- chains against every row committed before it, then deletes the entry. No
+-- foreign key: the history prune deletes deployment rows, and the drain drops
+-- an entry whose row is gone. Workload (dev, 2026-12-07): ~2k rows a day,
+-- each drained within a minute of its commit.
+CREATE TABLE content.deleter_pending (
+    deployment integer NOT NULL,
+    queued_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT deleter_pending_pkey PRIMARY KEY (deployment)
+);
+
+-- One INSERT per statement: a flush's 500-row insert queues its rows at once.
+-- Every row is queued, one inserted with a deleter already set too: the
+-- drain's rule takes the nearest newer row of any status. A queue write that
+-- finds the entry there writes a new version of it (a new xmin), so a chunk
+-- that read the older version leaves the entry for the next one; the entry
+-- keeps its first queued_at, so the queue's age is that of its oldest wait.
+-- Migration 0129 gives a database bootstrapped before it these bodies.
+CREATE FUNCTION content.queue_deleter_pending() RETURNS trigger AS $$
+BEGIN
+    INSERT INTO content.deleter_pending (deployment)
+    SELECT id FROM new_rows
+    ON CONFLICT (deployment) DO UPDATE SET queued_at = content.deleter_pending.queued_at;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE FUNCTION content.queue_deleter_pending_row() RETURNS trigger AS $$
+BEGIN
+    INSERT INTO content.deleter_pending (deployment) VALUES (NEW.id)
+    ON CONFLICT (deployment) DO UPDATE SET queued_at = content.deleter_pending.queued_at;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+-- The two triggers that fill it are in schemas/99_content_deleter_queue.sql.
+
 -- ── content: the local write path's functions ──────────────────────────────
 
 -- The deploy function (src/content/write_deployer.rs, one variant per
--- provenance: a local scene also writes content.local_entities) and the
+-- provenance: a local scene, wearable or emote also writes content.local_entities) and the
 -- unpublish function (src/content/land_publish.rs). Each is named by a hash
 -- of its body: the binary computes the name from its own SQL and checks it
 -- exists before its first call, so a binary never runs SQL it was not built
@@ -334,7 +445,7 @@ CREATE TRIGGER deployment_notify_trigger
 -- database takes the new functions from `catalyst schema functions` (the
 -- CREATE OR REPLACE form) run through psql as the administrative role.
 
-CREATE FUNCTION content.deploy_entity_218dd4c4d67c(text, text, text, text, json, double precision, text[], json, text[], text[], text) RETURNS TABLE (dep_id integer, newer boolean, overwrote integer, cleared integer) LANGUAGE plpgsql AS $deploy$ #variable_conflict use_column
+CREATE FUNCTION content.deploy_entity_c7a20122dffd(text, text, text, text, json, double precision, text[], json, text[], text[], text) RETURNS TABLE (dep_id integer, newer boolean, overwrote integer, cleared integer) LANGUAGE plpgsql AS $deploy$ #variable_conflict use_column
 BEGIN
 PERFORM pg_advisory_xact_lock(hashtext(k)) FROM (SELECT k FROM (SELECT DISTINCT unnest($7) AS k) d ORDER BY k COLLATE "C") locks;
 RETURN QUERY
@@ -347,7 +458,7 @@ RETURN QUERY
             LIMIT 1
         ),
         overwrote AS (
-            SELECT dep1.id, dep1.entity_pointers
+            SELECT dep1.id, dep1.entity_id, dep1.entity_pointers
             FROM content.deployments AS dep1
             LEFT JOIN content.deployments AS dep2 ON dep1.deleter_deployment = dep2.id
             WHERE dep1.entity_type = $3
@@ -389,6 +500,7 @@ RETURN QUERY
             DELETE FROM content.active_pointers
             WHERE EXISTS (SELECT 1 FROM ins)
               AND pointer IN (SELECT unnest(entity_pointers) FROM overwrote)
+              AND entity_id IN (SELECT entity_id FROM overwrote)
               AND NOT (pointer = ANY($7))
             RETURNING pointer
         ),
@@ -405,7 +517,7 @@ RETURN QUERY
         ;
 END $deploy$;
 
-CREATE FUNCTION content.deploy_entity_66918b614b85(text, text, text, text, json, double precision, text[], json, text[], text[], text) RETURNS TABLE (dep_id integer, newer boolean, overwrote integer, cleared integer) LANGUAGE plpgsql AS $deploy$ #variable_conflict use_column
+CREATE FUNCTION content.deploy_entity_8cafd1edb9f1(text, text, text, text, json, double precision, text[], json, text[], text[], text) RETURNS TABLE (dep_id integer, newer boolean, overwrote integer, cleared integer) LANGUAGE plpgsql AS $deploy$ #variable_conflict use_column
 BEGIN
 PERFORM pg_advisory_xact_lock(hashtext(k)) FROM (SELECT k FROM (SELECT DISTINCT unnest($7) AS k) d ORDER BY k COLLATE "C") locks;
 RETURN QUERY
@@ -418,7 +530,7 @@ RETURN QUERY
             LIMIT 1
         ),
         overwrote AS (
-            SELECT dep1.id, dep1.entity_pointers
+            SELECT dep1.id, dep1.entity_id, dep1.entity_pointers
             FROM content.deployments AS dep1
             LEFT JOIN content.deployments AS dep2 ON dep1.deleter_deployment = dep2.id
             WHERE dep1.entity_type = $3
@@ -465,6 +577,7 @@ RETURN QUERY
             DELETE FROM content.active_pointers
             WHERE EXISTS (SELECT 1 FROM ins)
               AND pointer IN (SELECT unnest(entity_pointers) FROM overwrote)
+              AND entity_id IN (SELECT entity_id FROM overwrote)
               AND NOT (pointer = ANY($7))
             RETURNING pointer
         ),
@@ -518,3 +631,41 @@ CROSS JOIN notified
 LEFT JOIN removed r ON true
 ORDER BY r.pointer;
 END $unpublish$;
+
+-- Committed change generations for process-local projection followers.
+CREATE TABLE meta.projection_revisions (
+    name text PRIMARY KEY,
+    revision bigint NOT NULL
+);
+
+CREATE FUNCTION meta.advance_projection_revision() RETURNS trigger AS $$
+DECLARE changed boolean;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NOT EXISTS (SELECT FROM changed_new) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT FROM changed_old) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+        -- The projection columns are fixed by the trigger's DDL. Restamping a
+        -- mirror's fetch time leaves its served contents and revision alone.
+        EXECUTE format('SELECT EXISTS (SELECT %1$s FROM changed_new EXCEPT ALL SELECT %1$s FROM changed_old)', TG_ARGV[1]) INTO changed;
+        IF NOT changed THEN RETURN NULL; END IF;
+    END IF;
+    INSERT INTO meta.projection_revisions (name, revision) VALUES (TG_ARGV[0], 1)
+    ON CONFLICT (name) DO UPDATE SET revision = meta.projection_revisions.revision + 1;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER denylist_projection_insert
+    AFTER INSERT ON content.denylist REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('content-denylist', 'id');
+CREATE TRIGGER denylist_projection_update
+    AFTER UPDATE ON content.denylist REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('content-denylist', 'id');
+CREATE TRIGGER denylist_projection_delete
+    AFTER DELETE ON content.denylist REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('content-denylist', 'id');
+CREATE TRIGGER denylist_projection_truncate
+    AFTER TRUNCATE ON content.denylist
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('content-denylist', 'id');

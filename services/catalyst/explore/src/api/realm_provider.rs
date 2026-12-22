@@ -5,10 +5,10 @@
 //! directly: `healthy`/`acceptingUsers` require `Syncing` content and, when
 //! attached, a healthy comms core. Discovery counts use that same core probe.
 
+use crate::shared::routing::{erase, get};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
 
@@ -143,6 +143,25 @@ pub struct StatusResponse {
     pub commit_hash: String,
 }
 
+/// The gateway prefix of this service ([`super::service_routers`]).
+pub const PREFIX: &str = "realm-provider-ea";
+
+/// The paths under the node's public address that name the main realm, each
+/// a realm base (the realm's about document is `<base>/about`, and for the
+/// `/main` ones `<base>` too): the root (the content server's `/about`), the
+/// gateway's `/main` alias of this service, and this service's own `/main`
+/// and `/about` under [`PREFIX`]. The imposter realm table takes them as
+/// the spellings of `main`; a route added or removed in [`routes`] changes
+/// this list.
+pub fn own_about_bases() -> [String; 4] {
+    [
+        String::new(),
+        "/main".to_string(),
+        format!("/{PREFIX}/main"),
+        format!("/{PREFIX}"),
+    ]
+}
+
 pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/main", get(main_about))
@@ -150,7 +169,9 @@ pub fn routes() -> Router<Shared> {
         .route("/about", get(main_about))
         .route("/realms", get(realms))
         .route("/status", get(status))
-        .fallback(not_found)
+        // Upstream's `/ping`: 200 with the path as its body.
+        .route("/ping", get(|| async { "/ping" }))
+        .fallback(erase(not_found))
 }
 
 async fn not_found() -> Response {
@@ -252,6 +273,7 @@ pub fn about(state: &Shared) -> AboutResponse {
 }
 
 async fn main_about(State(state): State<Shared>) -> Json<AboutResponse> {
+    state.content.sync.refresh().await;
     Json(about(&state))
 }
 

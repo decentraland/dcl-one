@@ -2,12 +2,18 @@
 //! the eligibility table as derived from authoritative facts, the crafted
 //! credit-spend bypasses, cart partitioning, and the pinned upstream rounding
 //! and chain-read vectors (`tests/fixtures/shop/`).
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "test fixtures and measurements use small values"
+)]
 
 use alloy_primitives::{U256, keccak256};
 use catalyst::shop::policy::{
     Authoritative, CartLine, Facts, GroupTotal, LineRefusal, MAX_CREDIT_LINES_PER_GROUP,
     MissingFact, PartitionError, Quote, Reason, Refusal, SettlementGroup, WalletGuidance,
-    eligibility, guard_credit_spend, guard_group_credit_spend, guard_method, partition, quote,
+    credit_cap, eligibility, guard_credit_spend, guard_group_credit_spend, guard_method,
+    offered_splittable, partial_credit_cap, partition, quote, split_price,
 };
 use catalyst::shop::types::{
     AssetId, AssetKind, ChainId, ContractRef, ContractRole, CreditSizing, CustomEffect, EvmAddress,
@@ -388,10 +394,18 @@ fn the_derived_table_matches_the_confirmed_rule() {
                     ) | (AssetKind::Name, SaleKind::PrimaryNameRegistration)
                 );
                 if eligible {
-                    let want = if session.has_wallet() {
-                        vec![Credits, Mana]
-                    } else {
-                        vec![Credits]
+                    // MANA second where the session can pay it, written out rather than read from
+                    // `pays_mana_on`: a web3 wallet anywhere, a web2 account only on Polygon (its
+                    // in-app signer holds no gas), a signed-out session nowhere.
+                    let mana_chain = line
+                        .venue(Mana)
+                        .map_or(line.asset().chain_id, |venue| venue.chain_id);
+                    let want = match (session, mana_chain) {
+                        (Session::Web3 { .. }, _) => vec![Credits, Mana],
+                        (Session::Web2 { .. }, ChainId::POLYGON) => vec![Credits, Mana],
+                        (Session::Web2 { .. }, ChainId::ETHEREUM) => vec![Credits],
+                        (Session::SignedOut, _) => vec![Credits],
+                        (_, chain) => panic!("{case}: no expectation for chain {chain}"),
                     };
                     assert_eq!(got.allowed, want, "{case}");
                     assert_eq!(got.default, Some(Credits), "{case}");
@@ -399,7 +413,21 @@ fn the_derived_table_matches_the_confirmed_rule() {
                 } else {
                     assert_eq!(got.allowed, vec![Mana], "{case}");
                     assert_eq!(got.default, Some(Mana), "{case}");
-                    assert_eq!(got.guidance.is_some(), !session.has_wallet(), "{case}");
+                    // a wallet is asked for where the session can't pay the MANA, written out: never
+                    // from a web3 wallet, always signed out, and from a web2 account off Polygon (every
+                    // Polygon line here goes through the relay; a Polygon legacy order, which doesn't,
+                    // asks a web2 account too, in its own test below)
+                    let mana_chain = line
+                        .venue(Mana)
+                        .map_or(line.asset().chain_id, |venue| venue.chain_id);
+                    let asks = match (session, mana_chain) {
+                        (Session::Web3 { .. }, _) => false,
+                        (Session::Web2 { .. }, ChainId::POLYGON) => false,
+                        (Session::Web2 { .. }, ChainId::ETHEREUM) => true,
+                        (Session::SignedOut, _) => true,
+                        (_, chain) => panic!("{case}: no expectation for chain {chain}"),
+                    };
+                    assert_eq!(got.guidance.is_some(), asks, "{case}");
                     assert!(!got.reasons.contains(&Reason::CreditsFirst), "{case}");
                     assert!(guard_method(&line, Credits).is_err(), "{case}");
                 }
@@ -534,6 +562,7 @@ fn authorize(chain_id: ChainId) -> SettlementOperation {
         chain_id,
         value: ManaWei::ZERO,
         sizing: sizing(100),
+        leg: None,
     }
 }
 
@@ -932,6 +961,54 @@ fn a_negative_broker_debit_is_refused() {
             debit: UsdCents::new(-100)
         })
     );
+}
+
+/// A wearable resale on the Polygon marketplace's legacy order book: the buyer's own wallet sends its
+/// `executeOrder`, so the relay doesn't take it.
+fn polygon_legacy_order_facts(b: &Book, session: Session) -> Facts {
+    Facts {
+        session,
+        offer: Offer::LegacyOrder {
+            venue: b.legacy,
+            nft: b.collection,
+            token_id: n(TOKEN),
+            price: ManaWei::from_mana(20),
+        },
+        contract: Lookup::Found(ContractRole::Collection),
+        item: Lookup::Found(item_record(b, ChainId::POLYGON, ItemKind::Wearable)),
+        token: Lookup::Found(token_record(ChainId::POLYGON, b.collection, b.reseller)),
+    }
+}
+
+#[test]
+fn a_web2_account_is_asked_for_a_wallet_and_gas_on_a_polygon_legacy_order_but_not_on_a_trade() {
+    let b = book();
+    // the same resale through the relayed `accept`: a web2 account pays its MANA with no wallet
+    let trade = derive(wearable_resale_facts(
+        &b,
+        web2(&b),
+        b.reseller,
+        ItemKind::Wearable,
+    ));
+    assert_eq!(eligibility(&trade).allowed, vec![Mana]);
+    assert_eq!(eligibility(&trade).guidance, None);
+    // a legacy order is the buyer's own transaction: a wallet, and its gas on Polygon too
+    let legacy = derive(polygon_legacy_order_facts(&b, web2(&b)));
+    assert_eq!(eligibility(&legacy).allowed, vec![Mana]);
+    assert_eq!(
+        eligibility(&legacy).guidance,
+        Some(WalletGuidance {
+            chain_id: ChainId::POLYGON,
+            native_gas_required: true,
+            account: Some(b.buyer)
+        })
+    );
+    // a web3 wallet sends it itself: no guidance
+    let web3 = derive(polygon_legacy_order_facts(
+        &b,
+        Session::Web3 { wallet: b.buyer },
+    ));
+    assert_eq!(eligibility(&web3).guidance, None);
 }
 
 fn buy_resale_call(b: &Book) -> ExternalCall {
@@ -1412,6 +1489,7 @@ fn a_credit_is_bounded_by_its_groups_quoted_need() {
         chain_id: ChainId::POLYGON,
         value,
         sizing: sizing(headroom),
+        leg: None,
     };
     let need = ManaWei::new(n(6_446_400) * n(10).pow(n(12)));
     assert_eq!(
@@ -1450,6 +1528,414 @@ fn a_credit_is_bounded_by_its_groups_quoted_need() {
         "never below the need"
     );
     assert_eq!(CreditSizing::new(rate(), 1_001, 100), None);
+}
+
+/// A credit for the Credits part of one line (the rest paid in MANA in the
+/// same call) is that part's share of the MANA the sale moves, with no buffer:
+/// with the buyer's gap it adds up to exactly the price, and the guard refuses
+/// one wei more even though the whole-price cap is far above it.
+#[test]
+fn a_partial_credit_is_its_parts_share_of_the_lines_mana_price() {
+    let b = book();
+    let hat = [derive(store_mint_facts(&b, web3(&b), ItemKind::Wearable))];
+    let Ok(Quote::Credits { quoted }) = quote(&hat[0], Credits, Some(&rate())) else {
+        panic!("a store mint has a credits quote");
+    };
+    let Ok(Quote::Mana { amount: price, .. }) = quote(&hat[0], Mana, Some(&rate())) else {
+        panic!("a store mint has a MANA quote");
+    };
+    let (p, q) = (price.get(), U256::from(quoted.get() as u64));
+    // Every part of the price in whole credits, and one that is not a multiple of ten.
+    let legs: Vec<i64> = (1..=quoted.get() / 10)
+        .map(|c| c * 10)
+        .filter(|&c| c < quoted.get())
+        .chain([quoted.get() / 2])
+        .collect();
+    assert!(legs.len() > 3, "{quoted} leaves several parts to check");
+    for leg in legs {
+        let l = U256::from(leg as u64);
+        let value = partial_credit_cap(&hat, &sizing(100), UsdCents::new(leg)).unwrap();
+        let gap = (p * (q - l)).div_ceil(q);
+        assert_eq!(value.get(), p * l / q, "floor(price * {leg} / {quoted})");
+        assert!(value.get() * q <= p * l, "never above the part's share");
+        assert_eq!(value.get() + gap, p, "credit and gap are the price, {leg}");
+    }
+
+    let leg = UsdCents::new(quoted.get() / 2);
+    let share = partial_credit_cap(&hat, &sizing(100), leg).unwrap();
+    let signed = |value, leg| SettlementOperation::AuthorizeCredit {
+        chain_id: ChainId::POLYGON,
+        value,
+        sizing: sizing(100),
+        leg,
+    };
+    assert_eq!(
+        guard_group_credit_spend(&hat, &signed(share, Some(leg))),
+        Ok(())
+    );
+    let over = share.checked_add(ManaWei::new(n(1))).unwrap();
+    let whole = credit_cap(&hat, &sizing(100)).unwrap();
+    assert!(
+        over < whole,
+        "one wei over the share is still under the whole cap"
+    );
+    assert_eq!(
+        guard_group_credit_spend(&hat, &signed(over, Some(leg))),
+        Err(Refusal::CreditValueTooLarge {
+            value: over,
+            cap: share
+        }),
+        "the guard bounds a partial credit by its part, not the line"
+    );
+    assert_eq!(
+        guard_group_credit_spend(&hat, &signed(over, None)),
+        Ok(()),
+        "the same value is inside a whole-price credit's bound"
+    );
+    for other in [
+        sizing(150),
+        CreditSizing::new(rate(), 0, 100).unwrap(),
+        CreditSizing::new(rate(), 1_000, 150).unwrap(),
+    ] {
+        assert_eq!(
+            partial_credit_cap(&hat, &other, leg),
+            Ok(share),
+            "neither the buffer nor the headroom adds to a part"
+        );
+    }
+
+    let asset = hat[0].asset();
+    for bad in [0, -10, quoted.get(), quoted.get() + 10] {
+        let bad = UsdCents::new(bad);
+        let out_of_range = Refusal::PartialCreditOutOfRange {
+            asset,
+            leg: bad,
+            quoted,
+        };
+        assert_eq!(
+            partial_credit_cap(&hat, &sizing(100), bad),
+            Err(out_of_range.clone()),
+            "{bad}"
+        );
+        assert_eq!(
+            guard_group_credit_spend(&hat, &signed(ManaWei::ZERO, Some(bad))),
+            Err(out_of_range),
+            "{bad}"
+        );
+    }
+    let two = [
+        hat[0].clone(),
+        derive(store_mint_facts(&b, web3(&b), ItemKind::Emote)),
+    ];
+    assert_eq!(
+        guard_group_credit_spend(&two, &signed(ManaWei::ZERO, Some(leg))),
+        Err(Refusal::GroupTooLarge { lines: 2, max: 1 }),
+        "a Credits part pays one line alone"
+    );
+    let web2_hat = [derive(store_mint_facts(&b, web2(&b), ItemKind::Wearable))];
+    assert_eq!(
+        partial_credit_cap(&web2_hat, &sizing(100), leg),
+        Err(Refusal::ManaRemainderNotAllowed { asset }),
+        "the rest is MANA, which a web2 session cannot pay"
+    );
+
+    // A mint priced at `wei` MANA wei, with its own asset.
+    let priced = |wei: U256| {
+        [derive(Facts {
+            offer: Offer::StoreMint {
+                venue: b.store,
+                collection: b.collection,
+                item_id: n(ITEM),
+                price: ManaWei::new(wei),
+            },
+            ..store_mint_facts(&b, web3(&b), ItemKind::Wearable)
+        })]
+    };
+    // A share that floors to zero is refused: at 1e20 USD per MANA one wei is
+    // a $100 quote, and ten cents of it is no wei at all.
+    let dear = CreditSizing::new(ManaUsdRate::new(n(10).pow(n(20)), 0).unwrap(), 200, 100).unwrap();
+    let wei = priced(n(1));
+    assert_eq!(
+        quote(&wei[0], Credits, Some(&dear.rate())),
+        Ok(Quote::Credits {
+            quoted: UsdCents::new(10_000)
+        })
+    );
+    assert_eq!(
+        partial_credit_cap(&wei, &dear, UsdCents::new(10)),
+        Err(Refusal::NonPositiveQuote {
+            asset: wei[0].asset()
+        })
+    );
+    // An overflow is refused, not wrapped: at the widest rate the type takes
+    // (36 decimals) the largest quote's price times its part is past U256.
+    let cheap = CreditSizing::new(ManaUsdRate::new(n(1), 36).unwrap(), 200, 100).unwrap();
+    let fortune = priced(n(9) * n(10).pow(n(70)));
+    let Ok(Quote::Credits { quoted: huge }) = quote(&fortune[0], Credits, Some(&cheap.rate()))
+    else {
+        panic!("the fortune is quoted");
+    };
+    assert_eq!(
+        partial_credit_cap(&fortune, &cheap, UsdCents::new(huge.get() - 10)),
+        Err(Refusal::AmountOverflow {
+            asset: fortune[0].asset()
+        })
+    );
+}
+
+/// A listing priced in MANA with a creator coupon: the part's share is of the
+/// MANA the coupon leaves, as the contract computes it.
+#[test]
+fn a_partial_credit_for_a_couponed_listing_is_its_share_of_the_discounted_mana() {
+    let b = book();
+    // 2.5 MANA, signed in MANA (ERC-20), with the creator's 30% coupon.
+    let signed = n(25) * n(10).pow(n(17));
+    let order = [derive(Facts {
+        offer: Offer::Trade {
+            trade: SignedTrade {
+                received: vec![TradeAsset {
+                    asset_type: TradeAssetType::Erc20,
+                    contract: b.mana,
+                    value: signed,
+                }],
+                ..creator_order_trade(&b)
+            },
+            coupon: Some(coupon()),
+        },
+        ..creator_order_facts(&b, web3(&b), ItemKind::Wearable)
+    })];
+    let ppm = n(u64::from(coupon().discount_ppm));
+    let kept = signed - signed * ppm / n(1_000_000);
+    let Ok(Quote::Mana { amount, .. }) = quote(&order[0], Mana, Some(&rate())) else {
+        panic!("a MANA listing has a MANA quote");
+    };
+    assert_eq!(amount.get(), kept, "price - floor(price * ppm / 1e6)");
+    let Ok(Quote::Credits { quoted }) = quote(&order[0], Credits, Some(&rate())) else {
+        panic!("and a credits quote");
+    };
+    let leg = UsdCents::new((quoted.get() / 2) / 10 * 10);
+    let q = U256::from(quoted.get() as u64);
+    let l = U256::from(leg.get() as u64);
+    let value = partial_credit_cap(&order, &sizing(100), leg).unwrap();
+    assert_eq!(value.get(), kept * l / q);
+    assert_eq!(value.get() + (kept * (q - l)).div_ceil(q), kept);
+}
+
+/// The split vector: a listing of 101 MANA wei with a 10% coupon moves
+/// P = 101 - floor(101 * 10%) = 91 MANA wei; quoted 30 cents, a 10-cent part.
+/// The credit is C = floor(91 * 10 / 30) = 30 and the buyer's MANA
+/// G = 91 - 30 = 61 = ceil(91 * 20 / 30), whatever buffer or headroom the node
+/// runs with; the guard takes C and refuses C + 1.
+#[test]
+fn the_split_vector_is_one_credit_and_gap_whatever_the_buffer_and_headroom() {
+    let b = book();
+    let order = [derive(Facts {
+        offer: Offer::Trade {
+            trade: SignedTrade {
+                received: vec![TradeAsset {
+                    asset_type: TradeAssetType::Erc20,
+                    contract: b.mana,
+                    value: n(101),
+                }],
+                ..creator_order_trade(&b)
+            },
+            coupon: Some(TradeCoupon {
+                discount_ppm: 100_000,
+                ..coupon()
+            }),
+        },
+        ..creator_order_facts(&b, web3(&b), ItemKind::Wearable)
+    })];
+    // 3.2e15 USD a MANA: 101 wei is $0.3232, 33 cents rounded up, 30 after the coupon.
+    let rate = ManaUsdRate::new(n(3_200_000_000_000_000), 0).unwrap();
+    assert_eq!(split_price(&order[0]), Ok(ManaWei::new(n(91))));
+    // A line the rule splits is offered `splittable` only while the node's rollout is on.
+    assert!(offered_splittable(true, &order[0]));
+    assert!(!offered_splittable(false, &order[0]));
+    assert_eq!(
+        quote(&order[0], Credits, Some(&rate)),
+        Ok(Quote::Credits {
+            quoted: UsdCents::new(30)
+        })
+    );
+    let part = UsdCents::new(10);
+    for headroom in [100, 150] {
+        for buffer in [0, 200, 1_000] {
+            let sizing = CreditSizing::new(rate, buffer, headroom).unwrap();
+            let credit = partial_credit_cap(&order, &sizing, part).unwrap();
+            assert_eq!(credit, ManaWei::new(n(30)), "{buffer} bps, {headroom}%");
+            let gap = n(91) - credit.get();
+            assert_eq!(gap, n(61));
+            assert_eq!(gap, (n(91) * n(20)).div_ceil(n(30)), "the UI's gap");
+            assert!(
+                credit <= credit_cap(&order, &sizing).unwrap(),
+                "under the whole cap"
+            );
+            let signed = |value| SettlementOperation::AuthorizeCredit {
+                chain_id: ChainId::POLYGON,
+                value,
+                sizing,
+                leg: Some(part),
+            };
+            assert_eq!(guard_group_credit_spend(&order, &signed(credit)), Ok(()));
+            assert_eq!(
+                guard_group_credit_spend(&order, &signed(ManaWei::new(n(31)))),
+                Err(Refusal::CreditValueTooLarge {
+                    value: ManaWei::new(n(31)),
+                    cap: credit
+                })
+            );
+        }
+    }
+}
+
+/// Only terms that fix the MANA the sale moves have a Credits part: a listing
+/// paid in another ERC-20 than the chain's MANA, a NAME and a bundle have
+/// none, refused by the same function the issuance and the guard call.
+#[test]
+fn a_credits_part_needs_a_line_paid_in_the_chains_mana() {
+    let b = book();
+    let paid_in = |token: EvmAddress| {
+        [derive(Facts {
+            offer: Offer::Trade {
+                trade: SignedTrade {
+                    received: vec![TradeAsset {
+                        asset_type: TradeAssetType::Erc20,
+                        contract: token,
+                        value: n(25) * n(10).pow(n(17)),
+                    }],
+                    ..creator_order_trade(&b)
+                },
+                coupon: None,
+            },
+            ..creator_order_facts(&b, web3(&b), ItemKind::Wearable)
+        })]
+    };
+    let mana = paid_in(b.mana);
+    assert_eq!(
+        split_price(&mana[0]),
+        Ok(ManaWei::new(n(25) * n(10).pow(n(17))))
+    );
+    assert!(partial_credit_cap(&mana, &sizing(100), UsdCents::new(50)).is_ok());
+    let other = paid_in(synthetic(0xe2c0));
+    let not_mana = Refusal::PartialCreditUnavailable {
+        asset: other[0].asset(),
+        detail: "its listing is not paid in the chain's MANA",
+    };
+    assert_eq!(split_price(&other[0]), Err(not_mana.clone()));
+    assert_eq!(
+        partial_credit_cap(&other, &sizing(100), UsdCents::new(50)),
+        Err(not_mana.clone())
+    );
+    assert_eq!(
+        guard_group_credit_spend(
+            &other,
+            &SettlementOperation::AuthorizeCredit {
+                chain_id: ChainId::POLYGON,
+                value: ManaWei::ZERO,
+                sizing: sizing(100),
+                leg: Some(UsdCents::new(50)),
+            }
+        ),
+        Err(not_mana)
+    );
+    let name = derive(name_facts(
+        &b,
+        web3(&b),
+        NameLabel::parse("alice").unwrap(),
+        Lookup::Absent,
+    ));
+    assert_eq!(
+        split_price(&name),
+        Err(Refusal::PartialCreditUnavailable {
+            asset: name.asset(),
+            detail: "a NAME registration is paid whole",
+        })
+    );
+    let bundle = derive(Facts {
+        session: web3(&b),
+        offer: Offer::Trade {
+            trade: SignedTrade {
+                received: vec![TradeAsset {
+                    asset_type: TradeAssetType::Erc20,
+                    contract: b.mana,
+                    value: n(10).pow(n(18)),
+                }],
+                ..trade(
+                    &b,
+                    b.marketplace,
+                    b.creator,
+                    vec![collection_item(&b), collection_item(&b)],
+                )
+            },
+            coupon: None,
+        },
+        contract: Lookup::Found(ContractRole::Collection),
+        item: Lookup::Found(item_record(&b, ChainId::POLYGON, ItemKind::Wearable)),
+        token: Lookup::Absent,
+    });
+    assert_eq!(
+        split_price(&bundle),
+        Err(Refusal::PartialCreditUnavailable {
+            asset: bundle.asset(),
+            detail: "a bundle is paid whole",
+        })
+    );
+    let mint = derive(store_mint_facts(&b, web3(&b), ItemKind::Wearable));
+    assert!(
+        split_price(&mint).is_ok(),
+        "a store mint is paid in MANA by its store"
+    );
+}
+
+/// A USD-pegged line has no Credits part: its MANA is only fixed when the
+/// marketplace reads its feed at settlement, so no share can be signed now.
+#[test]
+fn a_usd_pegged_line_is_refused_a_credits_part() {
+    let b = book();
+    let pegged = [derive(Facts {
+        offer: Offer::Trade {
+            trade: SignedTrade {
+                received: vec![TradeAsset {
+                    asset_type: TradeAssetType::UsdPeggedMana,
+                    contract: b.mana,
+                    value: n(100) * n(10).pow(n(16)),
+                }],
+                ..creator_order_trade(&b)
+            },
+            coupon: None,
+        },
+        ..creator_order_facts(&b, web3(&b), ItemKind::Wearable)
+    })];
+    let refused = Refusal::PartialCreditUnavailable {
+        asset: pegged[0].asset(),
+        detail: "its price is set in USD, so its MANA is only known at settlement",
+    };
+    assert_eq!(split_price(&pegged[0]), Err(refused.clone()));
+    let at_feed =
+        sizing(100).with_settlement_rate(ManaUsdRate::parse_usd_per_mana("0.55").unwrap());
+    for sizing in [sizing(100), at_feed] {
+        assert_eq!(
+            partial_credit_cap(&pegged, &sizing, UsdCents::new(40)),
+            Err(refused.clone())
+        );
+        assert_eq!(
+            guard_group_credit_spend(
+                &pegged,
+                &SettlementOperation::AuthorizeCredit {
+                    chain_id: ChainId::POLYGON,
+                    value: ManaWei::ZERO,
+                    sizing,
+                    leg: Some(UsdCents::new(40)),
+                }
+            ),
+            Err(refused.clone())
+        );
+    }
+    assert!(
+        credit_cap(&pegged, &sizing(100)).is_ok(),
+        "its whole price still has a credit"
+    );
 }
 
 #[test]
@@ -1534,6 +2020,7 @@ fn the_partition_and_the_use_credits_guard_agree_for_every_group_shape() {
             chain_id: group.key.chain_id,
             value: sizing(100).cap(quoted).unwrap(),
             sizing: sizing(100),
+            leg: None,
         };
         assert_eq!(
             guard_group_credit_spend(&group_lines, &exact),
@@ -1566,6 +2053,154 @@ fn the_partition_and_the_use_credits_guard_agree_for_every_group_shape() {
     }
 }
 
+/// A group with a USD-pegged line is sized at the feed its marketplace
+/// settles that line at, bounded by the cap its quote allowed before; a
+/// MANA-priced line keeps its quoted cents at the quote rate. The cents
+/// debited never change.
+#[test]
+fn a_usd_pegged_line_is_sized_at_the_settlement_feed_within_the_reference_cap() {
+    let b = book();
+    let order_with = |received: TradeAsset, coupon: Option<TradeCoupon>| {
+        derive(Facts {
+            offer: Offer::Trade {
+                trade: SignedTrade {
+                    received: vec![received],
+                    ..creator_order_trade(&b)
+                },
+                coupon,
+            },
+            ..creator_order_facts(&b, web3(&b), ItemKind::Wearable)
+        })
+    };
+    let usd = |cents: u64| TradeAsset {
+        asset_type: TradeAssetType::UsdPeggedMana,
+        contract: b.mana,
+        value: n(cents) * n(10).pow(n(16)),
+    };
+    let mana = |milli: u64| TradeAsset {
+        asset_type: TradeAssetType::Erc20,
+        contract: b.mana,
+        value: n(milli) * n(10).pow(n(15)),
+    };
+    let wei = |milli: u64| ManaWei::new(n(milli) * n(10).pow(n(15)));
+    let exact = |v: u64| ManaWei::new(n(v));
+    let feed = |usd_per_mana: &str| ManaUsdRate::parse_usd_per_mana(usd_per_mana).unwrap();
+    let at = |headroom: u32, usd_per_mana: &str| {
+        sizing(headroom).with_settlement_rate(feed(usd_per_mana))
+    };
+
+    // USD 1 + 10 MANA, quote rate 0.50, feed 1.00: 600 cents quoted, need
+    // 1 + 10 MANA, cap 11.22, under the 12.24 the quote allowed.
+    let mixed = [order_with(usd(100), None), order_with(mana(10_000), None)];
+    let cents: Vec<_> = mixed
+        .iter()
+        .map(|line| quote(line, Credits, Some(&rate())))
+        .collect();
+    assert_eq!(
+        cents,
+        vec![
+            Ok(Quote::Credits {
+                quoted: UsdCents::new(100)
+            }),
+            Ok(Quote::Credits {
+                quoted: UsdCents::new(500)
+            }),
+        ],
+        "600 cents quoted either way"
+    );
+    assert_eq!(credit_cap(&mixed, &at(100, "1")), Ok(wei(11_220)));
+    assert_eq!(
+        credit_cap(&mixed, &sizing(100)),
+        Ok(wei(12_240)),
+        "without a feed: the 600 cents at the quote rate, as before"
+    );
+    let signed = |value, sizing| SettlementOperation::AuthorizeCredit {
+        chain_id: ChainId::POLYGON,
+        value,
+        sizing,
+        leg: None,
+    };
+    assert_eq!(
+        guard_group_credit_spend(&mixed, &signed(wei(11_220), at(100, "1"))),
+        Ok(())
+    );
+    let over = wei(11_220).checked_add(ManaWei::new(n(1))).unwrap();
+    assert_eq!(
+        guard_group_credit_spend(&mixed, &signed(over, at(100, "1"))),
+        Err(Refusal::CreditValueTooLarge {
+            value: over,
+            cap: wei(11_220)
+        }),
+        "the guard checks the same bound the sizing signed"
+    );
+
+    // $1 alone, quote 0.50: the reference cap is 2.04 MANA.
+    let pegged = [order_with(usd(100), None)];
+    assert_eq!(credit_cap(&pegged, &sizing(100)), Ok(wei(2_040)));
+    // A feed a little below the quote: the need (2.0202) fits, and the
+    // buffered need (2.0606) is held to the reference.
+    assert_eq!(
+        credit_cap(&pegged, &at(100, "0.495")),
+        Ok(wei(2_040)),
+        "the feed spends part of the margin, never more than the reference"
+    );
+    // Further below: the need itself (2.2222) is above the reference.
+    assert_eq!(
+        credit_cap(&pegged, &at(100, "0.45")),
+        Err(Refusal::SettlementNeedAboveReference {
+            need: exact(2_222_222_222_222_222_222),
+            reference: wei(2_040),
+        }),
+        "a credit already short at the feed is not signed"
+    );
+    assert_eq!(
+        guard_group_credit_spend(&pegged, &signed(wei(2_040), at(100, "0.45"))),
+        Err(Refusal::SettlementNeedAboveReference {
+            need: exact(2_222_222_222_222_222_222),
+            reference: wei(2_040),
+        }),
+        "the guard refuses it too"
+    );
+    // A feed above the quote: a smaller cap (1.8181 * 1.02, flooring).
+    assert_eq!(
+        credit_cap(&pegged, &at(100, "0.55")),
+        Ok(exact(1_854_545_454_545_454_544))
+    );
+    // An explicit headroom of 150 lifts the reference (3.06) and the
+    // buffered need (3.3999) is held to it.
+    assert_eq!(credit_cap(&pegged, &at(150, "0.45")), Ok(wei(3_060)));
+    // A feed answering almost nothing cannot lift the credit past the quote.
+    assert!(matches!(
+        credit_cap(
+            &pegged,
+            &sizing(100).with_settlement_rate(ManaUsdRate::new(n(1), 18).unwrap())
+        ),
+        Err(Refusal::SettlementNeedAboveReference { .. })
+    ));
+
+    // A coupon applies to the USD amount before the conversion, as the
+    // contract does: $1.01 at 33.3333% off, feed 0.60, no buffer. Converting
+    // first and discounting after would give one wei more.
+    let couponed = [order_with(
+        usd(101),
+        Some(TradeCoupon {
+            discount_ppm: 333_333,
+            ..coupon()
+        }),
+    )];
+    let unbuffered = CreditSizing::new(rate(), 0, 100)
+        .unwrap()
+        .with_settlement_rate(feed("0.6"));
+    assert_eq!(
+        credit_cap(&couponed, &unbuffered),
+        Ok(exact(1_122_222_783_333_333_333)),
+        "floor((1.01e18 - floor(1.01e18 * 333333 / 1e6)) * 1e18 / 0.6e18)"
+    );
+
+    assert_eq!(at(100, "0.45").recorded_rate(), feed("0.45"));
+    assert_eq!(sizing(100).recorded_rate(), rate());
+}
+
 #[test]
 fn quotes_come_from_the_offer_and_the_rate_only() {
     let b = book();
@@ -1594,7 +2229,20 @@ fn quotes_come_from_the_offer_and_the_rate_only() {
     let mana_wei = |milli: u64| {
         Ok(Quote::Mana {
             amount: ManaWei::new(n(milli) * n(10).pow(n(15))),
+            usd_cents: None,
         })
+    };
+    // A USD-pegged trade's MANA quote also carries its USD price: the cents its
+    // credits quote is, from the same function.
+    let pegged_mana = |milli: u64, cents| {
+        Ok(Quote::Mana {
+            amount: ManaWei::new(n(milli) * n(10).pow(n(15))),
+            usd_cents: Some(UsdCents::new(cents)),
+        })
+    };
+    let usd_cents_of = |q: Result<Quote, Refusal>| match q {
+        Ok(Quote::Mana { usd_cents, .. }) => usd_cents,
+        other => panic!("a MANA quote: {other:?}"),
     };
 
     let pegged = order_with(usd(100), None);
@@ -1605,8 +2253,8 @@ fn quotes_come_from_the_offer_and_the_rate_only() {
     );
     assert_eq!(
         quote(&pegged, Mana, Some(&rate())),
-        mana_wei(2_000),
-        "$1 at $0.50 per MANA"
+        pegged_mana(2_000, 100),
+        "$1 at $0.50 per MANA, and its $1"
     );
     assert_eq!(
         quote(&pegged, Mana, None),
@@ -1622,6 +2270,11 @@ fn quotes_come_from_the_offer_and_the_rate_only() {
         None,
     );
     assert_eq!(quote(&odd, Credits, None), credits(124), "cents round up");
+    assert_eq!(
+        usd_cents_of(quote(&odd, Mana, Some(&rate()))),
+        Some(UsdCents::new(124)),
+        "the MANA quote's cents round up as the credits quote's do"
+    );
 
     let legacy = order_with(
         TradeAsset {
@@ -1631,7 +2284,11 @@ fn quotes_come_from_the_offer_and_the_rate_only() {
         },
         None,
     );
-    assert_eq!(quote(&legacy, Mana, None), mana_wei(3_000));
+    assert_eq!(
+        quote(&legacy, Mana, None),
+        mana_wei(3_000),
+        "a trade priced in MANA carries no USD price"
+    );
     assert_eq!(quote(&legacy, Credits, Some(&rate())), credits(150));
 
     let discounted = order_with(usd(100), Some(coupon()));
@@ -1640,11 +2297,46 @@ fn quotes_come_from_the_offer_and_the_rate_only() {
         credits(70),
         "the coupon lowers the signed price at settlement"
     );
-    assert_eq!(quote(&discounted, Mana, Some(&rate())), mana_wei(1_400));
+    assert_eq!(
+        quote(&discounted, Mana, Some(&rate())),
+        pegged_mana(1_400, 70),
+        "the coupon lowers the USD price it carries too"
+    );
+
+    // The coupon applies to the signed USD amount first, as the contract does
+    // (`amount - floor(amount * ppm / 1e6)`), and only that converts: 7 USD-wei
+    // at $0.30 and 50% off is 4 USD-wei, so 13 MANA-wei; converting first and
+    // discounting after would quote 12 (floor(70 / 3) = 23, then ceil(11.5)).
+    let half = TradeCoupon {
+        discount_ppm: 500_000,
+        ..coupon()
+    };
+    let tiny = order_with(
+        TradeAsset {
+            value: n(7),
+            ..usd(0)
+        },
+        Some(half),
+    );
+    let thirty_cents = ManaUsdRate::new(n(30_000_000), 8).unwrap();
+    let Ok(Quote::Credits { quoted: tiny_cents }) = quote(&tiny, Credits, None) else {
+        panic!("a USD-pegged trade has a credits quote");
+    };
+    assert_eq!(
+        quote(&tiny, Mana, Some(&thirty_cents)),
+        Ok(Quote::Mana {
+            amount: ManaWei::new(n(13)),
+            usd_cents: Some(tiny_cents)
+        })
+    );
 
     let mint = derive(store_mint_facts(&b, web3(&b), ItemKind::Wearable));
     assert_eq!(quote(&mint, Credits, Some(&rate())), credits(115));
-    assert_eq!(quote(&mint, Mana, None), mana_wei(2_300));
+    assert_eq!(
+        quote(&mint, Mana, None),
+        mana_wei(2_300),
+        "a mint carries no USD price"
+    );
     let name = derive(name_registration_facts(&b, web3(&b), Lookup::Absent));
     assert_eq!(
         quote(&name, Credits, Some(&rate())),
@@ -1662,6 +2354,22 @@ fn quotes_come_from_the_offer_and_the_rate_only() {
         quote(&resale, Credits, Some(&rate())),
         Err(Refusal::MethodNotAllowed { .. })
     ));
+    assert_eq!(
+        usd_cents_of(quote(&resale, Mana, Some(&rate()))),
+        Some(UsdCents::new(100)),
+        "a USD-pegged resale paid in MANA carries its $1, though it offers no credits"
+    );
+    assert_eq!(
+        usd_cents_of(quote(&name, Mana, Some(&rate()))),
+        None,
+        "a NAME carries no USD price"
+    );
+    let parcel = derive(parcel_resale_facts(&b, web3(&b)));
+    assert_eq!(
+        usd_cents_of(quote(&parcel, Mana, Some(&rate()))),
+        None,
+        "a legacy order carries no USD price"
+    );
     assert_eq!(
         priced(&[cart(mint.clone(), Credits), cart(pegged, Credits)]).unwrap()[1].quotes,
         vec![Quote::Credits {
@@ -1698,8 +2406,13 @@ fn a_cart_never_reroutes_a_line() {
     };
     *price = ManaWei::ZERO;
     let free = derive(free);
+    // A web2 account pays MANA alone on this Polygon mint (a relayed payment), in a group of its own.
+    let web2_mana = priced(&[cart(web2_primary.clone(), Mana)]).unwrap();
+    assert_eq!(web2_mana[0].key.method, Mana);
+    // A session that can't pay MANA (signed out) is refused it, never moved to Credits.
+    let signed_out_primary = derive(store_mint_facts(&b, Session::SignedOut, ItemKind::Wearable));
     let refused = priced(&[
-        cart(web2_primary.clone(), Mana),
+        cart(signed_out_primary, Mana),
         cart(web2_primary.clone(), Credits),
         cart(free, Credits),
     ])

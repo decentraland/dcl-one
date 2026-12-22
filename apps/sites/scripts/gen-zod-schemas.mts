@@ -26,7 +26,6 @@ const EMIT_CRATES = new Set([
   "notifications",
   "places",
   "presence",
-  "world-storage",
   "worlds",
 ]);
 const IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -395,7 +394,7 @@ function main(): void {
   if (check) {
     const committed = currentOutputs();
     // One list across every module. Reporting the first drift and exiting
-    // would let a ui3-side drift hide every catalyst one behind it, so the run
+    // would let a web-side drift hide every catalyst one behind it, so the run
     // would have to be repeated once per drifted module.
     const drifted: string[] = [];
     for (const [name, content] of fresh) {

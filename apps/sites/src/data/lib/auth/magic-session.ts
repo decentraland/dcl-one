@@ -12,12 +12,18 @@
 // @magic-ext/oauth2 when upstream does.
 
 import { magicApiKey } from "./magic-config";
+import { signInKindFor } from "./signin-kind";
+import { WalletError } from "./wallet";
 
 type Eip1193 = { request(args: { method: string; params?: unknown[] }): Promise<unknown> };
 export type MagicClient = {
-  user: { isLoggedIn(): Promise<boolean>; logout(): Promise<unknown> };
+  user: {
+    isLoggedIn(): Promise<boolean>;
+    logout(): Promise<unknown>;
+    getIdToken(options: { lifespan: number }): Promise<string>;
+  };
   oauth2: {
-    loginWithRedirect(config: { provider: string; redirectURI: string; customData?: string }): Promise<unknown>;
+    loginWithRedirect(config: { provider: string; redirectURI: string; customData?: string; loginHint?: string }): Promise<unknown>;
     getRedirectResult(): Promise<{ oauth?: { userInfo?: { email?: string } } }>;
   };
   rpcProvider: Eip1193;
@@ -25,9 +31,45 @@ export type MagicClient = {
 
 const MARKER = "dcl:auth:magic-session";
 
-export async function magicClient(apiKey: string): Promise<MagicClient> {
+export function hasMagicSession(): boolean {
+  try {
+    return localStorage.getItem(MARKER) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** The browser's Magic marker can outlive a login, so it must accompany this account's managed sign-in. */
+export function magicSigningKeyFor(account: string): string {
+  return signInKindFor(account) === "managed" && hasMagicSession() ? magicApiKey() : "";
+}
+
+type MagicLogin = { rpcProvider: Eip1193; user: { isLoggedIn(): Promise<boolean> } };
+
+/**
+ * What Magic says of `account`'s login: `current`, or `ended` only when it plainly answered that the account isn't the
+ * one logged in (logged out, no account, or another address). Any other answer is `unknown`; a read that fails throws.
+ */
+export async function magicAccountState(magic: MagicLogin, account: string): Promise<"current" | "ended" | "unknown"> {
+  const loggedIn: unknown = await magic.user.isLoggedIn();
+  if (loggedIn === false) return "ended";
+  if (!loggedIn) return "unknown";
+  const accounts = await magic.rpcProvider.request({ method: "eth_accounts" });
+  if (!Array.isArray(accounts)) return "unknown";
+  const [first] = accounts as unknown[];
+  if (typeof first === "string" && first.toLowerCase() === account.toLowerCase()) return "current";
+  if (loggedIn !== true) return "unknown";
+  return accounts.length === 0 || (typeof first === "string" && /^0x[0-9a-fA-F]{40}$/.test(first)) ? "ended" : "unknown";
+}
+
+export async function requireMagicAccount(magic: MagicLogin, account: string): Promise<void> {
+  if ((await magicAccountState(magic, account)) !== "current") throw new WalletError("Your sign-in has ended. Sign in again on this site.", 4100);
+}
+
+/** A Magic client; with `network`, one whose provider is on that chain through that RPC (Magic's frame reaches only the RPCs it allows). */
+export async function magicClient(apiKey: string, network?: { rpcUrl: string; chainId: number }): Promise<MagicClient> {
   const [{ Magic }, { OAuthExtension }] = await Promise.all([import("magic-sdk"), import("@magic-ext/oauth2")]);
-  return new Magic(apiKey, { extensions: [new OAuthExtension()] }) as unknown as MagicClient;
+  return new Magic(apiKey, { extensions: [new OAuthExtension()], ...(network ? { network } : {}) }) as unknown as MagicClient;
 }
 
 /** Notes that this browser's session came through Magic. */
@@ -41,14 +83,8 @@ export function markMagicSession(): void {
 
 /** Ends Magic's session if this browser signed in through it; resolves once Magic has logged out (or could not). */
 export async function endMagicSession(): Promise<void> {
-  let marked = false;
-  try {
-    marked = localStorage.getItem(MARKER) !== null;
-  } catch {
-    return;
-  }
   const key = magicApiKey();
-  if (!marked || !key) return;
+  if (!hasMagicSession() || !key) return;
   try {
     await (await magicClient(key)).user.logout();
   } catch {

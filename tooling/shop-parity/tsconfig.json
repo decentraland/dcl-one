@@ -13,6 +13,8 @@
   },
   "include": [
     "*.mts",
-    "lib/*.mts"
+    "lib/*.mts",
+    "pages/**/*.mts",
+    "test/*.mts"
   ]
 }

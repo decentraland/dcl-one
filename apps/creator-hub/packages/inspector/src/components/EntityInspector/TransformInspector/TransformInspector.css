@@ -1,0 +1,61 @@
+/* Transform Inspector specific styles */
+
+/* The rows adapt to the width of the section, which follows the entity panel (it narrows when
+   the window is small or the AI Assistant is open), so the values never get cut off. */
+.Container.Transform {
+  container: transform / inline-size;
+}
+
+.Container.Transform .Block .content {
+  display: grid;
+  grid-template-columns: 90px repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  align-items: center;
+}
+
+.Container.Transform .Block {
+  margin-bottom: 0;
+}
+
+.Container.Transform .Block.scale-container {
+  grid-column: 1;
+  margin: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.Container.Transform .Block.scale-container > .Block-label-row {
+  display: none;
+}
+
+.Container.Transform .Block.scale-container .content {
+  display: contents;
+}
+
+/* Too narrow for the label column: the label takes its own row above the three fields. */
+@container transform (width < 420px) {
+  .Container.Transform .Block .content {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    row-gap: 4px;
+  }
+
+  .Container.Transform .Block .content > .Label,
+  .Container.Transform .Block .content > .Block.scale-container {
+    grid-column: 1 / -1;
+  }
+
+  .Container.Transform .Block.scale-container {
+    justify-content: flex-start;
+    gap: 8px;
+  }
+}
+
+/* Too narrow for three fields side by side: one field per row. */
+@container transform (width < 320px) {
+  .Container.Transform .Block .content {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

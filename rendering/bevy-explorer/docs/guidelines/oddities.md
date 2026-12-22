@@ -11,7 +11,9 @@ than once. Check here before correcting something surprising.
   whole sky refreshes progressively over 64 frames. The sky changes slowly and this keeps the
   pass cheap. The repeated mistake is to assume the pass renders the full cubemap each frame
   and "optimise" by running it less often, which only starves the progressive update and
-  makes the sky lag. The pass must run every frame.
+  makes the sky lag. The pass must run every frame. The main world keeps the
+  `Rgba16Float` image descriptor without CPU pixels, even after a resolution change.
+  At 1024 pixels per side this avoids retaining 48 MiB of zeroes per client.
 - **Our bevy is not stock bevy.** The fork page has the detail; the differences a reader will
   trip over are: the engine runs on web workers with a multi-threaded task pool on web; the
   transparent pass has a second attachment (the focus target) when depth of field is on, and
@@ -25,10 +27,20 @@ than once. Check here before correcting something surprising.
 - **bevy 0.16 ignores `Changed<MeshTag>`** in GPU mesh extraction. A tag that changes on its own
   stays stale in the mesh uniform. After writing the tag, call `set_changed` on the `Mesh3d`
   so the entity re-extracts. The particle system does this every frame.
-- **Nametags are drawn by the system UI scene**, as canvas planes packed into a per-scene
-  atlas, not by the `world_ui` crate. `world_ui`'s nametag path is the fallback when no UI
-  scene provides them. Tags come from player identity, so scene `AvatarShape` NPCs never get
-  one.
+- **Nametags are drawn by the engine**, not by the system UI scene: `crates/avatar/src/nametag`
+  gives each player and scene avatar a tag entity as a child, with one mesh drawn by one shared
+  material in the main pass. The tag's transform is only its owner's name-tag anchor: the vertex
+  shader turns it to the camera, scales it to keep its size on screen and fades it with
+  distance, so its `Aabb` is a cube sized for the far end of its range, not its mesh's bounds.
+  A name that should not show is hidden, never despawned. A tag is a transparent mesh that
+  tests depth, so it is hidden behind walls and is tonemapped and bloomed with the frame. A
+  player's tag comes from their profile. A scene `AvatarShape` avatar shows its `name` (no
+  tag when the scene sets none or a blank one, `NPC` when it starts with `#`), the last four
+  characters of its `id` as the suffix (`#0000` for a shorter id) and the voice bars while
+  `talking` is set; it has its tag while it has a built body, so the tag goes while a new
+  outfit loads. The HUD's preview avatars and a scene entity that only restyles a player get
+  none, and avatar modifier areas hide players' tags only. An avatar that is not visible (its
+  own visibility or a parent's) or is scaled to nothing shows no tag.
 - **The imposter store is multi-realm by design.** The fetch URL carries the realm's about
   URL, and each tile's CRC is derived from the scene set at bake time. A CRC mismatch after a
   publish falls back to an empty imposter on purpose; that is staleness handling, not silent
@@ -62,6 +74,11 @@ than once. Check here before correcting something surprising.
   to declare the entry.
 - **`restricted_actions.proto` is a dead mirror.** The RestrictedActions interface is
   hand-wired JS plus ops, not protobuf-decoded; editing that proto here changes nothing.
+- **A scene built with SDK 7.22.3 has no particles where they burst.** That release writes
+  `PBParticleSystem.bursts` as a repeated field, and the engine reads one message. A burst with a
+  time makes the engine drop the entity's whole `PBParticleSystem`; one without is not seen. This
+  is accepted: such a scene runs without them, and nothing is said of it (`GONE_WITHOUT` in
+  `../scene-runtime/scene_rewrite/src/support.rs`).
 - **Avatar-attach transforms are written back to the scene** every frame, Unity-style:
   rotation player-relative, position an unrotated world-axis delta. The SDK's
   `getWorldTransform` special-cases attach, and scenes in the wild invert Unity's quirk by hand,
@@ -69,6 +86,20 @@ than once. Check here before correcting something surprising.
 - **Scene UI pointer target survives a drag across other nodes.** A held node stays
   `Pressed` and never re-emits `HoverEnter`, so on exit of the current target the engine falls
   back to the highest-stamped node still hovered (`UiHoverTime`) rather than `None`.
+- **A particle's spin rate and billboard roll are read as Euler angles in [0, 360°).** Bevy
+  reads `rotationOverTime`, and a camera-facing particle's `initialRotation`, as Unity's
+  `eulerAngles` does (Z, then X, then Y); other particles start at the `initialRotation`
+  quaternion itself. Camera-facing particles roll by the Z angle of `initialRotation` and, per
+  second, of `rotationOverTime`; other particles spin at its X, Y and Z angles per second,
+  combined into one fixed rate about one fixed axis. So
+  `rotationOverTime: Quaternion.fromEulerDegrees(0, 0, -90)` spins at 270°/s clockwise, not
+  90°/s counter-clockwise, and no billboard roll or spin about a single axis reaches a full
+  turn per second. Those match Unity. A spin about several axes does not: Unity adds each
+  Euler angle over time, and here the combined rate can exceed a full turn per second. An
+  angle within 0.0001 rad below zero, the rounding of no turn about that axis (Z in
+  `fromEulerDegrees(45, 45, 0)`), stays at zero, as `eulerAngles` keeps it. The single-axis
+  reading is parity, not a bug: don't turn the rate into a signed angle without deciding it
+  for both clients.
 
 ## Unity, for comparison
 

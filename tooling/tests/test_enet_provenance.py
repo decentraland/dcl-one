@@ -130,18 +130,20 @@ class OnlineProvenanceTests(unittest.TestCase):
                     workflow.replace("      - 'library/**'\n", ""),
                     workflow.replace("      - 'tooling/tests/**'\n", ""),
                     workflow.replace("      - name: Verify the exact public ENet source pin", "      - if: false\n        name: Verify the exact public ENet source pin"),
-                    workflow.replace("        run: nix develop --command python3 tooling/enet-provenance.py",
-                                     "        continue-on-error: true\n        run: nix develop --command python3 tooling/enet-provenance.py"),
-                    workflow.replace("nix develop --command python3 tooling/enet-provenance.py", "echo skipped"),
+                    workflow.replace("        run: nix develop .#ci --command python3 tooling/enet-provenance.py",
+                                     "        continue-on-error: true\n        run: nix develop .#ci --command python3 tooling/enet-provenance.py"),
+                    workflow.replace("nix develop .#ci --command python3 tooling/enet-provenance.py", "echo skipped"),
                     workflow.replace("  rust:\n", "  native:\n"),
                     workflow.replace("'[\"ubuntu-26.04\"]'", "'[]'"),
-                    workflow.replace('"ubuntu-26.04", "macos-26"', '"macos-26"'),
-                    workflow.replace(" || '[\"ubuntu-26.04\"]') }}", "\n          || '[\"macos-26\"]') }}"),
-                    workflow.replace("    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}\n", ""),
-                    workflow.replace("    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}\n", "    if: ${{ success() }}\n"),
-                    workflow.replace("    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}\n", "    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}\n    continue-on-error: true\n"),
+                    workflow.replace('"ubuntu-26.04", "macos-15"', '"macos-15"'),
+                    workflow.replace(" && '[\"ubuntu-26.04\"]' || ", "\n          && '[\"macos-15\"]' || "),
+                    workflow.replace("    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}\n", ""),
+                    workflow.replace("    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}\n", "    if: ${{ success() }}\n"),
+                    workflow.replace("    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}\n", "    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}\n    continue-on-error: true\n"),
                     # The skip must stay tied to the plan's comparison, never an unconditional or looser one.
-                    workflow.replace("    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}\n", "    if: ${{ !cancelled() && false }}\n")]
+                    workflow.replace("    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}\n", "    if: ${{ !cancelled() && false }}\n"),
+                    # Without a plan the outputs are empty: the job must run then.
+                    workflow.replace("needs.changes.outputs.rust != 'false' }}", "needs.changes.outputs.rust == 'true' }}")]
         for bad in mutations:
             # Every mutation must actually change the workflow, or the test would prove nothing.
             self.assertNotEqual(bad, workflow)

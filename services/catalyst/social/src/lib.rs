@@ -7,20 +7,30 @@
 //! `communities` (social-api REST), `rpc` (the friends/presence/voice
 //! WebSocket), `messaging` (the old gatekeeper's MLS delivery service, on
 //! its own state), `notifications`, `badges`, `media`
-//! (autotranslate) and `profile_images`; domain readers share the default outbound
+//! (autotranslate), `profile_images` and `segment_webhooks` (the
+//! events-notifier's Segment routes); domain readers share the default outbound
 //! client, SQL pool and blob store. Configured AI compliance, analytics and
 //! referral Slack each lazily retain one Outbound provider profile with its
-//! own HTTP transport pools; no profile is built per request. Optional legacy
-//! SQS/SNS transports use the official AWS SDK clients
-//! inside the existing job lifecycle (`legacy_events`). The
+//! own HTTP transport pools; no profile is built per request. The
 //! LiveKit gatekeeper itself is `comms::gatekeeper`; its state is the RPC's
 //! voice runtime and the communities' voice eviction. [`router`] composes
 //! them the way the old gateway's location table did, behind the [`writes`]
 //! switch.
 
+// Production routes go through `shared::routing` (social/clippy.toml); test routers may use axum's.
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "test routers may use axum's routing"
+    )
+)]
+
 // The crates this one builds on, under their module names (AGENTS.md).
 pub(crate) use catalyst_chain_index as chain_index;
 use catalyst_comms as comms;
+pub(crate) use catalyst_config::config;
 pub(crate) use catalyst_content as content;
 #[cfg(test)]
 pub(crate) use catalyst_db as db;
@@ -38,19 +48,24 @@ use axum::Router;
 
 pub mod analytics;
 pub mod badges;
+mod casts;
 pub mod chat;
 pub mod comms_directory;
 pub mod communities;
 
-pub mod legacy_events;
 pub mod media;
 pub mod messaging;
+mod metrics;
 mod mls;
 pub mod notifications;
 pub mod profile_images;
+pub mod request_auth;
+pub use metrics::FAMILIES as SERVICE_FAMILIES;
 pub mod rpc;
-#[cfg(test)]
-mod test_fixtures;
+pub mod segment_webhooks;
+#[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, reason = "test support")]
+pub mod test_fixtures;
 pub mod writes;
 
 pub use crate::shared::identity::{
@@ -58,7 +73,7 @@ pub use crate::shared::identity::{
     CommunityPermission, CommunityRole, CommunityStanding, PermissionDecision,
 };
 
-/// The eight social states `serve` builds; [`router`] owns their routes
+/// The nine social states `serve` builds; [`router`] owns their routes
 /// but the MLS delivery service's, which `serve` mounts under
 /// `/comms-gatekeeper` with [`messaging::router`].
 pub struct States {
@@ -70,6 +85,7 @@ pub struct States {
     pub media: media::SharedState,
     pub profile_images: profile_images::SharedState,
     pub rpc: Arc<rpc::State>,
+    pub segment_webhooks: segment_webhooks::SharedState,
 }
 
 /// The social API host's unmatched paths and preflights apply to its entire
@@ -81,16 +97,16 @@ pub fn social_api_gateway(router: Router) -> Router {
 pub fn social_api_gateway_with_limit(router: Router, max_body_bytes: usize) -> Router {
     // Wrap the complete method router: Axum adds Allow after each individual
     // route's layers, whereas source allowedMethods and CORS surround routing.
-    let router = router.fallback(|| async {
+    let router = router.fallback(shared::routing::erase(|| async {
         use axum::response::IntoResponse;
         let mut response = (axum::http::StatusCode::NOT_FOUND, "Not found").into_response();
         response
             .extensions_mut()
             .insert(communities::http::SocialApiNotFound);
         response
-    });
+    }));
     Router::new()
-        .fallback_service(router)
+        .fallback_service(dcl_metrics::http::component(router, "social"))
         .layer(axum::middleware::from_fn(
             communities::http::social_api_methods,
         ))
@@ -105,6 +121,38 @@ pub fn social_api_gateway_with_limit(router: Router, max_body_bytes: usize) -> R
         .layer(axum::middleware::map_response(
             communities::cors::content_type_options,
         ))
+}
+
+/// The social-api host's routes: the communities routes and the HTTP twins of
+/// the social RPC procedures (`rpc::http`).
+fn social_api_routes(
+    communities: &communities::SharedState,
+    rpc: &Arc<rpc::State>,
+    writes_enabled: bool,
+) -> Router {
+    writes::guard(communities::router(communities.clone()), writes_enabled).merge(writes::guard(
+        rpc::http::router(rpc.clone()),
+        writes_enabled,
+    ))
+}
+
+/// What [`router`] nests at `/social-api`: the host's routes, its OpenAPI
+/// document and the gateway's middleware. It mounts no probe of its own: the
+/// node's root `/health` reports the social RPC's readiness (`social-rpc`).
+pub(crate) fn social_api_host(
+    communities: &communities::SharedState,
+    rpc: &Arc<rpc::State>,
+    writes_enabled: bool,
+) -> Router {
+    social_api_gateway_with_limit(
+        social_api_routes(communities, rpc, writes_enabled).route(
+            "/openapi.json",
+            shared::routing::get(|| async {
+                crate::shared::openapi::document(crate::shared::openapi::COMMUNITIES)
+            }),
+        ),
+        communities.settings.http_max_request_body_bytes,
+    )
 }
 
 /// The old gateway's location table for the social bundle
@@ -131,33 +179,24 @@ pub fn social_api_gateway_with_limit(router: Router, max_body_bytes: usize) -> R
 /// [`writes::guard`] with the process's `SOCIAL_WRITES_ENABLED`.
 pub fn router(states: &States, writes_enabled: bool) -> Router {
     let guard = |r: Router| writes::guard(r, writes_enabled);
-    // The social-api host: the communities routes and the HTTP twins of the
-    // social RPC procedures (`rpc::http`).
-    let social_api = || {
-        guard(communities::router(states.communities.clone()))
-            .merge(guard(rpc::http::router(states.rpc.clone())))
-    };
     Router::new()
-        .merge(social_api().layer(axum::middleware::from_fn(rpc::http::instrument_metrics)))
+        .merge(
+            social_api_routes(&states.communities, &states.rpc, writes_enabled)
+                .layer(axum::middleware::from_fn(rpc::http::instrument_metrics)),
+        )
         .nest(
             "/social-api",
-            social_api_gateway_with_limit(
-                social_api()
-                    .route(
-                        "/openapi.json",
-                        axum::routing::get(|| async {
-                            crate::shared::openapi::document(crate::shared::openapi::COMMUNITIES)
-                        }),
-                    )
-                    .merge(communities::health_router()),
-                states.communities.settings.http_max_request_body_bytes,
-            ),
+            social_api_host(&states.communities, &states.rpc, writes_enabled),
         )
         .nest(
             "/notifications",
             guard(notifications::router(states.notifications.clone())),
         )
         .nest("/badges", guard(badges::router(states.badges.clone())))
+        .nest(
+            "/events-notifier",
+            guard(segment_webhooks::router(states.segment_webhooks.clone())),
+        )
         .merge(guard(media::router(states.media.clone())))
         .nest(
             "/autotranslate-server",
@@ -169,4 +208,28 @@ pub fn router(states: &States, writes_enabled: bool) -> Router {
             guard(profile_images::router(states.profile_images.clone())),
         )
         .merge(guard(rpc::router(states.rpc.clone())))
+}
+
+/// Production routes stay on `shared::routing` (see `shared::routing::guard`).
+#[cfg(test)]
+#[test]
+fn production_routes_use_shared_routing() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let found = crate::shared::routing::guard::direct_axum_routes(&src);
+    assert!(
+        found.is_empty(),
+        "use crate::shared::routing instead of axum's method routers at {found:?}"
+    );
+}
+
+/// Production spawns stay on `shared::task` (see `shared::routing::guard`).
+#[cfg(test)]
+#[test]
+fn production_spawns_use_shared_task() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let found = crate::shared::routing::guard::direct_tokio_spawns(&src);
+    assert!(
+        found.is_empty(),
+        "use crate::shared::task instead of tokio::spawn at {found:?}"
+    );
 }

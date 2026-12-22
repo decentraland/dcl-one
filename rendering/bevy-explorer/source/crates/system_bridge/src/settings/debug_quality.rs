@@ -1,4 +1,4 @@
-use super::{AppConfig, Settings};
+use super::{step_number, AppConfig, SettingInfo, Settings};
 use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
@@ -10,30 +10,35 @@ const GROUPS: &[(&str, &str)] = &[
     ("Gameplay", "Gameplay settings"),
     ("Controls", "Control settings"),
     ("Audio", "Audio settings"),
+    ("Chat", "Chat settings"),
 ];
 
-// Settings use whole steps (including tenths and twentieths). Convert the step count
-// to HTML's f64 numbers without widening a binary f32 approximation of e.g. 0.05.
-fn panel_number(value: f32, step: f32) -> f64 {
-    f64::from((value / step).round()) / f64::from(step.recip())
-}
+pub(super) struct DebugQualityPlugin;
 
-pub(super) fn register(app: &mut App, settings: &Settings) {
-    app.add_console_command::<QualityCommand, _>(quality);
-    for &(category, title) in GROUPS {
-        register_group(app, settings, category, title);
+impl Plugin for DebugQualityPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_console_command::<QualityCommand, _>(quality);
+        let settings: Vec<_> = app
+            .world()
+            .resource::<Settings>()
+            .settings
+            .iter()
+            .map(|setting| (setting.info.clone(), setting.runtime_choices))
+            .collect();
+        for &(category, title) in GROUPS {
+            register_group(app, &settings, category, title);
+        }
     }
 }
 
-fn register_group(app: &mut App, settings: &Settings, category: &str, title: &str) {
+fn register_group(app: &mut App, settings: &[(SettingInfo, bool)], category: &str, title: &str) {
     let rows: Vec<_> = settings
-        .settings
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.info.category == category)
+        .filter(|(_, (s, _))| s.category == category)
         .map(|(i, s)| {
             (
-                &s.info,
+                s,
                 i.to_string(),
                 format!("/debug_settings {category} {i} {{value}}"),
             )
@@ -41,14 +46,14 @@ fn register_group(app: &mut App, settings: &Settings, category: &str, title: &st
         .collect();
     let variant_indices: Vec<_> = (0..rows
         .iter()
-        .map(|(s, _, _)| s.named_variants.len())
+        .map(|((s, _), _, _)| s.named_variants.len())
         .max()
         .unwrap_or(0))
         .map(|n| n.to_string())
         .collect();
     let variants: Vec<Vec<_>> = rows
         .iter()
-        .map(|(s, _, _)| {
+        .map(|((s, _), _, _)| {
             s.named_variants
                 .iter()
                 .zip(&variant_indices)
@@ -59,25 +64,45 @@ fn register_group(app: &mut App, settings: &Settings, category: &str, title: &st
     let inputs: Vec<_> = rows
         .iter()
         .zip(&variants)
-        .map(|((s, field, command), options)| DebugInput {
-            label: &s.name,
-            field,
-            command,
-            kind: if options.is_empty() {
-                DebugInputKind::Number {
-                    min: panel_number(s.min_value, s.step_size),
-                    max: panel_number(s.max_value, s.step_size),
-                    step: panel_number(s.step_size, s.step_size),
-                }
-            } else {
-                DebugInputKind::Select(options)
+        .map(
+            |(((s, runtime_choices), field, command), options)| DebugInput {
+                label: &s.name,
+                field,
+                command,
+                // a select is fixed here, so choices that change at runtime are set by index; the
+                // command checks it against the live range
+                kind: if *runtime_choices {
+                    DebugInputKind::Number {
+                        min: 0.0,
+                        max: f64::from(u16::MAX),
+                        step: 1.0,
+                    }
+                } else if options.is_empty() {
+                    DebugInputKind::Number {
+                        min: step_number(s.min_value, s.step_size),
+                        max: step_number(s.max_value, s.step_size),
+                        step: step_number(s.step_size, s.step_size),
+                    }
+                } else {
+                    DebugInputKind::Select(options)
+                },
             },
-        })
+        )
+        .collect();
+    // choices that change at runtime are listed beside their by-index input
+    let choice_fields: Vec<_> = rows
+        .iter()
+        .filter(|((_, runtime_choices), _, _)| *runtime_choices)
+        .map(|((s, _), field, _)| (format!("{} choices", s.name), format!("{field}:choices")))
+        .collect();
+    let fields: Vec<_> = choice_fields
+        .iter()
+        .map(|(label, field)| (label.as_str(), field.as_str()))
         .collect();
     app.add_debug_section(DebugSection {
         title,
         query: &format!("/debug_settings {category}"),
-        fields: &[],
+        fields: &fields,
         actions: &[],
         inputs: &inputs,
     });
@@ -129,18 +154,28 @@ fn quality(
             Err(error) => input.reply_failed(error.to_string()),
         }
     } else {
-        let values: Map<_, _> = settings
+        let mut values = Map::new();
+        for (i, s) in settings
             .settings
             .iter()
             .enumerate()
             .filter(|(_, s)| s.info.category == cmd.category)
-            .map(|(i, s)| {
-                (
-                    i.to_string(),
-                    Value::from(panel_number(s.info.value, s.info.step_size)),
-                )
-            })
-            .collect();
+        {
+            values.insert(
+                i.to_string(),
+                Value::from(step_number(s.info.value, s.info.step_size)),
+            );
+            if s.runtime_choices {
+                let choices: Vec<_> = s
+                    .info
+                    .named_variants
+                    .iter()
+                    .enumerate()
+                    .map(|(index, variant)| format!("{index}: {}", variant.name))
+                    .collect();
+                values.insert(format!("{i}:choices"), Value::from(choices.join(", ")));
+            }
+        }
         input.reply_ok(Value::Object(values).to_string());
     }
 }
@@ -148,20 +183,23 @@ fn quality(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::player_settings::WalkSpeedSetting;
+    use crate::settings::SettingCategory;
 
     #[test]
-    fn gameplay_numbers_use_the_player_settings_decimal_steps() {
-        let mut config = AppConfig::default();
-        config.player_settings.walk_speed = 1.3;
-        let mut settings = Settings {
-            settings: Vec::new(),
-        };
-        settings.add_int_setting::<WalkSpeedSetting>(&config);
-        let info = &settings.settings[0].info;
-        assert_eq!(panel_number(info.value, info.step_size), 1.3);
-        assert_eq!(panel_number(info.min_value, info.step_size), 0.1);
-        assert_eq!(panel_number(1.9, 0.05), 1.9);
-        assert_eq!(panel_number(0.05, 0.05), 0.05);
+    fn every_setting_category_has_a_panel_group() {
+        for category in [
+            SettingCategory::Gameplay,
+            SettingCategory::Graphics,
+            SettingCategory::Audio,
+            SettingCategory::Chat,
+            SettingCategory::Performance,
+            SettingCategory::Controls,
+        ] {
+            let name = category.to_string();
+            assert!(
+                GROUPS.iter().any(|(group, _)| *group == name),
+                "{name} settings have no debug panel group"
+            );
+        }
     }
 }

@@ -1,0 +1,249 @@
+/* The Remove Unused Assets modal follows the Creator Hub modal pattern of the design, which the
+   shared `Modal--glow` panel and `ModalTitleBar` give it (Modal.css). */
+
+.CleanAssetsModal.Modal {
+  width: 900px;
+  max-width: calc(100vw - 32px);
+}
+
+.CleanAssetsModal .ModalTitleBar {
+  height: 64px;
+}
+
+/* Body */
+
+.CleanAssets {
+  display: flex;
+  flex-flow: row nowrap;
+  gap: 32px;
+  height: 444px;
+  padding: 48px 32px;
+}
+
+.CleanAssets .Divider {
+  flex-shrink: 0;
+  width: 1px;
+  background: var(--white-10);
+}
+
+/* Left column: intro and the warning alerts */
+
+.CleanAssets .LeftPanel {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: var(--s-4);
+  width: 250px;
+  overflow: auto;
+}
+
+.CleanAssets .LeftPanel p {
+  margin: 0;
+}
+
+.CleanAssets .LeftPanel .Intro {
+  color: var(--palette-neutral-gray3);
+  font-size: 13px;
+  line-height: normal;
+}
+
+/* Right column: the file list, the status views and the actions */
+
+.CleanAssets .RightPanel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--s-4);
+  min-width: 0;
+}
+
+.CleanAssets .RightPanel .Status {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-4);
+  padding: 0 var(--s-4);
+  text-align: center;
+}
+
+.CleanAssets .RightPanel .Status p {
+  margin: 0;
+}
+
+.CleanAssets .RightPanel .StatusTitle {
+  color: var(--palette-neutral-softWhite);
+  font-size: var(--type-h5-semi-size);
+  font-weight: var(--type-h5-semi-weight);
+  line-height: 1.25;
+}
+
+.CleanAssets .RightPanel .StatusText {
+  color: var(--palette-neutral-gray3);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.CleanAssets .RightPanel .EmptyIcon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 80px;
+  height: 80px;
+  border-radius: 50%;
+  background: var(--white-10);
+  color: var(--palette-neutral-gray3);
+}
+
+.CleanAssets .RightPanel .EmptyIcon svg {
+  width: 48px;
+  height: 48px;
+}
+
+/* Summary bar */
+
+.CleanAssets .RightPanel .stats {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--s-4);
+  padding: var(--s-2) var(--s-4);
+  border-radius: var(--r-pill);
+  background: var(--palette-whiteTransparent-faint);
+  white-space: nowrap;
+}
+
+.CleanAssets .RightPanel .stats p {
+  margin: 0;
+  color: var(--palette-neutral-gray3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.CleanAssets .RightPanel .stats .FilesCounter {
+  color: var(--palette-neutral-softWhite);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.CleanAssets .RightPanel .stats .ReducedSize {
+  color: var(--palette-neutral-softWhite);
+}
+
+/* The design's small outline checkbox: a 16px box with a 1.5px Transparencies/White 40 border,
+   filled with the brand colour when checked. */
+
+.CleanAssets .RightPanel .checkbox {
+  flex-grow: 0;
+}
+
+.CleanAssets .RightPanel .checkbox .InputContainer {
+  min-height: 0;
+}
+
+.CleanAssets .RightPanel .checkbox .InputContainer input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border-width: var(--borderWidth-strong);
+  border-radius: 4px;
+}
+
+.CleanAssets .RightPanel .checkbox .InputContainer input[type="checkbox"]:checked::before {
+  inset: 0;
+  margin: auto;
+  width: 10px;
+  height: 8px;
+  mask-size: 10px 8px;
+}
+
+.CleanAssets .RightPanel .checkbox .InputContainer input[type="checkbox"]:indeterminate::before {
+  inset: 0;
+  margin: auto;
+  width: 8px;
+  height: 2px;
+}
+
+/* File list (asset-row) */
+
+.CleanAssets .RightPanel .FileList {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.CleanAssets .RightPanel .FileList .FileItem {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--shape-borderRadiusMedium);
+  color: var(--palette-neutral-gray3);
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.CleanAssets .RightPanel .FileList .FileItem:hover {
+  background: var(--hover-row);
+}
+
+.CleanAssets .RightPanel .FileList .FileItem .checkbox {
+  margin-top: 1px;
+}
+
+.CleanAssets .RightPanel .FileList .FileItem .path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.CleanAssets .RightPanel .FileList .FileItem.selected .path {
+  color: var(--palette-neutral-softWhite);
+}
+
+.CleanAssets .RightPanel .FileList .FileItem .size {
+  flex-shrink: 0;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.CleanAssets .RightPanel .FileList .FileItem .Unused,
+.CleanAssets .RightPanel .FileList .FileItem .InUse {
+  display: flex;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.CleanAssets .RightPanel .FileList .FileItem .Unused svg {
+  width: 16px;
+  height: 16px;
+  fill: var(--palette-neutral-softWhite);
+  opacity: 0.4;
+}
+
+.CleanAssets .RightPanel .FileList .FileItem.selected .Unused svg {
+  opacity: 1;
+}
+
+.CleanAssets .RightPanel .FileList .FileItem .InUse svg {
+  width: 16px;
+  height: 16px;
+  color: var(--warning-main);
+}
+
+/* Actions: the shared `ModalActions` pair */
+
+.CleanAssets .RightPanel .footer {
+  padding-top: var(--s-4);
+}
+
+/* In-use confirmation (ch-modal without title bar, two buttons), over a darker backdrop */
+
+.CleanAssetsConfirmOverlay.ModalOverlay {
+  background-color: rgba(0, 0, 0, 0.9);
+}

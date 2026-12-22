@@ -117,6 +117,25 @@ impl HashV1Writer {
     }
 }
 
+/// [`hash_bytes`] (the CIDv0: SHA-256 of the whole byte string) over content
+/// that arrives in pieces.
+#[derive(Default)]
+pub struct HashV0Writer(Sha256);
+
+impl HashV0Writer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    pub fn finish(self) -> String {
+        cid_v0_to_string(&self.0.finalize())
+    }
+}
+
 fn balanced_reduce(nodes: Vec<TreeNode>) -> TreeNode {
     balanced_reduce_with(nodes, build_interior_node)
 }
@@ -191,6 +210,18 @@ pub fn is_canonical_cid(s: &str) -> bool {
     cidv0 || cidv1
 }
 
+/// The raw-leaf CIDv1 whose digest is `hex`, a lowercase SHA-256 hex key (worlds' legacy
+/// thumbnail keys). It names the same bytes only for a blob of at most one chunk.
+pub fn raw_cid_v1_from_sha256_hex(hex: &str) -> Option<String> {
+    if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let digest: Vec<u8> = (0..32)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok())
+        .collect::<Option<_>>()?;
+    Some(cid_v1_to_string(0x55, &digest))
+}
+
 pub fn verify_hash(data: &[u8], expected: &str) -> bool {
     if !is_canonical_cid(expected) {
         return false;
@@ -207,6 +238,37 @@ pub fn verify_hash(data: &[u8], expected: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sha256_hex_maps_to_the_raw_leaf_cid_of_a_one_chunk_blob() {
+        let data = b"thumbnail bytes";
+        let hex: String = Sha256::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(raw_cid_v1_from_sha256_hex(&hex), Some(hash_bytes_v1(data)));
+        let upper = hex.to_uppercase();
+        let bad_char = format!("{}g", &hex[..63]);
+        for bad in [&hex[..63], &upper, &bad_char, ""] {
+            assert_eq!(raw_cid_v1_from_sha256_hex(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_streaming_cid_v0_matches_the_whole_buffer() {
+        let data: Vec<u8> = (0..CHUNK_SIZE * 2 + 7)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        for len in [0, 1, CHUNK_SIZE, CHUNK_SIZE + 1, data.len()] {
+            for piece in [1000, CHUNK_SIZE] {
+                let mut w = HashV0Writer::new();
+                for part in data[..len].chunks(piece) {
+                    w.update(part);
+                }
+                assert_eq!(w.finish(), hash_bytes(&data[..len]), "{len} in {piece}");
+            }
+        }
+    }
 
     fn streamed(data: &[u8], piece: usize) -> String {
         let mut w = HashV1Writer::new();
@@ -236,7 +298,7 @@ mod tests {
         ];
 
         for size in sizes {
-            let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            let data: Vec<u8> = (0..size).map(|i| u8::try_from(i % 251).unwrap()).collect();
             let want = hash_bytes_v1(&data);
 
             for piece in [1usize, 7, 4096, CHUNK_SIZE - 1, CHUNK_SIZE, CHUNK_SIZE + 5] {
@@ -276,7 +338,8 @@ mod tests {
 
     #[test]
     fn cidv0_unixfs_matches_ipfs_add_for_chunked_files() {
-        let pattern = |n: usize| -> Vec<u8> { (0..n).map(|i| (i % 251) as u8).collect() };
+        let pattern =
+            |n: usize| -> Vec<u8> { (0..n).map(|i| u8::try_from(i % 251).unwrap()).collect() };
         assert_eq!(
             hash_bytes_v0_unixfs(&pattern(CHUNK_SIZE + 1)),
             "QmUSjGawaz4ptvREcMKSMJneWCa5j8dAz2wSAAvHtW2rnB"
@@ -393,7 +456,7 @@ mod multilevel_tests {
     #[test]
     fn cidv1_multi_level_dag_golden() {
         let n = 175 * CHUNK_SIZE + 7;
-        let data: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
+        let data: Vec<u8> = (0..n).map(|i| u8::try_from(i % 251).unwrap()).collect();
         let hash = hash_bytes_v1(&data);
         assert!(
             hash.starts_with("bafy"),

@@ -6,7 +6,9 @@
 //!   also sees MANA as the second option;
 //! - LAND, estates, rentals and every secondary sale, NAME resales and a
 //!   creator reselling a token already minted included: MANA only, with
-//!   wallet/network guidance for a session without a web3 wallet.
+//!   wallet/network guidance for a session that can't pay it itself: signed
+//!   out, or a web2 account off Polygon or on a route the relay doesn't take
+//!   (a legacy order, a rental).
 //!
 //! The input is [`Authoritative`], which only [`Authoritative::derive`] builds,
 //! from indexed or mirrored records and a decoded offer. There is no field
@@ -23,10 +25,10 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use super::types::{
-    AssetId, AssetKind, ChainId, ContractRef, ContractRole, CustomEffect, EvmAddress, ExternalCall,
-    ItemKind, ItemRecord, Lookup, ManaUsdRate, ManaWei, Offer, PaymentMethod, SaleKind, Session,
-    SettlementCall, SettlementGroupKey, SettlementOperation, SignedTrade, TokenRecord, TokenRef,
-    TradeAsset, TradeAssetType, TradeCoupon, UsdCents,
+    AssetId, AssetKind, ChainId, ContractRef, ContractRole, CreditSizing, CustomEffect, EvmAddress,
+    ExternalCall, ItemKind, ItemRecord, Lookup, ManaUsdRate, ManaWei, Offer, PaymentMethod,
+    SaleKind, Session, SettlementCall, SettlementGroupKey, SettlementOperation, SignedTrade,
+    TokenRecord, TokenRef, TradeAsset, TradeAssetType, TradeCoupon, UsdCents,
 };
 
 /// Upstream `MAX_LINES_PER_GROUP` (credits-server `authorize-usd-credit-batch.ts`).
@@ -112,6 +114,25 @@ pub enum Refusal {
     NegativeDebit { debit: UsdCents },
     #[error("a credit of {value} exceeds its group's bound of {cap}")]
     CreditValueTooLarge { value: ManaWei, cap: ManaWei },
+    #[error(
+        "a Credits part of {leg} for {asset} must be above zero and below its quote of {quoted}"
+    )]
+    PartialCreditOutOfRange {
+        asset: AssetId,
+        leg: UsdCents,
+        quoted: UsdCents,
+    },
+    #[error("a Credits part cannot pay for {asset}: {detail}")]
+    PartialCreditUnavailable {
+        asset: AssetId,
+        detail: &'static str,
+    },
+    #[error(
+        "at the marketplace's feed the group needs {need}, above the {reference} its quote allows; not signed"
+    )]
+    SettlementNeedAboveReference { need: ManaWei, reference: ManaWei },
+    #[error("{venue:?} is not a known marketplace of its chain")]
+    UnlistedMarketplace { venue: ContractRef },
 }
 
 /// Everything one purchase line is judged on. Each field comes from an
@@ -425,8 +446,9 @@ pub enum Reason {
     UnsupportedCombination,
 }
 
-/// For a session without a web3 wallet on a MANA-only purchase: which network
-/// to fund and whether native gas is needed. It never suggests credits.
+/// For a session that can't pay a MANA-only purchase itself (signed out, or a
+/// web2 account off Polygon or on a route the relay doesn't take): which
+/// network to fund and whether native gas is needed. It never suggests credits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WalletGuidance {
@@ -486,19 +508,33 @@ fn restrictions(kind: AssetKind, sale: SaleKind, chain_id: ChainId, bundle: bool
     reasons
 }
 
-fn present(restricted: Vec<Reason>, session: Session, mana_chain: ChainId) -> Eligibility {
+/// `relayed`: whether the line's MANA settles through a call an in-app signer's relayed
+/// meta-transaction makes (a trade's `accept`, a store's `buy`). The clients send a legacy
+/// `executeOrder` or a rental from the buyer's own wallet, not through the relay, so only a
+/// web3 wallet pays its MANA, and with gas wherever it settles.
+fn present(
+    restricted: Vec<Reason>,
+    session: Session,
+    mana_chain: ChainId,
+    relayed: bool,
+) -> Eligibility {
     use PaymentMethod::{Credits, Mana};
     if restricted.is_empty() {
-        let (allowed, reasons) = match session {
-            Session::Web3 { .. } => (
+        // MANA second wherever the session can pay it ([`Session::pays_mana_on`]):
+        // a web3 wallet, or a web2 account on a gasless (Polygon) settlement.
+        let (allowed, reasons) = if session.pays_mana_on(mana_chain) {
+            (
                 vec![Credits, Mana],
                 vec![Reason::CreditsFirst, Reason::ManaSecond],
-            ),
-            Session::Web2 { .. } => (vec![Credits], vec![Reason::CreditsFirst]),
-            Session::SignedOut => (
+            )
+        } else if matches!(session, Session::SignedOut) {
+            (
                 vec![Credits],
                 vec![Reason::CreditsFirst, Reason::SignInForCredits],
-            ),
+            )
+        } else {
+            // a web2 account where MANA needs gas its in-app signer lacks
+            (vec![Credits], vec![Reason::CreditsFirst])
         };
         return Eligibility {
             allowed,
@@ -507,19 +543,20 @@ fn present(restricted: Vec<Reason>, session: Session, mana_chain: ChainId) -> El
             guidance: None,
         };
     }
-    let guidance = match session {
-        Session::Web3 { .. } => None,
-        Session::Web2 { account } => Some(WalletGuidance {
-            chain_id: mana_chain,
-            native_gas_required: mana_chain.native_gas_required(),
-            account: Some(account),
-        }),
-        Session::SignedOut => Some(WalletGuidance {
-            chain_id: mana_chain,
-            native_gas_required: mana_chain.native_gas_required(),
-            account: None,
-        }),
+    // a MANA-only line asks for a wallet only where the session can't pay MANA: a web3 wallet pays
+    // anywhere, a web2 account on a gasless (Polygon) settlement through the relay, as above, when
+    // the line settles through a relayed call
+    let pays = session.has_wallet() || (relayed && session.pays_mana_on(mana_chain));
+    let account = match session {
+        Session::Web2 { account } => Some(account),
+        Session::Web3 { .. } | Session::SignedOut => None,
     };
+    // the buyer's own transaction (a route that isn't relayed) needs gas wherever it settles
+    let guidance = (!pays).then(|| WalletGuidance {
+        chain_id: mana_chain,
+        native_gas_required: mana_chain.native_gas_required() || !relayed,
+        account,
+    });
     Eligibility {
         allowed: vec![Mana],
         default: Some(Mana),
@@ -538,15 +575,26 @@ fn allowed_methods(allowed: &[PaymentMethod]) -> String {
     }
 }
 
+/// Whether a line's Credits may leave a MANA remainder (Credits and MANA
+/// together): the rule allows MANA on it, and the session is a web3 wallet. A
+/// web2 account the rule lets pay MANA pays it alone; together stays a web3
+/// wallet's, as its clients follow the wallet's account changes, which an
+/// in-app signer doesn't report.
+fn mana_remainder_allowed(line: &Authoritative) -> bool {
+    line.session.has_wallet() && eligibility(line).allows(PaymentMethod::Mana)
+}
+
 /// THE rule: which payment methods a line offers, in presentation order.
 pub fn eligibility(line: &Authoritative) -> Eligibility {
     let mana_chain = line
         .venue(PaymentMethod::Mana)
         .map_or(line.asset.chain_id, |venue| venue.chain_id);
+    let relayed = !matches!(line.offer, Offer::LegacyOrder { .. } | Offer::Rental { .. });
     present(
         restrictions(line.kind, line.sale, line.asset.chain_id, line.bundle),
         line.session,
         mana_chain,
+        relayed,
     )
 }
 
@@ -570,8 +618,18 @@ pub fn guard_method(line: &Authoritative, method: PaymentMethod) -> Result<(), R
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "method", rename_all = "camelCase")]
 pub enum Quote {
-    Credits { quoted: UsdCents },
-    Mana { amount: ManaWei },
+    Credits {
+        quoted: UsdCents,
+    },
+    Mana {
+        amount: ManaWei,
+        /// A USD-pegged trade's price in cents, the very cents its credits
+        /// quote is (its signed USD amount, rounded up, then its coupon): the
+        /// USD price a buyer paying MANA confirms, so a wallet's signer can
+        /// hold the trade it signs to it. None for a price set in MANA.
+        #[serde(rename = "usdCents", skip_serializing_if = "Option::is_none")]
+        usd_cents: Option<UsdCents>,
+    },
 }
 
 /// The price an offer's source sets, in the unit it sets it.
@@ -579,6 +637,13 @@ enum OfferPrice {
     /// USD wei (1e18 = $1): a USD-pegged trade.
     Usd(alloy_primitives::U256),
     Mana(ManaWei),
+}
+
+/// Whether [`quote`] prices the offer in USD and converts it to MANA at the
+/// rate: a USD-pegged trade, which the marketplace converts at its own feed
+/// in the block that settles it.
+pub fn priced_in_usd(offer: &Offer) -> bool {
+    matches!(offer_price(offer), Ok((OfferPrice::Usd(_), _)))
 }
 
 fn offer_price(offer: &Offer) -> Result<(OfferPrice, Option<u32>), Refusal> {
@@ -614,7 +679,15 @@ pub fn quote(
     guard_method(line, method)?;
     match method {
         PaymentMethod::Credits => credits_quote(line, rate).map(|quoted| Quote::Credits { quoted }),
-        PaymentMethod::Mana => mana_quote(line, rate).map(|amount| Quote::Mana { amount }),
+        PaymentMethod::Mana => {
+            let amount = mana_quote(line, rate)?;
+            let usd_cents = if prices_in_usd(line) {
+                credits_quote(line, rate).ok()
+            } else {
+                None
+            };
+            Ok(Quote::Mana { amount, usd_cents })
+        }
     }
 }
 
@@ -645,16 +718,248 @@ fn credits_quote(line: &Authoritative, rate: Option<&ManaUsdRate>) -> Result<Usd
     }
 }
 
+/// Whether the line's price is set in USD (a USD-pegged trade), which the
+/// marketplace converts to MANA at its own feed when the trade settles.
+pub fn prices_in_usd(line: &Authoritative) -> bool {
+    priced_in_usd(&line.offer)
+}
+
+/// The most a credit for `lines` may sign, from the lines alone: the one
+/// function both the sizing and [`guard_group_credit_spend`] use.
+///
+/// The reference cap is the group's quoted cents at the quote rate, buffered
+/// and with headroom: the bound before a settlement rate existed. Without a
+/// settlement rate it is the cap.
+///
+/// With one (the group holds a USD-pegged line), the group's need is summed
+/// in MANA, so no cents total is converted back at a single rate: each
+/// USD-pegged line is its USD amount after its coupon (the contract's
+/// `price - floor(price * discount / 1e6)`) converted at the settlement
+/// rate, flooring, which is the order and rounding the marketplace uses; the
+/// MANA-priced lines keep their quoted cents at the quote rate, converted
+/// together. A need above the reference cap is refused
+/// ([`Refusal::SettlementNeedAboveReference`]): no credit is signed that is
+/// already short when the feed is read, and none is signed above the
+/// reference. Otherwise the cap is the need buffered and with headroom, no
+/// higher than the reference cap. The reference cap never uses the
+/// settlement rate, so the guard bounds the signed value independently of
+/// the feed. Neither bound promises the later spend fits: a feed that moves
+/// during the credit's life is covered by what is left of the margin, if
+/// anything.
+pub fn credit_cap(lines: &[Authoritative], sizing: &CreditSizing) -> Result<ManaWei, Refusal> {
+    let Some(asset) = lines.first().map(|line| line.asset) else {
+        return Err(Refusal::EmptyGroup);
+    };
+    let overflow = Refusal::AmountOverflow { asset };
+    let quote_rate = sizing.rate();
+    let mut quoted = UsdCents::ZERO;
+    for line in lines {
+        let cents = credits_quote(line, Some(&quote_rate))?;
+        quoted = quoted
+            .checked_add(cents)
+            .ok_or(Refusal::AmountOverflow { asset: line.asset })?;
+    }
+    let reference = sizing.cap(quoted).ok_or(overflow.clone())?;
+    let Some(settlement_rate) = sizing.settlement_rate() else {
+        return Ok(reference);
+    };
+    let mut usd_pegged = ManaWei::ZERO;
+    let mut mana_priced_cents = UsdCents::ZERO;
+    for line in lines {
+        match offer_price(&line.offer)? {
+            (OfferPrice::Usd(usd_wei), discount) => {
+                let mana = usd_pegged_settlement(usd_wei, discount, settlement_rate)
+                    .ok_or(Refusal::AmountOverflow { asset: line.asset })?;
+                if mana.is_zero() {
+                    return Err(Refusal::NonPositiveQuote { asset: line.asset });
+                }
+                usd_pegged = usd_pegged
+                    .checked_add(mana)
+                    .ok_or(Refusal::AmountOverflow { asset: line.asset })?;
+            }
+            (OfferPrice::Mana(_), _) => {
+                let cents = credits_quote(line, Some(&quote_rate))?;
+                mana_priced_cents = mana_priced_cents
+                    .checked_add(cents)
+                    .ok_or(Refusal::AmountOverflow { asset: line.asset })?;
+            }
+        }
+    }
+    let mana_priced = if mana_priced_cents.get() > 0 {
+        ManaWei::from_usd_cents(
+            mana_priced_cents,
+            quote_rate.rate(),
+            quote_rate.decimals(),
+            0,
+        )
+        .ok_or(overflow.clone())?
+    } else {
+        ManaWei::ZERO
+    };
+    let need = usd_pegged
+        .checked_add(mana_priced)
+        .ok_or(overflow.clone())?;
+    if need > reference {
+        return Err(Refusal::SettlementNeedAboveReference { need, reference });
+    }
+    let sized = sizing.cap_for_need(need).ok_or(overflow)?;
+    Ok(sized.min(reference))
+}
+
+/// The MANA a line's sale moves when part of its price is paid with credits
+/// and the rest with MANA in one `useCredits`: a store mint's price, or a
+/// listing's after its coupon as the contract computes it
+/// (`raw - floor(raw * ppm / 1e6)`, [`mana_quote`]). Only those terms are
+/// unambiguous: a NAME registration, a bundle, a USD-pegged listing (its MANA
+/// is only known when its marketplace reads its feed at settlement), a listing
+/// whose one received asset is not the chain's MANA (the ERC-20 at the
+/// CreditsManager's registered MANA address), any other offer, and a line the
+/// session may not pay with both credits and MANA have no Credits part.
+/// [`partial_credit_cap`] and the offer's `splittable` ([`offered_splittable`]) both read this.
+pub fn split_price(line: &Authoritative) -> Result<ManaWei, Refusal> {
+    let asset = line.asset;
+    let unavailable = |detail| Refusal::PartialCreditUnavailable { asset, detail };
+    if line.sale == SaleKind::PrimaryNameRegistration {
+        return Err(unavailable("a NAME registration is paid whole"));
+    }
+    if line.is_bundle() {
+        return Err(unavailable("a bundle is paid whole"));
+    }
+    match &line.offer {
+        Offer::StoreMint { .. } => {}
+        Offer::Trade { trade, .. } => {
+            let [received] = trade.received.as_slice() else {
+                return Err(unavailable(
+                    "its listing does not receive exactly one asset",
+                ));
+            };
+            if received.asset_type == TradeAssetType::UsdPeggedMana {
+                return Err(unavailable(
+                    "its price is set in USD, so its MANA is only known at settlement",
+                ));
+            }
+            let mana = crate::policy_entry::manager_routes(trade.venue.chain_id).map(|r| r.mana);
+            if received.asset_type != TradeAssetType::Erc20
+                || mana != Some(received.contract.address())
+            {
+                return Err(unavailable("its listing is not paid in the chain's MANA"));
+            }
+        }
+        _ => return Err(unavailable("only a store mint or a listing is split")),
+    }
+    let eligible = eligibility(line);
+    if !eligible.allows(PaymentMethod::Credits) {
+        return Err(Refusal::CreditsNotAllowed {
+            asset,
+            sale: line.sale,
+            kind: line.kind,
+        });
+    }
+    if !mana_remainder_allowed(line) {
+        return Err(Refusal::ManaRemainderNotAllowed { asset });
+    }
+    mana_quote(line, None)
+}
+
+/// Whether a quote marks an offer `splittable`: only while the node takes a Credits part (its
+/// `dapps-shop-credits-mana-split` rollout, `rollout`), and then only for a line [`split_price`] splits. Off, no
+/// offer says it, so a client that offers the split on that word alone never does.
+pub fn offered_splittable(rollout: bool, line: &Authoritative) -> bool {
+    rollout && split_price(line).is_ok()
+}
+
+/// The credit for the Credits part (`leg`, in cents) of a one-line purchase:
+/// `C = floor(P * leg / quoted)`, where `P` is the MANA the line's sale moves
+/// ([`split_price`]) and `quoted` the line's whole Credits quote. No buffer
+/// and no headroom: `useCredits` spends the credit first, up to its whole
+/// value, so anything above the part's share would pay MANA the buyer owes.
+/// The buyer's gap is `G = P - C`, which is `ceil(P * (quoted - leg) /
+/// quoted)`: credit and gap add up to exactly `P`, fixed on chain. Every bound
+/// is a refusal: one line, `0 < leg < quoted`, `0 < C < P`, no overflow, and
+/// `C` at most the whole price's cap ([`credit_cap`]) as a separate ceiling.
+/// The issuance and the guard both call this one function.
+pub fn partial_credit_cap(
+    lines: &[Authoritative],
+    sizing: &CreditSizing,
+    leg: UsdCents,
+) -> Result<ManaWei, Refusal> {
+    let [line] = lines else {
+        return Err(if lines.is_empty() {
+            Refusal::EmptyGroup
+        } else {
+            Refusal::GroupTooLarge {
+                lines: lines.len(),
+                max: 1,
+            }
+        });
+    };
+    let asset = line.asset;
+    let price = split_price(line)?;
+    let quoted = credits_quote(line, Some(&sizing.rate()))?;
+    if leg.get() <= 0 || leg >= quoted {
+        return Err(Refusal::PartialCreditOutOfRange { asset, leg, quoted });
+    }
+    let value = price
+        .get()
+        .checked_mul(alloy_primitives::U256::from(leg.get().unsigned_abs()))
+        .and_then(|v| v.checked_div(alloy_primitives::U256::from(quoted.get().unsigned_abs())))
+        .map(ManaWei::new)
+        .ok_or(Refusal::AmountOverflow { asset })?;
+    if value.is_zero() {
+        return Err(Refusal::NonPositiveQuote { asset });
+    }
+    if value >= price {
+        return Err(Refusal::CreditValueTooLarge {
+            value,
+            cap: ManaWei::new(price.get() - alloy_primitives::U256::from(1u8)),
+        });
+    }
+    let whole = credit_cap(lines, sizing)?;
+    if value > whole {
+        return Err(Refusal::CreditValueTooLarge { value, cap: whole });
+    }
+    Ok(value)
+}
+
+/// The MANA a USD-pegged amount settles for: the coupon applied to the USD
+/// amount first (`price - floor(price * discount / 1e6)`, so the kept part
+/// rounds up), then converted at `rate`, flooring (`CollectionDiscountCoupon`
+/// before `DecentralandMarketplacePolygon`'s conversion).
+fn usd_pegged_settlement(
+    usd_wei: alloy_primitives::U256,
+    discount_ppm: Option<u32>,
+    rate: ManaUsdRate,
+) -> Option<ManaWei> {
+    let usd_wei = match discount_ppm {
+        Some(ppm) => {
+            let ppm = alloy_primitives::U256::from(ppm.min(1_000_000));
+            let off = usd_wei.checked_mul(ppm)? / alloy_primitives::U256::from(1_000_000u64);
+            usd_wei - off
+        }
+        None => usd_wei,
+    };
+    ManaWei::from_usd_wei(usd_wei, rate)
+}
+
 fn mana_quote(line: &Authoritative, rate: Option<&ManaUsdRate>) -> Result<ManaWei, Refusal> {
     let asset = line.asset;
     let (price, discount) = offer_price(&line.offer)?;
+    // The coupon applies where the contract applies it: to each received
+    // amount as signed (`amount - floor(amount * ppm / 1e6)`), so a USD price
+    // is discounted in USD and only then converted at the rate.
     let amount = match price {
-        OfferPrice::Usd(usd_wei) => ManaWei::from_usd_wei(usd_wei, need_rate(rate)?),
-        OfferPrice::Mana(amount) => Some(amount),
-    };
-    let amount = match discount {
-        Some(ppm) => amount.and_then(|amount| amount.discounted(ppm)),
-        None => amount,
+        OfferPrice::Usd(usd_wei) => {
+            let usd_wei = match discount {
+                Some(ppm) => ManaWei::new(usd_wei).discounted(ppm).map(ManaWei::get),
+                None => Some(usd_wei),
+            };
+            let rate = need_rate(rate)?;
+            usd_wei.and_then(|usd_wei| ManaWei::from_usd_wei(usd_wei, rate))
+        }
+        OfferPrice::Mana(amount) => match discount {
+            Some(ppm) => amount.discounted(ppm),
+            None => Some(amount),
+        },
     }
     .ok_or(Refusal::AmountOverflow { asset })?;
     if amount.is_zero() {
@@ -761,7 +1066,7 @@ fn add_quote(total: GroupTotal, quote: Quote) -> Option<GroupTotal> {
                 charged: charged.checked_add(line.charge_for_quote()?)?,
             })
         }
-        (GroupTotal::Mana { amount }, Quote::Mana { amount: line }) => Some(GroupTotal::Mana {
+        (GroupTotal::Mana { amount }, Quote::Mana { amount: line, .. }) => Some(GroupTotal::Mana {
             amount: amount.checked_add(line)?,
         }),
         _ => None,
@@ -820,9 +1125,7 @@ pub fn partition(
         group.total = total;
         group.lines.push(index);
         group.quotes.push(quote);
-        if key.method == PaymentMethod::Credits
-            && !eligibility(&line.line).allows(PaymentMethod::Mana)
-        {
+        if key.method == PaymentMethod::Credits && !mana_remainder_allowed(&line.line) {
             group.mana_remainder_allowed = false;
         }
     }
@@ -912,7 +1215,9 @@ fn credit_settled(call: &ExternalCall) -> Result<Vec<(AssetId, ContractRef)>, Re
                 target: venue.contract,
                 selector: *selector,
             }),
-            CustomEffect::Opaque => Err(Refusal::UndecodedCustomCall {
+            CustomEffect::Opaque
+            | CustomEffect::CollectionPublication { .. }
+            | CustomEffect::NameRoute => Err(Refusal::UndecodedCustomCall {
                 target: venue.contract,
                 selector: *selector,
             }),
@@ -1050,6 +1355,7 @@ pub fn guard_group_credit_spend(
             chain_id,
             value,
             sizing,
+            leg,
         } => {
             if !chain_id.is_polygon() {
                 return Err(Refusal::CreditsChainUnsupported {
@@ -1068,16 +1374,13 @@ pub fn guard_group_credit_spend(
                     got: key.chain_id,
                 });
             }
-            let mut quoted = UsdCents::ZERO;
-            for line in lines {
-                let cents = credits_quote(line, Some(&sizing.rate()))?;
-                quoted = quoted
-                    .checked_add(cents)
-                    .ok_or(Refusal::AmountOverflow { asset: line.asset })?;
-            }
-            let cap = sizing.cap(quoted).ok_or(Refusal::AmountOverflow {
-                asset: lines[0].asset,
-            })?;
+            // A credit for part of the price is bounded by that part's share of
+            // the line's MANA price: the whole-price cap would let a small
+            // reservation sign a full-value credit.
+            let cap = match leg {
+                Some(leg) => partial_credit_cap(lines, sizing, *leg)?,
+                None => credit_cap(lines, sizing)?,
+            };
             if *value > cap {
                 return Err(Refusal::CreditValueTooLarge { value: *value, cap });
             }
@@ -1101,9 +1404,7 @@ pub fn guard_group_credit_spend(
                 });
             }
             if !max_uncredited.is_zero()
-                && let Some(line) = lines
-                    .iter()
-                    .find(|line| !eligibility(line).allows(PaymentMethod::Mana))
+                && let Some(line) = lines.iter().find(|line| !mana_remainder_allowed(line))
             {
                 return Err(Refusal::ManaRemainderNotAllowed { asset: line.asset });
             }
@@ -1129,9 +1430,49 @@ pub fn guard_group_credit_spend(
 mod tests {
     use super::*;
     use crate::types::EvmAddress;
+    use alloy_primitives::U256;
 
     fn account() -> EvmAddress {
         EvmAddress::parse("0x00000000000000000000000000000000000000a1").unwrap()
+    }
+
+    #[test]
+    fn only_a_usd_pegged_trade_is_priced_in_usd() {
+        let trade = |asset_type| Offer::Trade {
+            trade: SignedTrade {
+                venue: ContractRef {
+                    chain_id: ChainId::POLYGON,
+                    contract: account(),
+                },
+                signer: account(),
+                sent: vec![TradeAsset {
+                    asset_type: TradeAssetType::Erc721,
+                    contract: account(),
+                    value: U256::from(1u8),
+                }],
+                received: vec![TradeAsset {
+                    asset_type,
+                    contract: account(),
+                    value: U256::from(10u8),
+                }],
+            },
+            coupon: None,
+        };
+        assert!(priced_in_usd(&trade(TradeAssetType::UsdPeggedMana)));
+        assert!(
+            !priced_in_usd(&trade(TradeAssetType::Erc20)),
+            "a fixed-MANA trade's approval stays exact"
+        );
+        let store = Offer::StoreMint {
+            venue: ContractRef {
+                chain_id: ChainId::POLYGON,
+                contract: account(),
+            },
+            collection: account(),
+            item_id: U256::ZERO,
+            price: ManaWei::new(U256::from(10u8)),
+        };
+        assert!(!priced_in_usd(&store));
     }
 
     fn sessions() -> [Session; 3] {
@@ -1151,7 +1492,9 @@ mod tests {
             for sale in SaleKind::ALL {
                 for chain_id in [ChainId::POLYGON, ChainId::ETHEREUM] {
                     for bundle in [false, true] {
-                        for session in sessions() {
+                        for (session, relayed) in
+                            sessions().into_iter().flat_map(|s| [(s, true), (s, false)])
+                        {
                             let eligible = !bundle
                                 && match (sale, kind) {
                                     (
@@ -1165,16 +1508,24 @@ mod tests {
                                 restrictions(kind, sale, chain_id, bundle),
                                 session,
                                 chain_id,
+                                relayed,
                             );
-                            let case =
-                                format!("{kind:?} {sale:?} {chain_id} bundle={bundle} {session:?}");
+                            let case = format!(
+                                "{kind:?} {sale:?} {chain_id} bundle={bundle} {session:?} relayed={relayed}"
+                            );
                             if eligible {
                                 assert_eq!(got.default, Some(Credits), "{case}");
                                 assert_eq!(got.guidance, None, "{case}");
-                                let want = if session.has_wallet() {
-                                    vec![Credits, Mana]
-                                } else {
-                                    vec![Credits]
+                                // written out rather than read from `pays_mana_on`: a web3 wallet
+                                // anywhere, a web2 account only on Polygon, signed out nowhere
+                                let want = match (session, chain_id) {
+                                    (Session::Web3 { .. }, _) => vec![Credits, Mana],
+                                    (Session::Web2 { .. }, ChainId::POLYGON) => vec![Credits, Mana],
+                                    (Session::Web2 { .. }, ChainId::ETHEREUM) => vec![Credits],
+                                    (Session::SignedOut, _) => vec![Credits],
+                                    (_, chain) => {
+                                        panic!("{case}: no expectation for chain {chain}")
+                                    }
                                 };
                                 assert_eq!(got.allowed, want, "{case}");
                             } else {
@@ -1190,7 +1541,24 @@ mod tests {
                                     )),
                                     "{case}: a MANA-only line never mentions credits"
                                 );
-                                assert_eq!(got.guidance.is_some(), !session.has_wallet(), "{case}");
+                                // a wallet is asked for where the session can't pay the MANA,
+                                // written out: never from web3, from web2 only off Polygon or on
+                                // a route the relay doesn't take (the buyer's own transaction)
+                                let asks = match (session, chain_id) {
+                                    (Session::Web3 { .. }, _) => false,
+                                    (Session::Web2 { .. }, ChainId::POLYGON) => !relayed,
+                                    (Session::Web2 { .. }, ChainId::ETHEREUM) => true,
+                                    (Session::SignedOut, _) => true,
+                                    (_, chain) => {
+                                        panic!("{case}: no expectation for chain {chain}")
+                                    }
+                                };
+                                assert_eq!(got.guidance.is_some(), asks, "{case}");
+                                // the buyer's own transaction needs gas wherever it settles
+                                if let Some(guidance) = &got.guidance {
+                                    let gas = chain_id == ChainId::ETHEREUM || !relayed;
+                                    assert_eq!(guidance.native_gas_required, gas, "{case}");
+                                }
                                 if matches!(
                                     kind,
                                     AssetKind::Parcel | AssetKind::Estate | AssetKind::Rental
@@ -1214,6 +1582,7 @@ mod tests {
             vec![Reason::SecondarySale],
             Session::Web2 { account: account() },
             ChainId::ETHEREUM,
+            true,
         );
         assert_eq!(
             got.guidance,
@@ -1227,6 +1596,7 @@ mod tests {
             vec![Reason::LandOrRental],
             Session::SignedOut,
             ChainId::POLYGON,
+            true,
         );
         assert_eq!(
             got.guidance,
@@ -1236,5 +1606,40 @@ mod tests {
                 account: None
             })
         );
+        // a web2 account pays a Polygon resale's MANA through the relay: no wallet asked for
+        let got = present(
+            vec![Reason::SecondarySale],
+            Session::Web2 { account: account() },
+            ChainId::POLYGON,
+            true,
+        );
+        assert_eq!(
+            (got.allowed, got.guidance),
+            (vec![PaymentMethod::Mana], None)
+        );
+        // a Polygon legacy order or rental is the buyer's own wallet's transaction: a wallet is asked
+        // for, which pays the gas itself
+        let got = present(
+            vec![Reason::SecondarySale],
+            Session::Web2 { account: account() },
+            ChainId::POLYGON,
+            false,
+        );
+        assert_eq!(
+            got.guidance,
+            Some(WalletGuidance {
+                chain_id: ChainId::POLYGON,
+                native_gas_required: true,
+                account: Some(account())
+            })
+        );
+        // and a web3 wallet pays it as before
+        let got = present(
+            vec![Reason::SecondarySale],
+            Session::Web3 { wallet: account() },
+            ChainId::POLYGON,
+            false,
+        );
+        assert_eq!(got.guidance, None);
     }
 }

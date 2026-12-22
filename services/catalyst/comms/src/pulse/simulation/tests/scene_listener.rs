@@ -1,3 +1,8 @@
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
 use super::*;
 use crate::pulse::interest::SCENE_LISTENER_EXAMINED;
 
@@ -222,6 +227,7 @@ fn scene_listener_receives_emote_stopped() {
             emote_id: None,
             start_seq: active.start_seq,
             start_tick: active.start_tick,
+            start_sample_tick: active.start_sample_tick,
             duration_ms: None,
             mask: None,
             stop_reason: Some(EmoteStopReason::Cancelled),

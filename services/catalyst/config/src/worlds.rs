@@ -5,9 +5,7 @@ use clap::Args;
 /// Worlds: the worlds content server mirror and what every world loads.
 #[derive(Args, Clone, Debug)]
 pub struct WorldsContentConfig {
-    // worlds: the worlds content server mirror (scenes and files). The
-    // `WORLDS_CONTENT_MIRROR_*` family names the worlds-content-server
-    // upstream; `WORLDS_MIRROR_UPSTREAM` above is the places API world list.
+    /// Legacy option. Scheduled world content imports are disabled.
     #[arg(long, env = "WORLDS_CONTENT_MIRROR_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub worlds_content_mirror_enabled: bool,
 
@@ -46,6 +44,19 @@ pub struct WorldsContentConfig {
     #[arg(long, env = "WORLDS_CONTENT_MIRROR_NAMES", default_value = "")]
     pub worlds_content_mirror_names: String,
 
+    /// Further restrict scheduled scene passes to these comma-separated names.
+    #[arg(
+        long,
+        env = "WORLDS_CONTENT_MIRROR_SCHEDULED_NAMES",
+        default_value = ""
+    )]
+    pub worlds_content_mirror_scheduled_names: String,
+
+    /// Only mirror worlds the source serves and explicitly marks unrestricted.
+    /// Applies to scheduled passes and on-demand world fills.
+    #[arg(long, env = "WORLDS_CONTENT_MIRROR_PUBLIC_ONLY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub worlds_content_mirror_public_only: bool,
+
     /// A world read through from WORLDS_CONTENT_MIRROR_SOURCE whose scene was
     /// signed by someone other than the NAME holder is accepted when the
     /// upstream lists the signer on the world's deployment allow-list and names
@@ -74,24 +85,22 @@ pub struct WorldsContentConfig {
 }
 
 /// Worlds: the write surface, world and player storage, the scene host and archipelago.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct WorldsConfig {
     // worlds: the stage-5 worlds bundle (the old catalyrst-worlds write
     // surface, catalyrst-world-storage, catalyrst-scene-state, archipelago's
     // ws-connector and the worlds federation mirror). A world publish, a
     // permission or settings edit and a storage value are local authority
-    // peer sync does not back up, so every worlds write answers 503 until a
-    // backup restore has been demonstrated (DATABASE.md, "Bootstrap, schema versions and
-    // local writes"); the reads, the admission mints and the sockets serve.
+    // peer sync does not back up, so every worlds write answers 503 until it
+    // is turned on; back up first (DATABASE.md, "Bootstrap, schema versions
+    // and local writes"); the reads, the admission mints and the sockets serve.
+    /// Accept world publishes, permission and settings edits and storage
+    /// writes. DCL NAME owners read the nft index where the node walks it
+    /// (`MARKETPLACE_NFT_INDEX_ENABLED` on mainnet); elsewhere this needs
+    /// `MARKETPLACE_SUBGRAPH_URL` unless `IGNORE_BLOCKCHAIN_ACCESS_CHECKS=true`,
+    /// where only personal worlds take owner writes.
     #[arg(long, env = "WORLDS_WRITES_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub worlds_writes_enabled: bool,
-
-    /// A worlds content server base URL every local world publish is sent on
-    /// to, unchanged, at `<url>/entities` once it committed here (the content
-    /// lane's engine and FORWARD_* knobs). Unset forwards nothing. A public
-    /// http(s) origin with no path that is not this node, checked at startup.
-    #[arg(long, env = "WORLDS_FORWARD_UPSTREAM_URL")]
-    pub worlds_forward_upstream_url: Option<String>,
 
     /// Bearer of the worlds `/admin/*` routes and the federation refresh/veto
     /// routes (or CATALYRST_WORLDS_ADMIN_TOKEN_FILE); unset refuses them.
@@ -110,7 +119,63 @@ pub struct WorldsConfig {
     )]
     pub worlds_personal_world_max_size_bytes: u64,
 
-    /// Deploy payload bytes buffered at once across every upload (>= one 350 MiB deploy).
+    /// Parcels a world scene may span unless `worlds.world_limit_overrides` says otherwise.
+    #[arg(long, env = "MAX_PARCELS", default_value_t = 90_000, value_parser = clap::value_parser!(u32).range(1..))]
+    pub max_parcels: u32,
+
+    /// Publish and own ENS (`*.eth`) worlds, their holder read on chain over ETH_RPC_URL.
+    #[arg(long, env = "ALLOW_ENS_DOMAINS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub allow_ens_domains: bool,
+
+    /// Size cap of an ENS world, MiB, unless `worlds.world_limit_overrides` says otherwise.
+    #[arg(long, env = "ENS_MAX_SIZE", default_value_t = 36, value_parser = clap::value_parser!(u32).range(1..=300))]
+    pub ens_max_size: u32,
+
+    /// Pause between passes of the job that rewrites `worlds.owner` from the name authority.
+    #[arg(
+        long,
+        env = "WORLDS_OWNER_RECONCILE_INTERVAL_SECS",
+        default_value_t = 12 * 3600,
+        value_parser = clap::value_parser!(u64).range(60..)
+    )]
+    pub worlds_owner_reconcile_interval_secs: u64,
+
+    /// Wallets a world's access allow-list may hold (1..=10,000; 0 would refuse every addition).
+    #[arg(
+        long,
+        env = "ACCESS_MAX_WALLETS",
+        default_value_t = 1000,
+        value_parser = clap::value_parser!(u32).range(1..=10_000)
+    )]
+    pub access_max_wallets: u32,
+
+    /// Communities a world's access allow-list may hold (1..=1,000; 0 would refuse every addition).
+    #[arg(
+        long,
+        env = "ACCESS_MAX_COMMUNITIES",
+        default_value_t = 50,
+        value_parser = clap::value_parser!(u32).range(1..=1_000)
+    )]
+    pub access_max_communities: u32,
+
+    /// Entries a deployed entity's `content` may list, at most the 10,000 file parts a deploy may upload.
+    #[arg(long, env = "MAX_FILE_COUNT", default_value_t = 10_000, value_parser = clap::value_parser!(u32).range(1..=10_000))]
+    pub max_file_count: u32,
+
+    /// Deploy payload bytes spooled at once across every upload: the worlds
+    /// deploys' budget (>= one 350 MiB deploy) and, separately, the content
+    /// `POST /entities` spool's (never below one `MAX_UPLOAD_TOTAL_SIZE` form
+    /// with 16 KiB per file and per request). Both spools are on the storage filesystem by
+    /// default (`<STORAGE_ROOT_FOLDER>/tmp`), so in-flight deploys may take
+    /// twice this there at once (8 GiB at the defaults) on top of the stored
+    /// content. A deployed file is hard-linked from its spool, taking no
+    /// second copy; with `UPLOAD_SPOOL_FOLDER` on another filesystem it is
+    /// copied into the store instead, and that disk takes the content
+    /// spool's share. The budgets start empty with each process: spool
+    /// directories a crashed process left stay until a later start finds them
+    /// older than the upload and processing deadlines (at least an hour) and
+    /// removes them, so after a crash the spool disk may hold one more of
+    /// each budget until then.
     #[arg(
         long,
         env = "MAX_IN_FLIGHT_UPLOAD_BYTES",
@@ -124,6 +189,11 @@ pub struct WorldsConfig {
     #[arg(long, env = "MAX_IN_FLIGHT_UPLOAD_FILES", default_value_t = 40_000)]
     pub max_in_flight_upload_files: u64,
 
+    /// How long a replaced or undeployed world scene stays resolvable for
+    /// scene comms and its content stays out of the blob collector (7 days).
+    #[arg(long, env = "SCENE_EVICTION_TTL_MS", default_value_t = 604_800_000)]
+    pub scene_eviction_ttl_ms: u64,
+
     #[arg(long, env = "MULTIPART_UPLOAD_TIMEOUT_MS", default_value_t = 300_000)]
     pub multipart_upload_timeout_ms: u64,
 
@@ -134,8 +204,47 @@ pub struct WorldsConfig {
     )]
     pub deployment_processing_timeout_ms: u64,
 
+    // PENDING_DEPLOYMENT_TTL, MAX_PENDING_DEPLOYMENTS_PER_DEPLOYER, MAX_PENDING_BYTES_PER_DEPLOYER,
+    // MAX_PENDING_BYTES and MAX_PARTIAL_UPLOAD_BYTES_PER_MINUTE are read from `content`.
+    /// How often expired partial uploads are cleaned up, ms.
+    #[arg(
+        long,
+        env = "PARTIAL_UPLOAD_CLEANUP_INTERVAL_MS",
+        default_value_t = 300_000
+    )]
+    pub partial_upload_cleanup_interval_ms: u64,
+
+    /// Live partial uploads per world; one deployer may hold all but one of them.
+    #[arg(long, env = "MAX_PENDING_DEPLOYMENTS_PER_WORLD", default_value_t = 4)]
+    pub max_pending_deployments_per_world: u64,
+
+    /// Staged content bytes per world, as a multiple of the world's scene size cap.
+    #[arg(long, env = "PENDING_BYTES_PER_WORLD_FACTOR", default_value_t = 2)]
+    pub pending_bytes_per_world_factor: u64,
+
+    /// Staged bytes the live uploads started from one client source may hold
+    /// (>= MAX_PENDING_BYTES_PER_DEPLOYER).
+    #[arg(
+        long,
+        env = "MAX_PENDING_BYTES_PER_SOURCE",
+        default_value_t = 4_294_967_296
+    )]
+    pub max_pending_bytes_per_source: u64,
+
+    /// How long a completed partial upload answers its retried final batch, ms.
+    #[arg(long, env = "COMPLETED_UPLOAD_TTL", default_value_t = 86_400_000)]
+    pub completed_upload_ttl: u64,
+
+    /// The Builder whose `/worlds?tab=dcl` page world notifications link to.
+    #[arg(
+        long,
+        env = "BUILDER_URL",
+        default_value = "https://decentraland.org/builder"
+    )]
+    pub builder_url: String,
+
     /// 64 hex characters (or ENCRYPTION_KEY_FILE): the AES-256-GCM key of the
-    /// env values; unset, the `/env` routes answer 503 and the rest serve.
+    /// env values. Required: `serve` refuses to start without it.
     #[arg(long, env = "ENCRYPTION_KEY", hide_env_values = true)]
     pub encryption_key: Option<String>,
 
@@ -143,10 +252,11 @@ pub struct WorldsConfig {
     #[arg(long, env = "AUTHORIZED_ADDRESSES", default_value = "")]
     pub authorized_addresses: String,
 
-    /// The per-process storage memo, disabled by default on every node.
-    /// Enable only with a single storage-serving process; no cross-process invalidation exists.
-    #[arg(long, env = "STORAGE_CACHE_ENABLED", action = clap::ArgAction::Set)]
-    pub storage_cache_enabled: Option<bool>,
+    /// The per-process LRU of single storage values: on unless exactly
+    /// `false`. Another process's write is seen after at most
+    /// STORAGE_CACHE_TTL_SECONDS (no cross-process invalidation).
+    #[arg(long, env = "STORAGE_CACHE_ENABLED")]
+    pub storage_cache_enabled: Option<String>,
 
     #[arg(long, env = "STORAGE_CACHE_TTL_SECONDS", default_value_t = 60)]
     pub storage_cache_ttl_seconds: u64,
@@ -211,6 +321,7 @@ pub struct WorldsConfig {
     #[arg(long, env = "EXPORT_SCENE_COOLDOWN_SECONDS", default_value_t = 10)]
     pub export_scene_cooldown_seconds: u64,
 
+    /// Seconds from an export's admission before its stream is aborted.
     #[arg(long, env = "EXPORT_TIMEOUT_SECONDS", default_value_t = 120)]
     pub export_timeout_seconds: u64,
 
@@ -218,13 +329,22 @@ pub struct WorldsConfig {
     #[arg(long, env = "EXPORT_MAX_SIZE_BYTES", default_value_t = 524_288_000)]
     pub export_max_size_bytes: u64,
 
+    /// Milliseconds each export statement may run (`statement_timeout`; 0 disables it).
+    #[arg(
+        long,
+        env = "PG_COMPONENT_STREAM_QUERY_TIMEOUT",
+        default_value_t = 120_000
+    )]
+    pub pg_component_stream_query_timeout: u64,
+
     // worlds/scene_state: the authoritative SDK7 scene host (the old
     // catalyrst-scene-state; V8 isolates in this process).
     /// Construct and mount the scene host under /scene-state.
     #[arg(long, env = "SCENE_HOST_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub scene_host_enabled: bool,
 
-    /// A local `game.js` served as `localScene` (development).
+    /// A local `game.js` loaded once alongside HTTP startup as `localScene`
+    /// (development). A load error is logged and the server keeps running.
     #[arg(long, env = "SCENE_HOST_LOCAL_SCENE_PATH")]
     pub scene_host_local_scene_path: Option<String>,
 
@@ -267,6 +387,30 @@ pub struct WorldsConfig {
 
     #[arg(long, env = "WS_MAX_FRAME_BYTES", default_value_t = 2_097_152)]
     pub ws_max_frame_bytes: usize,
+
+    /// The scene host's largest single component payload a scene's state keeps.
+    #[arg(long, env = "CRDT_MAX_VALUE_BYTES", default_value_t = 262_144)]
+    pub crdt_max_value_bytes: usize,
+
+    /// The scene host's payload bytes one scene's state keeps.
+    #[arg(long, env = "CRDT_MAX_BYTES", default_value_t = 33_554_432)]
+    pub crdt_max_bytes: usize,
+
+    /// The scene host's unread client bytes queued toward the scene, per client.
+    #[arg(long, env = "CLIENT_INBOUND_MAX_BYTES", default_value_t = 8_388_608)]
+    pub client_inbound_max_bytes: usize,
+
+    /// The scene host's unread client bytes queued toward one scene.
+    #[arg(long, env = "SCENE_INBOUND_MAX_BYTES", default_value_t = 33_554_432)]
+    pub scene_inbound_max_bytes: usize,
+
+    /// The scene host's scene bytes queued to one client.
+    #[arg(long, env = "CLIENT_OUTBOUND_MAX_BYTES", default_value_t = 8_388_608)]
+    pub client_outbound_max_bytes: usize,
+
+    /// The scene host's ArrayBuffer memory one isolate holds outside its JS heap.
+    #[arg(long, env = "JS_ARRAY_BUFFER_LIMIT_MB", default_value_t = 128)]
+    pub js_array_buffer_limit_mb: usize,
 
     /// The world-storage origin, the ONLY origin a scene's `~system/SignedFetch`
     /// may reach (this node's `<PUBLIC_URL>/world-storage`); unset disables scene storage.
@@ -320,13 +464,19 @@ pub struct WorldsConfig {
     #[arg(long, env = "SCENE_HOST_MAX_SCENES", default_value_t = 64)]
     pub scene_host_max_scenes: usize,
 
-    /// Load an unhosted scene with a local active deployment on first contact.
+    /// Load, for an admitted client, an unhosted scene with a local active
+    /// deployment that sets `authoritativeMultiplayer`.
     #[arg(long, env = "SCENE_HOST_AUTOLOAD", default_value_t = true, action = clap::ArgAction::Set)]
     pub scene_host_autoload: bool,
 
-    /// The re-admission and redeploy sweep interval; 0 disables it.
+    /// Seconds between redeploy and idle unload checks. Set to 0 to disable
+    /// these checks. Admission recovery remains active.
     #[arg(long, env = "SCENE_HOST_SWEEP_INTERVAL_SECS", default_value_t = 30)]
     pub scene_host_sweep_interval_secs: u64,
+
+    /// Unload a hosted scene with no clients for this long; 0 disables it.
+    #[arg(long, env = "SCENE_HOST_IDLE_UNLOAD_SECS", default_value_t = 300)]
+    pub scene_host_idle_unload_secs: u64,
 
     // worlds/archipelago: the ws-connector (the old catalyrst-archipelago
     // names); LiveKit comes from the comms settings, the pool is the ONE pool.
@@ -334,26 +484,90 @@ pub struct WorldsConfig {
     #[arg(long, env = "WS_MAX_SOCKETS", default_value_t = 3000, value_parser = clap::value_parser!(u32).range(1..))]
     pub ws_max_sockets: u32,
 
-    /// Handshake deadline, ms; 0 keeps the default.
+    /// Connector sockets that have not completed the handshake, counted inside `WS_MAX_SOCKETS`;
+    /// 0 keeps a quarter of it. When full, a new socket evicts the oldest pending one.
+    #[arg(long, env = "WS_MAX_PENDING_HANDSHAKES", default_value_t = 0)]
+    pub ws_max_pending_handshakes: u32,
+
+    /// Pending handshakes one client address may hold; 0 is unlimited.
+    #[arg(long, env = "WS_MAX_PENDING_HANDSHAKES_PER_IP", default_value_t = 8)]
+    pub ws_max_pending_handshakes_per_ip: u32,
+
+    /// Connector sockets one client address may hold, pending handshakes included; 0 is unlimited.
+    #[arg(long, env = "WS_MAX_SOCKETS_PER_IP", default_value_t = 64)]
+    pub ws_max_sockets_per_ip: u32,
+
+    /// Recovery delay in ms after a connected-wallet ban check. Changes wake the connector earlier.
+    #[arg(
+        long,
+        env = "BAN_SWEEP_INTERVAL_MS",
+        default_value = "30000",
+        value_parser = parse_ban_sweep_interval_ms,
+        allow_hyphen_values = true
+    )]
+    pub ban_sweep_interval_ms: u64,
+
+    /// Signed-challenge deadline, ms, from the challenge; 0 keeps the default.
     #[arg(long, env = "HANDSHAKE_TIMEOUT", default_value_t = 60_000)]
     pub handshake_timeout: u64,
 
+    /// Challenge-request deadline, ms, from the socket opening, at most `HANDSHAKE_TIMEOUT`; 0
+    /// keeps the default.
+    #[arg(long, env = "CHALLENGE_REQUEST_TIMEOUT", default_value_t = 10_000)]
+    pub challenge_request_timeout: u64,
+
     /// The wallet denylist document; unset disarms the external denylist.
+    /// `NODE_POSTURE=mirror` defaults it to Decentraland's, as upstream's
+    /// `DENYLIST_JSON_URL` defaults.
     #[arg(long, env = "DENY_LIST_URL")]
     pub deny_list_url: Option<String>,
 
-    /// The NATS broker `serve` (comms' one link) and `catalyst pulse` meet on; unset, no island is ever delivered.
+    /// Upstream worlds-content-server's name for `DENY_LIST_URL`, read when
+    /// that one is unset or empty.
+    #[arg(long, env = "DENYLIST_JSON_URL", hide = true)]
+    pub denylist_json_url: Option<String>,
+
+    /// Comma-separated full world names refused as the DAO name deny list
+    /// refuses a name (upstream's `BLOCKED_WORLD_NAMES`): each entry trimmed
+    /// and lowercased, compared with the whole lowercased name, and applied
+    /// even while that list cannot be read.
+    #[arg(long, env = "BLOCKED_WORLD_NAMES", default_value = "")]
+    pub blocked_world_names: String,
+
+    /// The NATS broker shared by Serve and Pulse. Required by Serve unless standalone mode is enabled.
     #[arg(long, env = "NATS_URL")]
     pub nats_url: Option<String>,
 
-    #[arg(long, env = "ISLAND_CHANGED_DEDUP_MS", default_value_t = 10_000)]
-    pub island_changed_dedup_ms: u64,
+    /// Permit one Serve process to run without a broker. A configured broker still carries fanout.
+    #[arg(
+        long,
+        env = "SERVE_STANDALONE",
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false
+    )]
+    pub serve_standalone: bool,
+
+    #[arg(
+        long,
+        env = "ISLAND_CHANGED_DEDUP_MS",
+        default_value = "10000",
+        value_parser = parse_island_changed_dedup_ms,
+        allow_hyphen_values = true
+    )]
+    pub island_changed_dedup_ms: f64,
 
     #[arg(long, env = "CLUSTER_TAKEOVER_RETRY_DELAY_MS", default_value_t = 100)]
     pub cluster_takeover_retry_delay_ms: u64,
 
     #[arg(long, env = "CLUSTER_DRAIN_TIMEOUT_MS", default_value_t = 5_000)]
     pub cluster_drain_timeout_ms: u64,
+
+    /// Time to tolerate lost broker readiness before yielding the connector lease.
+    #[arg(long, env = "CLUSTER_BROKER_GRACE_MS", default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(3_000..=300_000))]
+    pub cluster_broker_grace_ms: u64,
 
     /// Island JWT lifetime, capped at 60 s (the takeover quarantine waits it out).
     #[arg(long, env = "CLUSTER_ISLAND_TOKEN_TTL_SECONDS", default_value_t = 60)]
@@ -374,9 +588,25 @@ pub struct WorldsConfig {
     #[arg(long, env = "MAX_USERS_PER_WORLD", default_value_t = 100)]
     pub max_users_per_world: i64,
 
+    /// Wrong shared secrets a caller may present per world and minute before the mints answer 429.
+    #[arg(
+        long,
+        env = "SHARED_SECRET_MAX_ATTEMPTS_PER_MINUTE",
+        default_value_t = 3
+    )]
+    pub shared_secret_max_attempts_per_minute: u32,
+
     /// The deployment audience clients sign for /ws/v4; unset leaves the v4 control authority unavailable.
     #[arg(long, env = "ARCHIPELAGO_CONTROL_V4_AUDIENCE")]
     pub archipelago_control_v4_audience: Option<String>,
+}
+
+impl WorldsConfig {
+    /// The wallet denylist document: `DENY_LIST_URL`, else `DENYLIST_JSON_URL`.
+    pub fn deny_list(&self) -> Option<String> {
+        crate::config::Config::non_empty(&self.deny_list_url)
+            .or_else(|| crate::config::Config::non_empty(&self.denylist_json_url))
+    }
 }
 
 /// The worlds federation: the peer file and its caps.
@@ -400,6 +630,72 @@ pub struct WorldsFedConfig {
     pub worlds_fed_allow_insecure_loopback_peers: bool,
 }
 
+/// Decimal prefix accepted by the connector's numeric environment setting, including
+/// signed infinity. Only ECMAScript whitespace is skipped; an absent value is defaulted
+/// by the caller, while an explicitly empty value is invalid.
+pub fn parse_island_changed_dedup_ms(input: &str) -> Result<f64, String> {
+    parse_numeric_prefix(input, "ISLAND_CHANGED_DEDUP_MS")
+}
+
+/// Millisecond timer delay: truncate fractions; values outside 1..=2147483647 become 1 ms.
+pub fn parse_ban_sweep_interval_ms(input: &str) -> Result<u64, String> {
+    let ms = parse_numeric_prefix(input, "BAN_SWEEP_INTERVAL_MS")?;
+    Ok(if (1.0..=2_147_483_647.0).contains(&ms) {
+        catalyst_shared::casts::f64_to_u64(ms)
+    } else {
+        1
+    })
+}
+
+fn parse_numeric_prefix(input: &str, name: &str) -> Result<f64, String> {
+    let value = input.trim_start_matches(|c| {
+        matches!(c,
+        '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' |
+        '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' |
+        '\u{205f}' | '\u{3000}' | '\u{feff}')
+    });
+    let bytes = value.as_bytes();
+    let mut end = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    if value[end..].starts_with("Infinity") {
+        return Ok(if bytes.first() == Some(&b'-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    let mut digits = 0;
+    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+        digits += 1;
+    }
+    if bytes.get(end) == Some(&b'.') {
+        end += 1;
+        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return Err(format!("{name} must start with a number"));
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let mut exponent = end + 1;
+        if matches!(bytes.get(exponent), Some(b'+' | b'-')) {
+            exponent += 1;
+        }
+        let start = exponent;
+        while bytes.get(exponent).is_some_and(u8::is_ascii_digit) {
+            exponent += 1;
+        }
+        if exponent > start {
+            end = exponent;
+        }
+    }
+    value[..end]
+        .parse::<f64>()
+        .map_err(|_| format!("{name} must start with a number"))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::config::Config;
@@ -409,8 +705,189 @@ mod tests {
     }
 
     #[test]
-    fn storage_cache_flag_accepts_explicit_boolean_values() {
-        for (value, expected) in [("true", true), ("false", false)] {
+    fn scene_parcel_limit_allows_large_worlds_and_remains_configurable() {
+        let config = parse(&["catalyst", "--database-url", "postgres:///test"]).unwrap();
+        assert_eq!(config.worlds.max_parcels, 90_000);
+        for cap in ["4", "100"] {
+            let config = parse(&[
+                "catalyst",
+                "--database-url",
+                "postgres:///test",
+                "--max-parcels",
+                cap,
+            ])
+            .unwrap();
+            assert_eq!(config.worlds.max_parcels, cap.parse::<u32>().unwrap());
+        }
+        assert!(
+            parse(&[
+                "catalyst",
+                "--database-url",
+                "postgres:///test",
+                "--max-parcels",
+                "0",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn cluster_broker_grace_has_a_bounded_positive_window() {
+        let with = |value: &str| {
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///c",
+                "--cluster-broker-grace-ms",
+                value,
+            ])
+        };
+        let defaults = parse(&["x", "--database-url", "postgres:///c"]).unwrap();
+        assert_eq!(defaults.worlds.cluster_broker_grace_ms, 10_000);
+        assert_eq!(with("3000").unwrap().worlds.cluster_broker_grace_ms, 3_000);
+        assert!(with("2999").is_err());
+        assert!(with("300001").is_err());
+    }
+
+    #[test]
+    fn ban_sweep_interval_defaults_to_thirty_seconds() {
+        let config = parse(&["catalyst", "--database-url", "postgres://localhost/test"]).unwrap();
+        assert_eq!(config.worlds.ban_sweep_interval_ms, 30_000);
+    }
+
+    #[test]
+    fn ban_sweep_interval_uses_numeric_prefixes_and_timer_delay_bounds() {
+        for (text, expected) in [
+            ("100", 100),
+            ("1250", 1250),
+            ("12.9ms", 12),
+            ("+1e2suffix", 100),
+            ("1e+", 1),
+            ("0x10", 1),
+            (".5", 1),
+            ("0", 1),
+            ("-0", 1),
+            ("-100", 1),
+            ("2147483647", 2_147_483_647),
+            ("2147483647.5", 1),
+            ("2147483648", 1),
+            ("1e9999", 1),
+            ("1e-9999", 1),
+            ("Infinity", 1),
+            ("-Infinity", 1),
+            ("\u{feff}\u{2028}1250ms", 1250),
+        ] {
+            let config = parse(&[
+                "catalyst",
+                "--database-url",
+                "postgres://localhost/test",
+                "--ban-sweep-interval-ms",
+                text,
+            ])
+            .unwrap_or_else(|error| panic!("{text:?}: {error}"));
+            assert_eq!(config.worlds.ban_sweep_interval_ms, expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn ban_sweep_interval_rejects_missing_numeric_prefix() {
+        for text in [
+            "",
+            " ",
+            "NaN",
+            "inf",
+            "infinity",
+            "+",
+            ".",
+            "\u{85}1",
+            "\u{180e}1",
+        ] {
+            let error = parse(&[
+                "catalyst",
+                "--database-url",
+                "postgres://localhost/test",
+                "--ban-sweep-interval-ms",
+                text,
+            ])
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("BAN_SWEEP_INTERVAL_MS"), "{text:?}: {error}");
+            assert!(!error.contains("ISLAND_CHANGED_DEDUP_MS"), "{error}");
+        }
+    }
+
+    #[test]
+    fn island_dedup_uses_ecmascript_numeric_prefixes() {
+        for (text, expected) in [
+            (".5", 0.5_f64),
+            ("1.", 1.0),
+            ("+12.5ms", 12.5),
+            ("1e2suffix", 100.0),
+            ("1e", 1.0),
+            ("1e+", 1.0),
+            ("0x10", 0.0),
+            ("-0", -0.0),
+            ("-1e-9999", -0.0),
+            ("1e9999", f64::INFINITY),
+            ("+Infinitysuffix", f64::INFINITY),
+            ("-Infinity", f64::NEG_INFINITY),
+            ("\u{feff}\u{2028}2", 2.0),
+        ] {
+            let config = parse(&[
+                "catalyst",
+                "--database-url",
+                "postgres://localhost/test",
+                "--island-changed-dedup-ms",
+                text,
+            ])
+            .unwrap_or_else(|e| panic!("{text:?}: {e}"));
+            assert_eq!(
+                config.worlds.island_changed_dedup_ms.to_bits(),
+                expected.to_bits(),
+                "{text:?}"
+            );
+        }
+        for text in [
+            "",
+            " ",
+            "NaN",
+            "inf",
+            "infinity",
+            "+",
+            ".",
+            "\u{85}1",
+            "\u{180e}1",
+        ] {
+            assert!(
+                parse(&[
+                    "catalyst",
+                    "--database-url",
+                    "postgres://localhost/test",
+                    "--island-changed-dedup-ms",
+                    text
+                ])
+                .is_err(),
+                "{text:?}"
+            );
+        }
+    }
+    #[test]
+    fn negative_island_dedup_configuration_is_accepted() {
+        let config = parse(&[
+            "catalyst",
+            "--database-url",
+            "postgres://localhost/test",
+            "--island-changed-dedup-ms",
+            "-1",
+        ])
+        .unwrap();
+        assert_eq!(config.worlds.island_changed_dedup_ms, -1.0);
+    }
+
+    #[test]
+    fn storage_cache_flag_keeps_any_string_for_the_exact_false_check() {
+        // Upstream reads it as a string; only `false` disables (Settings::resolve).
+        for value in ["true", "false", "off", "0"] {
             let config = parse(&[
                 "catalyst",
                 "--database-url",
@@ -419,32 +896,107 @@ mod tests {
                 value,
             ])
             .unwrap();
-            assert_eq!(config.worlds.storage_cache_enabled, Some(expected));
+            assert_eq!(config.worlds.storage_cache_enabled.as_deref(), Some(value));
         }
-        assert!(
-            parse(&[
-                "catalyst",
-                "--database-url",
-                "postgres://localhost/test",
-                "--storage-cache-enabled",
-                "off"
-            ])
-            .is_err()
+    }
+
+    #[test]
+    fn export_settings_accept_zero_like_upstream() {
+        let config = parse(&[
+            "x",
+            "--database-url",
+            "postgres:///c",
+            "--export-timeout-seconds",
+            "0",
+            "--export-max-concurrent-per-pod",
+            "0",
+            "--pg-component-stream-query-timeout",
+            "0",
+        ])
+        .unwrap();
+        assert_eq!(
+            (
+                config.worlds.export_timeout_seconds,
+                config.worlds.export_max_concurrent_per_pod,
+                config.worlds.pg_component_stream_query_timeout
+            ),
+            (0, 0, 0)
         );
+    }
+
+    #[test]
+    fn blocked_world_names_defaults_empty_and_keeps_the_raw_list() {
+        let defaults = parse(&["x", "--database-url", "postgres:///c"]).unwrap();
+        assert_eq!(defaults.worlds.blocked_world_names, "");
+        let config = parse(&[
+            "x",
+            "--database-url",
+            "postgres:///c",
+            "--blocked-world-names",
+            " Blocked.dcl.eth, , other.eth",
+        ])
+        .unwrap();
+        assert_eq!(
+            config.worlds.blocked_world_names,
+            " Blocked.dcl.eth, , other.eth"
+        );
+    }
+
+    #[test]
+    fn max_file_count_is_capped_at_the_deploy_file_parts() {
+        let with = |v: &str| {
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///c",
+                "--max-file-count",
+                v,
+            ])
+        };
+        assert_eq!(with("10000").unwrap().worlds.max_file_count, 10_000);
+        assert!(with("10001").is_err());
+        assert!(with("0").is_err());
+    }
+
+    #[test]
+    fn access_allow_list_caps_keep_the_upstream_defaults_within_a_range() {
+        let with = |flag: &str, v: &str| parse(&["x", "--database-url", "postgres:///c", flag, v]);
+        let defaults = parse(&["x", "--database-url", "postgres:///c"]).unwrap();
+        assert_eq!(
+            (
+                defaults.worlds.access_max_wallets,
+                defaults.worlds.access_max_communities
+            ),
+            (1000, 50)
+        );
+        assert_eq!(
+            with("--access-max-wallets", "10000")
+                .unwrap()
+                .worlds
+                .access_max_wallets,
+            10_000
+        );
+        assert_eq!(
+            with("--access-max-communities", "1000")
+                .unwrap()
+                .worlds
+                .access_max_communities,
+            1_000
+        );
+        for (flag, over) in [
+            ("--access-max-wallets", "10001"),
+            ("--access-max-communities", "1001"),
+        ] {
+            assert!(with(flag, "0").is_err(), "{flag} 0");
+            assert!(with(flag, over).is_err(), "{flag} {over}");
+        }
     }
 
     #[test]
     fn worlds_defaults_are_the_old_binaries_values_and_writes_are_off() {
         let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
         let c = cli;
-        assert!(
-            !c.worlds.worlds_writes_enabled,
-            "worlds writes are opt-in; a restore must be demonstrated first"
-        );
-        assert!(
-            c.worlds.worlds_forward_upstream_url.is_none(),
-            "nothing is forwarded until an operator names an upstream"
-        );
+        assert!(!c.worlds.worlds_writes_enabled, "worlds writes are opt-in");
         assert!(c.worlds.catalyrst_worlds_admin_token.is_none());
         assert_eq!(
             (
@@ -462,6 +1014,34 @@ mod tests {
                 c.worlds.deployment_processing_timeout_ms
             ),
             (4_294_967_296, 40, 40_000, 300_000, 300_000)
+        );
+        let w = &c.worlds;
+        assert_eq!(
+            (
+                c.content.pending_deployment_ttl_ms,
+                w.partial_upload_cleanup_interval_ms,
+                c.content.max_pending_deployments_per_deployer,
+                w.max_pending_deployments_per_world,
+                w.pending_bytes_per_world_factor,
+                c.content.max_pending_bytes_per_deployer,
+                w.max_pending_bytes_per_source,
+                c.content.max_pending_bytes,
+                c.content.max_partial_upload_bytes_per_minute,
+                w.completed_upload_ttl
+            ),
+            (
+                3_600_000,
+                300_000,
+                10,
+                4,
+                2,
+                1_073_741_824,
+                4_294_967_296,
+                53_687_091_200,
+                536_870_912,
+                86_400_000
+            ),
+            "worlds-content-server's .env.default"
         );
         assert!(c.worlds.encryption_key.is_none());
         assert_eq!(c.worlds.authorized_addresses, "");
@@ -501,9 +1081,10 @@ mod tests {
                 c.worlds.export_max_concurrent_per_pod,
                 c.worlds.export_scene_cooldown_seconds,
                 c.worlds.export_timeout_seconds,
-                c.worlds.export_max_size_bytes
+                c.worlds.export_max_size_bytes,
+                c.worlds.pg_component_stream_query_timeout
             ),
-            (1, 5, 10, 120, 524_288_000)
+            (1, 5, 10, 120, 524_288_000, 120_000)
         );
         assert!(
             !c.worlds.scene_host_enabled
@@ -530,9 +1111,10 @@ mod tests {
                 c.worlds.scene_host_auth_timeout_secs,
                 c.worlds.scene_host_delegation_ttl_secs,
                 c.worlds.scene_host_max_scenes,
-                c.worlds.scene_host_sweep_interval_secs
+                c.worlds.scene_host_sweep_interval_secs,
+                c.worlds.scene_host_idle_unload_secs
             ),
-            (5, 3600, 64, 30)
+            (5, 3600, 64, 30, 300)
         );
         assert_eq!(
             (
@@ -554,6 +1136,17 @@ mod tests {
         );
         assert_eq!(
             (
+                c.worlds.crdt_max_value_bytes,
+                c.worlds.crdt_max_bytes,
+                c.worlds.client_inbound_max_bytes,
+                c.worlds.scene_inbound_max_bytes,
+                c.worlds.client_outbound_max_bytes,
+                c.worlds.js_array_buffer_limit_mb
+            ),
+            (262_144, 33_554_432, 8_388_608, 33_554_432, 8_388_608, 128)
+        );
+        assert_eq!(
+            (
                 c.worlds.signed_fetch_max_response_bytes,
                 c.worlds.signed_fetch_max_body_bytes,
                 c.worlds.signed_fetch_max_in_flight,
@@ -563,10 +1156,10 @@ mod tests {
         );
         assert_eq!(
             (c.worlds.handshake_timeout, c.worlds.island_changed_dedup_ms),
-            (60_000, 10_000)
+            (60_000, 10_000.0)
         );
         assert!(
-            c.worlds.deny_list_url.is_none()
+            c.worlds.deny_list().is_none()
                 && c.worlds.nats_url.is_none()
                 && c.worlds.archipelago_control_v4_audience.is_none()
         );

@@ -1,0 +1,28 @@
+{
+  "compilerOptions": {
+    "module": "esnext",
+    "target": "esnext",
+    "sourceMap": false,
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "isolatedModules": true,
+    "types": ["node"],
+    "paths": {
+      "#preload": ["../preload/src/index"],
+      "#store": ["./src/modules/store"],
+      "/@/*": ["./src/*"],
+      "/shared/*": ["../shared/*"],
+      "@shop/land/tiles": ["../../../../../library/shop/land/tiles"],
+      "@dcl/one-ui": ["../../../../../library/ui/apps/creatorHub.ts"]
+    },
+    "lib": ["ESNext", "dom", "dom.iterable"],
+    "jsx": "react-jsx",
+    "allowSyntheticDefaultImports": true,
+    "esModuleInterop": true
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx", "types/**/*.d.ts", "../types/**/*.d.ts"],
+  "exclude": ["**/*.spec.ts", "**/*.test.ts", "src/atoms/**/*.test.tsx"],
+  "references": [{ "path": "./tsconfig.library.json" }]
+}

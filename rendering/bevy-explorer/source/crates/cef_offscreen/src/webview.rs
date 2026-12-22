@@ -123,7 +123,6 @@ fn send_render_textures(mut ew: EventWriter<RenderTexture>, browsers: NonSend<Br
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn create_webview(
     mut browsers: NonSendMut<Browsers>,
     requester: Res<Requester>,
@@ -147,7 +146,7 @@ fn create_webview(
         browsers.create_browser(
             entity,
             &uri.0,
-            size.0,
+            *size,
             requester.clone(),
             ipc_event_sender.0.clone(),
             cursor_icon_sender.clone(),
@@ -161,7 +160,7 @@ fn resize(
     webviews: Query<(Entity, &WebviewSize), Changed<WebviewSize>>,
 ) {
     for (webview, size) in webviews.iter() {
-        browsers.resize(&webview, size.0);
+        browsers.resize(&webview, *size);
     }
 }
 

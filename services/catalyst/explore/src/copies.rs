@@ -27,7 +27,7 @@ use crate::{Settings, SharedState};
 pub const MARKER_TTL: Duration = Duration::from_secs(10);
 
 /// `explore.mirror_state.last_complete_pass_at` per mirror.
-pub type Markers = TtlMap<&'static str, Option<NaiveDateTime>>;
+pub type Markers = TtlMap<&'static str, Freshness>;
 
 /// Whether a mirror's catalogue holds rows of this node's own ([`origin::any`]).
 pub type LocalRows = TtlMap<&'static str, bool>;
@@ -77,6 +77,7 @@ pub fn catalogues(method: &Method, path: &str) -> &'static [&'static str] {
         ["api", "places"]
             | ["api", "places", "status"]
             | ["api", "destinations"]
+            | ["v1", "destinations"]
             | ["api", "events", "search"]
     );
     if !as_of::is_read(method) && !(*method == Method::POST && read_over_post) {
@@ -333,7 +334,7 @@ pub async fn gate(State(state): State<SharedState>, request: Request, next: Next
     let is_batch = request.method() == Method::POST
         && matches!(
             path.trim_end_matches('/'),
-            "/api/places" | "/api/places/status" | "/api/destinations"
+            "/api/places" | "/api/places/status" | "/api/destinations" | "/v1/destinations"
         );
     if is_batch {
         let (parts, body) = request.into_parts();
@@ -343,7 +344,10 @@ pub async fn gate(State(state): State<SharedState>, request: Request, next: Next
         };
         request = Request::from_parts(parts, Body::from(bytes.clone()));
         let parsed = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
-        let destinations = path == "/api/destinations";
+        let destinations = matches!(
+            path.trim_end_matches('/'),
+            "/api/destinations" | "/v1/destinations"
+        );
         let ids_value = if destinations {
             parsed
                 .as_ref()
@@ -377,43 +381,43 @@ pub async fn gate(State(state): State<SharedState>, request: Request, next: Next
                         .is_some_and(|a| !a.is_empty())
                 })
             });
-        if let Ok((catalogue, scenes)) = state.places.partition_scene_ids(&ids).await {
-            if !scenes.is_empty() {
-                // A retired/unbound canonical ID carries only a local
-                // tombstone; it cannot expose any mirrored scene metadata.
-                let bound = state
-                    .places
-                    .has_bound_scene_ids(&scenes)
-                    .await
-                    .unwrap_or(true);
-                mirrors = match (catalogue.is_empty() && !other_selectors, bound) {
-                    (true, false) => &[],
-                    (true, true) => WORLDS,
-                    (false, true) => DESTINATIONS,
-                    (false, false) => {
-                        if destinations {
-                            DESTINATIONS
-                        } else {
-                            PLACES
-                        }
+        if let Ok((catalogue, scenes)) = state.places.partition_scene_ids(&ids).await
+            && !scenes.is_empty()
+        {
+            // A retired/unbound canonical ID carries only a local
+            // tombstone; it cannot expose any mirrored scene metadata.
+            let bound = state
+                .places
+                .has_bound_scene_ids(&scenes)
+                .await
+                .unwrap_or(true);
+            mirrors = match (catalogue.is_empty() && !other_selectors, bound) {
+                (true, false) => &[],
+                (true, true) => WORLDS,
+                (false, true) => DESTINATIONS,
+                (false, false) => {
+                    if destinations {
+                        DESTINATIONS
+                    } else {
+                        PLACES
                     }
-                };
-            }
+                }
+            };
         }
     } else if let Some(Object::Place(id) | Object::Destination(id)) = object(&path) {
-        if let Ok((_, scenes)) = state.places.partition_scene_ids(&[id.to_string()]).await {
-            if !scenes.is_empty() {
-                mirrors = if state
-                    .places
-                    .has_bound_scene_ids(&scenes)
-                    .await
-                    .unwrap_or(true)
-                {
-                    WORLDS
-                } else {
-                    &[]
-                };
-            }
+        if let Ok((_, scenes)) = state.places.partition_scene_ids(&[id.to_string()]).await
+            && !scenes.is_empty()
+        {
+            mirrors = if state
+                .places
+                .has_bound_scene_ids(&scenes)
+                .await
+                .unwrap_or(true)
+            {
+                WORLDS
+            } else {
+                &[]
+            };
         }
     } else if request.method() == Method::GET
         && matches!(
@@ -483,14 +487,23 @@ async fn freshness(
     let mut own_rows_only = OwnRowsOnly::default();
     for &mirror in mirrors {
         let pool = state.pool.clone();
-        let last = state
+        let mut this = state
             .pass_markers
             .get_or_fetch(mirror, || async move {
-                crate::mirror_state::last_complete_pass(&pool, mirror).await
+                // A stopped importer may have written only its first page.
+                let row = sqlx::query_as::<_, (bool, Option<NaiveDateTime>)>(
+                    "SELECT adopted_at IS NULL, last_complete_pass_at FROM explore.mirror_state WHERE mirror = $1"
+                ).bind(mirror).fetch_optional(&pool).await?;
+                let (imported, last) = row.unwrap_or_default();
+                Ok::<_, sqlx::Error>(Freshness::of(imported, last))
             })
             .await?;
         let (on, var, interval) = configured(&state.settings, mirror);
-        if let Some(last) = last {
+        if on && this == Freshness::Live {
+            this = Freshness::NoCopy;
+        }
+        if let Freshness::AsOf(at) = this {
+            let last = at.naive_utc();
             let budget = chrono::Duration::from_std(as_of::stale_after(interval))
                 .unwrap_or(chrono::Duration::MAX);
             let at = last
@@ -498,7 +511,6 @@ async fn freshness(
                 .unwrap_or(NaiveDateTime::MAX);
             stale_at = Some(stale_at.map_or(at, |seen| seen.min(at)));
         }
-        let mut this = Freshness::of(on, last);
         if this == Freshness::NoCopy && object.is_none() {
             let pool = state.pool.clone();
             let local = state
@@ -573,6 +585,7 @@ mod tests {
             (&get, "/api/world_names", WORLDS),
             (&get, "/api/destinations", DESTINATIONS),
             (&post, "/api/destinations", DESTINATIONS),
+            (&post, "/v1/destinations", DESTINATIONS),
             (&get, "/v1/destinations/abc", DESTINATIONS),
             (&get, "/api/events", EVENTS),
             (&post, "/api/events/search", EVENTS),

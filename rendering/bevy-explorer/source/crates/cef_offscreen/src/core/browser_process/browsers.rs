@@ -1,3 +1,4 @@
+use crate::components::WebviewSize;
 use crate::core::browser_process::ClientHandlerBuilder;
 #[cfg(not(target_os = "macos"))]
 use crate::core::browser_process::cef_command::CefCommand;
@@ -72,12 +73,11 @@ impl BrowsersInner {
 }
 
 impl BrowsersInner {
-    #[allow(clippy::too_many_arguments)]
     pub fn create_browser(
         &mut self,
         webview: Entity,
         uri: &str,
-        webview_size: Vec2,
+        webview_size: WebviewSize,
         requester: Requester,
         ipc_event_sender: Sender<IpcEventRaw>,
         system_cursor_icon_sender: SystemCursorIconSenderInner,
@@ -271,10 +271,15 @@ impl BrowsersInner {
         };
     }
 
-    pub fn resize(&self, webview: &Entity, size: Vec2) {
+    pub fn resize(&self, webview: &Entity, size: WebviewSize) {
         if let Some(browser) = self.browsers.get(webview) {
-            browser.size.set(size);
-            browser.host.was_resized();
+            let previous = browser.size.replace(size);
+            if previous.scale_factor != size.scale_factor {
+                browser.host.notify_screen_info_changed();
+            }
+            if previous != size {
+                browser.host.was_resized();
+            }
         }
     }
 
@@ -465,12 +470,11 @@ impl Default for Browsers {
 }
 
 impl Browsers {
-    #[allow(clippy::too_many_arguments)]
     pub fn create_browser(
         &mut self,
         webview: Entity,
         uri: &str,
-        webview_size: Vec2,
+        webview_size: WebviewSize,
         requester: Requester,
         ipc_event_sender: Sender<IpcEventRaw>,
         system_cursor_icon_sender: SystemCursorIconSenderInner,
@@ -609,7 +613,7 @@ impl Browsers {
         });
     }
 
-    pub fn resize(&self, webview: &Entity, size: Vec2) {
+    pub fn resize(&self, webview: &Entity, size: WebviewSize) {
         #[cfg(target_os = "macos")]
         self.inner.resize(webview, size);
         #[cfg(not(target_os = "macos"))]
@@ -765,11 +769,6 @@ pub fn make_underlines_for(
 #[inline]
 fn utf16_len(s: &str) -> u32 {
     s.encode_utf16().count() as u32
-}
-
-#[allow(dead_code)]
-fn utf16_index_from_byte(s: &str, byte_idx: usize) -> u32 {
-    s[..byte_idx].encode_utf16().count() as u32
 }
 
 #[cfg(test)]

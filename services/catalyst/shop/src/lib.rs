@@ -1,4 +1,4 @@
-//! Shop: the unified Shop that absorbs the Marketplace, the credits checkout
+//! Shop: the unified Shop that absorbs the Marketplace, the credits program
 //! and treasury (SHOP.md, "One implementation"). One module tree, one
 //! canonical router ([`router`], nested at `/shop-api`), the legacy prefixes
 //! (`/marketplace-api`, `/credits`, `/transactions-api`, `/signatures-api`,
@@ -9,9 +9,9 @@
 //! | module | what it holds | tables |
 //! | --- | --- | --- |
 //! | [`market`] | the marketplace-server surface (catalog, items, nfts, orders, bids, sales, trades, lists, picks, moderation, federation), the mirrors, the chain indexes, the subgraph readers, and the Catalyst lambdas that share its state | `shop.*` (schemas/30_shop.sql) |
-//! | [`coupons`] | creator discount coupons (`/v1/coupons`) and the CouponManager state reader, over the market's state | `shop.coupons`, `shop.coupon_state` |
-//! | [`credits`] | the credits program: wallets, ledger, packs, Stripe, the cart checkout, authorizations, the CreditUsed index | `credits.*` (the accounting namespace, schemas/60_ops.sql) |
-//! | [`checkout`] | the broker, escrow and NAME custody settlement the node executes itself, over `crate::evm`'s signers | `shop.broker_purchases`, `shop.escrow_actions`, `shop.name_transfers`, `shop.usage_grants` |
+//! | [`coupons`] | creator discount coupons (`/v1/coupons`) and the CouponManager state reader, over the market's state | `shop.coupons`, `shop.coupon_state`, `shop.coupon_refresh_failure` |
+//! | [`credits`] | the credits program: wallets, ledger, packs, Stripe, authorizations, the CreditUsed index | `credits.*` (the accounting namespace, schemas/60_ops.sql) |
+//! | [`checkout`] | the NAME custody settlement the node executes itself, over `crate::evm`'s signers | `shop.broker_purchases`, `shop.name_transfers` |
 //! | [`treasury`] | what the relayer account holds and receives (the MANA payment readers and verifier) | none yet |
 //! | [`outfits`] | the curated shoppable looks of shop-server (authoring behind the creator allowlist, thumbnails in the blob store) | `shop.outfits`, `shop.outfit_thumbnails` |
 //! | [`subscriptions`] | the "notify me when available" waitlist of shop-server (signed subscriptions, the availability watcher, the delivery outbox) | `shop.item_notify_requests`, `shop.item_notify_outbox`, `shop.item_availability_watch` |
@@ -23,24 +23,30 @@
 //! closes it, is a row of [`paths::CREDIT_PATHS`]; [`paths::ALIASES`] pairs
 //! each renamed route with its legacy paths.
 
+// Production routes go through `shared::routing` (shop/clippy.toml); test routers may use axum's.
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "test routers may use axum's routing"
+    )
+)]
+
 // The crates this one builds on, under their module names (AGENTS.md).
 pub(crate) use catalyst_chain_index as chain_index;
-pub(crate) use catalyst_comms as comms;
 pub(crate) use catalyst_config::config;
 pub(crate) use catalyst_content as content;
-#[cfg(test)]
 pub(crate) use catalyst_db as db;
 pub(crate) use catalyst_fed as fed;
 pub(crate) use catalyst_jobs as jobs;
 pub(crate) use catalyst_land_authz as land_authz;
 pub(crate) use catalyst_price as price;
 pub(crate) use catalyst_shared as shared;
-pub(crate) use catalyst_social as social;
 pub(crate) use catalyst_storage as storage;
 pub(crate) use dcl_auth as auth;
 pub(crate) use dcl_http as http;
 
-pub mod analytics;
 pub mod campaigns;
 pub mod checkout;
 pub mod coupons;
@@ -60,14 +66,18 @@ pub mod stores;
 pub mod subscriptions;
 pub mod treasury;
 pub mod types;
+mod worker_progress;
 
 #[cfg(test)]
 mod parity_tests;
+#[cfg(test)]
+mod test_db;
 
 use std::sync::Arc;
 
+use crate::shared::routing::any;
 use axum::Router;
-use axum::routing::{MethodRouter, any};
+use axum::routing::MethodRouter;
 
 pub use policy::{
     Authoritative, CartLine, Eligibility, Facts, GroupTotal, Quote, Reason, Refusal,
@@ -79,6 +89,19 @@ pub use types::{
     PaymentMethod, SaleKind, Session, SettlementCall, SettlementGroupKey, SettlementOperation,
     TokenRef, UsdCents,
 };
+
+/// Schedule NAME receipt recovery and credit revocations independently.
+/// Each operation keeps its own signer requirement, lease and retry delay.
+pub fn spawn_transaction_reconciliation(
+    jobs: &jobs::Jobs,
+    economy: &evm::SharedState,
+    credits: &credits::State,
+) {
+    jobs.spawn_leased_group("transaction-reconciliation", |group| {
+        checkout::register_broker(group, economy);
+        credits::settlement::register_revocations(group, credits);
+    });
+}
 
 /// The market routes the slice-5 modules add to `market::market_router`
 /// (so they answer under `/shop-api` and its `/marketplace-api` alias
@@ -101,8 +124,6 @@ pub(crate) fn admin_extensions() -> Router<market::SharedState> {
 /// The states the canonical router serves over: each module keeps its own.
 pub struct States {
     pub market: Arc<market::MarketplaceState>,
-    /// The ops telemetry sink the Shop's analytics events land in (`analytics`).
-    pub analytics: analytics::Sink,
     pub credits: Arc<credits::State>,
     pub economy: Arc<crate::evm::State>,
     pub outfits: Arc<outfits::State>,
@@ -112,9 +133,11 @@ pub struct States {
     pub signatures: Arc<rentals::State>,
     /// The MANA purchase quotes, actions and executions (`mana`).
     pub mana: Arc<mana::State>,
+    /// The campaign banners' images in the blob store (`campaigns::images`).
+    pub campaign_images: Arc<campaigns::images::ImageState>,
 }
 
-/// The canonical `/shop-api` tree ([`paths`]; `ui3/src/shop/api/endpoints.ts`
+/// The canonical `/shop-api` tree ([`paths`]; `library/shop/api/endpoints.ts`
 /// is the client's table of it):
 /// the marketplace-server paths as they are, the credits paths under their
 /// resource names, the rentals store's `/v1/rentals-listings`, the MANA
@@ -127,7 +150,6 @@ pub fn router(states: States) -> Router {
     Router::new()
         .merge(market::market_router(states.market.clone()))
         .merge(market::shop_admin_router(states.market))
-        .merge(analytics::router(states.analytics))
         .merge(credits::shop_router(states.credits))
         .merge(checkout::shop_router(states.economy.clone()))
         .merge(treasury::shop_router(states.economy))
@@ -135,12 +157,13 @@ pub fn router(states: States) -> Router {
         .merge(mana::shop_router(states.mana))
         .merge(outfits::shop_router(states.outfits))
         .merge(subscriptions::shop_router(states.subscriptions))
+        .merge(campaigns::images::shop_router(states.campaign_images))
         .merge(pending_router())
 }
 
 /// `503` with the lambdas envelope, `Retry-After` and `source` naming what
 /// is missing, as every deferred market route answers (`market::unavailable`).
-fn pending(source: &'static str) -> MethodRouter {
+fn pending<S: Clone + Send + Sync + 'static>(source: &'static str) -> MethodRouter<S> {
     any(move || async move {
         market::unavailable(
             market::Source::Deferred(source),
@@ -149,35 +172,12 @@ fn pending(source: &'static str) -> MethodRouter {
     })
 }
 
-/// The canonical paths the Shop UI codes against whose handlers are still
-/// to be written, one source label per feature: the credits-server user histories, pack order
-/// resume/cancel, batch authorization and submission reporting, the NAME
-/// credit route, IAP and the card
-/// on-ramps. Mounted after the served routes, so a path a handler owns is
-/// never shadowed.
+/// Routes reserved for the credit program.
 pub fn pending_router() -> Router {
-    Router::new()
-        .route("/v1/users/{address}", pending("shop-credits-users"))
-        .route(
-            "/v1/users/{address}/credits/stream",
-            pending("shop-credits-users"),
-        )
-        .route("/v1/users/{address}/status", pending("shop-credits-users"))
-        .route("/v1/credit-program/season", pending("shop-credits-program"))
-        .route(
-            "/v2/credit-program/seasons",
-            pending("shop-credits-program"),
-        )
-        .route(
-            "/v1/credit-authorizations/publication",
-            pending("shop-credit-authorizations"),
-        )
-        .route("/v1/iap/quote", pending("shop-credits-iap"))
-        .route("/v1/iap/register", pending("shop-credits-iap"))
-        .route("/v1/iap/verify", pending("shop-credits-iap"))
-        .route("/v1/transak/widget-url", pending("shop-onramp"))
-        .route("/v1/transak/orders/{id}", pending("shop-onramp"))
-        .route("/v1/wert/sign", pending("shop-onramp"))
+    Router::new().route(
+        "/v2/credit-program/seasons",
+        pending("shop-credits-program"),
+    )
 }
 
 #[cfg(test)]
@@ -193,7 +193,7 @@ mod router_tests {
         let res = app
             .oneshot(
                 Request::builder()
-                    .uri("/shop-api/v1/iap/quote")
+                    .uri("/shop-api/v2/credit-program/seasons")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -207,11 +207,23 @@ mod router_tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(body["source"], "shop-credits-iap");
+        assert_eq!(body["source"], "shop-credits-program");
         assert_eq!(body["error"], "Service Unavailable");
         assert!(
             body.get("configure").is_none(),
             "nothing to configure: it is unwritten"
         );
     }
+}
+
+/// Production routes stay on `shared::routing` (see `shared::routing::guard`).
+#[cfg(test)]
+#[test]
+fn production_routes_use_shared_routing() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let found = crate::shared::routing::guard::direct_axum_routes(&src);
+    assert!(
+        found.is_empty(),
+        "use crate::shared::routing instead of axum's method routers at {found:?}"
+    );
 }

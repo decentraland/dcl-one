@@ -1,24 +1,25 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use prost::Message as _;
 use sha2::{Digest, Sha256};
 
 use crate::protocol::pulse::decentraland::pulse::{
-    ClientMessage, EmoteStopReason, HandshakeResponse, PlayerInitialState, SceneListenerAoi,
-    SceneListenerHandshakeRequest, SceneListenerUpdate, ServerMessage, client_message,
-    server_message,
+    ClientMessage, EmoteStopReason, HandshakeResponse, PlayerInitialState, SceneAnimation,
+    SceneListenerAoi, SceneListenerHandshakeRequest, SceneListenerUpdate, ServerMessage,
+    client_message, server_message,
 };
+use crate::protocol::realm::{DEFAULT_MAX_REALM_LENGTH, realm_within_limit};
 use crate::pulse::handshake::{VerifiedHandshake, verify_handshake_bytes};
 use crate::pulse::hardening::{
     BanList, CorruptedPacketLimiter, DEFAULT_DISCRETE_BURST, DEFAULT_DISCRETE_RATE_PER_SEC,
     DEFAULT_INPUT_BURST, DEFAULT_INPUT_MAX_HZ, DEFAULT_MAX_CONCURRENT_PRE_AUTH_PER_IP,
-    DEFAULT_MAX_EMOTE_DURATION_MS, DEFAULT_MAX_HANDSHAKE_ATTEMPTS, DEFAULT_MAX_REALM_LENGTH,
-    DEFAULT_PRE_AUTH_BUDGET, DEFAULT_PRE_AUTH_BUDGET_WT, DEFAULT_SCENE_LISTENER_MAX_PARCELS,
-    DisconnectReason, GameplayRateLimiter, HandshakeAttemptPolicy, HandshakeReplayPolicy,
-    PreAuthAdmission, ReplayRejection, SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES,
-    SCENE_LISTENER_REALM_BUDGET_COST,
+    DEFAULT_MAX_EMOTE_DURATION_MS, DEFAULT_MAX_HANDSHAKE_ATTEMPTS, DEFAULT_PRE_AUTH_BUDGET,
+    DEFAULT_SCENE_LISTENER_MAX_PARCELS, DisconnectReason, GameplayRateLimiter,
+    HandshakeAttemptPolicy, HandshakeReplayPolicy, InputVerdict, PreAuthAdmission, ReplayRejection,
+    SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES, SCENE_LISTENER_REALM_BUDGET_COST,
 };
 use crate::pulse::interest::{
     ParcelEncoder, ParcelEncoderOptions, SPATIAL_GRID_CELL_SIZE, SceneListenerCellMapper,
@@ -30,12 +31,18 @@ use crate::pulse::simulation::{
     HandshakeProtocol, OutgoingMessage, PacketMode, PeerConnectionState, PeerSimulation, PeerState,
 };
 use crate::pulse::snapshot::{
-    EmoteInput, IdentityBoard, PeerSnapshotPublisher, ProfileBoard, SnapshotBoard, TickBoards,
+    ChangeMoment, EmoteInput, IdentityBoard, PeerSnapshotPublisher, ProfileBoard,
+    SceneAnimationState, SceneContentTable, SnapshotBoard, TickBoards,
 };
 use crate::pulse::transport::webtransport::{WtConfig, WtHost};
 use crate::pulse::transport::{Event, Host, HostConfig, Packet, Transports};
 mod application;
+mod avatar_admission;
 pub mod inspection;
+mod population;
+pub(crate) use avatar_admission::HttpAvatarAuthority;
+use avatar_admission::{AvatarAdmissions, Placement, Update as AvatarUpdate};
+pub use avatar_admission::{AvatarAuthority, Verdict as AvatarAdmissionVerdict};
 
 pub mod channel {
 
@@ -50,22 +57,28 @@ pub const DEFAULT_SIMULATION_STEPS: [u32; 3] = [50, 100, 200];
 
 pub const DEFAULT_RING_CAPACITY: usize = 20;
 
-pub const ENET_CAPACITY: usize = 4095;
+pub const ENET_CAPACITY_U32: u32 = 4095;
+pub const ENET_CAPACITY: usize = ENET_CAPACITY_U32 as usize;
 pub const WT_CAPACITY: usize = 4096;
-const DEFAULT_MAX_PEERS: usize = ENET_CAPACITY + WT_CAPACITY;
+pub(super) const PEER_SLOT_CAPACITY: usize = ENET_CAPACITY + WT_CAPACITY;
+pub(super) const DEFAULT_MAX_PEERS: usize = ENET_CAPACITY;
 
-const _: () = assert!(ENET_CAPACITY + WT_CAPACITY <= u16::MAX as usize);
-const _: () = assert!(DEFAULT_MAX_PEERS == ENET_CAPACITY + WT_CAPACITY);
+const _: () = assert!(PEER_SLOT_CAPACITY <= u16::MAX as usize);
 
 pub const FEATURE_DELTA_BATCH: u32 = 1 << 0;
 pub const FEATURE_DELTA_BATCH_BASELINE: u32 = 1 << 1;
 pub const FEATURE_DELTA_BATCH_DICTIONARY: u32 = 1 << 2;
 pub const FEATURE_APPLICATION_RELAY: u32 = 1 << 3;
 pub const FEATURE_DELTA_BATCH_SAMPLE_TICK: u32 = 1 << 4;
+/// The peer reads the scene-driven animation of the subjects it observes: `SceneAnimation` in a
+/// full state, the `SceneAnimationChange` list of a delta, and `SceneContentKey`. A peer without
+/// it is sent none of the three.
+pub const FEATURE_SCENE_ANIMATION: u32 = 1 << 5;
 pub const SERVER_FEATURES: u32 = FEATURE_DELTA_BATCH
     | FEATURE_DELTA_BATCH_BASELINE
     | FEATURE_DELTA_BATCH_DICTIONARY
-    | FEATURE_DELTA_BATCH_SAMPLE_TICK;
+    | FEATURE_DELTA_BATCH_SAMPLE_TICK
+    | FEATURE_SCENE_ANIMATION;
 
 fn grantable_features(features: u32) -> u32 {
     if features & (FEATURE_DELTA_BATCH_BASELINE | FEATURE_DELTA_BATCH_DICTIONARY) == 0 {
@@ -92,6 +105,7 @@ pub enum Action {
         session: String,
         duplicate_of: Option<u32>,
         listener: Arc<SceneListenerState>,
+        scope: Option<Arc<crate::pulse::listener_grant::ListenerScope>>,
         features: u32,
     },
 
@@ -116,6 +130,32 @@ struct Admitted {
 enum Admission {
     Ok(Admitted),
     Deny(Box<Action>),
+}
+
+/// What a peer may send while its handshake answer waits for the replay journal. A peer that
+/// sends more is refused once the answer is released, and nothing more of it is kept.
+const MAX_HELD_PACKETS: usize = 64;
+const MAX_HELD_BYTES: usize = 16 * 1024;
+
+/// A handshake outcome held until the replay journal has synced every job up to `journaled`,
+/// with the packets its peer sent meanwhile, replayed in order once it is applied.
+#[derive(Debug)]
+struct HeldHandshake {
+    journaled: u64,
+    peer: u32,
+    action: Action,
+    now: u32,
+    packets: Vec<HeldPacket>,
+    held_bytes: usize,
+    overflowed: bool,
+}
+
+#[derive(Debug)]
+struct HeldPacket {
+    channel: u8,
+    data: Vec<u8>,
+    now_ms: i64,
+    now: u32,
 }
 
 fn scene_listener_max_parcels_from_env() -> usize {
@@ -153,21 +193,49 @@ fn top_level_has_arm(mut data: &[u8], first: u64, last: u64) -> bool {
 }
 
 mod validate {
-    use crate::protocol::pulse::decentraland::pulse::{PlayerState, TeleportRequest};
+    use crate::protocol::pulse::decentraland::pulse::{
+        PlayerState, SceneAnimation, SceneContentRegistration, TeleportRequest,
+    };
     use crate::pulse::interest::ParcelEncoder;
+    use crate::pulse::messages::spec;
+
+    /// Longest scene or content hash a registered scene file may have, in bytes. A content
+    /// identifier is well under it; a preview scene's hash, which encodes the file's absolute
+    /// path, can run to a few hundred bytes.
+    pub const MAX_SCENE_CONTENT_HASH_BYTES: usize = 512;
+    /// Most sounds one input may trigger.
+    pub const MAX_SCENE_ANIMATION_SOUNDS: usize = 8;
 
     pub fn player_state(state: &PlayerState, encoder: &ParcelEncoder) -> bool {
-        encoder.is_valid_index(state.parcel_index) && state.are_quantized_fields_in_range()
+        encoder.is_valid_index(state.parcel_index)
+            && state.are_quantized_fields_in_range()
+            && state.scene_animation.as_ref().is_none_or(scene_animation)
+    }
+
+    /// Every code within its field's range and the seek finite, so the held state compares and
+    /// relays as sent.
+    pub fn scene_animation(anim: &SceneAnimation) -> bool {
+        let within = |code: Option<u32>, max: u32| code.is_none_or(|code| code <= max);
+        within(anim.speed, spec::SCENE_ANIMATION_SPEED.max_code())
+            && within(
+                anim.transition_seconds,
+                spec::SCENE_ANIMATION_TRANSITION.max_code(),
+            )
+            && within(anim.tilt_pitch, spec::SCENE_ANIMATION_TILT.max_code())
+            && within(anim.tilt_roll, spec::SCENE_ANIMATION_TILT.max_code())
+            && anim.sounds.len() <= MAX_SCENE_ANIMATION_SOUNDS
+            && anim.playback_time.is_none_or(f32::is_finite)
+    }
+
+    pub fn scene_content(registration: &SceneContentRegistration) -> bool {
+        let hash_ok = |hash: &str| !hash.is_empty() && hash.len() <= MAX_SCENE_CONTENT_HASH_BYTES;
+        hash_ok(&registration.scene_hash) && hash_ok(&registration.content_hash)
     }
 
     pub fn teleport(req: &TeleportRequest, encoder: &ParcelEncoder) -> bool {
         !req.realm.is_empty()
             && encoder.is_valid_index(req.parcel_index)
             && req.are_quantized_fields_in_range()
-    }
-
-    pub fn realm_length(realm: &str, max_len: usize) -> bool {
-        max_len == 0 || realm.encode_utf16().count() <= max_len
     }
 
     pub fn emote_duration(duration_ms: Option<u32>, max_duration_ms: u32) -> bool {
@@ -178,6 +246,7 @@ mod validate {
 pub struct PulseServer {
     pub peers: HashMap<u32, PeerState>,
     pub board: SnapshotBoard,
+    scene_content: SceneContentTable,
     pub grids: RealmSpatialGrids,
     pub encoder: ParcelEncoder,
     pub cell_mapper: SceneListenerCellMapper,
@@ -187,16 +256,23 @@ pub struct PulseServer {
     pub simulation: PeerSimulation,
 
     pub replay_policy: HandshakeReplayPolicy,
+    /// Handshake outcomes waiting for their replay record to be durable, in journal order.
+    held_handshakes: std::collections::VecDeque<HeldHandshake>,
 
     pub application_relay: Option<crate::pulse::application_relay::ApplicationRelay>,
+    avatar_admissions: Option<AvatarAdmissions>,
+    avatar_departures: Vec<OutgoingMessage>,
 
     pub ban_list: BanList,
     pub ban_snapshots: Option<tokio::sync::watch::Receiver<Option<Vec<String>>>>,
 
     pub attempt_policy: HandshakeAttemptPolicy,
 
-    pub pre_auth_enet: PreAuthAdmission,
-    pub pre_auth_wt: PreAuthAdmission,
+    // Keep the transport reservation after early application cleanup, until the
+    // driver actually releases the peer ID.
+    admitted_connections: HashSet<u32>,
+    pub(super) max_admitted_connections: usize,
+    pre_auth: PreAuthAdmission,
 
     pub max_emote_duration_ms: u32,
 
@@ -207,6 +283,21 @@ pub struct PulseServer {
     pub max_realm_length: usize,
 
     pub max_scene_listener_parcels: usize,
+
+    /// Wallets (lowercase) that may hold a scene listener without a grant; `None` admits any
+    /// authenticated wallet and is for embedded use only.
+    pub scene_listener_wallets: Option<HashSet<String>>,
+
+    /// Authenticated host wallets eligible for the scene-listener parcel budget exemption, which
+    /// a granted listener also gets.
+    pub(super) authoritative_listener_wallets: HashSet<String>,
+
+    /// Addresses (lowercase) whose signature a scene-listener grant may carry; empty refuses
+    /// every grant.
+    pub scene_listener_grant_signers: HashSet<String>,
+
+    /// Granted listeners by peer, with the unix ms past which their grant no longer holds.
+    listener_grant_deadlines: HashMap<u32, i64>,
 
     /// Live connection limits and trusted source IPs. The whitelist also exempts the parcel
     /// budget and is read on every listener announcement, including established sessions.
@@ -220,6 +311,11 @@ pub struct PulseServer {
     /// which is what `PULSE_CLUSTERS_ENABLED=0` buys: not a tracker publishing nothing.
     pub clusters: Option<crate::pulse::cluster::ClusterTracker>,
 
+    /// Where the member pass hands this server's native members. Set whenever a broker is
+    /// configured, whether or not clustering runs; `None` leaves the member pass out of the
+    /// loop.
+    pub population: Option<Arc<dyn crate::pulse::cluster::feed::ClusterFeedPublisher>>,
+
     tick_counter: u32,
 }
 
@@ -232,11 +328,19 @@ impl Default for PulseServer {
 impl PulseServer {
     pub fn new() -> Self {
         Self::with_config(
-            DEFAULT_MAX_PEERS,
+            PEER_SLOT_CAPACITY,
             DEFAULT_RING_CAPACITY,
             &DEFAULT_SIMULATION_STEPS,
             false,
         )
+    }
+
+    /// Replaces the pre-auth admission limits. For a server that has admitted no connection yet:
+    /// the replacement starts with nothing in flight.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_pre_auth_limits(mut self, per_ip_cap: i64, global_budget: i64) -> Self {
+        self.pre_auth = PreAuthAdmission::new(per_ip_cap, global_budget);
+        self
     }
 
     pub fn with_config(
@@ -251,6 +355,7 @@ impl PulseServer {
         Self {
             peers: HashMap::new(),
             board: SnapshotBoard::new(max_peers, ring_capacity),
+            scene_content: SceneContentTable::default(),
             grids,
             encoder,
             cell_mapper,
@@ -264,17 +369,18 @@ impl PulseServer {
                 crate::pulse::handshake::MAX_TIMESTAMP_SKEW_MS,
                 max_peers,
             ),
+            held_handshakes: std::collections::VecDeque::new(),
             application_relay: None,
+            avatar_admissions: None,
+            avatar_departures: Vec::new(),
             ban_list: BanList::new(),
             ban_snapshots: None,
             attempt_policy: HandshakeAttemptPolicy::new(DEFAULT_MAX_HANDSHAKE_ATTEMPTS),
-            pre_auth_enet: PreAuthAdmission::new(
+            admitted_connections: HashSet::new(),
+            max_admitted_connections: DEFAULT_MAX_PEERS,
+            pre_auth: PreAuthAdmission::new(
                 DEFAULT_MAX_CONCURRENT_PRE_AUTH_PER_IP,
                 DEFAULT_PRE_AUTH_BUDGET,
-            ),
-            pre_auth_wt: PreAuthAdmission::new(
-                DEFAULT_MAX_CONCURRENT_PRE_AUTH_PER_IP,
-                DEFAULT_PRE_AUTH_BUDGET_WT,
             ),
             max_emote_duration_ms: DEFAULT_MAX_EMOTE_DURATION_MS,
             corrupted_limiter: CorruptedPacketLimiter::new(
@@ -289,11 +395,16 @@ impl PulseServer {
             ),
             max_realm_length: DEFAULT_MAX_REALM_LENGTH,
             max_scene_listener_parcels: scene_listener_max_parcels_from_env(),
+            scene_listener_wallets: None,
+            authoritative_listener_wallets: HashSet::new(),
+            scene_listener_grant_signers: HashSet::new(),
+            listener_grant_deadlines: HashMap::new(),
             ip_limiter_options: IpLimiterOptions::default(),
             ip_limiter: IpLimiter::default(),
             flag_snapshots: None,
             scene_listener_forbidden_drops: 0,
             clusters: None,
+            population: None,
             tick_counter: 0,
         }
     }
@@ -515,10 +626,20 @@ impl PulseServer {
             }));
         }
 
-        match self
-            .replay_policy
-            .try_admit(now_ms, &user_address, &timestamp)
-        {
+        // Trusted infrastructure is not held to the per-source share of the replay table; its
+        // handshakes share the one whitelisted bucket instead.
+        let ip = self
+            .peers
+            .get(&peer)
+            .and_then(|state| state.ip.as_deref())
+            .filter(|ip| !self.ip_limiter_options.whitelist.contains(ip))
+            .map(str::to_string);
+        match self.replay_policy.try_admit(
+            now_ms,
+            ip.as_deref(),
+            &user_address,
+            &timestamp,
+        ) {
             Ok(()) => {}
             Err(ReplayRejection::Forgotten) => {
                 return Admission::Deny(Box::new(Action::Reply(handshake_response(
@@ -532,7 +653,7 @@ impl PulseServer {
                 return Admission::Deny(Box::new(Action::Reply(handshake_response(
                     false,
                     Some(
-                        "timestamp is ahead of this server; synchronize the clock and sign a new handshake"
+                        "timestamp is too far ahead of this server; synchronize the clock and sign a new handshake"
                             .into(),
                     ),
                 ))))
@@ -546,6 +667,30 @@ impl PulseServer {
                     reason: match rejection {
                         ReplayRejection::Capacity | ReplayRejection::Storage => {
                             DisconnectReason::ServerFull
+                        }
+                        ReplayRejection::SourceQuota => {
+                            crate::pulse::metrics::handshake("legacy", "replay_source_quota");
+                            tracing::debug!(
+                                source = crate::shared::client_ip::source_key(ip.as_deref().unwrap_or_default()),
+                                "Pulse handshake refused: source holds its replay-table quota"
+                            );
+                            DisconnectReason::PreAuthIpLimitExhausted
+                        }
+                        ReplayRejection::WhitelistedQuota => {
+                            crate::pulse::metrics::handshake("legacy", "replay_whitelisted_quota");
+                            tracing::debug!(
+                                "Pulse handshake refused: whitelisted sources hold their replay-table quota"
+                            );
+                            DisconnectReason::PreAuthBudgetExhausted
+                        }
+                        // A retryable pre-auth refusal: the wallet's entries leave the table
+                        // within two freshness windows, and its client is then admitted again.
+                        ReplayRejection::WalletQuota => {
+                            crate::pulse::metrics::handshake("legacy", "replay_wallet_quota");
+                            tracing::debug!(
+                                "Pulse handshake refused: wallet holds its replay-table quota"
+                            );
+                            DisconnectReason::PreAuthBudgetExhausted
                         }
                         _ => DisconnectReason::HandshakeReplayRejected,
                     },
@@ -582,7 +727,55 @@ impl PulseServer {
             Admission::Deny(action) => return *action,
         };
 
-        let enforce_budget = self.enforces_listener_budget(peer, &req.aoi);
+        // A configured listener keeps its unscoped session and any grant it sends is ignored;
+        // anyone else is admitted only by a valid grant, which scopes the session.
+        let wallet = admitted.wallet.to_ascii_lowercase();
+        let configured = self.authoritative_listener_wallets.contains(&wallet)
+            || self
+                .scene_listener_wallets
+                .as_ref()
+                .is_some_and(|allowed| allowed.contains(&wallet));
+        let scope = match &req.grant {
+            _ if configured => None,
+            Some(grant) => match crate::pulse::listener_grant::verify(
+                grant,
+                &self.scene_listener_grant_signers,
+                &admitted.session.to_ascii_lowercase(),
+                now_ms,
+                &self.encoder,
+            ) {
+                Ok(scope) => Some(Arc::new(scope)),
+                Err(error) => {
+                    crate::pulse::metrics::handshake("legacy", error.label());
+                    return self
+                        .reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);
+                }
+            },
+            None if self.scene_listener_wallets.is_some() => {
+                crate::pulse::metrics::handshake("legacy", "listener_not_allowed");
+                return self.reject_gameplay(peer, DisconnectReason::AuthFailed);
+            }
+            None => None,
+        };
+
+        // before pricing: an AoI outside the grant is the grant's refusal, not a field's
+        if scope.as_ref().is_some_and(|scope| !scope.admits(&req.aoi)) {
+            crate::pulse::metrics::handshake("legacy", "grant_out_of_scope");
+            return self.reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);
+        }
+
+        // as on updates: the grant's area, not the parcel budget, bounds the work, so an AoI
+        // that repeats granted parcels past it is refused
+        if scope
+            .as_ref()
+            .is_some_and(|scope| scope.overlap(&req.aoi) > scope.parcels())
+        {
+            crate::pulse::metrics::handshake("legacy", "grant_overlap_over_area");
+            return self.reject_gameplay(peer, DisconnectReason::InvalidSceneListenerField);
+        }
+
+        let enforce_budget =
+            self.enforces_listener_budget(peer, Some(&admitted.wallet), scope.is_some(), &req.aoi);
         let Some(listener) = self.build_listener(&req.aoi, enforce_budget) else {
             if let Some(state) = self.peers.get_mut(&peer) {
                 state.connection_state = PeerConnectionState::PendingDisconnect;
@@ -610,6 +803,7 @@ impl PulseServer {
             session: admitted.session,
             duplicate_of: admitted.duplicate_of,
             listener: Arc::new(listener),
+            scope,
             features: grantable_features(req.protocol_features & SERVER_FEATURES),
         }
     }
@@ -637,15 +831,42 @@ impl PulseServer {
             return self.reject_gameplay(peer, DisconnectReason::DiscreteEventRateExceeded);
         }
 
-        let enforce_budget = self.enforces_listener_budget(peer, &req.aoi);
-        let Some(updated) = self.build_listener(&req.aoi, enforce_budget) else {
-            if let Some(state) = self.peers.get_mut(&peer) {
-                state.connection_state = PeerConnectionState::PendingDisconnect;
+        let (scope, wallet) = match self.peers.get(&peer) {
+            Some(state) => (
+                state.scene_listener_scope.clone(),
+                state.wallet_id.as_deref(),
+            ),
+            None => (None, None),
+        };
+        let enforce_budget = self.enforces_listener_budget(peer, wallet, scope.is_some(), &req.aoi);
+        let aoi = match &scope {
+            Some(scope) => {
+                // clipping costs what the AoI overlaps, which disjoint rects keep within the
+                // grant's area
+                if !self.listener_aoi_priced(&req.aoi, enforce_budget)
+                    || scope.overlap(&req.aoi) > scope.parcels()
+                {
+                    return self.reject_gameplay(peer, DisconnectReason::InvalidSceneListenerField);
+                }
+                let (clipped, cut) = scope.clip(&req.aoi);
+                if cut {
+                    crate::pulse::metrics::scene_listener_aoi_clipped();
+                }
+                clipped
             }
-            return Action::Reject {
-                reply: None,
-                reason: DisconnectReason::InvalidSceneListenerField,
-            };
+            None => req.aoi,
+        };
+        let updated = if aoi.is_empty() && scope.is_some() {
+            // clipped to nothing: observes nothing
+            Some(SceneListenerState::new(
+                HashMap::new(),
+                std::collections::HashSet::new(),
+            ))
+        } else {
+            self.build_listener(&aoi, enforce_budget)
+        };
+        let Some(updated) = updated else {
+            return self.reject_gameplay(peer, DisconnectReason::InvalidSceneListenerField);
         };
 
         let Some(state) = self.peers.get_mut(&peer) else {
@@ -690,65 +911,36 @@ impl PulseServer {
     /// rect is what keeps the cell set independent of rect order. No test can hold that ordering:
     /// a rect behind a world-covering union only ever contributes cells the union already holds,
     /// so moving `add_covering_cells` after the `continue` stays invisible in a single world.
-    /// With `enforce_budget` false (a whitelisted source IP) both charges, per realm and per
-    /// rect area, are waived and every other rule still applies; the AoI size ceiling, the
-    /// presize clamp and the world-coverage stop are then what bound the expansion.
+    /// With `enforce_budget` false both charges, per realm and per rect area, are waived and every
+    /// other rule still applies. For a trusted IP or the authoritative host, the AoI size ceiling,
+    /// the presize clamp and the world-coverage stop then bound the expansion. A granted update
+    /// arrives clipped, and its pieces may encode far past that ceiling: its caller's check that
+    /// the AoI's overlap with the grant is at most the grant's area bounds it instead.
     fn build_listener(
         &self,
         aoi: &[SceneListenerAoi],
         enforce_budget: bool,
     ) -> Option<SceneListenerState> {
-        if aoi.is_empty() {
+        if !self.listener_aoi_priced(aoi, enforce_budget) {
             return None;
         }
 
-        let max_budget = self.max_scene_listener_parcels as i64;
-        let world_parcels = self.encoder.max_index_exclusive() as usize;
-        let mut budget: i64 = 0;
+        let world_parcels = usize::try_from(self.encoder.max_index_exclusive()).unwrap_or(0);
         let mut parcels_by_realm: HashMap<String, std::collections::HashSet<i32>> =
             HashMap::with_capacity(aoi.len());
         let mut cell_keys = std::collections::HashSet::new();
 
         for realm_aoi in aoi {
             let realm = &realm_aoi.realm;
-            if realm.is_empty() {
-                return None;
-            }
-            if !validate::realm_length(realm, self.max_realm_length) {
-                return None;
-            }
-            if parcels_by_realm.contains_key(realm) {
-                return None;
-            }
-            if realm_aoi.parcel_rects.is_empty() {
-                return None;
-            }
+            let realm_area: i64 = realm_aoi
+                .parcel_rects
+                .iter()
+                .map(crate::pulse::listener_grant::area)
+                .sum();
 
-            budget += SCENE_LISTENER_REALM_BUDGET_COST as i64;
-            if enforce_budget && budget > max_budget {
-                return None;
-            }
-
-            let mut realm_area: i64 = 0;
-            for r in &realm_aoi.parcel_rects {
-                if r.min_x > r.max_x || r.min_z > r.max_z {
-                    return None;
-                }
-                if !self.encoder.is_valid_coordinate(r.min_x, r.min_z)
-                    || !self.encoder.is_valid_coordinate(r.max_x, r.max_z)
-                {
-                    return None;
-                }
-                let area = (r.max_x - r.min_x + 1) as i64 * (r.max_z - r.min_z + 1) as i64;
-                realm_area += area;
-                budget += area;
-                if enforce_budget && budget > max_budget {
-                    return None;
-                }
-            }
-
-            let mut parcels =
-                std::collections::HashSet::with_capacity((realm_area as usize).min(world_parcels));
+            let mut parcels = std::collections::HashSet::with_capacity(
+                usize::try_from(realm_area).map_or(world_parcels, |a| a.min(world_parcels)),
+            );
             for r in &realm_aoi.parcel_rects {
                 self.cell_mapper.add_covering_cells(
                     &mut cell_keys,
@@ -772,16 +964,68 @@ impl PulseServer {
         Some(SceneListenerState::new(parcels_by_realm, cell_keys))
     }
 
-    /// Resolved once per announcement, handshake and update alike, from the address bound at
-    /// connect and the live list; a peer with no attributable address is never exempt, and an
-    /// AoI past `SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES` is priced whoever sends it.
-    fn enforces_listener_budget(&self, peer: u32, aoi: &[SceneListenerAoi]) -> bool {
-        let whitelisted = self
+    /// Every realm and rect of an announcement valid, and the whole priced within the budget
+    /// (waived with `enforce_budget` false), before any expansion work.
+    fn listener_aoi_priced(&self, aoi: &[SceneListenerAoi], enforce_budget: bool) -> bool {
+        if aoi.is_empty() {
+            return false;
+        }
+        let max_budget = i64::try_from(self.max_scene_listener_parcels).unwrap_or(i64::MAX);
+        let realm_cost = i64::try_from(SCENE_LISTENER_REALM_BUDGET_COST).unwrap_or(i64::MAX);
+        let mut budget: i64 = 0;
+        let mut realms = std::collections::HashSet::with_capacity(aoi.len());
+        for realm_aoi in aoi {
+            let realm = &realm_aoi.realm;
+            if realm.is_empty()
+                || !realm_within_limit(realm, self.max_realm_length)
+                || !realms.insert(realm.as_str())
+                || realm_aoi.parcel_rects.is_empty()
+            {
+                return false;
+            }
+            budget += realm_cost;
+            if enforce_budget && budget > max_budget {
+                return false;
+            }
+            for r in &realm_aoi.parcel_rects {
+                if r.min_x > r.max_x
+                    || r.min_z > r.max_z
+                    || !self.encoder.is_valid_coordinate(r.min_x, r.min_z)
+                    || !self.encoder.is_valid_coordinate(r.max_x, r.max_z)
+                {
+                    return false;
+                }
+                budget += crate::pulse::listener_grant::area(r);
+                if enforce_budget && budget > max_budget {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Every exemption uses the same encoded AoI ceiling. The handshake supplies its verified
+    /// root signer and updates use the same signer bound to the authenticated session.
+    /// `signer_address` and the configured host addresses are both normalized to lowercase.
+    /// A granted session is exempt because the authoritative key signed its grant; its grant's
+    /// area bounds it instead (`ListenerScope::parcels`).
+    fn enforces_listener_budget(
+        &self,
+        peer: u32,
+        wallet: Option<&str>,
+        granted: bool,
+        aoi: &[SceneListenerAoi],
+    ) -> bool {
+        let trusted_host = wallet.is_some_and(|wallet| {
+            self.authoritative_listener_wallets
+                .contains(&wallet.to_ascii_lowercase())
+        });
+        let trusted_ip = self
             .peers
             .get(&peer)
             .and_then(|state| state.ip.as_deref())
             .is_some_and(|ip| self.ip_limiter_options.whitelist.contains(ip));
-        !whitelisted
+        !(trusted_ip || trusted_host || granted)
             || aoi.iter().map(prost::Message::encoded_len).sum::<usize>()
                 > SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES
     }
@@ -795,15 +1039,7 @@ impl PulseServer {
         state_ok
             && !init.realm.is_empty()
             && validate::emote_duration(init.emote_duration_ms, self.max_emote_duration_ms)
-            && validate::realm_length(&init.realm, self.max_realm_length)
-    }
-
-    fn pre_auth_for(&mut self, peer: u32) -> &mut PreAuthAdmission {
-        if peer >= ENET_CAPACITY as u32 {
-            &mut self.pre_auth_wt
-        } else {
-            &mut self.pre_auth_enet
-        }
+            && realm_within_limit(&init.realm, self.max_realm_length)
     }
 
     fn is_authenticated(&self, peer: u32) -> bool {
@@ -825,12 +1061,34 @@ impl PulseServer {
     }
 
     fn apply_gameplay(&mut self, peer: u32, now: u32, msg: client_message::Message) -> Action {
-        let accepted = match &msg {
-            client_message::Message::Input(_) => self.gameplay_limiter.try_accept_input(peer, now),
+        // The answer to a message over its rate budget; `None` lets it through.
+        let over_budget = match &msg {
+            client_message::Message::Input(_) => {
+                match self.gameplay_limiter.admit_input(peer, now) {
+                    InputVerdict::Accept => None,
+                    InputVerdict::Drop => Some(Action::Ignore),
+                    InputVerdict::Disconnect => {
+                        Some(self.reject_gameplay(peer, DisconnectReason::InputRateExceeded))
+                    }
+                }
+            }
             client_message::Message::Teleport(_)
             | client_message::Message::EmoteStart(_)
             | client_message::Message::EmoteStop(_) => {
-                self.gameplay_limiter.try_accept_discrete(peer, now)
+                if self.gameplay_limiter.try_accept_discrete(peer, now) {
+                    None
+                } else {
+                    Some(self.reject_gameplay(peer, DisconnectReason::DiscreteEventRateExceeded))
+                }
+            }
+            // A budget of their own, and one over it is dropped, not refused: the inputs that
+            // name its index keep the clip the server holds.
+            client_message::Message::SceneContent(_) => {
+                if self.gameplay_limiter.try_accept_registration(peer, now) {
+                    None
+                } else {
+                    Some(Action::Ignore)
+                }
             }
             client_message::Message::ProfileAnnouncement(_)
             | client_message::Message::Resync(_)
@@ -839,15 +1097,23 @@ impl PulseServer {
             | client_message::Message::SceneListenerUpdate(_)
             | client_message::Message::ApplicationJoin(_)
             | client_message::Message::ApplicationLeave(_)
-            | client_message::Message::ApplicationSend(_) => true,
+            | client_message::Message::ApplicationSend(_) => None,
         };
-        if !accepted {
-            let reason = if matches!(&msg, client_message::Message::Input(_)) {
-                DisconnectReason::InputRateExceeded
-            } else {
-                DisconnectReason::DiscreteEventRateExceeded
-            };
-            return self.reject_gameplay(peer, reason);
+        if let Some(answer) = over_budget {
+            return answer;
+        }
+        if self.avatar_admissions.is_some()
+            && !self.is_scene_listener(peer)
+            && !matches!(
+                msg,
+                client_message::Message::Teleport(_)
+                    | client_message::Message::ProfileAnnouncement(_)
+                    // The sender names a registered file by its index for the whole connection.
+                    | client_message::Message::SceneContent(_)
+            )
+            && !self.avatar_admitted(peer)
+        {
+            return Action::Ignore;
         }
         match msg {
             client_message::Message::Input(input) => {
@@ -857,11 +1123,18 @@ impl PulseServer {
                 if !validate::player_state(&state, &self.encoder) {
                     return self.reject_gameplay(peer, DisconnectReason::InvalidInputField);
                 }
-                if self
-                    .board
-                    .try_read(peer)
-                    .is_some_and(|current| current.matches_player_state(&state))
-                {
+                // Before the repeat check, because a repeat of the state still times the
+                // sender's clock.
+                self.board.observe_sample(peer, now, input.sample_ms);
+                let sample_tick = self.board.sample_tick(peer, now);
+                self.board
+                    .scene_content_mut(peer)
+                    .note_input(state.scene_animation.as_ref(), || {
+                        ChangeMoment::of(now, sample_tick, &state)
+                    });
+                if self.board.try_read(peer).is_some_and(|current| {
+                    current.matches_player_state(&state, self.board.scene_content(peer))
+                }) {
                     return Action::Ignore;
                 }
                 PeerSnapshotPublisher {
@@ -873,24 +1146,13 @@ impl PulseServer {
                 Action::Applied
             }
             client_message::Message::Teleport(t) => {
-                if !validate::realm_length(&t.realm, self.max_realm_length) {
+                if !realm_within_limit(&t.realm, self.max_realm_length) {
                     return self.reject_gameplay(peer, DisconnectReason::InvalidTeleportField);
                 }
                 if !validate::teleport(&t, &self.encoder) {
                     return self.reject_gameplay(peer, DisconnectReason::InvalidTeleportField);
                 }
-                if self.board.try_read(peer).and_then(|s| s.realm.as_deref())
-                    != Some(t.realm.as_str())
-                    && let Some(state) = self.peers.get_mut(&peer)
-                {
-                    state.observer_views_invalidated = true;
-                }
-                PeerSnapshotPublisher {
-                    board: &mut self.board,
-                    grids: &mut self.grids,
-                    encoder: &self.encoder,
-                }
-                .publish_teleport(peer, now, t);
+                self.request_avatar_placement(peer, now, Placement::Teleport(t));
                 Action::Applied
             }
             client_message::Message::EmoteStart(e) => {
@@ -926,6 +1188,29 @@ impl PulseServer {
                 self.publish_emote_stop(peer, now, EmoteStopReason::Cancelled);
                 Action::Applied
             }
+            client_message::Message::SceneContent(registration) => {
+                if !validate::scene_content(&registration) {
+                    return self.reject_gameplay(peer, DisconnectReason::InvalidInputField);
+                }
+                let content = self
+                    .scene_content
+                    .intern(&registration.scene_hash, &registration.content_hash);
+                if !self
+                    .board
+                    .scene_content_mut(peer)
+                    .register(registration.index, content)
+                {
+                    return self.reject_gameplay(peer, DisconnectReason::InvalidInputField);
+                }
+                let awaited = self
+                    .board
+                    .scene_content_mut(peer)
+                    .take_awaited(registration.index);
+                if let Some((animation, moment)) = awaited {
+                    self.publish_awaited_clip(peer, now, &animation, moment);
+                }
+                Action::Applied
+            }
             client_message::Message::ProfileAnnouncement(p) => {
                 if p.version >= 0 && p.version > self.profiles.get(peer) {
                     self.profiles.set(peer, p.version);
@@ -947,14 +1232,47 @@ impl PulseServer {
         }
     }
 
+    /// The last registration an input's animation waited for has arrived while the subject's
+    /// inputs still name its clip: the subject plays it from now, as a change it made when that
+    /// input asked for it. A teleport is left to its first input, which brings the clip.
+    fn publish_awaited_clip(
+        &mut self,
+        peer: u32,
+        now: u32,
+        animation: &SceneAnimation,
+        moment: ChangeMoment,
+    ) {
+        let Some(current) = self.board.try_read(peer).cloned() else {
+            return;
+        };
+        if current.is_teleport {
+            return;
+        }
+        let scene_animation = SceneAnimationState::after_input(
+            &current.scene_animation,
+            Some(animation),
+            self.board.scene_content(peer),
+        );
+        if Arc::ptr_eq(&scene_animation, &current.scene_animation) {
+            return;
+        }
+        let played = crate::pulse::snapshot::PeerSnapshot {
+            seq: self.board.last_seq(peer).wrapping_add(1),
+            server_tick: now,
+            scene_animation,
+            animation_moment: Some(moment),
+            ..current
+        };
+        self.board.publish(peer, played);
+    }
+
     fn publish_emote_stop(&mut self, peer: u32, now: u32, reason: EmoteStopReason) {
         let Some(current) = self.board.try_read(peer).cloned() else {
             return;
         };
-        if !current.is_emoting() {
+        let Some(active) = current.emote.clone().filter(|e| e.emote_id.is_some()) else {
             return;
-        }
-        let active = current.emote.clone().unwrap();
+        };
         let stop = crate::pulse::snapshot::PeerSnapshot {
             seq: self.board.last_seq(peer).wrapping_add(1),
             server_tick: now,
@@ -962,6 +1280,7 @@ impl PulseServer {
                 emote_id: None,
                 start_seq: active.start_seq,
                 start_tick: active.start_tick,
+                start_sample_tick: active.start_sample_tick,
                 duration_ms: None,
                 mask: None,
                 stop_reason: Some(reason),
@@ -1003,7 +1322,7 @@ impl PulseServer {
                 if let Some(msg) = reply {
                     self.send(transports, peer, channel::RELIABLE, &msg).await?;
                 }
-                self.pre_auth_for(peer).release_on_disconnect(peer);
+                self.pre_auth.release_on_disconnect(peer);
                 transports.disconnect(peer, reason.code()).await?;
                 tracing::info!(peer, ?reason, "peer rejected by hardening");
             }
@@ -1018,7 +1337,7 @@ impl PulseServer {
                     return Ok(());
                 }
                 if let Some(dup) = duplicate_of {
-                    self.pre_auth_for(dup).release_on_disconnect(dup);
+                    self.pre_auth.release_on_disconnect(dup);
                     transports
                         .disconnect(dup, DisconnectReason::DuplicateSession.code())
                         .await?;
@@ -1030,13 +1349,13 @@ impl PulseServer {
                     s.features = features;
                 }
 
-                self.pre_auth_for(peer).release_on_promotion(peer);
+                self.pre_auth.release_on_promotion(peer);
                 self.identity
                     .set_with_session(peer, wallet.clone(), session);
                 self.board.set_active(peer);
 
                 if let Some(init) = initial_state {
-                    self.seed_initial_state(peer, now, &init);
+                    self.request_avatar_placement(peer, now, Placement::Initial(init));
                 }
                 let ok = handshake_response(true, None);
                 self.send(transports, peer, channel::RELIABLE, &ok).await?;
@@ -1047,13 +1366,14 @@ impl PulseServer {
                 session,
                 duplicate_of,
                 listener,
+                scope,
                 features,
             } => {
                 if !self.peers.contains_key(&peer) {
                     return Ok(());
                 }
                 if let Some(dup) = duplicate_of {
-                    self.pre_auth_for(dup).release_on_disconnect(dup);
+                    self.pre_auth.release_on_disconnect(dup);
                     transports
                         .disconnect(dup, DisconnectReason::DuplicateSession.code())
                         .await?;
@@ -1067,14 +1387,18 @@ impl PulseServer {
                     realms = ?listener.parcels_by_realm.keys().collect::<Vec<_>>(),
                     "scene listener observes"
                 );
+                if let Some(scope) = &scope {
+                    self.track_listener_grant(peer, scope);
+                }
                 if let Some(s) = self.peers.get_mut(&peer) {
                     s.wallet_id = Some(wallet.clone());
                     s.connection_state = PeerConnectionState::Authenticated;
                     s.features = features;
                     s.scene_listener = Some(listener);
+                    s.scene_listener_scope = scope;
                 }
 
-                self.pre_auth_for(peer).release_on_promotion(peer);
+                self.pre_auth.release_on_promotion(peer);
                 self.identity
                     .set_with_session(peer, wallet.clone(), session);
                 crate::pulse::metrics::scene_listener_connected_inc();
@@ -1119,6 +1443,88 @@ impl PulseServer {
         .publish_from_player_state(peer, now, state, emote, Some(&init.realm));
     }
 
+    pub fn with_avatar_authority(mut self, authority: Arc<dyn AvatarAuthority>) -> Self {
+        self.avatar_admissions = Some(AvatarAdmissions::new(authority));
+        self
+    }
+
+    fn avatar_admitted(&self, peer: u32) -> bool {
+        self.avatar_admissions.as_ref().is_none_or(|admissions| {
+            admissions.valid(
+                peer,
+                self.identity.registration_by_peer(peer),
+                tokio::time::Instant::now(),
+            )
+        })
+    }
+
+    fn request_avatar_placement(&mut self, peer: u32, now: u32, placement: Placement) {
+        if let Some(admissions) = self.avatar_admissions.as_mut() {
+            let (Some(wallet), Some(session)) = (
+                self.identity.wallet_by_peer(peer),
+                self.identity.session_by_peer(peer),
+            ) else {
+                return;
+            };
+            if !admissions.place(
+                peer,
+                self.identity.registration_by_peer(peer),
+                wallet,
+                session,
+                placement.clone(),
+                tokio::time::Instant::now(),
+            ) {
+                self.suspend_avatar(peer);
+                return;
+            }
+        }
+        self.publish_avatar_placement(peer, now, placement);
+    }
+
+    fn publish_avatar_placement(&mut self, peer: u32, now: u32, placement: Placement) {
+        self.board.set_active(peer);
+        match placement {
+            Placement::Initial(initial) => self.seed_initial_state(peer, now, &initial),
+            Placement::Teleport(teleport) => {
+                if self.board.try_read(peer).and_then(|s| s.realm.as_deref())
+                    != Some(teleport.realm.as_str())
+                    && let Some(state) = self.peers.get_mut(&peer)
+                {
+                    state.observer_views_invalidated = true;
+                }
+                PeerSnapshotPublisher {
+                    board: &mut self.board,
+                    grids: &mut self.grids,
+                    encoder: &self.encoder,
+                }
+                .publish_teleport(peer, now, teleport);
+            }
+        }
+    }
+
+    fn suspend_avatar(&mut self, peer: u32) {
+        self.board.clear_active(peer);
+        self.grids.remove(peer);
+        if let Some(state) = self.peers.get_mut(&peer) {
+            state.resync_requests = None;
+            state.observer_views_invalidated = true;
+        }
+        self.simulation
+            .retire_avatar_views(peer, &mut self.avatar_departures);
+    }
+
+    fn apply_avatar_update(&mut self, update: AvatarUpdate, now: u32) {
+        match update {
+            AvatarUpdate::Publish { peer, placement }
+                if self.avatar_admitted(peer) && self.is_authenticated(peer) =>
+            {
+                self.publish_avatar_placement(peer, now, placement);
+            }
+            AvatarUpdate::Suspend { peer } => self.suspend_avatar(peer),
+            _ => {}
+        }
+    }
+
     fn simulate(&mut self, now: u32) -> Vec<OutgoingMessage> {
         self.tick_counter = self.tick_counter.wrapping_add(1);
         self.simulation.outbox.clear();
@@ -1135,6 +1541,22 @@ impl PulseServer {
     }
 
     async fn run_tick(&mut self, transports: &mut Transports, now: u32) -> anyhow::Result<()> {
+        let expired = self
+            .avatar_admissions
+            .as_mut()
+            .map_or_else(Vec::new, |admissions| {
+                let instant = tokio::time::Instant::now();
+                let expired = admissions.expire(instant);
+                admissions.schedule(instant);
+                expired
+            });
+        for peer in expired {
+            self.suspend_avatar(peer);
+        }
+        if !self.avatar_departures.is_empty() {
+            let departed = std::mem::take(&mut self.avatar_departures);
+            self.flush(transports, departed).await?;
+        }
         let outbox = self.simulate(now);
         self.flush(transports, outbox).await?;
 
@@ -1142,7 +1564,7 @@ impl PulseServer {
         for e in expired {
             tracing::info!(peer = e.peer, reason = ?e.reason, "reaping peer");
             if e.reason == crate::pulse::simulation::ExpiredReason::AuthTimeout {
-                self.pre_auth_for(e.peer).release_on_disconnect(e.peer);
+                self.pre_auth.release_on_disconnect(e.peer);
                 transports
                     .disconnect(e.peer, DisconnectReason::AuthTimeout.code())
                     .await?;
@@ -1171,7 +1593,8 @@ impl PulseServer {
     }
 
     pub async fn run(self, bind: SocketAddr) -> anyhow::Result<()> {
-        self.run_with_tick(bind, 50).await
+        let tick_ms = u64::from(self.simulation.base_tick_ms);
+        self.run_with_tick(bind, tick_ms).await
     }
 
     pub async fn run_with_tick(self, bind: SocketAddr, tick_ms: u64) -> anyhow::Result<()> {
@@ -1182,8 +1605,8 @@ impl PulseServer {
         })
         .await?;
         tracing::info!(%bind, "catalyrst-pulse listening (enet)");
-        let transports = Transports::enet_only(enet, ENET_CAPACITY as u32);
-        self.run_on(transports, tick_ms).await
+        let transports = Transports::enet_only(enet, ENET_CAPACITY_U32);
+        self.serve(transports, tick_ms).await
     }
 
     pub async fn run_with_webtransport(
@@ -1192,13 +1615,24 @@ impl PulseServer {
         tick_ms: u64,
         wt: Option<WtConfig>,
     ) -> anyhow::Result<()> {
+        self.run_with_webtransport_until(bind, tick_ms, wt, std::future::pending())
+            .await
+    }
+
+    pub(crate) async fn run_with_webtransport_until(
+        self,
+        bind: SocketAddr,
+        tick_ms: u64,
+        wt: Option<WtConfig>,
+        shutdown: impl std::future::Future<Output = ()>,
+    ) -> anyhow::Result<()> {
         let enet = Host::bind(HostConfig {
             bind,
             max_peers: ENET_CAPACITY,
             channel_limit: 8,
         })
         .await?;
-        tracing::info!(%bind, "catalyrst-pulse listening (enet)");
+        tracing::info!(%bind, local = %enet.local_addr()?, "catalyrst-pulse listening (enet)");
         let transports = match wt {
             Some(cfg) => {
                 let wt_bind = cfg.bind_addr;
@@ -1206,19 +1640,17 @@ impl PulseServer {
                     tokio::task::spawn_blocking(move || WtHost::start(cfg)).await??;
                 tracing::info!(bind = %wt_bind, local = %host.local_addr(),
                     "catalyrst-pulse listening (webtransport)");
-                Transports::with_webtransport(enet, ENET_CAPACITY as u32, host, events)
+                Transports::with_webtransport(enet, ENET_CAPACITY_U32, host, events)
             }
-            None => Transports::enet_only(enet, ENET_CAPACITY as u32),
+            None => Transports::enet_only(enet, ENET_CAPACITY_U32),
         };
-        self.run_on(transports, tick_ms).await
+        self.run_inspected(transports, tick_ms, None, shutdown)
+            .await
     }
 
     pub async fn serve(self, transports: Transports, tick_ms: u64) -> anyhow::Result<()> {
-        self.run_on(transports, tick_ms).await
-    }
-
-    async fn run_on(self, transports: Transports, tick_ms: u64) -> anyhow::Result<()> {
-        self.run_inspected(transports, tick_ms, None).await
+        self.run_inspected(transports, tick_ms, None, std::future::pending())
+            .await
     }
 
     pub async fn serve_with_inspection(
@@ -1227,8 +1659,16 @@ impl PulseServer {
         tick_ms: u64,
         requests: inspection::Requests,
     ) -> anyhow::Result<()> {
-        self.run_inspected(transports, tick_ms, Some(requests))
+        self.run_inspected(transports, tick_ms, Some(requests), std::future::pending())
             .await
+    }
+
+    /// Missed ticks are not replayed: a pass only sends the latest states,
+    /// so a burst adds load and nothing else.
+    fn simulation_ticker(tick_ms: u64) -> tokio::time::Interval {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_millis(tick_ms));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker
     }
 
     async fn run_inspected(
@@ -1236,8 +1676,10 @@ impl PulseServer {
         mut transports: Transports,
         tick_ms: u64,
         mut inspection: Option<inspection::Requests>,
+        shutdown: impl std::future::Future<Output = ()>,
     ) -> anyhow::Result<()> {
-        let mut ticker = tokio::time::interval(std::time::Duration::from_millis(tick_ms));
+        tokio::pin!(shutdown);
+        let mut ticker = Self::simulation_ticker(tick_ms);
         let mut cluster_ticker = tokio::time::interval(std::time::Duration::from_millis(
             self.clusters
                 .as_ref()
@@ -1245,6 +1687,8 @@ impl PulseServer {
                 .unwrap_or(crate::pulse::cluster::DEFAULT_PASS_INTERVAL_MS),
         ));
         cluster_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut member_ticker = tokio::time::interval(population::MEMBER_PASS_INTERVAL);
+        member_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         self.replay_policy
             .forget_before(chrono::Utc::now().timestamp_millis());
         let started = std::time::Instant::now();
@@ -1254,6 +1698,10 @@ impl PulseServer {
                 .as_ref()
                 .and_then(|relay| relay.next_renewal());
             tokio::select! {
+                _ = &mut shutdown => {
+                    transports.shutdown_enet(DisconnectReason::Graceful.code());
+                    return Ok(());
+                }
                 settings = async {
                     match self.flag_snapshots.as_mut() {
                         Some(rx) => { if rx.changed().await.is_err() { return None; } Some(rx.borrow_and_update().clone()) },
@@ -1286,7 +1734,7 @@ impl PulseServer {
                     if let Some(request) = request {
                         let mut snapshot = inspection::snapshot(&self, &request.wallet);
                         if let Some(snapshot) = snapshot.as_mut() {
-                            snapshot.inspected_at_tick = started.elapsed().as_millis() as u32;
+                            snapshot.inspected_at_tick = elapsed_tick(started);
                         }
                         let _ = request.reply.send(snapshot);
                     } else {
@@ -1294,37 +1742,48 @@ impl PulseServer {
                     }
                 }
                 serviced = transports.service() => {
-                    match serviced? {
+                    match serviced.context("the Pulse transport failed")? {
                         Some(Event::ReceiveLimitExceeded { peer, kind, .. }) => {
                             self.receive_limit(&mut transports, peer as u32, kind).await?;
                         }
-                        Some(Event::Connect { peer, ip }) => {
-                            let now = started.elapsed().as_millis() as u32;
+                        Some(Event::Connect { peer, ip, webtransport_connection }) => {
+                            let now = elapsed_tick(started);
 
                             let ip = ip
                                 .or_else(|| transports.peer_ip(peer as u32))
                                 .unwrap_or_default();
                             if let Err(reason) = self.connect_pending(peer as u32, ip, now) {
-                                transports.disconnect_now(peer as u32, reason.code()).await?;
+                                if let Some(connection) = webtransport_connection {
+                                    transports.refuse_webtransport_connection(connection, reason.code());
+                                } else {
+                                    self.disconnect_now(&mut transports, peer as u32, reason).await?;
+                                }
                             }
                         }
                         Some(Event::Receive { peer, channel, packet }) => {
                             let now_ms = chrono::Utc::now().timestamp_millis();
-                            let now = started.elapsed().as_millis() as u32;
+                            let now = elapsed_tick(started);
                             self.receive(&mut transports, peer as u32, channel, &packet.data, now_ms, now).await?;
                         }
                         Some(Event::Corrupt { peer }) => {
-                            let now = started.elapsed().as_millis() as u32;
+                            let now = elapsed_tick(started);
                             if self
                                 .corrupted_limiter
                                 .register_and_check_exhausted(peer as u32, now)
                             {
-                                self.pre_auth_for(peer as u32).release_on_disconnect(peer as u32);
+                                self.pre_auth.release_on_disconnect(peer as u32);
                                 transports
                                     .disconnect(peer as u32, DisconnectReason::PacketCorrupted.code())
                                     .await?;
                                 tracing::info!(peer, "webtransport peer disconnected (corrupt budget)");
                             }
+                        }
+                        Some(Event::Oversized { peer }) => {
+                            self.pre_auth.release_on_disconnect(peer as u32);
+                            transports
+                                .disconnect(peer as u32, DisconnectReason::PacketCorrupted.code())
+                                .await?;
+                            tracing::info!(peer, "webtransport peer disconnected (stream frame over twice the message cap)");
                         }
                         Some(Event::Disconnect { peer }) => {
                             self.on_disconnect(&mut transports, peer as u32).await?;
@@ -1348,16 +1807,40 @@ impl PulseServer {
                 } => {
                     self.deliver_application(&mut transports, completed.0, completed.1).await?;
                 }
-                _ = ticker.tick() => {
+                update = async {
+                    match self.avatar_admissions.as_mut() {
+                        Some(admissions) if admissions.has_jobs() => admissions.completed().await,
+                        _ => std::future::pending().await,
+                    }
+                } => {
+                    if let Some(update) = update {
+                        self.apply_avatar_update(update, elapsed_tick(started));
+                    }
+                }
+                scheduled = ticker.tick() => {
+                    let tick_started = tokio::time::Instant::now();
                     let instant = std::time::Instant::now();
                     let mut expired = self.application_relay.as_mut().map(|relay| relay.maintenance(instant)).unwrap_or_default();
                     expired.extend(self.silent_relay_scopes(&transports, instant));
                     self.deliver_application(&mut transports, expired, vec![]).await?;
-                    let now = started.elapsed().as_millis() as u32;
+                    let now = elapsed_tick(started);
                     self.run_tick(&mut transports, now).await?;
+                    self.end_expired_listener_grants(&mut transports, chrono::Utc::now().timestamp_millis()).await?;
+                    crate::pulse::metrics::simulation_tick(
+                        tick_started.saturating_duration_since(scheduled),
+                        tick_started.elapsed(),
+                        self.admitted_connections.len(),
+                        self.pre_auth.in_flight(),
+                    );
+                }
+                _ = self.replay_policy.journal_progressed() => {
+                    self.release_journaled(&mut transports).await?;
                 }
                 _ = cluster_ticker.tick(), if self.clusters.is_some() => {
                     self.run_cluster_pass();
+                }
+                _ = member_ticker.tick(), if self.population.is_some() => {
+                    self.run_member_pass(chrono::Utc::now().timestamp_millis());
                 }
             }
         }
@@ -1370,11 +1853,8 @@ impl PulseServer {
         kind: rusty_enet::ReceiveLimitKind,
     ) -> anyhow::Result<()> {
         if kind == rusty_enet::ReceiveLimitKind::PacketSize {
-            transports
-                .disconnect_now(peer, DisconnectReason::PacketCorrupted.code())
+            self.disconnect_now(transports, peer, DisconnectReason::PacketCorrupted)
                 .await?;
-            // DisconnectNow emits no local Disconnect. Include preauth and all reservations now.
-            self.on_disconnect(transports, peer).await?;
         }
         Ok(())
     }
@@ -1393,11 +1873,8 @@ impl PulseServer {
         // receive buffer before decoding any message or mutating peer state.
         if !transports.owns_wt(peer) && data.len() > 4096 {
             if data.len() > 8192 {
-                transports
-                    .disconnect_now(peer, DisconnectReason::PacketCorrupted.code())
+                self.disconnect_now(transports, peer, DisconnectReason::PacketCorrupted)
                     .await?;
-                // DisconnectNow has no local Disconnect event: release every reservation now.
-                self.on_disconnect(transports, peer).await?;
             } else if self
                 .corrupted_limiter
                 .register_and_check_exhausted(peer, now)
@@ -1407,25 +1884,171 @@ impl PulseServer {
             }
             return Ok(());
         }
-        let action = self.dispatch(peer, channel, data, now_ms, now);
+        let Some(action) = self.dispatch_or_hold(peer, channel, data, now_ms, now) else {
+            return Ok(());
+        };
         self.apply(transports, peer, action, now).await
+    }
+
+    /// [`Self::dispatch`], except that an outcome which issued a replay-journal record is held
+    /// until that record is durable (`None`), as are the peer's packets behind it.
+    fn dispatch_or_hold(
+        &mut self,
+        peer: u32,
+        channel: u8,
+        data: &[u8],
+        now_ms: i64,
+        now: u32,
+    ) -> Option<Action> {
+        if let Some(held) = self
+            .held_handshakes
+            .iter_mut()
+            .find(|held| held.peer == peer)
+        {
+            if held.overflowed {
+                return None;
+            }
+            held.held_bytes += data.len();
+            if held.packets.len() >= MAX_HELD_PACKETS || held.held_bytes > MAX_HELD_BYTES {
+                held.overflowed = true;
+                held.packets = Vec::new();
+                crate::pulse::metrics::handshake("legacy", "held_packets_overflow");
+                tracing::debug!(
+                    peer,
+                    "Pulse peer sent too much while its handshake was held"
+                );
+                return None;
+            }
+            held.packets.push(HeldPacket {
+                channel,
+                data: data.to_vec(),
+                now_ms,
+                now,
+            });
+            return None;
+        }
+        let issued = self.replay_policy.journal_issued();
+        let action = self.dispatch(peer, channel, data, now_ms, now);
+        let journaled = self.replay_policy.journal_issued();
+        if journaled == issued {
+            return Some(action);
+        }
+        self.held_handshakes.push_back(HeldHandshake {
+            journaled,
+            peer,
+            action,
+            now,
+            packets: Vec::new(),
+            held_bytes: 0,
+            overflowed: false,
+        });
+        None
+    }
+
+    /// Removes the held outcomes the journal has made durable, in order. Once the journal has
+    /// failed, the rest become a `ServerFull` refusal without a reply. A peer that overflowed
+    /// its held packets is refused with `InputRateExceeded` and no reply.
+    fn take_journaled(&mut self) -> Vec<HeldHandshake> {
+        let progress = self.replay_policy.journal_progress();
+        let mut ready = Vec::new();
+        while let Some(held) = self.held_handshakes.front() {
+            if held.journaled > progress.durable_through && !progress.failed {
+                break;
+            }
+            let mut held = self.held_handshakes.pop_front().expect("front exists");
+            if held.journaled > progress.durable_through {
+                if let Some(state) = self.peers.get_mut(&held.peer) {
+                    state.connection_state = PeerConnectionState::PendingDisconnect;
+                }
+                held.action = Action::Reject {
+                    reply: None,
+                    reason: DisconnectReason::ServerFull,
+                };
+            } else if held.overflowed {
+                if let Some(state) = self.peers.get_mut(&held.peer) {
+                    state.connection_state = PeerConnectionState::PendingDisconnect;
+                }
+                held.action = Action::Reject {
+                    reply: None,
+                    reason: DisconnectReason::InputRateExceeded,
+                };
+            }
+            ready.push(held);
+        }
+        ready
+    }
+
+    /// A held admission is applied against the state at release: a ban that arrived meanwhile
+    /// refuses it, and the incumbent session of its wallet is looked up again.
+    fn recheck_held(&mut self, peer: u32, mut action: Action) -> Action {
+        let (Action::Authenticated {
+            wallet,
+            duplicate_of,
+            ..
+        }
+        | Action::AuthenticatedListener {
+            wallet,
+            duplicate_of,
+            ..
+        }) = &mut action
+        else {
+            return action;
+        };
+        if self.ban_list.is_banned(wallet) {
+            if let Some(state) = self.peers.get_mut(&peer) {
+                state.connection_state = PeerConnectionState::PendingDisconnect;
+            }
+            return Action::Reject {
+                reply: Some(handshake_response(false, Some("banned".into()))),
+                reason: DisconnectReason::Banned,
+            };
+        }
+        *duplicate_of = self.identity.peer_by_wallet(wallet).filter(|p| *p != peer);
+        action
+    }
+
+    async fn release_journaled(&mut self, transports: &mut Transports) -> anyhow::Result<()> {
+        for held in self.take_journaled() {
+            if !self.peers.contains_key(&held.peer) {
+                continue;
+            }
+            let action = self.recheck_held(held.peer, held.action);
+            self.apply(transports, held.peer, action, held.now).await?;
+            for packet in held.packets {
+                self.receive(
+                    transports,
+                    held.peer,
+                    packet.channel,
+                    &packet.data,
+                    packet.now_ms,
+                    packet.now,
+                )
+                .await?;
+            }
+        }
+        Ok(())
     }
     fn connect_pending(&mut self, peer: u32, ip: String, now: u32) -> Result<(), DisconnectReason> {
         // A transport slot is already allocated, but no application admission work has run.
         // Preserve a live reservation even if application state was cleaned up before its
         // eventual transport Disconnect. Native slot reuse must follow that event.
-        if self.peers.contains_key(&peer) || self.ip_limiter.contains_peer(peer) {
+        if self.peers.contains_key(&peer) || self.admitted_connections.contains(&peer) {
             return Err(DisconnectReason::IpConnectionLimitExceeded);
         }
         if !self.ip_limiter.acquire(peer, &ip, &self.ip_limiter_options) {
             return Err(DisconnectReason::IpConnectionLimitExceeded);
         }
-        let admit = self.pre_auth_for(peer).try_admit(peer, &ip);
-        if let Some(reason) = crate::pulse::hardening::pre_auth_refusal_reason(admit) {
-            self.pre_auth_for(peer).release_on_disconnect(peer);
+        let refusal = if self.admitted_connections.len() >= self.max_admitted_connections {
+            Some(DisconnectReason::ServerFull)
+        } else {
+            let admit = self.pre_auth.try_admit(peer, &ip);
+            crate::pulse::hardening::pre_auth_refusal_reason(admit)
+        };
+        if let Some(reason) = refusal {
             self.ip_limiter.release(peer);
             return Err(reason);
         }
+        self.admitted_connections.insert(peer);
         let mut state = PeerState::new(PeerConnectionState::PendingAuth, now);
         state.ip = Some(ip);
         self.peers.insert(peer, state);
@@ -1468,6 +2091,54 @@ impl PulseServer {
         Ok(())
     }
 
+    /// Holds `peer` to its grant's expiry, plus the skew, for the life of its session.
+    pub(crate) fn track_listener_grant(
+        &mut self,
+        peer: u32,
+        scope: &crate::pulse::listener_grant::ListenerScope,
+    ) {
+        let deadline = scope
+            .expires_at_ms
+            .saturating_add(crate::pulse::listener_grant::GRANT_SKEW_MS);
+        self.listener_grant_deadlines.insert(peer, deadline);
+    }
+
+    /// Granted listeners whose grant has run out at `now_ms`, marked for disconnect.
+    pub(crate) fn expired_listener_grants(&mut self, now_ms: i64) -> Vec<u32> {
+        let mut expired: Vec<u32> = self
+            .listener_grant_deadlines
+            .iter()
+            .filter(|&(_, &deadline)| now_ms > deadline)
+            .map(|(&peer, _)| peer)
+            .collect();
+        expired.sort_unstable();
+        for peer in &expired {
+            self.listener_grant_deadlines.remove(peer);
+            if let Some(state) = self.peers.get_mut(peer) {
+                state.connection_state = PeerConnectionState::PendingDisconnect;
+            }
+        }
+        expired
+    }
+
+    /// Ends each granted listener past its grant with `AuthFailed`, which clients redial.
+    async fn end_expired_listener_grants(
+        &mut self,
+        transports: &mut Transports,
+        now_ms: i64,
+    ) -> anyhow::Result<()> {
+        for peer in self.expired_listener_grants(now_ms) {
+            crate::pulse::metrics::handshake("legacy", "grant_session_expired");
+            tracing::info!(peer, "scene listener grant expired; ending its session");
+            self.pre_auth.release_on_disconnect(peer);
+            transports
+                .disconnect(peer, DisconnectReason::AuthFailed.code())
+                .await?;
+            self.begin_disconnect(transports, peer).await?;
+        }
+        Ok(())
+    }
+
     async fn begin_disconnect(
         &mut self,
         transports: &mut Transports,
@@ -1476,35 +2147,60 @@ impl PulseServer {
         self.cleanup_peer(transports, peer).await
     }
 
+    async fn disconnect_now(
+        &mut self,
+        transports: &mut Transports,
+        peer: u32,
+        reason: DisconnectReason,
+    ) -> anyhow::Result<()> {
+        transports.disconnect_now(peer, reason.code()).await?;
+        // WebTransport returns the slot through its queued Disconnect event.
+        if !transports.owns_wt(peer) {
+            self.on_disconnect(transports, peer).await?;
+        }
+        Ok(())
+    }
+
     async fn on_disconnect(
         &mut self,
         transports: &mut Transports,
         peer: u32,
     ) -> anyhow::Result<()> {
-        self.ip_limiter.release(peer);
-        self.pre_auth_for(peer).release_on_disconnect(peer);
+        self.release_connection(peer);
+        self.pre_auth.release_on_disconnect(peer);
         self.corrupted_limiter.release(peer);
         self.cleanup_peer(transports, peer).await
     }
 
-    fn remove_peer_state(&mut self, peer: u32) -> bool {
+    fn release_connection(&mut self, peer: u32) {
+        self.admitted_connections.remove(&peer);
+        self.ip_limiter.release(peer);
+    }
+
+    fn remove_peer_state(&mut self, peer: u32) -> Vec<u32> {
+        self.held_handshakes.retain(|held| held.peer != peer);
+        if let Some(admissions) = self.avatar_admissions.as_mut() {
+            admissions.remove(peer);
+        }
+        self.avatar_departures
+            .retain(|departure| departure.target != peer);
+        self.listener_grant_deadlines.remove(&peer);
         let Some(state) = self.peers.remove(&peer) else {
-            return false;
+            return Vec::new();
         };
-        self.pre_auth_for(peer).release_on_disconnect(peer);
+        self.pre_auth.release_on_disconnect(peer);
         self.corrupted_limiter.release(peer);
         self.board.clear_active(peer);
+        // The next connection on this peer id registers its own.
+        std::mem::take(self.board.scene_content_mut(peer));
         self.grids.remove(peer);
         self.identity.remove(peer);
         self.profiles.remove(peer);
-        self.simulation.cleanup_observer_views(peer);
         self.gameplay_limiter.release(peer);
         if state.is_listener() {
             crate::pulse::metrics::scene_listener_connected_dec();
-            false
-        } else {
-            true
         }
+        self.simulation.cleanup_observer_views(peer)
     }
 
     async fn cleanup_peer(&mut self, transports: &mut Transports, peer: u32) -> anyhow::Result<()> {
@@ -1513,37 +2209,39 @@ impl PulseServer {
             .as_mut()
             .map(|relay| relay.disconnect(peer))
             .unwrap_or_default();
-        let notify = self.remove_peer_state(peer);
-        self.deliver_application(transports, relay_left, vec![])
-            .await?;
-        if notify {
-            self.notify_player_left(transports, peer).await?;
-        }
-        Ok(())
+        let observers = self.remove_peer_state(peer);
+        let relay = self
+            .deliver_application(transports, relay_left, vec![])
+            .await;
+        let departure = self.notify_player_left(transports, peer, observers).await;
+        relay.and(departure)
     }
 
     async fn notify_player_left(
         &self,
         transports: &mut Transports,
         peer: u32,
+        observers: Vec<u32>,
     ) -> anyhow::Result<()> {
+        if observers.is_empty() {
+            return Ok(());
+        }
         let left = ServerMessage {
             message: Some(server_message::Message::PlayerLeft(
                 crate::protocol::pulse::decentraland::pulse::PlayerLeft { subject_id: peer },
             )),
         };
-        let targets: Vec<u32> = self
-            .peers
-            .iter()
-            .filter(|(_, s)| s.connection_state == PeerConnectionState::Authenticated)
-            .map(|(id, _)| *id)
-            .collect();
-        for target in targets {
-            self.send(transports, target, channel::RELIABLE, &left)
-                .await?;
+        let mut result = Ok(());
+        for observer in observers {
+            if self.is_authenticated(observer) {
+                let sent = self
+                    .send(transports, observer, channel::RELIABLE, &left)
+                    .await;
+                result = result.and(sent);
+            }
         }
         transports.flush();
-        Ok(())
+        result
     }
 
     async fn send(
@@ -1568,3 +2266,12 @@ impl PulseServer {
 
 #[cfg(test)]
 mod tests;
+
+/// Milliseconds since `started` as the u32 server tick.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the u32 millisecond tick keeps the low 32 bits by design; readers use wrapping_sub"
+)]
+fn elapsed_tick(started: std::time::Instant) -> u32 {
+    started.elapsed().as_millis() as u32
+}

@@ -1,0 +1,105 @@
+.dialog[data-layout='detail'] {
+  width: min(1180px, calc(100% - 32px));
+  height: min(850px, calc(100dvh - 32px));
+  max-height: none;
+  margin: auto;
+  border-radius: var(--dcl-radius-xl);
+}
+
+@media (max-width: 767px) {
+  .dialog[data-layout='detail'] {
+    width: 100%;
+    height: 100dvh;
+    border-radius: 0;
+    margin: 0;
+    overflow: hidden;
+  }
+
+  /* Scroll the place content between the navigation and travel controls. */
+  .dialog[data-layout='detail'] > div:has(> [data-web]) {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    scroll-padding-bottom: calc(46px + var(--dcl-space-32) + var(--dcl-space-4));
+  }
+}
+
+.creatorRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  font-weight: 400;
+  font-size: var(--type-18, 18px);
+}
+.creatorRow > span {
+  color: var(--dcl-neutrals-snow);
+  flex: none;
+}
+.creatorRow > button,
+.creatorRow > b {
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.copyWrap > button {
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+}
+
+.avatar {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 2px solid color-mix(in srgb, var(--dcl-neutrals-white) 50%, transparent);
+  border-radius: var(--dcl-radius-full);
+  object-fit: cover;
+}
+
+.copyWrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.copied {
+  composes: text6c6162656c2f746167 from '../../../foundations/typography/text-styles.module.css';
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  padding: var(--dcl-space-4) 10px;
+  transform: translateX(-50%);
+  border-radius: var(--dcl-radius-xs);
+  background: var(--dcl-neutrals-shadow);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (min-width: 768px) {
+  .dialog[data-layout='detail'] > button {
+    top: 20px;
+    right: 20px;
+  }
+  .dialog[data-layout='detail'] {
+    background: var(--dcl-brand-purple-dark);
+    overflow: hidden;
+  }
+  @supports (zoom: calc(1vw / 1px)) {
+    .dialog[data-layout='detail'] {
+      --place-scale: clamp(0.25, min(calc(100vw / 1920px), calc(100dvh / 1080px)), 4);
+      width: calc(1180px * var(--place-scale));
+      height: calc(850px * var(--place-scale));
+    }
+  }
+}

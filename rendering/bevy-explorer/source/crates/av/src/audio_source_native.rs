@@ -5,13 +5,13 @@ use bevy::{
 };
 use bevy_kira_audio::{AudioControl, AudioInstance, AudioTween};
 use common::{
-    structs::{AudioEmitter, AudioSettings, AudioType, OneShotAudio, PrimaryUser, SystemAudio},
+    structs::{AudioEmitter, AudioSettings, OneShotAudio, PrimaryUser, SystemAudio},
     util::VolumePanning,
 };
 use ipfs::IpfsAssetServer;
 use scene_runner::{ContainingScene, SceneEntity};
 
-use crate::audio_source::{Playing, RetryEmitter};
+use crate::audio_source::{replaces_play, Playing, RetryEmitter};
 
 pub struct AudioSourcePluginImpl;
 
@@ -20,7 +20,8 @@ impl Plugin for AudioSourcePluginImpl {
         app.add_systems(
             PostUpdate,
             (
-                manage_audio_sources,
+                // a play this queues starts this frame, so a replaced play leaves no gap
+                manage_audio_sources.before(bevy_kira_audio::AudioSystemSet::PlayTypedChannels),
                 despawn_finished_one_shots,
                 play_system_audio,
             )
@@ -30,7 +31,6 @@ impl Plugin for AudioSourcePluginImpl {
     }
 }
 
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn manage_audio_sources(
     mut commands: Commands,
     query: Query<
@@ -79,22 +79,35 @@ fn manage_audio_sources(
         let existing = match prev_instances.remove(&ent) {
             Some((id, h_instance)) => {
                 if id == emitter.handle.id() {
-                    let Some(instance) = instance_assets.get_mut(h_instance.id()) else {
-                        commands.entity(ent).try_insert(RetryEmitter);
-                        instances.insert(ent, (id, h_instance));
-                        continue;
-                    };
-
-                    if matches!(
-                        instance.state(),
-                        bevy_kira_audio::PlaybackState::Playing { .. }
-                    ) {
-                        // reuse existing only if same source AND still playing
-                        instances.insert(ent, (id, h_instance));
+                    match instance_assets.get_mut(h_instance.id()) {
+                        // a play still waiting for its clip to load has no instance yet: it is kept,
+                        // so it never plays twice, and starts from the time of the write that queued it
+                        None => {
+                            commands.entity(ent).try_insert(RetryEmitter);
+                            instances.insert(ent, (id, h_instance));
+                            continue;
+                        }
+                        // a seek replaces the play rather than seeking it: a seek that reaches a
+                        // play in its last audio block is dropped, as the play ends there
+                        Some(instance) if replaces_play(&emitter) => {
+                            instance.stop(AudioTween::default());
+                            instance_assets.remove(h_instance.id());
+                            None
+                        }
+                        // reuse existing only if still playing
                         Some(instance)
-                    } else {
-                        instance_assets.remove(h_instance.id());
-                        None
+                            if matches!(
+                                instance.state(),
+                                bevy_kira_audio::PlaybackState::Playing { .. }
+                            ) =>
+                        {
+                            instances.insert(ent, (id, h_instance));
+                            Some(instance)
+                        }
+                        Some(_) => {
+                            instance_assets.remove(h_instance.id());
+                            None
+                        }
                     }
                 } else {
                     if let Some(mut instance) = instance_assets.remove(h_instance.id()) {
@@ -111,23 +124,11 @@ fn manage_audio_sources(
             continue;
         }
 
-        let source_volume = match emitter.ty {
-            AudioType::Voice => settings.voice(),
-            AudioType::System => settings.system(),
-            AudioType::Avatar => settings.avatar(),
-            AudioType::Scene => {
-                if maybe_scene_ent.is_some_and(|se| current_scenes.contains(&se.root)) {
-                    emitter.volume * settings.scene()
-                } else {
-                    0.0
-                }
-            }
-        };
+        let in_player_scene = maybe_scene_ent.is_some_and(|se| current_scenes.contains(&se.root));
+        let source_volume = emitter.source_volume(&settings, in_player_scene);
 
-        let (emitter_volume, panning) = match (emitter.global, maybe_gt) {
-            (false, Some(gt)) => pan.volume_and_panning(gt.translation(), maybe_layers),
-            _ => (1.0, 0.5),
-        };
+        let (emitter_volume, panning) =
+            pan.emitter_volume_and_panning(&emitter, maybe_gt, maybe_layers);
 
         match existing {
             None => {
@@ -154,9 +155,6 @@ fn manage_audio_sources(
                     instance
                         .set_playback_rate(emitter.playback_speed as f64, AudioTween::default());
                     instance.set_loop(emitter.r#loop);
-                    if let Some(time) = emitter.seek_time {
-                        instance.seek_to(time as f64);
-                    }
                 }
 
                 instance.set_volume(
@@ -177,7 +175,6 @@ fn manage_audio_sources(
 
 // manage_audio_sources removes `Playing` once an instance stops, so one-shot emitters
 // without it (and not waiting on a retry) are done
-#[expect(clippy::type_complexity, reason = "Queries are complex")]
 fn despawn_finished_one_shots(
     mut commands: Commands,
     finished: Query<Entity, (With<OneShotAudio>, Without<RetryEmitter>, Without<Playing>)>,
@@ -196,14 +193,14 @@ fn play_system_audio(
     mut playing: Local<HashSet<Handle<AudioInstance>>>,
 ) {
     for event in events.read() {
-        let h_clip = ipfas.asset_server().load(&event.0);
-        let volume = settings.system();
+        let h_clip = ipfas.asset_server().load(&event.path);
+        let volume = settings.system() * event.volume;
         let h_instance = audio
             .play(h_clip)
             .with_volume(bevy_kira_audio::prelude::Volume::Amplitude(volume as f64))
             .handle();
         playing.insert(h_instance);
-        debug!("play system audio {}", event.0);
+        debug!("play system audio {}", event.path);
     }
 
     playing.retain(|h_instance| {

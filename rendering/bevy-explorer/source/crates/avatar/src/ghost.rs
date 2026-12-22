@@ -10,19 +10,21 @@ use std::{collections::VecDeque, f32::consts::PI};
 
 use bevy::{
     animation::{AnimationTarget, AnimationTargetId},
+    app::PropagateStop,
     gltf::{Gltf, GltfAssetLabel},
     pbr::NotShadowCaster,
     prelude::*,
     render::{
-        mesh::MeshTag,
+        mesh::{skinning::SkinnedMesh, MeshTag},
         render_resource::{AsBindGroup, ShaderRef},
+        view::DynamicSkinnedMeshBounds,
     },
     scene::{InstanceId, SceneSpawner},
 };
 use common::structs::{AppConfig, PrimaryUser};
 use comms::{global_crdt::ForeignPlayer, profile::UserProfile};
 use scene_material::{
-    reveal_mesh_tag, unrevealed_mesh_tag, SceneMaterial,
+    highlight::Highlight, reveal_mesh_tag, unrevealed_mesh_tag, SceneMaterial,
     SCENE_MATERIAL_REVEAL_FULL_HEIGHT as REVEAL_HEIGHT,
     SCENE_MATERIAL_REVEAL_HIDE_HEIGHT as HIDE_HEIGHT,
 };
@@ -40,11 +42,6 @@ const HANDOVER_DURATION: f32 = 0.5;
 const GHOST_BODY_PATH: &str = "embedded://avatars/ghost_body.glb";
 /// the file's only animation is Idle_Male
 const IDLE_PATH: &str = "embedded://animations/idle.glb";
-
-/// the wearable bounds (`process_avatar`): the idle moves the body off its bind pose, so the
-/// ghost's meshes are culled by these instead of their own extent
-const AVATAR_BOUNDS_MIN: Vec3 = Vec3::new(-1.24, 0.0, -0.7);
-const AVATAR_BOUNDS_MAX: Vec3 = Vec3::new(1.24, 2.42, 0.7);
 
 pub struct GhostAvatarPlugin;
 
@@ -250,7 +247,6 @@ struct GhostDressing {
 #[derive(Component)]
 struct RevealedBy(Entity);
 
-#[allow(clippy::type_complexity)]
 fn spawn_ghosts(
     mut commands: Commands,
     players: Query<
@@ -284,6 +280,8 @@ fn spawn_ghosts(
                     material: material.clone(),
                     scene: None,
                 },
+                // the hover glow is the avatar's
+                PropagateStop::<Highlight>::default(),
                 ChildOf(player),
             ))
             .id();
@@ -297,18 +295,18 @@ fn spawn_ghosts(
 
 /// spawns the base body under each new ghost, then dresses it: the ghost material on every
 /// mesh, the idle clip on the armature, as `process_avatar` does for an avatar
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn dress_ghosts(
     mut commands: Commands,
     body: Res<GhostBody>,
     asset_server: Res<AssetServer>,
     gltfs: Res<Assets<Gltf>>,
     mut scene_spawner: ResMut<SceneSpawner>,
-    mut bodies: Query<(Entity, &GlobalTransform, &mut GhostDressing)>,
-    nodes: Query<(&Name, &ChildOf, Option<&GlobalTransform>, Has<Mesh3d>)>,
+    mut bodies: Query<(Entity, &mut GhostDressing)>,
+    nodes: Query<(&Name, &ChildOf, Option<&Mesh3d>, Has<SkinnedMesh>)>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
 ) {
-    for (root, root_gt, mut dressing) in &mut bodies {
+    for (root, mut dressing) in &mut bodies {
         let Some(scene) = dressing.scene else {
             if asset_server.load_state(&body.gltf).is_failed() {
                 warn!("the ghost body didn't load: ghosts stay invisible");
@@ -338,7 +336,7 @@ fn dress_ghosts(
         let mut armature = None;
         let mut bones = Vec::new();
         for entity in scene_spawner.iter_instance_entities(scene) {
-            let Ok((name, _, gt, has_mesh)) = nodes.get(entity) else {
+            let Ok((name, _, mesh, skinned)) = nodes.get(entity) else {
                 continue;
             };
             let name = name.to_lowercase();
@@ -347,19 +345,13 @@ fn dress_ghosts(
             } else if name.starts_with("avatar_") {
                 bones.push(entity);
             }
-            if has_mesh {
+            if let Some(mesh) = mesh {
                 commands
                     .entity(entity)
                     .try_remove::<MeshMaterial3d<StandardMaterial>>()
                     .try_insert((MeshMaterial3d(dressing.material.clone()), NotShadowCaster));
-                if let Some(gt) = gt {
-                    commands
-                        .entity(entity)
-                        .try_insert(crate::calculate_local_aabb(
-                            AVATAR_BOUNDS_MIN + root_gt.translation(),
-                            AVATAR_BOUNDS_MAX + root_gt.translation(),
-                            gt,
-                        ));
+                if skinned && crate::generate_joint_bounds(&mut meshes, mesh.id()) {
+                    commands.entity(entity).try_insert(DynamicSkinnedMeshBounds);
                 }
             }
         }
@@ -404,7 +396,6 @@ fn dress_ghosts(
 
 // an avatar built while its ghost stands in is clipped away, to be revealed by the handover; one
 // rebuilt mid-handover (a look change) joins the reveal at its current height
-#[allow(clippy::type_complexity)]
 fn clip_built_avatars(
     mut commands: Commands,
     built: Query<(Entity, &ChildOf), Added<AvatarProcessed>>,
@@ -688,10 +679,86 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_dressed_ghost_is_culled_by_its_joints() {
+        use bevy::{
+            asset::AssetPlugin,
+            gltf::GltfPlugin,
+            render::{
+                mesh::skinning::SkinnedMeshInverseBindposes,
+                view::{visibility::VisibilityClass, VisibilityPlugin},
+            },
+            scene::ScenePlugin,
+        };
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            assets::EmbedAssetsPlugin,
+            TransformPlugin,
+            VisibilityPlugin,
+            ScenePlugin,
+            GltfPlugin::default(),
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<StandardMaterial>()
+        .init_asset::<GhostMaterial>()
+        .init_asset::<SkinnedMeshInverseBindposes>()
+        .init_asset::<AnimationClip>()
+        .init_asset::<AnimationGraph>()
+        // the scene spawner fails an instance whose component types are not registered
+        .register_type::<Mesh3d>()
+        .register_type::<MeshMaterial3d<StandardMaterial>>()
+        .register_type::<SkinnedMesh>()
+        .register_type::<bevy::render::primitives::Aabb>()
+        .register_type::<Visibility>()
+        .register_type::<InheritedVisibility>()
+        .register_type::<ViewVisibility>()
+        .register_type::<VisibilityClass>()
+        .add_systems(Startup, load_ghost_body)
+        .add_systems(Update, dress_ghosts);
+        app.finish();
+        app.cleanup();
+        load_ghost_body_in(&mut app);
+        let body = app
+            .world_mut()
+            .spawn((
+                Transform::default(),
+                Visibility::Hidden,
+                GhostDressing {
+                    material: Handle::default(),
+                    scene: None,
+                },
+            ))
+            .id();
+        let started = Instant::now();
+        while app.world().get::<AnimationPlayer>(body).is_none() {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the ghost never dressed"
+            );
+            app.update();
+        }
+
+        let world = app.world_mut();
+        let mut meshes = world.query::<(&Mesh3d, Has<DynamicSkinnedMeshBounds>)>();
+        let marked: Vec<bool> = meshes.iter(world).map(|(_, marked)| marked).collect();
+        // feet, hands, head, lower and upper body
+        assert_eq!(marked, [true; 5]);
+        let assets = world.resource::<Assets<Mesh>>();
+        for (mesh, _) in meshes.iter(world) {
+            assert!(assets.get(mesh).unwrap().skinned_mesh_bounds().is_some());
+        }
+    }
+
     /// The ghost's shader, and the avatar shaders with the reveal clip, compile on this machine's
     /// adapter, in a renderer with no window: a dressed ghost (the skinned body in the ghost
-    /// material), a revealed scene-material mesh and a revealed mask mesh in front of a camera
-    /// with the prepasses and a shadowing light. Needs a GPU, so `#[ignore]`d and skipped by CI:
+    /// material), a revealed toon scene-material mesh and a revealed mask mesh in front of two
+    /// cameras with the prepasses, one with an environment map (as the sky envmap gives every
+    /// camera that draws the sky, so the toon ambient lookup compiles) and one without (as the
+    /// avatar preview's), and a shadowing light. Needs a GPU, so `#[ignore]`d and skipped by CI:
     ///
     /// ```text
     /// cargo test -p avatar ghost_and_reveal_shaders -- --ignored --nocapture
@@ -703,41 +770,26 @@ mod tests {
             asset::RenderAssetUsages,
             core_pipeline::prepass::{DepthPrepass, NormalPrepass},
             image::Image,
-            log::LogPlugin,
             render::{
                 camera::RenderTarget,
-                pipelined_rendering::PipelinedRenderingPlugin,
                 render_resource::{
-                    CachedPipelineState, Extent3d, PipelineCache, TextureDimension, TextureFormat,
-                    TextureUsages,
+                    CachedPipelineState, Extent3d, PipelineCache, PipelineDescriptor, ShaderDefVal,
+                    TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
                 },
                 storage::ShaderStorageBuffer,
                 RenderApp,
             },
-            window::ExitCondition,
-            winit::WinitPlugin,
+        };
+        use pipeline_test::{
+            assert_web_binding_budget, compile_pipelines, headless_app, render_target,
         };
         use scene_material::{
-            SceneBound, SceneBounds, EMPTY_SCENE_CELLS, SCENE_MATERIAL_CONE_ONLY_DITHER_MESH_TAG,
+            SceneBound, SceneBounds, EMPTY_SCENE_CELLS, SCENE_MATERIAL_OUTLINE_MESH_TAG,
             SCENE_MATERIAL_TOON_MESH_TAG,
         };
 
-        let mut app = App::new();
-        app.add_plugins(
-            DefaultPlugins
-                .build()
-                .disable::<LogPlugin>()
-                .disable::<WinitPlugin>()
-                // keeps the render app in this app, so the pipeline cache is readable
-                .disable::<PipelinedRenderingPlugin>()
-                .set(WindowPlugin {
-                    primary_window: None,
-                    exit_condition: ExitCondition::DontExit,
-                    close_when_requested: false,
-                }),
-        );
+        let mut app = headless_app();
         app.add_plugins((
-            assets::EmbedAssetsPlugin,
             MaterialPlugin::<SceneMaterial>::default(),
             crate::mask_material::MaskMaterialPlugin,
             GhostAvatarPlugin,
@@ -748,33 +800,39 @@ mod tests {
         app.cleanup();
         load_ghost_body_in(&mut app);
 
+        let target = render_target(&mut app);
+        let bare_target = render_target(&mut app);
+        let no_prepass_target = render_target(&mut app);
         let world = app.world_mut();
         // the unbounded scene's cell table, as SceneBoundPlugin inserts it
         world.resource_mut::<Assets<ShaderStorageBuffer>>().insert(
             EMPTY_SCENE_CELLS.id(),
             ShaderStorageBuffer::new(&[0; 8], RenderAssetUsages::RENDER_WORLD),
         );
-        let mut images = world.resource_mut::<Assets<Image>>();
-        let mut target = Image::new_fill(
-            Extent3d {
-                width: 64,
-                height: 64,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            &[0, 0, 0, 0],
-            TextureFormat::Bgra8UnormSrgb,
-            RenderAssetUsages::all(),
-        );
-        target.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
-        let target = images.add(target);
-        let texture = images.add(Image::new_fill(
+        let texture = world.resource_mut::<Assets<Image>>().add(Image::new_fill(
             Extent3d::default(),
             TextureDimension::D2,
             &[255, 255, 255, 255],
             TextureFormat::Rgba8UnormSrgb,
             RenderAssetUsages::all(),
         ));
+        // a sky envmap, so the materials' environment map overrides compile too
+        let mut envmap = Image::new_fill(
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 6,
+            },
+            TextureDimension::D2,
+            &[128, 128, 128, 255],
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::all(),
+        );
+        envmap.texture_view_descriptor = Some(TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::Cube),
+            ..default()
+        });
+        let envmap = world.resource_mut::<Assets<Image>>().add(envmap);
         let cube = world
             .resource_mut::<Assets<Mesh>>()
             .add(Cuboid::new(0.5, 1.0, 0.5));
@@ -808,6 +866,33 @@ mod tests {
             },
             DepthPrepass,
             NormalPrepass,
+            bevy::pbr::environment_map::EnvironmentMapLight {
+                diffuse_map: envmap.clone(),
+                specular_map: envmap,
+                ..default()
+            },
+            Transform::from_xyz(0.0, 1.0, 4.0).looking_at(Vec3::Y, Vec3::Y),
+        ));
+        // no environment map: the toon light falls back to its floor. The camera above also
+        // draws without one until its cube map is uploaded; this one keeps the variant drawn
+        world.spawn((
+            Camera3d::default(),
+            Camera {
+                target: RenderTarget::Image(bare_target.into()),
+                ..default()
+            },
+            DepthPrepass,
+            NormalPrepass,
+            Transform::from_xyz(0.0, 1.0, 4.0).looking_at(Vec3::Y, Vec3::Y),
+        ));
+        // no prepasses, as a camera has with the outline setting off: the outline reads them,
+        // so the materials compile without those reads
+        world.spawn((
+            Camera3d::default(),
+            Camera {
+                target: RenderTarget::Image(no_prepass_target.into()),
+                ..default()
+            },
             Transform::from_xyz(0.0, 1.0, 4.0).looking_at(Vec3::Y, Vec3::Y),
         ));
         world.spawn((
@@ -828,22 +913,22 @@ mod tests {
                 },
             ))
             .id();
-        let revealed = reveal_mesh_tag(
-            SCENE_MATERIAL_TOON_MESH_TAG | SCENE_MATERIAL_CONE_ONLY_DITHER_MESH_TAG,
-            1.0,
-        );
+        let revealed = reveal_mesh_tag(SCENE_MATERIAL_TOON_MESH_TAG, 1.0);
         world.spawn((
             Mesh3d(cube.clone()),
             MeshMaterial3d(scene),
             MeshTag(revealed),
             Transform::from_xyz(-1.0, 0.5, 0.0),
         ));
-        world.spawn((
-            Mesh3d(cube),
-            MeshMaterial3d(mask),
-            MeshTag(revealed),
-            Transform::from_xyz(1.0, 0.5, 0.0),
-        ));
+        // a face mask with and without the avatar outline, which it reads from its tag
+        for (i, outline) in [SCENE_MATERIAL_OUTLINE_MESH_TAG, 0].into_iter().enumerate() {
+            world.spawn((
+                Mesh3d(cube.clone()),
+                MeshMaterial3d(mask.clone()),
+                MeshTag(revealed | outline),
+                Transform::from_xyz(1.0 + i as f32, 0.5, 0.0),
+            ));
+        }
 
         let started = Instant::now();
         while app.world().get::<AnimationPlayer>(body).is_none() {
@@ -854,41 +939,65 @@ mod tests {
             app.update();
         }
         // a few frames queue every pipeline; then they compile in the background
-        for _ in 0..10 {
-            app.update();
-        }
-        let started = Instant::now();
-        let mut ok;
-        let mut errors = Vec::new();
-        loop {
-            app.update();
-            let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
-            ok = 0;
-            errors.clear();
-            let mut pending = 0;
-            for pipeline in cache.pipelines() {
-                match &pipeline.state {
-                    CachedPipelineState::Ok(_) => ok += 1,
-                    CachedPipelineState::Err(error) => errors.push(error.to_string()),
-                    _ => pending += 1,
-                }
-            }
-            if pending == 0 {
-                break;
-            }
-            assert!(
-                started.elapsed() < Duration::from_secs(60),
-                "{pending} pipelines still compiling"
-            );
-        }
-        println!("{ok} pipelines compiled");
-        assert!(
-            errors.is_empty(),
-            "pipeline errors:\n{}",
-            errors.join("\n\n")
-        );
+        let ok = compile_pipelines(&mut app);
+        assert_web_binding_budget::<GhostMaterial>(&app);
+        assert_web_binding_budget::<MaskMaterial>(&app);
         // the skinned ghost, the scene material's main, prepass and shadow passes, the mask
         // material
         assert!(ok >= 5, "only {ok} pipelines compiled");
+
+        // the main passes of the scene material and of the mask material compiled with the toon
+        // defs, both with and without the environment map (the toon ambient lookup only exists
+        // with it) and both with and without the depth prepass (the outline only reads it where
+        // it exists)
+        let has = |defs: &[ShaderDefVal], name: &str| {
+            defs.iter().any(|def| match def {
+                ShaderDefVal::Bool(def_name, true) | ShaderDefVal::UInt(def_name, _) => {
+                    def_name == name
+                }
+                _ => false,
+            })
+        };
+        let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
+        for name in ["bound_material.wgsl", "mask_material.wgsl"] {
+            let shader = app
+                .world()
+                .resource::<AssetServer>()
+                .get_handle::<Shader>(format!("embedded://shaders/{name}"))
+                .unwrap_or_else(|| panic!("{name} loaded"))
+                .id();
+            let toon_variants = cache
+                .pipelines()
+                .filter(|pipeline| matches!(pipeline.state, CachedPipelineState::Ok(_)))
+                .filter_map(|pipeline| match &pipeline.descriptor {
+                    PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {
+                        descriptor.fragment.as_ref()
+                    }
+                    _ => None,
+                })
+                .filter(|fragment| {
+                    fragment.shader.id() == shader
+                        && has(&fragment.shader_defs, "TOON_LIGHT_UNIT_LUX")
+                })
+                .map(|fragment| {
+                    (
+                        has(&fragment.shader_defs, "ENVIRONMENT_MAP"),
+                        has(&fragment.shader_defs, "DEPTH_PREPASS"),
+                    )
+                })
+                .collect::<Vec<_>>();
+            for present in [true, false] {
+                assert!(
+                    toon_variants.iter().any(|variant| variant.0 == present),
+                    "no {name} toon main pass with the environment map {present}, of \
+                     (environment map, depth prepass): {toon_variants:?}"
+                );
+                assert!(
+                    toon_variants.iter().any(|variant| variant.1 == present),
+                    "no {name} toon main pass with the depth prepass {present}, of \
+                     (environment map, depth prepass): {toon_variants:?}"
+                );
+            }
+        }
     }
 }

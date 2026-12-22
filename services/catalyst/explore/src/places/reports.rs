@@ -20,6 +20,115 @@ use sqlx::Row;
 use super::admin::RequireAdmin;
 use crate::SharedState;
 use crate::shared::errors::{ApiData, ApiDataTotal, ApiError};
+use crate::shared::fleet_limit::FleetLimiter;
+
+/// `POST /api/report` takes a small JSON request or a signed envelope.
+pub const REPORT_BODY_LIMIT: usize = 16 << 10;
+/// The uploaded report document.
+pub const UPLOAD_BODY_LIMIT: usize = 64 << 10;
+const REPORTS_PER_WALLET_PER_HOUR: u32 = 20;
+const REPORTS_PER_NETWORK_PER_HOUR: u32 = 60;
+
+const REPORT_WINDOW: std::time::Duration = std::time::Duration::from_secs(3600);
+/// Each key the process's own tier keeps exactly; past it keys share buckets.
+const REPORT_KEYS: usize = 100_000;
+
+/// One budget per wallet and one per network for the node.
+static REPORTS_OF_WALLET: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
+    FleetLimiter::new(
+        "explore.place_reports_wallet",
+        REPORTS_PER_WALLET_PER_HOUR,
+        REPORT_WINDOW,
+    )
+    .with_max_buckets(REPORT_KEYS)
+});
+static REPORTS_OF_NETWORK: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
+    FleetLimiter::new(
+        "explore.place_reports_network",
+        REPORTS_PER_NETWORK_PER_HOUR,
+        REPORT_WINDOW,
+    )
+    .with_max_buckets(REPORT_KEYS)
+});
+
+/// The network a report comes from, IPv6 by its /64, when the address names
+/// one client: a trusted proxy's `X-Real-IP` or a public peer. An untrusted
+/// private peer (most likely a gateway missing from
+/// `HTTP_TRUSTED_PROXY_CIDRS`) would put every reporter in one bucket, so it
+/// gives none and only the wallet limit applies.
+fn report_source(
+    headers: &HeaderMap,
+    peer: Option<std::net::SocketAddr>,
+    trusted_proxies: &[ipnet::IpNet],
+) -> Option<String> {
+    report_source_with(headers, peer, trusted_proxies, &UNTRUSTED_PROXY_WARNED)
+}
+
+static UNTRUSTED_PROXY_WARNED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn report_source_with(
+    headers: &HeaderMap,
+    peer: Option<std::net::SocketAddr>,
+    trusted_proxies: &[ipnet::IpNet],
+    warned: &std::sync::atomic::AtomicBool,
+) -> Option<String> {
+    use crate::shared::client_ip::{distinct_client_ip, is_internal, is_trusted_proxy};
+    if let Some(p) = peer.map(|p| p.ip().to_canonical())
+        && !is_trusted_proxy(p, trusted_proxies)
+        && is_internal(p)
+        && headers.contains_key("x-real-ip")
+    {
+        warn_untrusted_proxy_once(p, warned);
+    }
+    let ip = distinct_client_ip(headers, peer, trusted_proxies)?;
+    // A trusted proxy forwarding a private address names no one client.
+    if ip
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(crate::shared::client_ip::is_internal)
+    {
+        return None;
+    }
+    Some(crate::shared::client_ip::source_key(&ip))
+}
+
+/// Once per process, as content warns for deploys.
+fn warn_untrusted_proxy_once(peer: std::net::IpAddr, warned: &std::sync::atomic::AtomicBool) {
+    use std::sync::atomic::Ordering;
+    if !warned.load(Ordering::Relaxed) && !warned.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            %peer,
+            "place reports: a private or loopback peer forwards X-Real-IP but is not in \
+             HTTP_TRUSTED_PROXY_CIDRS, so reports behind it get no per-network limit; \
+             list the backend proxy networks there"
+        );
+    }
+}
+
+/// Counts one report against the reporter and its network (when known), or
+/// none of them; 429 past any limit. The two spends are separate statements,
+/// wallet first: between a network's refusal and the refund, the wallet is
+/// one report short, which only a concurrent report signed by that same
+/// wallet can meet. Network first would lend a refused wallet's report to
+/// its network for that moment and could refuse another wallet behind it.
+async fn admit_report(
+    pool: &sqlx::PgPool,
+    reporter: &str,
+    source: Option<&str>,
+) -> Result<(), ApiError> {
+    let refused = || ApiError::http(429, "too many reports, retry later");
+    let wallet = REPORTS_OF_WALLET
+        .reserve(pool, reporter, 1)
+        .await
+        .map_err(|_| refused())?;
+    if let Some(network) = source
+        && !REPORTS_OF_NETWORK.allow(pool, network).await
+    {
+        wallet.refund(pool).await;
+        return Err(refused());
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ReportRow {
@@ -78,31 +187,14 @@ fn report_filename(address: &str, now_seconds: i64) -> String {
     )
 }
 
-fn request_base_url(headers: &HeaderMap) -> String {
-    let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get("host"))
-        .and_then(|v| v.to_str().ok())
-        .filter(|host| {
-            !host
-                .chars()
-                .any(|c| c.is_whitespace() || "/\\?#@".contains(c))
-        })
-        .unwrap_or("127.0.0.1")
-        .to_string();
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .filter(|scheme| matches!(*scheme, "http" | "https"))
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if host.starts_with("127.0.0.1") || host.starts_with("localhost") {
-                "http".into()
-            } else {
-                "https".into()
-            }
-        });
-    format!("{scheme}://{host}")
+/// The upload URL on this node's configured origin; only the route's public
+/// path comes from the request.
+fn upload_url(public_url: &str, headers: &HeaderMap, route: &str, filename: &str) -> String {
+    format!(
+        "{}{}/upload/{filename}",
+        public_url.trim_end_matches('/'),
+        public_path(headers, route)
+    )
 }
 
 /// The public path of this route: a prefix-stripping proxy's
@@ -117,32 +209,46 @@ fn public_path<'a>(headers: &'a HeaderMap, route: &'a str) -> &'a str {
 }
 
 /// `POST /api/report`: `{ entity_id | place_id, ... }` -> `{ signed_url }`.
+/// wkc `withAuth` (`Report/routes.ts:29`), so a missing chain is the 400
+/// "Invalid Auth Chain" and a bad or stale one the 401 "Invalid signature:
+/// …" / "Expired signature: …" (fixtures `report.post.no_auth`,
+/// `report.post.bad_signature`); the 201 is the router layer's.
 pub async fn post_report(
     State(state): State<SharedState>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     method: Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> Result<Json<Value>, ApiError> {
     state.user_writes()?;
+    let source = report_source(
+        &headers,
+        peer.map(|axum::Extension(axum::extract::ConnectInfo(p))| p),
+        &state.settings.trusted_proxy_cidrs,
+    );
     if let Some(Json(env)) = body.as_ref().filter(|Json(v)| catalyst_fed::is_envelope(v)) {
-        return fed_report(&state, &headers, env.clone()).await;
+        return fed_report(&state, &headers, source.as_deref(), env.clone()).await;
     }
-    let reporter = state.signer(&headers, method.as_str(), uri.path()).await?;
+    let reporter = state
+        .wkc_signer(&headers, method.as_str(), uri.path())
+        .await?;
     let payload = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
     let entity_id = payload
         .get("entity_id")
         .and_then(Value::as_str)
         .or_else(|| payload.get("place_id").and_then(Value::as_str))
         .map(str::to_string);
+    if let Some(id) = entity_id.as_deref()
+        && state.places.find_by_id_for(id, None).await?.is_none()
+    {
+        return Err(ApiError::not_found(format!("Not found place \"{id}\"")));
+    }
+    admit_report(&state.pool, &reporter, source.as_deref()).await?;
     let now = Utc::now();
     let filename = report_filename(&reporter, now.timestamp());
     let token = format!("{:032x}", rand::random::<u128>());
-    let signed_url = format!(
-        "{}{}/upload/{filename}",
-        request_base_url(&headers),
-        public_path(&headers, uri.path())
-    );
+    let signed_url = upload_url(&state.settings.public_url, &headers, uri.path(), &filename);
     sqlx::query("INSERT INTO explore.place_reports (entity_id, reporter, signed_url, filename, payload, created_at, upload_token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)")
         .bind(entity_id.as_deref())
         .bind(&reporter)
@@ -163,6 +269,7 @@ pub async fn post_report(
 async fn fed_report(
     state: &SharedState,
     headers: &HeaderMap,
+    source: Option<&str>,
     body: Value,
 ) -> Result<Json<Value>, ApiError> {
     use crate::fed;
@@ -179,6 +286,7 @@ async fn fed_report(
             "Not found place \"{place_id}\""
         )));
     }
+    admit_report(&state.pool, &signer, source).await?;
     let hash = signed.signature_hash();
     let reason = serde_json::to_value(signed.message.reason).unwrap_or_else(|_| json!("other"));
     let logged =
@@ -244,7 +352,9 @@ async fn upload_by_capability(
     .rows_affected())
 }
 
-/// Accept the issued capability, or the original reporter's signed fetch.
+/// Accept the issued capability, or the original reporter's signed fetch
+/// (the same wkc refusals as `POST /api/report`: 400 without a chain, 401
+/// on a bad or stale one).
 pub async fn put_report_upload(
     State(state): State<SharedState>,
     method: Method,
@@ -256,13 +366,15 @@ pub async fn put_report_upload(
 ) -> Result<Json<Value>, ApiError> {
     state.user_writes()?;
     let payload = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
-    if let Some(token) = upload.token {
-        if upload_by_capability(&state.pool, &filename, &token, &payload).await? != 0 {
-            return Ok(Json(json!({ "ok": true })));
-        }
-        // A stale capability must not override valid reporter authentication.
+    if let Some(token) = upload.token
+        && upload_by_capability(&state.pool, &filename, &token, &payload).await? != 0
+    {
+        return Ok(Json(json!({ "ok": true })));
     }
-    let reporter = state.signer(&headers, method.as_str(), uri.path()).await?;
+    // A stale capability must not override valid reporter authentication.
+    let reporter = state
+        .wkc_signer(&headers, method.as_str(), uri.path())
+        .await?;
     let updated = sqlx::query(
         "UPDATE explore.place_reports SET payload = $3, upload_token_hash = NULL WHERE filename = $1 AND reporter = $2 AND status = 'open'",
     )
@@ -391,11 +503,183 @@ pub async fn resolve_report(
 mod tests {
     use super::*;
 
+    /// A wallet or a network no other test, and no earlier run on this
+    /// database, has spent: the buckets are the database's.
+    fn fresh(what: &str) -> String {
+        format!("{what}-{}", uuid::Uuid::new_v4().simple())
+    }
+
+    #[tokio::test]
+    async fn a_reporter_is_limited_per_hour_and_others_are_not() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            eprintln!("SKIP: place report limits need CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        let (wallet, other) = (fresh("0xwallet"), fresh("0xwallet"));
+        let (first, second) = (fresh("net"), fresh("net"));
+        for _ in 0..REPORTS_PER_WALLET_PER_HOUR {
+            assert!(admit_report(&pool, &wallet, Some(&first)).await.is_ok());
+        }
+        assert_eq!(
+            admit_report(&pool, &wallet, Some(&second))
+                .await
+                .unwrap_err()
+                .status(),
+            429,
+            "a wallet is limited on every network"
+        );
+        assert!(admit_report(&pool, &other, Some(&second)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_network_is_limited_without_spending_the_wallets_it_refuses() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            eprintln!("SKIP: place report limits need CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        let (network, elsewhere) = (fresh("net"), fresh("net"));
+        for _ in 0..REPORTS_PER_NETWORK_PER_HOUR {
+            assert!(
+                admit_report(&pool, &fresh("0xwallet"), Some(&network))
+                    .await
+                    .is_ok()
+            );
+        }
+        let late = fresh("0xwallet");
+        assert_eq!(
+            admit_report(&pool, &late, Some(&network))
+                .await
+                .unwrap_err()
+                .status(),
+            429
+        );
+        for _ in 0..REPORTS_PER_WALLET_PER_HOUR {
+            assert!(
+                admit_report(&pool, &late, Some(&elsewhere)).await.is_ok(),
+                "the refused report did not count against the wallet"
+            );
+        }
+    }
+
+    /// Two processes over one database give a wallet and a network one
+    /// budget each between them: each limiter here stands for a process's own.
+    #[tokio::test]
+    async fn two_processes_share_one_report_budget() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            eprintln!("SKIP: place report limits need CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        for (scope, budget) in [
+            ("explore.place_reports_wallet", REPORTS_PER_WALLET_PER_HOUR),
+            (
+                "explore.place_reports_network",
+                REPORTS_PER_NETWORK_PER_HOUR,
+            ),
+        ] {
+            // Exercise the shared budget even when PostgreSQL takes longer
+            // than the deadline for falling back to the local limiter.
+            let processes = std::array::from_fn::<_, 2, _>(|_| {
+                FleetLimiter::new(scope, budget, REPORT_WINDOW)
+                    .with_store_deadline(crate::shared::test_wait::HANG_GUARD)
+            });
+            let key = fresh("shared");
+            let mut admitted = 0;
+            for attempt in 0..(2 * budget as usize) {
+                if processes[attempt % 2].allow(&pool, &key).await {
+                    admitted += 1;
+                }
+            }
+            assert_eq!(admitted, budget, "{scope}: the hour's budget, not twice it");
+        }
+    }
+
+    #[test]
+    fn report_sources_trust_only_listed_proxies_and_group_ipv6() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-real-ip", "198.51.100.7".parse().unwrap());
+        let peer = |s: &str| Some(s.parse::<std::net::SocketAddr>().unwrap());
+        assert_eq!(
+            report_source(&headers, peer("203.0.113.5:1"), &[]).as_deref(),
+            Some("203.0.113.5")
+        );
+        let proxies = ["10.0.0.0/8".parse().unwrap()];
+        assert_eq!(
+            report_source(&headers, peer("10.0.0.5:1"), &proxies).as_deref(),
+            Some("198.51.100.7")
+        );
+        assert_eq!(
+            report_source(&headers, peer("10.0.0.5:1"), &[]),
+            None,
+            "an unlisted private gateway gives no shared bucket"
+        );
+        assert_eq!(
+            report_source(&HeaderMap::new(), peer("10.0.0.5:1"), &proxies),
+            None,
+            "a trusted proxy without X-Real-IP names no client"
+        );
+        let mut internal = HeaderMap::new();
+        internal.insert("x-real-ip", "172.17.0.3".parse().unwrap());
+        assert_eq!(
+            report_source(&internal, peer("10.0.0.5:1"), &proxies),
+            None,
+            "a forwarded private address names no client"
+        );
+        let warned = std::sync::atomic::AtomicBool::new(false);
+        report_source_with(&HeaderMap::new(), peer("10.0.0.5:1"), &[], &warned);
+        assert!(
+            !warned.load(std::sync::atomic::Ordering::Relaxed),
+            "no warning without X-Real-IP"
+        );
+        report_source_with(&headers, peer("10.0.0.5:1"), &[], &warned);
+        assert!(warned.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(
+            report_source(&headers, peer("[2001:db8:1:2::9]:1"), &[]).as_deref(),
+            Some("2001:db8:1:2::/64")
+        );
+        assert_eq!(report_source(&headers, None, &[]), None);
+    }
+
+    #[tokio::test]
+    async fn reports_without_a_network_are_limited_per_wallet_only() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            eprintln!("SKIP: place report limits need CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        for _ in 0..(REPORTS_PER_NETWORK_PER_HOUR + 5) {
+            assert!(
+                admit_report(&pool, &fresh("0xwallet"), None).await.is_ok(),
+                "no shared bucket for unknown networks"
+            );
+        }
+        let wallet = fresh("0xwallet");
+        for _ in 0..REPORTS_PER_WALLET_PER_HOUR {
+            assert!(admit_report(&pool, &wallet, None).await.is_ok());
+        }
+        assert_eq!(
+            admit_report(&pool, &wallet, None)
+                .await
+                .unwrap_err()
+                .status(),
+            429
+        );
+    }
+
+    /// The old key (`Report/routes.ts:33-37`): the signer's last eight hex
+    /// characters lowercased, the request second in lowercase hex, `.json`
+    /// (fixture report.post.signed_user); the random suffix is this node's.
     #[test]
     fn filename_keeps_upstream_prefix() {
         let f = report_filename("0x1234567890ABCDEF1234567890abcdef12345678", 0x6500_0000);
         assert!(f.starts_with("1234567865000000"), "{f}");
         assert!(f.ends_with(".json"), "{f}");
+        let key = f.trim_end_matches(".json");
+        assert!(
+            key.len() > 16
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "an S3-like lowercase hex key: {f}"
+        );
     }
 
     #[test]
@@ -421,7 +705,6 @@ mod tests {
         assert_eq!(public_path(&headers, "/api/report"), "/places/api/report");
         headers.insert("x-original-path", "/elsewhere".parse().unwrap());
         assert_eq!(public_path(&headers, "/api/report"), "/api/report");
-        assert_eq!(request_base_url(&headers), "https://node.example");
     }
     async fn request(
         app: &axum::Router,
@@ -492,8 +775,21 @@ mod tests {
                 json!({"scenario": scenario}),
             )
             .await;
-            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            // `{ ok, data: { signed_url } }` and nothing else (`Report/routes.ts:67-69`).
+            assert_eq!(
+                body.as_object().unwrap().keys().collect::<Vec<_>>(),
+                ["data", "ok"]
+            );
+            assert_eq!(
+                body["data"].as_object().unwrap().keys().collect::<Vec<_>>(),
+                ["signed_url"]
+            );
             let issued = url::Url::parse(body["data"]["signed_url"].as_str().unwrap()).unwrap();
+            assert!(
+                issued.query_pairs().count() > 0,
+                "the client PUTs application/json to an absolute URL carrying its credential: {issued}"
+            );
             let token = issued
                 .query_pairs()
                 .find(|(key, _)| key == "token")
@@ -532,7 +828,7 @@ mod tests {
                 )
                 .await
                 .0,
-                StatusCode::UNAUTHORIZED
+                StatusCode::BAD_REQUEST
             );
             assert_eq!(
                 upload_by_capability(
@@ -569,7 +865,7 @@ mod tests {
                 sqlx::query("UPDATE explore.place_reports SET created_at = timezone('UTC', now()) - interval '1 day' WHERE filename = $1").bind(filename).execute(&pool).await.unwrap();
                 assert_eq!(
                     request(&app, "PUT", &full, false, payload.clone()).await.0,
-                    StatusCode::UNAUTHORIZED
+                    StatusCode::BAD_REQUEST
                 );
             }
             if scenario == "legacy" {
@@ -588,7 +884,7 @@ mod tests {
                 assert!(!serde_json::to_string(&rows).unwrap().contains(&token));
                 assert_eq!(
                     request(&app, "PUT", &full, false, payload.clone()).await.0,
-                    StatusCode::UNAUTHORIZED
+                    StatusCode::BAD_REQUEST
                 );
             }
             if scenario == "resolved" {
@@ -612,7 +908,7 @@ mod tests {
                 .unwrap();
                 assert_eq!(
                     request(&app, "PUT", &full, false, payload.clone()).await.0,
-                    StatusCode::UNAUTHORIZED
+                    StatusCode::BAD_REQUEST
                 );
                 assert_eq!(
                     request(&app, "PUT", path, true, payload.clone()).await.0,
@@ -632,7 +928,7 @@ mod tests {
                 .unwrap();
                 assert_eq!(
                     request(&app, "PUT", &full, false, payload.clone()).await.0,
-                    StatusCode::UNAUTHORIZED
+                    StatusCode::BAD_REQUEST
                 );
                 continue;
             }
@@ -643,8 +939,8 @@ mod tests {
                 );
                 assert!(matches!(
                     (first.0, second.0),
-                    (StatusCode::OK, StatusCode::UNAUTHORIZED)
-                        | (StatusCode::UNAUTHORIZED, StatusCode::OK)
+                    (StatusCode::OK, StatusCode::BAD_REQUEST)
+                        | (StatusCode::BAD_REQUEST, StatusCode::OK)
                 ));
             } else {
                 let upload = match scenario {
@@ -670,7 +966,7 @@ mod tests {
                 request(&app, "PUT", &full, false, json!({"reason":"overwrite"}))
                     .await
                     .0,
-                StatusCode::UNAUTHORIZED
+                StatusCode::BAD_REQUEST
             );
             let stored: Value =
                 sqlx::query_scalar("SELECT payload FROM explore.place_reports WHERE filename = $1")
@@ -682,17 +978,15 @@ mod tests {
         }
     }
     #[test]
-    fn forwarded_host_cannot_insert_query_or_credentials_into_upload_urls() {
+    fn upload_urls_use_the_configured_origin_whatever_the_request_headers() {
         let mut headers = HeaderMap::new();
-        for host in [
-            "node.example?token=injected",
-            "node.example/path",
-            "user@node.example",
-            "node.example#fragment",
-        ] {
-            headers.insert("x-forwarded-host", host.parse().unwrap());
-            assert_eq!(request_base_url(&headers), "http://127.0.0.1");
-        }
+        headers.insert("x-forwarded-host", "attacker.example".parse().unwrap());
+        headers.insert("host", "attacker.example".parse().unwrap());
+        headers.insert("x-original-path", "/places/api/report".parse().unwrap());
+        assert_eq!(
+            upload_url("https://node.example/", &headers, "/api/report", "f.json"),
+            "https://node.example/places/api/report/upload/f.json"
+        );
     }
 
     #[tokio::test]
@@ -704,10 +998,7 @@ mod tests {
         // Schema-shape changes need their own database: scratch pools in this
         // process otherwise share the tables used by the route tests.
         let database = format!("report_migration_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
-            .execute(&admin)
-            .await
-            .unwrap();
+        crate::db::scratch::create_database_with_schema(&admin, &database).await;
         // Await cleanup before propagating a setup or assertion panic. Merely
         // spawning cleanup from Drop can lose it when the test runtime exits.
         let outcome = std::panic::AssertUnwindSafe(async {
@@ -716,7 +1007,6 @@ mod tests {
                 .connect_with(admin.connect_options().as_ref().clone().database(&database))
                 .await
                 .unwrap();
-            crate::db::apply_schema(&pool).await.unwrap();
             // Recreate the previous column shape on this disposable test database.
             sqlx::query("ALTER TABLE explore.place_reports DROP COLUMN upload_token_hash")
                 .execute(&pool)

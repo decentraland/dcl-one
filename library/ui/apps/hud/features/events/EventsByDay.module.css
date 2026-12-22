@@ -1,0 +1,57 @@
+/* A day's events: Back and the day's name at (20, 20), then from 60 below them a grid of 358px cards 20 apart
+   (the calendar's are narrower, to fit its columns), filling the width as five do at 1920px. Name and grid
+   scroll together, under a handle 8px from the right edge that starts where the grid does. */
+.byDay {
+  position: absolute;
+  inset: 0;
+}
+.scroll {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 20px 30px 20px 20px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.scroll::-webkit-scrollbar {
+  display: none;
+}
+.top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  height: 40px;
+}
+.counter {
+  margin: 0;
+  color: var(--white);
+  font-size: var(--type-20);
+  font-weight: 600;
+  line-height: 24px;
+}
+.results {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(358px, 1fr));
+  align-items: start;
+  gap: 20px;
+}
+.center {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+}
+.thumb {
+  top: 82px;
+  right: 8px;
+  bottom: 20px;
+}

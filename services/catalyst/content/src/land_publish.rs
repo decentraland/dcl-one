@@ -8,7 +8,12 @@
 //! answer), and the deploy function records
 //! its provenance row (`content.local_entities`, signer lowercased, origin
 //! `land-publish`) in the same statement as the deployment. Peer data never
-//! creates a row. [`local_provenance`] is the row as `/audit` shows it.
+//! creates a row. [`local_provenance`] is the row as `/audit` shows it. A
+//! wearable or an emote deployed against the write API records the same row,
+//! with the same `origin`, `land-publish`, which so marks whatever the write
+//! API accepted, not a LAND check. `/audit` shows that row as it is; the
+//! unpublish reads below filter on no type either, but they start from
+//! [`local_scene_at`], so they only ever reach a scene's row.
 //!
 //! **Unpublish** ([`local_scene_at`], then [`unpublish_local_scene`],
 //! `DELETE /scenes/{coord}`): only a locally published, not yet tombstoned
@@ -199,12 +204,10 @@ pub fn content_functions_sql(or_replace: bool) -> String {
 /// `Ok` once `signature` (a `to_regprocedure` spelling) exists; the error
 /// names the function and how to install it, never a grant to ask for.
 pub(crate) async fn require_function(pool: &PgPool, signature: &str) -> Result<(), String> {
-    let installed: bool = sqlx::query_scalar("SELECT to_regprocedure($1) IS NOT NULL")
-        .bind(signature)
-        .fetch_one(pool)
+    let missing = crate::db::missing_functions(pool, &[signature.to_owned()])
         .await
         .map_err(|e| format!("checking {signature}: {e}"))?;
-    if installed {
+    if missing.is_empty() {
         Ok(())
     } else {
         Err(format!(

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Import our verified Bevy web build for Sites; never fall back to an npm engine."""
 import argparse
+from datetime import datetime
 import fcntl
 import hashlib
 import importlib.util
@@ -38,50 +39,127 @@ WORKFLOW = '.github/workflows/bevy-explorer-ci.yml'
 PRODUCER = 'Web engine, HUD and bridge scene'
 UPLOAD_STEP = 'Upload the complete web app'
 MAX_BYTES = 2 * 1024**3
+MAIN_PAGES = 10
+MAX_REJECTED = 5
+REUSE_FINAL_WINDOW = 20  # Seconds of frequent polls before the smoke reuse deadline.
+MAX_INCOMPATIBLE = 50  # Bound shallow fetches even when the caller has no polling deadline.
 
 
-def api(path, deadline=None):
+def server_error(stderr):
+    # gh reports "Service Unavailable (HTTP 503)" for a JSON error and "HTTP 503" for a bare one.
+    return re.search(r'\bHTTP (?:500|502|503|504)\b', stderr)
+
+
+def dropped_connection(stderr):
+    # A connection lost mid-request has no HTTP status, e.g. "stream error: stream ID 1; CANCEL; received from peer".
+    # A body cut short reads as gh's "unexpected end of JSON input" (seen right after a 502).
+    # Auth, usage and offline (DNS, refused) errors match none of these and stay final.
+    return not re.search(r'\bHTTP \d{3}\b', stderr) and re.search(
+        r'stream error: stream ID \d+|unexpected EOF|unexpected end of JSON input|": EOF$|connection reset by peer|'
+        r'server sent GOAWAY|http2: client connection lost|TLS handshake timeout',
+        stderr)
+
+
+def transient_read(stderr):
+    return server_error(stderr) or dropped_connection(stderr)
+
+
+def rate_limited(stderr):
+    # gh reports "API rate limit exceeded ... (HTTP 403)" and "... secondary rate limit ... (HTTP 403)".
+    # A 403 without those words is a permission error and stays final.
+    return re.search(r'\bHTTP 429\b', stderr) or (
+        re.search(r'\bHTTP 403\b', stderr) and re.search(r'rate limit', stderr, re.IGNORECASE))
+
+
+def unread_status(stderr):
+    # gh could not parse a JSON error body and printed no HTTP status; it may be a 4xx.
+    return 'unexpected end of JSON input' in stderr
+
+
+def read(request, deadline=None, limit=60, attempts=None, transient=transient_read):
     # Retry reads within the caller's existing wait budget. Non-waiting imports
-    # and final publication checks get only four retries; no writes are repeated.
-    attempt = 0
+    # and final publication checks get only four retries; `attempts` caps the
+    # tries in either mode. No writes are repeated. A rate limit backs off from
+    # one minute, a server error from two seconds; both double up to a cap.
+    # A rate limit gets four retries of its own even inside a wait: the wait is for a Bevy build, and the
+    # repository's token budget can stay spent for the hour. So does an error whose status gh could not read.
+    attempt = throttled = unread_tries = 0
     while True:
-        timeout = 60 if deadline is None else min(60, deadline - time.monotonic())
+        timeout = limit if deadline is None else min(limit, deadline - time.monotonic())
         if timeout <= 0:
             raise TimeoutError('GitHub read exceeded the configured wait deadline')
         try:
-            response = subprocess.check_output(
-                ['gh', 'api', '--method', 'GET', f'repos/{REPO}/{path}'],
-                text=True, stderr=subprocess.PIPE, timeout=timeout)
+            return request(timeout)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            transient = isinstance(exc, subprocess.TimeoutExpired) or re.search(
-                r'\(HTTP (?:500|502|503|504)\)', exc.stderr or '')
-            exhausted = attempt >= 4 if deadline is None else time.monotonic() >= deadline
-            if not transient or exhausted:
-                if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
-                    print(exc.stderr, file=sys.stderr, end='')
+            stderr = exc.stderr.decode(errors='replace') if isinstance(exc.stderr, bytes) else (exc.stderr or '')
+            if isinstance(exc, subprocess.CalledProcessError) and stderr:
+                print(stderr, file=sys.stderr, end='')
+            limited = isinstance(exc, subprocess.CalledProcessError) and rate_limited(stderr)
+            unread = isinstance(exc, subprocess.CalledProcessError) and unread_status(stderr)
+            if attempts is not None and attempt + 1 >= attempts:
+                exhausted = True
+            elif deadline is None:
+                exhausted = attempt >= 4
+            elif limited:
+                exhausted = throttled >= 4
+            elif unread:
+                exhausted = unread_tries >= 4
+            else:
+                exhausted = time.monotonic() >= deadline
+            if exhausted and limited:
+                print('GitHub kept rate limiting this repository token; rerun this job once its API budget resets.',
+                      file=sys.stderr, flush=True)
+            if exhausted or not (isinstance(exc, subprocess.TimeoutExpired) or limited or unread or transient(stderr)):
                 raise
-            delay = min(30, 2 ** min(attempt + 1, 5))
+            step = attempt if deadline is None else throttled
+            delay = min(240, 60 * 2 ** min(step, 2)) if limited else min(30, 2 ** min(attempt + 1, 5))
             if deadline is not None:
                 delay = min(delay, max(0, deadline - time.monotonic()))
-            print(f'Transient GitHub read failure; retry {attempt + 1} in {delay:g}s.', flush=True)
+            cause = 'GitHub rate limit' if limited else 'Transient GitHub read failure'
+            print(f'{cause}; retry {attempt + 1} in {delay:g}s.', flush=True)
             time.sleep(delay)
             if deadline is not None and time.monotonic() >= deadline:
                 raise
             attempt += 1
-        else:
-            return json.loads(response)
+            throttled += bool(limited)
+            unread_tries += bool(unread)
 
 
-def workflow_runs(deadline=None):
-    # Paginate without search filters: branch/head_sha searches cap results at
-    # 1,000. Trust and PR identity are checked locally, on every returned run.
-    page = 1
-    while True:
-        rows = api(f'actions/workflows/bevy-explorer-ci.yml/runs?per_page=100&page={page}', deadline)['workflow_runs']
-        yield from rows
+def api(path, deadline=None):
+    def request(timeout):
+        return json.loads(subprocess.check_output(
+            ['gh', 'api', '--method', 'GET', f'repos/{REPO}/{path}'],
+            text=True, stderr=subprocess.PIPE, timeout=timeout))
+    return read(request, deadline)
+
+
+def download(record, archive):
+    """Save an artifact archive; one failure short of a 4xx starts the file over.
+
+    The wait bounds the search for a run, not its download: each of the two
+    attempts gets 300 s, however little of the wait is left.
+    """
+    def request(timeout):
+        with archive.open('wb') as output:
+            subprocess.run(['gh', 'api', f'repos/{REPO}/actions/artifacts/{record["id"]}/zip'],
+                           stdout=output, stderr=subprocess.PIPE, check=True, timeout=timeout)
+    read(request, limit=300, attempts=2, transient=lambda stderr: not re.search(r'\bHTTP 4\d\d\b', stderr))
+
+
+def workflow_runs(pr=None, deadline=None, include_main=True):
+    # Only main runs and the PR's own runs are trusted (checked locally on each run). A filtered
+    # query stops at 1,000 results: main's newest 1,000 runs.
+    path = 'actions/workflows/bevy-explorer-ci.yml/runs?per_page=100'
+    own = api(f'{path}&head_sha={pr["head"]}', deadline)['workflow_runs'] if pr else []
+    yield from own
+    if not include_main:
+        return
+    seen = {row['id'] for row in own}
+    for page in range(1, MAIN_PAGES + 1):
+        rows = api(f'{path}&branch=main&page={page}', deadline)['workflow_runs']
+        yield from (row for row in rows if row['id'] not in seen)
         if len(rows) < 100:
             return
-        page += 1
 
 
 def poll_runs(pending, deadline=None):
@@ -98,8 +176,13 @@ def current_pr():
     if os.environ.get('GITHUB_EVENT_NAME') != 'pull_request':
         return None
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
-    return {'number': event['number'], 'head': event['pull_request']['head']['sha'],
-            'base': event['pull_request']['base']['sha'], 'merge': os.environ['GITHUB_SHA']}
+    merge, head = os.environ['GITHUB_SHA'], event['pull_request']['head']['sha']
+    # The base bevy-ci.py selected the lanes with, so engine_changed() agrees with them.
+    spec = importlib.util.spec_from_file_location('bevy_ci', Path(__file__).with_name('bevy-ci.py'))
+    ci = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ci)
+    return {'number': event['number'], 'head': head,
+            'base': ci.tested_base(merge, head, event['pull_request']['base']['sha']), 'merge': merge}
 
 
 def inputs_at(revision):
@@ -114,20 +197,38 @@ def inputs_at(revision):
         return None
 
 
-def engine_changed(pr):
+def different_bindings(revision):
+    """pack() copies tracked bindings. Rule out known mismatches before downloading main's archive."""
+    try:
+        diff = subprocess.run(['git', 'diff', '--quiet', '--no-ext-diff', revision, 'HEAD', '--', artifact.BINDINGS],
+                              cwd=ROOT, capture_output=True, timeout=10)
+        return diff.returncode == 1
+    except (OSError, subprocess.SubprocessError):
+        return False  # Uncertain: let the full artifact verification decide.
+
+
+def commit_time(revision):
+    """The committer time of a fetched commit in epoch seconds; None when unreadable."""
+    try:
+        done = subprocess.run(['git', 'log', '-1', '--format=%ct', revision], cwd=ROOT, capture_output=True, text=True)
+    except OSError:
+        return None
+    return int(done.stdout) if done.returncode == 0 and str(done.stdout).strip().isdigit() else None
+
+
+def engine_changed(pr, base, expected):
     """Whether the PR changes an engine input (engine source, protos, HUD, build scripts)
-    relative to the commit it is based on. A PR that does not has main's engine, so it is
-    tested with the newest main build that uploaded its web app and has not failed instead
-    of waiting for main to rebuild the same inputs; a PR that does gets its own Bevy run and
-    needs that exact build."""
+    relative to the commit it is based on, whose fingerprint is `base` (None when unreadable).
+    A PR that does not has main's engine, so it is tested with the newest main build that
+    uploaded its web app and has not failed instead of waiting for main to rebuild the same
+    inputs; a PR that does gets its own Bevy run and needs that exact build."""
     if not pr or not pr.get('base'):
         return True
-    base = inputs_at(pr['base'])
-    return base is None or base != artifact.inputs(ROOT)
+    return base is None or base != expected
 
 
 def trusted(run, pr=None):
-    if (run.get('path') != WORKFLOW or run.get('head_repository', {}).get('full_name') != REPO
+    if (run.get('path') != WORKFLOW or (run.get('head_repository') or {}).get('full_name') != REPO
             or not re.fullmatch('[0-9a-f]{40}', run.get('head_sha', ''))):
         return False
     if run['event'] in ('push', 'workflow_dispatch') and run['head_branch'] == 'main':
@@ -197,10 +298,18 @@ def producer_ready(job):
             and uploads[0].get('status') == 'completed' and uploads[0].get('conclusion') == 'success')
 
 
+class ProducerEnded(Exception):
+    """The producer job of a run under way ended without an upload; the run can go on for other jobs."""
+
+
 def producer_record(run, pr=None, deadline=None):
     jobs = api(f'actions/runs/{run["id"]}/jobs?per_page=100', deadline)
     selected = [job for job in jobs['jobs'] if job['name'] == PRODUCER]
-    if jobs['total_count'] != len(jobs['jobs']) or len(selected) != 1 or not producer_ready(selected[0]):
+    if jobs['total_count'] != len(jobs['jobs']) or len(selected) != 1:
+        return None
+    if not producer_ready(selected[0]):
+        if run['status'] != 'completed' and selected[0]['status'] == 'completed':
+            raise ProducerEnded(selected[0]['conclusion'])
         return None
     revision = pr['merge'] if run['event'] == 'pull_request' else run['head_sha']
     data = api(f'actions/runs/{run["id"]}/artifacts?per_page=100', deadline)
@@ -233,9 +342,7 @@ def download_run(run, pr=None, production=False, receipt=None, deadline=None, *,
     with tempfile.TemporaryDirectory(prefix='play-ci-') as temporary:
         tmp = Path(temporary)
         archive = tmp / 'web.zip'
-        with archive.open('wb') as output:
-            subprocess.run(['gh', 'api', f'repos/{REPO}/actions/artifacts/{record["id"]}/zip'],
-                           stdout=output, check=True, timeout=300)
+        download(record, archive)
         with archive.open('rb') as stream:
             if hashlib.file_digest(stream, 'sha256').hexdigest() != checksum.split(':')[1]:
                 raise ValueError('GitHub Explorer archive digest mismatch')
@@ -264,11 +371,12 @@ def verify_production(receipt, wait=0):
         raise ValueError('Invalid production receipt or changed Explorer inputs')
     deadline = time.monotonic() + wait
     read_deadline = deadline if wait > 0 else None
+    poll_delay = 2
     while True:
         run = api(f'actions/runs/{proof["run_id"]}', read_deadline)
         if (not trusted(run) or run['id'] != proof['run_id'] or run['head_sha'] != proof['revision']
-                or run['run_attempt'] != proof['run_attempt']):
-            raise ValueError('Production producer identity or attempt changed; rebuild the images')
+                or run['run_attempt'] < proof['run_attempt']):
+            raise ValueError('Production producer identity changed; rebuild the images')
         if run['status'] == 'completed':
             if run['conclusion'] != 'success':
                 raise ValueError('Complete Bevy CI did not pass; refusing publication')
@@ -280,63 +388,177 @@ def verify_production(receipt, wait=0):
         if time.monotonic() >= deadline:
             raise RuntimeError('Complete Bevy CI is still pending; refusing publication')
         print(f'Waiting for complete Bevy CI run {run["id"]} before publication.', flush=True)
-        time.sleep(min(30, max(0, deadline - time.monotonic())))
+        time.sleep(min(poll_delay, max(0, deadline - time.monotonic())))
+        poll_delay = min(poll_delay * 2, 30)
 
 
 def fetch(wait=0, production=False, receipt=None):
     expected = artifact.inputs(ROOT)
     pr = None if production else current_pr()
     # Production and engine-changing PRs need the build of exactly these inputs.
-    match_inputs = production or engine_changed(pr)
+    base_inputs = inputs_at(pr['base']) if pr and pr.get('base') else None
+    match_inputs = production or engine_changed(pr, base_inputs, expected)
+    # Only the PR's own runs build its engine change; an unreadable base makes engine_changed() a guess.
+    own_only = match_inputs and base_inputs is not None
+    requested_wait = wait
+    if not match_inputs:
+        cap = os.environ.get('FOUNDATION_PLAY_REUSE_WAIT_SECONDS', '').strip()
+        if cap:
+            try:
+                seconds = int(cap)
+                if seconds < 0:
+                    raise ValueError
+            except ValueError:
+                print('::warning::Ignoring invalid FOUNDATION_PLAY_REUSE_WAIT_SECONDS. Expected a non-negative integer.')
+            else:
+                wait = min(wait, seconds)
     deadline = time.monotonic() + wait
     read_deadline = deadline if wait > 0 else None
+    # Only a capped reuse wait can leave room for a late producer lookup.
+    # Share one absolute limit across all jobs and artifacts, including retries.
+    lookup_deadline = deadline + min(15, requested_wait - wait) if wait > 0 else None
+    # Only a non-engine PR takes main builds of other inputs; inputs_at() fetched its base.
+    based = commit_time(pr['base']) if pr and pr.get('base') and not match_inputs else None
+    poll_delay = min(60, max(2, wait // 4))
     checked = set()
-    keys = {}
-    candidates = workflow_runs(read_deadline)
+    keys = {pr['base']: base_inputs} if base_inputs is not None and not match_inputs else {}
+    incompatible = 0
+    # The newest Bevy run of this commit and why it cannot supply the build: named for a rerun.
+    head = pr['head'] if pr else os.environ.get('GITHUB_SHA')
+    newest, hint, rejected = 0, None, 0
+    # History is read newest first, and only as far as the search needs it.
+    history = workflow_runs(pr, read_deadline, include_main=not own_only)
+    candidates, swept, pending = history, False, set()
     while True:
-        pending = set()
-        for run in candidates:
-            # GitHub reuses the run ID on rerun; only this attempt was checked.
-            attempt = (run['id'], run['run_attempt'])
-            if not trusted(run, pr) or attempt in checked:
-                continue
-            if run['status'] == 'completed' and run['conclusion'] != 'success':
-                checked.add(attempt)
-                continue
-            revision = pr['merge'] if run['event'] == 'pull_request' else run['head_sha']
-            if revision not in keys:
-                keys[revision] = inputs_at(revision)
-            if keys[revision] is None or (match_inputs and keys[revision] != expected):
-                checked.add(attempt)
-                continue
-            # The tree's own inputs are verified as such; another main build (a change
-            # that touches no engine input) against the commit that built it.
-            producer = None if keys[revision] == expected else revision
-            try:
-                if run['status'] != 'completed':
-                    if not production or receipt is not None:
-                        result = download_run(run, pr, production, receipt, read_deadline, producer=producer)
-                        if result:
-                            print(f'Preparation import: web artifact uploaded in Bevy run {run["id"]}; '
-                                  'remaining CI jobs are still running.', flush=True)
-                            return result
-                    pending.add(run['id'])
+        seen, pending, paused, expired = pending, set(), False, False
+        try:
+            if candidates is None:
+                # Sleeping can reach or overshoot the deadline. Keep the last pending
+                # IDs for diagnostics without starting another reuse poll.
+                if not match_inputs and time.monotonic() >= deadline:
+                    raise TimeoutError
+                candidates = poll_runs(seen, read_deadline)
+            for run in candidates:
+                # GitHub reuses the run ID on rerun; only this attempt was checked.
+                attempt = (run['id'], run['run_attempt'])
+                if not trusted(run, pr) or attempt in checked or (own_only and run['head_sha'] != head):
                     continue
-                checked.add(attempt)
-                if run['conclusion'] == 'success':
-                    result = download_run(run, pr, production, receipt, read_deadline, producer=producer)
-                    if result:
-                        return result
-            except ValueError as exc:
-                if producer is None:
-                    raise  # the build of these very inputs is corrupt or tampered with
-                # Usually main moved the HUD contract after this build and an older build
-                # still fits; a digest or archive error on a trusted artifact must be seen.
-                print(f'::warning::Skipping Bevy run {run["id"]} ({revision[:8]}): {exc}', flush=True)
-                checked.add(attempt)
-        if not pending or time.monotonic() >= deadline:
-            recovery = ('Refresh main with: gh workflow run bevy-explorer-ci.yml --ref main. '
-                        'Wait for its successful web build, then retry with matching inputs. ')
+                failed = run['status'] == 'completed' and run['conclusion'] != 'success'
+                if match_inputs and run['head_sha'] == head and run['id'] >= newest:
+                    # A rerun or a newer run of the commit, under way or succeeded, replaces an older failure.
+                    newest = run['id']
+                    hint = (f'The Bevy CI run of this commit did not succeed: {run["id"]} ({run["conclusion"]}). '
+                            'Rerun it, then this job. ') if failed else None
+                if failed:
+                    checked.add(attempt)
+                    continue
+                revision = pr['merge'] if run['event'] == 'pull_request' else run['head_sha']
+                if revision not in keys:
+                    keys[revision] = inputs_at(revision)
+                    # A stacked PR's base can be newer than many incompatible main builds.
+                    # Exclude these before counting rejected downloads or polling pending jobs.
+                    if (not match_inputs and run['event'] != 'pull_request' and keys[revision] is not None
+                            and keys[revision] != expected and different_bindings(revision)):
+                        keys[revision] = None
+                        print(f'Skipping Bevy revision {revision[:8]}: incompatible tracked Sites bindings.', flush=True)
+                        if candidates is history:
+                            incompatible += 1
+                            if incompatible == MAX_INCOMPATIBLE:
+                                hint = (f'Stopped after {incompatible} main revisions with incompatible Sites bindings. '
+                                        'Rebase on main. If this PR edits the bindings, regenerate the tracked '
+                                        'Sites bindings with rendering/bevy-explorer/source/scripts/gen-ts-bindings.sh. ')
+                                break
+                            if read_deadline is not None and time.monotonic() >= read_deadline:
+                                raise TimeoutError
+                if keys[revision] is None or (match_inputs and keys[revision] != expected):
+                    checked.add(attempt)
+                    continue
+                # The tree's own inputs are verified as such; another main build (a change
+                # that touches no engine input) against the commit that built it.
+                producer = None if keys[revision] == expected else revision
+                try:
+                    record_deadline = read_deadline
+                    if not match_inputs and read_deadline is not None:
+                        now = time.monotonic()
+                        if now >= deadline:
+                            raise TimeoutError
+                        # History and polls share the same grace for late jobs
+                        # and artifact lookups. Never extend run discovery.
+                        if deadline - now <= REUSE_FINAL_WINDOW:
+                            record_deadline = lookup_deadline
+                    if run['status'] != 'completed':
+                        if not production or receipt is not None:
+                            result = download_run(run, pr, production, receipt, record_deadline, producer=producer)
+                            if result:
+                                print(f'Preparation import: web artifact uploaded in Bevy run {run["id"]}; '
+                                      'remaining CI jobs are still running.', flush=True)
+                                return result
+                        pending.add(run['id'])
+                        if candidates is history and match_inputs and time.monotonic() < deadline:
+                            # This run builds exactly these inputs, so poll it now. Each older run costs
+                            # a read and a shallow fetch; they are read only if this one gives no build.
+                            paused = True
+                            break
+                        continue
+                    checked.add(attempt)
+                    if run['conclusion'] == 'success':
+                        result = download_run(run, pr, production, receipt, record_deadline, producer=producer)
+                        if result:
+                            return result
+                        if run['id'] == newest:
+                            hint = ('The Bevy CI run of this commit succeeded, but its web artifact is '
+                                    f'unavailable: {run["id"]}. Rerun it, then this job. ')
+                except ProducerEnded as ended:
+                    # A consumer job of the same run waits here: without this the wait lasts to the deadline.
+                    checked.add(attempt)
+                    if run['id'] == newest and str(ended) == 'skipped':
+                        # The run decided that its engine inputs did not change: a rerun skips again.
+                        hint = f'The Bevy CI run of this commit skipped the web build: {run["id"]}. '
+                    elif run['id'] == newest:
+                        hint = (f'The Bevy CI run of this commit did not upload a web build: {run["id"]} ({ended}). '
+                                'Rerun it, then this job. ')
+                except ValueError as exc:
+                    if producer is None:
+                        raise  # the build of these very inputs is corrupt or tampered with
+                    # Usually main moved the HUD contract after this build and an older build
+                    # still fits; a digest or archive error on a trusted artifact must be seen.
+                    print(f'::warning::Skipping Bevy run {run["id"]} ({revision[:8]}): {exc}', flush=True)
+                    checked.add(attempt)
+                    # A rejected build older than the PR's base predates a change the tree has, as older ones do.
+                    if (candidates is history and based is not None and not isinstance(exc, json.JSONDecodeError)
+                            and datetime.fromisoformat(run['created_at']).timestamp() < based):
+                        rejected += 1
+                        if rejected == MAX_REJECTED:
+                            hint = (f'None of the {MAX_REJECTED} newest main web builds older than this PR\'s base '
+                                    'could be used (each error is above). Rebase on main, or rerun this '
+                                    'job once main has a newer successful Bevy CI build. ')
+                            break
+        except TimeoutError:
+            # The wait ended inside a read: name the runs last seen under way.
+            pending |= seen
+            expired = True
+        if candidates is history and not paused and not expired:
+            swept = True
+        if not pending and not swept and not expired:
+            # The run under way gave no build: go on with the older runs.
+            candidates = history
+            continue
+        if not pending or expired or time.monotonic() >= deadline:
+            recovery = hint or ''
+            if pending:
+                state = 'has not passed' if production and receipt is None else 'has not uploaded its web build'
+                limit = f'after the {wait} s wait' if wait > 0 else 'and this import does not wait'
+                recovery += (f'Bevy CI run {", ".join(map(str, sorted(pending)))} {state} {limit}. '
+                             'Rerun this job when it has. ')
+            elif own_only:
+                if hint is None:
+                    recovery += ('No trusted Bevy CI run of this PR\'s head uploaded a usable build of these inputs '
+                                 '(runs of fork PRs are never trusted). Start or rerun this PR\'s Bevy CI, then this job. ')
+            else:
+                recovery += ('Refresh main with: gh workflow run bevy-explorer-ci.yml --ref main. '
+                             'Wait for its successful web build, then retry with matching inputs. ')
+                if hint is None:
+                    recovery += f'Only main\'s newest {MAIN_PAGES * 100:,} runs are searched. '
             if not production:
                 recovery += ('For local development, build with make bevy-web and use '
                              '--from-build apps/bevy-explorer/dist/web. ')
@@ -346,8 +568,20 @@ def fetch(wait=0, production=False, receipt=None):
         wanted = f'with inputs {expected[:12]}' if match_inputs else 'on main (this PR changes no engine input)'
         print(f'Waiting for a successful {gate} {wanted} '
               f'({"matching run in progress" if pending else "no matching uploaded producer"})', flush=True)
-        time.sleep(min(30, max(0, deadline - time.monotonic())))
-        candidates = poll_runs(pending, read_deadline)
+        remaining = max(0, deadline - time.monotonic())
+        # Back off normally until the last five minutes of reuse. Check once
+        # a minute then, and every five seconds in the final 20 seconds.
+        delay = min(poll_delay, remaining)
+        if not match_inputs:
+            if remaining > 300:
+                delay = min(delay, remaining - 300)
+            elif remaining > REUSE_FINAL_WINDOW:
+                delay = min(delay, 60, remaining - REUSE_FINAL_WINDOW)
+            else:
+                delay = min(delay, 5)
+        time.sleep(delay)
+        poll_delay = min(poll_delay * 2, 120)
+        candidates = None
 
 
 def main(argv=None):

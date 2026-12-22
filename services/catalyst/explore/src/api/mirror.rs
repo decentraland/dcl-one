@@ -24,6 +24,17 @@ pub struct PassOutcome {
     pub cursor: Option<String>,
 }
 
+/// Check the generation in the same transaction as the last write. Network
+/// and blob reads must finish before opening this transaction.
+pub(super) async fn commit(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    ctx: &JobContext,
+) -> anyhow::Result<()> {
+    ctx.check_fence(&mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Runs one pass under its marker: `started_at` before the body, then either
 /// `completed_at` + items + cursor, or `last_error` with the marker left
 /// incomplete for the report and the next pass.
@@ -32,15 +43,17 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = anyhow::Result<PassOutcome>>,
 {
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO explore_api.mirror_passes (mirror, started_at)
          VALUES ($1, timezone('UTC', now()))
          ON CONFLICT (mirror) DO UPDATE SET started_at = EXCLUDED.started_at",
     )
     .bind(name)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .with_context(|| format!("{name}: recording the pass start"))?;
+    commit(tx, ctx).await?;
 
     finish(pool, name, ctx, body().await).await
 }
@@ -67,6 +80,7 @@ where
         - chrono::Duration::nanoseconds(i64::from(now.and_utc().timestamp_subsec_nanos() % 1000));
     let window = chrono::Duration::from_std(resume_window).unwrap_or(chrono::Duration::MAX);
     let resume_after = now.checked_sub_signed(window).unwrap_or(NaiveDateTime::MIN);
+    let mut tx = pool.begin().await?;
     let (started_at,): (NaiveDateTime,) = sqlx::query_as(
         "INSERT INTO explore_api.mirror_passes AS p (mirror, started_at)
          VALUES ($1, $2)
@@ -81,9 +95,10 @@ where
     .bind(name)
     .bind(now)
     .bind(resume_after)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .with_context(|| format!("{name}: recording the pass start"))?;
+    commit(tx, ctx).await?;
     if started_at < now {
         ctx.progress(format!("{name}: resuming the pass started at {started_at}"));
         tracing::info!(mirror = name, %started_at, "resuming an incomplete mirror pass");
@@ -97,6 +112,7 @@ async fn finish(
     ctx: &JobContext,
     result: anyhow::Result<PassOutcome>,
 ) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
     match result {
         Ok(outcome) => {
             sqlx::query(
@@ -108,9 +124,10 @@ async fn finish(
             .bind(name)
             .bind(outcome.items)
             .bind(outcome.cursor.as_deref())
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .with_context(|| format!("{name}: recording the pass completion"))?;
+            commit(tx, ctx).await?;
             ctx.progress(format!(
                 "{name}: complete pass, {} items, cursor {}",
                 outcome.items,
@@ -124,9 +141,10 @@ async fn finish(
             sqlx::query("UPDATE explore_api.mirror_passes SET last_error = $2 WHERE mirror = $1")
                 .bind(name)
                 .bind(&message)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
                 .with_context(|| format!("{name}: recording the pass failure"))?;
+            commit(tx, ctx).await?;
             Err(err)
         }
     }
@@ -162,7 +180,10 @@ pub enum Reach {
 /// validators of the copy held (`If-None-Match`, `If-Modified-Since`) when
 /// there is one. Any status other than 2xx, 304 and the missing ones is an
 /// error naming the host and path only.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the validators, cap, timeout and reach are per call"
+)]
 pub async fn fetch_conditional(
     client: &crate::http::Outbound,
     settings: &Settings,
@@ -354,25 +375,38 @@ pub async fn report(pool: &PgPool) -> sqlx::Result<Vec<PassReport>> {
 }
 
 /// `GET /mirrors`: the pass markers, plus the in-memory grid stamp the map
-/// routes serve from.
+/// routes serve from, the world manifest this process holds (`worldManifest`)
+/// and the last pass of the job that computes one (`worldManifestNative`,
+/// read from its marker: on a node that keeps the upstream copy it carries
+/// how the computed sets differ from the copy's).
 pub async fn status(State(state): State<Shared>) -> Response {
     match report(&state.pool).await {
-        Ok(mirrors) => (
-            StatusCode::OK,
-            [("cache-control", "no-store")],
-            Json(json!({
-                "mirrors": mirrors,
-                "mapGridLastUpdatedAt": state.map.last_updated_at(),
-                "mapGridReady": state.map.is_ready(),
-                "satelliteRegions": state.satellite.region_count(),
-                "satelliteGeneration": state.satellite.generation(),
-                "worldManifest": state.world_manifest.snapshot().map(|h| json!({
-                    "blob": h.cid, "bytes": h.body.len(), "occupied": h.counts.occupied,
-                    "roads": h.counts.roads, "empty": h.counts.empty, "fetchedAt": h.fetched_at,
+        Ok(mirrors) => {
+            // The computing job's last pass, whichever process ran it.
+            let native = super::world_manifest::native::recorded_report(
+                mirrors
+                    .iter()
+                    .find(|m| m.row.mirror == super::world_manifest::native::MIRROR)
+                    .and_then(|m| m.row.cursor.as_deref()),
+            );
+            (
+                StatusCode::OK,
+                [("cache-control", "no-store")],
+                Json(json!({
+                    "mirrors": mirrors,
+                    "mapGridLastUpdatedAt": state.map.last_updated_at(),
+                    "mapGridReady": state.map.is_ready(),
+                    "satelliteRegions": state.satellite.region_count(),
+                    "satelliteGeneration": state.satellite.generation(),
+                    "worldManifest": state.world_manifest.snapshot().map(|h| json!({
+                        "blob": h.cid, "bytes": h.body.len(), "occupied": h.counts.occupied,
+                        "roads": h.counts.roads, "empty": h.counts.empty, "fetchedAt": h.fetched_at,
+                    })),
+                    "worldManifestNative": native,
                 })),
-            })),
-        )
-            .into_response(),
+            )
+                .into_response()
+        }
         Err(err) => super::internal_error("reading explore_api.mirror_passes", err),
     }
 }

@@ -4,12 +4,13 @@ use bevy::{asset::LoadState, prelude::*, render::view::RenderLayers};
 use common::{
     sets::{SceneSets, SetupSets},
     structs::{
-        AudioEmitter, AudioType, PrimaryCameraRes, SystemAudio, PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
+        AudioEmitter, AudioType, MonotonicTimestamp, PrimaryCameraRes, Rolloff, SystemAudio,
+        PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
     },
     util::AudioReceiver,
 };
 use dcl_component::{
-    proto_components::sdk::components::{common::MediaState, PbAudioSource},
+    proto_components::sdk::components::{common::MediaState, PbAudioEvent, PbAudioSource},
     SceneComponentId,
 };
 use dcl_types::interface::ComponentPosition;
@@ -18,11 +19,12 @@ use ipfs::{
     IpfsAssetServer,
 };
 use scene_runner::{
-    renderer_context::RendererSceneContext, update_world::AddCrdtInterfaceExt, SceneEntity,
+    initialize_scene::SuperUserScene, renderer_context::RendererSceneContext,
+    update_world::AddCrdtInterfaceExt, SceneEntity,
 };
 
 #[derive(Component, Debug)]
-pub struct AudioSource(pub PbAudioSource);
+pub struct AudioSource(pub(crate) PbAudioSource);
 
 /// The emitter has a playback instance (kira natively, a page graph on the web).
 #[derive(Component)]
@@ -34,16 +36,16 @@ pub struct RetryEmitter;
 
 /// Where the emitter's clip asset is, as the asset server last reported it.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClipLoad {
+pub(crate) enum ClipLoad {
     Loading,
     Loaded,
     Failed,
 }
 
-/// The last `PBAudioEvent` state the scene was told about for this AudioSource
-/// (unity-explorer's `AudioSourceComponent.LastPropagatedAudioState`, initially `MS_NONE`).
+/// The last `PBAudioEvent` state the scene was told about for this AudioSource, `MS_NONE` until
+/// the first.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LastPropagatedAudioState(pub MediaState);
+pub(crate) struct LastPropagatedAudioState(pub(crate) MediaState);
 
 impl Default for LastPropagatedAudioState {
     fn default() -> Self {
@@ -65,6 +67,7 @@ impl Plugin for AudioSourcePlugin {
         // (no on-wire extension). Format is detected from the byte stream.
         app.register_asset_loader(crate::audio_loader::AudioAssetLoader);
         app.add_event::<SystemAudio>();
+        app.init_resource::<MonotonicTimestamp<PbAudioEvent>>();
         app.add_crdt_lww_component::<PbAudioSource, AudioSource>(
             SceneComponentId::AUDIO_SOURCE,
             ComponentPosition::EntityOnly,
@@ -89,6 +92,31 @@ impl Plugin for AudioSourcePlugin {
     }
 }
 
+/// A scene re-sends `current_time` with every change of the component (volume, loop, pitch), so
+/// only a value that differs from the previous write's is a seek. Sending the component again
+/// unchanged is the scene's request to play from `current_time` again.
+fn asks_to_seek(previous: Option<&AudioEmitter>, next: &AudioEmitter) -> bool {
+    next.seek_time.is_some()
+        && previous.is_some_and(|previous| {
+            previous.seek_time != next.seek_time || same_playback(previous, next)
+        })
+}
+
+/// Whether this write of `emitter` replaces the play of its clip with a new one from `seek_time`,
+/// rather than keeping it.
+pub(crate) fn replaces_play(emitter: &Ref<AudioEmitter>) -> bool {
+    emitter.is_changed() && emitter.seek
+}
+
+fn same_playback(a: &AudioEmitter, b: &AudioEmitter) -> bool {
+    a.playing == b.playing
+        && a.playback_speed == b.playback_speed
+        && a.r#loop == b.r#loop
+        && a.volume == b.volume
+        && a.global == b.global
+        && a.seek_time == b.seek_time
+}
+
 fn setup_audio(mut commands: Commands, camera: Res<PrimaryCameraRes>) {
     commands.entity(camera.0).try_insert(AudioReceiver {
         layers: RenderLayers::default().with(PRIMARY_AVATAR_LIGHT_LAYER_INDEX),
@@ -107,10 +135,10 @@ fn map_scene_audio_sources(
         Changed<AudioSource>,
     >,
     ipfas: IpfsAssetServer,
-    scenes: Query<&RendererSceneContext>,
+    scenes: Query<(&RendererSceneContext, Has<SuperUserScene>)>,
 ) {
     for (ent, scene_ent, audio_source, maybe_emitter) in query.iter_mut() {
-        let Ok(scene) = scenes.get(scene_ent.root) else {
+        let Ok((scene, system_scene)) = scenes.get(scene_ent.root) else {
             warn!("failed to load audio source scene");
             continue;
         };
@@ -119,16 +147,17 @@ fn map_scene_audio_sources(
             audio_source.0.audio_clip_url.to_owned(),
         )));
 
-        let maybe_emitter_was_none = maybe_emitter.is_none();
-        let handle = maybe_emitter
-            .and_then(|mut existing| {
-                if existing.handle.path().is_none_or(|p| p.path() != ipfs_path) {
-                    None
-                } else {
-                    Some(std::mem::take(&mut existing.handle))
-                }
-            })
-            .unwrap_or_else(|| ipfas.asset_server().load(ipfs_path));
+        let first_emitter = maybe_emitter.is_none();
+        let mut same_clip = maybe_emitter.filter(|existing| {
+            existing
+                .handle
+                .path()
+                .is_some_and(|p| p.path() == ipfs_path)
+        });
+        let handle = match same_clip.as_mut() {
+            Some(existing) => std::mem::take(&mut existing.handle),
+            None => ipfas.asset_server().load(ipfs_path),
+        };
 
         let seek_time = audio_source.0.current_time.and_then(|time| {
             if time < 1e6 {
@@ -142,35 +171,46 @@ fn map_scene_audio_sources(
             }
         });
 
-        let emitter = AudioEmitter {
+        let mut emitter = AudioEmitter {
             handle,
             playing: audio_source.0.playing(),
             playback_speed: audio_source.0.pitch.unwrap_or(1.0),
             r#loop: audio_source.0.r#loop(),
-            volume: audio_source.0.volume.unwrap_or(1.0),
+            volume: crate::scene_volume(audio_source.0.volume),
             global: audio_source.0.global(),
             seek_time,
-            ty: AudioType::Scene,
+            seek: false,
+            ty: if system_scene {
+                AudioType::System
+            } else {
+                AudioType::Scene
+            },
+            rolloff: Rolloff::Quadratic,
         };
+        emitter.seek = asks_to_seek(same_clip.as_deref(), &emitter);
 
         debug!("emitter: {emitter:?}");
 
         let mut entity = commands.entity(ent);
         entity.try_insert(emitter);
-        if maybe_emitter_was_none {
+        if first_emitter {
             entity.try_insert(LastPropagatedAudioState::default());
         }
     }
 }
 
 /// Mirrors the asset server's view of each emitter's clip into [`ClipLoad`], writing only on a
-/// change.
-pub fn track_clip_load(
+/// change. A loaded or failed clip stays so until the emitter names another.
+fn track_clip_load(
     mut commands: Commands,
-    emitters: Query<(Entity, &AudioEmitter, Option<&ClipLoad>), With<AudioSource>>,
+    emitters: Query<(Entity, Ref<AudioEmitter>, Option<&ClipLoad>), With<AudioSource>>,
     asset_server: Res<AssetServer>,
 ) {
     for (ent, emitter, maybe_load) in emitters.iter() {
+        let settled = matches!(maybe_load, Some(ClipLoad::Loaded | ClipLoad::Failed));
+        if settled && !emitter.is_changed() {
+            continue;
+        }
         let load = match asset_server.get_load_state(emitter.handle.id()) {
             Some(LoadState::Loaded) => ClipLoad::Loaded,
             Some(LoadState::Failed(_)) => ClipLoad::Failed,
@@ -179,5 +219,84 @@ pub fn track_clip_load(
         if maybe_load != Some(&load) {
             commands.entity(ent).try_insert(load);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use common::structs::AudioEmitter;
+
+    use super::asks_to_seek;
+
+    fn sent(seek_time: Option<f32>) -> AudioEmitter {
+        AudioEmitter {
+            seek_time,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_changed_property_with_the_same_current_time_is_not_a_seek() {
+        let previous = sent(Some(0.0));
+        for changed in [
+            AudioEmitter {
+                volume: 0.5,
+                ..sent(Some(0.0))
+            },
+            AudioEmitter {
+                playback_speed: 1.1,
+                ..sent(Some(0.0))
+            },
+            AudioEmitter {
+                r#loop: true,
+                ..sent(Some(0.0))
+            },
+            AudioEmitter {
+                global: true,
+                ..sent(Some(0.0))
+            },
+            AudioEmitter {
+                playing: false,
+                ..sent(Some(0.0))
+            },
+        ] {
+            assert!(!asks_to_seek(Some(&previous), &changed));
+        }
+    }
+
+    #[test]
+    fn a_new_current_time_is_a_seek() {
+        assert!(asks_to_seek(Some(&sent(Some(0.0))), &sent(Some(5.0))));
+        let louder = AudioEmitter {
+            volume: 0.5,
+            ..sent(Some(5.0))
+        };
+        assert!(asks_to_seek(Some(&sent(Some(0.0))), &louder));
+    }
+
+    #[test]
+    fn a_current_time_set_again_after_it_was_cleared_is_a_seek() {
+        assert!(asks_to_seek(Some(&sent(None)), &sent(Some(0.0))));
+    }
+
+    #[test]
+    fn a_cleared_current_time_is_not_a_seek() {
+        assert!(!asks_to_seek(Some(&sent(Some(5.0))), &sent(None)));
+    }
+
+    #[test]
+    fn the_same_component_sent_again_is_a_seek() {
+        assert!(asks_to_seek(Some(&sent(Some(0.0))), &sent(Some(0.0))));
+        assert!(asks_to_seek(Some(&sent(Some(2.5))), &sent(Some(2.5))));
+    }
+
+    #[test]
+    fn the_same_component_sent_again_with_no_current_time_is_not_a_seek() {
+        assert!(!asks_to_seek(Some(&sent(None)), &sent(None)));
+    }
+
+    #[test]
+    fn a_first_write_or_a_new_clip_is_not_a_seek() {
+        assert!(!asks_to_seek(None, &sent(Some(0.0))));
     }
 }

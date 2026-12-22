@@ -25,7 +25,9 @@ async fn gateway_real_http_auth_precedes_sniff_and_client_json_uses_http_cap() {
         .filter(|case| case["name"] != "signed-join-json-header-only" && case["fault"] != true)
     {
         compared += 1;
-        rig.state.pass_markers.insert(None, None);
+        rig.state
+            .pass_markers
+            .insert(None, crate::shared::as_of::Freshness::Live);
         let source_path = case["path"]
             .as_str()
             .unwrap()
@@ -220,7 +222,7 @@ async fn gateway_reuses_the_same_request_contract_wallet_verification_once() {
             AuthLink {
                 link_type: AuthLinkType::SIGNER,
                 payload: member.address.to_string(),
-                signature: None,
+                signature: Some(String::new()),
             },
             AuthLink {
                 link_type: AuthLinkType::EcdsaEip1654SignedEntity,

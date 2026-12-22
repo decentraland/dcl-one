@@ -1,0 +1,168 @@
+/* The calendar, on the 1920-wide reference frame: the day bar at (22, 15), the columns from
+   (22, 80) to 18 from the right and 20 from the bottom, 360 wide and 380.5 apart. */
+.calendar {
+  position: absolute;
+  inset: 0;
+}
+
+.dayBar {
+  position: absolute;
+  top: 15px;
+  left: 22px;
+  display: flex;
+  align-items: center;
+  gap: 22.5px;
+  height: 50px;
+  border-radius: var(--r-pill);
+  background: linear-gradient(180deg, var(--events-day-bar-top) 0%, var(--events-day-bar-bottom) 100%);
+}
+.dayCell {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 358px;
+  height: 50px;
+}
+.rangeArrow {
+  position: absolute;
+  top: 7px;
+}
+.rangePrev {
+  left: 6px;
+}
+.rangeNext {
+  right: 6px;
+}
+
+.columns {
+  position: absolute;
+  top: 80px;
+  right: 18px;
+  bottom: 20px;
+  left: 22px;
+  display: flex;
+  gap: 20.5px;
+}
+.failed {
+  width: calc(var(--days) * 380.5px - 20.5px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.column {
+  border-radius: var(--r-xl);
+  overflow: hidden;
+  position: relative;
+  flex: none;
+  width: 360px;
+  height: 100%;
+  background: var(--events-column);
+}
+.columnOutline {
+  position: absolute;
+  inset: 0;
+  border: 1.8px solid var(--events-column-outline);
+  border-radius: var(--r-xl);
+  pointer-events: none;
+}
+.columnLoading {
+  position: absolute;
+  inset: 10px 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+.columnScroll {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 10px 20px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to bottom, var(--black) 0, var(--black) calc(100% - 110px), transparent 100%);
+  mask-image: linear-gradient(to bottom, var(--black) 0, var(--black) calc(100% - 110px), transparent 100%);
+}
+/* cards keep their own height; the column scrolls */
+.columnScroll > *,
+.columnLoading > * {
+  flex: none;
+}
+.columnScroll::-webkit-scrollbar {
+  display: none;
+}
+/* Figma's handle: 12px wide, 13px inside the column's top and bottom and 11px inside its right edge, over the
+   cards' right edge. */
+.columnThumb {
+  top: 13px;
+  right: 11px;
+  bottom: 13px;
+  opacity: 0;
+  transition: opacity var(--dur-mid) linear;
+}
+.column:hover .columnThumb,
+.column:focus-within .columnThumb,
+.column:hover .more,
+.column:focus-within .more {
+  opacity: 1;
+}
+.more {
+  position: absolute;
+  left: 0;
+  display: flex;
+  justify-content: center;
+  width: 360px;
+  height: 60px;
+  padding: 0;
+  border: 0;
+  background: var(--events-more);
+  color: var(--text);
+  cursor: pointer;
+  /* shown with the scroll handle, while the pointer is over the column */
+  opacity: 0;
+  transition: opacity var(--dur-mid) linear;
+}
+.more:hover,
+.more:focus-visible {
+  background: var(--events-more-hover);
+  outline: none;
+}
+.moreUp {
+  top: 0;
+  align-items: flex-start;
+  padding-top: 14px;
+  -webkit-mask-image: linear-gradient(to bottom, var(--black) calc(100% - 25.5px), transparent 100%);
+  mask-image: linear-gradient(to bottom, var(--black) calc(100% - 25.5px), transparent 100%);
+}
+.moreDown {
+  bottom: 0;
+  align-items: flex-end;
+  padding-bottom: 14px;
+  -webkit-mask-image: linear-gradient(to top, var(--black) calc(100% - 30.5px), transparent 100%);
+  mask-image: linear-gradient(to top, var(--black) calc(100% - 30.5px), transparent 100%);
+}
+
+.carousel {
+  position: absolute;
+  top: 15px;
+  right: 18px;
+  bottom: 20px;
+  width: 358px;
+}
+/* Not in the design: the carousel's pause, which a timed rotation needs, over the banner's free corner. */
+.carouselPause {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+}
+@media (prefers-reduced-motion: reduce) {
+  .more,
+  .columnThumb {
+    transition: none;
+  }
+}

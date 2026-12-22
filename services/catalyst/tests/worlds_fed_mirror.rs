@@ -38,8 +38,7 @@ use catalyst::worlds::fed::poll::{
 use catalyst::worlds::fed::store::{RemoteWorld, RemoteWorldsComponent, Revocation, SweptBecause};
 use catalyst::worlds::fed::{FedState, handlers, router};
 
-#[path = "support/db.rs"]
-mod db;
+use crate::db;
 
 const ADMIN_TOKEN: &str = "fed-routes-admin";
 const PEER: &str = "worlds.peer-operator.org";
@@ -130,6 +129,7 @@ struct StubPeer {
     addr: SocketAddr,
     hits: Arc<AtomicUsize>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 impl StubPeer {
@@ -146,7 +146,7 @@ impl StubPeer {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app)
                 .with_graceful_shutdown(async {
                     let _ = rx.await;
@@ -157,6 +157,7 @@ impl StubPeer {
             addr,
             hits,
             shutdown: Some(tx),
+            task,
         }
     }
 
@@ -168,10 +169,14 @@ impl StubPeer {
         self.hits.load(Ordering::SeqCst)
     }
 
-    fn stop(&mut self) {
+    async fn stop(&mut self) {
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
         }
+        tokio::time::timeout(std::time::Duration::from_secs(5), &mut self.task)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }
 
@@ -737,7 +742,6 @@ async fn a_probe_that_could_not_run_reports_unknown_rather_than_no_collisions() 
         .execute(&scratch.pool)
         .await
         .expect("drop the local worlds table");
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
 
     let report = m
         .poll_peer(&peer)
@@ -828,7 +832,7 @@ async fn two_peers_claiming_one_name_are_two_rows_and_a_poll_touches_only_its_ow
         vec!["b-only.dcl.eth".to_string(), "shared.dcl.eth".to_string()],
         "polling A must not disturb B"
     );
-    stub_a2.stop();
+    stub_a2.stop().await;
     scratch.teardown().await;
 }
 
@@ -984,13 +988,12 @@ async fn every_peer_failure_retains_the_previous_rows_and_is_recorded_as_stale()
             last_error.is_some(),
             "{label} must be recorded so the staleness has a reason"
         );
-        stub.stop();
+        stub.stop().await;
     }
 
     let mut dead = StubPeer::start(PeerBehaviour::Body(listing(&["gone.dcl.eth"]))).await;
     let dead_url = dead.url();
-    dead.stop();
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    dead.stop().await;
     let peer = admit(PEER_A, &dead_url);
     let peers = registry(vec![peer.clone()]);
     let err = mirror(&scratch.pool, fed_config(4 * 1024 * 1024), &peers)
@@ -1012,8 +1015,7 @@ async fn a_peer_that_never_answered_is_distinguishable_from_a_peer_with_no_world
     let scratch = db_or_skip!("never-contacted and genuinely-empty peers are distinguishable");
     let mut dead = StubPeer::start(PeerBehaviour::Body(String::new())).await;
     let dead_url = dead.url();
-    dead.stop();
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    dead.stop().await;
     let peer_a = admit(PEER_A, &dead_url);
     let empty = StubPeer::start(PeerBehaviour::Body(
         json!({ "worlds": [], "total": 0 }).to_string(),
@@ -1404,7 +1406,6 @@ async fn a_refresh_reports_an_unavailable_collision_probe_as_null_not_as_an_empt
         .execute(&scratch.pool)
         .await
         .expect("drop the local worlds table");
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
 
     let (status, body) = call(&app, refresh_req(Some(&bearer()))).await;
     assert_eq!(status, StatusCode::OK);
@@ -1586,6 +1587,71 @@ async fn an_unknown_peer_filter_is_a_404_not_an_empty_listing() {
 }
 
 // ══ the closed audit holes ══════════════════════════════════════════════════
+
+/// The poller and an admin refresh can poll one peer at once, from two processes. The
+/// poll that began last holds the newest listing: only it replaces the rows and
+/// writes the status, whichever of the two finishes first.
+#[tokio::test]
+async fn only_the_latest_attempt_of_a_peer_writes() {
+    let scratch = db_or_skip!("two polls of one peer end with the later one's listing");
+    let pool = scratch.pool.clone();
+    let store = RemoteWorldsComponent::new(pool.clone());
+    let peer = admit("raced-peer.org", "http://127.0.0.1:1/");
+    let id = peer.peer_id();
+    let listed = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT world_name FROM worlds.federation_worlds WHERE peer_id = $1 ORDER BY world_name",
+        )
+        .bind(id.as_str())
+        .fetch_all(&pool)
+        .await
+        .expect("read the mirror")
+    };
+
+    let first = store.begin_attempt(id).await.expect("first attempt");
+    let second = store.begin_attempt(id).await.expect("second attempt");
+    assert!(second > first, "attempts of a peer are strictly ordered");
+
+    // The earlier poll finishes first: it writes neither rows nor a failure.
+    assert!(
+        !store
+            .apply_poll(id, first, &[row(id, "older.dcl.eth")], 0, false)
+            .await
+            .expect("apply the older listing")
+    );
+    assert!(
+        !store
+            .record_failure_of(id, first, "older poll failed")
+            .await
+            .expect("record the older failure")
+    );
+    assert!(listed().await.is_empty());
+
+    assert!(
+        store
+            .apply_poll(id, second, &[row(id, "newer.dcl.eth")], 3, true)
+            .await
+            .expect("apply the newer listing")
+    );
+    // The earlier poll finishes last: the newer rows stay.
+    assert!(
+        !store
+            .apply_poll(id, first, &[row(id, "older.dcl.eth")], 0, false)
+            .await
+            .expect("apply the older listing late")
+    );
+    assert_eq!(listed().await, vec!["newer.dcl.eth".to_string()]);
+    let status: (Option<NaiveDateTime>, Option<NaiveDateTime>, Option<String>, i64, i64, bool) =
+        sqlx::query_as(
+            "SELECT last_attempt_at, last_success_at, last_error, worlds_observed, entries_skipped, truncated \
+             FROM worlds.federation_peer_status WHERE peer_id = $1",
+        )
+        .bind(id.as_str())
+        .fetch_one(&pool)
+        .await
+        .expect("read the status");
+    assert_eq!(status, (Some(second), Some(second), None, 1, 3, true));
+}
 
 /// A peer removed from the file is unlisted, unaddressable, **and unpublished**, and
 /// the two federation routes agree about it.

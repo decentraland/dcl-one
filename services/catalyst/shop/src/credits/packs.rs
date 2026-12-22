@@ -1,26 +1,77 @@
 //! Packs, purchases and the Stripe side of the ledger: the active-pack memo,
 //! the pending purchase rows the intent/session flows insert, the webhook's
-//! `paid` flip (locked row, expected amount, one statement), the reversals
+//! `paid` flip (locked row, expected currency and amount, one statement), the reversals
 //! (bounded by the PURCHASE through `revoked_credits <= credits`, never by
 //! spend rows) and the completion-based event de-duplication.
+
+use std::time::Duration;
 
 use serde_json::Value as JsonValue;
 use sqlx::Row;
 
 use super::errors::ApiError;
-use super::store::Credits;
+use super::store::{Credits, SYSTEM_ACTOR};
+
+pub(super) const PACKS_RELOAD_TOPIC: &str = "credits-packs-reload";
+
+pub(crate) fn validate_sku(raw: &str) -> Result<String, ApiError> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 100 {
+        return Err(ApiError::bad_request("invalid sku"));
+    }
+    if !s
+        .chars()
+        .all(|c| c.is_ascii_graphic() && c != '/' && c != '\\')
+    {
+        return Err(ApiError::bad_request("invalid sku"));
+    }
+    Ok(s.to_string())
+}
+
+/// A purchase a settled event just flipped to `paid`, read from its row:
+/// what the grant credits, and the keys its ledger row and its recorded
+/// reversals go by, whichever Stripe event settled it.
+#[derive(Debug, Clone)]
+pub struct SettledPurchase {
+    /// `credits.purchases.id`, the key of its receipt.
+    pub id: i64,
+    pub address: String,
+    pub credits: String,
+    pub sku: String,
+    /// Set for a pack order opened as a Checkout Session.
+    pub order_id: Option<String>,
+    pub checkout_session: Option<String>,
+    /// The payment intent the purchase holds after the flip: the one it
+    /// already had (an unpaid completion records it), else the event's.
+    pub payment_intent: Option<String>,
+    /// What the payment charged, in cents of `currency`, and how many
+    /// packs it bought (the credits and the cents are already the totals).
+    pub amount_cents: i64,
+    pub currency: String,
+    pub quantity: i32,
+}
 
 #[derive(Debug, Clone)]
 pub enum MarkPaidOutcome {
-    Granted {
-        address: String,
-        credits: String,
-    },
+    Granted(SettledPurchase),
     AmountMismatch {
         expected_cents: i64,
         charged_cents: i64,
     },
-    NoPendingPurchase,
+    /// The charge is in another currency: its minor units are not the
+    /// purchase's, so no amount comparison can approve it.
+    CurrencyMismatch {
+        expected: String,
+        charged: String,
+    },
+    /// No purchase goes by the event's key.
+    NoPurchase,
+    /// The purchase is no longer settleable ([`SETTLEABLE_STATUSES`]): an
+    /// earlier event credited it (`paid`, `refunded`, `disputed`), or its
+    /// payment failed (`failed`).
+    NotSettleable {
+        status: String,
+    },
 }
 
 /// A reversal returns the buyer's money, so our side must REMOVE the credits
@@ -33,15 +84,36 @@ pub enum ReversalOutcome {
         /// Credits charged back against the purchase. Bounded by the purchase:
         /// cumulative charge-backs can never exceed the credits it granted.
         charged_back: String,
+        refund_delta: i64,
+        cumulative: i64,
         /// `charged_back` minus whatever the buyer had already spent.
         removed: String,
         /// Credits that could not be clawed back -- an unrecovered loss.
         shortfall: String,
         /// Whether `shortfall` is strictly positive (decided in NUMERIC).
         has_shortfall: bool,
+        /// A dispute's reversal; else a refund's.
+        dispute: bool,
     },
     NothingToReverse,
     NoPaidPurchase,
+}
+
+/// What a won dispute's closure did ([`Credits::record_dispute_won_in_tx`]).
+#[derive(Debug, Clone)]
+pub enum DisputeWonOutcome {
+    /// The purchase is `paid` again and the wallet got `restored` back (zero
+    /// when the dispute removed nothing); `refund` is a refund recorded while
+    /// it was disputed, applied after.
+    Restored {
+        address: String,
+        restored: String,
+        refund: Option<ReversalOutcome>,
+    },
+    /// No unrestored dispute revocation: the purchase was never revoked by a
+    /// dispute here (an inquiry, a purchase not credited yet, an imported
+    /// one), or an earlier closure already restored it.
+    NothingToRestore,
 }
 
 enum ReversalTarget {
@@ -112,6 +184,11 @@ impl PackOrder<'_> {
     }
 }
 
+#[allow(clippy::cast_possible_truncation, reason = "d % 10 is below 10")]
+fn digit_char(d: u64) -> char {
+    char::from(b'0' + (d % 10) as u8)
+}
+
 /// `text × factor`, exactly, for PostgreSQL's plain `numeric::text` output
 /// (`[-]digits[.digits]`); `None` for anything else.
 fn multiply_decimal(text: &str, factor: u32) -> Option<String> {
@@ -147,20 +224,14 @@ fn multiply_decimal(text: &str, factor: u32) -> Option<String> {
     head.reverse();
     head.extend(digits);
     let split = head.len() - frac_part.len();
-    let int_digits: String = head[..split]
-        .iter()
-        .map(|d| char::from(b'0' + *d as u8))
-        .collect();
+    let int_digits: String = head[..split].iter().map(|d| digit_char(*d)).collect();
     let int_digits = int_digits.trim_start_matches('0');
     let int_digits = if int_digits.is_empty() {
         "0"
     } else {
         int_digits
     };
-    let frac_digits: String = head[split..]
-        .iter()
-        .map(|d| char::from(b'0' + *d as u8))
-        .collect();
+    let frac_digits: String = head[split..].iter().map(|d| digit_char(*d)).collect();
     let mut out = String::new();
     if negative {
         out.push('-');
@@ -184,34 +255,121 @@ pub struct OrderRow {
     pub failure_reason: Option<String>,
 }
 
+macro_rules! active_pack_sql {
+    ($tail:literal) => {
+        concat!(
+            "SELECT sku, title, credits::text AS credits, price_cents, currency, sort_order \
+             FROM credits.packs WHERE active = TRUE ",
+            $tail
+        )
+    };
+}
+const PACK_AUTHORITY_DEADLINE: Duration = Duration::from_secs(3);
+
 impl Credits {
     pub async fn list_active_packs(&self) -> Result<Vec<PackRow>, ApiError> {
-        self.packs
-            .get_or_fetch((), || self.list_active_packs_uncached())
-            .await
+        tokio::time::timeout(Duration::from_secs(5), async {
+            if let Some(hit) = self
+                .packs_revision
+                .check_or_hit(|generation| {
+                    self.packs
+                        .get_fresh(&())
+                        .filter(|entry| entry.0 == generation)
+                })
+                .await
+            {
+                return Ok(hit.1);
+            }
+            self.packs
+                .get_or_fetch_if(
+                    (),
+                    |(generation, _)| *generation == self.packs_revision.generation(),
+                    || async {
+                        let generation = self.packs_revision.generation();
+                        self.list_active_packs_uncached()
+                            .await
+                            .map(|rows| (generation, rows))
+                    },
+                )
+                .await
+                .map(|(_, rows)| rows)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(ApiError::service_unavailable(
+                "pack display refresh timed out",
+            ))
+        })
+    }
+
+    pub(crate) async fn list_active_packs_display(&self) -> Result<Vec<PackRow>, ApiError> {
+        match self.list_active_packs().await {
+            Ok(packs) => Ok(packs),
+            Err(error) => self.packs.get_stale(&()).map(|(_, rows)| rows).ok_or(error),
+        }
+    }
+
+    pub fn watch_packs(&self, jobs: &crate::jobs::Jobs) {
+        self.packs_revision.watch(
+            jobs,
+            &self.pool,
+            PACKS_RELOAD_TOPIC,
+            "COALESCE((SELECT revision FROM credits.packs_revision WHERE singleton), 0)",
+        );
     }
 
     async fn list_active_packs_uncached(&self) -> Result<Vec<PackRow>, ApiError> {
-        let rows = sqlx::query(
-            "SELECT sku, title, credits::text AS credits, price_cents, currency, sort_order \
-             FROM credits.packs WHERE active = TRUE \
-             ORDER BY sort_order, price_cents, sku",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let mut tx = self.pool.begin().await?;
+        // Finish a blocked server read even when the display caller drops its
+        // future. Preserve any tighter configured statement budget.
+        sqlx::query("SELECT set_config('statement_timeout', CASE
+            WHEN current_setting('statement_timeout')::interval = interval '0' THEN '2500ms'
+            ELSE LEAST(EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000, 2500)::bigint::text || 'ms'
+            END, true)").execute(&mut *tx).await?;
+        let rows = sqlx::query(active_pack_sql!("ORDER BY sort_order, price_cents, sku"))
+            .fetch_all(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(rows.into_iter().map(map_pack).collect())
     }
 
-    /// An active pack by sku, served from the same memoized row set as the listing.
+    /// The current active offer at purchase admission. Display lists may be
+    /// cached; a new purchase always reads its terms from PostgreSQL.
+    /// Changes committed after this read do not alter the admitted terms.
     pub async fn get_pack(&self, sku: &str) -> Result<Option<PackRow>, ApiError> {
-        Ok(self
-            .list_active_packs()
-            .await?
-            .into_iter()
-            .find(|p| p.sku == sku))
+        let read = async {
+            let mut tx = self.pool.begin().await?;
+            // Server bounds also release a backend after client cancellation.
+            // Transaction-local settings never change the next pool borrower's limits.
+            sqlx::query("SET LOCAL statement_timeout = '2500ms'")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("SET LOCAL lock_timeout = '2000ms'")
+                .execute(&mut *tx)
+                .await?;
+            let row = sqlx::query(active_pack_sql!("AND sku = $1"))
+                .bind(sku)
+                .fetch_optional(&mut *tx)
+                .await?;
+            // Release the connection before contacting the payment provider.
+            tx.commit().await?;
+            Ok::<_, sqlx::Error>(row.map(map_pack))
+        };
+        match tokio::time::timeout(PACK_AUTHORITY_DEADLINE, read).await {
+            Ok(Ok(pack)) => Ok(pack),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "pack authority read failed");
+                Err(ApiError::service_unavailable("pack authority unavailable"))
+            }
+            Err(_) => {
+                tracing::warn!("pack authority read timed out");
+                Err(ApiError::service_unavailable("pack authority timed out"))
+            }
+        }
     }
 
     pub(crate) fn invalidate_packs(&self) {
+        // Clearing the slot also prevents a pre-write fill from installing.
         self.packs.clear();
     }
 
@@ -255,7 +413,10 @@ impl Credits {
         .bind(&order.pack.sku)
         .bind(&order.credits)
         .bind(order.amount_cents)
-        .bind(order.quantity as i32)
+        .bind(
+            i32::try_from(order.quantity)
+                .map_err(|_| ApiError::Internal(format!("pack quantity {} is past i32", order.quantity)))?,
+        )
         .bind(order.source)
         .bind(&order.pack.currency)
         .bind(checkout_session_id)
@@ -305,45 +466,34 @@ impl Credits {
         }))
     }
 
-    pub async fn mark_order_paid_by_session(
-        &self,
-        session_id: &str,
-        event_id: &str,
-        charged_cents: i64,
-        payment_intent: Option<&str>,
-    ) -> Result<MarkPaidOutcome, ApiError> {
-        let mut tx = self.pool.begin().await?;
-        let outcome = self
-            .mark_order_paid_by_session_in_tx(
-                &mut tx,
-                session_id,
-                event_id,
-                charged_cents,
-                payment_intent,
-            )
-            .await?;
-        tx.commit().await?;
-        Ok(outcome)
-    }
-
-    /// `payment_intent` is the session's `payment_intent`, stored on the
-    /// order so a later `charge.refunded` / `charge.dispute.*` (keyed by
-    /// payment intent) finds the purchase to revoke
-    /// (money-session-order-reversal).
+    /// Only for a session whose payment has SETTLED (the caller checks
+    /// `payment_status`). `payment_intent` is the session's `payment_intent`,
+    /// stored on the order when it has none yet, so a later `charge.refunded`
+    /// / `charge.dispute.*` (keyed by payment intent) finds the purchase to
+    /// revoke; it is locked first ([`Self::lock_payment_in_tx`]). After a
+    /// grant the caller applies [`Self::apply_recorded_reversals_in_tx`] for
+    /// the intent the purchase holds ([`SettledPurchase::payment_intent`]).
+    /// When that one was already stored, no further lock is needed: a
+    /// reversal's own apply locks this same purchase row, so it either ran
+    /// before this flip (and committed its record first) or waits for this
+    /// transaction and then finds the purchase paid.
     pub(crate) async fn mark_order_paid_by_session_in_tx(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         session_id: &str,
         event_id: &str,
-        charged_cents: i64,
+        charged: Charge<'_>,
         payment_intent: Option<&str>,
     ) -> Result<MarkPaidOutcome, ApiError> {
+        if let Some(payment_intent) = payment_intent {
+            Self::lock_payment_in_tx(tx, payment_intent).await?;
+        }
         Self::mark_paid_in_tx(
             tx,
             MARK_PAID_BY_SESSION,
             session_id,
             event_id,
-            charged_cents,
+            charged,
             payment_intent,
         )
         .await
@@ -358,6 +508,15 @@ impl Credits {
         Self::mark_order_status_by_session_on(&self.pool, session_id, status, failure_reason).await
     }
 
+    /// Retires a pending order. One whose payment is processing (see
+    /// [`Self::mark_order_processing_by_session_in_tx`]) is only ever retired
+    /// as `failed`, by its own payment's outcome; a cancel, an expiry or a
+    /// resume leaves it pending. The payment's failure also closes an order
+    /// already retired as `abandoned`: otherwise an unpaid completion
+    /// retried after the failure would mark it processing again, with no
+    /// outcome left to settle it. A `failed` order is not settleable
+    /// ([`SETTLEABLE_STATUSES`]), so nothing revives it, and a credited one
+    /// (`paid`, `refunded`, `disputed`) is never moved here.
     pub(crate) async fn mark_order_status_by_session_on<'e, E>(
         executor: E,
         session_id: &str,
@@ -370,7 +529,9 @@ impl Credits {
         let res = sqlx::query(
             "UPDATE credits.purchases \
              SET status = $2, failure_reason = COALESCE($3, failure_reason), updated_at = timezone('UTC', now()) \
-             WHERE stripe_checkout_session = $1 AND status = 'pending'",
+             WHERE stripe_checkout_session = $1 \
+               AND (status = 'pending' OR ($2 = 'failed' AND status = 'abandoned')) \
+               AND (stripe_payment_intent IS NULL OR $2 = 'failed')",
         )
         .bind(session_id)
         .bind(status)
@@ -380,75 +541,126 @@ impl Credits {
         Ok(res.rows_affected() > 0)
     }
 
-    pub async fn mark_purchase_paid(
-        &self,
-        payment_intent_id: &str,
-        event_id: &str,
-        charged_cents: i64,
-    ) -> Result<MarkPaidOutcome, ApiError> {
-        let mut tx = self.pool.begin().await?;
-        let outcome = self
-            .mark_purchase_paid_in_tx(&mut tx, payment_intent_id, event_id, charged_cents)
-            .await?;
-        tx.commit().await?;
-        Ok(outcome)
+    /// The session completed but its payment is still processing (a bank
+    /// debit takes days): the order records the session's payment intent,
+    /// which marks it as awaiting that payment's outcome, and stays (or, if
+    /// a sweep or cancel retired it meanwhile, is again) `pending`, shown as
+    /// `processing`. Nothing but the outcome moves it from there.
+    pub(crate) async fn mark_order_processing_by_session_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        session_id: &str,
+        payment_intent: &str,
+    ) -> Result<bool, ApiError> {
+        let res = sqlx::query(
+            "UPDATE credits.purchases \
+             SET status = 'pending', failure_reason = NULL, \
+                 stripe_payment_intent = COALESCE(stripe_payment_intent, $2), \
+                 updated_at = timezone('UTC', now()) \
+             WHERE stripe_checkout_session = $1 AND status = ANY($3::text[])",
+        )
+        .bind(session_id)
+        .bind(payment_intent)
+        .bind(&SETTLEABLE_STATUSES[..])
+        .execute(&mut **tx)
+        .await?;
+        Ok(res.rows_affected() > 0)
     }
 
+    /// The current status of a session's order, for the webhook's logs.
+    pub(crate) async fn order_status_by_session_on<'e, E>(
+        executor: E,
+        session_id: &str,
+    ) -> Result<Option<String>, ApiError>
+    where
+        E: sqlx::PgExecutor<'e>,
+    {
+        Ok(sqlx::query_scalar(
+            "SELECT status FROM credits.purchases WHERE stripe_checkout_session = $1",
+        )
+        .bind(session_id)
+        .fetch_optional(executor)
+        .await?)
+    }
+
+    /// Any purchase holding this PaymentIntent, a Checkout order's included
+    /// (its unpaid completion records it). Locks the PaymentIntent first;
+    /// after a grant the caller applies
+    /// [`Self::apply_recorded_reversals_in_tx`].
     pub(crate) async fn mark_purchase_paid_in_tx(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         payment_intent_id: &str,
         event_id: &str,
-        charged_cents: i64,
+        charged: Charge<'_>,
     ) -> Result<MarkPaidOutcome, ApiError> {
+        Self::lock_payment_in_tx(tx, payment_intent_id).await?;
         Self::mark_paid_in_tx(
             tx,
             MARK_PAID_BY_PAYMENT_INTENT,
             payment_intent_id,
             event_id,
-            charged_cents,
+            charged,
             None,
         )
         .await
     }
 
     /// Locks the purchase row and flips it to `paid` in one statement when it
-    /// is still pending with the expected amount; the pre-update row decides
-    /// the outcome exactly as the separate SELECT FOR UPDATE + UPDATE did.
+    /// is still unpaid ([`SETTLEABLE_STATUSES`]) and the charge matches its
+    /// currency and amount; the pre-update row decides the outcome exactly as
+    /// the separate SELECT FOR UPDATE + UPDATE did.
     async fn mark_paid_in_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         sql: &'static str,
         key: &str,
         event_id: &str,
-        charged_cents: i64,
+        charged: Charge<'_>,
         payment_intent: Option<&str>,
     ) -> Result<MarkPaidOutcome, ApiError> {
         let row = sqlx::query(sql)
             .bind(key)
             .bind(event_id)
-            .bind(charged_cents)
+            .bind(charged.cents)
             .bind(payment_intent)
+            .bind(charged.currency)
+            .bind(&SETTLEABLE_STATUSES[..])
             .fetch_optional(&mut **tx)
             .await?;
         let Some(row) = row else {
-            return Ok(MarkPaidOutcome::NoPendingPurchase);
+            return Ok(MarkPaidOutcome::NoPurchase);
         };
-        let address: String = row.get("address");
-        let credits: String = row.get("credits");
         let amount_cents: i64 = row.get("amount_cents");
+        let currency: String = row.get("currency");
         let status: String = row.get("status");
         let existing_event: Option<String> = row.get("stripe_event_id");
         let updated: bool = row.get("updated");
 
         if updated || (status == "paid" && existing_event.as_deref() == Some(event_id)) {
-            return Ok(MarkPaidOutcome::Granted { address, credits });
+            return Ok(MarkPaidOutcome::Granted(SettledPurchase {
+                id: row.get("id"),
+                address: row.get("address"),
+                credits: row.get("credits"),
+                sku: row.get("sku"),
+                order_id: row.get("order_id"),
+                checkout_session: row.get("stripe_checkout_session"),
+                payment_intent: row.get("payment_intent"),
+                amount_cents,
+                currency: currency.clone(),
+                quantity: row.get("quantity"),
+            }));
         }
-        if status != "pending" {
-            return Ok(MarkPaidOutcome::NoPendingPurchase);
+        if !SETTLEABLE_STATUSES.contains(&status.as_str()) {
+            return Ok(MarkPaidOutcome::NotSettleable { status });
+        }
+        if !currency.eq_ignore_ascii_case(charged.currency) {
+            return Ok(MarkPaidOutcome::CurrencyMismatch {
+                expected: currency,
+                charged: charged.currency.to_string(),
+            });
         }
         Ok(MarkPaidOutcome::AmountMismatch {
             expected_cents: amount_cents,
-            charged_cents,
+            charged_cents: charged.cents,
         })
     }
 
@@ -480,14 +692,10 @@ impl Credits {
         cumulative_refunded_cents: i64,
         event_id: &str,
     ) -> Result<ReversalOutcome, ApiError> {
-        self.apply_reversal(
-            tx,
-            payment_intent_id,
-            ReversalTarget::Cumulative(cumulative_refunded_cents),
-            None,
-            event_id,
-        )
-        .await
+        let target = ReversalTarget::Cumulative(cumulative_refunded_cents);
+        Self::persist_reversal_in_tx(tx, payment_intent_id, &target, None).await?;
+        self.apply_reversal(tx, payment_intent_id, target, None, event_id, None)
+            .await
     }
 
     /// Stripe `charge.dispute.*`: the whole charge goes back to the buyer.
@@ -499,27 +707,133 @@ impl Credits {
     ) -> Result<ReversalOutcome, ApiError> {
         let mut tx = self.pool.begin().await?;
         let outcome = self
-            .record_full_reversal_in_tx(&mut tx, payment_intent_id, status_label, event_id)
+            .record_full_reversal_in_tx(&mut tx, payment_intent_id, None, status_label, event_id)
             .await?;
         tx.commit().await?;
         Ok(outcome)
     }
 
+    /// `dispute_id` is the Stripe dispute the event reports: one Stripe
+    /// already closed as won ([`Self::record_dispute_won_in_tx`]) reverses
+    /// nothing, so a late `created` / `funds_withdrawn` never takes back
+    /// what the win restored.
     pub(crate) async fn record_full_reversal_in_tx(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         payment_intent_id: &str,
+        dispute_id: Option<&str>,
         status_label: &str,
         event_id: &str,
     ) -> Result<ReversalOutcome, ApiError> {
+        Self::lock_payment_in_tx(tx, payment_intent_id).await?;
+        let won: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM credits.dispute_wins WHERE payment_intent = $1 AND dispute_id = $2)",
+        )
+        .bind(payment_intent_id)
+        .bind(dispute_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if won {
+            return Ok(ReversalOutcome::NothingToReverse);
+        }
+        Self::persist_reversal_in_tx(tx, payment_intent_id, &ReversalTarget::Full, dispute_id)
+            .await?;
         self.apply_reversal(
             tx,
             payment_intent_id,
             ReversalTarget::Full,
             Some(status_label),
             event_id,
+            dispute_id,
         )
         .await
+    }
+
+    /// Serializes the Stripe events of one PaymentIntent (its settlement and
+    /// its reversals) until the transaction ends. Taken before the purchase
+    /// row, so a reversal and the grant it must reduce never miss each other:
+    /// whichever commits second sees the other.
+    pub(crate) async fn lock_payment_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        payment_intent: &str,
+    ) -> Result<(), ApiError> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('stripe-payment:' || $1, 0))")
+            .bind(payment_intent)
+            .execute(&mut **tx)
+            .await?;
+        Ok(())
+    }
+
+    /// Records a reversal against its PaymentIntent whether or not a credited
+    /// purchase exists yet (`credits.payment_reversals`): a refund or dispute
+    /// can reach us before the settlement that credits the purchase.
+    async fn persist_reversal_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        payment_intent: &str,
+        target: &ReversalTarget,
+        dispute_id: Option<&str>,
+    ) -> Result<(), ApiError> {
+        Self::lock_payment_in_tx(tx, payment_intent).await?;
+        let cumulative = match target {
+            ReversalTarget::Cumulative(c) => Some(*c),
+            ReversalTarget::Full => None,
+        };
+        sqlx::query(
+            "INSERT INTO credits.payment_reversals (payment_intent, refunded_cents, disputed, dispute_id) \
+             VALUES ($1, GREATEST(COALESCE($2::bigint, 0), 0), $2::bigint IS NULL, $3) \
+             ON CONFLICT (payment_intent) DO UPDATE \
+                 SET refunded_cents = GREATEST(credits.payment_reversals.refunded_cents, EXCLUDED.refunded_cents), \
+                     disputed = credits.payment_reversals.disputed OR EXCLUDED.disputed, \
+                     dispute_id = CASE WHEN EXCLUDED.disputed THEN EXCLUDED.dispute_id ELSE credits.payment_reversals.dispute_id END, \
+                     updated_at = timezone('UTC', now())",
+        )
+        .bind(payment_intent)
+        .bind(cumulative)
+        .bind(dispute_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    /// Right after a grant, in its transaction: the reversals recorded for
+    /// this PaymentIntent before it was credited, applied to the purchase
+    /// just flipped, so returned money never becomes spendable Credits. A
+    /// dispute reverses the whole purchase unless Stripe has since closed it
+    /// as won; otherwise the highest cumulative refund does, bounded by the
+    /// purchase like any reversal. A won dispute's restoration applies it
+    /// too, for a refund recorded while the purchase was disputed.
+    pub(crate) async fn apply_recorded_reversals_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        payment_intent: &str,
+        event_id: &str,
+    ) -> Result<Option<ReversalOutcome>, ApiError> {
+        let recorded: Option<(i64, bool, Option<String>)> = sqlx::query_as(
+            "SELECT r.refunded_cents, \
+                    r.disputed AND (r.dispute_id IS NULL OR NOT EXISTS ( \
+                        SELECT 1 FROM credits.dispute_wins w WHERE w.payment_intent = r.payment_intent AND w.dispute_id = r.dispute_id)), r.dispute_id \
+             FROM credits.payment_reversals r WHERE r.payment_intent = $1",
+        )
+        .bind(payment_intent)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let (target, status_label, dispute_id) = match recorded {
+            Some((_, true, id)) => (ReversalTarget::Full, Some("disputed"), id),
+            Some((refunded_cents, false, _)) if refunded_cents > 0 => {
+                (ReversalTarget::Cumulative(refunded_cents), None, None)
+            }
+            _ => return Ok(None),
+        };
+        self.apply_reversal(
+            tx,
+            payment_intent,
+            target,
+            status_label,
+            event_id,
+            dispute_id.as_deref(),
+        )
+        .await
+        .map(Some)
     }
 
     /// The lock, the clamp and the conditional UPDATE are one statement:
@@ -537,6 +851,7 @@ impl Credits {
         target: ReversalTarget,
         status_label: Option<&str>,
         event_id: &str,
+        dispute_id: Option<&str>,
     ) -> Result<ReversalOutcome, ApiError> {
         let cumulative: Option<i64> = match target {
             ReversalTarget::Cumulative(c) => Some(c),
@@ -565,10 +880,12 @@ impl Credits {
                  FROM cur c \
                  WHERE p.id = c.id AND c.status = 'paid' AND c.new_refunded > c.refunded_cents \
                  RETURNING (p.revoked_credits - c.revoked_credits)::text AS charged_back, \
-                           (p.revoked_credits > c.revoked_credits) AS has_charge \
+                           (p.revoked_credits > c.revoked_credits) AS has_charge, \
+                           c.refunded_cents AS refunded_before, \
+                           c.revoked_credits::text AS revoked_before \
              ) \
-             SELECT c.address, c.amount_cents, c.status, c.new_refunded, \
-                    u.charged_back, u.has_charge \
+             SELECT c.id, c.address, c.amount_cents, c.status, c.new_refunded, \
+                    u.charged_back, u.has_charge, u.refunded_before, u.revoked_before \
              FROM cur c LEFT JOIN upd u ON true",
         )
         .bind(payment_intent_id)
@@ -584,38 +901,189 @@ impl Credits {
         if status != "paid" {
             return Ok(ReversalOutcome::NoPaidPurchase);
         }
+        let purchase_id: i64 = row.get("id");
         let address: String = row.get("address");
         let amount_cents: i64 = row.get("amount_cents");
         let new_refunded: i64 = row.get("new_refunded");
         let charged_back: Option<String> = row.get("charged_back");
         let has_charge: Option<bool> = row.get("has_charge");
-        let (Some(charged_back), Some(true)) = (charged_back, has_charge) else {
+        let refunded_before: Option<i64> = row.get("refunded_before");
+        let revoked_before: Option<String> = row.get("revoked_before");
+        let dispute = status_label == Some("disputed");
+
+        let revoked = match (charged_back, has_charge) {
+            (Some(charged_back), Some(true)) => {
+                let detail = serde_json::json!({
+                    "source": "stripe",
+                    "eventId": event_id,
+                    "paymentIntent": payment_intent_id,
+                    "refundedCents": new_refunded,
+                    "amountCents": amount_cents,
+                });
+                let outcome = self
+                    .revoke_in_tx(
+                        tx,
+                        &address,
+                        &charged_back,
+                        &format!("stripe:{}", event_id),
+                        "stripe payment reversed (refund/dispute)",
+                        &detail,
+                        SYSTEM_ACTOR,
+                    )
+                    .await?;
+                Some((charged_back, outcome))
+            }
+            _ => None,
+        };
+        // A dispute that moved the purchase records what it took, for a won
+        // closure to put back; one that revoked nothing still records the
+        // refund state the purchase had before it.
+        if dispute
+            && let (Some(refunded_before), Some(revoked_before)) = (refunded_before, revoked_before)
+        {
+            let (paid, earned) = revoked.as_ref().map_or(("0", "0"), |(_, o)| {
+                (o.paid_removed.as_str(), o.earned_removed.as_str())
+            });
+            sqlx::query(
+                "INSERT INTO credits.dispute_revocations \
+                     (purchase_id, refunded_cents_before, revoked_credits_before, \
+                      removed_paid, removed_earned, revoke_event_id, dispute_id) \
+                 VALUES ($1, $2, $3::numeric, $4::numeric, $5::numeric, $6, $7) \
+                 ON CONFLICT (purchase_id) DO UPDATE \
+                     SET refunded_cents_before = EXCLUDED.refunded_cents_before, \
+                         revoked_credits_before = EXCLUDED.revoked_credits_before, \
+                         removed_paid = EXCLUDED.removed_paid, \
+                         removed_earned = EXCLUDED.removed_earned, \
+                         revoke_event_id = EXCLUDED.revoke_event_id, \
+                         dispute_id = EXCLUDED.dispute_id, \
+                         restore_event_id = NULL, restored_at = NULL, \
+                         created_at = timezone('UTC', now()) \
+                     WHERE credits.dispute_revocations.restore_event_id IS NOT NULL",
+            )
+            .bind(purchase_id)
+            .bind(refunded_before)
+            .bind(&revoked_before)
+            .bind(paid)
+            .bind(earned)
+            .bind(event_id)
+            .bind(dispute_id)
+            .execute(&mut **tx)
+            .await?;
+        }
+        let Some((charged_back, outcome)) = revoked else {
             return Ok(ReversalOutcome::NothingToReverse);
         };
-
-        let detail = serde_json::json!({
-            "source": "stripe",
-            "eventId": event_id,
-            "paymentIntent": payment_intent_id,
-            "refundedCents": new_refunded,
-            "amountCents": amount_cents,
-        });
-        let outcome = self
-            .revoke_in_tx(
-                tx,
-                &address,
-                &charged_back,
-                &format!("stripe:{}", event_id),
-                "stripe payment reversed (refund/dispute)",
-                &detail,
-            )
-            .await?;
         Ok(ReversalOutcome::Reversed {
             address,
             charged_back,
+            refund_delta: new_refunded - refunded_before.unwrap_or(0),
+            cumulative: new_refunded,
             removed: outcome.removed,
             shortfall: outcome.shortfall,
             has_shortfall: outcome.has_shortfall,
+            dispute,
+        })
+    }
+
+    /// Stripe `charge.dispute.closed` with status `won`: the money came back,
+    /// so the purchase's Credits do too. Under the PaymentIntent's lock it
+    /// records the win (`credits.dispute_wins`), which stops a late reversal
+    /// of the same dispute and a later grant from applying it, then, in one
+    /// statement, returns a purchase the dispute moved to `disputed` to
+    /// `paid` with the refund state it had before the dispute and stamps the
+    /// revocation restored, so a redelivered or second closure restores
+    /// nothing. The wallet gets back exactly what the dispute removed, per
+    /// bucket ([`Self::restore_in_tx`]); a refund recorded while the purchase
+    /// was disputed is then applied like any recorded reversal.
+    pub(crate) async fn record_dispute_won_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        payment_intent: &str,
+        dispute_id: &str,
+        event_id: &str,
+    ) -> Result<DisputeWonOutcome, ApiError> {
+        Self::lock_payment_in_tx(tx, payment_intent).await?;
+        sqlx::query(
+            "INSERT INTO credits.dispute_wins (payment_intent, dispute_id, event_id) \
+             VALUES ($1, $2, $3) \
+             ON CONFLICT (payment_intent, dispute_id) DO NOTHING",
+        )
+        .bind(payment_intent)
+        .bind(dispute_id)
+        .bind(event_id)
+        .execute(&mut **tx)
+        .await?;
+
+        let row = sqlx::query(
+            "WITH cur AS ( \
+                 SELECT p.id, p.address, p.status, r.refunded_cents_before, r.revoked_credits_before, \
+                        r.removed_paid, r.removed_earned \
+                 FROM credits.purchases p \
+                 JOIN credits.dispute_revocations r ON r.purchase_id = p.id \
+                 WHERE p.stripe_payment_intent = $1 AND r.restore_event_id IS NULL AND r.dispute_id = $3 \
+                 FOR UPDATE OF p, r \
+             ), upd AS ( \
+                 UPDATE credits.purchases p \
+                 SET status = 'paid', refunded_cents = c.refunded_cents_before, \
+                     revoked_credits = c.revoked_credits_before, updated_at = timezone('UTC', now()) \
+                 FROM cur c WHERE p.id = c.id AND c.status = 'disputed' \
+                 RETURNING p.id \
+             ), mark AS ( \
+                 UPDATE credits.dispute_revocations r \
+                 SET restore_event_id = $2, restored_at = timezone('UTC', now()) \
+                 FROM upd WHERE r.purchase_id = upd.id \
+                 RETURNING r.purchase_id \
+             ) \
+             SELECT c.address, c.status, c.refunded_cents_before, \
+                    c.removed_paid::text AS paid, c.removed_earned::text AS earned, \
+                    (c.removed_paid + c.removed_earned)::text AS restored, \
+                    (c.removed_paid + c.removed_earned > 0) AS has_restore, \
+                    EXISTS (SELECT 1 FROM mark) AS restored_now \
+             FROM cur c",
+        )
+        .bind(payment_intent)
+        .bind(event_id)
+        .bind(dispute_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some(row) = row else {
+            return Ok(DisputeWonOutcome::NothingToRestore);
+        };
+        if !row.get::<bool, _>("restored_now") {
+            let status: String = row.get("status");
+            tracing::error!(event_id = %event_id, payment_intent = %payment_intent, purchase_status = %status, "won dispute's revocation found its purchase no longer disputed; nothing restored: verify the purchase");
+            return Ok(DisputeWonOutcome::NothingToRestore);
+        }
+        let address: String = row.get("address");
+        let paid: String = row.get("paid");
+        let earned: String = row.get("earned");
+        let restored: String = row.get("restored");
+        let refunded_before: i64 = row.get("refunded_cents_before");
+        if row.get::<bool, _>("has_restore") {
+            let detail = serde_json::json!({
+                "source": "stripe",
+                "eventId": event_id,
+                "paymentIntent": payment_intent,
+                "disputeId": dispute_id,
+                "refundedCents": refunded_before,
+            });
+            self.restore_in_tx(
+                tx,
+                &address,
+                &paid,
+                &earned,
+                &format!("stripe:{}", event_id),
+                &detail,
+            )
+            .await?;
+        }
+        let refund = self
+            .apply_recorded_reversals_in_tx(tx, payment_intent, event_id)
+            .await?;
+        Ok(DisputeWonOutcome::Restored {
+            address,
+            restored,
+            refund,
         })
     }
 
@@ -645,22 +1113,42 @@ impl Credits {
     }
 }
 
+/// The statuses a payment may still move: a settled one flips them to
+/// `paid`, a processing one back to `pending`. `abandoned` is one because
+/// older nodes or a confirmed cancellation can retire
+/// an order before Stripe's events for it arrive; a verified settled
+/// payment means the money arrived, so the order is credited. `failed`,
+/// `refunded` and `disputed` never come back.
+pub const SETTLEABLE_STATUSES: [&str; 2] = ["pending", "abandoned"];
+
+/// What a Stripe event says was charged: `cents` is in `currency`'s minor
+/// unit, so it only compares against a purchase in the same currency.
+#[derive(Debug, Clone, Copy)]
+pub struct Charge<'a> {
+    pub cents: i64,
+    pub currency: &'a str,
+}
+
 macro_rules! mark_paid_sql {
     ($column:literal) => {
         concat!(
             "WITH cur AS ( \
-                 SELECT id, address, credits::text AS credits, amount_cents, status, stripe_event_id \
+                 SELECT id, address, credits::text AS credits, amount_cents, quantity, currency, status, stripe_event_id, \
+                        sku, order_id, stripe_checkout_session, stripe_payment_intent \
                  FROM credits.purchases WHERE ",
             $column,
             " = $1 FOR UPDATE \
              ), upd AS ( \
                  UPDATE credits.purchases p \
                  SET status = 'paid', stripe_event_id = $2, stripe_payment_intent = COALESCE(p.stripe_payment_intent, $4::text), \
-                     updated_at = timezone('UTC', now()) \
-                 FROM cur WHERE p.id = cur.id AND cur.status = 'pending' AND cur.amount_cents = $3 \
+                     failure_reason = NULL, paid_at = COALESCE(p.paid_at, timezone('UTC', now())), updated_at = timezone('UTC', now()) \
+                 FROM cur WHERE p.id = cur.id AND cur.status = ANY($6::text[]) \
+                     AND cur.amount_cents = $3 AND lower(cur.currency) = lower($5::text) \
                  RETURNING p.id \
              ) \
-             SELECT cur.address, cur.credits, cur.amount_cents, cur.status, cur.stripe_event_id, \
+             SELECT cur.id, cur.address, cur.credits, cur.amount_cents, cur.quantity, cur.currency, cur.status, cur.stripe_event_id, \
+                    cur.sku, cur.order_id, cur.stripe_checkout_session, \
+                    COALESCE(cur.stripe_payment_intent, $4::text) AS payment_intent, \
                     EXISTS (SELECT 1 FROM upd) AS updated \
              FROM cur"
         )
@@ -695,6 +1183,179 @@ fn map_pack(r: sqlx::postgres::PgRow) -> PackRow {
 #[cfg(test)]
 mod order_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pack_display_follows_independent_writes_and_survives_pool_loss() {
+        let Some(db) = crate::test_db::OwnDatabase::create("pack_display").await else {
+            return;
+        };
+        let reader = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*db.pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let replica = Credits::new(reader.clone());
+        sqlx::query("INSERT INTO credits.packs(sku,title,credits,price_cents,currency,active) VALUES ('fleet','First',10,100,'usd',true)")
+            .execute(&db.pool).await.unwrap();
+        let jobs = crate::jobs::Jobs::new()
+            .with_fleet_jobs(false)
+            .with_wake_pool(db.pool.clone());
+        replica.watch_packs(&jobs);
+        assert!(jobs.cache_reports().is_empty());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while jobs.report()[0].progress.as_deref() != Some("listening") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // Observe the writer independently so recovery cannot mask a missing hint.
+        let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+            .await
+            .unwrap();
+        listener.listen("catalyst_jobs").await.unwrap();
+        // Bound the reader assertion by the first probe's earliest possible
+        // recovery deadline. Only a signal can refresh the display before it.
+        let recovery_at = tokio::time::Instant::now() + crate::jobs::shared_cache::RECOVERY;
+        assert_eq!(
+            replica.list_active_packs_display().await.unwrap()[0].title,
+            "First"
+        );
+        let held = reader.acquire().await.unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            replica.list_active_packs_display(),
+        )
+        .await
+        .expect("cached display must not acquire SQL")
+        .unwrap();
+        drop(held);
+        Credits::new(db.pool.clone())
+            .admin_update_pack(
+                crate::credits::admin_store::PackSpec {
+                    sku: "fleet",
+                    title: "Second",
+                    credits: "10",
+                    price_cents: 100,
+                    currency: "usd",
+                    active: true,
+                    sort_order: 0,
+                },
+                "operator",
+                &serde_json::json!({}),
+            )
+            .await
+            .unwrap();
+        let hint = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+            .await
+            .expect("pack edits should notify peer displays")
+            .unwrap();
+        assert_eq!(hint.payload(), PACKS_RELOAD_TOPIC);
+        drop(listener);
+        // Notifications alone leave the stored display untouched.
+        assert_eq!(replica.packs.get_stale(&()).unwrap().1[0].title, "First");
+        tokio::time::timeout_at(recovery_at, async {
+            while replica.list_active_packs_display().await.unwrap()[0].title != "Second" {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the pack listener must invalidate the display before recovery");
+        assert!(tokio::time::Instant::now() < recovery_at);
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+        // A direct SQL edit has no hint. A later read must check the revision.
+        sqlx::query("UPDATE credits.packs SET title='Third' WHERE sku='fleet'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        tokio::time::pause();
+        tokio::time::advance(crate::jobs::shared_cache::RECOVERY).await;
+        tokio::time::resume();
+        assert_eq!(replica.packs.get_stale(&()).unwrap().1[0].title, "Second");
+        assert_eq!(
+            replica.list_active_packs_display().await.unwrap()[0].title,
+            "Third"
+        );
+        reader.close().await;
+        replica
+            .packs
+            .backdate(&(), std::time::Duration::from_secs(120));
+        assert_eq!(
+            replica.list_active_packs_display().await.unwrap()[0].title,
+            "Third"
+        );
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn expired_pack_display_bounds_locked_refills_and_concurrent_waiters() {
+        let Some(db) = crate::test_db::OwnDatabase::create("pack_display_lock").await else {
+            return;
+        };
+        let reader = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*db.pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let replica = Credits::new(reader.clone());
+        sqlx::query("INSERT INTO credits.packs(sku,title,credits,price_cents,currency,active) VALUES ('fleet','Last display',10,100,'usd',true)")
+            .execute(&db.pool).await.unwrap();
+        replica.list_active_packs_display().await.unwrap();
+        replica.packs.backdate(&(), Duration::from_secs(120));
+        let mut lock = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE credits.packs IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(5));
+        let mut requests = Vec::new();
+        for _ in 0..4 {
+            let replica = replica.clone();
+            let barrier = barrier.clone();
+            requests.push(tokio::spawn(async move {
+                barrier.wait().await;
+                replica.list_active_packs_display().await.unwrap()
+            }));
+        }
+        barrier.wait().await;
+        tokio::time::timeout(Duration::from_secs(6), async {
+            for request in requests {
+                let packs = request.await.unwrap();
+                assert_eq!(
+                    packs.iter().find(|p| p.sku == "fleet").unwrap().title,
+                    "Last display"
+                );
+            }
+        })
+        .await
+        .expect("all concurrent waiters must reach stale fallback within one total budget");
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            sqlx::query("SELECT 1").execute(&reader),
+        )
+        .await
+        .expect("a dropped pack refill must release its backend while the table stays locked")
+        .unwrap();
+        replica.packs.clear();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(6), replica.list_active_packs_display())
+                .await
+                .expect("an uncached refill is also bounded")
+                .is_err()
+        );
+        lock.rollback().await.unwrap();
+        sqlx::query("UPDATE credits.packs SET title='Recovered' WHERE sku='fleet'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let packs = replica.list_active_packs_display().await.unwrap();
+        assert_eq!(
+            packs.iter().find(|p| p.sku == "fleet").unwrap().title,
+            "Recovered"
+        );
+        reader.close().await;
+        db.drop().await;
+    }
 
     fn pack(credits: &str, price_cents: i64) -> PackRow {
         PackRow {

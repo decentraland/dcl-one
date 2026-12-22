@@ -1,0 +1,52 @@
+/* The error view of the import dialog, in the Creator Hub modal pattern without a title bar
+   (`ModalBody--message`, Modal.css): the alert picture, what failed, one row per file and the
+   actions. */
+
+.ImportError .alert-icon {
+  flex-shrink: 0;
+  align-self: center;
+  width: 60px;
+  height: 60px;
+  background: url(../assets/alert.svg) center / contain no-repeat;
+}
+
+.ImportError .description {
+  margin: 0;
+  color: var(--palette-neutral-gray4);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.ImportError .errors {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.ImportError .errors > span {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.ImportError .errors strong {
+  color: var(--palette-neutral-softWhite);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ImportError .errors .reason {
+  flex: 1;
+  min-width: 0;
+  color: var(--palette-neutral-gray3);
+}
+
+.ImportError .errors .InfoTooltipTrigger {
+  display: flex;
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--palette-neutral-gray3);
+  cursor: pointer;
+}

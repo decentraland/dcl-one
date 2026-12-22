@@ -6,6 +6,8 @@
 //!   with one line, the single-route messages);
 //! - `POST /credits/authorize/batch`: one credit for a whole settlement
 //!   group, its lines echoed in request order;
+//! - `POST /credits/authorize-publication`: a collection's publication fee
+//!   (`handlers::publication`);
 //! - `POST /credits/authorize/cancel`: retire the signer's pledges by salt;
 //!   the answer is upstream's `{released, retired, spendableAtSeconds}`, the
 //!   money rejoins the balance only when the CreditUsed index has read the
@@ -13,12 +15,19 @@
 //! - `POST /credits/authorize/submitted`: stamp the transaction the credit
 //!   was submitted in (`{recorded}`);
 //! - `GET /credits/usage-index/status`: the index's cursor and readiness;
-//! - `GET /credits/credits-name-route`: NAME registration with credits stays
-//!   unavailable (503 naming the missing executor; docs/shop/CONTRACTS.md).
+//! - `GET /credits/credits-name-route`: the cross-chain route a NAME credit
+//!   pays through, checked and co-signed (`credits::name_route`); 503 naming
+//!   what is missing while NAME routes are off.
 //!
 //! The idempotency key of an authorization is derived from the signer, the
 //! lines and the signed-fetch timestamp, so a retried request replays the
-//! same credit (and the same signature) instead of pledging twice.
+//! same credit (and the same signature) instead of pledging twice. A request
+//! that names its purchase (`operationId`, a UUID the client keeps with it) is
+//! keyed by the signer and that id instead, so a retry signed again (a new
+//! timestamp, after a restart) still replays the same credit; the same id with
+//! other lines is refused (409) without a pledge. A line's Credits part
+//! (`creditsCents`) is hashed with its whole quote, so the same id with
+//! another part is refused the same way.
 
 use axum::Json;
 use axum::extract::{OriginalUri, State};
@@ -30,9 +39,7 @@ use sha2::{Digest, Sha256};
 
 use super::signer_from;
 use crate::credits::SharedState;
-use crate::credits::batch::{
-    self, AuthorizeError, NAME_EXECUTOR_CONFIGURE, NAME_EXECUTOR_SOURCE, ValidatedLine,
-};
+use crate::credits::batch::{self, AuthorizeError, ValidatedLine};
 use crate::credits::digest::{bytes32_hex, parse_bytes32};
 use crate::credits::errors::ApiError;
 use crate::credits::history::releases_at_seconds;
@@ -44,13 +51,44 @@ pub use crate::credits::digest::TreasuryWallet;
 
 const MAX_SALTS_PER_REQUEST: usize = 100;
 
-pub(crate) fn derive_idempotency_key(
-    signer: &str,
-    lines: &[ValidatedLine],
-    auth_ts: &str,
-) -> String {
+/// The body field that names the purchase an authorization belongs to.
+const OPERATION_ID_FIELD: &str = "operationId";
+
+/// The purchase a request names, lowercased: absent (or null) for none, a
+/// UUID (8-4-4-4-12 hex) for one; anything else is refused.
+fn operation_id(body: &Value) -> Result<Option<String>, String> {
+    let Some(raw) = body.get(OPERATION_ID_FIELD).filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let refused = || format!("\"{OPERATION_ID_FIELD}\" must be a UUID");
+    let id = raw.as_str().ok_or_else(refused)?.to_ascii_lowercase();
+    let groups: Vec<&str> = id.split('-').collect();
+    let shaped = groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12])
+        && groups
+            .iter()
+            .all(|g| g.bytes().all(|b| b.is_ascii_hexdigit()));
+    if shaped { Ok(Some(id)) } else { Err(refused()) }
+}
+
+/// The key of a request that names its purchase: the signer and the id, so
+/// every retry of that purchase, signed at any time, reaches the same row.
+pub(crate) fn derive_operation_key(signer: &str, operation_id: &str) -> String {
     let mut h = Sha256::new();
     h.update(signer.to_ascii_lowercase().as_bytes());
+    h.update([0x1f]);
+    h.update(operation_id.as_bytes());
+    format!("authz-op:{}", hex::encode(h.finalize()))
+}
+
+/// What a purchase asked for, as the idempotency key hashes it: kept with an
+/// operation's row so the same id with other lines is told apart.
+pub(crate) fn derive_request_digest(lines: &[ValidatedLine]) -> String {
+    let mut h = Sha256::new();
+    hash_lines(&mut h, lines);
+    hex::encode(h.finalize())
+}
+
+fn hash_lines(h: &mut Sha256, lines: &[ValidatedLine]) {
     for line in lines {
         h.update([0x1f]);
         for field in [
@@ -63,17 +101,34 @@ pub(crate) fn derive_idempotency_key(
             h.update(field.unwrap_or_default().as_bytes());
             h.update([0x1e]);
         }
+        // A Credits part is hashed beside the whole quote above, so another
+        // part is another request; a line without one keeps its earlier bytes.
+        if let Some(leg) = line.credits_cents {
+            h.update(b"creditsCents:");
+            h.update(leg.to_string().as_bytes());
+            h.update([0x1e]);
+        }
     }
+}
+
+pub(crate) fn derive_idempotency_key(
+    signer: &str,
+    lines: &[ValidatedLine],
+    auth_ts: &str,
+) -> String {
+    let mut h = Sha256::new();
+    h.update(signer.to_ascii_lowercase().as_bytes());
+    hash_lines(&mut h, lines);
     h.update([0x1f]);
     h.update(auth_ts.as_bytes());
     format!("authz:{}", hex::encode(h.finalize()))
 }
 
-fn body_json(body: &[u8]) -> Value {
+pub(super) fn body_json(body: &[u8]) -> Value {
     serde_json::from_slice(body).unwrap_or(Value::Object(Default::default()))
 }
 
-fn refuse(e: AuthorizeError, single: bool) -> Response {
+pub(super) fn refuse(e: AuthorizeError, single: bool) -> Response {
     let (status, body) = e.wire(single);
     let mut response = (
         axum::http::StatusCode::from_u16(status)
@@ -90,6 +145,19 @@ fn refuse(e: AuthorizeError, single: bool) -> Response {
     response
 }
 
+// Optional detail refines an existing source. It never changes eligibility,
+// the amount, or the operation's identity on retry.
+fn checkout_source(body: &Value) -> Result<Option<&'static str>, String> {
+    let source = batch::parse_source(body.get("source"))?;
+    Ok(
+        match (source, body.get("shopSurface").and_then(Value::as_str)) {
+            (Some("client"), Some("in_world")) => Some("in_world"),
+            (Some("website"), Some("mobile")) => Some("mobile"),
+            _ => source,
+        },
+    )
+}
+
 async fn run(
     state: &SharedState,
     headers: &HeaderMap,
@@ -97,7 +165,7 @@ async fn run(
     body: Value,
     single: bool,
 ) -> Response {
-    let source = match batch::parse_source(body.get("source")) {
+    let source = match checkout_source(&body) {
         Ok(source) => source,
         Err(message) => return refuse(AuthorizeError::Line { index: 0, message }, true),
     };
@@ -136,12 +204,39 @@ async fn run(
             Err(message) => return refuse(AuthorizeError::Line { index, message }, single),
         }
     }
-    let auth_ts = headers
-        .get(AUTH_TIMESTAMP_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let key = derive_idempotency_key(signer, &lines, auth_ts);
-    match batch::authorize_group(state, signer, &lines, source, &key, single).await {
+    let operation = match operation_id(&body) {
+        Ok(operation) => operation,
+        Err(message) => return refuse(AuthorizeError::Line { index: 0, message }, true),
+    };
+    let (key, request_digest) = match &operation {
+        Some(id) => (
+            derive_operation_key(signer, id),
+            Some(derive_request_digest(&lines)),
+        ),
+        None => {
+            let auth_ts = headers
+                .get(AUTH_TIMESTAMP_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            (derive_idempotency_key(signer, &lines, auth_ts), None)
+        }
+    };
+    let metadata = crate::shared::signed_fetch::header_str(
+        headers,
+        crate::shared::signed_fetch::AUTH_METADATA_HEADER,
+    );
+    match batch::authorize_group(
+        state,
+        signer,
+        metadata,
+        &lines,
+        source,
+        &key,
+        request_digest.as_deref(),
+        single,
+    )
+    .await
+    {
         Ok(out) => Json(out).into_response(),
         Err(e) => refuse(e, single),
     }
@@ -209,6 +304,10 @@ fn salts_of(body: &Value) -> Result<Vec<String>, ApiError> {
 
 #[derive(Debug, Serialize)]
 pub struct CancelOut {
+    /// Both counts are every credit the cancel took, in upstream's shape: the
+    /// ones it retired (still held until the chain is read past their expiry)
+    /// and the NAME credits it released outright because their signature
+    /// never left. `spendableAtSeconds` is null when every one was released.
     pub released: i64,
     pub retired: i64,
     #[serde(rename = "spendableAtSeconds")]
@@ -234,7 +333,7 @@ pub async fn cancel(
         .credits
         .retire_intents(&salts, signer.as_str())
         .await?;
-    tracing::info!(address = %signer.as_str(), submitted = salts.len(), retired = retired.retired, "retired reserved credits");
+    tracing::info!(address = %signer.as_str(), submitted = salts.len(), retired = retired.retired, released = retired.released, "retired reserved credits");
     Ok(Json(CancelOut {
         released: retired.retired,
         retired: retired.retired,
@@ -277,19 +376,32 @@ pub async fn submitted(
     Ok(Json(SubmittedOut { recorded }))
 }
 
-/// `GET /credits/credits-name-route`: no executor builds a NAME registration
-/// on chain yet, so the credits route is unavailable and says so.
+/// `GET /credits/credits-name-route?name&chainId&provider`: the route the
+/// signer's NAME credit pays through (`credits::name_route::issue`).
 pub async fn name_credit_route(
     State(state): State<SharedState>,
     original: OriginalUri,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    signer_from(&state, &headers, "get", "/credits-name-route", &original).await?;
-    Err(ApiError::source_unavailable(
-        NAME_EXECUTOR_SOURCE,
-        NAME_EXECUTOR_CONFIGURE,
-        "NAME registration with credits is unavailable: no executor builds the registration on chain (docs/shop/CONTRACTS.md, \"NAME credits\"); register the NAME with MANA",
-    ))
+    axum::extract::Query(query): axum::extract::Query<crate::credits::name_route::Query>,
+) -> Result<Json<Value>, crate::credits::name_route::RouteError> {
+    let signer = signer_from(&state, &headers, "get", "/credits-name-route", &original).await?;
+    // Verified above, so the chain parses: an EIP-1654 link means the signer
+    // is a contract wallet.
+    let contract_wallet = crate::shared::signed_fetch::extract_auth_chain(&headers)
+        .map(|chain| {
+            chain.iter().any(|link| {
+                matches!(
+                    link.link_type,
+                    crate::auth::AuthLinkType::EcdsaEip1654Ephemeral
+                        | crate::auth::AuthLinkType::EcdsaEip1654SignedEntity
+                )
+            })
+        })
+        .unwrap_or(true);
+    let now_s = u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0);
+    crate::credits::name_route::issue(&state, signer.as_str(), contract_wallet, &query, now_s)
+        .await
+        .map(Json)
 }
 
 /// `GET /credits/usage-index/status`: the cursor row, readiness and what the
@@ -341,7 +453,40 @@ mod tests {
             contract_address: None,
             item_id: None,
             registered_name: None,
+            credits_cents: None,
         }
+    }
+
+    fn part(cents: i64, trade: Option<&str>, leg: i64) -> ValidatedLine {
+        ValidatedLine {
+            credits_cents: Some(leg),
+            ..line(cents, trade)
+        }
+    }
+
+    #[test]
+    fn checkout_origin_only_refines_the_declared_source() {
+        for (source, detail, expected) in [
+            ("website", "mobile", "mobile"),
+            ("client", "in_world", "in_world"),
+            ("website", "in_world", "website"),
+            ("client", "mobile", "client"),
+            ("client", "<!channel>", "client"),
+        ] {
+            assert_eq!(
+                checkout_source(&json!({"source":source,"shopSurface":detail})).unwrap(),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            checkout_source(&json!({"source":"client"})).unwrap(),
+            Some("client")
+        );
+        assert_eq!(
+            checkout_source(&json!({"shopSurface":"mobile"})).unwrap(),
+            None
+        );
+        assert!(checkout_source(&json!({"source":"unsupported"})).is_err());
     }
 
     #[test]
@@ -352,7 +497,7 @@ mod tests {
                 amount: "1000000000000000000".into(),
                 available_amount: "1000000000000000000".into(),
                 expires_at: 1_690_000_600,
-                signature: "0xsig".into(),
+                signature: Some("0xsig".into()),
                 contract: "0xcontract".into(),
             },
             max_credited_value: "1000000000000000000".into(),
@@ -487,6 +632,141 @@ mod tests {
         assert_ne!(
             base,
             derive_idempotency_key("0xABC", &[line(500, Some("t1"))], "1690000000001")
+        );
+    }
+
+    #[test]
+    fn the_timestamp_key_is_unchanged_by_the_shared_line_hash() {
+        // The key as it was derived before the line hash was shared: replays of
+        // requests already in flight keep reaching their rows.
+        let lines = [line(500, Some("t1")), line(95, None)];
+        let mut h = Sha256::new();
+        h.update(b"0xabc");
+        for l in &lines {
+            h.update([0x1f]);
+            for field in [
+                Some(l.quoted_cents.to_string()),
+                l.trade_id.clone(),
+                None,
+                None,
+                None,
+            ] {
+                h.update(field.unwrap_or_default().as_bytes());
+                h.update([0x1e]);
+            }
+        }
+        h.update([0x1f]);
+        h.update(b"1690000000000");
+        assert_eq!(
+            derive_idempotency_key("0xABC", &lines, "1690000000000"),
+            format!("authz:{}", hex::encode(h.finalize()))
+        );
+    }
+
+    #[test]
+    fn an_operation_id_is_a_uuid_lowercased_or_absent() {
+        let id = "0B9E5C3A-7F1D-4C2B-9A8E-1D2C3B4A5F60";
+        assert_eq!(operation_id(&json!({})), Ok(None));
+        assert_eq!(operation_id(&json!({ "operationId": null })), Ok(None));
+        assert_eq!(
+            operation_id(&json!({ "operationId": id })),
+            Ok(Some(id.to_ascii_lowercase()))
+        );
+        for bad in [
+            json!(42),
+            json!(""),
+            json!("op-1"),
+            json!("0b9e5c3a7f1d4c2b9a8e1d2c3b4a5f60"),
+            json!("0b9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f6g"),
+        ] {
+            assert_eq!(
+                operation_id(&json!({ "operationId": bad })),
+                Err("\"operationId\" must be a UUID".to_string()),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_operation_key_names_the_signer_and_the_operation_only() {
+        let op = "0b9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f60";
+        let key = derive_operation_key("0xABC", op);
+        assert!(key.starts_with("authz-op:"));
+        assert_eq!(
+            key,
+            derive_operation_key("0xabc", op),
+            "the signer's case does not matter"
+        );
+        assert_ne!(
+            key,
+            derive_operation_key("0xabd", op),
+            "another signer is another key"
+        );
+        assert_ne!(
+            key,
+            derive_operation_key("0xabc", "1b9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f60")
+        );
+        assert_ne!(
+            key,
+            derive_idempotency_key("0xabc", &[line(500, Some("t1"))], ""),
+            "an operation's key never meets a timestamp key"
+        );
+    }
+
+    #[test]
+    fn a_request_digest_follows_the_lines_alone() {
+        let lines = [line(500, Some("t1"))];
+        assert_eq!(
+            derive_request_digest(&lines),
+            derive_request_digest(&[line(500, Some("t1"))])
+        );
+        assert_ne!(
+            derive_request_digest(&lines),
+            derive_request_digest(&[line(501, Some("t1"))])
+        );
+        assert_ne!(
+            derive_request_digest(&lines),
+            derive_request_digest(&[line(500, Some("t2"))])
+        );
+        assert_ne!(
+            derive_request_digest(&lines),
+            derive_request_digest(&[line(500, Some("t1")), line(1, None)])
+        );
+        assert_eq!(derive_request_digest(&lines).len(), 64);
+    }
+
+    #[test]
+    fn a_credits_part_is_part_of_the_key_and_of_what_an_operation_binds() {
+        let whole = [line(500, Some("t1"))];
+        let part_100 = [part(500, Some("t1"), 100)];
+        let part_200 = [part(500, Some("t1"), 200)];
+        assert_ne!(
+            derive_request_digest(&whole),
+            derive_request_digest(&part_100),
+            "a Credits part is another request than the whole price"
+        );
+        assert_ne!(
+            derive_request_digest(&part_100),
+            derive_request_digest(&part_200),
+            "the same operation with another part is told apart"
+        );
+        assert_eq!(
+            derive_request_digest(&part_100),
+            derive_request_digest(&[part(500, Some("t1"), 100)])
+        );
+        assert_ne!(
+            derive_request_digest(&part_100),
+            derive_request_digest(&[part(510, Some("t1"), 100)]),
+            "the whole quote stays in the hash beside the part"
+        );
+        let ts = "1690000000000";
+        assert_ne!(
+            derive_idempotency_key("0xabc", &whole, ts),
+            derive_idempotency_key("0xabc", &part_100, ts)
+        );
+        assert_ne!(
+            derive_idempotency_key("0xabc", &part_100, ts),
+            derive_idempotency_key("0xabc", &part_200, ts)
         );
     }
 }

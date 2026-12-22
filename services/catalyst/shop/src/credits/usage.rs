@@ -9,7 +9,7 @@
 //! `land_authz` pattern:
 //! - `eth_getLogs` over `CREDITS_MANAGER_CONTRACT` and the CreditUsed topic
 //!   on the collections chain (`RPC_ENDPOINT_POLYGON`, `COLLECTIONS_CHAIN_ID`)
-//!   through the land_authz JSON-RPC log client (`land_authz::indexer::Rpc`,
+//!   through the shared JSON-RPC log client (`chain_index::rpc::Rpc`,
 //!   over the ONE guarded client), up to the chain's `finalized` block
 //!   (Polygon milestones: a few blocks behind the head; an endpoint without
 //!   the tag gets head - [`FALLBACK_CONFIRMATIONS`]), so a reorg never
@@ -42,7 +42,8 @@
 //! is ready (503 envelope naming this source otherwise), and the expiry
 //! sweep never expires a pledge whose `expires_at` is past the index's
 //! `folded_block_time` (the reservation holds until the chain has been read
-//! past the credit's expiry).
+//! past the credit's expiry; a node without the index reads nothing, so it
+//! expires no pledge).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -56,10 +57,10 @@ use sqlx::{PgConnection, PgPool};
 use super::errors::ApiError;
 use super::reconcile::CreditUsageDiff;
 use super::store::Credits;
+pub use crate::chain_index::rpc::{Rpc, RpcLog};
+use crate::chain_index::rpc::{RpcError, hex_to_i64};
 use crate::http::Outbound;
 use crate::jobs::JobContext;
-use crate::land_authz::indexer::{IndexError as RpcError, hex_to_i64};
-pub use crate::land_authz::indexer::{Rpc, RpcLog};
 
 pub const JOB_NAME: &str = "credits-usage-index";
 /// The source a refusal names, and the variable that attaches the job.
@@ -69,6 +70,15 @@ pub const CONFIGURE: &str = "CREDITS_USAGE_INDEX_ENABLED";
 /// `keccak256("CreditUsed(address,bytes32,(uint256,uint256,bytes32),uint256)")`.
 pub const CREDIT_USED_TOPIC: &str =
     "0xa68d6ae15d7c3b8ca4d13dbccb4762b825753f5bbafab66b88d893af0c1b7179";
+/// `keccak256("CreditsUsed(address,uint256,uint256)")`: the manager's log
+/// that closes each `useCredits`, after its CreditUsed logs.
+pub const CREDITS_USED_TOPIC: &str =
+    "0xbf0c0494baf6ed7e1481b0ec6d3ed75f70442f3ac8d509e54e80251640471373";
+/// `keccak256("Executed((address,bytes,bytes))")`: dcl-one's NAME executor
+/// ran a route (`RegisterNameCrossChainExecutor.execute`, which only its
+/// credits manager may call, inside one `useCredits`).
+pub const EXECUTED_TOPIC: &str =
+    "0x13f06e51267156539423bbcbbec12b9cc46dbd8bf811115200e264ede6ad69c7";
 
 pub const CHAIN_POLYGON: i64 = 137;
 pub const CHAIN_AMOY: i64 = 80_002;
@@ -168,6 +178,10 @@ pub enum IndexError {
     Malformed(String),
     #[error("database: {0}")]
     Db(#[from] sqlx::Error),
+    /// Another process took the job's lease: this pass is stale and its
+    /// transaction was not committed.
+    #[error(transparent)]
+    Fenced(#[from] crate::jobs::FenceError),
     #[error("could not decode the log at block {block} index {index}: {detail}")]
     Decode {
         block: i64,
@@ -192,30 +206,50 @@ pub struct Usage {
     pub value_wei: String,
 }
 
+/// One `Executed` log of a NAME executor, with the `useCredits` it ran in:
+/// the manager's CreditUsed logs after it and before
+/// `credits_used_log_index` are the credits that call spent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Execution {
+    pub block_number: i64,
+    pub log_index: i32,
+    pub executor: String,
+    pub tx_hash: String,
+    /// The closing `CreditsUsed` log's sender: the manager's caller.
+    pub sender: String,
+    pub credits_used_log_index: i32,
+    /// `name_route::route::data_hash` of the call's `data`, re-encoded from
+    /// the log.
+    pub data_hash: String,
+    pub fee_wei: String,
+}
+
 fn hex_u64(s: &str) -> Option<u64> {
     hex_to_i64(s.trim()).and_then(|n| u64::try_from(n).ok())
+}
+
+/// `n` as the `bigint` block column.
+fn block_column(n: u64) -> Result<i64, sqlx::Error> {
+    i64::try_from(n).map_err(|_| sqlx::Error::Encode(format!("block {n} is past i64").into()))
 }
 
 fn is_word(s: &str) -> bool {
     s.len() == 66 && s.starts_with("0x") && s[2..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn is_address(s: &str) -> bool {
-    s.len() == 42 && s.starts_with("0x") && s[2..].bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// A 0x-prefixed 20-byte address, lowercased; `None` for anything else.
 pub fn normalize_address(raw: &str) -> Option<String> {
     let lower = raw.trim().to_ascii_lowercase();
-    is_address(&lower).then_some(lower)
+    crate::types::is_hex_address(&lower).then_some(lower)
 }
 
 pub fn decode_log(log: &RpcLog) -> Result<Usage, String> {
     let block_number = hex_u64(&log.block_number)
-        .ok_or_else(|| format!("bad blockNumber {}", log.block_number))?
-        as i64;
-    let log_index =
-        hex_u64(&log.log_index).ok_or_else(|| format!("bad logIndex {}", log.log_index))? as i32;
+        .and_then(|n| i64::try_from(n).ok())
+        .ok_or_else(|| format!("bad blockNumber {}", log.block_number))?;
+    let log_index = hex_u64(&log.log_index)
+        .and_then(|n| i32::try_from(n).ok())
+        .ok_or_else(|| format!("bad logIndex {}", log.log_index))?;
     let topics: Vec<String> = log.topics.iter().map(|t| t.to_ascii_lowercase()).collect();
     if topics.len() != 3 || topics[0] != CREDIT_USED_TOPIC {
         return Err(format!("not a CreditUsed log ({} topics)", topics.len()));
@@ -252,7 +286,7 @@ pub fn decode_log(log: &RpcLog) -> Result<Usage, String> {
         .block_timestamp
         .as_deref()
         .and_then(hex_u64)
-        .and_then(|t| DateTime::from_timestamp(t as i64, 0))
+        .and_then(|t| DateTime::from_timestamp(i64::try_from(t).ok()?, 0))
         .map(|t| t.naive_utc());
     Ok(Usage {
         block_number,
@@ -267,6 +301,178 @@ pub fn decode_log(log: &RpcLog) -> Result<Usage, String> {
         credit_expires_at: uint(1),
         value_wei: uint(3),
     })
+}
+
+/// The `(block, log index)` of `log`, as far as they parse: what a refusal
+/// names.
+fn position(log: &RpcLog) -> (i64, i32) {
+    (
+        hex_u64(&log.block_number)
+            .and_then(|n| i64::try_from(n).ok())
+            .unwrap_or(0),
+        hex_u64(&log.log_index)
+            .and_then(|n| i32::try_from(n).ok())
+            .unwrap_or(0),
+    )
+}
+
+/// A window's logs of `manager` and of the NAME `executors` (lowercase): the
+/// CreditUsed usages, and each executor's `Executed` with the `useCredits` it
+/// ran in, closed by the first of the manager's `CreditsUsed` logs after it
+/// in its transaction. A log of another event or address, or an execution
+/// that no `CreditsUsed` closes, refuses the window: the chain cannot hold
+/// one, so the answer is not the chain's.
+pub fn decode_window(
+    logs: &[RpcLog],
+    manager: &str,
+    executors: &[String],
+) -> Result<(Vec<Usage>, Vec<Execution>), IndexError> {
+    let refuse = |log: &RpcLog, detail: String| {
+        let (block, index) = position(log);
+        IndexError::Decode {
+            block,
+            index,
+            detail,
+        }
+    };
+    let mut usages = Vec::with_capacity(logs.len());
+    // (block, tx, log index, sender) of each CreditsUsed.
+    let mut closings: Vec<(i64, String, i32, String)> = Vec::new();
+    let mut executions = Vec::new();
+    for log in logs {
+        let topic = log
+            .topics
+            .first()
+            .map(|t| t.to_ascii_lowercase())
+            .unwrap_or_default();
+        let address = normalize_address(&log.address);
+        if topic == CREDIT_USED_TOPIC {
+            usages.push(decode_log(log).map_err(|detail| refuse(log, detail))?);
+            continue;
+        }
+        let (block_number, log_index) = match (
+            hex_u64(&log.block_number).and_then(|n| i64::try_from(n).ok()),
+            hex_u64(&log.log_index).and_then(|n| i32::try_from(n).ok()),
+        ) {
+            (Some(block), Some(index)) => (block, index),
+            _ => return Err(refuse(log, "bad blockNumber or logIndex".to_string())),
+        };
+        let tx_hash = log
+            .transaction_hash
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .filter(|h| is_word(h))
+            .ok_or_else(|| refuse(log, "missing or malformed transactionHash".to_string()))?;
+        if topic == CREDITS_USED_TOPIC && address.as_deref() == Some(manager) {
+            let sender = log
+                .topics
+                .get(1)
+                .map(|t| t.to_ascii_lowercase())
+                .filter(|t| {
+                    log.topics.len() == 2 && is_word(t) && t[2..26].bytes().all(|b| b == b'0')
+                })
+                .ok_or_else(|| refuse(log, "malformed CreditsUsed topics".to_string()))?;
+            closings.push((
+                block_number,
+                tx_hash,
+                log_index,
+                format!("0x{}", &sender[26..]),
+            ));
+        } else if topic == EXECUTED_TOPIC && address.as_ref().is_some_and(|a| executors.contains(a))
+        {
+            let data = alloy_primitives::hex::decode(log.data.trim())
+                .map_err(|_| refuse(log, "Executed data is not hex".to_string()))?;
+            let (data_hash, fee) = super::name_route::route::executed_call(&data)
+                .ok_or_else(|| refuse(log, "Executed data is not an executor call".to_string()))?;
+            executions.push(Execution {
+                block_number,
+                log_index,
+                executor: address.unwrap_or_default(),
+                tx_hash,
+                sender: String::new(),
+                credits_used_log_index: -1,
+                data_hash: format!("{data_hash:#x}"),
+                fee_wei: fee.to_string(),
+            });
+        } else {
+            return Err(refuse(
+                log,
+                format!(
+                    "a log of {} with topic {topic} was not asked for",
+                    log.address
+                ),
+            ));
+        }
+    }
+    for execution in &mut executions {
+        let closing = closings
+            .iter()
+            .filter(|(block, tx, index, _)| {
+                *block == execution.block_number
+                    && *tx == execution.tx_hash
+                    && *index > execution.log_index
+            })
+            .min_by_key(|(_, _, index, _)| *index)
+            .ok_or_else(|| IndexError::Decode {
+                block: execution.block_number,
+                index: execution.log_index,
+                detail: "an Executed log with no CreditsUsed after it in its transaction"
+                    .to_string(),
+            })?;
+        execution.credits_used_log_index = closing.2;
+        execution.sender = closing.3.clone();
+    }
+    Ok((usages, executions))
+}
+
+/// Appends `executions` (`ON CONFLICT DO NOTHING`), the logs of `manager`'s
+/// NAME executor, each stamped with the routes this node issued for its call
+/// (`credits.name_routes` by data hash, sender, chain and manager): their
+/// authorizations and NAME. Settlement reads only the execution, so a route's
+/// row may be purged once its execution is indexed. Returns the rows written.
+pub async fn insert_executions(
+    conn: &mut PgConnection,
+    chain_id: i64,
+    manager: &str,
+    executions: &[Execution],
+) -> Result<usize, sqlx::Error> {
+    let mut written = 0usize;
+    for chunk in executions.chunks(INSERT_CHUNK) {
+        let col = |f: fn(&Execution) -> String| chunk.iter().map(f).collect::<Vec<String>>();
+        let blocks: Vec<i64> = chunk.iter().map(|e| e.block_number).collect();
+        let indexes: Vec<i32> = chunk.iter().map(|e| e.log_index).collect();
+        let closings: Vec<i32> = chunk.iter().map(|e| e.credits_used_log_index).collect();
+        let result = sqlx::query(
+            "INSERT INTO credits.name_route_executions \
+                 (chain_id, block_number, log_index, executor, manager, tx_hash, sender, credits_used_log_index, data_hash, fee_wei, \
+                  route_authorizations, route_name) \
+             SELECT $1, e.b, e.i, e.ex, $2, e.tx, e.s, e.c, e.d, e.f::numeric, r.authorizations, r.name \
+             FROM UNNEST($3::bigint[], $4::int[], $5::text[], $6::text[], $7::text[], $8::int[], $9::text[], $10::text[]) \
+                  AS e(b, i, ex, tx, s, c, d, f) \
+             CROSS JOIN LATERAL ( \
+                 SELECT COALESCE(array_agg(DISTINCT n.authorization_id ORDER BY n.authorization_id), '{}') AS authorizations, \
+                        min(n.name) AS name \
+                 FROM credits.name_routes n \
+                 WHERE n.data_hash = e.d AND n.sender = e.s AND n.chain_id = $1 AND n.manager = $2 \
+                   AND n.authorization_id IS NOT NULL) r \
+             ON CONFLICT (chain_id, block_number, log_index) DO NOTHING",
+        )
+        .bind(chain_id)
+        .bind(manager)
+        .bind(&blocks)
+        .bind(&indexes)
+        .bind(col(|e| e.executor.clone()))
+        .bind(col(|e| e.tx_hash.clone()))
+        .bind(col(|e| e.sender.clone()))
+        .bind(&closings)
+        .bind(col(|e| e.data_hash.clone()))
+        .bind(col(|e| e.fee_wei.clone()))
+        .execute(&mut *conn)
+        .await?;
+        written =
+            written.saturating_add(usize::try_from(result.rows_affected()).unwrap_or(usize::MAX));
+    }
+    Ok(written)
 }
 
 /// A block number and its chain time.
@@ -366,7 +572,7 @@ pub async fn ensure_cursor(
     )
     .bind(settings.chain_id)
     .bind(contract)
-    .bind(settings.start_block as i64 - 1)
+    .bind(block_column(settings.start_block)? - 1)
     .execute(pool)
     .await?;
     let row = cursor(pool, settings.chain_id)
@@ -385,16 +591,27 @@ pub async fn ensure_cursor(
     Ok(row)
 }
 
+/// Advances the cursor of `contract`'s log from `previous`, the block the
+/// window was read on top of, to `block`. A cursor rebound to another manager
+/// meanwhile is not this pass's, and neither is one that no longer stands at
+/// `previous` (a replay rewound it, or another pass advanced it: committing
+/// the window would leave usages between the two unread): no row matches,
+/// and the window's transaction rolls back.
 pub async fn set_cursor(
     conn: &mut PgConnection,
     chain_id: i64,
+    contract: &str,
+    previous: i64,
     block: i64,
 ) -> Result<(), sqlx::Error> {
     let updated = sqlx::query(
-        "UPDATE credits.usage_index_cursor SET last_block = $2, updated_at = timezone('UTC', now()) WHERE chain_id = $1",
+        "UPDATE credits.usage_index_cursor SET last_block = $2, updated_at = timezone('UTC', now()) \
+         WHERE chain_id = $1 AND contract = $3 AND last_block = $4",
     )
     .bind(chain_id)
     .bind(block)
+    .bind(contract)
+    .bind(previous)
     .execute(conn)
     .await?;
     if updated.rows_affected() != 1 {
@@ -403,52 +620,60 @@ pub async fn set_cursor(
     Ok(())
 }
 
-/// Rewinds durably before a repair scan: `last_block` never moves forward
-/// here and the publish marker clears at once (the authorize lane closes
-/// until the repaired history is folded); a rewind to the start block
-/// records the full replay [`mark_folded`] requires, and may switch managers.
+/// Rewinds durably before a repair scan, and clears the publish marker at
+/// once (the authorize lane closes until the repaired history is folded).
+/// On the same manager `last_block` never moves forward, so no gap is
+/// skipped. A rewind to the start block records the full replay
+/// [`mark_folded`] requires and may switch managers: the new manager's log
+/// then starts exactly at `from`, wherever the old one's cursor stood. A
+/// partial rewind never touches another manager's cursor. Returns whether
+/// the cursor row was written.
 pub async fn begin_replay(
     pool: &PgPool,
     settings: &Settings,
     contract: &str,
     from: u64,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     let full = from <= settings.start_block;
-    sqlx::query(
-        "INSERT INTO credits.usage_index_cursor (chain_id, contract, last_block, full_replay_started) \
+    let written = sqlx::query(
+        "INSERT INTO credits.usage_index_cursor AS c (chain_id, contract, last_block, full_replay_started) \
          VALUES ($1, $2, $3, $4) \
          ON CONFLICT (chain_id) DO UPDATE SET \
-             last_block = LEAST(credits.usage_index_cursor.last_block, EXCLUDED.last_block), \
+             last_block = CASE WHEN c.contract = EXCLUDED.contract \
+                 THEN LEAST(c.last_block, EXCLUDED.last_block) ELSE EXCLUDED.last_block END, \
              folded_block = NULL, folded_block_time = NULL, folded_at = NULL, \
-             full_replay_started = credits.usage_index_cursor.full_replay_started OR EXCLUDED.full_replay_started, \
-             contract = CASE WHEN EXCLUDED.full_replay_started THEN EXCLUDED.contract ELSE credits.usage_index_cursor.contract END, \
-             updated_at = timezone('UTC', now())",
+             full_replay_started = c.full_replay_started OR EXCLUDED.full_replay_started, \
+             contract = EXCLUDED.contract, \
+             updated_at = timezone('UTC', now()) \
+         WHERE c.contract = EXCLUDED.contract OR EXCLUDED.full_replay_started",
     )
     .bind(settings.chain_id)
     .bind(contract)
-    .bind(from as i64 - 1)
+    .bind(block_column(from)? - 1)
     .bind(full)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(written.rows_affected() == 1)
 }
 
 /// Publishes a completed fold on the row whose `last_block` is the block
 /// the fold covered and whose history was replayed in full.
-pub async fn mark_folded(
-    pool: &PgPool,
+pub async fn mark_folded<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     chain_id: i64,
+    contract: &str,
     through: BlockRef,
     now: DateTime<Utc>,
 ) -> Result<bool, sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE credits.usage_index_cursor SET folded_block = last_block, folded_block_time = $3, folded_at = $4 \
-         WHERE chain_id = $1 AND last_block = $2 AND full_replay_started",
+         WHERE chain_id = $1 AND last_block = $2 AND full_replay_started AND contract = $5",
     )
     .bind(chain_id)
-    .bind(through.number as i64)
+    .bind(block_column(through.number)?)
     .bind(through.time)
     .bind(now.naive_utc())
+    .bind(contract)
     .execute(pool)
     .await?;
     Ok(updated.rows_affected() == 1)
@@ -501,7 +726,8 @@ pub async fn insert_usages(
         .bind(col(|u| u.value_wei.clone()))
         .execute(&mut *conn)
         .await?;
-        written += result.rows_affected() as usize;
+        written =
+            written.saturating_add(usize::try_from(result.rows_affected()).unwrap_or(usize::MAX));
     }
     Ok(written)
 }
@@ -519,6 +745,18 @@ pub async fn fold(
     super::settlement::settle(credits, chain_id, contract, since, through).await
 }
 
+/// [`fold`] under the index job's lease (`settlement::settle_fenced`).
+async fn fold_fenced(
+    credits: &Credits,
+    chain_id: i64,
+    contract: &str,
+    since: i64,
+    through: i64,
+    fence: Option<&crate::jobs::Fence>,
+) -> Result<Vec<CreditUsageDiff>, ApiError> {
+    super::settlement::settle_fenced(credits, chain_id, contract, since, through, fence).await
+}
+
 /// What one pass did; the job trace and the tests read it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PassOutcome {
@@ -531,6 +769,10 @@ pub struct PassOutcome {
     pub paused: bool,
     pub consumed: usize,
     pub failed: usize,
+    /// Logs left for later behind an earlier, unsettled use of their credit
+    /// (`settlement::DEFERRED`): settled by a pass that covers both, the
+    /// operator's reconcile when this one's window has moved past them.
+    pub deferred: usize,
     pub published: bool,
 }
 
@@ -545,10 +787,28 @@ pub struct UsageIndex {
     ceiling: AtomicU64,
     replay_requested: AtomicBool,
     chain_checked: AtomicBool,
+    /// The NAME executor the registry pairs with this index's manager
+    /// (lowercase), whose `Executed` logs the index reads with the manager's
+    /// whenever the registry lists it, whether routes are on or not: a route
+    /// issued before a restart that turned them off can still be spent within
+    /// its life. Empty for any other manager: another manager's executor runs
+    /// inside `useCredits` calls whose `CreditsUsed` this index never asks for.
+    name_executors: Vec<String>,
 }
 
 impl UsageIndex {
     pub fn new(credits: Credits, http: Outbound, settings: Settings) -> Self {
+        let manager = settings
+            .contract
+            .as_deref()
+            .and_then(|c| c.parse::<alloy_primitives::Address>().ok());
+        let name_executors = u64::try_from(settings.chain_id)
+            .ok()
+            .zip(manager)
+            .and_then(|(chain, manager)| super::name_route::registry_executor(chain, manager))
+            .map(|a| format!("{a:#x}"))
+            .into_iter()
+            .collect();
         Self {
             pool: credits.pool.clone(),
             http,
@@ -558,7 +818,28 @@ impl UsageIndex {
             ceiling: AtomicU64::new(MAX_SPAN),
             replay_requested: AtomicBool::new(false),
             chain_checked: AtomicBool::new(false),
+            name_executors,
         }
+    }
+
+    /// The index with `executors` for the NAME executors the registry lists.
+    #[cfg(test)]
+    pub fn with_name_executors(mut self, executors: Vec<String>) -> Self {
+        self.name_executors = executors;
+        self
+    }
+
+    /// `credits_usage_index_ready` and `credits_usage_index_lag_seconds`
+    /// as [`Self::ready_at`] reads the lane at `now`; the lag is from the
+    /// last folded block's time, set only while the lane is open.
+    #[allow(clippy::cast_precision_loss, reason = "a lag in seconds for a gauge")]
+    pub async fn record_readiness(&self, now: DateTime<Utc>) {
+        let ready = self.ready_at(now).await;
+        let lag = ready
+            .as_ref()
+            .and_then(|c| c.folded_block_time)
+            .map(|t| (now.naive_utc() - t).num_milliseconds() as f64 / 1000.0);
+        super::metrics::usage_index(ready.is_some(), lag);
     }
 
     /// The cursor row when the authorize lane may mint at `now`; a
@@ -623,13 +904,18 @@ impl UsageIndex {
             }
             let span = self.span.load(Ordering::Relaxed).max(1);
             let upper = next.saturating_add(span - 1).min(to);
-            let (logs, reached, used) = rpc
-                .get_logs_matching(
-                    next,
-                    upper,
-                    &json!([contract]),
-                    &json!([[CREDIT_USED_TOPIC]]),
+            let (addresses, topics) = if self.name_executors.is_empty() {
+                (json!([contract]), json!([[CREDIT_USED_TOPIC]]))
+            } else {
+                let mut addresses = vec![contract.to_string()];
+                addresses.extend(self.name_executors.iter().cloned());
+                (
+                    json!(addresses),
+                    json!([[CREDIT_USED_TOPIC, CREDITS_USED_TOPIC, EXECUTED_TOPIC]]),
                 )
+            };
+            let (logs, reached, used) = rpc
+                .get_logs_matching(next, upper, &addresses, &topics)
                 .await?;
             outcome.requests += used;
             if reached < upper {
@@ -638,21 +924,27 @@ impl UsageIndex {
                 self.widen();
             }
             let upper = reached;
-            let mut usages = Vec::with_capacity(logs.len());
-            for log in &logs {
-                let usage = decode_log(log).map_err(|detail| IndexError::Decode {
-                    block: hex_u64(&log.block_number).unwrap_or(0) as i64,
-                    index: hex_u64(&log.log_index).unwrap_or(0) as i32,
-                    detail,
-                })?;
-                usages.push(usage);
-            }
+            let (usages, executions) = decode_window(&logs, contract, &self.name_executors)?;
+            let upper_col = block_column(upper)?;
             let mut tx = self.pool.begin().await?;
             let written = insert_usages(&mut tx, chain_id, &usages).await?;
-            set_cursor(&mut tx, chain_id, upper as i64).await?;
+            insert_executions(&mut tx, chain_id, contract, &executions).await?;
+            set_cursor(
+                &mut tx,
+                chain_id,
+                contract,
+                block_column(next)? - 1,
+                upper_col,
+            )
+            .await?;
+            // Last before the commit: a pass whose lease another process
+            // took commits nothing ([`crate::jobs::Fence::check`]).
+            if let Some(ctx) = ctx {
+                ctx.check_fence(&mut tx).await?;
+            }
             tx.commit().await?;
             outcome.usages_written += written;
-            outcome.indexed_to = upper as i64;
+            outcome.indexed_to = upper_col;
             if !usages.is_empty() {
                 tracing::info!(
                     chain_id,
@@ -674,13 +966,38 @@ impl UsageIndex {
         Ok(())
     }
 
+    /// The `credits-usage-index` job's pass ([`super::State::spawn_jobs`]):
+    /// [`Self::run_pass`], folding only when `gate` lets this pass write
+    /// (`OPS_WRITES_ENABLED`); a skipped fold says so in the job's progress.
+    pub(super) async fn gated_pass(
+        &self,
+        ctx: Option<&JobContext>,
+        gate: &crate::shared::writes::PassGate,
+        writes_enabled: bool,
+    ) -> anyhow::Result<PassOutcome> {
+        let allowed = gate.allows(writes_enabled);
+        let outcome = self.run_pass(ctx, allowed).await;
+        // After every pass, a failed one included: the lane's state is what
+        // the gauges report, not the pass's success.
+        self.record_readiness(Utc::now()).await;
+        let outcome = outcome?;
+        if let (false, Some(ctx)) = (allowed, ctx) {
+            ctx.progress(format!(
+                "indexed to {}; not folded, not published: {}",
+                outcome.indexed_to,
+                crate::shared::writes::WRITES_DISABLED_MESSAGE
+            ));
+        }
+        Ok(outcome)
+    }
+
     /// One pass: replay if asked, catch up to the finalized block under the
     /// request budget, fold the new usages, publish when still at the head.
-    /// With `fold_enabled` false (`OPS_WRITES_ENABLED` off or held by the
-    /// restore stamps: the fold debits the ledger) the pass indexes the log
+    /// With `fold_enabled` false (`OPS_WRITES_ENABLED` off: the fold debits
+    /// the ledger) the pass indexes the log
     /// and stops before the fold, so nothing is published and the authorize
     /// lane stays closed.
-    pub async fn run_pass(
+    pub(super) async fn run_pass(
         &self,
         ctx: Option<&JobContext>,
         fold_enabled: bool,
@@ -704,13 +1021,33 @@ impl UsageIndex {
             }
             self.chain_checked.store(true, Ordering::Relaxed);
         }
-        let mut row = ensure_cursor(&self.pool, settings, contract).await?;
-        if let Some(from) = settings.replay_from_block
-            && !self.replay_requested.swap(true, Ordering::SeqCst)
-        {
+        // The replay counts as done only once its rewind is durable: a failed
+        // write leaves it requested, and the next pass tries again.
+        let replay = settings
+            .replay_from_block
+            .filter(|_| !self.replay_requested.load(Ordering::SeqCst));
+        // A full replay rebinds the cursor to this manager, so it runs before the
+        // check that refuses a cursor indexed from another one; a partial replay
+        // never rewinds another manager's cursor.
+        let full = replay.filter(|&from| from <= settings.start_block);
+        if let Some(from) = full {
             begin_replay(&self.pool, settings, contract, from)
                 .await
                 .context("beginning the replay")?;
+            self.replay_requested.store(true, Ordering::SeqCst);
+        }
+        let mut row = ensure_cursor(&self.pool, settings, contract).await?;
+        if let Some(from) = replay {
+            if full.is_none() {
+                let written = begin_replay(&self.pool, settings, contract, from)
+                    .await
+                    .context("beginning the replay")?;
+                anyhow::ensure!(
+                    written,
+                    "the usage cursor was rebound to another manager during the replay"
+                );
+                self.replay_requested.store(true, Ordering::SeqCst);
+            }
             row = cursor(&self.pool, settings.chain_id)
                 .await?
                 .context("cursor row after the replay rewind")?;
@@ -730,7 +1067,8 @@ impl UsageIndex {
             indexed_to: row.last_block,
             ..Default::default()
         };
-        let from = (row.last_block + 1) as u64;
+        let from = u64::try_from(row.last_block.saturating_add(1))
+            .with_context(|| format!("usage cursor at negative block {}", row.last_block))?;
         if from <= target {
             self.sync_range(
                 &rpc,
@@ -755,18 +1093,32 @@ impl UsageIndex {
             }
             return Ok(outcome);
         }
-        let since = row.folded_block.unwrap_or(-1).min(target as i64);
-        let diffs = fold(
+        let target_col = block_column(target)?;
+        let since = row.folded_block.unwrap_or(-1).min(target_col);
+        let diffs = fold_fenced(
             &self.credits,
             settings.chain_id,
             contract,
             since,
-            target as i64,
+            target_col,
+            ctx.and_then(JobContext::fence),
         )
         .await
         .map_err(|e| anyhow::anyhow!("folding the usages: {e}"))?;
         outcome.consumed = diffs.iter().filter(|d| d.consumed && !d.replayed).count();
-        outcome.failed = diffs.iter().filter(|d| !d.consumed).count();
+        outcome.failed = diffs
+            .iter()
+            .filter(|d| !d.consumed && d.kind != super::settlement::DEFERRED)
+            .count();
+        let deferred: Vec<&str> = diffs
+            .iter()
+            .filter(|d| d.kind == super::settlement::DEFERRED)
+            .map(|d| d.credit_id.as_str())
+            .collect();
+        outcome.deferred = deferred.len();
+        if !deferred.is_empty() {
+            tracing::warn!(count = deferred.len(), credit_ids = ?deferred, "credits-usage: logs left behind an earlier, unsettled use of their credit; a pass covering both (the reconcile) settles them");
+        }
         if settings.stop_block.is_some_and(|s| s < final_block.number) {
             if let Some(ctx) = ctx {
                 ctx.progress(format!("indexed to {target}: CREDITS_USAGE_STOP_BLOCK holds the index short, not published"));
@@ -787,9 +1139,20 @@ impl UsageIndex {
         } else {
             block_at(&rpc, target).await.context("the target block")?
         };
-        outcome.published = mark_folded(&self.pool, settings.chain_id, through, Utc::now())
-            .await
-            .context("publishing the fold")?;
+        // The publication commits under the fence too: a pass that lost its
+        // lease does not open the authorize lane on its own reading.
+        outcome.published = async {
+            let mut tx = self.pool.begin().await?;
+            let published =
+                mark_folded(&mut *tx, settings.chain_id, contract, through, Utc::now()).await?;
+            if let Some(ctx) = ctx {
+                ctx.check_fence(&mut tx).await?;
+            }
+            tx.commit().await?;
+            Ok::<_, IndexError>(published)
+        }
+        .await
+        .context("publishing the fold")?;
         if !outcome.published {
             tracing::warn!(
                 chain_id = settings.chain_id,
@@ -799,23 +1162,46 @@ impl UsageIndex {
         }
         if let Some(ctx) = ctx {
             ctx.progress(format!(
-                "folded at block {target}: {} usages written, {} pledges consumed, {} debits refused; published={}",
-                outcome.usages_written, outcome.consumed, outcome.failed, outcome.published
+                "folded at block {target}: {} usages written, {} pledges consumed, {} debits refused, {} deferred; published={}",
+                outcome.usages_written, outcome.consumed, outcome.failed, outcome.deferred, outcome.published
             ));
         }
         Ok(outcome)
     }
 }
 
-/// The expiry bound of `credits.authorizations`: `$now`, or with the index
-/// configured the chain time it has folded through (never a pledge whose
-/// expiry the chain has not been read past; `-infinity` before a first
-/// fold). Spliced into the sweep statements with the chain as `$chain`.
+/// The expiry bound of `credits.authorizations`: the chain time the
+/// CreditUsed index of `$chain` has folded through, never past `$now`.
+/// Spliced into the sweep statements.
+///
+/// A signed credit can be used on chain until its expiry whatever this
+/// database says, so a pledge stays held until the index has read past that
+/// expiry. Nothing else stands in for that reading: the bound is `-infinity`
+/// before a first fold, while a replay rebuilds the fold, and on a node with
+/// no index configured (`$chain` NULL), so no pledge is ever released by the
+/// clock alone. It is released once an index folds past it.
+///
+/// The fold only speaks for its own manager's log. A credit signed for
+/// another manager (`credits.authorizations.contract`, kept from before a
+/// manager switch) is bounded by `-infinity`: no sweep releases it, since
+/// nothing reads the chain it could have been used on. It stays held until
+/// it is settled against that manager's log or released by hand.
 pub(crate) fn expiry_bound_sql(now_param: &str, chain_param: &str) -> String {
+    fold_bound_sql(now_param, chain_param, "credits.authorizations.contract")
+}
+
+/// The chain time the CreditUsed index of `$chain` has folded through for the
+/// manager in `contract_column` (a NULL column takes the index's own manager),
+/// never past `$now`, and `-infinity` while that index can't say: no cursor,
+/// a cursor of another manager, or no fold yet. The one bound every sweep that
+/// waits on the index splices in: the credits' expiry ([`expiry_bound_sql`])
+/// and the NAME routes' purge (`maintenance::TICK_SQL`).
+pub(crate) fn fold_bound_sql(now_param: &str, chain_param: &str, contract_column: &str) -> String {
     format!(
-        "LEAST({now_param}, CASE WHEN {chain_param}::bigint IS NULL THEN {now_param} ELSE \
-         COALESCE((SELECT folded_block_time FROM credits.usage_index_cursor WHERE chain_id = {chain_param}::bigint), \
-                  '-infinity'::timestamp) END)"
+        "LEAST({now_param}, \
+         COALESCE((SELECT c.folded_block_time FROM credits.usage_index_cursor c WHERE c.chain_id = {chain_param}::bigint \
+                   AND ({contract_column} IS NULL OR c.contract = {contract_column})), \
+                  '-infinity'::timestamp))"
     )
 }
 
@@ -865,6 +1251,13 @@ mod unit_tests {
     }
 
     #[test]
+    fn a_log_index_past_i32_is_refused() {
+        let mut log: RpcLog = serde_json::from_str(CAPTURED_LOG).unwrap();
+        log.log_index = "0x80000000".into();
+        assert!(decode_log(&log).unwrap_err().contains("bad logIndex"));
+    }
+
+    #[test]
     fn a_foreign_or_short_log_is_refused() {
         let mut log: RpcLog = serde_json::from_str(CAPTURED_LOG).unwrap();
         log.data.truncate(130);
@@ -875,6 +1268,125 @@ mod unit_tests {
         let mut log: RpcLog = serde_json::from_str(CAPTURED_LOG).unwrap();
         log.transaction_hash = None;
         assert!(decode_log(&log).is_err());
+    }
+
+    /// A window of one `useCredits` running the executor: `Executed`, the
+    /// captured CreditUsed moved into its transaction, `CreditsUsed`.
+    fn route_window() -> (Vec<RpcLog>, String, String) {
+        use alloy_sol_types::SolValue;
+        let mut used: RpcLog = serde_json::from_str(CAPTURED_LOG).unwrap();
+        let manager = normalize_address(&used.address).unwrap();
+        let executor = "0x00000000000000000000000000000000000000e1".to_string();
+        let tx = used.transaction_hash.clone().unwrap();
+        let call = crate::credits::name_route::route::ExecutorCall {
+            target: alloy_primitives::Address::repeat_byte(0xaa),
+            data: vec![1u8, 2, 3].into(),
+            extra: U256::from(5u8).abi_encode().into(),
+        };
+        let log = |address: &str, topics: Vec<String>, data: String, index: u64| RpcLog {
+            address: address.to_string(),
+            topics,
+            data,
+            block_number: used.block_number.clone(),
+            log_index: format!("0x{index:x}"),
+            transaction_hash: Some(tx.clone()),
+            ..used.clone()
+        };
+        let executed = log(
+            &executor,
+            vec![EXECUTED_TOPIC.to_string()],
+            format!("0x{}", alloy_primitives::hex::encode(call.abi_encode())),
+            0x80,
+        );
+        let sender_topic = used.topics[1].clone();
+        let closing = log(
+            &manager,
+            vec![CREDITS_USED_TOPIC.to_string(), sender_topic],
+            format!("0x{}", "0".repeat(128)),
+            0x84,
+        );
+        used.address = manager.clone();
+        (vec![executed, used, closing], manager, executor)
+    }
+
+    #[test]
+    fn a_window_pairs_each_execution_with_the_call_it_ran_in() {
+        let (logs, manager, executor) = route_window();
+        let (usages, executions) =
+            decode_window(&logs, &manager, std::slice::from_ref(&executor)).unwrap();
+        assert_eq!(usages.len(), 1);
+        assert_eq!(executions.len(), 1);
+        let e = &executions[0];
+        assert_eq!(
+            (
+                e.log_index,
+                e.credits_used_log_index,
+                e.sender.as_str(),
+                e.fee_wei.as_str()
+            ),
+            (
+                0x80,
+                0x84,
+                "0xf4ab0b827863352bb551027c385c9e5476fe2cf9",
+                "5"
+            )
+        );
+        let data = crate::credits::name_route::route::execute_data(
+            alloy_primitives::Address::repeat_byte(0xaa),
+            &[1, 2, 3],
+            U256::from(5u8),
+        );
+        assert_eq!(
+            e.data_hash,
+            format!("{:#x}", crate::credits::name_route::route::data_hash(&data))
+        );
+    }
+
+    /// An earlier `useCredits` in the same transaction (its `CreditsUsed`
+    /// before the `Executed`) does not close the execution.
+    #[test]
+    fn an_execution_is_closed_by_the_first_credits_used_after_it() {
+        let (mut logs, manager, executor) = route_window();
+        let mut earlier = logs[2].clone();
+        earlier.log_index = "0x10".to_string();
+        logs.insert(0, earlier);
+        let (_, executions) =
+            decode_window(&logs, &manager, std::slice::from_ref(&executor)).unwrap();
+        assert_eq!(executions.len(), 1);
+        assert_eq!(executions[0].credits_used_log_index, 0x84);
+    }
+
+    #[test]
+    fn a_window_the_chain_could_not_hold_is_refused() {
+        let (logs, manager, executor) = route_window();
+        let executors = std::slice::from_ref(&executor);
+        let refused = |logs: &[RpcLog], executors: &[String]| match decode_window(
+            logs, &manager, executors,
+        ) {
+            Err(IndexError::Decode { detail, .. }) => detail,
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            refused(&logs[..2], executors).contains("no CreditsUsed after it"),
+            "an execution no CreditsUsed closes"
+        );
+        assert!(
+            refused(&logs, &[]).contains("was not asked for"),
+            "an Executed of an executor not listed"
+        );
+        let mut foreign = logs.clone();
+        foreign[2].address = executor.clone();
+        assert!(
+            refused(&foreign, executors).contains("was not asked for"),
+            "a CreditsUsed of another address"
+        );
+        let mut cut = logs.clone();
+        let short = cut[0].data.len() - 2;
+        cut[0].data.truncate(short);
+        assert!(refused(&cut, executors).contains("not an executor call"));
+        let mut other = logs.clone();
+        other[0].topics[0] = format!("0x{}", "11".repeat(32));
+        assert!(refused(&other, executors).contains("was not asked for"));
     }
 
     #[test]

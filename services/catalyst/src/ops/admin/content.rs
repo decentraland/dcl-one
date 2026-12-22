@@ -7,8 +7,8 @@
 //!   the reads consult follows at once. A durable operator write, so behind
 //!   `OPS_WRITES_ENABLED` (the 503 envelope) like the failed-deployments
 //!   purge. `POST /admin/api/content/denylist/list`: the table's ids, open.
-//! - `POST /admin/api/content/challenge/refresh`: a fresh `/challenge`
-//!   text (the node mints one per call, as the old live node did).
+//! - `POST /admin/api/content/challenge/refresh`: replaces this process's
+//!   `/challenge` text (otherwise one UUID per process, as upstream).
 //! - `POST /admin/api/content/read-only` `{enabled}`: the old `READ_ONLY`
 //!   toggle; while on, `POST /entities` and `DELETE /scenes/{coord}` answer
 //!   the old 403 (`CONTENT_WRITES_ENABLED` is the static gate in front).
@@ -110,11 +110,10 @@ async fn denylist_edit(
         .detail(detail);
     audit::record(&mut *tx, &entry).await?;
     tx.commit().await?;
-    if add {
-        state.content.denylist.operator_insert(id);
-    } else {
-        state.content.denylist.operator_remove(id);
+    if changed {
+        crate::jobs::hint(&state.pool, "content-denylist-reload");
     }
+    state.content.load_denylist().await?;
     Ok(changed)
 }
 
@@ -173,7 +172,7 @@ pub async fn challenge_refresh(
     session: AdminSession,
     State(state): State<SharedState>,
 ) -> Response {
-    let text = crate::content::challenge_text();
+    let text = state.content.refresh_challenge();
     audit::record_after(
         &state.pool,
         &audit::Entry::new(session.address(), DOMAIN, "challenge.refresh"),
@@ -214,8 +213,6 @@ pub async fn accepting_users(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, header};
     use serde_json::Value;
@@ -224,55 +221,13 @@ mod tests {
 
     use super::*;
     use crate::content::{ContentState, Settings as ContentSettings, SyncState};
-    use crate::jobs::Jobs;
-    use crate::ops::admin::{RawSettings, Settings, State as AdminState, session};
-    use crate::storage::Storage;
+    use crate::ops::admin::tests::{HOST, admin_state, lazy_pool, minted_cookie as cookie};
 
-    const HOST: &str = "realm.test";
     const ADMIN: &str = "0x00000000000000000000000000000000000000aa";
 
-    fn lazy_pool() -> PgPool {
-        sqlx::postgres::PgPoolOptions::new()
-            .acquire_timeout(std::time::Duration::from_millis(500))
-            .connect_lazy("postgres://nobody@127.0.0.1:1/nowhere")
-            .unwrap()
-    }
-
     async fn harness(pool: PgPool, writes_enabled: bool) -> (Router, SharedState) {
-        let tmp = std::env::temp_dir().join(format!(
-            "catalyst-admin-content-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
-        let storage = Arc::new(Storage::from_config(&tmp).await.unwrap());
-        let content = Arc::new(ContentState::new(
-            pool.clone(),
-            ContentSettings::for_tests(),
-            storage,
-        ));
-        let settings = Settings::parse(RawSettings {
-            session_secret: Some("test-secret-key-0123456789".to_string()),
-            admin_addresses: ADMIN.to_string(),
-            session_ttl_secs: 0,
-            cookie_insecure: true,
-            eth_network: "mainnet".to_string(),
-            writes_enabled,
-        });
-        let admin = Arc::new(AdminState::new(
-            pool,
-            settings,
-            content,
-            Arc::new(Jobs::new()),
-            None,
-        ));
+        let admin = SharedState::from(admin_state(pool, writes_enabled, ADMIN, None).await);
         (router(admin.clone()), admin)
-    }
-
-    fn cookie(admin: &SharedState, wallet: &str) -> String {
-        format!(
-            "cat_admin={}",
-            session::mint(&admin.settings, wallet).unwrap()
-        )
     }
 
     async fn post(
@@ -375,14 +330,13 @@ mod tests {
         assert_eq!(body["body"], json!({"acceptingUsers": false}));
         assert!(!admin.content.is_accepting_users());
 
+        let before = admin.content.challenge();
         let (status, body) = post(&app, CHALLENGE_REFRESH, Some(&admin_cookie), json!({})).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(
-            body["body"]["challenge"]
-                .as_str()
-                .unwrap()
-                .starts_with("dcl-crypto-")
-        );
+        let refreshed = body["body"]["challenge"].as_str().unwrap();
+        assert!(uuid::Uuid::parse_str(refreshed).is_ok(), "{refreshed}");
+        assert_ne!(refreshed, before);
+        assert_eq!(admin.content.challenge(), refreshed);
 
         for path in [DENYLIST_ADD, DENYLIST_REMOVE] {
             let req = Request::builder()

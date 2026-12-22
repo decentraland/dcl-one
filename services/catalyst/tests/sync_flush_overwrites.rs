@@ -1,9 +1,11 @@
 // from: catalyrst/crates/catalyrst-server/tests/sync_flush_overwrites.rs
 //! The batched sync flush's overwrite semantics against a real postgres: a newer entity on
 //! a pointer marks the older one deleted whichever order they arrive in (across flushes or
-//! inside one batch), active_pointers follows the winner, and the startup repair
-//! (`resolve_deleter_deployments`) agrees with the legacy successor rule. Needs
-//! CATALYST_TEST_DATABASE_URL; each test gets its own scratch database.
+//! inside one batch), active_pointers follows the winner, and the whole-table repair
+//! (`resolve_deleter_deployments`, test support only: the rule the deleter drain is tested
+//! against) agrees with the successor rule: a row's deleter is its nearest newer row of the
+//! same type on any of its pointers, whatever that row's status.
+//! Needs CATALYST_TEST_DATABASE_URL; each test gets its own scratch database.
 
 use std::sync::Arc;
 
@@ -12,10 +14,8 @@ use sqlx::PgPool;
 use catalyst::content::sync::{DeploymentContext, LiveDeploymentRepository, SyncStatus};
 use catalyst::content::sync_deployer::{DEFAULT_FLUSH_CONCURRENCY, LiveSyncDeployer};
 
-#[path = "support/auth.rs"]
-mod auth;
-#[path = "support/db.rs"]
-mod db;
+use crate::auth;
+use crate::db;
 
 fn entity_json(
     entity_type: &str,
@@ -39,7 +39,7 @@ fn entity_json(
 }
 
 fn deployer(pool: &PgPool) -> LiveSyncDeployer {
-    LiveSyncDeployer::new(
+    LiveSyncDeployer::without_store(
         pool.clone(),
         DEFAULT_FLUSH_CONCURRENCY,
         catalyst::content::sync_deployer::SyncValidation::AuthChainOnly,
@@ -318,7 +318,7 @@ async fn shrunk_pointer_set_clears_uncovered_active_pointer() {
 }
 
 #[tokio::test]
-async fn startup_repair_matches_legacy_successors_for_overlapping_pointer_histories() {
+async fn whole_table_repair_matches_the_nearest_successor_for_overlapping_pointer_histories() {
     let Some(db) = db::scratch_database().await else {
         return;
     };
@@ -346,7 +346,6 @@ async fn startup_repair_matches_legacy_successors_for_overlapping_pointer_histor
             WHERE newer.entity_type = older.entity_type
               AND newer.entity_id != older.entity_id
               AND newer.entity_pointers && older.entity_pointers
-              AND newer.deleter_deployment IS NULL
               AND (newer.entity_timestamp, newer.entity_id)
                     > (older.entity_timestamp, older.entity_id)
             ORDER BY newer.entity_timestamp, newer.entity_id LIMIT 1

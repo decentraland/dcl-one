@@ -6,10 +6,8 @@
 //! receives bytes that decode as the vendored `PeerClusterChange`, and that the topology and
 //! discovery subjects carry archipelago's shapes. The tracker's publish decisions are asserted
 //! against the in-process fake instead, which needs no broker at all.
-#[path = "support/gate.rs"]
-mod gate;
-#[path = "support/nats_broker.rs"]
-mod nats_broker;
+use crate::gate;
+use crate::nats_broker;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,11 +15,14 @@ use catalyst::comms::protocol::bus::topology::{DISCOVERY_SUBJECT, ISLANDS_SUBJEC
 use catalyst::comms::pulse::PeerClusterChange;
 use catalyst::comms::pulse::cluster::feed::{ClusterFeedPublisher, CurrentAssignment};
 use catalyst::comms::pulse::cluster::nats::{NatsClusterFeed, NatsFeedOptions};
-use catalyst::comms::pulse::cluster::{ClusterInfo, ClusterPass, ClusterPeerInfo};
+use catalyst::comms::pulse::cluster::{
+    ClusterInfo, ClusterOptions, ClusterPass, ClusterPeerInfo, ClusterTracker,
+};
 use catalyst::comms::pulse::decentraland::common::Vector3;
 use catalyst::comms::pulse::decentraland::kernel::comms::v3::{
     IslandStatusMessage, ServiceDiscoveryMessage,
 };
+use catalyst::comms::pulse::snapshot::IdentityBoard;
 use futures::StreamExt;
 use prost::Message as _;
 
@@ -106,34 +107,32 @@ async fn the_cluster_feed_reaches_a_live_broker_on_every_subject() {
     client.publish(inbox, "ready".into()).await.unwrap();
     assert_eq!(next_payload(&mut ready).await, b"ready");
 
-    let feed = NatsClusterFeed::spawn(NatsFeedOptions {
+    let feed = Arc::new(NatsClusterFeed::spawn(NatsFeedOptions {
         url: url.clone(),
         server_name: "pulse-test".into(),
         discovery_interval_ms: 200,
         ..Default::default()
-    });
+    }));
+    let tracker = ClusterTracker::new(ClusterOptions::default(), 1, feed.clone());
+    let mut identity = IdentityBoard::new(1);
+    tracker.bind_identity(&mut identity);
 
     let pass = pass();
     feed.publish_topology(&pass, 3);
-    let assignment = |session: &str, cluster: &str| CurrentAssignment {
+    let assignment = |identity: &IdentityBoard, cluster: &str| CurrentAssignment {
         wallet: WALLET.into(),
-        session: session.into(),
+        session: identity.session_by_peer(0).unwrap().into(),
         cluster_id: cluster.into(),
         realm: "test-realm".into(),
-        owner_epoch: 1,
+        owner_epoch: identity.registration_by_peer(0),
+        selected_origin: 1,
         owner_peer: 0,
-        registration: None,
+        registration: Some(identity.registration_guard(0)),
     };
-    feed.replace_assignments(
-        1,
-        Duration::from_secs(2),
-        vec![assignment("0xsession-one", "C0")],
-    );
-    feed.replace_assignments(
-        2,
-        Duration::from_secs(2),
-        vec![assignment("0xsession-two", "C1")],
-    );
+    identity.set_with_session(0, WALLET.into(), "0xsession-one".into());
+    feed.replace_assignments(1, Duration::from_secs(2), vec![assignment(&identity, "C0")]);
+    identity.set_with_session(0, WALLET.into(), "0xsession-two".into());
+    feed.replace_assignments(2, Duration::from_secs(2), vec![assignment(&identity, "C1")]);
 
     let change = PeerClusterChange::decode(next_payload(&mut changes).await.as_slice())
         .expect("the change decodes as PeerClusterChange");
@@ -177,6 +176,10 @@ async fn a_broker_that_is_down_costs_the_publisher_nothing() {
         ..Default::default()
     });
     let publisher: Arc<dyn ClusterFeedPublisher> = Arc::new(feed);
+    let tracker = ClusterTracker::new(ClusterOptions::default(), 1, publisher.clone());
+    let mut identity = IdentityBoard::new(1);
+    tracker.bind_identity(&mut identity);
+    identity.set_with_session(0, WALLET.into(), SESSION.into());
     let pass = pass();
 
     let started = std::time::Instant::now();
@@ -189,9 +192,10 @@ async fn a_broker_that_is_down_costs_the_publisher_nothing() {
                 session: SESSION.into(),
                 cluster_id: format!("C{n}"),
                 realm: "test-realm".into(),
-                owner_epoch: 1,
+                owner_epoch: identity.registration_by_peer(0),
+                selected_origin: 1,
                 owner_peer: 0,
-                registration: None,
+                registration: Some(identity.registration_guard(0)),
             }],
         );
         publisher.publish_topology(&pass, 1);
@@ -250,6 +254,7 @@ async fn private_control_positions_reach_the_audience_scoped_snapshot() {
         cluster_id: "control-C1".into(),
         realm: "test-realm".into(),
         owner_epoch: epoch,
+        selected_origin: 2,
         owner_peer: 100_000,
         registration: None,
     };
@@ -303,6 +308,7 @@ async fn private_control_positions_reach_the_audience_scoped_snapshot() {
             cluster_id: "control-C1".into(),
             realm: "test-realm".into(),
             owner_epoch: 5,
+            selected_origin: 2,
             owner_peer: 100_000,
             registration: None,
         }],

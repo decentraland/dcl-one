@@ -8,18 +8,18 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
-use anyhow::Context;
 use sqlx::PgPool;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, watch};
 
 use crate::batch_deployer::{BatchDeployer, BatchDeployerConfig};
-use crate::bloom_filter::BloomFilter;
 use crate::config::Config;
+use crate::failed_deployments_store::LiveFailedDeploymentsStore;
 use crate::jobs::{JobContext, Jobs};
 use crate::storage::Storage;
+use crate::sync::dao::{self, DaoSource};
+use crate::sync::deleter_drain::{self, DeleterDrain};
 use crate::sync::orchestrator::{SyncControl, SyncDependencies, run_sync_job};
 use crate::sync::retry_failed::run_prune_loop;
 use crate::sync::snapshots::SnapshotScheduling;
@@ -29,9 +29,7 @@ use crate::sync::{
     RetryFailedDeployments, SyncOrchestrator, SyncOrchestratorConfig, SyncState, SyncStatus,
     names_a_source, parse_entity_types, parse_sync_sources,
 };
-use crate::sync_deployer::{
-    LiveFailedDeploymentsStore, LiveSyncDeployer, SyncMemoryLimits, SyncValidation,
-};
+use crate::sync_deployer::{LiveSyncDeployer, SyncMemoryLimits, SyncValidation};
 
 /// The memory limits `SyncSettings::from_config` validated, read back by [`start`]. They ride
 /// beside `SyncSettings` rather than in it: the integration tests build the settings by
@@ -68,21 +66,28 @@ pub fn memory_limits_from_config(config: &Config) -> anyhow::Result<SyncMemoryLi
 /// counting against `MAX_FAILED_DEPLOYMENT_RETRIES`, for up to a week.
 #[derive(Debug, Clone)]
 pub struct SyncSettings {
+    /// `SYNC_SOURCE`; with [`Self::dao`], the list used until a registry read succeeds.
     pub peers: Vec<String>,
+    /// `SYNC_FROM_DAO`: the DAO catalyst list replaces `peers` once read.
+    pub dao: Option<DaoSource>,
     pub entity_types: Option<HashSet<String>>,
     pub from_timestamp_ms: i64,
     pub phased_sync: bool,
+    pub snapshot_resync_initial_delay: Duration,
+    pub snapshot_resync_interval: Duration,
+    pub pointer_changes_wait_time_ms: u64,
     pub content_download_concurrency: usize,
     pub connections_max_idle: usize,
     pub snapshot_concurrency: usize,
     pub snapshot_scheduling: SnapshotScheduling,
     pub flush_concurrency: usize,
-    pub bloom_expected_elements: usize,
     pub profile_max_age_ms: i64,
     pub retry_failed_enabled: bool,
     pub max_retries: u32,
     pub retry_concurrency: usize,
     pub prune_ttl_days: i64,
+    /// [`RetryFailedConfig::discard_overtaken`]: `CONTENT_HISTORY_PRUNE_ENABLED`.
+    pub discard_overtaken: bool,
 }
 
 impl SyncSettings {
@@ -98,15 +103,9 @@ impl SyncSettings {
                  readiness itself, and the override would forge it while bootstrapping"
             );
         }
-        let own_urls: Vec<String> = [
-            config.node.public_url.clone(),
-            config.node.content_url.clone(),
-            Some(format!("http://{}", config.node.bind_addr())),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let own_urls = own_urls(config);
         let peers = parse_sync_sources(&config.content.sync_source, &own_urls)?;
+        let dao = dao_source(config, own_urls)?;
         let entity_types = parse_entity_types(&config.content.sync_entity_types)?;
         for (name, value) in [
             (
@@ -141,9 +140,22 @@ impl SyncSettings {
         *MEMORY_LIMITS.lock() = memory_limits_from_config(config)?;
         Ok(Some(Self {
             peers,
+            dao,
             entity_types,
             from_timestamp_ms: config.content.sync_from_timestamp_ms,
             phased_sync: config.content.phased_sync,
+            snapshot_resync_initial_delay: Duration::from_secs(
+                config
+                    .content
+                    .sync_snapshot_resync_initial_delay_secs
+                    .into(),
+            ),
+            snapshot_resync_interval: Duration::from_secs(
+                config.content.sync_snapshot_resync_interval_secs.into(),
+            ),
+            pointer_changes_wait_time_ms: u64::from(
+                config.content.sync_pointer_changes_poll_interval_secs,
+            ) * 1_000,
             content_download_concurrency: config.content.concurrent_sync_downloads,
             connections_max_idle: config.content.connections_max_idle,
             snapshot_concurrency: config.content.sync_snapshot_concurrency,
@@ -152,7 +164,6 @@ impl SyncSettings {
                 scene_concurrency: config.content.sync_scene_concurrency,
             },
             flush_concurrency: config.content.sync_flush_concurrency,
-            bloom_expected_elements: config.content.bloom_filter_expected_elements,
             profile_max_age_ms: match config.content.sync_profile_max_age_days {
                 0 => i64::MAX,
                 days => i64::from(days) * 86_400_000,
@@ -161,8 +172,104 @@ impl SyncSettings {
             max_retries: config.content.max_failed_deployment_retries,
             retry_concurrency: config.content.sync_retry_concurrency,
             prune_ttl_days: config.content.retry_failed_prune_ttl_days,
+            discard_overtaken: config.content.content_history_prune_enabled,
         }))
     }
+}
+
+/// This node's URLs (`PUBLIC_URL`, `CONTENT_URL`, the bind address), which
+/// no peer list may name.
+pub fn own_urls(config: &Config) -> Vec<String> {
+    [
+        config.node.public_url.clone(),
+        config.node.content_url.clone(),
+        Some(format!("http://{}", config.node.bind_addr())),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// `SYNC_FROM_DAO` resolved: `None` when off, or when there is no registry
+/// to read (no `ETH_RPC_URL`, an `ETH_NETWORK` without one), which leaves
+/// `SYNC_SOURCE` as the only list.
+pub fn dao_source(config: &Config, own_urls: Vec<String>) -> anyhow::Result<Option<DaoSource>> {
+    if !config.content.sync_from_dao {
+        return Ok(None);
+    }
+    let Some(rpc_url) = config.content.eth_rpc_url()? else {
+        tracing::warn!("SYNC_FROM_DAO=true without ETH_RPC_URL: SYNC_SOURCE is the only peer list");
+        return Ok(None);
+    };
+    let Some(registry) = dao::registry_address(&config.node.eth_network) else {
+        tracing::warn!(
+            eth_network = %config.node.eth_network,
+            "SYNC_FROM_DAO=true on a network with no catalyst registry: SYNC_SOURCE is the only peer list"
+        );
+        return Ok(None);
+    };
+    Ok(Some(DaoSource {
+        rpc_url,
+        registry,
+        own_urls,
+    }))
+}
+
+/// The peers to start from: the DAO list when it reads, else `SYNC_SOURCE`.
+async fn initial_peers(settings: &SyncSettings, client: &reqwest::Client) -> Vec<String> {
+    let Some(dao) = &settings.dao else {
+        return settings.peers.clone();
+    };
+    match dao.peers(client).await {
+        Ok(peers) => {
+            tracing::info!(?peers, "Sync peers read from the DAO catalyst list");
+            peers
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, fallback = ?settings.peers, "DAO catalyst list read failed; syncing from SYNC_SOURCE");
+            settings.peers.clone()
+        }
+    }
+}
+
+/// Reads the DAO list every [`dao::REFRESH`] and publishes a changed set; a
+/// failed read keeps the current one.
+fn spawn_dao_refresh(
+    jobs: &Arc<Jobs>,
+    ctx: &JobContext,
+    dao: DaoSource,
+    client: crate::http::CheckedRedirectClient,
+    tx: watch::Sender<HashSet<String>>,
+) {
+    jobs.spawn_scoped(ctx, "sync-dao-peers", move |ctx| async move {
+        loop {
+            tokio::select! {
+                _ = ctx.cancel.cancelled() => return Ok(()),
+                _ = tokio::time::sleep(dao::REFRESH) => {}
+            }
+            match dao.peers(&client).await {
+                Ok(peers) => {
+                    let peers: HashSet<String> = peers.into_iter().collect();
+                    let changed = tx.send_if_modified(|current| {
+                        let changed = *current != peers;
+                        if changed {
+                            *current = peers.clone();
+                        }
+                        changed
+                    });
+                    ctx.progress(if changed {
+                        format!("peers changed: {} peers", peers.len())
+                    } else {
+                        format!("unchanged: {} peers", peers.len())
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "DAO catalyst list refresh failed; keeping the current peers");
+                    ctx.error(e);
+                }
+            }
+        }
+    });
 }
 
 /// `SERVE_UNSYNCED` with no worker attached: the process claims `Syncing` so
@@ -194,7 +301,7 @@ pub fn serve_unsynced(config: &Config, status: &SyncStatus) {
 }
 
 /// What `start` hands back for the operator plane: the orchestrator's
-/// pause/resume/force handle (`ops::admin`). Process state only.
+/// local observation of the durable pause/resume/force authority.
 pub struct SyncHandles {
     pub control: SyncControl,
 }
@@ -208,11 +315,11 @@ pub async fn start(
     pool: PgPool,
     storage: Arc<Storage>,
     status: Arc<SyncStatus>,
-    client: reqwest::Client,
+    client: crate::http::CheckedRedirectClient,
     validation: SyncValidation,
     jobs: &Arc<Jobs>,
 ) -> anyhow::Result<SyncHandles> {
-    let control = SyncControl::default();
+    let control = SyncControl::durable(pool.clone());
     let leader = Arc::new(Leader {
         settings: settings.clone(),
         pool,
@@ -223,6 +330,7 @@ pub async fn start(
         control: control.clone(),
         jobs: jobs.clone(),
     });
+    jobs.register_nested_lease("sync", RECOVERY);
     jobs.spawn_leased("sync", move |ctx| {
         let leader = leader.clone();
         async move { leader.run(ctx).await }
@@ -230,91 +338,103 @@ pub async fn start(
     Ok(SyncHandles { control })
 }
 
-/// Without a sync worker in this process: the deleter repair the sync leader
-/// runs at its bootstrap, as job `deleter-repair`, once per database and repair
-/// version. It runs under the `sync` lease so it never overlaps a leader's
-/// flushes; while another process holds that lease the leader's own bootstrap
-/// repair covers the database. Losing the lease rolls the repair back.
-fn repair_outcome(result: Result<(), crate::sync::SyncError>) -> anyhow::Result<bool> {
-    result
-        .map(|()| true)
-        .map_err(|e| anyhow::anyhow!("deleter repair: {e}"))
-}
-
-/// Cancels the statement the repair's backend runs, so its locks go with the rollback
-/// rather than when the statement would have finished.
-async fn cancel_backend(pool: &PgPool, pid: i32) {
-    if pid == 0 {
-        return;
-    }
-    if let Err(e) = sqlx::query("SELECT pg_cancel_backend($1)")
-        .bind(pid)
-        .execute(pool)
-        .await
-    {
-        tracing::warn!(error = %e, pid, "could not cancel the deleter repair's statement");
+/// Without a sync worker in this process: the deleter drain a sync leader runs
+/// ([`deleter_drain`]), as job `deleter-drain`, for a fleet where no process
+/// syncs (local deploys alone, or every syncing process down). Each
+/// [`deleter_drain::TICK`] it takes the `sync` lease if it is free, works for
+/// at most [`UNSYNCED_PASS_BUDGET`] and lets the lease go, so a syncing
+/// process that starts waits at most one pass for it. While a sync leader
+/// holds the lease, it does nothing. Its first pass is one tick after start.
+pub async fn spawn_deleter_drain(jobs: &Arc<Jobs>, pool: PgPool) {
+    if !deleter_drain::retired(&pool).await {
+        spawn_deleter_drain_with(jobs, pool, deleter_drain::LoopSettings::default());
     }
 }
 
-pub fn spawn_startup_repair(jobs: &Arc<Jobs>, pool: PgPool) {
+/// [`spawn_deleter_drain`] on its own schedule (the tests run it on a short tick).
+pub(crate) fn spawn_deleter_drain_with(
+    jobs: &Arc<Jobs>,
+    pool: PgPool,
+    settings: deleter_drain::LoopSettings,
+) {
     let leases = jobs.leases().cloned();
-    jobs.spawn_leased("deleter-repair", move |ctx| {
-        let (leases, pool) = (leases.clone(), pool.clone());
-        async move {
-            let repo = LiveDeploymentRepository::new(pool.clone(), Arc::new(SyncStatus::default()));
-            if repo.deleter_repair_done().await? {
-                ctx.progress("skipped: this database already had this repair");
-                return Ok(());
+    jobs.spawn("deleter-drain", move |ctx| async move {
+        let drain = DeleterDrain::new(pool);
+        let mut schedule = deleter_drain::Schedule::new(&settings);
+        loop {
+            tokio::select! {
+                () = tokio::time::sleep(settings.tick) => {}
+                () = ctx.cancel.cancelled() => break,
             }
             let guard = match &leases {
-                Some(leases) => match leases.try_acquire("sync").await? {
-                    Some(guard) => Some(guard),
-                    None => {
+                Some(leases) => match leases.try_acquire("sync").await {
+                    Ok(Some(guard)) => Some(guard),
+                    Ok(None) => {
+                        deleter_drain::forget_queue();
                         ctx.progress("skipped: a sync leader holds the sync lease");
-                        return Ok(());
+                        continue;
+                    }
+                    Err(e) => {
+                        ctx.error(format!("deleter drain: taking the sync lease: {e}"));
+                        continue;
                     }
                 },
                 None => None,
             };
-            let lost = guard
-                .as_ref()
-                .map(|g| g.lost().clone())
-                .unwrap_or_default();
-            let result = if repo.deleter_repair_done().await? {
-                Ok(false)
-            } else {
-                let backend = AtomicI32::new(0);
-                let repair = repo.resolve_deleter_deployments_reporting(Some(&backend));
-                tokio::pin!(repair);
-                // Stopped before the repair future drops, while its connection is still checked out.
-                let stopped = tokio::select! {
-                    result = &mut repair => repair_outcome(result),
-                    _ = lost.cancelled() => Err(anyhow::anyhow!("deleter repair: the sync lease was lost")),
-                    _ = ctx.cancel.cancelled() => Err(anyhow::anyhow!("deleter repair: cancelled")),
-                };
-                if stopped.is_err() {
-                    cancel_backend(&pool, backend.load(Ordering::SeqCst)).await;
-                }
-                stopped
-            };
+            let pass = deleter_drain::observed_pass(
+                &ctx,
+                &drain,
+                &mut schedule,
+                Some(UNSYNCED_PASS_BUDGET),
+            )
+            .await;
             if let Some(guard) = guard {
                 guard.release().await;
             }
-            let repaired = result?;
-            ctx.progress(if repaired {
-                "done"
-            } else {
-                "skipped: this database already had this repair"
-            });
-            Ok(())
+            match pass {
+                Ok(false) => break,
+                Ok(true) => {
+                    ctx.progress("drained while no sync leader held the sync lease");
+                    ctx.pass_done();
+                }
+                Err(e) => ctx.error(format!("deleter drain: {e}")),
+            }
         }
+        deleter_drain::forget_queue();
+        Ok(())
+    });
+}
+
+/// The most work one pass of [`spawn_deleter_drain`] does while it holds the
+/// `sync` lease.
+const UNSYNCED_PASS_BUDGET: Duration = Duration::from_secs(10);
+
+/// The sync leader's deleter drain, a helper of its leased job: from the end
+/// of the leader's bootstrap (the node `Syncing`), whatever that bootstrap
+/// inserted included, then every [`deleter_drain::TICK`]. Steady-state sync
+/// never waits for it: the drain is correct beside the flushes.
+pub(crate) async fn spawn_leader_deleter_drain(
+    jobs: &Arc<Jobs>,
+    ctx: &JobContext,
+    pool: PgPool,
+    bootstrapped: watch::Receiver<bool>,
+    settings: deleter_drain::LoopSettings,
+) {
+    if deleter_drain::retired(&pool).await {
+        return;
+    }
+    jobs.spawn_scoped(ctx, "deleter-drain", move |job| async move {
+        wait_to_start(&job, "deleter-drain", Some(bootstrapped), None).await;
+        if !job.is_cancelled() {
+            deleter_drain::run(&job, DeleterDrain::new(pool), settings).await;
+        }
+        Ok(())
     });
 }
 
 /// Everything the process holding the `sync` lease builds and runs: the
-/// deployer and its flush ticker, the bloom filter over the deployed entity
-/// ids, the orchestrator, the failed-deployments retry and prune loops and
-/// the status publisher. Built afresh each time the lease is taken and ended
+/// deployer and its flush ticker, the orchestrator, the failed-deployments
+/// retry and prune loops and the status publisher. Built afresh each time the lease is taken and ended
 /// together when it is lost or the process stops: the helpers are scoped to
 /// the leased job ([`Jobs::spawn_scoped`]). While it runs, this process is
 /// the [`SyncStatus`] authority; every other process mirrors what the
@@ -326,7 +446,7 @@ struct Leader {
     /// How synced and retried entities are judged.
     validation: SyncValidation,
     status: Arc<SyncStatus>,
-    client: reqwest::Client,
+    client: crate::http::CheckedRedirectClient,
     control: SyncControl,
     jobs: Arc<Jobs>,
 }
@@ -338,10 +458,16 @@ impl Leader {
         // until the orchestrator has caught up with every peer again.
         self.status.set_state(SyncState::Bootstrapping);
         status_mirror::spawn_publisher(&self.jobs, &ctx, self.pool.clone(), self.status.clone());
+        // A failed sync stops new work immediately, but its lease still protects
+        // downloads being drained. Keep publishing the leader's actual state
+        // until that lease ends. Process shutdown still cancels both scopes.
+        let mut ctx = ctx;
+        ctx.cancel = ctx.cancel.child_token();
         let settings = &self.settings;
         let limits = memory_limits();
         let deployer = Arc::new(LiveSyncDeployer::with_limits(
             self.pool.clone(),
+            self.storage.clone(),
             settings.flush_concurrency,
             limits,
             self.validation.clone(),
@@ -354,24 +480,10 @@ impl Leader {
             "Sync memory limits"
         );
         let failed = Arc::new(LiveFailedDeploymentsStore::new(self.pool.clone()));
-        let repo = Arc::new(LiveDeploymentRepository::new(
+        let repo = Arc::new(LiveDeploymentRepository::with_status_publisher(
             self.pool.clone(),
             self.status.clone(),
         ));
-
-        let mut bloom = BloomFilter::with_capacity(settings.bloom_expected_elements);
-        let seeding = std::time::Instant::now();
-        let count = repo
-            .seed_deployed_entity_ids(&mut bloom)
-            .await
-            .context("loading deployed entity ids into the bloom filter")?;
-        tracing::info!(
-            count,
-            elapsed_ms = seeding.elapsed().as_millis() as u64,
-            pool_size = self.pool.size(),
-            pool_idle = self.pool.num_idle(),
-            "Bloom filter populated"
-        );
 
         let batch = Arc::new(BatchDeployer::new(
             BatchDeployerConfig {
@@ -384,13 +496,15 @@ impl Leader {
             self.pool.clone(),
             deployer.clone(),
             failed.clone(),
-            bloom,
         ));
         let orchestrator = Arc::new(SyncOrchestrator::new(
             SyncOrchestratorConfig {
                 from_timestamp: settings.from_timestamp_ms,
                 entity_types: settings.entity_types.clone(),
                 phased_sync: settings.phased_sync,
+                snapshot_resync_initial_delay: settings.snapshot_resync_initial_delay,
+                snapshot_resync_interval: settings.snapshot_resync_interval,
+                pointer_changes_wait_time_ms: settings.pointer_changes_wait_time_ms,
                 snapshot_concurrency: settings.snapshot_concurrency,
                 snapshot_scheduling: settings.snapshot_scheduling,
                 ..Default::default()
@@ -414,16 +528,31 @@ impl Leader {
                 "SYNC_FROM_TIMESTAMP_MS set: bootstrap is bounded, older entities are never fetched"
             );
         }
-        tracing::info!(peers = ?settings.peers, phased_sync = settings.phased_sync, "Sync orchestrator ready");
-        let peers: HashSet<String> = settings.peers.iter().cloned().collect();
-        spawn_failed_deployment_jobs(
+        let initial = initial_peers(settings, &self.client).await;
+        tracing::info!(peers = ?initial, phased_sync = settings.phased_sync, "Sync orchestrator ready");
+        let (peers_tx, peers) = watch::channel(initial.iter().cloned().collect::<HashSet<_>>());
+        if let Some(dao) = &settings.dao {
+            spawn_dao_refresh(&self.jobs, &ctx, dao.clone(), self.client.clone(), peers_tx);
+        }
+        let retry_peers = Arc::new(RwLock::new(initial));
+        let (bootstrapped_tx, bootstrapped) = watch::channel(false);
+        spawn_leader_deleter_drain(
             &self.jobs,
             &ctx,
-            &FailedDeploymentSettings {
+            self.pool.clone(),
+            bootstrapped.clone(),
+            deleter_drain::LoopSettings::default(),
+        )
+        .await;
+        let recovery = sync_recovery(
+            &self.jobs,
+            &ctx,
+            FailedDeploymentSettings {
                 retry_failed_enabled: settings.retry_failed_enabled,
                 max_retries: settings.max_retries,
                 retry_concurrency: settings.retry_concurrency,
                 prune_ttl_days: settings.prune_ttl_days,
+                discard_overtaken: settings.discard_overtaken,
             },
             FailedDeploymentDeps {
                 pool: self.pool.clone(),
@@ -431,10 +560,22 @@ impl Leader {
                 client: self.client.clone(),
                 deployer,
                 failed,
-                peers: settings.peers.clone(),
+                peers: retry_peers.clone(),
+                bootstrapped: Some(bootstrapped),
             },
         );
-        run_sync_job(orchestrator, peers, ctx).await
+        // A read-through worker can still be draining a page. Never
+        // delay peer bootstrap or peer updates while it hands over.
+        let sync = async {
+            let result = run_sync_job(orchestrator, peers, retry_peers, ctx.clone(), move || {
+                let _ = bootstrapped_tx.send(true);
+            })
+            .await;
+            ctx.cancel.cancel();
+            result
+        };
+        let (result, drained) = tokio::join!(sync, recovery);
+        result.and(drained)
     }
 }
 
@@ -445,6 +586,8 @@ pub struct FailedDeploymentSettings {
     pub max_retries: u32,
     pub retry_concurrency: usize,
     pub prune_ttl_days: i64,
+    /// [`RetryFailedConfig::discard_overtaken`]: `CONTENT_HISTORY_PRUNE_ENABLED`.
+    pub discard_overtaken: bool,
 }
 
 impl FailedDeploymentSettings {
@@ -454,6 +597,7 @@ impl FailedDeploymentSettings {
             max_retries: config.content.max_failed_deployment_retries,
             retry_concurrency: config.content.sync_retry_concurrency,
             prune_ttl_days: config.content.retry_failed_prune_ttl_days,
+            discard_overtaken: config.content.content_history_prune_enabled,
         }
     }
 }
@@ -461,34 +605,161 @@ impl FailedDeploymentSettings {
 struct FailedDeploymentDeps {
     pool: PgPool,
     storage: Arc<Storage>,
-    client: reqwest::Client,
+    client: crate::http::CheckedRedirectClient,
     deployer: Arc<LiveSyncDeployer>,
     failed: Arc<LiveFailedDeploymentsStore>,
-    peers: Vec<String>,
+    peers: Arc<RwLock<Vec<String>>>,
+    /// Set once the sync leader's bootstrap completed; `None` where there is no bootstrap.
+    bootstrapped: Option<watch::Receiver<bool>>,
+}
+
+/// How long the prune loop waits for the sync leader's bootstrap before it starts anyway. The
+/// retry loop has no such limit: a retry fetches and deploys, and must not race the bootstrap's
+/// own deployments.
+const PRUNE_START: Duration = Duration::from_secs(300);
+
+/// How often a loop still held by [`wait_to_start`] says so. Longer than [`PRUNE_START`], so only
+/// a wait without a limit (the retry loop's) reports.
+const STILL_WAITING_EVERY: Duration = Duration::from_secs(600);
+
+/// Returns at bootstrap completion (the node `Syncing`, see
+/// [`run_sync_job`]), or after `delay` when one is given, whichever comes first; at once with no
+/// bootstrap to wait for, and on cancellation, which the loop then sees. While it waits, every
+/// [`STILL_WAITING_EVERY`] it warns and sets the job's progress line: a node that never reaches
+/// `Syncing` never starts the loop, and this is what shows it. `job` names the loop in the log.
+async fn wait_to_start(
+    ctx: &JobContext,
+    job: &str,
+    bootstrapped: Option<watch::Receiver<bool>>,
+    delay: Option<Duration>,
+) {
+    let Some(mut bootstrapped) = bootstrapped else {
+        return;
+    };
+    let done = async {
+        let _ = bootstrapped.wait_for(|done| *done).await;
+    };
+    let limit = async {
+        match delay {
+            Some(delay) => tokio::time::sleep(delay).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(done, limit);
+    let waiting_since = tokio::time::Instant::now();
+    let mut reminder =
+        tokio::time::interval_at(waiting_since + STILL_WAITING_EVERY, STILL_WAITING_EVERY);
+    loop {
+        tokio::select! {
+            _ = ctx.cancel.cancelled() => return,
+            _ = &mut done => return,
+            _ = &mut limit => return,
+            _ = reminder.tick() => {
+                let waited_min = waiting_since.elapsed().as_secs() / 60;
+                tracing::warn!(
+                    job,
+                    waited_min,
+                    "Still waiting for the sync bootstrap to reach Syncing; this loop has not started"
+                );
+                ctx.progress(format!("waiting for the sync bootstrap ({waited_min} min)"));
+            }
+        }
+    }
+}
+
+const RECOVERY: &str = "failed-deployments";
+
+/// Share the fallback's existing lock. A lease read is only a preference
+/// signal. Only this lock grants permission to recover deployments.
+async fn sync_recovery(
+    jobs: &Arc<Jobs>,
+    ctx: &JobContext,
+    settings: FailedDeploymentSettings,
+    deps: FailedDeploymentDeps,
+) -> anyhow::Result<()> {
+    let guard = if let Some(leases) = jobs.leases() {
+        // This is a secondary lease. The parent is actively syncing, so
+        // marking the parent job as Standby would hide bootstrap progress.
+        let mut waiting = false;
+        loop {
+            if ctx.is_cancelled() {
+                return Ok(());
+            }
+            match leases.try_acquire(RECOVERY).await {
+                Ok(Some(guard)) => {
+                    if waiting {
+                        tracing::info!("sync acquired failed deployment recovery");
+                    }
+                    break Some(guard);
+                }
+                Ok(None) => {
+                    if !waiting {
+                        tracing::info!("sync waiting for the failed deployment recovery lease");
+                        waiting = true;
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "waiting for failed deployment recovery"),
+            }
+            if ctx
+                .cancel
+                .run_until_cancelled(tokio::time::sleep(leases.settings().standby_wait(RECOVERY)))
+                .await
+                .is_none()
+            {
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
+    let result =
+        if ctx.is_cancelled() || ctx.lease().is_some_and(|lease| lease.lost().is_cancelled()) {
+            Ok(())
+        } else {
+            let drained = spawn_failed_deployment_jobs(jobs, ctx, &settings, deps);
+            ctx.cancel.cancelled().await;
+            drained.await
+        };
+    if let Some(guard) = guard {
+        guard.release().await;
+    }
+    result
 }
 
 /// `retry-failed` (when enabled; it also sets [`UNDECIDED_RECORDS`](crate::sync::retry_failed::UNDECIDED_RECORDS)) and
-/// `failed-deployments-prune`, scoped to `ctx`.
+/// `failed-deployments-prune`, scoped to `ctx`. Both start per [`wait_to_start`].
+/// After cancellation, await the returned future before releasing recovery.
+/// It drains active downloads and flushes partial batches while they finish.
 fn spawn_failed_deployment_jobs(
     jobs: &Arc<Jobs>,
     ctx: &JobContext,
     settings: &FailedDeploymentSettings,
     deps: FailedDeploymentDeps,
-) {
+) -> impl std::future::Future<Output = anyhow::Result<()>> + use<> {
+    // Finish active downloads before handing over the lease.
+    let deployer = settings.retry_failed_enabled.then(|| deps.deployer.clone());
+    // Each scoped worker holds a receiver until its body returns.
+    let (drained, finished) = watch::channel(());
     if settings.retry_failed_enabled {
         let retry = RetryFailedDeployments::new(
             RetryFailedConfig {
                 max_retries: settings.max_retries,
                 retry_concurrency: settings.retry_concurrency,
+                discard_overtaken: settings.discard_overtaken,
                 ..Default::default()
             },
             deps.client,
             deps.storage,
             deps.deployer,
             deps.failed,
-            Arc::new(RwLock::new(deps.peers)),
+            deps.peers,
         );
+        let bootstrapped = deps.bootstrapped.clone();
+        let completion = finished.clone();
         jobs.spawn_scoped(ctx, "retry-failed", move |ctx| async move {
+            let _completion = completion;
+            let _exported = retry.export_failed_deployments().await;
+            wait_to_start(&ctx, "retry-failed", bootstrapped, None).await;
             let trace = ctx.clone();
             retry
                 .run(ctx.cancel.clone(), move |outcome| match outcome {
@@ -501,59 +772,173 @@ fn spawn_failed_deployment_jobs(
     }
     let ttl_days = settings.prune_ttl_days;
     let pool = deps.pool;
+    let bootstrapped = deps.bootstrapped;
     jobs.spawn_scoped(ctx, "failed-deployments-prune", move |ctx| async move {
-        let trace = ctx.clone();
-        run_prune_loop(
-            pool,
-            ttl_days,
-            Duration::from_secs(300),
-            ctx.cancel.clone(),
-            move |outcome| match outcome {
-                Ok(pruned) => trace.progress(format!("pruned {pruned}")),
-                Err(e) => trace.error(e.to_string()),
-            },
+        let _completion = finished;
+        wait_to_start(
+            &ctx,
+            "failed-deployments-prune",
+            bootstrapped,
+            Some(PRUNE_START),
         )
         .await;
+        prune(&ctx, pool, ttl_days).await;
         Ok(())
     });
+    async move {
+        // During shutdown the normal batch ticker also stops. Free partial
+        // batches while downloads finish or a small SYNC_FLUSH_BACKLOG_MAX
+        // can leave a retry waiting for a permit that never returns.
+        if let Some(deployer) = deployer {
+            while tokio::time::timeout(Duration::from_secs(1), drained.closed())
+                .await
+                .is_err()
+            {
+                deployer.flush().await?;
+            }
+            deployer.flush().await?;
+        } else {
+            drained.closed().await;
+        }
+        Ok(())
+    }
+}
+
+async fn prune(ctx: &JobContext, pool: PgPool, ttl_days: i64) {
+    ctx.progress("pruning failed deployments");
+    let mut last_success = None;
+    run_prune_loop(pool, ttl_days, ctx.cancel.clone(), move |outcome| {
+        match outcome {
+            Ok(pruned) => {
+                let now = chrono::Utc::now().to_rfc3339();
+                ctx.progress(format!("pruned {pruned} at {now}"));
+                last_success = Some(now);
+            }
+            Err(e) => {
+                ctx.error(e.to_string());
+                let last = last_success
+                    .as_deref()
+                    .unwrap_or("none since this prune loop started");
+                ctx.progress(format!("prune failed, retry pending, last success: {last}"));
+            }
+        }
+        ctx.pass_done();
+    })
+    .await;
+}
+
+/// The read-through fallback yields when a sync process can supply the
+/// authoritative peer set and bootstrap barrier. The short local deleter
+/// drain can also take sync and must never preempt its own recovery.
+/// A remote drain and a bootstrapping or older leader are indistinguishable
+/// here. A missing or stale heartbeat cannot rule out the latter.
+async fn should_yield_recovery(jobs: &Jobs, ctx: &JobContext) -> bool {
+    let (Some(leases), Some(lease)) = (jobs.leases(), ctx.lease()) else {
+        return false;
+    };
+    let namespace = leases.settings().namespace.clone();
+    lease
+        .with_connection(move |conn| {
+            Box::pin(async move {
+                sqlx::query_scalar(concat!(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid <> pg_backend_pid() AND ",
+                    catalyst_jobs::lease_lock_held!("$1", "'sync'"),
+                    ")"
+                ))
+                .bind(namespace)
+                .fetch_one(conn)
+                .await
+            })
+        })
+        .await
+        .unwrap_or_else(|error| {
+            // An older sync leader may recover without our lease. Yield
+            // conservatively and probe again after one standby interval.
+            ctx.error(
+                "cannot check sync ownership, yielding recovery until the next standby probe",
+            );
+            tracing::warn!(%error, "cannot check sync ownership, yielding recovery");
+            true
+        })
+}
+
+async fn wait_for_sync(jobs: &Jobs, ctx: &JobContext) {
+    let Some(leases) = jobs.leases() else {
+        ctx.cancel.cancelled().await;
+        return;
+    };
+    while ctx
+        .cancel
+        .run_until_cancelled(tokio::time::sleep(leases.settings().standby_wait(RECOVERY)))
+        .await
+        .is_some()
+    {
+        if should_yield_recovery(jobs, ctx).await {
+            break;
+        }
+    }
 }
 
 /// The retry and prune loops of a node that reads through `peers` with no sync worker: the
 /// read-through records undecided entities there. A fleet-wide job (`failed-deployments`) with
-/// its own deployer and flush ticker; it holds its lease until the process stops.
+/// its own deployer and flush ticker only when retry can submit batches.
+/// Otherwise the lease owner prunes directly. A remote sync lock or an
+/// inconclusive lock check makes this fallback drain and return to standby.
 pub fn start_failed_deployments(
     settings: &FailedDeploymentSettings,
     peers: Vec<String>,
     pool: PgPool,
     storage: Arc<Storage>,
-    client: reqwest::Client,
+    client: crate::http::CheckedRedirectClient,
     validation: SyncValidation,
     jobs: &Arc<Jobs>,
 ) {
     let settings = settings.clone();
     let registry = jobs.clone();
-    jobs.spawn_leased("failed-deployments", move |ctx| {
+    jobs.spawn_leased_fallback(RECOVERY, move |ctx| {
         let settings = settings.clone();
         let jobs = registry.clone();
-        let deployer = Arc::new(LiveSyncDeployer::with_limits(
+        let (pool, storage, client, validation, peers) = (
             pool.clone(),
-            crate::sync_deployer::DEFAULT_FLUSH_CONCURRENCY,
-            memory_limits(),
+            storage.clone(),
+            client.clone(),
             validation.clone(),
-        ));
-        let deps = FailedDeploymentDeps {
-            pool: pool.clone(),
-            storage: storage.clone(),
-            client: client.clone(),
-            deployer: deployer.clone(),
-            failed: Arc::new(LiveFailedDeploymentsStore::new(pool.clone())),
-            peers: peers.clone(),
-        };
+            peers.clone(),
+        );
         async move {
+            if should_yield_recovery(&jobs, &ctx).await {
+                return Ok(());
+            }
+            if !settings.retry_failed_enabled {
+                return tokio::select! {
+                    () = wait_for_sync(&jobs, &ctx) => Ok(()),
+                    () = prune(&ctx, pool, settings.prune_ttl_days) => Ok(()),
+                };
+            }
+            let deployer = Arc::new(LiveSyncDeployer::with_limits(
+                pool.clone(),
+                storage.clone(),
+                crate::sync_deployer::DEFAULT_FLUSH_CONCURRENCY,
+                memory_limits(),
+                validation,
+            ));
             deployer.spawn_flush_ticker(&jobs, &ctx);
-            spawn_failed_deployment_jobs(&jobs, &ctx, &settings, deps);
-            ctx.cancel.cancelled().await;
-            Ok(())
+            let deps = FailedDeploymentDeps {
+                pool: pool.clone(),
+                storage,
+                client,
+                deployer,
+                failed: Arc::new(LiveFailedDeploymentsStore::new(pool)),
+                peers: Arc::new(RwLock::new(peers)),
+                bootstrapped: None,
+            };
+            let mut workers = ctx.clone();
+            workers.cancel = ctx.cancel.child_token();
+            let drained = spawn_failed_deployment_jobs(&jobs, &workers, &settings, deps);
+            wait_for_sync(&jobs, &ctx).await;
+            workers.cancel.cancel();
+            ctx.progress("draining active retries before releasing recovery");
+            drained.await
         }
     });
 }
@@ -600,6 +985,49 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(settings.peers, vec!["https://peer.example/content"]);
+    }
+
+    #[tokio::test]
+    async fn the_dao_list_needs_a_registry_and_falls_back_to_sync_source() {
+        let base = [
+            "--sync-enabled",
+            "--sync-source",
+            "https://peer.example/content",
+            "--public-url",
+            "https://me.example",
+        ];
+        let settings = SyncSettings::from_config(&config(&base)).unwrap().unwrap();
+        assert!(settings.dao.is_none(), "off unless SYNC_FROM_DAO");
+
+        let mut args = base.to_vec();
+        args.extend([
+            "--sync-from-dao",
+            "true",
+            "--eth-rpc-url",
+            "https://rpc.example/",
+        ]);
+        let settings = SyncSettings::from_config(&config(&args)).unwrap().unwrap();
+        let dao = settings.dao.clone().expect("mainnet has a registry");
+        assert_eq!(dao.registry, dao::MAINNET_REGISTRY);
+        assert!(dao.own_urls.contains(&"https://me.example".to_string()));
+
+        let mut other = args.clone();
+        other.extend(["--eth-network", "holesky"]);
+        let none = SyncSettings::from_config(&config(&other)).unwrap().unwrap();
+        assert!(none.dao.is_none(), "no registry on that network");
+
+        // A registry read that fails starts from SYNC_SOURCE.
+        let unreachable = SyncSettings {
+            dao: Some(DaoSource {
+                rpc_url: "https://127.0.0.1:9/".to_string(),
+                ..dao
+            }),
+            ..settings
+        };
+        assert_eq!(
+            initial_peers(&unreachable, &reqwest::Client::new()).await,
+            vec!["https://peer.example/content"]
+        );
     }
 
     #[test]
@@ -682,6 +1110,28 @@ mod tests {
     }
 
     #[test]
+    fn only_history_pruning_discards_overtaken_retries() {
+        let sync = [
+            "--sync-enabled",
+            "--sync-source",
+            "https://peer.example/content",
+        ];
+        let keeps = SyncSettings::from_config(&config(&sync)).unwrap().unwrap();
+        assert!(!keeps.discard_overtaken);
+        assert!(!FailedDeploymentSettings::from_config(&config(&[])).discard_overtaken);
+        let mut prunes = sync.to_vec();
+        prunes.extend(["--content-history-prune-enabled", "true"]);
+        let prunes = config(&prunes);
+        assert!(
+            SyncSettings::from_config(&prunes)
+                .unwrap()
+                .unwrap()
+                .discard_overtaken
+        );
+        assert!(FailedDeploymentSettings::from_config(&prunes).discard_overtaken);
+    }
+
+    #[test]
     fn valid_settings_carry_the_parsed_peers_and_types() {
         let settings = SyncSettings::from_config(&config(&[
             "--sync-enabled",
@@ -726,7 +1176,7 @@ mod tests {
             vec!["https://peer.example/content".to_string()],
             pool,
             storage,
-            reqwest::Client::new(),
+            crate::sync::test_sync_client(reqwest::Client::new()),
             SyncValidation::AuthChainOnly,
             &jobs,
         );
@@ -734,6 +1184,9 @@ mod tests {
         let settled = |jobs: &Jobs| {
             jobs.report().iter().any(|job| {
                 job.name == "failed-deployments-prune"
+                    || (!retry_failed_enabled
+                        && job.name == "failed-deployments"
+                        && job.progress.is_some())
                     || job.state == crate::jobs::JobState::StoodDown
             })
         };
@@ -751,8 +1204,300 @@ mod tests {
             .map(|job| job.name)
             .collect();
         names.sort();
-        jobs.shutdown(Duration::from_secs(5)).await;
+        let aborted = jobs.shutdown(Duration::from_secs(5)).await;
+        if !retry_failed_enabled {
+            assert!(aborted.is_empty(), "prune did not stop on cancellation");
+        }
         names
+    }
+
+    #[tokio::test]
+    async fn recovery_handoff_flushes_an_active_download_before_releasing_the_lease() {
+        use crate::sync::{FailedDeployment, FailureReason};
+        use crate::sync_test_support::{RemoveOnDrop, signed_chain, temp_storage};
+        use tokio::sync::Notify;
+
+        let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+            return;
+        };
+        let settings = crate::jobs::LeaseSettings {
+            poll: Duration::from_millis(100),
+            ..Default::default()
+        };
+        let jobs = Arc::new(Jobs::with_leases(pool.clone(), settings.clone()));
+        let preferred = Jobs::with_leases(pool.clone(), settings);
+        let other = preferred.leases().unwrap();
+        let entity = br#"{"version":"v3","type":"scene","pointers":["0,0"],"timestamp":1700000000000,"content":[],"metadata":{}}"#;
+        let id = dcl_auth::hash_bytes_v1(entity);
+        let store = LiveFailedDeploymentsStore::new(pool.clone());
+        store
+            .report_failure(FailedDeployment {
+                entity_id: id.clone(),
+                entity_type: "scene".into(),
+                auth_chain: signed_chain(&id).await,
+                reason: FailureReason::DeploymentError,
+                error_description: "retry".into(),
+                failure_timestamp: chrono::Utc::now().timestamp_millis(),
+                snapshot_hash: None,
+                retry_count: 0,
+                next_retry_at: 0,
+            })
+            .await
+            .unwrap();
+
+        let started = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer = format!("http://{}", listener.local_addr().unwrap());
+        let serve = {
+            let started = started.clone();
+            let resume = resume.clone();
+            axum::routing::get(move || async move {
+                started.notify_one();
+                resume.notified().await;
+                entity.to_vec()
+            })
+        };
+        let app = axum::Router::new().route("/contents/{hash}", serve);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (storage, tmp) = temp_storage("retry-drain").await;
+        let _tmp = RemoveOnDrop(tmp);
+        start_failed_deployments(
+            &FailedDeploymentSettings::from_config(&config(&[])),
+            vec![peer],
+            pool.clone(),
+            storage,
+            crate::sync::test_sync_client(reqwest::Client::new()),
+            SyncValidation::AuthChainOnly,
+            &jobs,
+        );
+
+        tokio::time::timeout(Duration::from_secs(15), async {
+            started.notified().await;
+            let leader = other.try_acquire("sync").await.unwrap().unwrap();
+            while !jobs.report().iter().any(|j| {
+                j.name == RECOVERY
+                    && j.progress
+                        .as_deref()
+                        .is_some_and(|p| p.starts_with("draining"))
+            }) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(other.try_acquire(RECOVERY).await.unwrap().is_none());
+            resume.notify_one();
+            let guard = loop {
+                if let Some(guard) = other.try_acquire(RECOVERY).await.unwrap() {
+                    break guard;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            let committed: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM content.deployments WHERE entity_id = $1)",
+            )
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(
+                committed,
+                "recovery released before the pending deployment committed"
+            );
+            assert_eq!(store.count_all().await.unwrap(), 0);
+            assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+            guard.release().await;
+            leader.release().await;
+        })
+        .await
+        .expect("recovery handoff stalled");
+        server.abort();
+        assert!(preferred.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn read_through_hands_recovery_to_sync_and_resumes_when_sync_leaves() {
+        let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+            return;
+        };
+        let settings = crate::jobs::LeaseSettings {
+            poll: Duration::from_millis(100),
+            ..Default::default()
+        };
+        let jobs = Arc::new(Jobs::with_leases(pool.clone(), settings.clone()));
+        let preferred = Arc::new(Jobs::with_leases(pool.clone(), settings));
+        let other = preferred.leases().unwrap();
+        // A local deleter pass holds sync on this same session. It must
+        // not preempt local recovery, even on the initial ownership check.
+        let local = jobs
+            .leases()
+            .unwrap()
+            .try_acquire("sync")
+            .await
+            .unwrap()
+            .unwrap();
+        let (storage, tmp) = crate::sync_test_support::temp_storage("handover").await;
+        let _tmp = crate::sync_test_support::RemoveOnDrop(tmp);
+        let peers = vec!["https://peer.example/content".to_string()];
+        let client = crate::sync::test_sync_client(reqwest::Client::new());
+        let retry = FailedDeploymentSettings::from_config(&config(&[]));
+        start_failed_deployments(
+            &retry,
+            peers.clone(),
+            pool.clone(),
+            storage.clone(),
+            client.clone(),
+            SyncValidation::AuthChainOnly,
+            &jobs,
+        );
+        let running = || {
+            jobs.report().iter().any(|job| {
+                job.name == "retry-failed" && job.state == crate::jobs::JobState::Running
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !running() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(other.try_acquire(RECOVERY).await.unwrap().is_none());
+            local.release().await;
+            let (boot, bootstrapped) = watch::channel(false);
+            let registry = preferred.clone();
+            let term = preferred.spawn_leased("sync", move |ctx| {
+                let registry = registry.clone();
+                let settings = retry.clone();
+                let deps = FailedDeploymentDeps {
+                    pool: pool.clone(),
+                    storage: storage.clone(),
+                    client: client.clone(),
+                    deployer: Arc::new(LiveSyncDeployer::with_limits(
+                        pool.clone(),
+                        storage.clone(),
+                        crate::sync_deployer::DEFAULT_FLUSH_CONCURRENCY,
+                        memory_limits(),
+                        SyncValidation::AuthChainOnly,
+                    )),
+                    failed: Arc::new(LiveFailedDeploymentsStore::new(pool.clone())),
+                    peers: Arc::new(RwLock::new(peers.clone())),
+                    bootstrapped: Some(bootstrapped.clone()),
+                };
+                async move { sync_recovery(&registry, &ctx, settings, deps).await }
+            });
+            let prune_passes = || {
+                preferred
+                    .report()
+                    .iter()
+                    .find(|job| job.name == "failed-deployments-prune")
+                    .map(|job| job.passes)
+            };
+            while prune_passes().is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!running());
+            assert!(
+                other
+                    .observations()
+                    .iter()
+                    .any(|lease| lease.name == RECOVERY)
+            );
+            assert_eq!(prune_passes(), Some(0));
+            boot.send(true).unwrap();
+            while prune_passes() == Some(0) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            term.cancel();
+            while !running() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(other.try_acquire(RECOVERY).await.unwrap().is_none());
+        })
+        .await
+        .expect("read-through must yield and reacquire the same recovery lease");
+        assert!(preferred.shutdown(Duration::from_secs(5)).await.is_empty());
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn without_sync_prune_reacquires_after_lease_loss_during_pool_acquire() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let jobs = Arc::new(Jobs::with_leases(
+            pool.clone(),
+            crate::jobs::LeaseSettings {
+                poll: Duration::from_millis(100),
+                ..Default::default()
+            },
+        ));
+        let leases = jobs.leases().unwrap();
+        // Stall the first prune inside acquire, independently of the lease session.
+        // Only cancelling that acquire can free the sole slot for the next owner.
+        let (entered, mut waiting) = tokio::sync::mpsc::unbounded_channel();
+        let first = AtomicBool::new(true);
+        let work = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(60))
+            .after_connect(move |_, _| {
+                let stall = first.swap(false, Ordering::Relaxed);
+                let entered = entered.clone();
+                Box::pin(async move {
+                    if stall {
+                        entered.send(()).unwrap();
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(())
+                })
+            })
+            .connect_lazy_with((*pool.connect_options()).clone());
+        let (storage, _tmp) = crate::sync_test_support::temp_storage("prune-lease").await;
+        start_failed_deployments(
+            &FailedDeploymentSettings {
+                retry_failed_enabled: false,
+                ..FailedDeploymentSettings::from_config(&config(&[]))
+            },
+            vec!["https://peer.example/content".to_string()],
+            work,
+            storage,
+            crate::sync::test_sync_client(reqwest::Client::new()),
+            SyncValidation::AuthChainOnly,
+            &jobs,
+        );
+        let owner = || {
+            leases
+                .observations()
+                .into_iter()
+                .find(|lease| lease.name == "failed-deployments")
+        };
+        tokio::time::timeout(Duration::from_secs(15), waiting.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let original = owner().unwrap();
+        sqlx::query("SELECT pg_terminate_backend($1)")
+            .bind(original.backend_pid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        leases.keepalive_once().await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if owner().is_some_and(|lease| lease.generation > original.generation)
+                    && jobs.report().iter().any(|job| {
+                        job.name == "failed-deployments"
+                            && job.passes == 1
+                            && job
+                                .progress
+                                .as_deref()
+                                .is_some_and(|s| s.starts_with("pruned 0 at "))
+                    })
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("prune did not resume on a new lease");
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[tokio::test]
@@ -772,16 +1517,79 @@ mod tests {
     async fn without_sync_a_disabled_retry_still_prunes() {
         assert_eq!(
             failed_deployment_jobs(false, true).await,
-            [
-                "failed-deployments",
-                "failed-deployments-prune",
-                "sync-batch-flush"
-            ]
+            ["failed-deployments"]
         );
     }
 
     #[tokio::test]
     async fn without_sync_a_process_without_fleet_jobs_runs_neither_loop() {
         assert!(failed_deployment_jobs(true, false).await.is_empty());
+        assert!(failed_deployment_jobs(false, false).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_wait_for_the_bootstrap_and_pruning_for_its_delay_at_most() {
+        let jobs = Arc::new(Jobs::new());
+        let gate = |bootstrapped: Option<watch::Receiver<bool>>, delay: Option<Duration>| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let cancel = jobs.spawn("gate", move |ctx| async move {
+                wait_to_start(&ctx, "gate", bootstrapped, delay).await;
+                let _ = tx.send(());
+                Ok(())
+            });
+            (cancel, rx)
+        };
+        let start = tokio::time::Instant::now();
+
+        gate(None, Some(PRUNE_START)).1.await.unwrap();
+        assert_eq!(start.elapsed(), Duration::ZERO, "no bootstrap to wait for");
+
+        // The retry loop's gate: no delay, only the bootstrap releases it.
+        let (bootstrapped, rx) = watch::channel(false);
+        let (_, mut started) = gate(Some(rx), None);
+        tokio::time::sleep(PRUNE_START * 10).await;
+        assert!(
+            started.try_recv().is_err(),
+            "a retry loop never starts while the bootstrap is held"
+        );
+        let waiting: Vec<String> = (jobs.report().into_iter())
+            .filter_map(|job| job.progress)
+            .collect();
+        assert!(
+            matches!(&waiting[..], [line] if line.starts_with("waiting for the sync bootstrap (")),
+            "the held loop reports its wait: {waiting:?}"
+        );
+        bootstrapped.send(true).unwrap();
+        started.await.unwrap();
+        let start = tokio::time::Instant::now();
+
+        let (bootstrapped, rx) = watch::channel(false);
+        let (_, started) = gate(Some(rx), Some(PRUNE_START));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        bootstrapped.send(true).unwrap();
+        started.await.unwrap();
+        let at_bootstrap = start.elapsed();
+        assert!(
+            at_bootstrap >= Duration::from_secs(1) && at_bootstrap < PRUNE_START,
+            "started at the bootstrap, after {at_bootstrap:?}"
+        );
+
+        let (_held, rx) = watch::channel(false);
+        let (_, started) = gate(Some(rx), Some(PRUNE_START));
+        started.await.unwrap();
+        let after_delay = start.elapsed() - at_bootstrap;
+        assert!(
+            after_delay >= PRUNE_START && after_delay < PRUNE_START * 2,
+            "a held bootstrap released the prune loop after {after_delay:?}"
+        );
+
+        let (_held, rx) = watch::channel(false);
+        let (cancel, started) = gate(Some(rx), None);
+        cancel.cancel();
+        started.await.unwrap();
+        assert!(
+            start.elapsed() - at_bootstrap - after_delay < Duration::from_secs(1),
+            "cancellation released the loop"
+        );
     }
 }

@@ -1,0 +1,36 @@
+{
+  "version": 2,
+  "components": [
+    {
+      "name": "core::NftShape",
+      "data": {
+        "0": {
+          "json": {
+            "urn": ""
+          }
+        }
+      }
+    },
+    {
+      "name": "inspector::Config",
+      "data": {
+        "0": {
+          "json": {
+            "isBasicViewEnabled": true,
+            "componentName": "NFT Portrait",
+            "fields": [
+              {
+                "name": "NFT Portrait",
+                "type": "core::NftShape"
+              }
+            ],
+            "helpTooltip": {
+              "text": "Displays an image or gif NFT by using the item\u2019s collection contract address and token ID. You can also optionally add a frame."
+            },
+            "version": 1
+          }
+        }
+      }
+    }
+  ]
+}

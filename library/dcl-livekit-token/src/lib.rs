@@ -100,6 +100,7 @@ pub struct AccessToken {
     pub identity: String,
     pub name: Option<String>,
     pub metadata: Option<String>,
+    pub attributes: std::collections::BTreeMap<String, String>,
     pub grants: VideoGrants,
     pub ttl: Duration,
     /// How far before the minting second `nbf` sits, for verifiers whose clock
@@ -120,6 +121,7 @@ impl AccessToken {
             identity: identity.into(),
             name: None,
             metadata: None,
+            attributes: Default::default(),
             grants,
             ttl: Duration::from_secs(5 * 60),
             clock_skew: Duration::ZERO,
@@ -128,6 +130,11 @@ impl AccessToken {
 
     pub fn with_metadata(mut self, metadata: impl Into<String>) -> Self {
         self.metadata = Some(metadata.into());
+        self
+    }
+
+    pub fn with_attribute(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.attributes.insert(key.into(), value.into());
         self
     }
 
@@ -147,6 +154,15 @@ impl AccessToken {
 
     /// The token as minted at `now` (unix seconds).
     pub fn to_jwt_at(&self, now: u64) -> Result<String, LivekitError> {
+        self.sign_join(now, false)
+    }
+
+    /// A room-scoped token for participants hidden from the client roster.
+    pub fn to_hidden_jwt(&self) -> Result<String, LivekitError> {
+        self.sign_join(unix_now()?, true)
+    }
+
+    fn sign_join(&self, now: u64, hidden: bool) -> Result<String, LivekitError> {
         let mut payload = serde_json::Map::new();
         payload.insert("exp".into(), serde_json::json!(now + self.ttl.as_secs()));
         payload.insert("iss".into(), serde_json::json!(self.api_key));
@@ -161,7 +177,14 @@ impl AccessToken {
         if let Some(m) = &self.metadata {
             payload.insert("metadata".into(), serde_json::json!(m));
         }
-        payload.insert("video".into(), serde_json::to_value(&self.grants)?);
+        if !self.attributes.is_empty() {
+            payload.insert("attributes".into(), serde_json::json!(self.attributes));
+        }
+        let mut video = serde_json::to_value(&self.grants)?;
+        if hidden {
+            video["hidden"] = serde_json::Value::Bool(true);
+        }
+        payload.insert("video".into(), video);
         sign_hs256(
             &self.api_secret,
             &serde_json::to_vec(&jwt_header())?,
@@ -170,6 +193,9 @@ impl AccessToken {
     }
 }
 
+/// The twirp RoomService admin token for `room`, 60 s: `roomAdmin` over it,
+/// `roomList`, and `roomCreate`, which LiveKit requires of `CreateRoom` (the
+/// room service's `ensure_room` creates a missing room through this token).
 pub fn room_admin_token(
     api_key: &str,
     api_secret: &str,
@@ -181,7 +207,7 @@ pub fn room_admin_token(
         "iss": api_key,
         "sub": api_key,
         "nbf": now,
-        "video": { "roomList": true, "roomAdmin": true, "room": room },
+        "video": { "roomList": true, "roomAdmin": true, "roomCreate": true, "room": room },
     });
     sign_hs256(
         api_secret,
@@ -271,6 +297,18 @@ mod tests {
     }
 
     #[test]
+    fn hidden_is_opt_in_and_does_not_change_room_or_grants() {
+        let token = AccessToken::new("k", "s", "reader", grants("room"));
+        let mut expected = decode_jwt_payload(&token.to_jwt().unwrap())["video"].clone();
+        assert!(expected.get("hidden").is_none());
+        expected["hidden"] = true.into();
+        assert_eq!(
+            decode_jwt_payload(&token.to_hidden_jwt().unwrap())["video"],
+            expected
+        );
+    }
+
+    #[test]
     fn signature_matches_recomputed_hmac() {
         let tok = AccessToken::new("k", "secret", "0xabc", grants("r"))
             .to_jwt()
@@ -307,6 +345,20 @@ mod tests {
     }
 
     #[test]
+    fn attributes_are_independent_of_client_metadata() {
+        let token = AccessToken::new("key", "secret", "wallet", join_grants("room"))
+            .with_attribute("dcl.worldAuthorization", "signed-proof")
+            .with_metadata("replacement-client-payload");
+        let payload = decode_jwt_payload(&token.to_jwt().unwrap());
+        assert_eq!(
+            payload["attributes"]["dcl.worldAuthorization"],
+            "signed-proof"
+        );
+        assert_eq!(payload["metadata"], "replacement-client-payload");
+        assert_eq!(payload["video"]["canUpdateOwnMetadata"], true);
+    }
+
+    #[test]
     fn community_speaker_grant_is_restricted_to_microphone_and_listener_cannot_publish() {
         let mut grants = join_grants("voice-chat-community-c1");
         grants.can_update_own_metadata = false;
@@ -339,12 +391,14 @@ mod tests {
     }
 
     #[test]
-    fn room_admin_token_grants_room_admin_and_list() {
+    fn room_admin_token_grants_room_admin_list_and_create() {
         let p = decode_jwt_payload(&room_admin_token("devkey", "devsecret", "some-room").unwrap());
         assert_eq!(p["iss"], "devkey");
         assert_eq!(p["sub"], "devkey");
         assert_eq!(p["video"]["roomAdmin"], true);
         assert_eq!(p["video"]["roomList"], true);
+        // LiveKit refuses `CreateRoom` (401) without it.
+        assert_eq!(p["video"]["roomCreate"], true);
         assert_eq!(p["video"]["room"], "some-room");
         assert_eq!(p["exp"].as_i64().unwrap() - p["nbf"].as_i64().unwrap(), 60);
     }

@@ -1,0 +1,495 @@
+// from: shop@2d3bf62:app/src/pages/Activity.tsx, app/src/pages/Activity.styles.ts,
+//       app/src/components/EmptyState/{EmptyState.tsx,EmptyState.styles.ts} (the signed-out and empty panels),
+//       app/src/assets/empty/{signin-empty,sales-empty}.svg, app/src/assets/credits-product.svg and
+//       app/src/assets/names/name-glyph.svg (vendored in ./assets);
+//       marketplace@f3956826:webapp/src/components/ActivityPage/ActivityPage.tsx
+//       (the wallet's transactions, FETCH_USER_ACTIVITY_REQUEST). Marketplace UI: Apache-2.0, Copyright 2020
+//       Metaverse Holdings Ltd. Supersedes v2 ui3/src/marketplace/pages/MkActivityPage.tsx and sites
+//       marketplace.activity.tsx.
+import { Alert, Button, EmptyState, ShopCreditsAmount, ShopManaAmount, Tabs, TabsBar } from "@dcl/one-ui";
+import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
+import { Link, useSearchParams, useHref, useLinkClickHandler } from "react-router";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import { chainLabel } from "@shop/model/chain";
+import { manaWei } from "@shop/model/money";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { explorerTxUrl } from "@shop/checkout/chain/explorer";
+import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
+import { fetchUserActivity, fetchUserSales } from "@shop/market/activityReads";
+import { fetchAssetDisplay, fetchTradeDisplay } from "@shop/checkout/lib/api";
+import { formatAmount } from "@shop/checkout/lib/currency";
+import { EnsureQueryClient, useShopServices } from "../checkout/services";
+import { AccountName } from "../components/AccountName";
+import { creditOrderPill, fetchUserCreditOrders, fetchUserPurchases, resumeCreditOrder, type CreditOrder } from "@shop/credits/credits";
+import { buildActivityFeed, filterActivity, type ActivityEntry, type ActivityFilter, type SaleRecord } from "@shop/market/activity";
+import { foldOrderLines, purchaseOrderPill, type OrderLineItem, type PurchaseOrder } from "@shop/credits/purchases";
+import signInIllustration from "./assets/signin-empty.svg";
+import salesEmptyIllustration from "../components/empty-art/sales-empty.svg";
+import creditsProduct from "./assets/credits-product.svg";
+import nameGlyph from "./assets/name-glyph.svg";
+import "./activitypage.css";
+
+const PAGE = 24;
+const FILTERS: { id: ActivityFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "purchases", label: "Purchases" },
+  { id: "sales", label: "Sales" },
+];
+
+const EMPTY_BODY: Record<ActivityFilter, string> = {
+  all: "Your purchases and sales will appear here.",
+  purchases: "Explore the Shop and find something awesome to make it yours.",
+  sales: "When someone buys one of your items it’ll appear here.",
+};
+
+const ImportListings = lazy(() => import("../seller/components/ImportListings"));
+
+function formatDate(ms: number): string {
+  try {
+    return new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  } catch {
+    return "";
+  }
+}
+
+function assetHref(contractAddress: string | null, ids: { tokenId?: string | null; itemId?: string | null }): string | null {
+  if (!contractAddress) return null;
+  if (ids.tokenId) return `/shop/token/${contractAddress}/${ids.tokenId}`;
+  if (ids.itemId) return `/shop/item/${contractAddress}/${ids.itemId}`;
+  return null;
+}
+
+function Line({ name, thumbnail, thumb, href, meta, children, loading, testId }: { name: string; thumbnail?: string; thumb?: ReactNode; href?: string | null; meta?: ReactNode; children?: ReactNode; loading?: boolean; testId?: string }) {
+  const body = (
+    <>
+      {loading ? (
+        <span className="shop-activity__thumb shop-activity__skeleton" aria-hidden="true" />
+      ) : (
+        thumb ?? (
+          <span className="shop-activity__thumb" aria-hidden="true">
+            {thumbnail ? <img src={thumbnail} alt="" loading="lazy" /> : null}
+          </span>
+        )
+      )}
+      <span className="shop-activity__lineinfo">
+        {loading ? <span className="shop-activity__nameph shop-activity__skeleton" aria-label="Loading…" /> : <span className="shop-activity__linename" title={name}>{name}</span>}
+        {meta ? <span className="shop-activity__linemeta">{meta}</span> : null}
+      </span>
+      {children ? <span className="shop-activity__lineprice">{children}</span> : null}
+    </>
+  );
+  return href ? (
+    <Link className="shop-activity__line" data-link="true" to={href} data-testid={testId}>
+      {body}
+    </Link>
+  ) : (
+    <div className="shop-activity__line" data-testid={testId}>
+      {body}
+    </div>
+  );
+}
+
+function OrderLine({ item }: { item: OrderLineItem }) {
+  const { client } = useShopServices();
+  const resolvable = !!item.tradeId || (!!item.contractAddress && !!item.itemId);
+  const { data, isLoading } = useQuery({
+    queryKey: ["shop-order-line", item.tradeId, item.contractAddress, item.itemId],
+    queryFn: () => (item.tradeId ? fetchTradeDisplay(item.tradeId, client) : fetchAssetDisplay(item.contractAddress!, { itemId: item.itemId }, client)),
+    enabled: resolvable && !item.registeredName,
+    staleTime: 5 * 60_000,
+  });
+  if (item.registeredName) {
+    return (
+      <Line
+        name={`@${item.registeredName}`}
+        meta="Decentraland NAME"
+        href={null}
+        testId="activity-name-line"
+        thumb={
+          <span className="shop-activity__thumb" data-kind="name" aria-hidden="true">
+            <img src={nameGlyph} alt="" />
+          </span>
+        }
+      >
+        <ShopCreditsAmount credits={item.credits} />
+      </Line>
+    );
+  }
+  return (
+    <Line
+      name={data?.name ?? "Item"}
+      thumbnail={data?.thumbnail}
+      href={assetHref(data?.contractAddress ?? item.contractAddress, { tokenId: data?.tokenId, itemId: data?.itemId ?? item.itemId })}
+      meta={item.quantity > 1 ? `×${item.quantity}` : undefined}
+      loading={resolvable && isLoading}
+    >
+      <ShopCreditsAmount credits={item.credits} />
+    </Line>
+  );
+}
+
+const PILL_TEXT = { SETTLED: "Completed", PENDING: "Processing", FAILED: "Failed", UNFINISHED: "Unfinished", SOLD: "Sold" } as const;
+
+function Card({ date, label, pill, total, lead, action, children, testId }: { date: number; label: string; pill: keyof typeof PILL_TEXT; total: ReactNode; lead?: ReactNode; action?: ReactNode; children?: ReactNode; testId: string }) {
+  return (
+    <article className="shop-activity__card" data-testid={testId}>
+      <header className="shop-activity__cardhead">
+        {lead}
+        <span className="shop-activity__headleft">
+          <span className="shop-activity__date">{formatDate(date)}</span>
+          <span className="shop-activity__label">{label}</span>
+        </span>
+        <span className="shop-activity__right">
+          {action}
+          <span className="shop-activity__pill" data-status={pill}>
+            {PILL_TEXT[pill]}
+          </span>
+          <span className="shop-activity__total">{total}</span>
+        </span>
+      </header>
+      {children}
+    </article>
+  );
+}
+
+function OrderCard({ order }: { order: PurchaseOrder }) {
+  const lines = foldOrderLines(order.lines);
+  const units = lines.reduce((n, l) => n + l.quantity, 0);
+  const pill = purchaseOrderPill(order.status);
+  return (
+    <Card date={order.createdAt} label={`Purchase · ${units} ${units === 1 ? "item" : "items"}`} pill={pill} total={<ShopCreditsAmount credits={order.totalCredits} />} testId="purchase-order">
+      {pill === "FAILED" ? <p className="shop-activity__note">This purchase didn't go through. The Credits it reserved are back in your balance.</p> : null}
+      <div className="shop-activity__lines">
+        {lines.map((l) => (
+          <OrderLine key={l.key} item={l} />
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+function SaleLine({ sale, meta }: { sale: { contractAddress: string; tokenId: string | null; itemId: string | null }; meta: ReactNode }) {
+  const { client } = useShopServices();
+  const { data, isLoading } = useQuery({
+    queryKey: ["shop-asset-display", sale.contractAddress, sale.tokenId, sale.itemId],
+    queryFn: () => fetchAssetDisplay(sale.contractAddress, { tokenId: sale.tokenId, itemId: sale.itemId }, client),
+    staleTime: 5 * 60_000,
+  });
+  return <Line name={data?.name ?? "Item"} thumbnail={data?.thumbnail} href={assetHref(sale.contractAddress, sale)} meta={meta} loading={isLoading} />;
+}
+
+function Mana({ wei, chainId }: { wei: string; chainId: number | null }) {
+  try {
+    return <ShopManaAmount wei={manaWei(wei)} chainId={chainId ?? undefined} />;
+  } catch {
+    return <span>— MANA</span>;
+  }
+}
+
+function CreditOrderCard({ order }: { order: CreditOrder }) {
+  const { client, openExternal } = useShopServices();
+  const qc = useQueryClient();
+  const [state, setState] = useState<"idle" | "busy" | string>("idle");
+  const pill = creditOrderPill(order.status);
+  async function resume() {
+    setState("busy");
+    const r = await resumeCreditOrder(order.id, client);
+    if (r.kind === "url" && /^https:\/\/([a-z0-9-]+\.)*stripe\.com\//i.test(r.url)) {
+      openExternal(r.url);
+      return;
+    }
+    setState(r.kind === "paid" ? "Already paid: the Credits are on the way." : r.kind === "expired" ? "This checkout expired." : "Couldn't reopen it right now.");
+    void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.creditOrders] });
+  }
+  return (
+    <Card
+      date={order.createdAt}
+      label="Credit purchase"
+      pill={pill}
+      lead={
+        <span className="shop-activity__creditthumb" aria-hidden="true">
+          <img src={creditsProduct} alt="" />
+        </span>
+      }
+      action={
+        order.status === "initiated" ? (
+          <Button variant="secondary" size="sm" onClick={() => void resume()} disabled={state === "busy"} data-testid="resume-order">
+            {state === "busy" ? "Opening…" : "Continue"}
+          </Button>
+        ) : null
+      }
+      total={
+        <span data-kind={pill === "UNFINISHED" ? undefined : "income"}>
+          {pill === "UNFINISHED" ? "" : "+"}
+          {formatAmount(order.credits)}
+        </span>
+      }
+      testId="credit-order"
+    >
+      {state !== "idle" && state !== "busy" ? (
+        <p className="shop-activity__note" role="status">
+          {state}
+        </p>
+      ) : null}
+    </Card>
+  );
+}
+
+function Entry({ entry }: { entry: ActivityEntry }) {
+  switch (entry.kind) {
+    case "purchase":
+      return <OrderCard order={entry.order} />;
+    case "credit":
+      return <CreditOrderCard order={entry.order} />;
+    case "mana-purchase":
+      return (
+        <Card date={entry.createdAt} label="Purchase · paid with MANA" pill="SETTLED" total={<Mana wei={entry.sale.manaWei} chainId={entry.sale.chainId} />} testId="activity-mana-purchase">
+          <div className="shop-activity__lines">
+            <SaleLine sale={entry.sale} meta={<>Bought from <AccountName address={entry.sale.seller} /></>} />
+          </div>
+        </Card>
+      );
+    case "sale":
+      return (
+        <Card date={entry.createdAt} label="Sale" pill="SOLD" total={<span data-kind="income">+<Mana wei={entry.sale.manaWei} chainId={entry.sale.chainId} /></span>} testId="activity-sale">
+          <div className="shop-activity__lines">
+            <SaleLine sale={entry.sale} meta={<>Sold to <AccountName address={entry.sale.counterparty} /></>} />
+          </div>
+        </Card>
+      );
+  }
+}
+
+function Transactions({ address }: { address: string }) {
+  const { client } = useShopServices();
+  const { data, isError } = useQuery({ queryKey: [SHOP_QUERY_KEYS.activity, "wallet", address], queryFn: () => fetchUserActivity({}, client), staleTime: 30_000, retry: false });
+  const items = (data?.items ?? []).filter((t) => typeof t.txHash === "string");
+  if (isError || items.length === 0) return null;
+  return (
+    <section className="shop-activity__txs" aria-labelledby="shop-activity-txs">
+      <h2 id="shop-activity-txs">Wallet transactions</h2>
+      <ul>
+        {items.slice(0, 10).map((t) => {
+          const url = t.txHash && t.chainId ? explorerTxUrl(t.chainId, t.txHash) : null;
+          return (
+            <li key={t.txHash}>
+              <span>{t.type ?? "Transaction"}</span>
+              <span>{t.chainId ? chainLabel(t.chainId) : ""}</span>
+              <span className="shop-activity__pill" data-status={t.status === "confirmed" ? "SETTLED" : t.status === "reverted" ? "FAILED" : "PENDING"}>
+                {t.status ?? "pending"}
+              </span>
+              {url ? (
+                <a href={url} target="_blank" rel="noopener noreferrer">
+                  View
+                </a>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function ImportSection() {
+  return (
+    <Suspense fallback={<div className="shop-activity__panelfallback" aria-busy="true" />}>
+      <ImportListings />
+    </Suspense>
+  );
+}
+
+function ActivityScreen() {
+  const { client } = useShopServices();
+  const wallet = useShopWallet();
+  const account = wallet.account;
+  const [params, setParams] = useSearchParams();
+  const [filter, setFilter] = useState<ActivityFilter>("all");
+  const listings = params.get("section") === "listings" || params.get("view") === "migrate";
+  const itemsHref = useHref("/shop/items");
+  const openItems = useLinkClickHandler<HTMLAnchorElement>("/shop/items");
+
+  const purchases = useInfiniteQuery({
+    queryKey: [SHOP_QUERY_KEYS.purchases, account],
+    enabled: !!account && !listings && filter !== "sales",
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => fetchUserPurchases(account!, { all: true, first: PAGE, skip: pageParam }, client),
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((n, p) => n + p.items.length, 0);
+      return loaded < last.total ? loaded : undefined;
+    },
+  });
+  const creditOrders = useQuery({
+    queryKey: [SHOP_QUERY_KEYS.creditOrders, account],
+    enabled: !!account && !listings && filter !== "sales",
+    queryFn: () => fetchUserCreditOrders(account!, { first: 50 }, client),
+  });
+  const sales = useQuery({
+    queryKey: ["shop-sales", account, "seller"],
+    enabled: !!account && !listings && filter !== "purchases",
+    queryFn: () => fetchUserSales(account!, { role: "seller", first: PAGE }, client),
+  });
+  const manaPurchases = useQuery({
+    queryKey: ["shop-sales", account, "buyer"],
+    enabled: !!account && !listings && filter !== "sales",
+    queryFn: () => fetchUserSales(account!, { role: "buyer", first: PAGE }, client),
+  });
+
+  const feed = useMemo(
+    () =>
+      filterActivity(
+        buildActivityFeed({
+          purchases: purchases.data?.pages.flatMap((p) => p.items) ?? [],
+          sales: (sales.data?.items ?? []) as SaleRecord[],
+          creditOrders: creditOrders.data?.items ?? [],
+          manaPurchases: manaPurchases.data?.items ?? [],
+        }),
+        filter,
+      ),
+    [purchases.data, sales.data, creditOrders.data, manaPurchases.data, filter],
+  );
+
+  if (!account) {
+    const onSignIn = wallet.host?.onSignIn;
+    return (
+      <main className="shop-activity shop-activity--signedout" aria-label="Activity">
+        <EmptyState
+          appearance="shop"
+          variant="screen"
+          titleAs="h1"
+          data-testid="activity-signed-out"
+          icon={<img src={signInIllustration} alt="" width={138} height={138} />}
+          title="Sign in to see your activity"
+          subtitle="Your purchases and sales show up here once you sign in."
+          actions={
+            onSignIn ? (
+              <Button size="md" onClick={onSignIn}>
+                Sign in
+              </Button>
+            ) : null
+          }
+        />
+      </main>
+    );
+  }
+
+  function selectFilter(next: ActivityFilter) {
+    setFilter(next);
+    if (!listings) return;
+    const q = new URLSearchParams(params);
+    q.delete("section");
+    q.delete("view");
+    setParams(q, { replace: true });
+  }
+
+  const loading = purchases.isLoading || sales.isLoading || creditOrders.isLoading || manaPurchases.isLoading;
+  // Each tab answers for what it reads: the purchases' reads where they are shown, the sales' where those are.
+  const unread = [...(filter === "sales" ? [] : [purchases, creditOrders, manaPurchases]), ...(filter === "purchases" ? [] : [sales])].filter((read) => read.isError);
+  // With rows on screen, the ones read before stay true when reading them again fails: only a first read or a next page
+  // leaves some missing. With none, any failed read may be why.
+  const failed = feed.length === 0 ? unread : unread.filter((read) => read.isLoadingError || (read === purchases && purchases.isFetchNextPageError));
+  const retrying = failed.some((read) => read.isFetching);
+  const retry = () => {
+    for (const read of failed) void (read === purchases && purchases.isFetchNextPageError ? purchases.fetchNextPage() : read.refetch());
+  };
+  return (
+    <main className="shop-activity" aria-labelledby="shop-activity-title">
+      <div className="shop-activity__column">
+        <h1 id="shop-activity-title" className="shop-activity__title">
+          {listings ? "Import listings" : "Activity"}
+        </h1>
+        <TabsBar className="shop-activity__filters" variant="pill" label="Activity">
+          {FILTERS.map((f, i) => (
+            <Tabs
+              key={f.id}
+              variant="pill"
+              label={f.label}
+              selected={!listings && filter === f.id}
+              // With the listings open no filter is chosen: the first one keeps the tabs within the keyboard's reach.
+              tabIndex={listings && i === 0 ? 0 : undefined}
+              data-testid={`activity-filter-${f.id}`}
+              onClick={() => selectFilter(f.id)}
+            />
+          ))}
+        </TabsBar>
+        {listings ? (
+          <ImportSection />
+        ) : loading && feed.length === 0 ? (
+          <div className="shop-activity__feed" role="status" aria-label="Loading activity">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className="shop-activity__cardskeleton shop-activity__skeleton" />
+            ))}
+          </div>
+        ) : failed.length > 0 && feed.length === 0 ? (
+          <EmptyState
+            appearance="shop"
+            titleAs="h2"
+            data-testid="activity-error"
+            icon={<img src={salesEmptyIllustration} alt="" width={138} height={138} />}
+            title="We couldn't load your activity"
+            subtitle="Try again in a moment."
+            actions={
+              <Button variant="secondary" size="md" onClick={retry} aria-disabled={retrying || undefined}>
+                Try again
+              </Button>
+            }
+          />
+        ) : feed.length === 0 ? (
+          <EmptyState
+            appearance="shop"
+            titleAs="h2"
+            data-testid={`activity-empty-${filter}`}
+            icon={<img src={salesEmptyIllustration} alt="" width={138} height={138} />}
+            title="Nothing here... yet!"
+            subtitle={EMPTY_BODY[filter]}
+            actions={
+              <Button variant="secondary" size="md" href={itemsHref} onClick={openItems}>
+                Explore Shop
+              </Button>
+            }
+          />
+        ) : (
+          <>
+            {failed.length > 0 ? (
+              <Alert
+                className="shop-activity__partial"
+                tone="warning"
+                data-testid="activity-partial"
+                control={
+                  <Button variant="secondary" size="sm" onClick={retry} aria-disabled={retrying || undefined}>
+                    Try again
+                  </Button>
+                }
+              >
+                We couldn&apos;t load all of your activity, so some of it may be missing here.
+              </Alert>
+            ) : null}
+            <div className="shop-activity__feed">
+              {feed.map((e) => (
+                <Entry key={e.id} entry={e} />
+              ))}
+              {filter !== "sales" && purchases.isFetchingNextPage ? <div className="shop-activity__cardskeleton shop-activity__skeleton" /> : null}
+            </div>
+            {filter !== "sales" && purchases.hasNextPage && !purchases.isFetchNextPageError ? (
+              <div className="shop-activity__more">
+                <Button variant="secondary" size="md" onClick={() => void purchases.fetchNextPage()} disabled={purchases.isFetchingNextPage}>
+                  {purchases.isFetchingNextPage ? "Loading…" : "Load more"}
+                </Button>
+              </div>
+            ) : null}
+          </>
+        )}
+        {listings ? null : <Transactions address={account} />}
+      </div>
+    </main>
+  );
+}
+
+export default function ActivityPage() {
+  return (
+    <EnsureQueryClient>
+      <ActivityScreen />
+    </EnsureQueryClient>
+  );
+}

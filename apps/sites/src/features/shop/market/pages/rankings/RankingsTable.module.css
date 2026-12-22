@@ -1,0 +1,13 @@
+/* A ranking's volume: the MANA over what it is worth, at the end of the row. */
+.volume {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.worth {
+  color: var(--dcl-text-secondary);
+  font-weight: 400;
+}

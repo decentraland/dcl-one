@@ -1,0 +1,99 @@
+/* The Lobby tab, as the Settings design draws it: the Background title, a 468x266 preview centred
+   under it, and the looks in a grid of 146x83 entries, five to a row, under the preview. */
+.tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 30px;
+}
+.title {
+  align-self: flex-start;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 24px;
+  color: var(--dcl-neutrals-snow);
+}
+.preview {
+  position: relative;
+  width: min(468px, 100%);
+  aspect-ratio: 468 / 266;
+  border-radius: var(--dcl-radius-md);
+  overflow: hidden;
+}
+.previewPicture {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.previewIncoming {
+  animation: previewFadeIn var(--dur-lobby-preview) linear both;
+}
+@keyframes previewFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .previewIncoming {
+    animation: none;
+  }
+}
+.empty {
+  margin: 0;
+  padding: 40px;
+  text-align: center;
+  color: var(--ink-45);
+}
+.options {
+  align-self: stretch;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(146px, 100%), 146px));
+  justify-content: start;
+  gap: 15px;
+}
+.entry {
+  display: block;
+}
+.option {
+  position: relative;
+  display: block;
+  width: 146px;
+  max-width: 100%;
+  aspect-ratio: 146 / 83;
+  padding: 0;
+  border: none;
+  border-radius: var(--dcl-radius-md);
+  background: none;
+  cursor: pointer;
+}
+/* the chosen look's 3px Primary Alt outline, 1px clear of the picture, with 14px corners */
+.selected::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border: 3px solid var(--dcl-primary-alt-primary-alt);
+  border-radius: 14px;
+  pointer-events: none;
+}
+.option:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-white);
+  outline-offset: 6px;
+}
+.thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--dcl-radius-md);
+  object-fit: cover;
+}
+.check {
+  position: absolute;
+  left: 7px;
+  bottom: 5px;
+}

@@ -134,15 +134,22 @@ async fn seed_item(pool: &PgPool, contract: &str, item_id: &str, creator: &str) 
         pool,
         super::market::graph::Network::Matic,
         137,
+        false,
         &[collection],
     )
     .await
     .unwrap();
     let mut item = mirrors::items::fixture(contract, item_id, "wearable_v2", "Seeded item");
     item["creator"] = json!(creator);
-    mirrors::items::upsert(pool, super::market::graph::Network::Matic, 137, &[item])
-        .await
-        .unwrap();
+    mirrors::items::upsert(
+        pool,
+        super::market::graph::Network::Matic,
+        137,
+        false,
+        &[item],
+    )
+    .await
+    .unwrap();
 }
 
 async fn cleanup_mirror(pool: &PgPool, contracts: &[String]) {
@@ -394,8 +401,8 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
     );
     assert_eq!(body["message"], lists::ITEM_NOT_FOUND_MESSAGE);
 
-    // Who picked, and the item's stats: the signer first, pickedByUser only when signed.
-    let (status, body) = call(
+    // Who picked an item is not served; its count is, pickedByUser only when signed.
+    let (status, _) = call(
         app(),
         "GET",
         &format!("/v1/picks/{item}"),
@@ -403,15 +410,7 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        (
-            body["data"]["results"][0]["userAddress"].as_str(),
-            body["data"]["total"].as_i64(),
-            body["data"]["pages"].as_i64()
-        ),
-        (Some(other.as_str()), Some(1), Some(1))
-    );
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     let (status, body) = get(app(), &format!("/v1/picks/{item}/stats")).await;
     assert_eq!(
         (
@@ -689,6 +688,7 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
         &pool,
         super::market::graph::Network::Matic,
         137,
+        false,
         &[mirrors::collections::fixture(
             &unapproved,
             "Pending",
@@ -701,7 +701,7 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
     let app = || market_router(state.clone());
     let admin = || shop_admin_router(state.clone());
     let path = format!("/v1/admin/campaigns/{id}");
-    let body = json!({ "name": "Season", "mainTag": format!("tag-{}", &t[..8]), "tags": [format!("tag-{}", &t[..8]), "extra"], "enabled": true, "banner": { "desktopTitle": "Season" } });
+    let body = json!({ "name": "Season", "mainTag": format!("tag-{}", &t[..8]), "tags": [format!("tag-{}", &t[..8]), "extra"], "enabled": true, "label": { "en": "Season", "es": "Temporada" } });
 
     let (status, out) = call(app(), "PUT", &path, HeaderMap::new(), Some(body.clone())).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "no bearer: {out}");
@@ -723,6 +723,14 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
             out["data"]["collections"].as_array().map(Vec::len)
         ),
         (Some(id.as_str()), Some(true), Some(0))
+    );
+    assert_eq!(
+        (
+            out["data"]["label"]["es"].as_str(),
+            out["data"]["tabName"].as_str()
+        ),
+        (Some("Temporada"), Some("Season")),
+        "the label per locale, its English one as the tab name: {out}"
     );
     let (status, out) = call(
         admin(),
@@ -748,6 +756,32 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+    let (status, out) = call(
+        app(),
+        "PUT",
+        &path,
+        bearer("campaign-token"),
+        Some(json!({ "name": "Season", "mainTag": format!("tag-{}", &t[..8]), "banner": { "desktopTitle": "Season" } })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "an untyped banner is refused: {out}"
+    );
+    let (status, out) = call(
+        app(),
+        "PUT",
+        &path,
+        HeaderMap::new(),
+        Some(json!({ "banner": { "desktopTitle": "Season" } })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the bearer before the body: {out}"
+    );
 
     let (status, out) = get(app(), &format!("/v1/campaigns/{id}")).await;
     assert_eq!(
@@ -807,17 +841,6 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
     );
     let (status, _) = get(app(), "/v1/campaign-collections").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let alias = super::campaigns::builder_alias_router(state.clone());
-    let (status, out) = get(
-        alias,
-        &format!("/builder-api/v1/addresses?tag=tag-{}", &t[..8]),
-    )
-    .await;
-    assert_eq!(
-        (status, out["data"][0].as_str()),
-        (StatusCode::OK, Some(approved.as_str())),
-        "{out}"
-    );
     let (status, out) = get(app(), &format!("/v1/campaigns/{id}")).await;
     assert_eq!(
         (
@@ -825,6 +848,81 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
             out["data"]["collections"][0]["contractAddress"].as_str()
         ),
         (StatusCode::OK, Some(approved.as_str())),
+        "{out}"
+    );
+
+    // Items: only items of approved collections; the campaign reads them back.
+    let items_path = format!("/v1/admin/campaigns/{id}/items");
+    let (status, out) = call(
+        app(),
+        "PUT",
+        &items_path,
+        bearer("campaign-token"),
+        Some(json!({ "items": [format!("{unapproved}-0")] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+    let (status, out) = call(
+        app(),
+        "PUT",
+        &items_path,
+        HeaderMap::new(),
+        Some(json!({ "items": [format!("{approved}-0")] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{out}");
+    let (status, out) = call(
+        app(),
+        "PUT",
+        &items_path,
+        bearer("campaign-token"),
+        Some(json!({ "items": vec!["x".repeat(64); 400] })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "past the items body cap: {out}"
+    );
+    // A body the client stops sending is not one too large.
+    let cut_short = Body::from_stream(futures::stream::iter([
+        Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"{\"items\":[")),
+        Err(std::io::Error::other("the client went away")),
+    ]));
+    let mut req = Request::builder()
+        .method("PUT")
+        .uri(&items_path)
+        .header(header::CONTENT_TYPE, "application/json");
+    for (k, v) in bearer("campaign-token").iter() {
+        req = req.header(k, v);
+    }
+    let resp = app().oneshot(req.body(cut_short).unwrap()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "a body cut short");
+    let (status, out) = call(
+        app(),
+        "PUT",
+        &items_path,
+        bearer("campaign-token"),
+        Some(json!({ "nope": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+    let (status, out) = call(
+        admin(),
+        "PUT",
+        &format!("/admin/campaigns/{id}/items"),
+        bearer("campaign-token"),
+        Some(json!({ "items": [format!("{approved}-0")] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    let (_, out) = get(app(), &format!("/v1/campaigns/{id}")).await;
+    assert_eq!(
+        (
+            out["data"]["items"][0]["contractAddress"].as_str(),
+            out["data"]["items"][0]["itemId"].as_str()
+        ),
+        (Some(approved.as_str()), Some("0")),
         "{out}"
     );
 
@@ -867,7 +965,7 @@ fn item_order_json(signer: &str, contract: &str, item_id: &str) -> String {
         r#"{{ "signer": "{signer}", "signature": "0x00", "type": "public_item_order", "network": "MATIC", "chainId": 137,
              "checks": {{ "uses": 1, "expiration": 4102444800000, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
              "sent": [ {{"assetType": 4, "contractAddress": "{contract}", "itemId": "{item_id}", "extra": "0x"}} ],
-             "received": [ {{"assetType": 1, "contractAddress": "0x2222222222222222222222222222222222222222", "amount": "5000000000000000000", "extra": "0x", "beneficiary": "{signer}"}} ] }}"#
+             "received": [ {{"assetType": 1, "contractAddress": "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", "amount": "5000000000000000000", "extra": "0x", "beneficiary": "{signer}"}} ] }}"#
     )
 }
 
@@ -881,6 +979,164 @@ fn token_order_json(signer: &str, contract: &str, token_id: &str) -> String {
 }
 
 #[tokio::test]
+async fn with_the_marketplace_rollout_off_lists_bids_and_resale_orders_are_refused() {
+    let Some(state) = matic_state(None).await else {
+        return;
+    };
+    state.set_marketplace_features(false);
+    let app = || market_router(state.clone());
+
+    let (status, body) = call(
+        app(),
+        "POST",
+        "/v1/lists",
+        signed_headers("post", "/v1/lists", "{}", true).await,
+        Some(json!({ "name": format!("Off {}", &tag()[..6]), "private": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body.to_string().contains("dapps-shop-marketplace-features"),
+        "{body}"
+    );
+
+    // A resale order is the Marketplace's; a creator's own item order is the Shop's primary sale and is not refused
+    // for the rollout (it fails later, on its fake signature).
+    let meta = r#"{"signer":"dcl:marketplace","intent":"dcl:create-trade"}"#;
+    let contract = contract_of(&tag(), 6);
+    let resale: Value =
+        serde_json::from_str(&token_order_json(&sf::address(), &contract, "1")).unwrap();
+    let (status, body) = call(
+        app(),
+        "POST",
+        "/v1/trades",
+        signed_headers("post", "/v1/trades", meta, true).await,
+        Some(resale),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let primary: Value =
+        serde_json::from_str(&item_order_json(&sf::address(), &contract, "0")).unwrap();
+    let (status, body) = call(
+        app(),
+        "POST",
+        "/v1/trades",
+        signed_headers("post", "/v1/trades", meta, true).await,
+        Some(primary),
+    )
+    .await;
+    assert_ne!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // Saving to a named list is refused; the plain favorite (the default list) is not, and fails later on an item
+    // that is not in the mirror.
+    let item = format!("{contract}-0");
+    let picks = format!("/v1/picks/{item}");
+    let named = "00000000-0000-4000-8000-000000000001";
+    for body in [
+        json!({ "pickedFor": [named] }),
+        json!({ "unpickedFrom": [named] }),
+    ] {
+        let (status, answer) = call(
+            app(),
+            "POST",
+            &picks,
+            signed_headers("post", &picks, "{}", true).await,
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    }
+    let (status, body) = call(
+        app(),
+        "POST",
+        &picks,
+        signed_headers("post", &picks, "{}", true).await,
+        Some(json!({ "pickedFor": [lists::DEFAULT_LIST_ID] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // The caller's own Favorites row is the plain favorite too, by its real id.
+    let own = lists::get_or_create_default_list(&state.pool, &sf::address().to_lowercase())
+        .await
+        .unwrap();
+    let (status, body) = call(
+        app(),
+        "POST",
+        &picks,
+        signed_headers("post", &picks, "{}", true).await,
+        Some(json!({ "pickedFor": [own] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // The federation log takes no bid or resale order either: refused before the signature is read.
+    for path in [
+        "/v1/federation/bid",
+        "/v1/federation/bid/accept",
+        "/v1/federation/order",
+    ] {
+        let (status, body) = call(app(), "POST", path, HeaderMap::new(), Some(json!({}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
+    }
+
+    // On again, the same list is written.
+    state.set_marketplace_features(true);
+    let (status, body) = call(
+        app(),
+        "POST",
+        "/v1/lists",
+        signed_headers("post", "/v1/lists", "{}", true).await,
+        Some(json!({ "name": format!("On {}", &tag()[..6]), "private": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
+async fn the_marketplace_flag_reads_this_nodes_overrides_and_never_writes_the_shared_dapps_row() {
+    use crate::shared::feature_flags;
+    let Some(state) = matic_state(None).await else {
+        return;
+    };
+    let pool = state.pool.clone();
+    let key = "dapps-shop-marketplace-features";
+    let stored = || async {
+        sqlx::query_scalar::<_, Value>(
+            "SELECT document FROM explore_api.feature_flags WHERE app = 'dapps'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .unwrap()
+    };
+    let before = stored().await;
+    // A run that failed before its cleanup leaves the override behind: start from none.
+    feature_flags::clear_local_flag(&pool, "dapps", key)
+        .await
+        .unwrap();
+
+    // No service configured: only this node's overrides count, on top of an empty document.
+    feature_flags::set_local_flag(&pool, "dapps", key, true)
+        .await
+        .unwrap();
+    state.set_marketplace_features(false);
+    state.refresh_feature_flags().await.unwrap();
+    assert!(state.marketplace_features(), "the override opens it");
+    feature_flags::clear_local_flag(&pool, "dapps", key)
+        .await
+        .unwrap();
+    state.refresh_feature_flags().await.unwrap();
+    assert!(!state.marketplace_features(), "absent reads off");
+
+    assert_eq!(
+        stored().await,
+        before,
+        "only the shared publisher writes the dapps row"
+    );
+    state.set_marketplace_features(true);
+}
+
+#[tokio::test]
 async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana() {
     use alloy::signers::SignerSync;
     let Some(state) = matic_state(None).await else {
@@ -888,6 +1144,7 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
     };
     let pool = state.pool.clone();
     let _rows = MIRROR_STATE_LOCK.lock().await;
+    let _spot = crate::price::test_support::SNAPSHOTS.lock().await;
     let t = tag();
     let contract = contract_of(&t, 4);
     let creator = sf::address().to_lowercase();
@@ -896,7 +1153,6 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
 
     // Before the mirrors have a pass the answer is the envelope, not a refusal.
     sqlx::query("DELETE FROM shop.mirror_state WHERE mirror IN ('collections', 'items') AND network = 'matic'").execute(&pool).await.unwrap();
-    state.mirror_ready.clear();
     let (status, body) = call(
         app(),
         "POST",
@@ -908,7 +1164,6 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["source"], "collections-mirror");
     mark_mirrors_ready(&pool).await;
-    state.mirror_ready.clear();
     seed_item(&pool, &contract, "0", &creator).await;
     sqlx::query("INSERT INTO economy.price_snapshots (source, mana_usd, taken_at) VALUES ('coingecko', 0.25, timezone('UTC', now()) + interval '1 day')").execute(&pool).await.unwrap();
 
@@ -1111,71 +1366,22 @@ async fn a_store_without_an_entity_is_empty_and_its_stats_read_the_mirror() {
     let (status, _) = get(app(), "/v1/stores/not-an-address").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // The stats need both collections readers; one network alone is the envelope naming the other.
-    let (status, body) = get(app(), &format!("/v1/stores/{owner}/stats")).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert_eq!(body["source"], "collections-subgraph:ethereum");
+    // Both a single graph and two configured graphs leave unpublished
+    // sales unavailable. Published empty responses are covered by sale_routes.
     let both = super::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
-    let (status, body) = get(
-        market_router(both.clone()),
-        &format!("/v1/stores/{owner}/stats?from=1&to=2"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let d = &body["data"];
-    assert_eq!(
-        (
-            d["currency"].as_str(),
-            d["summary"]["total"].as_i64(),
-            d["collections"][0]["contractAddress"].as_str()
-        ),
-        (Some("MANA"), Some(0), Some(contract.as_str())),
-        "{d}"
-    );
-    assert_eq!(
-        (
-            d["collections"][0]["items"][0]["itemId"].as_str(),
-            d["collections"][0]["items"][0]["sold"].as_i64(),
-            d["collections"][0]["items"][0]["minted"].as_str()
-        ),
-        (Some("0"), Some(0), Some("10"))
-    );
-    let (status, _) = get(
-        market_router(both.clone()),
-        &format!("/v1/stores/{owner}/stats?from=5&to=1"),
-    )
-    .await;
+    for router in [app(), market_router(both)] {
+        for uri in [
+            format!("/v1/stores/{owner}/stats"),
+            format!("/v1/proceeds?seller={owner}"),
+            format!("/v1/proceeds/summary?seller={owner}"),
+        ] {
+            let (status, body) = get(router.clone(), &uri).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri} {body}");
+            assert_eq!(body["source"], "sales-index");
+        }
+    }
+    let (status, _) = get(app(), &format!("/v1/stores/{owner}/stats?from=5&to=1")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-
-    // Proceeds over readers with nothing: empty rows, zero totals, MANA settlement stated.
-    let (status, body) = get(
-        market_router(both.clone()),
-        &format!("/v1/proceeds?seller={owner}"),
-    )
-    .await;
-    assert_eq!(
-        (
-            status,
-            body["total"].as_i64(),
-            body["data"].as_array().map(Vec::len)
-        ),
-        (StatusCode::OK, Some(0), Some(0)),
-        "{body}"
-    );
-    let (status, body) = get(
-        market_router(both),
-        &format!("/v1/proceeds/summary?seller={owner}"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        (
-            body["data"]["netWei"].as_str(),
-            body["data"]["settlement"].as_str(),
-            body["data"]["treasuryRouting"].as_bool()
-        ),
-        (Some("0"), Some("mana"), Some(false))
-    );
     let (status, _) = get(app(), "/v1/proceeds").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "a seller is required");
 

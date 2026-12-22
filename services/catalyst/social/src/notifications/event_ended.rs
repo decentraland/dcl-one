@@ -1,7 +1,15 @@
-//! Native equivalent of EVENT_ENDED's community metric effects. Facts and
-//! contributions commit together. An activation cutoff excludes historical
-//! imports; each occurrence contributes once, including after schedule edits.
-//! This does not calculate partial ranking scores.
+//! Native equivalent of EVENT_ENDED (`Event/cron.ts:150-192`,
+//! `Notifications/index.ts:149-189`): the old service published one message
+//! per ended event with `totalAttendees` and the `communityId`, whose consumer
+//! kept the community event metrics. Here the message is the durable
+//! `social.event_ended_occurrences` row (key, attendees, community) and the
+//! metric contribution commits with it. The window is the same
+//! `(last run, now]` over occurrence ends; the attendee count is the current
+//! RSVPs (`getEventsEndingInRangeWithAttendeeCount`, `Event/model.ts:331-350`,
+//! counts `event_attendees`); local events only, a mirrored event's ending
+//! belongs to its origin. An activation cutoff excludes historical imports;
+//! each occurrence contributes once, including after schedule edits. This does
+//! not calculate partial ranking scores.
 
 use chrono::NaiveDateTime;
 use sqlx::PgPool;
@@ -51,10 +59,7 @@ struct Ended {
 }
 
 pub(super) async fn run_once(pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<u64> {
-    let mut tx = super::events::timed_transaction(pool).await?;
-    sqlx::query("SET LOCAL statement_timeout = '2s'")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = super::events::timed_transaction(pool, super::events::Budget::Scan).await?;
     let initialized = sqlx::query(
         "INSERT INTO social.event_ended_activation (activated_at) VALUES ($1) ON CONFLICT DO NOTHING",
     )
@@ -81,6 +86,19 @@ pub(super) async fn run_once(pool: &PgPool, now: NaiveDateTime) -> anyhow::Resul
         .bind(PAGE)
         .fetch_all(&mut *tx)
         .await?;
+    if rows.is_empty() {
+        tx.commit().await?;
+        return Ok(0);
+    }
+    for row in &rows {
+        // `Event/cron.ts:176-182`
+        tracing::info!(
+            event_id = %row.event_id,
+            total_attendees = row.attendees,
+            community_id = ?row.community_id,
+            "event ended"
+        );
+    }
     let event_ids: Vec<&str> = rows.iter().map(|row| row.event_id.as_str()).collect();
     let starts: Vec<NaiveDateTime> = rows.iter().map(|row| row.starts_at).collect();
     let ends: Vec<NaiveDateTime> = rows.iter().map(|row| row.ends_at).collect();
@@ -103,7 +121,7 @@ pub(super) async fn run_once(pool: &PgPool, now: NaiveDateTime) -> anyhow::Resul
     use sqlx::Row;
     let inserted: i64 = inserted.get(0);
     tx.commit().await?;
-    Ok(inserted as u64)
+    Ok(crate::casts::nonneg_u64(inserted))
 }
 
 #[cfg(test)]
@@ -228,7 +246,7 @@ mod tests {
         let mut settings = catalyst_explore::Settings::for_tests();
         settings.events_admin_token = Some("metric-fixture".into());
         settings.operator_writes_enabled = true;
-        let event_id = moderation::create_as(&pool, &body, owner, owner, &settings)
+        let event_id = moderation::create_as(&pool, &body, owner, owner, &settings, None)
             .await
             .unwrap();
         moderation::moderate(
@@ -318,7 +336,7 @@ mod tests {
             let mut settings = catalyst_explore::Settings::for_tests();
             settings.events_admin_token = Some("reschedule-fixture".into());
             settings.operator_writes_enabled = true;
-            let event_id = moderation::create_as(&pool, &body, owner, owner, &settings)
+            let event_id = moderation::create_as(&pool, &body, owner, owner, &settings, None)
                 .await
                 .unwrap();
             moderation::moderate(
@@ -432,7 +450,7 @@ mod tests {
         let mut settings = catalyst_explore::Settings::for_tests();
         settings.events_admin_token = Some("metric-fixture".into());
         settings.operator_writes_enabled = true;
-        let id = moderation::create_as(pool, &body, owner, owner, &settings)
+        let id = moderation::create_as(pool, &body, owner, owner, &settings, None)
             .await
             .unwrap();
         if approve {
@@ -526,14 +544,13 @@ mod tests {
             let start = now - Duration::days(pending_days) - Duration::minutes(30);
             let (id, community, state) = created_series_with_approval(&pool, start, false).await;
             assert_eq!(run_once(&pool, now).await.unwrap(), 0);
-            // An approval with a content field exercises store_locked; approval-only
-            // goes through moderate. Both use the same row-locked eligibility reset.
-            let patch = if pending_days == 0 {
-                json!({"approved":true,"name":"Approved live"})
-            } else {
-                json!({"approved":true})
-            };
-            edit_series(state, &id, patch).await;
+            // A content edit exercises store_locked, the approval goes through
+            // moderate; both use the same row-locked eligibility reset. The admin
+            // bearer takes them as separate bodies (`admin.ts:131-308`).
+            if pending_days == 0 {
+                edit_series(state.clone(), &id, json!({"name":"Approved live"})).await;
+            }
+            edit_series(state, &id, json!({"approved":true})).await;
             assert_eq!(run_once(&pool, now + Duration::hours(1)).await.unwrap(), 1);
             assert_eq!(run_once(&pool, now + Duration::hours(1)).await.unwrap(), 0);
             let recorded: chrono::NaiveDateTime = sqlx::query_scalar(
@@ -578,12 +595,10 @@ mod tests {
             sqlx::query("UPDATE explore.event SET raw=jsonb_set(raw,'{_metrics_schedule_after}',to_jsonb($2::text)) WHERE id=$1")
             .bind(&id).bind((now-Duration::days(4)).and_utc().to_rfc3339()).execute(&pool).await.unwrap();
             assert_eq!(run_once(&pool, now).await.unwrap(), 0);
-            let approval = if content_patch {
-                json!({"approved":true,"name":"Re-approved series"})
-            } else {
-                json!({"approved":true})
-            };
-            edit_series(state, &id, approval).await;
+            if content_patch {
+                edit_series(state.clone(), &id, json!({"name":"Re-approved series"})).await;
+            }
+            edit_series(state, &id, json!({"approved":true})).await;
             assert_eq!(run_once(&pool, now + Duration::hours(1)).await.unwrap(), 1);
             let count: i64 = sqlx::query_scalar(
                 "SELECT events_count FROM social.community_event_metrics WHERE community_id=$1",
@@ -615,18 +630,15 @@ mod tests {
         sqlx::query("UPDATE explore.event SET raw=jsonb_set(raw,'{_metrics_schedule_after}',to_jsonb($2::text)) WHERE id=$1")
             .bind(&id).bind((start-Duration::days(1)).and_utc().to_rfc3339()).execute(&pool).await.unwrap();
         assert_eq!(run_once(&pool, now).await.unwrap(), 1);
+        edit_series(state.clone(), &id, json!({"approved":false})).await;
         edit_series(
             state.clone(),
             &id,
-            json!({"start_at":(now-Duration::minutes(30)).and_utc().to_rfc3339(),"approved":false}),
+            json!({"start_at":(now-Duration::minutes(30)).and_utc().to_rfc3339()}),
         )
         .await;
-        edit_series(
-            state,
-            &id,
-            json!({"approved":true,"name":"Reviewed moved series"}),
-        )
-        .await;
+        edit_series(state.clone(), &id, json!({"name":"Reviewed moved series"})).await;
+        edit_series(state, &id, json!({"approved":true})).await;
         assert_eq!(run_once(&pool, now + Duration::hours(1)).await.unwrap(), 0);
         let count: i64 = sqlx::query_scalar(
             "SELECT events_count FROM social.community_event_metrics WHERE community_id=$1",
@@ -679,17 +691,25 @@ mod tests {
 
     #[tokio::test]
     async fn metric_query_prefilters_expired_series_and_counts_attendance_only_after_page_limit() {
-        let _guard = TEST_LOCK.lock().await;
-        let Some(pool) = crate::db::scratch::pool(6).await else {
+        // The plan depends on every row in explore.event, so no other test's
+        // events may share its table.
+        let Some(database) = crate::db::scratch::OwnedDatabase::new(
+            "endedplan",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
             return;
         };
+        let pool = database.pool.clone();
         let prefix = Uuid::new_v4().to_string();
         let now = chrono::Utc::now().naive_utc();
         let since = now - Duration::days(30);
         sqlx::query("INSERT INTO explore.event(id,name,approved,origin,finish_at,duration_ms,raw) \
             SELECT $1||'-old-'||n,'Expired series',true,'local',$2-interval '60 days',60000, \
             jsonb_build_object('start_at',$2-interval '60 days','recurrent_dates', \
-                (SELECT jsonb_agg(to_char($2-interval '60 days','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')) FROM generate_series(1,100))) \
+                (SELECT jsonb_agg(to_char($2-interval '60 days','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')) FROM generate_series(1,2))) \
             FROM generate_series(1,10000) n")
             .bind(&prefix).bind(now).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO explore.event(id,name,approved,origin,finish_at,duration_ms,raw) \
@@ -737,11 +757,7 @@ mod tests {
         let mut attendee_loops = Vec::new();
         let mut indexes = Vec::new();
         inspect(&plan, &mut attendee_loops, &mut indexes);
-        sqlx::query("DELETE FROM explore.event WHERE id LIKE $1")
-            .bind(format!("{prefix}-%"))
-            .execute(&pool)
-            .await
-            .unwrap();
+        database.drop().await;
         assert!(!attendee_loops.is_empty());
         assert!(attendee_loops.iter().all(|loops| *loops <= PAGE as u64));
         assert!(
@@ -750,6 +766,11 @@ mod tests {
                 .any(|index| index == "event_notifications_live_idx"),
             "the prepared scan must prefilter expired series with the finish index: {indexes:?}"
         );
+    }
+
+    fn lock_timed_out(error: &anyhow::Error) -> bool {
+        matches!(error.downcast_ref::<sqlx::Error>(), Some(sqlx::Error::Database(db))
+            if db.code().as_deref() == Some("55P03"))
     }
 
     #[tokio::test]
@@ -776,7 +797,22 @@ mod tests {
         }
         let end = now + Duration::hours(1);
         let (one, two) = tokio::join!(run_once(&pool, end), run_once(&pool, end));
-        assert_eq!(one.unwrap() + two.unwrap(), 101);
+        // The activation row serializes scans. The scan that waits for the row
+        // records the last ending. If the first scan holds the row for longer
+        // than the lock timeout, the waiting scan records nothing and the next
+        // scan records that ending.
+        let mut recorded = Vec::new();
+        for scan in [one, two] {
+            match scan {
+                Ok(count) => recorded.push(count),
+                Err(error) => assert!(lock_timed_out(&error), "{error:#}"),
+            }
+        }
+        if recorded.len() == 1 {
+            recorded.push(run_once(&pool, end).await.unwrap());
+        }
+        recorded.sort_unstable();
+        assert_eq!(recorded, [1, PAGE as u64]);
         assert_eq!(run_once(&pool, end).await.unwrap(), 0);
         let facts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM social.event_ended_occurrences WHERE community_id IS NULL",

@@ -105,6 +105,53 @@ fn hex_bytes(data: &[u8]) -> String {
     format!("0x{}", hex::encode(data))
 }
 
+/// Why a chain's endpoint is not used: it answers for another chain, or it
+/// cannot say which chain it serves. Either way nothing is read, prepared or
+/// confirmed through it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EndpointRefusal {
+    #[error("the JSON-RPC endpoint for chain {expected} serves chain {served}")]
+    WrongChain { expected: u64, served: u64 },
+    #[error("the JSON-RPC endpoint for chain {expected} did not say which chain it serves: {why}")]
+    Unknown { expected: u64, why: String },
+}
+
+/// The chain each endpoint was seen to serve. Only a match is remembered, so
+/// a refused or unreachable endpoint is asked again on the next use.
+fn verified_endpoints() -> &'static parking_lot::Mutex<std::collections::HashMap<String, u64>> {
+    static VERIFIED: std::sync::OnceLock<
+        parking_lot::Mutex<std::collections::HashMap<String, u64>>,
+    > = std::sync::OnceLock::new();
+    VERIFIED.get_or_init(Default::default)
+}
+
+/// A reader over `url` once `eth_chainId` there is `expected`: the book's
+/// chain is what an address in it means, so an endpoint of another chain
+/// would quote, prepare or confirm against the wrong contracts.
+pub async fn verified_reader(
+    http: Outbound,
+    url: &str,
+    expected: u64,
+) -> Result<Reader, EndpointRefusal> {
+    let reader = Reader::new(http, url);
+    let known = verified_endpoints().lock().get(url).copied();
+    if known == Some(expected) {
+        return Ok(reader);
+    }
+    let served = reader
+        .chain_id()
+        .await
+        .map_err(|e| EndpointRefusal::Unknown {
+            expected,
+            why: e.to_string(),
+        })?;
+    if served != expected {
+        return Err(EndpointRefusal::WrongChain { expected, served });
+    }
+    verified_endpoints().lock().insert(url.to_string(), served);
+    Ok(reader)
+}
+
 impl Reader {
     pub fn new(http: Outbound, url: &str) -> Self {
         Self {
@@ -239,6 +286,15 @@ impl Reader {
         )?)
     }
 
+    /// Whether `address` holds contract code now (a contract wallet, not an EOA).
+    pub async fn has_code(&self, address: Address) -> Result<bool, ReadError> {
+        let code = self
+            .rpc
+            .call_hex("eth_getCode", json!([format!("{address:#x}"), "latest"]))
+            .await?;
+        Ok(!code.trim_start_matches("0x").is_empty())
+    }
+
     pub async fn chain_id(&self) -> Result<u64, ReadError> {
         Ok(parse_quantity_u64(
             &self.rpc.call_hex("eth_chainId", json!([])).await?,
@@ -295,6 +351,42 @@ impl Reader {
                 })
                 .collect(),
         }))
+    }
+
+    /// The calldata `tx_hash` was sent with, `None` when the node does not
+    /// know the transaction.
+    pub async fn transaction_input(&self, tx_hash: &str) -> Result<Option<Vec<u8>>, ReadError> {
+        Ok(self
+            .transaction_sender(tx_hash)
+            .await?
+            .map(|(_, input)| input))
+    }
+
+    /// The sender and calldata of `tx_hash`, `None` when the node does not
+    /// know the transaction (pending ones included).
+    pub async fn transaction_sender(
+        &self,
+        tx_hash: &str,
+    ) -> Result<Option<(Address, Vec<u8>)>, ReadError> {
+        let value = self
+            .rpc
+            .call("eth_getTransactionByHash", json!([tx_hash]))
+            .await?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        let from = value
+            .get("from")
+            .and_then(Value::as_str)
+            .and_then(|f| f.parse::<Address>().ok())
+            .ok_or_else(|| ReadError::Decode("transaction sender".into()))?;
+        let input = value
+            .get("input")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ReadError::Decode("transaction input".into()))?;
+        hex::decode(input.trim_start_matches("0x"))
+            .map(|input| Some((from, input)))
+            .map_err(|e| ReadError::Decode(format!("transaction input: {e}")))
     }
 
     /// A raw JSON-RPC call (the tests drive anvil with it).

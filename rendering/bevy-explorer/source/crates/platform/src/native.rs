@@ -1,13 +1,7 @@
+use crate::CameraLook;
 use async_tungstenite::{async_std::ConnectStream, WebSocketStream};
 use bevy::{
-    core_pipeline::{
-        bloom::Bloom,
-        prepass::{DepthPrepass, NormalPrepass},
-        tonemapping::{DebandDither, Tonemapping},
-    },
-    ecs::bundle::Bundle,
-    pbr::ShadowFilteringMethod,
-    render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection},
+    core_pipeline::tonemapping::DebandDither, ecs::bundle::Bundle, pbr::ShadowFilteringMethod,
 };
 use futures_util::{
     sink::SinkExt,
@@ -16,6 +10,8 @@ use futures_util::{
 };
 use serde::Serialize;
 pub use tungstenite::client::IntoClientRequest;
+
+pub(crate) use crate::devtools::Trace;
 
 pub mod deeplink;
 mod dm_history;
@@ -84,7 +80,23 @@ pub fn compat<F>(f: F) -> async_compat::Compat<F> {
 }
 
 pub fn project_directories() -> Option<directories::ProjectDirs> {
-    directories::ProjectDirs::from("org", "decentraland", "BevyExplorer")
+    project_directories_for(std::env::var_os("DCL_PROFILE_DIR"))
+}
+
+fn project_directories_for(
+    profile: Option<std::ffi::OsString>,
+) -> Option<directories::ProjectDirs> {
+    match profile {
+        Some(profile) => {
+            let profile = std::path::PathBuf::from(profile);
+            assert!(
+                profile.is_absolute(),
+                "DCL_PROFILE_DIR must be an absolute path"
+            );
+            directories::ProjectDirs::from_path(profile)
+        }
+        None => directories::ProjectDirs::from("org", "decentraland", "BevyExplorer"),
+    }
 }
 
 /// Writes the config file, whole or not at all: a failure is logged, and the file keeps what it
@@ -102,12 +114,35 @@ pub fn write_config_file<T: Serialize>(config: &T) {
             return;
         }
     }
-    if let Err(e) = write_atomically(
-        &config_file,
-        serde_json::to_string(config).unwrap().as_bytes(),
-    ) {
+    let json = match serde_json::to_string(config) {
+        Ok(json) => json,
+        Err(e) => {
+            bevy::log::error!("can't serialize {}: {e}", config_file.display());
+            return;
+        }
+    };
+    if let Err(e) = write_atomically(&config_file, json.as_bytes()) {
         bevy::log::error!("can't write {}: {e}", config_file.display());
     }
+}
+
+mod client_logins;
+
+fn login_queue_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+pub async fn client_logins_read() -> Result<String, String> {
+    let dirs = project_directories().ok_or("no config directory")?;
+    client_logins::read(dirs.config_dir(), login_queue_now())
+}
+
+pub async fn client_logins_write(json: String) -> Result<String, String> {
+    let dirs = project_directories().ok_or("no config directory")?;
+    client_logins::write(dirs.config_dir(), &json, login_queue_now())
 }
 
 /// `bytes` to `path` through a temporary file beside it that is renamed over it, so a reader (or
@@ -193,38 +228,17 @@ pub fn system_language() -> Option<String> {
     sys_locale::get_locale()
 }
 
+/// A camera's components for the explorer's look: [`CameraLook`], and the components it sets
+/// with its values, for cameras that nothing composes.
 pub fn default_camera_components() -> impl Bundle {
+    let look = CameraLook::default();
     (
-        Tonemapping::AcesFitted,
+        look.tonemapping,
         DebandDither::Enabled,
-        ColorGrading {
-            // ACES tonemapping with slightly deepened midtones; tune live with
-            // /tonemap /exposure /gamma /saturation
-            global: ColorGradingGlobal {
-                exposure: 0.0,
-                ..Default::default()
-            },
-            shadows: ColorGradingSection {
-                gamma: 0.9,
-                ..Default::default()
-            },
-            midtones: ColorGradingSection {
-                gamma: 0.9,
-                ..Default::default()
-            },
-            highlights: ColorGradingSection {
-                gamma: 0.9,
-                ..Default::default()
-            },
-        },
-        Bloom {
-            // tune live with /bloom
-            intensity: 0.15,
-            ..Bloom::OLD_SCHOOL
-        },
+        look.grading.clone(),
+        look.bloom.clone().unwrap_or_default(),
         ShadowFilteringMethod::Gaussian,
-        DepthPrepass,
-        NormalPrepass,
+        look,
     )
 }
 
@@ -289,6 +303,33 @@ pub async fn write_scene_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_isolated_profile_contains_every_persistent_directory() {
+        let profile = std::env::temp_dir().join("isolated_explorer_profile");
+        let dirs = project_directories_for(Some(profile.clone().into_os_string())).unwrap();
+        // Windows keeps each kind in its own subdirectory (`<profile>\config`, `<profile>\data`);
+        // every platform keeps them all inside the profile.
+        for dir in [
+            dirs.config_dir(),
+            dirs.cache_dir(),
+            dirs.data_dir(),
+            dirs.data_local_dir(),
+        ] {
+            assert!(
+                dir.starts_with(&profile),
+                "{} is outside {}",
+                dir.display(),
+                profile.display()
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "DCL_PROFILE_DIR must be an absolute path")]
+    fn a_relative_profile_never_falls_back_to_personal_data() {
+        project_directories_for(Some("relative-profile".into()));
+    }
 
     fn directory(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("platform_{name}_{}", std::process::id()));

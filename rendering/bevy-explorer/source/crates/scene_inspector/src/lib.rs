@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use bevy::prelude::*;
 use common::sets::SceneSets;
 use dcl_component::ComponentNameRegistry;
@@ -5,15 +7,19 @@ use scene_runner::update_scene::raycast_result::SuperUserRaycastScene;
 
 mod active_scene;
 mod asset_commands;
+mod capture;
 mod manual_registry;
 mod mobile_ui;
 mod panel;
+mod profile;
 mod read_commands;
 mod screen_position;
 pub mod snapshot;
 mod write_commands;
 
-pub use active_scene::ActiveInspectionScene;
+pub use active_scene::{ActiveInspectionScene, SceneResolver};
+pub use capture::WorldOnlyCapture;
+pub use read_commands::parse_entity_id;
 pub use snapshot::PendingSnapshotRequests;
 
 pub struct SceneInspectorPlugin;
@@ -25,13 +31,15 @@ impl Plugin for SceneInspectorPlugin {
         app.init_resource::<PendingSnapshotRequests>();
         app.init_resource::<snapshot::PendingEntityAllocations>();
 
-        manual_registry::register_engine_components(app);
+        app.add_plugins(manual_registry::EngineComponentsPlugin);
 
-        read_commands::add_read_commands(app);
-        panel::register(app);
-        write_commands::add_write_commands(app);
-        asset_commands::add_asset_commands(app);
-        mobile_ui::add_mobile_ui_command(app);
+        app.add_plugins(read_commands::ReadCommandsPlugin);
+        app.add_plugins(capture::CapturePlugin);
+        app.add_plugins(panel::SceneInspectorPanelPlugin);
+        app.add_plugins(profile::SceneProfilePlugin);
+        app.add_plugins(write_commands::WriteCommandsPlugin);
+        app.add_plugins(asset_commands::AssetCommandsPlugin);
+        app.add_plugins(mobile_ui::MobileUiCommandPlugin);
 
         // after the scene loop so replies are handled the frame they arrive, and before pruning
         // so a reply that raced a scene breaking is still delivered
@@ -40,7 +48,9 @@ impl Plugin for SceneInspectorPlugin {
             (
                 snapshot::handle_snapshot_events,
                 snapshot::handle_entity_allocated_events,
+                profile::handle_profile_events,
                 snapshot::prune_dead_scene_requests,
+                profile::prune_dead_scene_profiles,
             )
                 .chain()
                 .in_set(SceneSets::PostLoop),

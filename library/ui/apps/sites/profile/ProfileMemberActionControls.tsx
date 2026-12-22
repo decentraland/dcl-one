@@ -1,0 +1,171 @@
+import type { ReactNode, RefObject } from 'react'
+import { Button, FriendCTA, Toast, useMediaQuery, type FriendCTAStatus } from '../../../index'
+import { GeneralCheck, MenusBlock } from '../../../foundations/icons'
+
+import styles from './ProfileMemberActionControls.module.css'
+import { ProfileShareMenu, type MoreAction } from './ProfileMoreActions'
+
+type Friendship =
+  'none' | 'request_sent' | 'request_received' | 'friends' | 'blocked' | 'blocked_by'
+type FriendshipAction = 'request' | 'cancel' | 'accept' | 'reject' | 'remove'
+export type MemberActionNotice = { kind: 'status' | 'error'; text: string }
+
+const ICON = { size: 18, 'aria-hidden': true } as const
+
+type ProfileMemberActionProps = {
+  signedIn: boolean
+  state?: Friendship
+  friendshipFailed: boolean
+  blockingFailed: boolean
+  blockListReady: boolean
+  retrying: boolean
+  mutualFriends?: ReactNode
+  moreActionsRef?: RefObject<HTMLButtonElement | null>
+  pendingAction?: FriendshipAction
+  blockingPending: boolean
+  shareUrl: string
+  notice: MemberActionNotice | null
+  retry: () => void
+  act: (action: FriendshipAction) => void
+  setBlock: (next: boolean) => void
+  onSignIn: () => void
+  onDismissNotice: () => void
+}
+
+export function ProfileMemberActionControls({
+  signedIn,
+  state,
+  friendshipFailed,
+  blockingFailed,
+  blockListReady,
+  retrying,
+  mutualFriends,
+  moreActionsRef,
+  pendingAction,
+  blockingPending,
+  shareUrl,
+  notice,
+  retry,
+  act,
+  setBlock,
+  onSignIn,
+  onDismissNotice
+}: ProfileMemberActionProps) {
+  const viewport = useMediaQuery('(max-width: 767px)') ? 'mobile' : 'desktop'
+  const blocked = state === 'blocked'
+  const busy = pendingAction !== undefined || blockingPending
+  const tryAgain = (
+    <Button variant="secondary" size="md" loading={retrying} onClick={retry}>
+      Try again
+    </Button>
+  )
+
+  /** Whether this friendship write is the one in progress; no second write starts meanwhile. */
+  const running = (run: FriendshipAction) => pendingAction === run
+  const cta = (status: FriendCTAStatus, run: FriendshipAction, name?: string) => (
+    <FriendCTA
+      viewport={viewport}
+      status={status}
+      aria-label={name}
+      loading={running(run)}
+      disabled={busy && !running(run)}
+      onClick={() => act(run)}
+    />
+  )
+
+  let friend: ReactNode
+  if (!signedIn) {
+    friend = <FriendCTA viewport={viewport} status="add" onClick={onSignIn} />
+  } else if (state === undefined) {
+    friend = friendshipFailed ? (
+      <>
+        <span className={styles.label}>Friendship unavailable</span>
+        {tryAgain}
+      </>
+    ) : (
+      <FriendCTA viewport={viewport} status="add" loading aria-label="Loading friendship" />
+    )
+  } else if (state === 'request_sent') {
+    friend = cta('sent', 'cancel')
+  } else if (state === 'request_received') {
+    friend = (
+      <>
+        {/* The design system's friendship button has no Accept state. */}
+        <Button
+          size="md"
+          leadingIcon={<GeneralCheck {...ICON} />}
+          aria-label="Accept friend request"
+          loading={running('accept')}
+          disabled={busy && !running('accept')}
+          onClick={() => act('accept')}
+        >
+          Accept
+        </Button>
+        {cta('reject', 'reject', 'Reject friend request')}
+      </>
+    )
+  } else if (state === 'friends') {
+    friend = cta('friend', 'remove')
+  } else if (state === 'blocked') {
+    // Unblock is the action of the blocked state; without the block lists it cannot run.
+    friend = (
+      <FriendCTA
+        viewport={viewport}
+        status="blocked"
+        loading={blockingPending}
+        disabled={pendingAction !== undefined || !blockListReady}
+        onClick={() => setBlock(false)}
+      />
+    )
+  } else if (state === 'blocked_by') {
+    // A member who blocked the visitor takes no friend request.
+    friend = null
+  } else {
+    friend = cta('add', 'request')
+  }
+
+  /** The menu's items. Without the block lists it cannot say Block or Unblock; a signed-out visitor has no block. */
+  const more: MoreAction[] = [
+    ...(signedIn && !blockingFailed
+      ? [
+          {
+            label: blocked ? 'Unblock user' : 'Block user',
+            icon: <MenusBlock {...ICON} />,
+            danger: !blocked,
+            disabled: busy || !blockListReady,
+            onSelect: () => setBlock(!blocked)
+          }
+        ]
+      : [])
+  ]
+
+  return (
+    <div className={styles.root}>
+      <div className={styles.controls}>
+        {blocked || state === 'blocked_by' ? null : mutualFriends}
+        {friend}
+        {/* One Try again serves both failed reads. */}
+        {signedIn && blockingFailed && !friendshipFailed ? (
+          <>
+            <span className={styles.label}>Block unavailable</span>
+            {tryAgain}
+          </>
+        ) : null}
+        {/* Figma's order: Share profile, then the destructive Block user. */}
+        <ProfileShareMenu
+          href={shareUrl}
+          more={more}
+          onShare={onDismissNotice}
+          triggerRef={moreActionsRef}
+        />
+      </div>
+      {/* The status region stays mounted, so a screen reader hears each result. An alert is announced when it appears, and stays until it is closed. */}
+      <Toast onClose={onDismissNotice}>{notice?.kind === 'status' ? notice.text : null}</Toast>
+      {notice?.kind === 'error' ? (
+        <Toast role="alert" variant="error" duration={0} closeButton onClose={onDismissNotice}>
+          {notice.text}
+        </Toast>
+      ) : null}
+    </div>
+  )
+}

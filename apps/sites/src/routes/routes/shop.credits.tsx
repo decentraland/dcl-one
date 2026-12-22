@@ -1,6 +1,6 @@
 import { redirect } from "react-router";
 
-import Page from "@ui/shop/pages/Credits";
+import Page from "@/features/shop/credits/CreditsPage";
 
 import { shopLoader } from "../shop/loader.server";
 import { ShopPage, shopClientLoader, shopHeaders, shopMeta } from "../shop/page";
@@ -12,10 +12,10 @@ function iapRedirect(url: URL): string | null {
   return url.searchParams.get("view") === "mobile-iap" ? `/shop/overview${url.search}` : null;
 }
 
-export async function loader({ request, params }: Route.LoaderArgs) {
+export async function loader({ request, params, context }: Route.LoaderArgs) {
   const iap = iapRedirect(new URL(request.url));
   if (iap) throw redirect(iap);
-  return shopLoader("credits", request, params);
+  return shopLoader("credits", request, params, context);
 }
 
 export async function clientLoader({ request }: Route.ClientLoaderArgs) {
@@ -27,9 +27,9 @@ export async function clientLoader({ request }: Route.ClientLoaderArgs) {
 export const meta = shopMeta("credits");
 export const headers = shopHeaders;
 
-export default function ShopCreditsRoute({ loaderData }: Route.ComponentProps) {
+export default function ShopCreditsRoute() {
   return (
-    <ShopPage data={loaderData}>
+    <ShopPage>
       <Page />
     </ShopPage>
   );

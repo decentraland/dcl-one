@@ -2,7 +2,7 @@
 //! be in flight, each paged and deadline bounded. No task/recipient queue per frame.
 use super::State;
 use super::context::ConnectivityCursor;
-use crate::comms::topology::TOPOLOGY_RECEIPT_TTL;
+use crate::comms::topology::STATUS_DELIVERY_DEADLINE;
 use crate::comms::topology::Topology;
 use crate::jobs::Jobs;
 use futures::{StreamExt, stream};
@@ -15,6 +15,9 @@ impl State {
     /// Called unconditionally for social replicas, separately from primary socket assignment.
     pub fn start_topology(self: &Arc<Self>, jobs: &Jobs, topology: Arc<Topology>) {
         let state = self.clone();
+        if let Some(communities) = self.ctx.communities() {
+            communities.set_topology(topology.clone());
+        }
         self.ctx.set_topology(topology);
         jobs.spawn("social-pulse-topology", move |job| async move {
             tokio::select! {
@@ -54,6 +57,7 @@ where
     Fut: std::future::Future<Output = (ConnectivityCursor, bool)>,
 {
     let mut changes = topology.changes();
+    let mut retry = std::time::Duration::from_millis(250);
     // May have reached a subset of recipients before supersession/error. Remember it
     // conservatively until an offline fan-out completes; never lose an owed offline.
     let mut announced = BTreeSet::<String>::new();
@@ -80,13 +84,15 @@ where
         } else {
             offline
         };
+        let (generation, expiry) = (snapshot.generation, snapshot.expires_at());
+        // Hold no snapshot across waits: it is a copy, and the next loop takes a fresh one.
+        drop(snapshot);
         if batch.is_empty() {
-            let expiry = snapshot.received_at.map(|at| at + TOPOLOGY_RECEIPT_TTL);
             tokio::select! {
                 result = changes.changed() => { if result.is_err() { return; } }
                 _ = async { match expiry {
-                    Some(at) if at > tokio::time::Instant::now() => tokio::time::sleep_until(at).await,
-                    _ => std::future::pending::<()>().await,
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending::<()>().await,
                 }} => {}
             }
             continue;
@@ -96,7 +102,6 @@ where
         }
         // Both statuses may have reached only some recipients before supersession.
         incomplete.extend(batch.iter().cloned());
-        let generation = snapshot.generation;
         let mut results = stream::iter(batch.into_iter().map(|wallet| {
             let mut cursor = progress.remove(&wallet).unwrap_or_default();
             if cursor.online != Some(online) {
@@ -107,7 +112,7 @@ where
             }
             let operation = fan(wallet.clone(), online, generation, cursor.clone());
             async move {
-                let outcome = tokio::time::timeout(TOPOLOGY_RECEIPT_TTL, operation).await;
+                let outcome = tokio::time::timeout(STATUS_DELIVERY_DEADLINE, operation).await;
                 let (cursor, completed) = outcome.unwrap_or((cursor, false));
                 (wallet, cursor, completed)
             }
@@ -133,8 +138,13 @@ where
             // one watch slot, and effective predicates still expire independently.
             tokio::select! {
                 _ = changes.changed() => {}
-                _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
+                _ = tokio::time::sleep(retry) => {}
             }
+            retry = retry
+                .saturating_mul(2)
+                .min(std::time::Duration::from_secs(5));
+        } else {
+            retry = std::time::Duration::from_millis(250);
         }
     }
 }
@@ -142,23 +152,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::comms::protocol::pulse::decentraland::kernel::comms::v3::{
-        IslandData, IslandStatusMessage,
-    };
-    use prost::Message;
     use std::sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
     };
 
-    fn frame(wallets: &[String]) -> Vec<u8> {
-        IslandStatusMessage {
-            data: vec![IslandData {
-                peers: wallets.to_vec(),
-                ..Default::default()
-            }],
-        }
-        .encode_to_vec()
+    /// Exactly `wallets` are the population's members now.
+    fn present(topology: &Topology, wallets: &[String]) {
+        topology.set_members_for_tests(wallets.iter().map(String::as_str));
     }
     async fn settle() {
         for _ in 0..40 {
@@ -168,7 +169,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn partial_offline_then_reappearance_replays_online_to_every_recipient() {
-        let topology = Arc::new(Topology::default());
+        let topology = Arc::new(Topology::on_tokio_clock_for_tests());
         let wallet = format!("0x{:040x}", 7);
         let recipients = Arc::new(Mutex::new([false, false]));
         let partial = Arc::new(tokio::sync::Notify::new());
@@ -202,20 +203,20 @@ mod tests {
                 .await;
             })
         };
-        topology.receive(&frame(&[wallet.clone()])).unwrap();
+        present(&topology, std::slice::from_ref(&wallet));
         settle().await;
         assert_eq!(*recipients.lock().unwrap(), [true, true]);
-        topology.receive(&[]).unwrap();
+        present(&topology, &[]);
         partial.notified().await;
         assert_eq!(*recipients.lock().unwrap(), [false, true]);
-        topology.receive(&frame(&[wallet.clone()])).unwrap();
+        present(&topology, std::slice::from_ref(&wallet));
         resume.notify_one();
         settle().await;
         tokio::time::advance(std::time::Duration::from_millis(250)).await;
         settle().await;
         assert_eq!(*recipients.lock().unwrap(), [true, true]);
         assert_eq!(online_rounds.load(Ordering::SeqCst), 2);
-        topology.receive(&frame(&[wallet])).unwrap();
+        present(&topology, &[wallet]);
         settle().await;
         assert_eq!(online_rounds.load(Ordering::SeqCst), 2);
         task.abort();
@@ -223,7 +224,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn bounded_page_progress_survives_retry_rounds_without_restarting_first_page() {
-        let topology = Arc::new(Topology::default());
+        let topology = Arc::new(Topology::on_tokio_clock_for_tests());
         let pages = Arc::new(Mutex::new(Vec::new()));
         let task = {
             let topology = topology.clone();
@@ -241,9 +242,7 @@ mod tests {
                 .await;
             })
         };
-        topology
-            .receive(&frame(&[format!("0x{:040x}", 7)]))
-            .unwrap();
+        present(&topology, &[format!("0x{:040x}", 7)]);
         settle().await;
         for _ in 0..4 {
             tokio::time::advance(std::time::Duration::from_millis(250)).await;
@@ -254,8 +253,9 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn no_notifications_for_unchanged_frames_and_omission_and_expiry_diff_once() {
-        let topology = Arc::new(Topology::default());
+    async fn an_unchanged_checkpoint_announces_nothing_a_leaver_goes_offline_and_a_silent_stream_holds_the_state()
+     {
+        let topology = Arc::new(Topology::on_tokio_clock_for_tests());
         let wallet = format!("0x{:040x}", 1);
         let events = Arc::new(Mutex::new(Vec::new()));
         let task = {
@@ -272,12 +272,12 @@ mod tests {
                 .await;
             })
         };
-        topology.receive(&frame(&[wallet.clone()])).unwrap();
+        present(&topology, std::slice::from_ref(&wallet));
         settle().await;
-        topology.receive(&frame(&[wallet.clone()])).unwrap();
+        present(&topology, std::slice::from_ref(&wallet));
         settle().await;
         assert_eq!(events.lock().unwrap().len(), 1);
-        topology.receive(&[]).unwrap();
+        present(&topology, &[]);
         settle().await;
         assert_eq!(
             events
@@ -288,9 +288,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![true, false]
         );
-        topology.receive(&frame(&[wallet])).unwrap();
+        present(&topology, &[wallet]);
         settle().await;
-        tokio::time::advance(TOPOLOGY_RECEIPT_TTL).await;
+        // The stream going silent holds the last state: nothing is announced.
+        tokio::time::advance(
+            crate::comms::population::STALE_WITHIN + std::time::Duration::from_secs(1),
+        )
+        .await;
         settle().await;
         assert_eq!(
             events
@@ -299,17 +303,14 @@ mod tests {
                 .iter()
                 .map(|(_, status, _)| *status)
                 .collect::<Vec<_>>(),
-            vec![true, false, true, false]
+            vec![true, false, true]
         );
-        tokio::time::advance(TOPOLOGY_RECEIPT_TTL).await;
-        settle().await;
-        assert_eq!(events.lock().unwrap().len(), 4);
         task.abort();
     }
 
     #[tokio::test(start_paused = true)]
     async fn stalled_fanout_is_bounded_and_latest_generation_converges() {
-        let topology = Arc::new(Topology::default());
+        let topology = Arc::new(Topology::on_tokio_clock_for_tests());
         let active = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
         let delivered = Arc::new(Mutex::new(Vec::new()));
@@ -348,15 +349,15 @@ mod tests {
             })
         };
         let wallets: Vec<_> = (0..12).map(|n| format!("0x{n:040x}")).collect();
-        topology.receive(&frame(&wallets)).unwrap();
+        present(&topology, &wallets);
         settle().await;
         assert_eq!(active.load(Ordering::SeqCst), 4);
         // Many newer complete snapshots coalesce while the same four operations stall.
         for n in 12..100 {
-            topology.receive(&frame(&[format!("0x{n:040x}")])).unwrap();
+            present(&topology, &[format!("0x{n:040x}")]);
         }
-        topology.receive(&[]).unwrap();
-        tokio::time::advance(TOPOLOGY_RECEIPT_TTL).await;
+        present(&topology, &[]);
+        tokio::time::advance(STATUS_DELIVERY_DEADLINE).await;
         settle().await;
         tokio::time::advance(std::time::Duration::from_millis(250)).await;
         settle().await;
@@ -364,6 +365,83 @@ mod tests {
         assert_eq!(peak.load(Ordering::SeqCst), 4);
         assert!(delivered.lock().unwrap().iter().all(|(_, online)| !online));
         assert!(topology.snapshot().wallets.is_empty());
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_outage_notifies_nobody_until_the_five_minute_cutoff() {
+        let topology = Arc::new(Topology::on_tokio_clock_for_tests());
+        let wallet = format!("0x{:040x}", 9);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let task = {
+            let topology = topology.clone();
+            let events = events.clone();
+            tokio::spawn(async move {
+                run_notifications(&topology, |_, online, _, cursor| {
+                    let events = events.clone();
+                    async move {
+                        events.lock().unwrap().push(online);
+                        (cursor, true)
+                    }
+                })
+                .await;
+            })
+        };
+        present(&topology, std::slice::from_ref(&wallet));
+        settle().await;
+        assert_eq!(*events.lock().unwrap(), [true]);
+        // Silent past the stale window, inside the hold: nobody is flipped.
+        let silent = crate::comms::population::STALE_WITHIN;
+        tokio::time::advance(silent + crate::comms::topology::UNAVAILABLE_HOLD / 2).await;
+        settle().await;
+        assert_eq!(*events.lock().unwrap(), [true], "the last state stands");
+        // The stream returns with the same member: nothing to announce.
+        present(&topology, std::slice::from_ref(&wallet));
+        settle().await;
+        assert_eq!(*events.lock().unwrap(), [true], "no flapping");
+        // Silent past the hold: too old to call anyone online.
+        tokio::time::advance(
+            silent + crate::comms::topology::UNAVAILABLE_HOLD + std::time::Duration::from_secs(1),
+        )
+        .await;
+        settle().await;
+        assert_eq!(*events.lock().unwrap(), [true, false]);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pulse_restart_flips_nobody_inside_the_grace_window() {
+        let topology = Arc::new(Topology::on_tokio_clock_for_tests());
+        let (a, b) = (format!("0x{:040x}", 1), format!("0x{:040x}", 2));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let task = {
+            let topology = topology.clone();
+            let events = events.clone();
+            tokio::spawn(async move {
+                run_notifications(&topology, |wallet, online, _, cursor| {
+                    let events = events.clone();
+                    async move {
+                        events.lock().unwrap().push((wallet, online));
+                        (cursor, true)
+                    }
+                })
+                .await;
+            })
+        };
+        present(&topology, &[a.clone(), b.clone()]);
+        settle().await;
+        assert_eq!(events.lock().unwrap().len(), 2);
+        // Pulse restarts: the new producer starts with one member.
+        topology.replace_producer_for_tests([b.as_str()]);
+        settle().await;
+        assert_eq!(events.lock().unwrap().len(), 2, "nobody is flipped yet");
+        tokio::time::advance(
+            crate::comms::topology::PRODUCER_GRACE + std::time::Duration::from_secs(1),
+        )
+        .await;
+        settle().await;
+        assert_eq!(events.lock().unwrap().last(), Some(&(a, false)));
+        assert_eq!(events.lock().unwrap().len(), 3);
         task.abort();
     }
 }

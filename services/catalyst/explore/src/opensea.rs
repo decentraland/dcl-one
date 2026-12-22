@@ -9,7 +9,7 @@
 //!
 //! Resolution, in the old order: this node's own data first (the node
 //! script read the squid `nft` table; v2 has no squid, so a LAND or Estate
-//! token answers from the mirrored tile grid, as `/api/v2/contracts/.../
+//! token answers from the built tile grid, as `/api/v2/contracts/.../
 //! tokens/...` does, and a collections-v2 item token from the `shop.items`
 //! mirror), then CryptoKitties' API for its contract, then the chain:
 //! `tokenURI(id)` (ERC-721) or `uri(id)` with `{id}` substituted (ERC-1155)
@@ -24,8 +24,8 @@
 //! the request (chain as asked, lowercased contract, token id digits): an
 //! answer is fresh for 30 days (`proxy_cache_valid 200 30d`), a stale row is
 //! re-resolved on the next request and served when that fails
-//! (`proxy_cache_use_stale`), and a row unread past twice that window is
-//! deleted by the hourly expiry job (`inactive=30d` bounded the old cache).
+//! (`proxy_cache_use_stale`), and a row not resolved for twice that window is
+//! deleted by the expiry handler on acquisition and hourly thereafter.
 //! When the resolver has no answer (or fails) the request goes to
 //! `OPENSEA_FALLBACK_URL` (`opensea.decentraland.org`, the old
 //! `@dcl_opensea` location): its 200 is cached like a resolved one, its 404
@@ -38,21 +38,18 @@
 //! only over a configured RPC upstream: with none (an island) the resolver
 //! answers from this node's data alone.
 
-use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::Duration;
 
+use crate::shared::routing::{erase, get};
 use alloy_primitives::U256;
 use anyhow::Context as _;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
 use base64::Engine as _;
 use bytes::Bytes;
 use chrono::NaiveDateTime;
-use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -137,14 +134,14 @@ impl Settings {
 /// and one resolution per key at a time.
 pub struct Runtime {
     misses: TtlMap<String, Bytes>,
-    locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    locks: crate::keyed_locks::KeyedLocks<String>,
 }
 
 impl Default for Runtime {
     fn default() -> Self {
         Self {
             misses: TtlMap::bounded(FALLBACK_MISS_TTL, FALLBACK_MISS_ENTRIES),
-            locks: Mutex::new(HashMap::new()),
+            locks: crate::keyed_locks::KeyedLocks::default(),
         }
     }
 }
@@ -227,6 +224,8 @@ struct Found {
     animation: Value,
     metadata_url: Value,
     standard: &'static str,
+    /// An unresolved LAND or Estate document can be served but never stored.
+    provisional: bool,
 }
 
 fn render(req: &NftRequest, f: Found) -> String {
@@ -325,7 +324,10 @@ pub fn decode_abi_string(hex_result: Option<&str>) -> Option<String> {
         let end = at.checked_add(32)?;
         let w = raw.get(at..end)?;
         let v = U256::from_be_slice(w);
-        (v.bit_len() <= 48).then(|| v.to::<u64>() as usize)
+        if v.bit_len() > 48 {
+            return None;
+        }
+        usize::try_from(v.to::<u64>()).ok()
     };
     let off = word(0)?;
     let len = word(off).unwrap_or(0);
@@ -450,19 +452,27 @@ async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Option<Found>
             return Ok(None);
         };
         let nft = if req.contract == s.land_contract_address {
-            meta::decode_land_token_id(&req.id)
-                .and_then(|(x, y)| meta::parcel_nft(state, &grid, x, y))
+            let Some((x, y)) = meta::decode_land_token_id(&req.id) else {
+                return Ok(None);
+            };
+            meta::parcel_nft(state, &grid, x, y).await
         } else {
             meta::estate_nft(state, &grid, &req.id)
         };
-        return Ok(nft.map(|n| Found {
+        return Ok(nft.map(|(n, resolved)| Found {
             name: Value::String(n.name),
+            description: if n.description.is_empty() {
+                Value::Null
+            } else {
+                Value::String(n.description)
+            },
             image: Value::String(n.image),
             metadata_url: Value::String(format!(
                 "{}/api/v2/contracts/{}/tokens/{}",
                 s.public_url, req.contract, req.id
             )),
             standard: "erc721",
+            provisional: !resolved,
             ..Found::default()
         }));
     }
@@ -557,6 +567,7 @@ async fn on_chain(state: &Shared, req: &NftRequest) -> Option<Found> {
         animation: to_http(meta.get("animation_url"), &gw),
         metadata_url: to_http(Some(&Value::String(uri.clone())), &gw),
         standard,
+        provisional: false,
     })
 }
 
@@ -579,18 +590,32 @@ impl Source {
     }
 }
 
-/// The resolver alone (no cache, no fallback): the rendered envelope and
-/// the leg that produced it, `Ok(None)` for "NFT not found".
-pub async fn resolve(state: &Shared, req: &NftRequest) -> anyhow::Result<Option<(String, Source)>> {
+/// What the resolver answered: the rendered envelope, the leg that
+/// produced it, and whether it may be stored.
+pub struct Resolved {
+    pub document: String,
+    pub source: Source,
+    /// `false` for an answer built without a fact this node could not read.
+    pub cacheable: bool,
+}
+
+/// The resolver alone (no cache, no fallback), `Ok(None)` for "NFT not
+/// found".
+pub async fn resolve(state: &Shared, req: &NftRequest) -> anyhow::Result<Option<Resolved>> {
+    let resolved = |found: Found, source| Resolved {
+        cacheable: !found.provisional,
+        document: render(req, found),
+        source,
+    };
     if let Some(found) = local(state, req).await? {
-        return Ok(Some((render(req, found), Source::Local)));
+        return Ok(Some(resolved(found, Source::Local)));
     }
     if let Some(found) = cryptokitty(state, req).await {
-        return Ok(Some((render(req, found), Source::CryptoKitties)));
+        return Ok(Some(resolved(found, Source::CryptoKitties)));
     }
     Ok(on_chain(state, req)
         .await
-        .map(|found| (render(req, found), Source::Chain)))
+        .map(|found| resolved(found, Source::Chain)))
 }
 
 struct Cached {
@@ -642,7 +667,8 @@ pub async fn expire(pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<u64> {
     for _ in 0..EXPIRY_MAX_BATCHES {
         let n = sqlx::query(
             "DELETE FROM explore.opensea_nft WHERE ctid IN
-                 (SELECT ctid FROM explore.opensea_nft WHERE resolved_at < $1 LIMIT $2)",
+                 (SELECT ctid FROM explore.opensea_nft WHERE resolved_at < $1 LIMIT $2 FOR UPDATE SKIP LOCKED)
+               AND resolved_at < $1",
         )
         .bind(cutoff)
         .bind(EXPIRY_BATCH)
@@ -748,14 +774,8 @@ pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Res
     if let Some(body) = state.opensea.misses.get_fresh(&key) {
         return json_response(StatusCode::NOT_FOUND, body);
     }
-    let lock = state
-        .opensea
-        .locks
-        .lock()
-        .entry(key.clone())
-        .or_default()
-        .clone();
-    let response = async {
+    let lock = state.opensea.locks.claim(&key);
+    async {
         let _guard = lock.lock().await;
         if let Ok(Some(c)) = read_cache(&state.pool, req).await
             && c.resolved_at >= fresh_after
@@ -763,11 +783,20 @@ pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Res
             return json_response(StatusCode::OK, c.document);
         }
         let resolved = resolve(state, req).await;
-        if let Ok(Some((doc, source))) = &resolved {
-            if let Err(e) = write_cache(&state.pool, req, doc, *source).await {
+        if let Ok(Some(r)) = &resolved {
+            if !r.cacheable {
+                // A stored answer, even stale, was built from every fact.
+                let doc = cached.as_ref().map_or(&r.document, |c| &c.document);
+                return (
+                    [(header::CACHE_CONTROL, "no-store")],
+                    json_response(StatusCode::OK, doc.clone()),
+                )
+                    .into_response();
+            }
+            if let Err(e) = write_cache(&state.pool, req, &r.document, r.source).await {
                 tracing::warn!(error = %e, "writing explore.opensea_nft");
             }
-            return json_response(StatusCode::OK, doc.clone());
+            return json_response(StatusCode::OK, r.document.clone());
         }
         if let Err(e) = &resolved {
             tracing::warn!(error = %format!("{e:#}"), key = %key, "the OpenSea resolver failed");
@@ -802,13 +831,7 @@ pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Res
             },
         }
     }
-    .await;
-    let mut locks = state.opensea.locks.lock();
-    drop(lock);
-    if locks.get(&key).is_some_and(|l| Arc::strong_count(l) == 1) {
-        locks.remove(&key);
-    }
-    response
+    .await
 }
 
 async fn get_nft(
@@ -837,7 +860,7 @@ pub fn routes() -> Router<Shared> {
             get(get_nft),
         )
         .route("/health", get(health))
-        .fallback(unknown_route)
+        .fallback(erase(unknown_route))
 }
 
 #[cfg(test)]
@@ -1013,5 +1036,44 @@ mod tests {
             Settings::pick_rpc(Some("https://eth.example.org/KEY"), "RPC_UPSTREAM_MAINNET"),
             "https://eth.example.org/KEY"
         );
+    }
+
+    #[tokio::test]
+    async fn local_estate_reads_description_from_the_grid_and_maps_empty_to_null() {
+        let state = crate::api::tests_support::state_without_db().await;
+        let tile: crate::api::map::tiles::Tile = serde_json::from_value(json!({
+            "id": "1,1", "x": 1, "y": 1, "type": "owned", "top": false, "left": false,
+            "topLeft": false, "updatedAt": 0, "estateId": "500", "name": "Kept"
+        }))
+        .unwrap();
+        let tiles: std::collections::HashMap<String, crate::api::map::tiles::Tile> =
+            [("1,1".to_string(), tile)].into();
+        let documents = crate::api::map::build::EstateDocuments {
+            names: [("500".into(), "Estate name".into())].into(),
+            descriptions: [("500".into(), "Estate description".into())].into(),
+        };
+        state
+            .map
+            .set(crate::api::map::Grid::from_tiles_with_estates(
+                tiles.clone(),
+                documents,
+                1,
+                chrono::Utc::now().naive_utc(),
+            ));
+        let req =
+            NftRequest::parse("ethereum", &state.settings.estate_contract_address, "500").unwrap();
+        let found = local(&state, &req).await.unwrap().unwrap();
+        assert_eq!(found.name, json!("Estate name"));
+        assert_eq!(found.description, json!("Estate description"));
+        assert!(!found.provisional);
+
+        state.map.set(crate::api::map::Grid::from_tiles(
+            tiles,
+            2,
+            chrono::Utc::now().naive_utc(),
+        ));
+        let found = local(&state, &req).await.unwrap().unwrap();
+        assert_eq!(found.description, Value::Null);
+        assert!(found.provisional);
     }
 }

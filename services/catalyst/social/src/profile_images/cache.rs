@@ -103,13 +103,17 @@ impl ImageCache {
         }
     }
 
-    /// The image stored for (`entity`, `kind`) within the TTL, when the store
-    /// still holds its blob. A row or blob that cannot be read is a miss: the
+    /// The image stored for (`entity`, `kind`), when the store still holds
+    /// its blob. The TTL ages only a copy of the origin's picture, which the
+    /// origin may have drawn again since; a picture drawn here is the
+    /// picture of an entity that never changes, and stays until the byte
+    /// budget drops it. A row or blob that cannot be read is a miss: the
     /// image is derived again. One probe on `profile_images_pkey`.
     pub async fn get(&self, entity: &str, kind: ImageKind) -> Option<Bytes> {
         let cid: String = sqlx::query_scalar(
             "SELECT blob_cid FROM social.profile_images \
-             WHERE entity_id = $1 AND kind = $2 AND ($3::timestamp IS NULL OR stored_at > $3)",
+             WHERE entity_id = $1 AND kind = $2 \
+               AND ($3::timestamp IS NULL OR source = 'render' OR stored_at > $3)",
         )
         .bind(entity)
         .bind(kind.label())
@@ -122,11 +126,12 @@ impl ImageCache {
     }
 
     /// Whether (`entity`, `kind`) has a row within the TTL, without reading
-    /// its blob (the warm workers' check). A lookup that fails says no.
+    /// its blob (the warm drain's check). A lookup that fails says no.
     pub async fn holds(&self, entity: &str, kind: ImageKind) -> bool {
         sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM social.profile_images \
-             WHERE entity_id = $1 AND kind = $2 AND ($3::timestamp IS NULL OR stored_at > $3))",
+             WHERE entity_id = $1 AND kind = $2 \
+               AND ($3::timestamp IS NULL OR source = 'render' OR stored_at > $3))",
         )
         .bind(entity)
         .bind(kind.label())
@@ -143,8 +148,7 @@ impl ImageCache {
             .map(|ttl| now() - ttl)
     }
 
-    /// Stores the bytes as a blob, then the row that names them: a blob whose
-    /// row never lands is an orphan `storage::gc` collects.
+    /// Store a picture and commit its row under the shared GC lock.
     pub async fn put(
         &self,
         entity: &str,
@@ -152,9 +156,34 @@ impl ImageCache {
         source: ImageSource,
         data: &Bytes,
     ) -> anyhow::Result<()> {
-        let cid = crate::auth::hash::hash_bytes_v1(data);
-        self.storage.store(&cid, data.clone()).await?;
-        sqlx::query(
+        let tx = self.begin_put(entity, source, &[(kind, data)]).await?;
+        tx.commit().await?;
+        self.note_written(data.len() as u64);
+        Ok(())
+    }
+
+    /// Verify copies before opening the transaction that commits the
+    /// images with the worker's job row. The caller commits
+    /// and then reports the bytes with [`note_written`](Self::note_written).
+    pub(super) async fn begin_put(
+        &self,
+        entity: &str,
+        source: ImageSource,
+        images: &[(ImageKind, &Bytes)],
+    ) -> anyhow::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+        let keys: Vec<_> = images
+            .iter()
+            .map(|(_, data)| crate::auth::hash::hash_bytes_v1(data))
+            .collect();
+        let entries: Vec<_> = keys
+            .iter()
+            .zip(images)
+            .map(|(cid, (_, data))| (cid.as_str(), (*data).clone()))
+            .collect();
+        let (mut tx, _) =
+            crate::storage::gc::begin_for_rows(&self.pool, &self.storage, &entries).await?;
+        for (cid, (kind, data)) in keys.iter().zip(images) {
+            sqlx::query(
             "INSERT INTO social.profile_images (entity_id, kind, blob_cid, byte_size, source, stored_at) \
              VALUES ($1, $2, $3, $4, $5, $6) \
              ON CONFLICT (entity_id, kind) DO UPDATE SET blob_cid = EXCLUDED.blob_cid, \
@@ -162,20 +191,20 @@ impl ImageCache {
         )
         .bind(entity)
         .bind(kind.label())
-        .bind(&cid)
+        .bind(cid)
         .bind(i32::try_from(data.len())?)
         .bind(source.label())
         .bind(now())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        self.note_written(data.len() as u64);
-        Ok(())
+        }
+        Ok(tx)
     }
 
     /// The sweep is detached on purpose: a render already costs seconds, and
     /// making the caller wait on the eviction would add its cost to a request
     /// that has nothing to do with it.
-    fn note_written(&self, bytes: u64) {
+    pub fn note_written(&self, bytes: u64) {
         let Some(max) = self.max_bytes else {
             return;
         };
@@ -193,7 +222,7 @@ impl ImageCache {
         self.written_since_sweep.store(0, Ordering::Relaxed);
         let pool = self.pool.clone();
         let sweeping = self.sweeping.clone();
-        tokio::spawn(async move {
+        crate::shared::task::spawn(async move {
             match sweep_to_budget(&pool, max).await {
                 Ok(dropped) if dropped > 0 => {
                     tracing::info!(dropped, budget = max, "profile images evicted")
@@ -213,7 +242,7 @@ impl ImageCache {
 /// ordering (when it was stored, not when it was last served) is a heuristic
 /// and the budget is the contract.
 pub async fn sweep_to_budget(pool: &PgPool, max: u64) -> Result<u64, sqlx::Error> {
-    let target = (max as f64 * LOW_WATER) as i64;
+    let target = crate::casts::f64_to_i64(crate::casts::approx_u64_f64(max) * LOW_WATER);
     let done = sqlx::query(
         "DELETE FROM social.profile_images p \
          USING (SELECT entity_id, kind, \

@@ -1,0 +1,33 @@
+@layer dcl.reset, dcl.foundations, dcl.components;
+@layer dcl.components {
+  .root {
+    --connection-status-size: 10px;
+
+    display: inline-block;
+    box-sizing: content-box;
+    flex: none;
+    width: var(--connection-status-size);
+    height: var(--connection-status-size);
+    border: calc(var(--connection-status-size) / 5) solid var(--dcl-neutrals-shadow);
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-feedback-success);
+  }
+
+  .root[data-status='away'] {
+    background: var(--dcl-brand-yellow);
+  }
+
+  /* Before a name: 12px across, its 1.5px Snow rim inside that, whatever box sizing the host resets to. The
+     12px and 1.5px have no tokens. */
+  .root[data-variant='name'] {
+    --connection-status-size: 12px;
+    box-sizing: border-box;
+    border: 1.5px solid var(--dcl-neutrals-snow);
+  }
+
+  @media (forced-colors: active) {
+    .root {
+      forced-color-adjust: none;
+    }
+  }
+}

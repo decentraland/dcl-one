@@ -6,6 +6,14 @@
 //! tests also own the one-row `shop.trades_mirror` marker while they
 //! run. Without the variable those tests skip.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -60,6 +68,34 @@ pub(crate) mod support {
         )))
     }
 
+    /// A schema-applied database of its own, for tests that own singleton
+    /// rows; `None` (skip) without CATALYST_TEST_DATABASE_URL. It is a
+    /// [`crate::db::scratch::OwnedDatabase`] (`catalyst_test_lib_<pid>_<tag>_*`),
+    /// so a test that panics or is killed before [`OwnDb::drop`] leaves it to
+    /// the next test process's sweep.
+    pub struct OwnDb {
+        pub pool: sqlx::PgPool,
+        db: crate::db::scratch::OwnedDatabase,
+    }
+
+    impl OwnDb {
+        pub async fn create(tag: &str) -> Option<Self> {
+            let db =
+                crate::db::scratch::OwnedDatabase::new(tag, crate::db::scratch::Schema::Full, 4)
+                    .await?;
+            Some(Self {
+                pool: db.pool.clone(),
+                db,
+            })
+        }
+
+        /// Closes the pool, every clone of it included, and drops the
+        /// database.
+        pub async fn drop(self) {
+            self.db.drop().await;
+        }
+    }
+
     /// `shop.mirror_state` rows are shared across the parallel tests
     /// that write them: they take turns.
     pub static MIRROR_STATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -68,23 +104,27 @@ pub(crate) mod support {
     /// rows: a configured reader that truly has nothing.
     pub async fn serve_empty_graph() -> String {
         use axum::routing::post;
-        let app = Router::new().route("/", post(|| async { axum::Json(json!({ "data": {} })) }));
+        let app = Router::new().route(
+            "/",
+            post(|| async { axum::Json(json!({ "data": { "nfts": [] } })) }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         format!("http://{addr}/")
     }
 
-    /// Every reader configured and answering nothing: the state the
+    /// Every reader configured and answering nothing, and the nft walk on
+    /// (what the index holds is the caller's seed): the state the
     /// unknown-address fixtures replay against.
     pub async fn state_with_empty_readers(pool: Option<sqlx::PgPool>) -> SharedState {
         let url = serve_empty_graph().await;
-        let settings = Settings {
+        let settings = super::super::owned_items::test_support::walking(Settings {
             eth_collections_subgraph_url: Some(url.clone()),
             matic_collections_subgraph_url: Some(url.clone()),
             marketplace_subgraph_url: Some(url),
             ..Settings::for_tests()
-        };
+        });
         let state = Arc::new(MarketplaceState::new(
             pool.unwrap_or_else(lazy_pool),
             crate::http::Outbound::for_tests(),
@@ -94,6 +134,69 @@ pub(crate) mod support {
             .test_allow_loopback
             .store(true, std::sync::atomic::Ordering::Relaxed);
         state
+    }
+
+    /// An answer's status and JSON body.
+    pub async fn status_and_json(response: axum::response::Response) -> (StatusCode, Value) {
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    /// What this thread logs at WARN and above while it lives, as text
+    /// without colours or times. A `#[tokio::test]` polls its future on
+    /// this thread, so what the reads it awaits log lands here too. For
+    /// current-thread runtimes only: what a `multi_thread` test, a
+    /// `spawn_blocking` closure or a task on another worker logs is not
+    /// captured.
+    pub struct Logs {
+        text: Arc<std::sync::Mutex<Vec<u8>>>,
+        _guard: tracing::subscriber::DefaultGuard,
+        /// A second registered dispatcher. While only one is registered,
+        /// tracing decides whether a log line is wanted from the default of
+        /// the thread that reaches that line first, and keeps that answer
+        /// for every thread: a test without a capture that reaches a line
+        /// first would switch it off for this capture.
+        _second: tracing::Dispatch,
+    }
+
+    #[derive(Clone)]
+    struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Logs {
+        pub fn capture() -> Self {
+            let text = Arc::<std::sync::Mutex<Vec<u8>>>::default();
+            let sink = Sink(text.clone());
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || sink.clone())
+                .with_ansi(false)
+                .without_time()
+                .with_max_level(tracing::Level::WARN)
+                .finish();
+            Self {
+                text,
+                _guard: tracing::subscriber::set_default(subscriber),
+                _second: tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()),
+            }
+        }
+
+        /// What was logged since the last call.
+        pub fn take(&self) -> String {
+            String::from_utf8(std::mem::take(&mut *self.text.lock().unwrap())).unwrap()
+        }
     }
 }
 
@@ -108,6 +211,10 @@ struct Fixture {
     response: FixtureResponse,
     #[serde(default)]
     volatile_paths: Vec<String>,
+    /// `"unspecified"`: the upstream answer has no stable order, so a
+    /// top-level array is compared as a multiset.
+    #[serde(default)]
+    order: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +227,9 @@ struct FixtureRequest {
     headers: BTreeMap<String, String>,
     #[serde(default)]
     body: Option<Value>,
+    /// A body sent as these bytes, for one that is not JSON.
+    #[serde(default)]
+    body_raw: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -138,13 +248,12 @@ const DB_FIXTURES: &[&str] = &[
     "profile-alias-200-unknown-address",
 ];
 
-/// Fixtures whose empty page is a configured reader's answer for an unknown
-/// address; without a reader the same routes answer the unavailable
-/// envelope, so these replay against readers that answer nothing.
+/// Fixtures whose empty page is a published nft index's answer for an
+/// unknown address; without it the same routes answer the unavailable
+/// envelope, so these replay against an empty, published index.
 const READER_FIXTURES: &[&str] = &[
     "users-wearables-200-unknown-address",
     "users-emotes-200-unknown-address",
-    "users-names-200-pagesize-cap-1000",
     "collections-wearables-by-owner-200-unknown",
 ];
 
@@ -195,6 +304,9 @@ fn fixture_request(fx: &FixtureRequest) -> Request<Body> {
     let mut builder = Request::builder().method(fx.method.as_str()).uri(uri);
     for (k, v) in &fx.headers {
         builder = builder.header(k.as_str(), v.as_str());
+    }
+    if let Some(raw) = &fx.body_raw {
+        return builder.body(Body::from(raw.clone())).unwrap();
     }
     match &fx.body {
         Some(body) => builder
@@ -252,6 +364,13 @@ async fn replay_one(router: Router, fx: &Fixture) -> Vec<String> {
                     scrub(&mut baseline, path);
                     scrub(&mut candidate, path);
                 }
+                if fx.order.as_deref() == Some("unspecified") {
+                    for v in [&mut baseline, &mut candidate] {
+                        if let Some(items) = v.as_array_mut() {
+                            items.sort_by_cached_key(|i| i.to_string());
+                        }
+                    }
+                }
                 if baseline != candidate {
                     notes.push(format!("body: fixture={baseline} candidate={candidate}"));
                 }
@@ -271,13 +390,26 @@ async fn lambdas_fixtures_replay_exactly() {
         Some(state) => state,
         None => state_without_db(),
     };
-    let readers = support::state_with_empty_readers(Some(state.pool.clone())).await;
+    // The reader fixtures read an empty, published nft index of their own.
+    let own = support::OwnDb::create("fixtures").await;
+    if let Some(own) = &own {
+        super::owned_items::test_support::publish(
+            &own.pool,
+            &super::chain_walk::ChainNet::ALL,
+            true,
+            std::time::Duration::ZERO,
+        )
+        .await;
+    }
+    let readers = support::state_with_empty_readers(own.as_ref().map(|o| o.pool.clone())).await;
     let has_db = std::env::var("CATALYST_TEST_DATABASE_URL").is_ok();
     let mut failures = Vec::new();
     let mut replayed = 0;
     for path in fixture_files() {
         let stem = path.file_stem().unwrap().to_str().unwrap().to_string();
-        if !has_db && DB_FIXTURES.contains(&stem.as_str()) {
+        if !has_db
+            && (DB_FIXTURES.contains(&stem.as_str()) || READER_FIXTURES.contains(&stem.as_str()))
+        {
             eprintln!("skipping {stem}: CATALYST_TEST_DATABASE_URL not set");
             continue;
         }
@@ -292,6 +424,9 @@ async fn lambdas_fixtures_replay_exactly() {
         if !notes.is_empty() {
             failures.push(format!("{stem}:\n    {}", notes.join("\n    ")));
         }
+    }
+    if let Some(own) = own {
+        own.drop().await;
     }
     assert!(replayed >= 10);
     assert!(
@@ -337,7 +472,7 @@ async fn post_json(router: Router, uri: &str, body: Value) -> (StatusCode, Value
 }
 
 #[tokio::test]
-async fn status_carries_version_commit_and_time_and_cors_reflects_the_origin() {
+async fn status_carries_version_commit_and_time_and_lamb2_cors() {
     let state = state_without_db();
     let (status, body) = get_json(router(state.clone()), "/lambdas/status").await;
     assert_eq!(status, StatusCode::OK);
@@ -358,7 +493,7 @@ async fn status_carries_version_commit_and_time_and_cors_reflects_the_origin() {
         resp.headers()
             .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
             .unwrap(),
-        "https://example.org"
+        "*"
     );
 }
 
@@ -388,25 +523,15 @@ async fn profiles_reject_too_many_ids_and_malformed_json() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    // lamb2's `request.json()` throws: its bare 500.
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
+/// lamb2 takes any `:address` on the item routes: one that is not an
+/// Ethereum address owns nothing, answered before any reader call, so a
+/// configured subgraph never sees the string. The names route still refuses it.
 #[tokio::test]
-async fn default_profiles_are_synthesized_without_a_database() {
-    let state = state_without_db();
-    let (status, body) = get_json(router(state.clone()), "/lambdas/profiles/default7").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["avatars"][0]["userId"], "default7");
-    assert_eq!(body["avatars"][0]["hasClaimedName"], false);
-    let (status, body) = get_json(router(state), "/lambdas/profile/DEFAULT").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["avatars"][0]["ethAddress"], "DEFAULT");
-}
-
-/// The old lambdas answered 400 before touching a reader; a configured
-/// subgraph must not see the string.
-#[tokio::test]
-async fn user_item_routes_reject_a_malformed_address_before_any_reader_call() {
+async fn user_item_routes_answer_a_malformed_address_empty_before_any_reader_call() {
     let settings = Settings {
         eth_collections_subgraph_url: Some("http://127.0.0.1:1/collections".into()),
         marketplace_subgraph_url: Some("http://127.0.0.1:1/marketplace".into()),
@@ -415,16 +540,36 @@ async fn user_item_routes_reject_a_malformed_address_before_any_reader_call() {
     let state = support::state_without_db_settings(settings);
     for path in [
         "/lambdas/users/not-an-address/wearables",
-        "/lambdas/users/0xZZ/emotes",
-        "/lambdas/users/0x8d6f/names",
+        "/lambdas/users/0xZZ/emotes?pageSize=10abc",
     ] {
         let (status, body) = get_json(router(state.clone()), path).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
-        assert_eq!(
-            body["message"], "Address must be a valid Ethereum address",
-            "{path}"
-        );
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(body["elements"], json!([]), "{path}");
+        assert_eq!(body["totalAmount"], 0, "{path}");
     }
+    let (_, body) = get_json(
+        router(state.clone()),
+        "/lambdas/users/0xZZ/emotes?pageSize=10abc&pageNum=x",
+    )
+    .await;
+    assert_eq!(
+        (&body["pageSize"], &body["pageNum"]),
+        (&json!(10), &Value::Null)
+    );
+    // lamb2's names answer an empty page for a string that owns nothing
+    // (the unreachable reader would answer the 502 if it were asked).
+    let (status, body) = get_json(
+        router(state),
+        "/lambdas/users/0x8d6f/names?pageSize=2&pageNum=3",
+    )
+    .await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::OK,
+            json!({ "elements": [], "totalAmount": 0, "pageNum": 3, "pageSize": 2 })
+        )
+    );
 }
 
 #[tokio::test]
@@ -451,12 +596,17 @@ async fn a_configured_but_unreachable_reader_fails_closed() {
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["error"], "Service Unavailable");
-    let (status, _) = get_json(
+    // Names answer lamb2's 502 `FetcherError`, still never an empty page.
+    let (status, body) = get_json(
         router(state.clone()),
         "/lambdas/users/0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef/names",
     )
     .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(
+        body["message"],
+        "Cannot fetch elements for 0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+    );
     let (status, _) = get_json(
         router(state),
         "/lambdas/collections/emotes-by-owner/0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
@@ -473,11 +623,10 @@ async fn by_owner_with_a_third_party_collection_validates_the_urn() {
         "/lambdas/collections/wearables-by-owner/0xabc?collectionId=urn:decentraland:matic:collections-thirdparty:cryptomotors",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(
-        body,
-        json!([]),
-        "no registry subgraph configured: no provider, nothing owned (the old empty answer)"
+        body["source"], "third-party-registry-index",
+        "the registry index is the only provider source: off, it never answers an empty list"
     );
     let (status, body) = get_json(
         router(state),
@@ -491,31 +640,28 @@ async fn by_owner_with_a_third_party_collection_validates_the_urn() {
     );
 }
 
-/// The explorer reads these lambdas: without a reader they answer the
-/// envelope, never an empty wardrobe (review finding 8).
+/// The explorer reads these lambdas: without the nft index (or the names
+/// reader) they answer the envelope, never an empty wardrobe (review
+/// finding 8), even with the collections subgraphs configured.
 #[tokio::test]
 async fn the_lambdas_answer_the_envelope_without_a_reader() {
     let state = state_without_db();
     for (uri, source) in [
         (
             "/lambdas/users/0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef/wearables",
-            "collections-subgraph:matic",
+            "nft-index",
         ),
         (
             "/lambdas/users/0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef/emotes",
-            "collections-subgraph:matic",
-        ),
-        (
-            "/lambdas/users/0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef/names",
-            "marketplace-subgraph",
+            "nft-index",
         ),
         (
             "/lambdas/collections/wearables-by-owner/0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-            "collections-subgraph:matic",
+            "nft-index",
         ),
         (
             "/lambdas/collections/emotes-by-owner/0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-            "collections-subgraph:matic",
+            "nft-index",
         ),
     ] {
         let (status, body) = get_json(router(state.clone()), uri).await;
@@ -525,12 +671,32 @@ async fn the_lambdas_answer_the_envelope_without_a_reader() {
             "{uri}: {body}"
         );
     }
-    let eth_only = support::state_without_db_settings(Settings {
+    // The NAMEs on mainnet read the nft index, which another process may
+    // publish into this database: one that cannot be read is lamb2's 502.
+    // Off mainnet, without the subgraph, there is no NAME source at all.
+    let names = "/lambdas/users/0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef/names";
+    let (status, body) = get_json(router(state.clone()), names).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    let testnet = support::state_without_db_settings(Settings {
+        eth_network: "sepolia".into(),
+        ..Settings::for_tests()
+    });
+    let (status, body) = get_json(router(testnet), names).await;
+    assert_eq!(
+        (status, body["source"].as_str()),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some("marketplace-subgraph")
+        ),
+        "{body}"
+    );
+    let subgraphs_only = support::state_without_db_settings(Settings {
         eth_collections_subgraph_url: Some("https://subgraph.example/eth".into()),
+        matic_collections_subgraph_url: Some("https://subgraph.example/matic".into()),
         ..Settings::for_tests()
     });
     let (status, body) = get_json(
-        router(eth_only),
+        router(subgraphs_only),
         "/lambdas/users/0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef/wearables",
     )
     .await;
@@ -538,9 +704,9 @@ async fn the_lambdas_answer_the_envelope_without_a_reader() {
         (status, body["configure"].as_str()),
         (
             StatusCode::SERVICE_UNAVAILABLE,
-            Some("MATIC_COLLECTIONS_SUBGRAPH_URL")
+            Some("MARKETPLACE_NFT_INDEX_ENABLED")
         ),
-        "one network is not the wardrobe: {body}"
+        "the subgraphs are no ownership source: {body}"
     );
 }
 
@@ -721,6 +887,92 @@ async fn unseed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str) {
 }
 
 #[tokio::test]
+async fn profiles_metadata_validates_ids_as_asset_bundle_registry() {
+    let state = state_without_db();
+    let msg = "The ids property must be an array of non-empty strings";
+    for body in [
+        json!({}),
+        json!({ "ids": "0xabc" }),
+        json!({ "ids": ["0xabc", ""] }),
+        json!({ "ids": [1] }),
+    ] {
+        let (status, resp) =
+            post_json(router(state.clone()), "/lambdas/profiles/metadata", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(resp, json!({ "error": "Bad request", "message": msg }));
+    }
+    let mut ids: Vec<Value> = (0..30_000).map(|i| json!(format!("a{i}"))).collect();
+    ids.push(Value::Null);
+    assert!(json!({"ids": ids}).to_string().len() < 256 * 1024);
+    let (status, _) = post_json(
+        router(state.clone()),
+        "/lambdas/profiles/metadata",
+        json!({"ids": ids}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, resp) = post_json(
+        router(state.clone()),
+        "/lambdas/profiles/metadata",
+        json!({ "ids": [] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resp, json!([]));
+}
+
+#[tokio::test]
+async fn profiles_metadata_takes_any_number_of_ids_and_answers_bad_json_with_a_bare_500() {
+    let state = state_without_db();
+    let resp = router(state.clone())
+        .oneshot(
+            Request::post("/lambdas/profiles/metadata")
+                .header("content-type", "application/json")
+                .body(Body::from("{"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({ "error": "Internal Server Error" })
+    );
+    let ids: Vec<String> = (0..=1000).map(|i| format!("0x{i:040x}")).collect();
+    let (status, body) = post_json(
+        router(state),
+        "/lambdas/profiles/metadata",
+        json!({ "ids": ids }),
+    )
+    .await;
+    // No cap, as asset-bundle-registry (`AB-3-1001-ids.json`); without a
+    // database nothing is found.
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!([]));
+}
+
+/// Both paths, the per-id cache (50 ids or fewer) and the batch read, answer
+/// a failed database read with asset-bundle-registry's 200 and what was found.
+#[tokio::test]
+async fn profiles_metadata_answers_a_failed_read_with_what_was_found_on_both_paths() {
+    let state = state_without_db();
+    for n in [3, 60] {
+        let ids: Vec<String> = (0..n).map(|i| format!("0x{i:040x}")).collect();
+        let (status, body) = post_json(
+            router(state.clone()),
+            "/lambdas/profiles/metadata",
+            json!({ "ids": ids }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{n} ids");
+        assert_eq!(body, json!([]), "{n} ids");
+    }
+}
+
+#[tokio::test]
 async fn a_synced_profile_is_served_shaped_and_cached() {
     let Some(state) = state_with_db(Settings::for_tests()).await else {
         return;
@@ -732,8 +984,9 @@ async fn a_synced_profile_is_served_shaped_and_cached() {
         &state.pool,
         &address,
         &entity_id,
-        json!({ "avatars": [{
+        json!({ "timestamp": 5, "extra": true, "avatars": [{
             "name": "tester",
+            "hasClaimedName": true,
             "links": [{ "title": "ok", "url": "https://decentraland.org/" }, { "title": "bad", "url": "javascript:x" }],
             "avatar": {
                 "wearables": ["urn:decentraland:off-chain:base-avatars:eyebrows_00", "urn:decentraland:matic:collections-v2:0xabc:1"],
@@ -752,7 +1005,18 @@ async fn a_synced_profile_is_served_shaped_and_cached() {
     let avatar = &body["avatars"][0];
     assert_eq!(avatar["userId"], address);
     assert_eq!(avatar["ethAddress"], address);
-    assert_eq!(body["timestamp"], 1_700_000_000_000_i64);
+    let mut keys: Vec<_> = body.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        ["avatars", "timestamp"],
+        "lamb2 answers {{ timestamp, avatars }} only: {body}"
+    );
+    assert_eq!(
+        body["timestamp"], 1_700_000_000_000_i64,
+        "the entity's timestamp, not the deployed one"
+    );
+    assert_eq!(avatar["avatar"]["emotes"], json!([]));
     assert_eq!(avatar["links"].as_array().unwrap().len(), 1);
     assert_eq!(
         avatar["avatar"]["snapshots"]["face256"],
@@ -763,9 +1027,9 @@ async fn a_synced_profile_is_served_shaped_and_cached() {
         2,
         "without a configured reader the inventory is served unfiltered, as the old squid-less path did"
     );
-    assert!(
-        avatar.get("hasClaimedName").is_none(),
-        "no names reader: the flag is not synthesized"
+    assert_eq!(
+        avatar["hasClaimedName"], false,
+        "no name is proven owned without a names reader"
     );
 
     let (status, batch) = post_json(
@@ -776,6 +1040,39 @@ async fn a_synced_profile_is_served_shaped_and_cached() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(batch.as_array().unwrap().len(), 1, "duplicate ids collapse");
+
+    // If-Modified-Since: ISO 8601 as lamb2's `Date.parse` reads it, the
+    // entity time rounded down to the second; an unknown id alone is 304.
+    for (ims, ids, expected) in [
+        (
+            "2023-11-14T22:13:20.000Z",
+            json!([address]),
+            StatusCode::NOT_MODIFIED,
+        ),
+        (
+            "Tue, 14 Nov 2023 22:13:20 GMT",
+            json!([address]),
+            StatusCode::NOT_MODIFIED,
+        ),
+        ("2023-11-14T22:13:19.000Z", json!([address]), StatusCode::OK),
+        (
+            "2000-01-01T00:00:00.000Z",
+            json!(["0x00000000000000000000000000000000000000ff"]),
+            StatusCode::NOT_MODIFIED,
+        ),
+    ] {
+        let resp = router(state.clone())
+            .oneshot(
+                Request::post("/lambdas/profiles")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::IF_MODIFIED_SINCE, ims)
+                    .body(Body::from(json!({ "ids": ids }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), expected, "{ims} {ids}");
+    }
 
     // The 10 s cache answers after the row is gone.
     unseed_profile(&state.pool, &address, &entity_id).await;
@@ -796,6 +1093,133 @@ async fn a_synced_profile_is_served_shaped_and_cached() {
     let (status, body) = get_json(router(state), &format!("/lambdas/profile/{address}")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({ "avatars": [], "timestamp": 0 }));
+}
+
+/// A `default*` pointer is served from its deployed entity (lamb2 has no
+/// built-in default): nothing is owned, so only base items stay, no name is
+/// claimed and the deployed identity is kept. Undeployed, it is 404 (the
+/// stub on the alias).
+#[tokio::test]
+async fn default_profiles_are_the_deployed_entities_owning_nothing() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let pointer = format!("default{}", u64::from_str_radix(&tag()[..12], 16).unwrap());
+    let entity_id = format!("bafydefault{}", tag());
+    seed_profile(
+        &state.pool,
+        &pointer,
+        &entity_id,
+        json!({ "avatars": [{
+            "name": "Default",
+            "userId": "deployed",
+            "hasClaimedName": true,
+            "avatar": {
+                "wearables": ["urn:decentraland:off-chain:base-avatars:eyebrows_00", "urn:decentraland:matic:collections-v2:0xabc:1"],
+                "emotes": [{ "slot": 0, "urn": "wave" }, { "slot": 1, "urn": "urn:decentraland:matic:collections-v2:0xabc:2" }]
+            }
+        }] }),
+    )
+    .await;
+    let (status, body) = get_json(
+        router(state.clone()),
+        &format!("/lambdas/profiles/{pointer}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let avatar = &body["avatars"][0];
+    assert_eq!(avatar["userId"], "deployed");
+    assert_eq!(avatar["hasClaimedName"], false);
+    assert_eq!(
+        avatar["avatar"]["wearables"],
+        json!(["urn:decentraland:off-chain:base-avatars:eyebrows_00"])
+    );
+    assert_eq!(
+        avatar["avatar"]["emotes"],
+        json!([{ "slot": 0, "urn": "wave" }])
+    );
+    unseed_profile(&state.pool, &pointer, &entity_id).await;
+    state.profile_cache.clear();
+    let (status, _) = get_json(router(state.clone()), "/lambdas/profiles/default99999999").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = get_json(router(state), "/lambdas/profile/default99999999").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "avatars": [], "timestamp": 0 }));
+}
+
+#[tokio::test]
+async fn compact_profiles_agree_with_the_full_answer() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let t = tag();
+    let address = format!("0x{}00000001", &t[..32]);
+    let unknown = format!("0x{}00000002", &t[..32]);
+    let entity_id = format!("bafymeta{t}");
+    seed_profile(
+        &state.pool,
+        &address,
+        &entity_id,
+        json!({ "avatars": [{
+            "name": "tester",
+            "avatar": { "snapshots": { "face256": "bafyface", "body": "bafybody" } }
+        }] }),
+    )
+    .await;
+
+    let ids = json!({ "ids": [address.to_uppercase(), unknown, address] });
+    let (status, full) = post_json(router(state.clone()), "/lambdas/profiles", ids.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let face = full[0]["avatars"][0]["avatar"]["snapshots"]["face256"].clone();
+    let claimed = full[0]["avatars"][0]["hasClaimedName"].clone();
+    let (status, compact) =
+        post_json(router(state.clone()), "/lambdas/profiles/metadata", ids).await;
+    unseed_profile(&state.pool, &address, &entity_id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        compact,
+        json!([{
+            "pointer": address, "name": "tester", "hasClaimedName": claimed, "thumbnailUrl": face
+        }])
+    );
+}
+
+/// Above 50 ids the batch read serves the same compact answer, once per
+/// pointer whatever its case.
+#[tokio::test]
+async fn compact_profiles_above_the_cache_batch() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let t = tag();
+    let address = format!("0x{}00000003", &t[..32]);
+    let entity_id = format!("bafymetabatch{t}");
+    seed_profile(
+        &state.pool,
+        &address,
+        &entity_id,
+        json!({ "avatars": [{
+            "name": "batched",
+            "avatar": { "snapshots": { "face256": "bafyface", "body": "bafybody" } }
+        }] }),
+    )
+    .await;
+    let mut ids: Vec<String> = (0..60).map(|i| format!("0x{}{i:08x}", &t[..32])).collect();
+    ids[30] = address.to_uppercase();
+    ids.push(address.clone());
+
+    let (status, compact) = post_json(
+        router(state.clone()),
+        "/lambdas/profiles/metadata",
+        json!({ "ids": ids }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{compact}");
+    assert_eq!(compact.as_array().unwrap().len(), 1, "{compact}");
+    assert_eq!(compact[0]["pointer"], address);
+    assert_eq!(compact[0]["name"], "batched");
+
+    unseed_profile(&state.pool, &address, &entity_id).await;
 }
 
 fn head(t: &str, i: u64, created_ms: i64) -> Value {
@@ -918,7 +1342,6 @@ async fn catalog_reads_carry_as_of_and_prices_answer_503_past_their_budget() {
 
     mark("collections", 300).await.unwrap();
     mark("items", 5).await.unwrap();
-    state.mirror_ready.clear();
     let interval = state.settings.market.mirror_interval.as_secs();
     let (status, body) = get_json(app(), "/v1/catalog?first=1").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -950,7 +1373,6 @@ async fn catalog_reads_carry_as_of_and_prices_answer_503_past_their_budget() {
     }
 
     mark("items", 120).await.unwrap();
-    state.mirror_ready.clear();
     for uri in [
         "/v1/catalog?first=1",
         "/v2/catalog?first=1",
@@ -981,7 +1403,6 @@ async fn catalog_reads_carry_as_of_and_prices_answer_503_past_their_budget() {
         "the job off, the copy past its budget: {body}"
     );
     mark("items", 5).await.unwrap();
-    frozen.mirror_ready.clear();
     let (status, body) = get_json(super::market_router(frozen), "/v1/catalog?first=1").await;
     assert_eq!(status, StatusCode::OK, "the job off, a fresh copy: {body}");
     assert_eq!(body["as_of"], marker("items").await.as_str());
@@ -1013,7 +1434,6 @@ async fn without_a_subgraph_descriptive_reads_serve_the_recorded_copy() {
         .await
         .unwrap();
     let app = || super::market_router(state.clone());
-    state.mirror_ready.clear();
     for uri in DESCRIPTIVE {
         let (status, body) = get_json(app(), uri).await;
         assert_eq!(
@@ -1035,7 +1455,6 @@ async fn without_a_subgraph_descriptive_reads_serve_the_recorded_copy() {
     .execute(pool)
     .await
     .unwrap();
-    state.mirror_ready.clear();
     for uri in DESCRIPTIVE {
         let (status, body) = get_json(app(), uri).await;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
@@ -1111,6 +1530,7 @@ async fn mirrored_rows_never_overwrite_a_local_trade_and_the_routes_serve_them()
             ..Settings::for_tests()
         },
     ));
+    super::trade_events::tests::publish_cursors(pool).await;
     assert_eq!(
         trades::ready(&local_only).await.unwrap(),
         trades::Readiness::LocalAuthority,
@@ -1242,7 +1662,7 @@ async fn a_development_stack_reads_a_partial_order_book_only_when_asked() {
     };
     let state = support::state_without_db_settings(settings);
     assert_eq!(
-        trades::ready(&state).await.unwrap(),
+        trades::readiness(&state).await.unwrap(),
         trades::Readiness::Mirrored
     );
     assert!(
@@ -1264,6 +1684,7 @@ async fn a_leftover_mirrored_trade_counts_under_local_authority_only_within_the_
     let Some(state) = state_with_db(settings.clone()).await else {
         return;
     };
+    super::trade_events::tests::publish_cursors(&state.pool).await;
     assert_eq!(
         trades::ready(&state).await.unwrap(),
         trades::Readiness::LocalAuthority
@@ -1325,6 +1746,28 @@ async fn a_leftover_mirrored_trade_counts_under_local_authority_only_within_the_
         assert_eq!(status, want, "{id}: {body}");
     }
 
+    for id in &ids {
+        crate::test_db::open_trade_verdict(pool, id).await;
+    }
+    super::owned_items::test_support::publish(
+        pool,
+        &[super::chain_walk::ChainNet::Matic],
+        false,
+        std::time::Duration::ZERO,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, minted_block, minted_at, transferred_block, transferred_log, transferred_at)
+         SELECT lower(t.network), a.contract_address, n.token_id::numeric, t.signer, 1, 1, 1, 0, 1
+         FROM shop.trades t JOIN shop.trade_assets a ON a.trade_id = t.id
+         JOIN shop.trade_assets_erc721 n ON n.asset_id = a.id
+         WHERE t.id = $1::uuid AND a.direction = 'sent' ON CONFLICT DO NOTHING",
+    )
+    .bind(fresh)
+    .execute(pool)
+    .await
+    .unwrap();
+
     let book = |since: Option<chrono::NaiveDateTime>| {
         let ids = ids.clone();
         async move {
@@ -1374,6 +1817,7 @@ async fn a_leftover_mirrored_trade_counts_under_local_authority_only_within_the_
 struct FakeUpstream {
     heads: Vec<Value>,
     fail_at_skip: std::sync::Mutex<Option<i64>>,
+    missing_list: std::sync::atomic::AtomicBool,
     requested_skips: std::sync::Mutex<Vec<i64>>,
     ignore_paging: bool,
 }
@@ -1383,6 +1827,7 @@ impl FakeUpstream {
         Arc::new(Self {
             heads,
             fail_at_skip: std::sync::Mutex::new(fail_at_skip),
+            missing_list: false.into(),
             requested_skips: std::sync::Mutex::new(Vec::new()),
             ignore_paging,
         })
@@ -1405,6 +1850,9 @@ async fn serve_fake(up: Arc<FakeUpstream>) -> String {
         up.requested_skips.lock().unwrap().push(skip as i64);
         if *up.fail_at_skip.lock().unwrap() == Some(skip as i64) {
             return (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response();
+        }
+        if up.missing_list.load(std::sync::atomic::Ordering::Relaxed) {
+            return axum::Json(json!({"data": {}})).into_response();
         }
         let page: Vec<Value> = if up.ignore_paging {
             up.heads.clone()
@@ -1502,8 +1950,23 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
     assert!(m.last_error.as_deref().unwrap().contains("skip 100"));
     assert_eq!(mirrored_count(pool, &upstream).await, 100);
 
-    // Run 2 (a restart): resumes at the persisted cursor, never re-reads page 1, completes.
+    // A 200 without data.data must replace the HTTP error and keep the cursor.
     *up.fail_at_skip.lock().unwrap() = None;
+    up.missing_list
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    trades::run_pass(&state, &upstream, &ctx).await.unwrap_err();
+    let m = marker(pool).await;
+    assert_eq!((m.pass, m.next_skip, m.rows_inserted), (1, 100, 100));
+    assert!(m.in_progress() && m.completed_at.is_none());
+    let error = m.last_error.unwrap();
+    assert!(
+        error.contains("skip 100") && error.contains("missing field"),
+        "{error}"
+    );
+
+    // A restart resumes at the persisted cursor and never re-reads page 1.
+    up.missing_list
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     up.requested_skips.lock().unwrap().clear();
     trades::run_pass(&state, &upstream, &ctx).await.unwrap();
     assert_eq!(*up.requested_skips.lock().unwrap(), vec![100, 200]);
@@ -1688,7 +2151,7 @@ async fn a_whole_list_upstream_is_walked_every_tick_within_the_detail_budget() {
     assert!(!m.in_progress() && m.completed_at.is_some());
     assert_eq!(mirrored_count(pool, &upstream).await, 205);
     assert!(
-        state.trades_list.lock().unwrap().is_none(),
+        state.trades_list.lock().is_none(),
         "a complete pass holds nothing"
     );
     visible.trades_ready.clear();
@@ -1763,6 +2226,10 @@ mod data_plane_shared_types {
         assert!(
             AssetKey::parse("matic", "0xabc0000000000000000000000000000000000001-x1").is_none()
         );
+        let max_id = alloy_primitives::U256::MAX.to_string();
+        let wire = format!("0xabc0000000000000000000000000000000000001-{max_id}");
+        assert_eq!(AssetKey::parse("matic", &wire).unwrap().id, max_id);
+        assert!(AssetKey::parse("matic", &format!("{wire}0")).is_none());
     }
 
     #[tokio::test]
@@ -1835,14 +2302,14 @@ mod data_plane_shared_types {
         assert!(!DataWrites::is_gated(&Method::POST, "/v1/payments/verify"));
         assert!(
             !DataWrites::is_gated(&Method::POST, "/v1/admin/relayer/toggle"),
-            "process-local relayer controls stay open, behind their bearer"
+            "relayer operator controls stay open, behind their bearer"
         );
         assert!(!DataWrites::is_gated(
             &Method::POST,
             "/v1/admin/relayer/signer"
         ));
         assert!(
-            DataWrites::is_gated(&Method::POST, "/v1/admin/collections/approve-mana"),
+            DataWrites::is_gated(&Method::POST, "/v1/admin/names/approve-mana"),
             "a money route stays gated"
         );
         let off = app(false);
@@ -1904,5 +2371,162 @@ async fn the_venues_read_eth_rpc_url_on_mainnet_only() {
     assert_eq!(
         sepolia.venue_rpc_url(1).as_deref(),
         Some("https://mainnet.example/")
+    );
+}
+
+#[tokio::test]
+async fn polygon_walks_use_the_polygon_endpoint_if_no_trade_rpc_override_exists() {
+    use super::chain_walk::ChainNet;
+    let settings = |network: &str, chain_id_matic: i64, trade: Option<&str>| {
+        let mut s = Settings::for_tests();
+        s.eth_network = network.to_string();
+        s.eth_rpc_url = Some("https://eth.example/".into());
+        s.polygon_rpc_url = Some("https://polygon.example/".into());
+        s.market.indexes.chain_id_matic = chain_id_matic;
+        s.market.trade_rpc_urls = super::listings::RpcEndpoints::from_env(trade);
+        support::state_without_db_settings(s)
+    };
+    let fallback = settings("mainnet", 137, None);
+    assert_eq!(
+        fallback.polygon_index_rpc_url().as_deref(),
+        Some("https://polygon.example/")
+    );
+    assert_eq!(fallback.chain_rpc_url(ChainNet::Matic), None);
+    let listed = settings("mainnet", 137, Some("137=https://matic.example/"));
+    assert_eq!(
+        listed.polygon_index_rpc_url().as_deref(),
+        Some("https://matic.example/")
+    );
+    let amoy = settings("sepolia", 80_002, None);
+    assert_eq!(
+        amoy.polygon_index_rpc_url().as_deref(),
+        Some("https://polygon.example/"),
+        "on sepolia RPC_ENDPOINT_POLYGON is Amoy, the chain the walks index"
+    );
+    let amoy_listed = settings("sepolia", 80_002, Some("80002=https://amoy.example/"));
+    assert_eq!(
+        amoy_listed.polygon_index_rpc_url().as_deref(),
+        Some("https://amoy.example/")
+    );
+    let mismatched = settings("sepolia", 137, None);
+    assert_eq!(
+        mismatched.polygon_index_rpc_url(),
+        None,
+        "RPC_ENDPOINT_POLYGON is not the chain this catalogue indexes"
+    );
+}
+
+/// The committee index is walked, and the Builder's curation console reads a
+/// missing publication as this deployment's own lag, only where its job runs:
+/// the switch with an endpoint for the node's Polygon chain, mainnet or Amoy.
+#[tokio::test]
+async fn the_committee_is_walked_only_where_its_job_can_run() {
+    let state = |network: &str, committee: bool, polygon: Option<&str>| {
+        let mut s = Settings::for_tests();
+        s.eth_network = network.to_string();
+        s.polygon_rpc_url = polygon.map(str::to_string);
+        s.market.indexes.committee_enabled = committee;
+        if network == "sepolia" {
+            s.market.indexes.chain_id_ethereum = 11_155_111;
+            s.market.indexes.chain_id_matic = 80_002;
+        }
+        support::state_without_db_settings(s)
+    };
+    let rpc = Some("https://polygon.example/");
+    assert!(state("mainnet", true, rpc).walks_committee());
+    assert!(
+        !state("mainnet", true, None).walks_committee(),
+        "no Polygon RPC: the job is not scheduled"
+    );
+    assert!(!state("mainnet", false, rpc).walks_committee());
+    assert!(
+        state("sepolia", true, rpc).walks_committee(),
+        "the Amoy committee is walked over the testnet pair's Polygon endpoint"
+    );
+    let amoy = state("sepolia", true, rpc);
+    let amoy_jobs = super::chain_jobs::projections(&amoy, ChainNet::Matic, Some(false));
+    let committee_job = amoy_jobs
+        .iter()
+        .find(|job| job.lease.starts_with("committee-index"))
+        .expect("the Amoy committee job");
+    assert_eq!((committee_job.make)().chain_id(), 80_002);
+    assert_eq!(
+        (committee_job.make)().start_block(),
+        super::committee_index::AMOY.start_block
+    );
+    use super::chain_walk::{ChainNet, INDEXER_COMMITTEE};
+    let missing = state("mainnet", true, None);
+    assert!(
+        super::chain_jobs::projections(&missing, ChainNet::Matic, Some(false))
+            .iter()
+            .all(|job| !job.lease.starts_with("committee-index")),
+        "no committee job without an RPC"
+    );
+    let monitored = super::chain_jobs::expected_cursors(&missing, ChainNet::Matic, Some(false));
+    assert!(
+        monitored
+            .iter()
+            .all(|(index, _)| index.indexer() != INDEXER_COMMITTEE),
+        "the index is on by default: a node with no Polygon endpoint expects no committee cursor, \
+         so its absence raises no standing gap"
+    );
+    let walked = state("mainnet", true, rpc);
+    assert!(
+        super::chain_jobs::projections(&walked, ChainNet::Matic, Some(false))
+            .iter()
+            .any(|job| job.lease.starts_with("committee-index"))
+    );
+    assert!(
+        super::chain_jobs::expected_cursors(&walked, ChainNet::Matic, Some(false))
+            .iter()
+            .any(|(index, url)| index.indexer() == INDEXER_COMMITTEE && url.is_some()),
+        "with an endpoint the committee cursor is monitored"
+    );
+}
+
+#[tokio::test]
+async fn the_third_party_registry_projection_requires_its_switch_and_polygon_endpoint() {
+    use super::chain_walk::{ChainNet, INDEXER_THIRD_PARTY_REGISTRY};
+    let make_state = |enabled, endpoint| {
+        let mut settings = Settings::for_tests();
+        settings.market.indexes.third_party_registry_enabled = enabled;
+        settings.polygon_rpc_url = endpoint;
+        support::state_without_db_settings(settings)
+    };
+    let rpc = "https://polygon.example/";
+    for (enabled, endpoint) in [(false, Some(rpc.to_owned())), (true, None)] {
+        let state = make_state(enabled, endpoint);
+        assert!(super::chain_jobs::projections(&state, ChainNet::Matic, Some(false)).is_empty());
+    }
+    let state = make_state(true, Some(rpc.to_owned()));
+    assert!(super::chain_jobs::projections(&state, ChainNet::Ethereum, Some(false)).is_empty());
+    let projections = super::chain_jobs::projections(&state, ChainNet::Matic, Some(false));
+    let [projection] = projections.as_slice() else {
+        panic!("expected one Polygon registry projection");
+    };
+    assert_eq!(projection.lease, "third-party-registry-index-matic");
+    assert_eq!(projection.url, rpc);
+    assert_eq!((projection.make)().indexer(), INDEXER_THIRD_PARTY_REGISTRY);
+    assert_eq!((projection.make)().chain_id(), 137);
+    assert_eq!(
+        (projection.make)().start_block(),
+        super::third_party_registry::POLYGON.start_block
+    );
+
+    let mut amoy_settings = Settings::for_tests();
+    amoy_settings.eth_network = "sepolia".into();
+    amoy_settings.market.indexes.third_party_registry_enabled = true;
+    amoy_settings.market.indexes.chain_id_ethereum = 11_155_111;
+    amoy_settings.market.indexes.chain_id_matic = 80_002;
+    amoy_settings.polygon_rpc_url = Some(rpc.to_owned());
+    let amoy = support::state_without_db_settings(amoy_settings);
+    let amoy_projections = super::chain_jobs::projections(&amoy, ChainNet::Matic, Some(false));
+    let [amoy_projection] = amoy_projections.as_slice() else {
+        panic!("expected one Amoy registry projection");
+    };
+    assert_eq!((amoy_projection.make)().chain_id(), 80_002);
+    assert_eq!(
+        (amoy_projection.make)().start_block(),
+        super::third_party_registry::AMOY.start_block
     );
 }

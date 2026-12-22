@@ -1,0 +1,45 @@
+/* The 2D | 3D mode switcher: a tab band at the top of the LEFT panel, above
+   whichever tree the active mode shows. Same tab bar as the right rail's
+   PROPERTIES | LOGIC bar (.ui-designer-right-rail-tab): a 36px band on
+   Neutrals/Shadow with a White 10 hairline, the resting label in Silver and the
+   active one in Pearl, underlined edge to edge. */
+.ModeSwitcher {
+  display: flex;
+  flex: 0 0 auto;
+  background-color: var(--base-20);
+  border-bottom: 1px solid var(--white-10);
+}
+
+.ModeSwitcher-tab {
+  flex: 1 1 0;
+  box-sizing: border-box;
+  min-height: 35px;
+  padding: 10px 4px 8px;
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--palette-neutral-gray3);
+  font-family: var(--font-family);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.ModeSwitcher-tab:hover {
+  color: var(--palette-neutral-gray4);
+}
+
+.ModeSwitcher-tab.active {
+  color: var(--pearl);
+  border-bottom-color: var(--pearl);
+}
+
+.ModeSwitcher-tab:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}

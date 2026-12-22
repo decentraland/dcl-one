@@ -77,16 +77,30 @@ volume_setting!(
     |cfg: &AudioSettings| cfg.scene
 );
 volume_setting!(
+    StreamingVolumeSetting,
+    "Streaming",
+    "The volume of videos, audio streams and livestreams played by scenes in the world.",
+    |cfg: &mut AudioSettings, val: i32| cfg.streaming = val,
+    |cfg: &AudioSettings| cfg.streaming
+);
+volume_setting!(
     VoiceVolumeSetting,
     "Voice",
-    "The volume of incoming voice audio from other players.",
+    "The volume of nearby players' voices.",
     |cfg: &mut AudioSettings, val: i32| cfg.voice = val,
     |cfg: &AudioSettings| cfg.voice
 );
 volume_setting!(
+    VoiceChatVolumeSetting,
+    "Voice Chat",
+    "The volume of private calls and community voice streams.",
+    |cfg: &mut AudioSettings, val: i32| cfg.voice_chat = val,
+    |cfg: &AudioSettings| cfg.voice_chat
+);
+volume_setting!(
     SystemVolumeSetting,
     "System",
-    "The volume of system interactions (menu buttons, etc).",
+    "The volume of interface sounds: menu buttons, chat pings and call alerts.",
     |cfg: &mut AudioSettings, val: i32| cfg.system = val,
     |cfg: &AudioSettings| cfg.system
 );

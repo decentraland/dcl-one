@@ -8,9 +8,10 @@ pub(crate) use net::ENV_LOCK;
 
 pub(crate) use net::{
     DocAnswer, ProgressState, UploadDestination, UploadEntity, UploadProgress, VERBOSE_HINT,
-    client, denied_parcels_in, deployment_permission_in_doc, entity_content_hashes, entity_title,
-    host_of, parse_world_scenes, read_server_message, refusal, send_text, stored_cids,
-    unreachable_server, upload_entity_to, with_headers,
+    all_world_scene_pages, client, denied_parcels_in, deployment_permission_in_doc,
+    entity_content_hashes, entity_title, host_of, parse_world_scenes, read_server_message, refusal,
+    send_text, stored_cids, unreachable_server, upload_entity_with_chain_to, with_headers,
+    world_scenes_page_url,
 };
 pub use net::{
     PermissionGate, Reuse, WORLDS_CONTENT_SERVER, WorldScene, build_delete_payload,
@@ -39,6 +40,11 @@ pub struct DeployOptions {
     pub target_content: Option<String>,
     pub sign_key: Option<PathBuf>,
     pub skip_build: bool,
+    /// Skip the local checks before signing (media permissions, the per-file
+    /// size limit); also implied by a custom target, whose limits are its own.
+    pub skip_validations: bool,
+    /// Send every file, even those the server already stores.
+    pub force_upload: bool,
     pub dry_run: bool,
     pub timestamp: Option<i64>,
     pub entity_out: Option<PathBuf>,
@@ -50,6 +56,9 @@ pub struct DeployOptions {
     pub no_browser: bool,
     pub ci: bool,
     pub port: Option<u16>,
+    /// Where the signing server listens and whom it answers:
+    /// [`crate::linker::signing_bind`] of `--host`.
+    pub signing: crate::linker::SigningBind,
     /// A caller hosting the signing routes on its own server (the preview
     /// server's `/deploy/sign/`); `None` (the CLI) serves the page itself.
     pub host_signer: Option<crate::linker::HostSigner>,
@@ -59,6 +68,18 @@ pub struct DeployOptions {
     /// A delegated identity that signs headlessly instead of hosting a
     /// browser signing page, while unexpired.
     pub identity: Option<DeployIdentity>,
+    /// `--[no-]optimize-textures` and `--[no-]keep-source-textures`, stored
+    /// as the project setting; with it on, models' textures are published as
+    /// UASTC KTX2, staged after the build and before the payload is read
+    /// ([`crate::textures`]).
+    pub textures: crate::textures::Overrides,
+    /// A program drives the run: no browser, stdout carries one JSON line
+    /// when the signing server is ready and one with the final state, and
+    /// the CLI ends with the deployment.
+    pub programmatic: bool,
+    /// What `X-Deploy-Token` must carry to cancel through `DELETE
+    /// /api/deploy`; random per run when `None`.
+    pub deploy_token: Option<String>,
 }
 
 /// A throwaway key the wallet authorized once, and the proof it did; signs
@@ -130,11 +151,15 @@ pub fn catalyst_rotation() -> Vec<String> {
 /// one of these — a bundler's module-path comment, a `require('../package.json')`
 /// — without the explorer ever fetching it, so such a mention is not a lost
 /// asset.
-const DEVELOPER_DCL_IGNORE: [&str; 22] = [
+const DEVELOPER_DCL_IGNORE: [&str; 27] = [
     ".*",
     "package.json",
     "package-lock.json",
     "yarn-lock.json",
+    // The pnpm workspace file can hold local paths.
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "yarn.lock",
     "build.json",
     "export",
     "tsconfig.json",
@@ -153,6 +178,9 @@ const DEVELOPER_DCL_IGNORE: [&str; 22] = [
     "*.md",
     "*.mdc",
     "*.map",
+    // Editor and agent files scene templates ship without a leading dot.
+    "cursor.config",
+    "cursorignore",
 ];
 
 /// Built-in ignore rules over files scene code could otherwise name as
@@ -229,11 +257,23 @@ fn entry_is_dir(entry: &std::fs::DirEntry, path: &Path) -> bool {
 /// An ignored DIRECTORY is not descended into, so nothing under it lands in
 /// either list; dot-entries are never publishable and skipped outright.
 fn walk(dir: &Path, root: &Path, gi: &Gitignore, out: &mut Vec<String>, ignored: &mut Vec<String>) {
+    walk_inner(dir, root, gi, out, ignored, &mut Vec::new());
+}
+
+fn walk_inner(
+    dir: &Path,
+    root: &Path,
+    gi: &Gitignore,
+    out: &mut Vec<String>,
+    ignored: &mut Vec<String>,
+    active_links: &mut Vec<PathBuf>,
+) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
+    type WalkDir = (String, PathBuf, Option<(PathBuf, PathBuf)>);
     let mut files: Vec<(String, String)> = Vec::new();
-    let mut dirs: Vec<(String, PathBuf)> = Vec::new();
+    let mut dirs: Vec<WalkDir> = Vec::new();
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
@@ -244,6 +284,7 @@ fn walk(dir: &Path, root: &Path, gi: &Gitignore, out: &mut Vec<String>, ignored:
             continue;
         };
         let rel = rel.to_string_lossy().replace('\\', "/");
+        let is_symlink = entry.file_type().is_ok_and(|ft| ft.is_symlink());
         let is_dir = entry_is_dir(&entry, &path);
         if gi.matched(&rel, is_dir).is_ignore() {
             if !is_dir {
@@ -252,15 +293,38 @@ fn walk(dir: &Path, root: &Path, gi: &Gitignore, out: &mut Vec<String>, ignored:
             continue;
         }
         match is_dir {
-            true => dirs.push((name, path)),
+            true => {
+                let link_hop = if is_symlink {
+                    let (Ok(cur), Ok(target)) =
+                        (dunce::canonicalize(dir), dunce::canonicalize(&path))
+                    else {
+                        continue;
+                    };
+                    if cur.starts_with(&target)
+                        || active_links.iter().any(|p| p.starts_with(&target))
+                    {
+                        continue;
+                    }
+                    Some((cur, target))
+                } else {
+                    None
+                };
+                dirs.push((name, path, link_hop));
+            }
             false => files.push((name, rel)),
         }
     }
     files.sort_by(|a, b| b.0.cmp(&a.0));
     dirs.sort_by(|a, b| b.0.cmp(&a.0));
     out.extend(files.into_iter().map(|(_, rel)| rel));
-    for (_, path) in dirs {
-        walk(&path, root, gi, out, ignored);
+    for (_, path, link_hop) in dirs {
+        let prev_len = active_links.len();
+        if let Some((cur, target)) = link_hop {
+            active_links.push(cur);
+            active_links.push(target);
+        }
+        walk_inner(&path, root, gi, out, ignored, active_links);
+        active_links.truncate(prev_len);
     }
 }
 
@@ -277,13 +341,13 @@ fn collect_files(root: &Path) -> Result<(Vec<String>, Vec<String>)> {
 }
 
 /// The chunk files a dcl-scene-cli loader stub evaluates: every
-/// `var __dclOne…ChunkPath = '<rel>'` declaration with a non-empty path
+/// `var __dcl…ChunkPath = '<rel>'` declaration with a non-empty path
 /// (see `split::loader_stub`). Any other entry point declares none.
 fn stub_chunk_paths(entry: &str) -> Vec<String> {
     entry
         .lines()
         .filter_map(|line| {
-            let rest = line.trim_start().strip_prefix("var __dclOne")?;
+            let rest = line.trim_start().strip_prefix("var __dcl")?;
             let (_, rest) = rest.split_once("ChunkPath = '")?;
             let (rel, _) = rest.split_once('\'')?;
             (!rel.is_empty()).then(|| rel.to_string())
@@ -633,6 +697,23 @@ mod media_permission_tests {
     use serde_json::json;
 
     #[test]
+    fn skip_validations_lets_a_mismatched_media_permission_through() {
+        let t = TempTree::new("skip-validations");
+        t.write(
+            "scene.json",
+            r#"{"runtimeVersion":"7","main":"bin/index.js","display":{"title":"X"},"scene":{"parcels":["0,0"],"base":"0,0"},"requiredPermissions":["ALLOW_MEDIA_HOSTNAMES"]}"#,
+        );
+        t.write("bin/index.js", "1");
+        let project = Project::load(&t.0).unwrap();
+        let err = crate::ux::render(&build_metadata(&project).unwrap_err(), false, false);
+        assert!(err.contains("allowedMediaHostnames"), "{err}");
+        assert!(build_metadata_checked(&project, false).is_ok());
+        assert!(prepare(&project).is_err());
+        let prepared = prepare_checked(&project, false).unwrap();
+        assert_eq!(prepared.pointers, vec!["0,0".to_string()]);
+    }
+
+    #[test]
     fn media_schema_dependency_is_checked_before_signing() {
         for hosts in [
             json!(null),
@@ -665,6 +746,11 @@ mod media_permission_tests {
 }
 
 pub fn build_metadata(project: &Project) -> Result<JsValue> {
+    build_metadata_checked(project, true)
+}
+
+/// `validate` false skips the media-permission check (`--skip-validations`).
+pub fn build_metadata_checked(project: &Project, validate: bool) -> Result<JsValue> {
     let scene_path = project.root.join("scene.json");
     let raw = std::fs::read_to_string(&scene_path)
         .with_context(|| format!("reading {}", scene_path.display()))?;
@@ -677,7 +763,9 @@ pub fn build_metadata(project: &Project) -> Result<JsValue> {
             .why("deploy uses a strict parser to hash-match the upstream toolchain"),
         )
     })?;
-    validate_media_permissions(&serde_json::from_str::<serde_json::Value>(&raw)?)?;
+    if validate {
+        validate_media_permissions(&serde_json::from_str::<serde_json::Value>(&raw)?)?;
+    }
     let JsValue::Object(entries) = scene else {
         return Err(UserError::new(
             "scene.json must be a JSON object",
@@ -764,10 +852,19 @@ fn release_rel_files(release_root: &Path) -> Vec<String> {
             return;
         };
         for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
             let path = entry.path();
-            if path.is_dir() {
+            if ft.is_dir() {
                 descend(&path, base, out);
-            } else if let Ok(rel) = path.strip_prefix(base) {
+            } else if ft.is_file()
+                && let Ok(rel) = path.strip_prefix(base)
+            {
                 out.push(rel.to_string_lossy().replace('\\', "/"));
             }
         }
@@ -778,24 +875,55 @@ fn release_rel_files(release_root: &Path) -> Vec<String> {
     out
 }
 
+/// When a release build exists in `.dcl-one/release` (carrying `main`) and did
+/// not emit `sdk-smart-items.js`, returns that chunk's scene-relative path so
+/// any stale dev copy in `<root>/bin/` is excluded from the deploy payload.
+fn stale_dev_smart_chunk(root: &Path, release_files: &[String]) -> Option<String> {
+    if release_files.is_empty() {
+        return None;
+    }
+    let main = std::fs::read(root.join("scene.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("main")?.as_str().map(str::to_string))
+        .unwrap_or_else(|| "bin/index.js".to_string());
+    if !release_files.iter().any(|r| r == &main) {
+        return None;
+    }
+    let smart = crate::split::smart_chunk_rel_path(&main);
+    (!release_files.iter().any(|r| r == &smart)).then_some(smart)
+}
+
 // Custom scripts write into the scene tree. Old SDK release artifacts must
 // never shadow that output, even on --skip-build or in the publish preview.
 fn uses_release(root: &Path) -> bool {
     matches!(crate::build_script::command(root), Ok(None))
 }
 
-/// The payload's paths: the tree's publishable files plus any the release
-/// build alone emits (a chunk only the production build splits out).
-fn with_release_files(root: &Path, mut rels: Vec<String>) -> Vec<String> {
-    if !uses_release(root) {
-        return rels;
-    }
-    for rel in release_rel_files(&root.join(crate::build::RELEASE_OUT)) {
-        if !rels.contains(&rel) {
-            rels.push(rel);
+/// The payload's paths before the texture overlay: the tree's publishable
+/// files plus any the release build alone emits (a chunk only the production
+/// build splits out), excluding a stale dev smart-item chunk that the release
+/// build did not emit.
+pub(crate) fn tree_payload_files(root: &Path, mut rels: Vec<String>) -> Vec<String> {
+    if uses_release(root) {
+        let release_files = release_rel_files(&root.join(crate::build::RELEASE_OUT));
+        if let Some(smart_rel) = stale_dev_smart_chunk(root, &release_files) {
+            rels.retain(|r| r != &smart_rel);
+        }
+        for rel in release_files {
+            if !rels.contains(&rel) {
+                rels.push(rel);
+            }
         }
     }
     rels
+}
+
+/// The payload's paths: the tree's publishable files plus any the release
+/// build alone emits, with the optimized-texture overlay applied when the
+/// project enables one. Read each through [`payload_path`].
+pub fn with_release_files(root: &Path, rels: Vec<String>) -> Vec<String> {
+    crate::textures::payload_publishable(root, tree_payload_files(root, rels))
 }
 
 /// Where a payload path is read from. rustc keeps debug and release
@@ -805,8 +933,17 @@ fn with_release_files(root: &Path, mut rels: Vec<String>) -> Vec<String> {
 /// builds stop clobbering one file — and a publish stops rewriting the very
 /// tree the page just fingerprinted. Every look at the payload — the sizes
 /// the preview states, the hashes the forecast asks about, the bytes the
-/// deploy signs — goes through here, so they describe the same file.
+/// deploy signs — goes through here, so they describe the same file. A
+/// model or KTX2 file the texture overlay staged is read from the stage.
 pub fn payload_path(root: &Path, rel: &str) -> PathBuf {
+    match crate::textures::payload_source(root, rel) {
+        Some(staged) => staged,
+        None => tree_payload_path(root, rel),
+    }
+}
+
+/// [`payload_path`] before the texture overlay: the release copy or the tree.
+pub(crate) fn tree_payload_path(root: &Path, rel: &str) -> PathBuf {
     if !uses_release(root) {
         return root.join(rel);
     }
@@ -818,6 +955,12 @@ pub fn payload_path(root: &Path, rel: &str) -> PathBuf {
 }
 
 pub fn prepare(project: &Project) -> Result<Prepared> {
+    prepare_checked(project, true)
+}
+
+/// `validate` false skips the media-permission check and the per-file size
+/// limit (`--skip-validations`, or a custom target with limits of its own).
+pub fn prepare_checked(project: &Project, validate: bool) -> Result<Prepared> {
     crate::build_script::command(&project.root)?;
     let rel_paths = with_release_files(&project.root, collect_publishable_files(&project.root)?);
     let main = project.main_output()?;
@@ -842,7 +985,7 @@ pub fn prepare(project: &Project) -> Result<Prepared> {
         let p = payload_path(&project.root, rel);
         let bytes =
             std::fs::read(&p).with_context(|| format!("reading content file {}", p.display()))?;
-        if bytes.len() > MAX_FILE_SIZE_BYTES {
+        if validate && bytes.len() > MAX_FILE_SIZE_BYTES {
             return Err(UserError::new(
                 format!(
                     "{rel} is {}, over the 50 MB per-file limit",
@@ -857,7 +1000,7 @@ pub fn prepare(project: &Project) -> Result<Prepared> {
         Ok((rel.clone(), hash, bytes))
     });
     let files = hashed.into_iter().collect::<Result<Vec<_>>>()?;
-    let metadata = build_metadata(project)?;
+    let metadata = build_metadata_checked(project, validate)?;
     let pointers = extract_pointers(&metadata)?;
     Ok(Prepared {
         files,
@@ -881,7 +1024,10 @@ pub fn build_entity(p: &Prepared, timestamp: i64) -> Result<(String, Vec<u8>)> {
         ("version".to_string(), s("v3")),
         ("type".to_string(), s("scene")),
         ("pointers".to_string(), pointers),
-        ("timestamp".to_string(), JsValue::Number(timestamp as f64)),
+        (
+            "timestamp".to_string(),
+            JsValue::Number(crate::casts::approx_signed(timestamp)),
+        ),
         ("content".to_string(), content),
         ("metadata".to_string(), p.metadata.clone()),
     ]);
@@ -907,10 +1053,11 @@ pub fn build_entity(p: &Prepared, timestamp: i64) -> Result<(String, Vec<u8>)> {
 pub fn human_size(bytes: u64) -> String {
     const MB: f64 = 1_000_000.0;
     const KB: f64 = 1_000.0;
-    if bytes as f64 >= MB {
-        format!("{:.1} MB", bytes as f64 / MB)
-    } else if bytes as f64 >= KB {
-        format!("{:.1} KB", bytes as f64 / KB)
+    let size = crate::casts::approx(bytes);
+    if size >= MB {
+        format!("{:.1} MB", size / MB)
+    } else if size >= KB {
+        format!("{:.1} KB", size / KB)
     } else {
         format!("{bytes} bytes")
     }
@@ -919,7 +1066,7 @@ pub fn human_size(bytes: u64) -> String {
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
+        .map(crate::casts::millis_i64)
         .unwrap_or(0)
 }
 
@@ -1089,6 +1236,8 @@ mod tests {
             "bin/index.js",
             "bin/index.js.map",
             "yarn.lock",
+            "pnpm-lock.yaml",
+            "pnpm-workspace.yaml",
             "builder.json",
             "package.json",
             "package-lock.json",
@@ -1105,12 +1254,13 @@ mod tests {
             "assets/model.glb",
             ".dclignore-not-really/x.png",
             ".hidden.png",
+            "cursor.config",
+            "cursorignore",
         ]);
         let got = collect_publishable_files(&t.0).unwrap();
         assert_eq!(
             got,
             vec![
-                "yarn.lock",
                 "scene.json",
                 "builder.json",
                 "src/tex.png",
@@ -1533,6 +1683,24 @@ mod tests {
     }
 
     #[test]
+    fn dotfile_staging_artifacts_are_never_publishable_or_released() {
+        let t = crate::scene::Tmp::new("deploy-dot-staging");
+        t.write("scene.json", r#"{"main":"bin/index.js"}"#);
+        t.write("bin/index.js", "// loader\n");
+        t.write("bin/scene.js", "// scene\n");
+        t.write("bin/.scene.js.staging", "// staged\n");
+        t.write(".scene.js.staging", "// root staged\n");
+
+        let publishable = collect_publishable_files(&t.0).unwrap();
+        assert!(publishable.contains(&"bin/scene.js".to_string()));
+        assert!(!publishable.iter().any(|p| p.ends_with(".staging")));
+
+        let released = release_rel_files(&t.0);
+        assert!(released.contains(&"bin/scene.js".to_string()));
+        assert!(!released.iter().any(|p| p.ends_with(".staging")));
+    }
+
+    #[test]
     fn catalyst_url_sanitizing_prepends_https() {
         assert_eq!(
             sanitize_catalyst_url("peer.decentraland.org/"),
@@ -1629,5 +1797,75 @@ mod tests {
             t.0.join(".dcl-one/release/bin/index.js")
         );
         assert_eq!(payload_path(&t.0, "asset.glb"), t.0.join("asset.glb"));
+    }
+
+    #[test]
+    fn release_build_without_smart_chunk_excludes_stale_dev_smart_chunk() {
+        let t = TempTree::new("release-no-smart");
+        t.write(
+            "scene.json",
+            "{\"runtimeVersion\":\"7\",\"main\":\"bin/index.js\",\"display\":{\"title\":\"P\"},\"scene\":{\"parcels\":[\"0,0\"],\"base\":\"0,0\"}}",
+        );
+        t.write("bin/index.js", "dev-loader");
+        t.write("bin/scene.js", "dev-scene");
+        t.write("bin/sdk-smart-items.js", "stale-dev-smart");
+        t.write(".dcl-one/release/bin/index.js", "release-loader");
+        t.write(".dcl-one/release/bin/scene.js", "release-scene");
+        t.write(".dcl-one/release/bin/sdk-runtime.js", "release-core");
+
+        let project = Project::load(&t.0).unwrap();
+        let prepared = prepare(&project).unwrap();
+        assert!(
+            !prepared
+                .files
+                .iter()
+                .any(|(r, _, _)| r == "bin/sdk-smart-items.js"),
+            "stale dev smart chunk must not be uploaded when release build did not emit one"
+        );
+
+        // When the release build DOES emit sdk-smart-items.js, it is included from release.
+        t.write(".dcl-one/release/bin/sdk-smart-items.js", "release-smart");
+        let prepared_with_smart = prepare(&project).unwrap();
+        let smart_bytes = prepared_with_smart
+            .files
+            .iter()
+            .find(|(r, _, _)| r == "bin/sdk-smart-items.js")
+            .map(|(_, _, b)| b.as_slice());
+        assert_eq!(smart_bytes, Some(&b"release-smart"[..]));
+
+        // When no release build exists (e.g. --skip-build on dev tree), dev smart chunk stays.
+        std::fs::remove_dir_all(t.0.join(".dcl-one/release")).unwrap();
+        let prepared_dev = prepare(&project).unwrap();
+        let dev_smart = prepared_dev
+            .files
+            .iter()
+            .find(|(r, _, _)| r == "bin/sdk-smart-items.js")
+            .map(|(_, _, b)| b.as_slice());
+        assert_eq!(dev_smart, Some(&b"stale-dev-smart"[..]));
+    }
+
+    #[test]
+    fn release_rel_files_skips_all_dotfiles() {
+        let t = TempTree::new("release-dotfiles");
+        t.write("bin/index.js", "loader");
+        t.write("bin/.DS_Store", "junk");
+        t.write("bin/.scene.js.staging", "staged");
+        t.write(".hidden/secret.js", "hidden");
+        assert_eq!(release_rel_files(&t.0), vec!["bin/index.js"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_directory_cycle_terminates_cleanly() {
+        let t = TempTree::new("symcycle");
+        t.write("scene.json", "{}");
+        t.write("assets/tex.png", "x");
+        std::os::unix::fs::symlink(&t.0, t.0.join("assets/loop")).unwrap();
+        let got = collect_publishable_files(&t.0).unwrap();
+        assert!(got.contains(&"assets/tex.png".to_string()), "{got:?}");
+        assert!(
+            !got.iter().any(|p| p.contains("loop/loop")),
+            "cycle must not recurse: {got:?}"
+        );
     }
 }

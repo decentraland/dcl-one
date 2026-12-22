@@ -4,7 +4,7 @@ This page provides a comprehensive overview of all Decentraland backend services
 
 ## Service Architecture
 
-Decentraland's backend is composed of distributed microservices organized into logical layers:
+The backend exposes the following groups of APIs. In dcl-one, Catalyst serves multiple API areas from a shared process.
 
 * **Decentralized Layer** - Catalyst network and content delivery infrastructure
 * **Real-Time Communications Layer** - Service discovery and peer-to-peer communications
@@ -30,9 +30,9 @@ The Catalyst network forms the foundation of Decentraland's content infrastructu
 **Key Integrations**:
 * Realm Provider - Advertises node availability
 * Asset Bundle Registry - Triggers asset optimization on deployment
-* Archipelago Workers - Provides island/cluster data
+* Pulse - Provides cluster updates and statistics snapshots
 
-**API Reference**: [Catalyst API](/docs/apis/catalyst/)
+**API Reference**: [Catalyst API](/docs/apis/apis/catalyst/)
 
 ### Lamb2
 
@@ -46,7 +46,7 @@ Lamb2 provides utility endpoints for content consumption and queries that comple
 
 **Architecture Role**: Acts as a convenience layer over the Content Server's raw entity access, providing higher-level query patterns commonly needed by clients.
 
-**API Reference**: [Lamb2 API](/docs/apis/lamb2/)
+**API Reference**: [Lamb2 API](/docs/apis/apis/lamb2/)
 
 ***
 
@@ -67,10 +67,10 @@ The Realm Provider is the entry point for all Decentraland clients. It implement
 
 **Key Integrations**:
 * Polls all Catalyst nodes periodically
-* Aggregates Archipelago statistics
+* Reads Catalyst's communications statistics
 * Provides unified view of distributed network
 
-**API Reference**: [Realm Provider API](/docs/apis/realm-provider/)
+**API Reference**: [Realm Provider API](/docs/apis/apis/realm-provider/)
 
 ### Comms Gatekeeper
 
@@ -90,33 +90,17 @@ The Gatekeeper manages access to LiveKit media servers for voice and video chat:
 * Worlds API - Validates world ownership for admin rights
 * Signed Fetch - Authenticates all requests via wallet signatures
 
-**API Reference**: [Comms Gatekeeper API](/docs/apis/comms-gatekeeper/)
+**API Reference**: [Comms Gatekeeper API](/docs/apis/apis/comms-gatekeeper/)
 
-### Archipelago Workers
+<span id="archipelago-workers"></span>
 
-**Purpose**: Communications clustering and message routing
+### Pulse and Catalyst communications
 
-Archipelago implements the proximity-based clustering protocol that groups nearby players into "islands":
+Pulse runs as `catalyst pulse` and synchronizes avatars over ENet or WebTransport. It clusters nearby players and sends cluster changes and statistics to Catalyst over NATS.
 
-* **WebSocket transport** - Maintains persistent connections with clients
-* **Position tracking** - Monitors player locations in real-time
-* **Island formation** - Dynamically groups players based on distance
-* **Message routing** - Forwards messages only to island members
+The primary `catalyst serve` runs the signed [Realm WebSocket connector](/docs/contributor/communications/archipelago/). Gatekeeper checks room access and sends LiveKit assignments through that connector. Each `catalyst serve` exposes read-only statistics.
 
-**Architecture Components**:
-* **WebSocket Connector** - Handles client connections and authentication
-* **Archipelago Core** - Implements clustering algorithm and island management
-* **Stats Service** - Provides connection metrics and user counts
-* **NATS Integration** - Publishes position updates and routes messages
-
-**Architecture Role**: Optimizes peer-to-peer communications by limiting message fanout. Instead of broadcasting to all users in a realm, messages only reach players within interaction range.
-
-**Key Integrations**:
-* NATS message broker - Distributed message routing
-* Realm Provider - Provides island statistics
-* Places API - User count data for hot scenes
-
-**API Reference**: [Archipelago Workers API](/docs/apis/archipelago-workers/)
+See the [Comms statistics and WebSocket API](/docs/apis/apis/archipelago-workers/) reference.
 
 ***
 
@@ -140,7 +124,7 @@ Worlds enable users to deploy scenes in isolated environments:
 * Integrates with Comms Gatekeeper for voice chat rooms
 * Triggers asset processing pipeline on deployment
 
-**API Reference**: [Worlds API](/docs/apis/worlds/)
+**API Reference**: [Worlds API](/docs/apis/apis/worlds/)
 
 ### Events
 
@@ -155,7 +139,7 @@ Manages the full lifecycle of virtual events:
 
 **Architecture Role**: Provides temporal context to the metaverse. Events drive user discovery and engagement by highlighting time-sensitive experiences.
 
-**API Reference**: [Events API](/docs/apis/events/)
+**API Reference**: [Events API](/docs/apis/apis/events/)
 
 ### Places
 
@@ -172,10 +156,10 @@ Aggregates and curates interesting locations across Decentraland:
 
 **Key Integrations**:
 * Catalyst - Scene metadata and deployment info
-* Archipelago Stats - Real-time user counts per scene
+* Catalyst communications statistics - Scene activity and peer counts
 * Comms Gatekeeper - Realm availability and status
 
-**API Reference**: [Places API](/docs/apis/places/)
+**API Reference**: [Places API](/docs/apis/apis/places/)
 
 ### Atlas Server
 
@@ -190,7 +174,7 @@ Provides comprehensive world map data:
 
 **Architecture Role**: Provides the spatial index for Decentraland's LAND grid. Essential for map UIs and spatial navigation.
 
-**API Reference**: [Atlas Server API](/docs/apis/atlas-server/)
+**API Reference**: [Atlas Server API](/docs/apis/apis/atlas-server/)
 
 ### Camera Reel
 
@@ -204,7 +188,7 @@ Manages user screenshots and images:
 
 **Architecture Role**: Enables content sharing and social features around user-generated photography.
 
-**API Reference**: [Camera Reel API](/docs/apis/camera-reel/)
+**API Reference**: [Camera Reel API](/docs/apis/apis/camera-reel/)
 
 ### Exploration Games
 
@@ -218,7 +202,7 @@ Interactive quest system for new user onboarding:
 
 **Architecture Role**: Reduces friction for new users by providing structured, goal-oriented introduction to Decentraland features.
 
-**API Reference**: [Exploration Games API](/docs/apis/exploration-games/)
+**API Reference**: [Exploration Games API](/docs/apis/apis/exploration-games/)
 
 ***
 
@@ -243,7 +227,7 @@ Implements Decentraland's wallet-first authentication model:
 3. Auth Server verifies signature and issues JWT
 4. Client includes JWT in subsequent API requests
 
-**API Reference**: [Auth Server API](/docs/apis/auth-server/)
+**API Reference**: [Auth Server API](/docs/apis/apis/auth-server/)
 
 ### Social Service
 
@@ -262,9 +246,9 @@ Manages social relationships and communities:
 **Key Integrations**:
 * Catalyst Client - Fetches profile data for friends
 * NATS - Publishes friend status updates
-* Archipelago - Queries online status and locations
+* Catalyst communications - Supplies Pulse topology for friends' online status and can supply peer reads for the community online filter
 
-**API Reference**: [Social Service API](/docs/contributor/social-service/overview/)
+**API Reference**: [Social Service API](/docs/apis/apis/social-service/)
 
 ### Marketplace Server
 
@@ -279,7 +263,7 @@ Backend for Decentraland's wearables and emotes marketplace:
 
 **Architecture Role**: Bridges on-chain NFT data with user-friendly marketplace UI. Indexes blockchain events for fast queries.
 
-**API Reference**: [Marketplace Server API](/docs/apis/marketplace-server/)
+**API Reference**: [Marketplace Server API](/docs/apis/apis/marketplace-server/)
 
 ***
 
@@ -295,7 +279,7 @@ Registry of platform-optimized asset bundles:
 * Versioning
 * CDN distribution
 
-**API Reference**: [Asset Bundle Registry API](/docs/apis/asset-bundle-registry/)
+**API Reference**: [Asset Bundle Registry API](/docs/apis/apis/asset-bundle-registry/)
 
 **System Components**:
 
@@ -327,7 +311,7 @@ User-generated content management:
 * Image uploads
 * Gallery organization
 
-**API Reference**: [Camera Reel API](/docs/apis/camera-reel/)
+**API Reference**: [Camera Reel API](/docs/apis/apis/camera-reel/)
 
 ### Credits Server
 
@@ -342,7 +326,7 @@ Manages Decentraland's virtual credit system:
 
 **Architecture Role**: Provides a lower-friction currency alternative to blockchain tokens for in-world purchases and features.
 
-**API Reference**: [Credits Server API](/docs/apis/credits-server/)
+**API Reference**: [Credits Server API](/docs/apis/apis/credits-server/)
 
 ### Badges
 
@@ -360,7 +344,7 @@ Event-driven badge awards:
 
 **Architecture Role**: Gamifies user engagement through achievements. Provides visibility and recognition for user activities.
 
-**API Reference**: [Badges API](/docs/apis/badges/)
+**API Reference**: [Badges API](/docs/apis/apis/badges/)
 
 ### Rewards API
 
@@ -375,7 +359,7 @@ Manages promotional NFT reward campaigns:
 
 **Architecture Role**: Enables marketing campaigns and user acquisition through NFT rewards.
 
-**API Reference**: [Rewards API](/docs/apis/rewards/)
+**API Reference**: [Rewards API](/docs/apis/apis/rewards/)
 
 ### Notifications Workers
 
@@ -394,7 +378,7 @@ Multi-channel notification infrastructure:
 
 **Architecture Role**: Keeps users engaged through timely alerts about friend activity, events, rewards, and system updates.
 
-**API Reference**: [Notifications Workers API](/docs/apis/notifications-workers/)
+**API Reference**: [Notifications Workers API](/docs/apis/apis/notifications-workers/)
 
 ### Events Notifier
 
@@ -413,7 +397,7 @@ Centralized event publishing system that triggers downstream actions:
 * Badges Processor - Grants achievement badges
 * Rewards API - Tracks campaign eligibility
 
-**API Reference**: [Events Notifier API](/docs/apis/events-notifier/)
+**API Reference**: [Events Notifier API](/docs/apis/apis/events-notifier/)
 
 ***
 
@@ -438,7 +422,7 @@ Real-time updates and asynchronous communication flow through NATS:
 
 * **Social Service** - Publishes friend status changes
 * **Worlds** - Broadcasts world configuration updates
-* **Archipelago** - Routes position updates between islands
+* **Pulse and Catalyst** - Exchange cluster updates, cluster lookups, and statistics over NATS
 * **Events Notifier** - Publishes platform events
 
 NATS enables services to communicate without direct coupling.
@@ -493,13 +477,13 @@ flowchart TB
 | Service               | Core Dependencies              | Provides Data To               |
 | --------------------- | ------------------------------ | ------------------------------ |
 | Catalyst              | None (decentralized)           | All services                   |
-| Realm Provider        | Catalyst, Archipelago Stats    | All clients                    |
+| Realm Provider        | Catalyst APIs                  | All clients                    |
 | Auth Server           | None                           | All protected services         |
-| Archipelago Workers   | NATS, LiveKit                  | Realm Provider, Places         |
+| Pulse                 | NATS, Catalyst room authority  | Explorer, Catalyst             |
 | Comms Gatekeeper      | LiveKit, Worlds API            | Clients (token generation)     |
 | Worlds                | Catalyst, NATS, Blockchain     | Gatekeeper, Clients            |
-| Social Service        | Catalyst, NATS, Archipelago    | Clients                        |
-| Places                | Catalyst, Archipelago, Comms   | Clients                        |
+| Social Service        | Catalyst, NATS                 | Clients                        |
+| Places                | Catalyst content and comms     | Clients                        |
 | Events Notifier       | None                           | Notifications, Badges, Rewards |
 | Asset Bundle Registry | Catalyst, Deployment Queue     | Clients (optimized assets)     |
 | Notifications Workers | Events Notifier, SendGrid      | Clients                        |
@@ -523,4 +507,4 @@ flowchart TB
 ### Development
 
 * [Contributor Guides](/docs/contributor/contributor-guides/contributor-guides/) - Development workflows
-* [Testing Guide](/docs/contributor/contributor-guides/testing-standards/) - Service testing practices
+* [Testing Guide](/docs/contributor/contributor-guides/testing-standards/testing-services-wkc/) - Service testing practices

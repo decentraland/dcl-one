@@ -1,6 +1,7 @@
-use std::str::FromStr;
+use std::{str::FromStr, sync::Arc};
 
 use crate::{
+    spring_bones::{model_spring_bones, spring_bone_models, SpringBoneModel},
     urn::{CollectibleInstance, CollectibleUrn},
     Collectible, CollectibleData, CollectibleType, Collectibles, CollectiblesTypePlugin,
 };
@@ -8,7 +9,7 @@ use anyhow::anyhow;
 use bevy::{
     asset::{io::AssetSourceId, AssetEvents, AssetLoader, AssetPath, RenderAssetTransferPriority},
     diagnostic::FrameCount,
-    gltf::{Gltf, GltfLoaderSettings},
+    gltf::{Gltf, GltfLoaderSettings, GltfSourceMode},
     image::ImageLoaderSettings,
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -18,7 +19,10 @@ use bevy::{
 use serde::Deserialize;
 
 use common::util::{TaskCompat, TaskExt};
-use ipfs::{ipfs_path::ContentPathExt, EntityDefinitionLoader, IpfsAssetServer};
+use ipfs::{
+    bevy_variants::VariantEntityKind, ipfs_path::ContentPathExt, EntityDefinitionLoader,
+    IpfsAssetServer,
+};
 
 pub struct WearablePlugin;
 
@@ -30,6 +34,11 @@ impl Plugin for WearablePlugin {
         app.register_asset_loader(WearableMetaLoader);
         app.add_systems(Update, (load_collections, retain_wearables));
         app.add_systems(PostUpdate, clean_images.before(AssetEvents));
+    }
+
+    fn finish(&self, app: &mut App) {
+        // reads the ipfs resource, which exists once every plugin is built
+        app.init_asset_loader::<crate::smart_wearables::SmartWearableSceneLoader>();
     }
 }
 
@@ -59,6 +68,17 @@ pub struct WearableData {
     pub replaces: Vec<WearableCategory>,
     pub removes_default_hiding: Option<Vec<String>>,
     pub outline_compatible: Option<bool>,
+    /// A value that is not a boolean reads as absent: the content server takes any from a peer.
+    #[serde(default, deserialize_with = "boolean_or_absent")]
+    pub use_vertex_color: Option<bool>,
+    /// Read by [`spring_bone_models`], which tolerates a block that does not parse.
+    pub spring_bones: Option<serde_json::Value>,
+}
+
+fn boolean_or_absent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?.as_bool())
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -287,6 +307,9 @@ impl WearableCategory {
 pub struct WearableModel {
     pub gltf: Handle<Gltf>,
     pub outline_compatible: bool,
+    pub use_vertex_color: bool,
+    /// The spring-bone parameters the wearable declares for this model file, by bone name.
+    pub spring_bones: Option<Arc<SpringBoneModel>>,
 }
 
 #[derive(Debug, TypePath, Clone, PartialEq)]
@@ -301,6 +324,20 @@ pub struct Wearable {
 #[derive(Clone, Debug)]
 pub struct WearableExtraData {
     pub category: WearableCategory,
+    /// The content files named `scene.json` (`male/scene.json`, `female/scene.json`, or a bare
+    /// `scene.json`): a non-empty list marks a smart wearable candidate.
+    pub scene_json_files: Vec<String>,
+}
+
+/// The content keys that make a wearable a smart wearable candidate.
+pub fn scene_json_files(content: &ipfs::ContentMap) -> Vec<String> {
+    let mut files: Vec<String> = content
+        .files()
+        .filter(|file| file.ends_with("scene.json"))
+        .cloned()
+        .collect();
+    files.sort();
+    files
 }
 
 impl CollectibleType for Wearable {
@@ -315,8 +352,16 @@ impl CollectibleType for Wearable {
         "wearable"
     }
 
+    fn variant_entity_kind() -> VariantEntityKind {
+        VariantEntityKind::Wearable
+    }
+
     fn data_extension() -> &'static str {
         "wearable_data"
+    }
+
+    fn with_content_aliases(content: ipfs::ContentMap) -> ipfs::ContentMap {
+        crate::smart_wearables::with_scene_aliases(content)
     }
 }
 
@@ -338,6 +383,7 @@ impl AssetLoader for WearableLoader {
         let mut entity = EntityDefinitionLoader
             .load(reader, settings, load_context)
             .await?;
+        let scene_json_files = scene_json_files(&entity.content);
         let metadata = entity.metadata.ok_or(anyhow!("no metadata?"))?;
         let meta = serde_json::from_value::<WearableMeta>(metadata)?;
 
@@ -350,9 +396,15 @@ impl AssetLoader for WearableLoader {
             .to_string_lossy()
             .into_owned();
 
+        let spring_bones = spring_bone_models(meta.data.spring_bones.as_ref(), &meta.id);
+
         let mut representations = HashMap::new();
 
         for representation in meta.data.representations.into_iter() {
+            // declared for each model file, under that file's content hash
+            let spring_bones =
+                model_spring_bones(&spring_bones, &entity.content, &representation.main_file);
+
             let (model, texture, mask) = if category.is_texture {
                 // don't validate the main file, as some base wearables have no extension on the main_file member (Eyebrows_09 e.g)
                 let texture = representation
@@ -408,6 +460,9 @@ impl AssetLoader for WearableLoader {
                     .with_settings::<GltfLoaderSettings>(|s| {
                         s.load_cameras = false;
                         s.load_lights = false;
+                        // the avatar reads its materials' emissive strengths from the source,
+                        // then drops it (avatar::drop_emissive_strengths)
+                        s.source = GltfSourceMode::Document;
                         s.load_meshes = RenderAssetUsages::MAIN_WORLD;
                         s.load_materials = RenderAssetUsages::RENDER_WORLD;
                         s.transfer_priority = RenderAssetTransferPriority::Priority(2);
@@ -482,6 +537,8 @@ impl AssetLoader for WearableLoader {
                         model: model.clone().map(|gltf| WearableModel {
                             gltf,
                             outline_compatible: meta.data.outline_compatible.unwrap_or(true),
+                            use_vertex_color: meta.data.use_vertex_color.unwrap_or(false),
+                            spring_bones: spring_bones.clone(),
                         }),
                         texture: texture.clone(),
                         mask: mask.clone(),
@@ -498,7 +555,10 @@ impl AssetLoader for WearableLoader {
                 name: meta.name.unwrap_or_default(),
                 description: meta.description.unwrap_or_default(),
                 available_representations: representations.keys().cloned().collect(),
-                extra_data: WearableExtraData { category },
+                extra_data: WearableExtraData {
+                    category,
+                    scene_json_files: scene_json_files.clone(),
+                },
             },
             representations,
         })
@@ -542,6 +602,7 @@ impl AssetLoader for WearableMetaLoader {
         let mut entity = EntityDefinitionLoader
             .load(reader, settings, load_context)
             .await?;
+        let scene_json_files = scene_json_files(&entity.content);
         let metadata = entity.metadata.ok_or(anyhow!("no metadata?"))?;
         let meta = serde_json::from_value::<WearableMeta>(metadata)?;
 
@@ -572,7 +633,10 @@ impl AssetLoader for WearableMetaLoader {
             name: meta.name.unwrap_or_default(),
             description: meta.description.unwrap_or_default(),
             available_representations,
-            extra_data: WearableExtraData { category },
+            extra_data: WearableExtraData {
+                category,
+                scene_json_files: scene_json_files.clone(),
+            },
         })
     }
 }
@@ -583,6 +647,9 @@ fn clean_images(
     mut retry: Local<Vec<AssetId<Image>>>,
     asset_server: Res<AssetServer>,
 ) {
+    // This reader sees every image. CPU-only sources such as the sky strips need
+    // their pixels until the last strip loads and the array can be assembled.
+    let shared = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
     for id in retry.drain(..) {
         if asset_server
             .get_path(id)
@@ -594,7 +661,7 @@ fn clean_images(
         let Some(image) = images.get(id) else {
             continue;
         };
-        if image.asset_usage.intersects(RenderAssetUsages::MAIN_WORLD) {
+        if image.asset_usage.contains(shared) {
             let image = images.get_mut(id).unwrap();
             image.asset_usage = RenderAssetUsages::RENDER_WORLD;
         }
@@ -614,7 +681,7 @@ fn clean_images(
                 retry.push(*id);
                 continue;
             };
-            if image.asset_usage.intersects(RenderAssetUsages::MAIN_WORLD) {
+            if image.asset_usage.contains(shared) {
                 let image = images.get_mut(*id).unwrap();
                 image.asset_usage = RenderAssetUsages::RENDER_WORLD;
             }
@@ -630,8 +697,53 @@ fn screenshot_reference(path: &AssetPath<'_>) -> bool {
 }
 
 #[cfg(test)]
-mod screenshot_reference_tests {
+mod image_cleanup_tests {
     use super::*;
+
+    #[test]
+    fn cleanup_preserves_cpu_only_images_and_releases_shared_images_even_after_retry() {
+        use bevy::asset::{AssetApp, AssetPlugin};
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .add_systems(PostUpdate, clean_images.before(AssetEvents));
+        let cpu = RenderAssetUsages::MAIN_WORLD;
+        let shared = cpu | RenderAssetUsages::RENDER_WORLD;
+        let pairs = [[cpu, shared]; 2].map(|pair| {
+            pair.map(|usage| {
+                let handle = app.world().resource::<Assets<Image>>().reserve_handle();
+                app.world_mut()
+                    .send_event(AssetEvent::LoadedWithDependencies { id: handle.id() });
+                (handle, usage)
+            })
+        });
+        // Two images are available immediately. The others arrive on the retry frame.
+        for pair in &pairs {
+            for (handle, usage) in pair {
+                app.world_mut().resource_mut::<Assets<Image>>().insert(
+                    handle.id(),
+                    Image {
+                        asset_usage: *usage,
+                        ..default()
+                    },
+                );
+            }
+            app.update();
+        }
+
+        let images = app.world().resource::<Assets<Image>>();
+        for [(source, _), (shared, _)] in pairs {
+            assert_eq!(
+                images.get(&source).unwrap().asset_usage,
+                RenderAssetUsages::MAIN_WORLD
+            );
+            assert_eq!(
+                images.get(&shared).unwrap().asset_usage,
+                RenderAssetUsages::RENDER_WORLD
+            );
+        }
+    }
 
     #[test]
     fn preserves_only_embedded_screenshot_references() {
@@ -645,6 +757,29 @@ mod screenshot_reference_tests {
             "ipfs://images/screenshots/reference.png",
         ] {
             assert!(!screenshot_reference(&AssetPath::parse(path)), "{path}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod use_vertex_color_tests {
+    use super::*;
+
+    #[test]
+    fn a_wearable_asks_for_its_vertex_colours_in_its_data() {
+        let data = |flag: &str| {
+            serde_json::from_str::<WearableData>(&format!(
+                r#"{{"tags": [], "category": "hat", "representations": [], "hides": [],
+                    "replaces": []{flag}}}"#
+            ))
+            .unwrap()
+            .use_vertex_color
+        };
+        assert_eq!(data(r#", "useVertexColor": true"#), Some(true));
+        assert_eq!(data(r#", "useVertexColor": false"#), Some(false));
+        assert_eq!(data(""), None);
+        for no_boolean in ["null", r#""true""#, "1", "[true]"] {
+            assert_eq!(data(&format!(r#", "useVertexColor": {no_boolean}"#)), None);
         }
     }
 }

@@ -6,9 +6,10 @@
 //! then removes the entity file; so does an undecided verdict, recorded for the retry worker, which runs with sync off too), and [`LiveSyncDeployer`] writes the row as a synced
 //! deployment (the newest timestamp wins, nothing is marked local). What sync skips is skipped here too: entity types
 //! outside `SYNC_ENTITY_TYPES` (only `SYNC_PROFILE_MAX_AGE_DAYS` is not applied, so an old
-//! profile is still found), and a content file every local reference to which is a profile
-//! render (`social::profile_images` draws those). Any other content file is stored once it
-//! hashes to its name.
+//! profile is still found). A content file is stored once it hashes to its name, a profile's
+//! avatar renders included (those its metadata names outside `content[]` when a source has
+//! them, as sync stores them); a `/contents/{hash}` miss is filled the same way, so a file this
+//! node lists but lost (or synced before it stored renders) is fetched on its first read.
 //!
 //! [`Fills`] bounds it: one fill per key at a time (a second reader waits on the first), a
 //! fixed number of fills at once (a reader beyond that answers the miss), a reader waits at
@@ -26,22 +27,23 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError, watch};
+#[cfg(any(test, feature = "test-support"))]
+use tokio::sync::Notify;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, watch};
 use tokio::time::Instant;
 
 use super::deploy_remote_entity::{
-    BufferSink, ByteBudget, ByteReservation, ContentSource, PROFILE_RENDER_FILES, RemoteDeployment,
-    deploy_entity_streaming, fetch_verified, stream_body,
+    BufferSink, ByteBudget, ByteReservation, ContentSource, DownloadPeers, EVICTION_LOCK_WAIT,
+    RemoteDeployment, Requester, deploy_with_entity_file, fetch_verified, stream_body,
 };
+use super::failed_deployments_store::LiveFailedDeploymentsStore;
 use super::queries::{self, EntityDoc};
 use super::sync::{parse_entity_types, parse_sync_sources};
-use super::sync_deployer::{
-    LiveFailedDeploymentsStore, LiveSyncDeployer, SyncValidation, is_buffered, is_entity_deployed,
-};
+use super::sync_deployer::{LiveSyncDeployer, SyncValidation, is_buffered, is_entity_deployed};
 use super::sync_types::{AuthChain, DeploymentContext, FailedDeployment, FailureReason, SyncError};
 use super::validator::{Sources, SyncedContent};
 use crate::auth::is_canonical_cid;
-use crate::storage::{Denylist, Storage};
+use crate::storage::{Denylist, Storage, gc};
 
 /// How long a key the sources could not fill stays unasked.
 pub const NEGATIVE_TTL: Duration = Duration::from_secs(60);
@@ -52,6 +54,11 @@ pub const MAX_CONCURRENT_FILLS: usize = 16;
 /// The hang guard of one fill, a scene's content files included.
 const FILL_DEADLINE: Duration = Duration::from_secs(300);
 const NEGATIVE_MAX_ENTRIES: usize = 100_000;
+/// Keys longer than this enter the negative cache as their SHA-256, so its
+/// memory stays bounded by entry count: upstream caps neither the length of
+/// a pointer nor of an id, and a 10 MiB `/entities/active` body can name
+/// 1000 unknown 10 KB pointers.
+const NEGATIVE_KEY_MAX_BYTES: usize = 128;
 /// Files every fill together fetches at once.
 pub const MAX_CONCURRENT_DOWNLOADS: usize = 16;
 const FLUSH_CONCURRENCY: usize = 2;
@@ -85,14 +92,27 @@ struct FillsInner {
     wait: Duration,
     negative_ttl: Duration,
     counters: Counters,
+    #[cfg(any(test, feature = "test-support"))]
     changed: Notify,
 }
 
 impl FillsInner {
     fn bump(&self, counter: &AtomicU64) {
         counter.fetch_add(1, Ordering::SeqCst);
+        #[cfg(any(test, feature = "test-support"))]
         self.changed.notify_waiters();
     }
+}
+
+/// The negative cache's key for `key` ([`NEGATIVE_KEY_MAX_BYTES`]).
+fn negative_key(key: &str) -> String {
+    if key.len() <= NEGATIVE_KEY_MAX_BYTES {
+        return key.to_string();
+    }
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(key.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256:{hex}")
 }
 
 /// Single-flight, bounded, negatively cached fills keyed by string.
@@ -124,7 +144,7 @@ impl Drop for FillDone {
             }
             let mut inflight = self.inner.inflight.lock();
             for key in &self.keys {
-                negative.insert(key.clone(), now);
+                negative.insert(negative_key(key), now);
                 inflight.remove(key);
             }
         }
@@ -149,6 +169,7 @@ impl Fills {
                 wait,
                 negative_ttl,
                 counters: Counters::default(),
+                #[cfg(any(test, feature = "test-support"))]
                 changed: Notify::new(),
             }),
         }
@@ -165,6 +186,7 @@ impl Fills {
     }
 
     /// Resolves once `done` holds for the counts; tests wait on fills with it.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn until(&self, done: impl Fn(FillCounts) -> bool) {
         loop {
             let changed = self.inner.changed.notified();
@@ -211,7 +233,7 @@ impl Fills {
                     waits.push(running.clone());
                     joined = true;
                 } else if !negative
-                    .get(&key)
+                    .get(&negative_key(&key))
                     .is_some_and(|at| now.duration_since(*at) < inner.negative_ttl)
                 {
                     own.push(key);
@@ -274,6 +296,7 @@ pub struct Downloads {
     files: Arc<Semaphore>,
     bytes: Arc<ByteBudget>,
     waited: Arc<AtomicU64>,
+    #[cfg(any(test, feature = "test-support"))]
     changed: Arc<Notify>,
 }
 
@@ -290,6 +313,7 @@ impl Downloads {
             files: Arc::new(Semaphore::new(files.max(1))),
             bytes,
             waited: Arc::new(AtomicU64::new(0)),
+            #[cfg(any(test, feature = "test-support"))]
             changed: Arc::new(Notify::new()),
         }
     }
@@ -300,6 +324,7 @@ impl Downloads {
             Ok(file) => file,
             Err(TryAcquireError::NoPermits) => {
                 self.waited.fetch_add(1, Ordering::SeqCst);
+                #[cfg(any(test, feature = "test-support"))]
                 self.changed.notify_waiters();
                 self.files
                     .clone()
@@ -321,6 +346,7 @@ impl Downloads {
         self.waited.load(Ordering::SeqCst)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn until_waited(&self, n: u64) {
         loop {
             let changed = self.changed.notified();
@@ -349,7 +375,7 @@ impl DownloadSlot {
 struct Upstream {
     pool: PgPool,
     storage: Arc<Storage>,
-    client: reqwest::Client,
+    client: crate::http::CheckedRedirectClient,
     sources: Vec<String>,
     /// Asked for a content file only, after `sources`: the worlds content server the worlds
     /// read-through mirrors from (`WORLDS_CONTENT_MIRROR_SOURCE`), whose scene files a world's
@@ -376,13 +402,14 @@ impl ReadThrough {
     pub fn new(
         pool: PgPool,
         storage: Arc<Storage>,
-        client: reqwest::Client,
+        client: crate::http::CheckedRedirectClient,
         sources: Vec<String>,
         entity_types: Option<HashSet<String>>,
         fills: Fills,
         validation: SyncValidation,
     ) -> Self {
-        let deployer = LiveSyncDeployer::new(pool.clone(), FLUSH_CONCURRENCY, validation);
+        let deployer =
+            LiveSyncDeployer::new(pool.clone(), storage.clone(), FLUSH_CONCURRENCY, validation);
         let downloads = Downloads::new(MAX_CONCURRENT_DOWNLOADS, deployer.inflight_bytes().clone());
         Self {
             upstream: Arc::new(Upstream {
@@ -407,7 +434,7 @@ impl ReadThrough {
         own_urls: &[String],
         pool: PgPool,
         storage: Arc<Storage>,
-        client: reqwest::Client,
+        client: crate::http::CheckedRedirectClient,
         validator: Arc<Sources>,
     ) -> anyhow::Result<Option<Self>> {
         if !config.content.read_through_enabled {
@@ -461,8 +488,9 @@ impl ReadThrough {
     }
 
     /// The active entities for `values` (ids, or pointers), as the local lookup answers them
-    /// once the misses have been filled. Denylisted ids and pointers are never asked for; the
-    /// caller still filters the answer.
+    /// once the misses have been filled, without the denylisted ones. Denylisted ids and
+    /// pointers are never asked for, and a pointer whose active entity is listed counts as
+    /// answered: hidden, not missing.
     pub async fn active_docs(
         &self,
         use_ids: bool,
@@ -481,9 +509,11 @@ impl ReadThrough {
         wait: Duration,
     ) -> Result<Vec<EntityDoc>, sqlx::Error> {
         let pool = &self.upstream.pool;
-        let docs = local_docs(pool, use_ids, values).await?;
-        let missing = missing_values(use_ids, values, &docs, self.upstream.storage.denylist());
+        let denylist = self.upstream.storage.denylist();
+        let mut docs = local_docs(pool, use_ids, values).await?;
+        let missing = missing_values(use_ids, values, &docs, denylist);
         if missing.is_empty() {
+            queries::retain_non_denylisted(&mut docs, denylist);
             return Ok(docs);
         }
         let prefix = if use_ids { ID_KEY } else { POINTER_KEY };
@@ -499,18 +529,28 @@ impl ReadThrough {
                 upstream.fill_entities(use_ids, values).await;
             })
             .await;
-        if !filled {
-            return Ok(docs);
+        if filled {
+            docs = local_docs(pool, use_ids, values).await?;
         }
-        local_docs(pool, use_ids, values).await
+        queries::retain_non_denylisted(&mut docs, denylist);
+        Ok(docs)
     }
 
     /// Fetches a content file this node does not hold; `true` when the caller should look
     /// again (a fill ran or was joined).
     pub async fn fill_content(&self, hash: &str) -> bool {
-        if !is_canonical_cid(hash) || self.upstream.storage.denylist().contains(hash) {
+        let Ok(Some(checked)) = self.upstream.storage.check(hash).await else {
+            return false;
+        };
+        self.fill_checked(&checked).await
+    }
+
+    /// Fill the exact blob already admitted for this response, on this store.
+    pub async fn fill_checked(&self, checked: &crate::storage::CheckedContent<'_>) -> bool {
+        if !checked.belongs_to(&self.upstream.storage) {
             return false;
         }
+        let hash = checked.hash();
         let upstream = self.upstream.clone();
         let hash = hash.to_string();
         self.fills
@@ -552,8 +592,7 @@ fn missing_values(
     } else {
         let covered: HashSet<String> = docs
             .iter()
-            .filter_map(EntityDoc::to_value)
-            .flat_map(|doc| entity_pointers(&doc))
+            .flat_map(|doc| doc.pointers.iter().map(|p| p.to_lowercase()))
             .collect();
         let mut seen = HashSet::new();
         values
@@ -706,6 +745,7 @@ impl Upstream {
             .send()
             .await?
             .error_for_status()?;
+        let resp = crate::sync_types::refuse_redirect(resp, "/entities/active")?;
         match read_json(resp).await? {
             Value::Array(docs) => Ok(docs),
             _ => Err(SyncError::Other(
@@ -728,10 +768,12 @@ impl Upstream {
                 .send()
                 .await
                 .and_then(reqwest::Response::error_for_status)
+                .map_err(SyncError::from)
+                .and_then(|resp| crate::sync_types::refuse_redirect(resp, "/audit"))
             {
                 Ok(resp) => resp,
                 Err(e) => {
-                    last = e.into();
+                    last = e;
                     continue;
                 }
             };
@@ -776,7 +818,15 @@ impl Upstream {
         let budget = self.deployer.inflight_bytes().as_ref();
         let mut fetched = Err(SyncError::NoServers);
         for server in &servers {
-            fetched = fetch_verified(&self.client, id, server, 0, Some(budget)).await;
+            fetched = fetch_verified(
+                &self.client,
+                id,
+                server,
+                0,
+                Some(budget),
+                Requester::ReadThrough,
+            )
+            .await;
             if fetched.is_ok() {
                 break;
             }
@@ -791,21 +841,24 @@ impl Upstream {
         self.storage.store(id, bytes.into()).await?;
         drop((hold, slot));
 
-        let deployed = deploy_entity_streaming(
+        let deployed = deploy_with_entity_file(
             ContentSource {
                 client: &self.client,
                 storage: self.storage.clone(),
-                servers: &servers,
+                servers: DownloadPeers::fixed(&servers),
                 content_semaphore: self.downloads.files.clone(),
             },
             &self.deployer,
             RemoteDeployment {
                 entity_id: id,
+                entity_type: &entity_type,
                 auth_chain: &chain,
                 context: DeploymentContext::Synced,
                 report: None,
                 retry_state: None,
+                discard_overtaken: false,
             },
+            true,
         )
         .await;
         if let Err(e) = deployed {
@@ -850,7 +903,9 @@ impl Upstream {
         self.evict_refused(id).await;
     }
 
-    /// Removes an unvalidated entity's file unless a deployment row or a sync buffer refers to it.
+    /// Removes an unvalidated entity's file unless a sync download of this process holds it or
+    /// a deployment row names it, then through [`unlink_refused`], which re-checks every
+    /// reference under the exclusive store lock.
     async fn evict_refused(&self, id: &str) {
         if is_buffered(id) {
             return;
@@ -867,26 +922,9 @@ impl Upstream {
         if is_buffered(id) {
             return;
         }
-        if let Err(evict) = self.storage.delete(id).await {
-            tracing::warn!(entity_id = id, error = %evict, "read-through: refused entity file not removed");
+        if let Err(e) = unlink_refused(&self.pool, &self.storage, id).await {
+            tracing::warn!(entity_id = id, error = %e, "read-through: refused entity file not removed");
         }
-    }
-
-    /// Whether every local reference to `hash` is a profile render file, which sync does not
-    /// download either ([`PROFILE_RENDER_FILES`]). A hash nothing here references is not one.
-    async fn only_profile_renders(&self, hash: &str) -> Result<bool, sqlx::Error> {
-        let only: Option<bool> = sqlx::query_scalar(
-            r#"SELECT bool_and(d.entity_type = 'profile'
-                               AND lower(regexp_replace(f.key, '^\./', '')) = ANY($2))
-               FROM content.content_files f
-               JOIN content.deployments d ON d.id = f.deployment
-               WHERE f.content_hash = $1"#,
-        )
-        .bind(hash)
-        .bind(PROFILE_RENDER_FILES)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(only == Some(true))
     }
 
     async fn fill_content(&self, hash: &str) {
@@ -895,20 +933,6 @@ impl Upstream {
             Ok(true) => return,
             Err(e) => {
                 tracing::warn!(hash, error = %e, "read-through: storage check failed");
-                return;
-            }
-        }
-        match self.only_profile_renders(hash).await {
-            Ok(false) => {}
-            Ok(true) => {
-                tracing::debug!(
-                    hash,
-                    "read-through: a profile render is drawn here, not copied"
-                );
-                return;
-            }
-            Err(e) => {
-                tracing::warn!(hash, error = %e, "read-through: reference lookup failed");
                 return;
             }
         }
@@ -921,7 +945,16 @@ impl Upstream {
         };
         let budget = self.deployer.inflight_bytes().as_ref();
         for server in self.sources.iter().chain(&self.file_sources) {
-            match fetch_verified(&self.client, hash, server, 0, Some(budget)).await {
+            match fetch_verified(
+                &self.client,
+                hash,
+                server,
+                0,
+                Some(budget),
+                Requester::ReadThrough,
+            )
+            .await
+            {
                 Ok((bytes, hold)) => {
                     if let Err(e) = self.storage.store(hash, bytes.into()).await {
                         tracing::warn!(hash, error = %e, "read-through: storing a content file failed");
@@ -933,6 +966,55 @@ impl Upstream {
             }
         }
     }
+}
+
+/// Unlinks a refused entity's file unless some domain names it, as the collector does: the
+/// reference check runs again under the exclusive store lock, which the sync flush takes shared
+/// to commit its rows. So a flush that committed first keeps the file, and one that commits later
+/// stores it again from the bytes it holds. A `content.failed_deployments` row does not keep it:
+/// it is a retry's record (the retry fetches the entity again), so the check runs with this
+/// entity's rows deleted and the transaction is rolled back. Keeps the file when the lock stays
+/// busy for [`EVICTION_LOCK_WAIT`].
+async fn unlink_refused(pool: &PgPool, storage: &Storage, id: &str) -> Result<(), gc::GcError> {
+    let keys = [id.to_string()];
+    let scan = gc::scan_scenes(pool, &keys).await?;
+    let batch = gc::Pins::new(storage, &[]).admit_unlink().await?;
+    let mut lock = gc::lock_store_exclusive_uncounted(pool, EVICTION_LOCK_WAIT)
+        .await
+        .inspect_err(|e| {
+            if matches!(e, gc::GcError::LockTimeout) {
+                crate::metrics::EVICTION_LOCK_TIMEOUTS
+                    .handle(["refused"])
+                    .increment(1);
+            }
+        })?;
+    sqlx::query("DELETE FROM content.failed_deployments WHERE entity_id = $1")
+        .bind(id)
+        .execute(&mut *lock)
+        .await?;
+    // A failed unlink is logged there; the collector removes the file later.
+    let unlinked = gc::unlink_orphans_on(&mut lock, batch, &keys, &scan).await;
+    lock.rollback().await?;
+    unlinked.map(drop)
+}
+
+/// The active entities for `values` (ids, or pointers) through `read_through` when one is
+/// configured, else as this node holds them; without those `denylist` lists, when given.
+pub async fn active_entity_docs(
+    pool: &PgPool,
+    read_through: Option<&ReadThrough>,
+    use_ids: bool,
+    values: &[String],
+    denylist: Option<&Denylist>,
+) -> Result<Vec<EntityDoc>, sqlx::Error> {
+    let mut docs = match read_through {
+        Some(read_through) => read_through.active_docs(use_ids, values).await?,
+        None => local_docs(pool, use_ids, values).await?,
+    };
+    if let Some(denylist) = denylist {
+        queries::retain_non_denylisted(&mut docs, denylist);
+    }
+    Ok(docs)
 }
 
 #[cfg(test)]

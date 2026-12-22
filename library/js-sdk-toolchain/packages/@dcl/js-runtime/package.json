@@ -1,0 +1,24 @@
+{
+  "name": "@dcl/js-runtime",
+  "description": "JavaScript runtime definitions for Decentraland environments",
+  "version": "7.0.0",
+  "author": "",
+  "files": [
+    "index.d.ts",
+    "apis.d.ts",
+    "sdk.d.ts",
+    "tsconfig.json"
+  ],
+  "keywords": [],
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/decentraland/dcl-one.git",
+    "directory": "library/js-sdk-toolchain/packages/@dcl/js-runtime"
+  },
+  "types": "./index.d.ts",
+  "typings": "./index.d.ts"
+}

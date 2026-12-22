@@ -76,8 +76,7 @@ async fn a_members_status_reaches_its_co_members_in_each_community() {
             .unwrap();
     }
     ctx.topology()
-        .receive(&pulse_frame(vec![x.clone()]))
-        .unwrap();
+        .set_members_for_tests(pulse_members(vec![x.clone()]).iter().map(String::as_str));
     let generation = ctx.topology().snapshot().generation;
     let mut receivers: Vec<_> = [&first_peer, &second_peer, &stranger]
         .iter()
@@ -140,12 +139,11 @@ async fn a_live_update_published_after_subscribing_follows_the_snapshot() {
         .await
         .unwrap();
     seed_profiles(&server.state.ctx, &[&bob]).await;
-    server
-        .state
-        .ctx
-        .topology()
-        .receive(&pulse_frame(vec![alice.clone(), bob.clone()]))
-        .unwrap();
+    server.state.ctx.topology().set_members_for_tests(
+        pulse_members(vec![alice.clone(), bob.clone()])
+            .iter()
+            .map(String::as_str),
+    );
     let mut updates = subscribed(
         &server,
         &alice,
@@ -173,12 +171,6 @@ async fn a_live_update_published_after_subscribing_follows_the_snapshot() {
     server.jobs.shutdown(Duration::from_secs(2)).await;
 }
 
-/// A membership change reaches the stream as published (upstream
-/// `communityMemberStatusHandler`, `src/logic/updates.ts:262-297` at
-/// `b6b2cef`): the wallet that left hears its own OFFLINE though it is no
-/// longer a member, and a co-member hears a join's ONLINE whatever the
-/// joiner's presence; neither meets the co-member or presence check of a
-/// connectivity update.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_membership_change_reaches_the_departed_wallet_and_the_members() {
     let Some(pool) = scratch_pool().await else {
@@ -214,20 +206,94 @@ async fn a_membership_change_reaches_the_departed_wallet_and_the_members() {
             ConnectivityStatus::Offline as i32
         )
     );
-    // now a member: a join's ONLINE arrives though the joiner is not online
-    sqlx::query("INSERT INTO social.community_members (community_id, member_address, role) VALUES ($1, $2, 'member')")
+    sqlx::query("INSERT INTO social.community_members (community_id, member_address, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')")
+        .bind(community)
+        .bind(&me)
+        .bind(&joiner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut raw = pubsub.subscribe(&me);
+    pubsub
+        .community_member_status(&pool, community, &joiner, ConnectivityStatus::Online)
+        .await;
+    let membership_join = raw.try_recv().unwrap();
+    // The self event also proves that the stream advanced past the offline co-member's join.
+    pubsub
+        .community_member_status(&pool, community, &me, ConnectivityStatus::Online)
+        .await;
+    let got = next_update(&mut updates).await;
+    assert_eq!(
+        (got.member.map(|m| m.address), got.status),
+        (Some(me.clone()), ConnectivityStatus::Online as i32)
+    );
+    let ctx = &server.state.ctx;
+    assert!(
+        crate::rpc::stream::captured_event_data(ctx, &me, "community-member", &membership_join)
+            .await
+            .is_none()
+    );
+
+    add_pulse_member(ctx.topology(), &joiner);
+    let got = next_update(&mut updates).await;
+    assert_eq!(
+        (got.member.map(|m| m.address), got.status),
+        (Some(joiner.clone()), ConnectivityStatus::Online as i32)
+    );
+    let online =
+        crate::rpc::stream::captured_event_data(ctx, &me, "community-member", &membership_join)
+            .await;
+    assert_eq!(online.unwrap()["status"], "online");
+
+    let mut raw = pubsub.subscribe(&me);
+    pubsub
+        .community_member_status(&pool, community, &joiner, ConnectivityStatus::Offline)
+        .await;
+    let removal = raw.try_recv().unwrap();
+    assert!(
+        crate::rpc::stream::captured_event_data(ctx, &me, "community-member", &removal)
+            .await
+            .is_none(),
+        "a stale removal cannot take an online member out of the roster"
+    );
+
+    pubsub
+        .community_member_status(&pool, community, &me, ConnectivityStatus::Online)
+        .await;
+    let got = next_update(&mut updates).await;
+    assert_eq!(got.member.map(|m| m.address), Some(me.clone()));
+
+    sqlx::query("DELETE FROM social.community_members WHERE community_id=$1 AND member_address=$2")
+        .bind(community)
+        .bind(&joiner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut raw = pubsub.subscribe(&me);
+    pubsub
+        .community_member_status(&pool, community, &joiner, ConnectivityStatus::Offline)
+        .await;
+    let committed_removal = raw.try_recv().unwrap();
+    let got = next_update(&mut updates).await;
+    assert_eq!(
+        (got.member.map(|m| m.address), got.status),
+        (Some(joiner.clone()), ConnectivityStatus::Offline as i32)
+    );
+    assert!(
+        ctx.is_online(&joiner),
+        "removal only changes this community's roster"
+    );
+    sqlx::query("DELETE FROM social.community_members WHERE community_id=$1 AND member_address=$2")
         .bind(community)
         .bind(&me)
         .execute(&pool)
         .await
         .unwrap();
-    pubsub
-        .community_member_status(&pool, community, &joiner, ConnectivityStatus::Online)
-        .await;
-    let got = next_update(&mut updates).await;
-    assert_eq!(
-        (got.member.map(|m| m.address), got.status),
-        (Some(joiner.clone()), ConnectivityStatus::Online as i32)
+    assert!(
+        crate::rpc::stream::captured_event_data(ctx, &me, "community-member", &committed_removal)
+            .await
+            .is_none(),
+        "a departed recipient cannot receive a queued co-member removal"
     );
     drop_community(&pool, community).await;
     server.jobs.shutdown(Duration::from_secs(2)).await;
@@ -258,12 +324,11 @@ async fn rpc_friend_connectivity_preserves_a_profile_larger_than_sixteen_kib() {
         .apply_friendship_action(&me, &friend, "accept", true, None, None)
         .await
         .unwrap();
-    server
-        .state
-        .ctx
-        .topology()
-        .receive(&pulse_frame(vec![me.clone(), friend.clone()]))
-        .unwrap();
+    server.state.ctx.topology().set_members_for_tests(
+        pulse_members(vec![me.clone(), friend.clone()])
+            .iter()
+            .map(String::as_str),
+    );
     let mut updates = subscribed(
         &server,
         &me,
@@ -350,12 +415,12 @@ async fn a_large_guarded_profile_retires_a_real_socket_that_stops_reading() {
     gate.pause_after_response.store(true, Ordering::SeqCst);
     let _ = social.get_friendship_status(&friend).await;
     assert!(gate.paused.load(Ordering::SeqCst));
+    let peers = pulse_members(vec![me.clone(), friend.clone()]);
     server
         .state
         .ctx
         .topology()
-        .receive(&pulse_frame(vec![me.clone(), friend.clone()]))
-        .unwrap();
+        .set_members_for_tests(peers.iter().map(String::as_str));
     server.state.ctx.pubsub().publish(
         &me,
         SocialEvent::FriendConnectivity(FriendConnectivityUpdate {
@@ -364,9 +429,17 @@ async fn a_large_guarded_profile_retires_a_real_socket_that_stops_reading() {
             friend: Some(crate::rpc::profiles::friend_profile(&friend, None)),
         }),
     );
-    tokio::time::timeout(Duration::from_secs(10), async {
+    // The guard checks presence after loading the 8 MiB profile. Keep the
+    // peers online while that runs, or expiry can suppress the only write.
+    let ttl = Duration::from_secs(5);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut refresh = tokio::time::interval(ttl / 3);
+        refresh.tick().await;
         while server.state.ctx.live_connections() != 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::select! {
+                _ = refresh.tick() => server.state.ctx.topology().set_members_for_tests(peers.iter().map(String::as_str)),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
         }
     })
     .await
@@ -409,12 +482,11 @@ async fn rpc_connectivity_enriches_historical_aliases_but_guards_the_requested_a
         .apply_friendship_action(&me, &actor, "accept", true, None, None)
         .await
         .unwrap();
-    server
-        .state
-        .ctx
-        .topology()
-        .receive(&pulse_frame(vec![me.clone(), actor.clone()]))
-        .unwrap();
+    server.state.ctx.topology().set_members_for_tests(
+        pulse_members(vec![me.clone(), actor.clone()])
+            .iter()
+            .map(String::as_str),
+    );
     assert!(!server.state.ctx.topology().snapshot().is_online(&alias));
     let mut updates = subscribed(
         &server,

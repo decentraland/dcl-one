@@ -1,18 +1,18 @@
-import Page from "@ui/shop/pages/Success";
+import Page from "@/features/shop/history/SuccessPage";
 
 import { shopLoader } from "../shop/loader.server";
 import { ShopPage, shopClientLoader, shopHeaders, shopMeta } from "../shop/page";
 
 import type { Route } from "./+types/shop.success";
 
-export const loader = ({ request, params }: Route.LoaderArgs) => shopLoader("success", request, params);
+export const loader = ({ request, params, context }: Route.LoaderArgs) => shopLoader("success", request, params, context);
 export const clientLoader = shopClientLoader;
 export const meta = shopMeta("success");
 export const headers = shopHeaders;
 
-export default function ShopSuccessRoute({ loaderData }: Route.ComponentProps) {
+export default function ShopSuccessRoute() {
   return (
-    <ShopPage data={loaderData}>
+    <ShopPage>
       <Page />
     </ShopPage>
   );

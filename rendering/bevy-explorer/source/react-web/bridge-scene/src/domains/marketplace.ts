@@ -1,6 +1,7 @@
 // Marketplace: shop deep links for on-chain collectibles (wearables and emotes alike).
 //   from: marketplace-api GET /v1/items?id=<contract>-<slug> (legacy collections-v1 item ids).
-import { getJson } from '../http'
+import { getJson, serviceBase } from '../http'
+import type { Ctx } from '../bridge'
 
 // The shop link is /shop/item/<contract>/<numeric item id>. A collections-v2 (matic) urn already
 // ends in that item id, so it's built for free. Legacy collections-v1 (ethereum) items are
@@ -10,7 +11,6 @@ import { getJson } from '../http'
 // segment>` for BOTH versions, and repeated `id=` params batch, so one request resolves every
 // legacy item at once.
 const SHOP_ITEM_BASE = 'https://decentraland.org/shop/item'
-const MARKETPLACE_ITEMS = 'https://marketplace-api.decentraland.org/v1/items'
 
 // Resolved links are cached for the session: an item's contract + item id are immutable on-chain.
 const shopUrlByItemUrn = new Map<string, string>()
@@ -51,11 +51,13 @@ export async function resolveShopUrls(items: Array<{ urn: string; collectionAddr
   const CHUNK = 25 // bounds URL length, like the catalyst resolves in ./collections
   for (let i = 0; i < pendingIds.length; i += CHUNK) {
     const qs = pendingIds.slice(i, i + CHUNK).map((id) => `id=${encodeURIComponent(id)}`).join('&')
-    const data = await getJson<{ data?: MarketplaceItem[] }>(`${MARKETPLACE_ITEMS}?${qs}`).catch((e: unknown) => {
-      // Non-fatal: those items just show no SHOP button (and aren't cached, so a later open retries).
-      console.error('[marketplace] item-id lookup failed', e)
-      return undefined
-    })
+    const data = await serviceBase('marketplaceApi')
+      .then(async (api) => await getJson<{ data?: MarketplaceItem[] }>(`${api}/v1/items?${qs}`))
+      .catch((e: unknown) => {
+        // Non-fatal: those items just show no SHOP button (and aren't cached, so a later open retries).
+        console.error('[marketplace] item-id lookup failed', e)
+        return undefined
+      })
     for (const it of data?.data ?? []) {
       if (it.urn == null || it.contractAddress == null || it.itemId == null) continue
       const url = `${SHOP_ITEM_BASE}/${encodeURIComponent(it.contractAddress)}/${encodeURIComponent(it.itemId)}`
@@ -64,4 +66,36 @@ export async function resolveShopUrls(items: Array<{ urn: string; collectionAddr
     }
   }
   return out
+}
+
+// An item's creator, for the Backpack's info card: the shop's catalogue item by urn (`creator`, the address that
+// published its collection). Kept for the session: a published item's creator does not change. A failed lookup is
+// not kept, so the next selection asks again.
+const creatorByItemUrn = new Map<string, string | null>()
+
+async function itemCreator(urn: string): Promise<string | null> {
+  const known = creatorByItemUrn.get(urn)
+  if (known !== undefined) return known
+  const parts = urn.split(':')
+  if (parts[3] !== 'collections-v1' && parts[3] !== 'collections-v2') {
+    creatorByItemUrn.set(urn, null)
+    return null
+  }
+  const data = await serviceBase('marketplaceApi')
+    .then(async (api) => await getJson<{ data?: Array<{ urn?: string; creator?: string }> }>(`${api}/v1/items?urn=${encodeURIComponent(urn)}&first=1`))
+    .catch((e: unknown) => {
+      console.error('[marketplace] item creator lookup failed', e)
+      return undefined
+    })
+  if (data == null) return null
+  const creator = data.data?.find((it) => it.urn === urn)?.creator
+  const found = typeof creator === 'string' && /^0x[0-9a-fA-F]{40}$/.test(creator) ? creator.toLowerCase() : null
+  creatorByItemUrn.set(urn, found)
+  return found
+}
+
+export function registerItemCreators(ctx: Ctx): void {
+  ctx.on('getItemCreator', (msg) => {
+    void itemCreator(msg.urn).then((creator) => ctx.send({ kind: 'itemCreator', urn: msg.urn, creator }))
+  })
 }

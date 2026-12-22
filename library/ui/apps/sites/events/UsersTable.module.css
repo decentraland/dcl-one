@@ -1,0 +1,66 @@
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--dcl-space-16);
+  margin-bottom: var(--dcl-space-24);
+}
+
+.search {
+  flex: 0 1 320px;
+  min-width: min(100%, 240px);
+}
+
+.user {
+  white-space: nowrap;
+}
+
+.avatar {
+  display: inline-block;
+  width: 40px;
+  height: 40px;
+  margin-inline-end: var(--dcl-space-8);
+  border-radius: var(--dcl-radius-full);
+  background: var(--dcl-transparencies-white-10);
+  object-fit: cover;
+  vertical-align: middle;
+}
+
+.check {
+  color: var(--dcl-feedback-success);
+  vertical-align: middle;
+}
+
+.pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--dcl-space-8) var(--dcl-space-16);
+}
+
+/* The rows-per-page field keeps its content's width in the pagination row. */
+.select {
+  flex: none;
+}
+
+.range {
+  margin-inline: var(--dcl-space-16);
+}
+
+/* A page arrow is its button's only content: as a block it sits in the middle, not on a text baseline. */
+.pageIcon {
+  display: block;
+}
+
+@media (max-width: 767px) {
+  .header {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .search {
+    flex: none;
+  }
+}

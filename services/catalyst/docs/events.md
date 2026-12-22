@@ -2,41 +2,261 @@
 
 ## Public URLs and image paths
 
-Set `PUBLIC_URL` to the externally reachable node base URL, including any deployment prefix. The default bind-address fallback is for local use; a host such as `0.0.0.0` is not a public client destination. `EVENTS_BASE_URL` identifies the events website for sitemaps and does not select the backend asset origin.
+Set `PUBLIC_URL` to the externally reachable gateway URL, including its port and any deployment prefix. Stored poster keys use the `/events-assets-099ac00` mount on the configured public base. The bind address is used for local serving. An unset `PUBLIC_URL` leaves mounted poster links relative for same-origin clients.
 
-Generated defaults are stored as `/assets/event-default.webp` and expanded in responses and notifications to `PUBLIC_URL/events/assets/event-default.webp`. Both horizontal and vertical defaults use this projection. Changing `PUBLIC_URL` does not require rewriting canonical stored paths.
+`EVENTS_SITE_URL` selects the Sites base for notification page links (`/events`, `/events?tab=my` and `/events/edit-event/<id>`). `JUMP_IN_SITE_URL` selects the base for reminder, start, approval and authored event travel links. Island and journey default to `PUBLIC_URL` and `PUBLIC_URL/jump` respectively when a valid public gateway URL is configured. Mirror, nodes without a selected posture and nodes without a usable public URL default to `https://decentraland.org` and `https://decentraland.org/jump`. Set either variable explicitly for a separate Sites host. Generated persisted travel links require a public HTTP(S) destination and use the legacy jump site when the configured base fails that policy.
 
-Uploaded posters retain their existing router-local paths, `/poster/<file>` and `/poster-vertical/<file>`. Clients using those paths prepend the backend mount: for `PUBLIC_URL=https://node.example.org/prefix`, `/poster/example.webp` is fetched from `https://node.example.org/prefix/events/poster/example.webp`. Preserve the deployment prefix and `/events` mount; resolving a leading-slash path against a URL with `new URL(path, base)` drops both. Absolute external images are used as supplied.
+Generated travel links record their source on new events. If the gateway changes, the next edit to coordinates or realm generates a link to the current gateway. A saved custom link takes precedence, including a supplied URL that looks like the current gateway default. For an older event without a source marker, an exact match to a known legacy-generated link refreshes only when coordinates or realm change. Other edits keep the stored URL.
 
-## Generated wallet and bearer request types
+`EVENTS_BASE_URL` sets the website base for sitemaps and Slack links and defaults to `https://events.decentraland.org`. Both that base and `https://decentraland.org/events` use the bundled world-event poster. A custom base supplies its own default for new or regenerated world events at `/images/event-default.jpg`. A stored retired URL still displays the bundle on a node with a custom base.
 
-The normal PATCH request body references the strict `UpdateEventBody` wallet schema. Generic OpenAPI generators do not automatically switch schemas based on authentication and may ignore `x-bearer-request-schema`. Bearer callers explicitly use the exported `AdminEventPatch` component when constructing their body. This example is placed at the repository root; adjust the relative import for its consumer:
+When a world event uses the bundled default, Catalyst stores `/assets/event-default.webp`. Event responses and newly rendered notices expand it to `PUBLIC_URL/events/assets/event-default.webp`. They also resolve the exact old HTTPS default URL under either legacy base to the bundled poster. A direct database query can still see the original URL. Submitting the displayed URL again on edit preserves poster provenance. Supplying the bundle explicitly when creating an event keeps that choice on later location edits. A save that refreshes the generated World default can replace the stored URL with the bundled path. Other historical default URLs keep their existing read behavior. Set `PUBLIC_URL` to a gateway reachable by clients on another origin and by notice recipients. Without a valid `PUBLIC_URL`, event responses use `/events/assets/event-default.webp` on the client's origin. Slack omits the bundled image, and Social sets `metadata.image` to the empty string for that image. Social keeps relative upload paths for same-origin app previews. Event emails omit the poster row when the payload has no image or only a same-origin poster path. Land events use the parcel map `https://api.decentraland.org/v1/parcels/<x>/<y>/map.png` or the estate map `/v1/estates/<id>/map.png` when the estate is known. Generated posters follow location changes, and clearing a world poster restores its default.
 
-```ts
-import type { components, operations } from './library/catalyst-api/openapi/events'
+Uploaded posters and copied event artwork use `/events-assets-099ac00/poster/<file>` or `/events-assets-099ac00/poster-vertical/<file>`. `POST /api/poster` and `POST /api/poster-vertical` return the existing `{ok,data:{filename,url,size,type}}` envelope. Upload responses and event reads of stored local poster keys use absolute URLs under `PUBLIC_URL`, including on Decentraland domains, IP addresses and localhost. Without `PUBLIC_URL` they use root-relative links for clients on the node's origin. Clients can submit either form as returned. Stored upstream poster URLs use the node mount only when the public domain qualifies for the upstream rewrite. Upload filenames use the content's SHA-256. Create stores indexed poster keys as router-local paths, including copies from the configured bucket. A changed poster on edit requires a local upload. An unchanged edit of a projected poster or jump link retains its stored value. Third-party poster URLs require a supported source or a local upload.
 
-type BearerPatch = components['schemas']['AdminEventPatch']
-type PatchBody = operations['patch_event']['requestBody']['content']['application/json']
+A new poster read-through validates the file signature and records the detected media type. Existing cache entries keep their indexed content type, including generic media types.
 
-const adminBody: BearerPatch = {
-  action: 'reject',
-  reason: 'Duplicate event',
-  legacy_client_field: true
-}
-const requestBody: PatchBody = adminBody
+The upload needs a signed fetch by a wallet whose profile this node holds or reads through (the old `withAuthProfile()`: 404 `Not found profile for "<user>"` otherwise), `DATA_WRITES_ENABLED`, and a blob store (503 `Service unavailable` without one). The refusals keep the old texts: 400 `Poster param is required`, `Multiple files are not allowed`, `Empty files are not allowed`, `Invalid file content; expected one of <types>`; 413 `File size limit has been reached` (horizontal) and `File size limit has been reached (max 500 KB)` (vertical). The size limit is checked before the content type, as the old upload middleware did.
+
+## Schedules, profile settings, subscriptions and avatars
+
+These routes answer the old events service (`decentraland/events@b60d5bbd`) for its website and other signed-fetch clients. "isAdmin" is a wallet in `explore.moderators`; the `edit_any_schedule` and `edit_any_profile` permissions count once granted (`permissions_granted`): imported, or set through `PATCH /api/profiles/{id}/settings`. A plain signed-fetch body needs no `x-identity-metadata`; when the client signs `body_sha256` the body must match it (400), and when it signs a `nonce` a replay answers 409. Validation failures answer the gatsby validator's text, `Invalid data was sent to the server`. A profile this node lacks is read through `SYNC_SOURCE` when `READ_THROUGH_ENABLED` is on, as the old service read the catalyst's `/lambdas/profiles`; a profile found nowhere or denylisted, a source that fails, every fill slot busy, a fill past its 8 s wait, a pointer whose fill failed in the last 60 s, or `SYNC_ENTITY_TYPES` without `profile`, is a miss (404 `Not found profile for "<user>"`, or the default avatar).
+
+- `GET /api/schedules` lists the schedules whose `active_until` is still ahead; `GET /api/schedules/{id}` and `/events/sitemap.schedules.xml` read every row, expired ones included.
+- `POST /api/schedules` requires `name`, `active_since` and `active_until`, validates `image` as an http(s) URL or null (the `uri` format plus the event poster's `^https?://` pattern) and `theme` against `null|mvmf_2022|mvfw_2023|pride_2023`, ignores unknown keys, stores `theme: null` and answers the whole record. The body is validated before the permission check (403 `Forbidden`). A signed `ScheduleUpsert` envelope passes the same `image` and `theme` checks after the permission check.
+- `PATCH /api/schedules/{id}` merges the stored row with the body's keys and answers only the eight schema keys (`name`, `description`, `image`, `theme`, `background`, `active`, `active_since`, `active_until`); an absent schedule is 404 `Schedule "<id>" not found`. The `ScheduleUpsert` federation envelope keeps its full-record answer.
+- `GET /api/profiles/settings` lists the rows holding permissions, emails included, for a moderator or an `edit_any_profile` grantee (`listProfileSettings.ts:11`); anyone else is 403. The same two read and write other profiles: `GET` and `PATCH /api/profiles/{id}/settings` (`getProfileSettings.ts:14`). A stored `edit_any_profile` without the grant counts for nothing. `GET /api/profiles/{id}/settings` answers the stored row or `data: null`; a non-address is 404 `Not found "<id>" profile: invalid address`. Settings carry `email_verified_at` and `email_updated_at`; the signer's own `GET /api/profiles/me/settings` adds its `subscriptions` endpoints.
+- `PATCH /api/profiles/me/settings` takes `email` (RFC-style format), `email_verified`, `use_local_time`, `notify_by_email`, `notify_by_browser` and nothing else. `email_verified: true` is ignored; a changed email is stored unverified with `notify_by_email` off and `email_updated_at` set; `email_verified: false` on the same email un-verifies it the same way.
+- `PATCH /api/profiles/{id}/settings` takes `permissions` only, any of the five, so a grantee may grant or withdraw `edit_any_profile`, its own included (`updateProfileSettings.ts:19-50`); a changed set queues the Slack moderation notice through the same outbox and switch as the event notices (`OPS_WRITES_ENABLED` and `SLACK_WEBHOOK`). The `ProfileSettingsUpdate` envelope, which may also set the target's own fields, stays a moderator's.
+- `GET`/`POST`/`DELETE /api/profiles/subscriptions` keep the deprecated web-push rows (`explore.event_profile_subscriptions`, body `{endpoint,p256dh,auth}`) and the owner's `notify_by_browser` flag in step; both mutations answer `true`. Nothing sends pushes.
+- `GET /api/profile/{user}/face.png` and `/body.png` answer 302 with `Cache-Control: max-age=86400`. A stored snapshot on the same origin keeps its URL. The node compares the scheme, host and port, so set `PUBLIC_URL` to the URL clients see. When it is unset or invalid, both avatar routes use root-relative redirects.
+- For other snapshots and avatars without pictures, Events redirects to `<PUBLIC_URL>/profile-images/event-avatars/<id>/{face,body}.png`. This route uses the normal image lookup. On a miss it serves the bundled avatar PNG with `Cache-Control: no-store` so a later picture can replace it. Temporary failures still return 503 with `Retry-After`. The regular `/profile-images/entities` routes still return 404 on a miss.
+- A missing profile or avatar redirects to the bundled `<PUBLIC_URL>/profile-images/event-avatars/default.png`.
+
+## Events: lists, reads, create, edit, delete and RSVPs
+
+These routes answer the old events service (`decentraland/events@b60d5bbd`) for the Explorer and the old events website. Statuses, messages and record shapes follow its sources; every rule below names its source file.
+
+### Stored read columns
+
+`explore.event` stores the reads of the raw document that every list filters by: `rejected`, `deleted`, `world`, `place_id_lower`, `server_lower`, `created_at_ts`, the `recurrence_dates` array (each valid `recurrent_dates` entry as a UTC timestamp, ascending), `live_until` (the last instant the effective occurrence is live; the hash-named `event_live_until` function, one pass over the entries) and the `textsearch` vector. The Active, Live and Upcoming lists and `/api/events/attending` read `live_until > now` from `event_live_until_idx`; the destination, creator and sitemap predicates and the search read their own indexes. The columns are generated, so the mirror and the local writers do not write them. A list sorts, counts and cuts its keys in a `page` CTE and reads the columns of the page alone. A mirrored `duration` is stored bounded to a thousand years, so a value the old service never checked cannot overflow `live_until`; the document keeps its value.
+
+### Who sees what
+
+- Anonymous and plain signed readers list approved, non-rejected, non-deleted events and read any approved event by id, soft-deleted ones included (`getEvent.ts:61-79` has no deletion check; lists hide deleted rows). A signed reader also lists their own pending events and reads their own pending and rejected ones by id; their rejected events appear in a list only under `owner=true` (`Event/model.ts:183-190,238-241`).
+- A moderator (`explore.moderators`, gatsby's `isAdmin`) or a wallet granted `edit_any_event` or `approve_any_event` gets `allow_pending` (`getEventList.ts:166-171`): pending events of every creator in lists, pending and rejected ones by id; rejected rows stay out of their lists and the `approved`/`rejected`/`deleted` query filters are not honoured for them.
+- The admin bearer (`EVENTS_ADMIN_AUTH_TOKEN`; a signed chain wins over it, a non-`Bearer` header is anonymous, a `Bearer` while the token is unset is 503, a wrong one 401) lists pending and rejected rows by default, honours `approved`, `rejected` and `deleted` (`?deleted=true` lists the soft-deleted rows), and its reads by id and its PATCH/DELETE answers carry `contact` and `details` (`adminServiceProfile`, `admin.ts:37-42`) with `attending: false`; its lists carry neither. It is not honoured on `POST /api/events`, `GET /api/events/attending` or the attendee routes (401).
+- `GET /api/events/attending` answers every event that has not finished, is not rejected and not deleted, pending events of other creators included, each with the signer's `attending` flag (`Event/model.ts:461-480`).
+- Records carry the old service's keys: `contact`/`details` only in the owner's and the bearer's views, `connected_addresses` on every item when `with_connected_users` is set (an empty array when the room is unknown), `previous_place_id` with the original world place identifier retained by the import or `null` when absent. Editing the event preserves that historical value. `recurrent_dates` lists the next occurrences that have not ended, at most ten (`MAX_EVENT_RECURRENT`); `/v1/events?with_recurrent_dates=true` answers the stored window. `recurrent_interval` defaults to 1.
+- `user_name` answers `Decentraland Foundation` for wallets in the enabled `events-decentraland-foundation-addresses` variant. The [shared flag publisher](../../../docs/adr/2026-12-15-shared-feature-flags.md) fetches `<EVENTS_FEATURE_FLAGS_URL>/events.json` even with Explorer mirrors off. The mirror posture sets the URL and the common site origin to ask for the Foundation variant. Only this file receives the optional `X-Address-Hash` from `EVENTS_FEATURE_FLAGS_USER_ID` or `EVENTS_FEATURE_FLAGS_USER_ID_FILE`. Leaving the URL empty disables this fetch. Event reads consult the stored `events` document at most once every five minutes. A missing row or a database error keeps the current list. A disabled or invalid variant clears it.
+- Text search weighs name `A`, creator name `B`, estate name `B`, description `C` (`Event/model.ts:35-48`).
+
+### Create (`POST /api/events`, `createEvent.ts`)
+
+A signed fetch by a wallet whose profile this node holds or reads through (`withAuthProfile()`: 404 `Not found profile for "<user>"`), behind `DATA_WRITES_ENABLED`. An empty body is 400 `Empty event data`. A falsy `image`, `image_vertical`, `server` or `featured_item` is null; a falsy `url` becomes `<effective Jump base>/events?position=<x>%2C<y>[&realm=<server>]`. The [deployment settings](#public-urls-and-image-paths) define the effective base. The defaulted body is validated against `newEventSchema` (400 `Invalid data was sent to the server` with `data.errors`, `data.messages` and the defaulted body; unknown fields refused), then in the old service's order: a custom `url` must be a public http(s) link (`Invalid event url <url>; only public HTTP(S) URLs are allowed`), a poster must be one this node serves (`Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; 503 without a blob store), the coordinates must be inside the world limits for every event, world events included (`Event is outside the world limits`), a recurrence whose expansion from `start_at` to now exceeds 50 000 steps is refused, the end must be ahead (`The event end date is already in the past`, `The recurrence end date (Until) must be in the future`), the duration at most 24 hours (`Maximum allowed duration 24Hrs`), the categories known (`Invalid category tag supplied`) and a `community_id` one the signer owns or moderates in `social.communities` (`Failed to validate community ownership: Community "<id>" not found or you don't have access to it`). Any signer may set `url`; `schedules` are always stored as `[]`; a missing `categories` is `[]` (the old service answered 500 there, not reproduced). `estate_id`, `estate_name`, `scene_name` and `place_id` come from this node's `explore.place_indexed` (the scene's title stands for the Land tile name the old service read); `user_name` from the signer's profile. The event is pending approval; the answer is the owner's view.
+
+Creation and edits compute and save up to 1,000 occurrences in the same transaction as the schedule. The earlier of `count` and `until` wins when both apply. A new series whose first occurrence is still ahead expands only once. Reads project the next ten unfinished occurrences. `x`, `y` and `duration` must be whole numbers: a fraction answers the ajv `type: integer` error, and a whole float such as `11.0` is read as `11`.
+
+### Edit (`PATCH /api/events/{id}`)
+
+A signed wallet (`updateEvent.ts:159-595`): the event is read as `GET /api/events/{id}` does (404 for a pending or rejected event of another creator), then 403 `You don't have permission to edit this event` unless the signer is the owner, a moderator or an `edit_any_event` grant. The body is merged through the old service's attribute sets (unknown fields are ignored): the owner's `image`, `image_vertical`, `rejected`, `name`, `description`, `start_at`, `duration`, `all_day`, `x`, `y`, `server`, the `recurrent*` fields, `categories`, `world`, `featured_item`, `contact`, `details` and `community_id` (plus `approved` with `approve_own_event`); an `edit_any_event` grant's `highlighted`, `trending`, `schedules` and `url`; an `approve_any_event` grant's `approved` and `rejection_reason`. The merged event is validated whole against `newEventSchema`; then the url (when sent), the recurrence cap (when a recurrence field is sent), the posters (when changed), the schedules (deduplicated; `Schedule not found: <ids>`), the duration (at most the stored one or 24 hours), the world limits, the categories, the location's place and the recurrence; a date change must leave the end ahead. An empty travel URL is regenerated. For an existing URL, the [travel-link rules](#public-urls-and-image-paths) determine whether it follows a change of coordinates or realm. A rejection clears `approved`, `highlighted` and `trending`; a changed moderated field (`name`, `description`, the images, `x`, `y`, `server`, `categories`, `world`, `featured_item`) sends an approved event back to pending with `highlighted` and `trending` cleared unless the editor may approve; `approved_by`/`rejected_by` record the actor of a transition. An owner's merged `community_id` (the stored one when the body does not send it) must be a community the signer still manages (`...not found or you don't have permission to access it`; `...to detach this event from it` when the body sets it null). Another wallet's edit is an operator write (`OPS_WRITES_ENABLED`). A plain signed fetch needs no `x-identity-metadata`; a signed `body_sha256` must match the body (400) and a signed `nonce` refuses its replay (409 `Event request already applied`). An owner's `rejected: false` sends a rejected event back to pending whoever rejected it, leaving `rejected_by` and `rejection_reason` as stored. dcl-one keeps one rule the old service lacks: a mirrored event answers 409 naming the node it mirrors.
+
+The admin bearer (`admin.ts:253-387`), behind `OPS_WRITES_ENABLED`: the event first (400 for a non-UUID, 404 when missing; a soft-deleted event is still patched). A body whose keys are a subset of `actor`, `approved`, `rejected` and `reason` is a state change: `approved`/`rejected` must be booleans and never both (`approved and rejected cannot be set in the same request`); `approved: true` approves (clearing a rejection; an approved event is answered unchanged), `approved: false` unapproves, `rejected: true` rejects with the required `reason` (`rejection reason is required`, `...cannot be empty`, `...must be 500 characters or less`, `...must be a string`) clearing `highlighted` and `trending` (the same reason again is answered unchanged), `rejected: false` unrejects; `actor` (default `admin`, at most 42 characters) is the recorded `approved_by`/`rejected_by`. Any other body is a content edit with the editable attributes above (minus `rejected`) and `actor`; another key is 400 `Unsupported admin event fields: <keys>`, an empty body `At least one admin event field is required`, `actor` alone `approved or rejected field is required`. That is the whole HTTP vocabulary: `action` and `rejection_reason` are unsupported admin event fields. The console's `events/moderate` command has its own body (`moderation::AdminPatch`), which takes `action` and `reason`, spelled `rejection_reason` too.
+
+### Delete (`DELETE /api/events/{id}`)
+
+A signed owner soft-deletes their event (`deleted_by_user`, `deleted_by` the wallet; the body is ignored), an `edit_any_event` grant or moderator another's (`deleted_by_admin`, `deleted_by` the wallet, the body's `reason` trimmed, blank as null, at most 500 characters: `deleted_reason must be a string`, `deleted_reason must be 500 characters or less`); otherwise 403 `You don't have permission to delete this event` (`deleteEvent.ts:22-92`). The admin bearer deletes as its `actor` (default `admin`) with the same reason rule (`admin.ts:230-251,359-365`). An already deleted event is answered unchanged. A mirrored event is hidden by an operator's delete and refuses its owner's (409).
+
+### Attendees
+
+`GET /api/events/{id}/attendees` reads the event as `GET /api/events/{id}` does for the optional signer (400 for a non-UUID, 404 when hidden; a `Bearer` header is anonymous here) and answers the newest 500 RSVPs. `POST` needs a signed fetch by a wallet whose profile this node holds or reads through (404 `Not found profile for "<user>"`), whose name is the row's `user_name`; `DELETE` a signed fetch; both read the event the same way and answer the list. A repeated RSVP is answered idempotently (the old service's duplicate insert error is not reproduced). `total_attendees` and `latest_attendees` (the ten newest) are derived at read time. An RSVP made at the old service is known here only while it is among the event's `latest_attendees` or was made here; `attending`, `only_attendee` and the attendee list see no other.
+
+## Mirror and cut-over
+
+The server no longer schedules event imports. Existing upstream rows retain their ownership until an operator explicitly adopts them.
+
+### Cutover by import
+
+Use the TypeScript import in `tooling/migration/` to move the catalogue. Historical mirror copies include approved events only. The import marks imported events as local and includes schedules, profile settings, browser subscriptions and RSVPs. See `tooling/migration/sources/events/MAPPING.md` for the ownership rules.
+
+One `run events` imports `schedule`, `event`, `attendance`, `attendance_reconcile`, `profile_settings` and `profile_subscription`. Copy poster bytes separately with `blobs events`. A configured `EVENTS_POSTER_UPSTREAM_URL` still serves missing posters on request. Clear the URL to disable that fallback.
+
+Keep subscription writes disabled on the target throughout the import. The
+`profile_subscription` step reconciles a full snapshot. It removes a missing
+endpoint only if the target still matches its import receipt. When the source
+returns no subscriptions but receipts exist, verify that the source really is
+empty before adding `--allow-empty events/profile_subscription`. Compare owners
+and push keys in a restricted environment for endpoints with local edits or
+without receipts, including rows imported before tracking began. The endpoint
+comparison below checks membership alone.
+
+Before the window, repeat these import steps as needed.
+
+```sh
+python3 tooling/migration/migrate.py run events --since last
+python3 tooling/migration/migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"
 ```
 
-Pass that typed `requestBody` through the generated PATCH operation with bearer authentication. This uses structural assignment without a cast; fresh wallet body literals still reject unknown fields and bearer-only control keys. The server remains authoritative: signed-wallet requests reject unknown fields, while authenticated bearer requests retain their documented legacy extras.
+The window:
 
-Bearer requests and the console's `event_moderate` command accept reason-only patches such as `{"reason":"Updated explanation"}` for rejected local events and mirrored events with an explicit local rejection. These edits preserve the current local verdict, rejection actor and independent feature flags, and create no new rejection notification. For a mirrored rejection owned by the upstream, a reason edit returns 409 unless the request explicitly makes a local rejection decision (resolving to `rejected=true`). Approving or clearing rejection can still proceed normally; setting only `approved=false` does not authorize editing the upstream's reason. This also applies when the reason accompanies feature fields: clarifying an upstream reason must not silently freeze the upstream verdict. An overlay containing only feature decisions does not make the rejection locally owned.
+1. Freeze the legacy service's writers: its write routes and its cron jobs. Reads can keep serving.
+2. Keep event writes off the node until step 7. Either the events API traffic still goes to the legacy service, so no event write reaches the node, or the node runs with `DATA_WRITES_ENABLED=false` (events, RSVPs, profile settings and subscriptions) and `OPS_WRITES_ENABLED=false` (moderation and schedules); both switches are node-wide and also pause the other user and operator writes the node serves. Restart all target processes with `EVENTS_MIRROR_UPSTREAM=false`, `EVENTS_MIRROR_ADOPT=false` and `FLEET_JOBS_ENABLED=false`. Leave `FLEET_JOBS_STANDBY` unset on every target too. A standby can take the lease and run notification jobs during the final import.
+3. Catch up: `run events --since last`. `attendance_reconcile` runs after `attendance` and refuses an empty upstream set while imported attendance exists; pass `--allow-empty events/attendance_reconcile` only after confirming the legacy database holds no RSVPs.
+4. Copy the posters added since the last copy: `blobs events --to "$STORAGE_ROOT_FOLDER"`. A poster the bucket does not hold fails the run, since a wrong `--from-url` looks the same; review the listed ones, then re-run with `--allow-missing`. `blobs events --verify` then lists as not indexed only those reviewed posters.
+5. Check keys against legacy (below).
+6. Keep `EVENTS_MIRROR_ADOPT=false` for a completed import with no remaining mirrored rows. Verify that `GET /api/status` reports `data.configured_mirrors.events` as null. A historical pass marker can remain.
+7. Follow [Activation with imported event history](#activation-with-imported-event-history) and seed the [events moderators](#events-moderators). Resolve any remaining mirrored events as described below before routing writes to the node. Enable jobs only after the history checks pass, then enable writes and switch traffic.
 
-A non-null reason included with other admin fields, for example `{"highlighted":true,"reason":"Updated explanation"}`, updates the explanation when the resulting event is rejected, subject to the same ownership rule. If the resulting event is not rejected, those other fields are applied and the reason is ignored. A standalone reason on an event that is not rejected returns 400 without changing it.
+Before adoption or the first target write, abort by keeping target writers and jobs stopped and unfreezing the legacy service. Imported rows stay local and the next catch-up refreshes them. After either boundary, reconcile the two histories before moving traffic back.
 
-Both `reason` and `rejection_reason` are accepted; an explicit `reason` key takes precedence. A standalone null reason is not an edit. To clear a reason, include the rejection decision, for example `{"rejected":true,"reason":null}`. This is an explicit re-rejection: it records the current actor in `rejected_by` and, on a mirrored event, creates or updates the local rejection decision.
+The checks export each legacy key set and compare it with the target in both directions. Raw totals differ by design (RSVPs of deleted events are skipped, wallets differing only in case merge), so compare keys, not totals:
+
+```sh
+legacy() { psql "$EVENTS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "\\copy ($1) TO '$2'"; }
+legacy 'SELECT id::text FROM events' events.keys
+legacy 'SELECT id::text FROM schedule' schedules.keys
+legacy 'SELECT DISTINCT a.event_id::text, lower(a."user") FROM event_attendees a JOIN events e ON e.id = a.event_id' attendance.keys
+legacy 'SELECT DISTINCT lower("user") FROM profile_settings' settings.keys
+legacy 'SELECT endpoint FROM profile_subscriptions' subscriptions.keys
+psql "$TARGET_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+  -c 'CREATE TEMP TABLE e (k text); CREATE TEMP TABLE s (k text); CREATE TEMP TABLE a (event_id text, signer text); CREATE TEMP TABLE p (k text); CREATE TEMP TABLE b (k text)' \
+  -c '\copy e FROM events.keys' -c '\copy s FROM schedules.keys' -c '\copy a FROM attendance.keys' \
+  -c '\copy p FROM settings.keys' -c '\copy b FROM subscriptions.keys' \
+  -c "SELECT
+        (SELECT count(*) FROM e WHERE NOT EXISTS (SELECT 1 FROM explore.event t WHERE t.id = e.k AND t.origin = 'local')) AS events_missing,
+        (SELECT count(*) FROM s WHERE NOT EXISTS (SELECT 1 FROM explore.schedules_local t WHERE t.id = s.k)) AS schedules_missing,
+        (SELECT count(*) FROM a WHERE NOT EXISTS (SELECT 1 FROM explore.event_attendance_local t WHERE t.event_id = a.event_id AND t.signer = a.signer)) AS rsvps_missing,
+        (SELECT count(*) FROM p WHERE NOT EXISTS (SELECT 1 FROM explore.event_profile_settings t WHERE t.\"user\" = p.k)) AS settings_missing,
+        (SELECT count(*) FROM b WHERE NOT EXISTS (SELECT 1 FROM explore.event_profile_subscriptions t WHERE t.endpoint = b.k)) AS subscriptions_missing" \
+  -c "SELECT
+        (SELECT count(*) FROM explore.event t WHERE NOT EXISTS (SELECT 1 FROM e WHERE e.k = t.id)) AS events_extra,
+        (SELECT count(*) FROM explore.event WHERE origin = 'upstream') AS events_mirrored,
+        (SELECT count(*) FROM explore.schedules_local t WHERE NOT EXISTS (SELECT 1 FROM s WHERE s.k = t.id)) AS schedules_extra,
+        (SELECT count(*) FROM dcl_migration.event_attendance_loaded l JOIN explore.event_attendance_local t USING (event_id, signer)
+          WHERE t.action = 'going' AND NOT EXISTS (SELECT 1 FROM a WHERE a.event_id = l.event_id AND a.signer = l.signer)) AS rsvps_extra,
+        (SELECT count(*) FROM explore.event_profile_settings t WHERE NOT EXISTS (SELECT 1 FROM p WHERE p.k = t.\"user\")) AS settings_extra,
+        (SELECT count(*) FROM explore.event_profile_subscriptions t WHERE NOT EXISTS (SELECT 1 FROM b WHERE b.k = t.endpoint)) AS subscriptions_extra"
+```
+
+Every `_missing` count must be 0. An `_extra` row exists on the target but not in the frozen legacy database: either it was created on this node, or legacy deleted it after an earlier import, which the import does not propagate (only `attendance_reconcile` removes RSVPs, so `rsvps_extra` is 0 after it unless the node changed them since). Review each extra row before switching. In particular, a browser subscription removed upstream after an earlier import remains on the target. Check the origin of each extra endpoint before deciding what to retain. Review `events_mirrored` after the final import and key comparison. A count taken while the source is still writable does not identify the rows to adopt.
+
+Adopt only if every remaining upstream row should become local. Adoption covers all such rows in one transaction. It cannot recover schedules, attendance, subscriptions, profile settings or poster bytes. After the history checks, restart one `serve` process with `FLEET_JOBS_ENABLED=true`, `EVENTS_MIRROR_UPSTREAM=false` and `EVENTS_MIRROR_ADOPT=true`. This enables all configured fleet jobs on that process. A plain API replica cannot run adoption. The one-time task waits for the old importer’s lease while the API starts. Enabling both upstream mirroring and adoption prevents startup. Check the receipt and remaining rows on the same database before routing writes.
+
+```sql
+SELECT (SELECT adopted_at FROM explore.mirror_state WHERE mirror = 'events') AS adopted_at,
+       (SELECT count(*) FROM explore.event WHERE origin = 'upstream') AS remaining;
+```
+
+After adoption, require a non-null receipt and zero remaining rows. Restart the runner with `EVENTS_MIRROR_ADOPT=false` and keep `EVENTS_MIRROR_UPSTREAM=false`. A full import without adoption requires zero remaining rows and needs no receipt.
+
+### Check attendance and notice identities
+
+Use the same frozen sources as the final import. A catalogue count cannot
+establish whether reminder recipients survived or an inbox row will be reused.
+Run the following from the repository root after the attendance reconciliation
+and any notification repair. Use a private working directory for the temporary
+keys. They include wallet addresses.
+
+```sh
+(
+  set -eu
+  check="$PWD/tooling/migration/check-event-history.sql"
+  umask 077
+  work=$(mktemp -d)
+  cd "$work"
+  trap 'rm -f events.keys attendance.keys notices.keys; cd /; rmdir "$work"' EXIT
+  psql "$EVENTS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
+    '\copy (SELECT id::text, previous_place_id FROM events) TO events.keys'
+  psql "$EVENTS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
+    '\copy (SELECT DISTINCT a.event_id::text, lower(a."user") FROM event_attendees a JOIN events e ON e.id = a.event_id) TO attendance.keys'
+  psql "$NOTIFICATIONS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
+    "\\copy (SELECT DISTINCT lower(address), type, event_key FROM notifications WHERE lower(address) ~ '^0x[0-9a-f]{40}$' AND type IN ('events_starts_soon','events_started','event_created','event_approved','event_rejected','event_deleted')) TO notices.keys"
+  psql "$TARGET_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+    -c 'CREATE TEMP TABLE source_events(id text, previous_place_id text)' \
+    -c '\copy source_events FROM events.keys' \
+    -c 'CREATE TEMP TABLE source_attendance(event_id text, signer text); CREATE TEMP TABLE source_notices(address text, type text, event_id text)' \
+    -c '\copy source_attendance FROM attendance.keys' \
+    -c '\copy source_notices FROM notices.keys' \
+    -f "$check"
+)
+```
+
+- Require zero `missing_events` and `place_history_mismatches`. The latter
+  compares the historical place ID, including null, for every source event.
+  Reimport missing history from the frozen source where safe. The importer
+  preserves locally edited events, which may require separate reconciliation.
+- Require zero `missing_attendance`, `stale_receipts` and `unresolved_notices`.
+  The last compares both the delivery key and the event ID in the stored
+  document for each recipient and notice type. A different notification UUID
+  is valid when the import reused an existing inbox row.
+- Review `keyless_notices` separately at the source. These distinct recipient,
+  type and key combinations have a null or empty event key. The importer
+  cannot match them to an event, so they do not count as `unresolved_notices`.
+  Recover the original keys where possible and document any exclusions.
+- Investigate `review_attendance` against the signed local changes and import
+  receipts. It counts cancellations, missing receipts and changes to an
+  imported timestamp or payload. Preserve later local decisions.
+- `mirrors_outside_source` is the subset of `still_mirrored` absent from the
+  frozen export. Review these before adoption to avoid making a deleted
+  event local. Refresh the remaining matches through the event import. Stop
+  the cutover if the remaining set mixes wanted and unwanted rows because
+  the adoption job takes all of them.
+- A source export taken after deletions cannot
+  verify cancellations that predate attendance receipts. For that case,
+  follow [Activation with imported event history](#activation-with-imported-event-history).
+
+### Events moderators
+
+The old service's admins were its `ADMIN_ADDRESSES` setting, not a table, so neither the mirror nor the import (`tooling/migration`) brings them. Until `explore.moderators` holds them, they answer 403 on schedules and other profiles' settings and see no pending events. Seed it at the cut-over, before the node takes the events traffic, with the old service's value as it was:
+
+```sh
+catalyst explore moderators-add --addresses "<old ADMIN_ADDRESSES value>" --added-by 0x<operator wallet>
+catalyst explore moderators-list
+```
+
+Take the value from the old events service's configuration, not from the node's environment: the node's own `ADMIN_ADDRESSES` lists the operator console's wallets, which is a different list. The command needs `DATABASE_URL` and works while `serve` is stopped. `--addresses` is comma-separated, as upstream read it: empty entries are skipped, and an entry that is not exactly a wallet address (`0x` and 40 hex digits, no surrounding spaces) refuses the whole list and writes nothing, naming the entries, where upstream ignored them. Addresses are stored lowercase. A wallet already listed keeps its row, so a re-run adds nothing. It prints `requested`, `changed` (the wallets added) and `unchanged`, and each added wallet gets an `explore`/`events.moderator.add` audit row by `cli:<operator wallet>`. `catalyst explore moderators-remove --addresses ... --actor 0x<operator wallet>` removes moderators the same way. Removing a moderator does not revoke the `permissions` the wallet holds or granted while it was one: a full revocation also clears its own (`PATCH /api/profiles/{id}/settings` with `{"permissions":[]}`) and checks the profiles it granted to.
+
+Later changes go through the operator console ("Explorer overlays" card, "Events moderator" form): `/admin/api/events/moderator-add` and `/admin/api/events/moderator-remove` take `{address}` and need `OPS_WRITES_ENABLED`; `/admin/api/events/moderators-list` is open with writes off. Each call is audited as the signed-in wallet, which is also the row's `added_by`. The gate reads the table on every request, so a change applies on the next request.
+
+## Background jobs and notifications
+
+The old events service ran four cron jobs (`Event/cron.ts`) and posted Slack notices inline (`Slack/utils.ts`). This node runs them as leased periodic jobs over the same database; the texts, links and audiences are the old service's, the delivery is durable.
+
+- **Reminders** (`notifyUpcomingEvents`, `cron.ts:51-83`): the social `event-notifications` handler (every 60 s) queues one `events_starts_soon` intent per approved occurrence starting within the next hour that has a local RSVP (`going`), and delivers it to those attendees as "Event starts in an hour" / "The event <name> starts in an hour." with the link `JUMP_IN_SITE_URL/events?id=<id>&position=<x>,<y>[&realm=<server>]` (`Notifications/index.ts:30-68`). The old service's window was `[last run + 1 h, now + 1 h)` over a cursor; here the occurrence key is the checkpoint, so occurrence scanning is durable across retries. Difference kept: an event approved with less than an hour to go is still reminded once (the old service's cursor skipped it).
+- **Started** (`notifyStartedEvents`, `cron.ts:85-148`): `events_started` to the attendees ("Event started" / "The event <name> has begun!") and, for a local event of a local community, to its members ("Community Event starting" / "A <community> event is about to start."), deduplicated; same link. A mirrored event notifies its local RSVPs only.
+- **Ended** (`notifyEndedEvents`, `cron.ts:150-192`): the old service published an `EVENT_ENDED` message with `totalAttendees` and the `communityId`; its consumer kept the community event metrics. Here the durable `social.event_ended_occurrences` row is that message (event, occurrence, attendees = current RSVPs, community) and `social.community_event_metrics` is updated in the same commit; each ending is also logged (`event ended`, `total_attendees`). Local events only.
+- **Foundation names** (`refreshFoundationAddresses`, `modules/decentralandFoundationAddresses.ts`): every five minutes the events reads refresh the `events-decentraland-foundation-addresses` flag payload from the mirrored feature flags and answer "Decentraland Foundation" as `user_name` for those wallets.
+- **Recurrence**. A year of hourly events can outlive the stored 1,000 dates without another edit. The shared expiry dispatcher checks `event_window_expiry_idx` hourly for full local windows ending within seven days and before their `until`. It retains the `explore-event-recurrence` lease during rolling upgrades. Each pass reads up to 500 IDs, checks the latest row under lock and commits each window separately. Older unchecked rows go first. Mirrored events, count rules and complete shorter windows need no rollover. The existing past-iteration limit still applies. A renewed window preserves the previous day of ended occurrences for community metrics. A metrics outage longer than a day can still miss an occurrence.
+
+Slack moderation notices (`SLACK_WEBHOOK`, only with `OPS_WRITES_ENABLED`) are captured in the authoring transaction as rows of the moderation outbox `explore.moderation_hooks` (channel `events`; the places moderation notices of `PLACES_MODERATION_WEBHOOK` share the table on channel `places`) and posted by the `moderation-hook` handler (on a signal or every 60 s, at least once, six attempts with backoff, 30-day retention). While the database has the table `explore.event_moderation_hooks`, every pass of the job first moves its due pending rows into the outbox (`adopt_legacy_rows`, one `to_regclass` check per pass; a row an older worker claimed waits for its retry minute, so a notice in flight is not posted twice). The release `schemas/releases/explore-retired-hook-tables.sql` moves the pending rows the same way, then drops that table, its activation row and the unused `explore.event_upcoming_hooks`; run it once with `psql` after every replica runs this binary and `catalyst schema migrate` recorded step `0029_explore_parity`. The messages are the old service's: `:tada: New event submitted` with the review link `EVENTS_BASE_URL/whats-on/admin/pending-events?id=<id>`, the poster and the place line (`Slack/utils.ts:33-81`); `:white_check_mark: new event approved`, `:x: new event rejected` (with the reason) and `:wastebasket: event deleted by admin` with their actor and the self-moderation suffix (`:83-188`); `:pencil2: user <name> just edited his event`, at most once per minute per event (`:190-220`); `:runner: <id> is about to start` with the reminder count, queued by the reminder job only with `EVENTS_UPCOMING_SUMMARIES_ENABLED` (`:222-257`, `cron.ts:76`; below); `:magic_wand: user <wallet> has new permissions` with the permission names (`:322-358`). The edit and upcoming links are `EVENTS_BASE_URL/whats-on/edit-hangout/<id>?openPreview` (the old service hard-coded `https://decentraland.org` there). User content is Slack-escaped in `mrkdwn` blocks. The old service's `notifyEventError` had no caller and is not ported. A dcl-one extra: edits are also capped at two notices per minute per creator.
+
+Reminder, start, community-created, approval, rejection and deletion notices each keep one inbox row per event, type and recipient. A newer occurrence or moderation transition refreshes that row; an older source timestamp cannot overwrite it, and equal source times keep the first payload. Email is queued only on the first insertion, including for approval and rejection. Intent cleanup and email-delivery pruning do not permit another email. Native history keeps its existing ID when adopted; existing historical duplicates are not consolidated.
+
+Event rows honor in-app preferences at their first insertion. A hidden row is read and stays hidden after later moderation or occurrences, even if the recipient turns in-app back on; a visible row stays visible after in-app is turned off. Email preferences remain independent. Imported RSVPs use the same attendance table and reminder eligibility as locally recorded RSVPs. The import reconciles upstream cancellations only for rows whose imported values remain unchanged; later local cancellations and re-RSVPs take precedence. See the Events import mapping for the historical cutover requirements.
+
+Every newly stored event notice also enters `social.notification_deliveries` for the `email` channel, governed by the recipient's social subscription (`ignore_all_email`, per-type settings, community opt-outs), not by the legacy `notify_by_email` profile flag; the old service's own email and web-push code was dead. See `docs/adr/2026-11-01-event-notification-delivery.md`.
+
+## Who listens to legacy event messages
+
+The legacy events service announces event changes (created, approved, rejected, deleted, starting soon, started, ended) on the platform's shared message bus. This node does not post to that bus, so once the legacy service stops, anything listening for those messages stops hearing them.
+
+| Listener | What it does with them | After the switch |
+| --- | --- | --- |
+| Notifications | Inbox notices | This node sends them itself |
+| Engagement | The same inbox notices | This node sends them itself |
+| Social (event ended only) | Community event metrics | This node records them itself |
+| Badges | Nothing | Safe to drop |
+
+Every other listener on the bus ignores event messages. Two things to keep in mind:
+
+- The discovery service can post the same event messages to the bus, so listeners may keep receiving some of them after the legacy service stops.
+- The badges attendance sync, which is off today, reads the legacy events website directly rather than the bus. It would need a new source if it is turned on.
+
+This list comes from the infrastructure configuration. Before the legacy service stops, check the bus's live subscriptions for anything not listed here.
 
 ## Conditional repair for an early staging default
 
-No automatic historical rewrite is performed. This repair is relevant only if an earlier build that stored the website's absolute default was actually deployed. Check the affected deployment and take a database backup before any authorized maintenance.
+Repair only deployments with local rows whose generated poster was stored as `https://events.decentraland.org/assets/event-default.webp` by the early staging build. The two legacy `/images/event-default.jpg` URLs resolve to the bundle at read time. Check the affected deployment and take a database backup before any authorized maintenance.
 
 First inspect up to 100 matching local, generated images:
 
@@ -75,3 +295,40 @@ ROLLBACK;
 ```
 
 The exact URL and generated-provenance guards leave explicit organizer images, mirrored events and other image URLs untouched. This repairs representation only; it does not change event lifecycle timestamps, moderation or notification state.
+
+## Optional upcoming-event Slack notices
+
+`EVENTS_UPCOMING_SUMMARIES_ENABLED=true` turns on the `:runner: <id> is about to start`
+notice of the moderation outbox above. It defaults to false and needs
+`OPS_WRITES_ENABLED=true` and a non-blank `SLACK_WEBHOOK` (or `SLACK_WEBHOOK_FILE`);
+the moderation alerts do not depend on it. The reminder handler (`event-notifications`,
+above) is the only source of that notice: when an occurrence's reminders complete it
+queues one notice for the occurrence, with the count of its local `going` RSVPs, in the
+transaction that finishes the reminders, so an occurrence is announced at most once and
+a crash repeats neither. Delivery, retries and retention are the outbox's
+(`moderation-hook` handler). Off, the reminders still go out and no Slack notice is queued.
+
+## Activation with imported event history
+
+Keep event jobs stopped on every target process until imported notification
+identity has been checked and repaired. Keep target `catalyst serve` processes
+stopped, or configure every target process with `FLEET_JOBS_ENABLED=false` during
+the cutover; this stands down all fleet jobs, not only event notifications, provided
+`FLEET_JOBS_STANDBY` is unset too.
+Disabling Social writes alone does not establish this prerequisite.
+
+The deployment owner must confirm whether the database previously imported
+notification history or attendance without event identity or import provenance.
+For notification history, freeze source writers and run a full
+`run notifications-workers --step notification --restart` import before enabling
+jobs. An incremental import cannot repair older rows outside its watermark.
+Verify that affected event rows carry their exact event identity. Complete the
+Events attendance import and reconciliation against the authoritative source,
+retaining later local changes.
+
+If required source records no longer exist, an earlier authoritative export is
+needed to identify the exact historical rows. The current database alone cannot
+prove that coverage. Keep jobs stopped until that evidence is reconciled or the
+deployment owner explicitly accepts the remaining historical limitation. A
+database that never ran the legacy import does not require an import repair.
+This prerequisite is operational; the worker does not enforce an import marker.

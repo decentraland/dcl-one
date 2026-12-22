@@ -1,0 +1,706 @@
+/* Backpack — laid out on the 1920×1080 menu canvas. The header is pinned to the top; below it a
+   1920×942 frame is centred (the canvas only grows along its longer axis), and the card sits at a
+   fixed position in it. The avatar area on the left is a hole the engine draws the preview into; on a
+   canvas wider than 1920 the preview moves left by a quarter of the extra width (25cqw), which keeps
+   the avatar midway between the window's left edge and the card. */
+.page {
+  position: relative;
+  height: 100%;
+  pointer-events: none;
+}
+.backdrop {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: linear-gradient(90deg, var(--lava-1) 0%, var(--lava-1) 30%, color-mix(in srgb, var(--lava-1) 55%, var(--lava-2)) 65%, var(--lava-2) 100%);
+  /* Leave the 960×960 avatar preview frame to the engine; its right part shows through the card. */
+  mask:
+    linear-gradient(var(--black), var(--black)) 0 0 / 100% 100% no-repeat,
+    linear-gradient(var(--black), var(--black)) calc(25% - 460px) calc(50% + 23px) / 960px 960px no-repeat;
+  mask-composite: exclude;
+  -webkit-mask-composite: xor;
+}
+/* Covers the preview until the engine has drawn the avatar; outranks `.inModal .backdrop`. */
+.backdrop.backdropShut,
+.inModal .backdrop.backdropShut {
+  mask: none;
+}
+/* The drifting glow moves by transform, which the compositor runs without repainting the page. */
+.backdrop::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 140%;
+  height: 140%;
+  background: radial-gradient(ellipse 60% 45% at 25% 100%, var(--lava-3) 0%, transparent 100%);
+  transform: translate(0, -28.571%);
+  animation: lava 24s var(--ease-inout) infinite alternate;
+  will-change: transform;
+}
+.backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--lava-4) 55%, transparent) 0%, transparent 22%);
+}
+@keyframes lava {
+  from {
+    transform: translate(0, -28.571%);
+  }
+  to {
+    transform: translate(-28.571%, -22.857%);
+  }
+}
+
+/* In the lobby's modal the page is 1600px wide and the close button takes the header's right edge:
+   a narrower search, the avatar's column 576px wide with the avatar framed in 576×886 of the preview, and the card without the
+   detail column's 380px. The detail panel has no room beside the grid there, so the modal has none. */
+/* In the lobby's modal the close button sits at the header's end (BackpackModal's .close: 42px, 20px in). */
+.headModal {
+  padding-right: 82px;
+}
+.inModal .backdrop {
+  /* continues the engine's backdrop past the preview; the glow fades out before the preview's edge */
+  background:
+    radial-gradient(ellipse 45% 95% at 100% 100%, var(--lava-2) 0%, transparent 100%),
+    linear-gradient(180deg, var(--lava-1), var(--lava-3)) 0 -83px / 100% 1184px no-repeat;
+  mask:
+    linear-gradient(var(--black), var(--black)) 0 0 / 100% 100% no-repeat,
+    linear-gradient(var(--black), var(--black)) calc(50% - 512px) calc(50% + 9px) / 1184px 1184px no-repeat;
+  mask-composite: exclude;
+}
+.inModal .backdrop::before,
+.inModal .backdrop::after {
+  display: none;
+}
+.inModal .frame {
+  width: 1600px;
+}
+.inModal .preview {
+  left: -304px;
+  top: -146px;
+  width: 1184px;
+  height: 1184px;
+}
+.inModal .previewFocus {
+  inset: auto;
+  left: 304px;
+  top: 160px;
+  width: 576px;
+  height: 886px;
+}
+.inModal .avatarDrag {
+  left: 0;
+  width: 576px;
+}
+.inModal .hints {
+  left: 20px;
+}
+.inModal .randomizeBar {
+  left: 288px;
+}
+.inModal .card {
+  left: 576px;
+  width: 984px;
+  padding-right: 0;
+}
+.inModal .contentHead {
+  margin-right: 0;
+}
+/* the saved outfits and the banner under them fit the narrower card as a whole */
+.inModal .outfits {
+  left: 19px;
+  top: 214px;
+  transform: scale(0.722);
+  transform-origin: 0 0;
+}
+.head {
+  position: relative;
+  z-index: 2;
+  pointer-events: auto;
+}
+.filterWrap {
+  position: relative;
+}
+/* The design's dropdown-trigger: its label as written, 16px semibold, between the filters glyph and a chevron. */
+.filterBtn {
+  gap: 8px;
+  text-transform: none;
+}
+.filterLabel {
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.chevronOpen {
+  transform: scaleY(-1);
+}
+.disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.searchWrap {
+  width: 100%;
+  --search-light-width: 100%;
+}
+
+.stage {
+  position: absolute;
+  top: 68px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  /* its height places the hints and the randomize bar (below) */
+  container-type: size;
+}
+/* 944px down the frame on a 1200-high canvas; on a shorter one they keep 21px above the stage's
+   foot, where the frame's own foot is past the window's. */
+.hints,
+.randomizeBar {
+  --bar-top: min(944px, calc(50cqh + 412px));
+}
+.preview {
+  position: absolute;
+  left: calc(260px - 25cqw);
+  top: -20px;
+  width: 960px;
+  height: 960px;
+}
+/* The part of the preview the engine frames the avatar in. */
+.previewFocus {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.frame {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1920px;
+  height: 942px;
+  transform: translate(-50%, -50%);
+}
+/* Where a drag turns the avatar and the wheel zooms it: everything beside the card, from the window's left
+   edge to the card's (532px). The hints and the randomize bar sit over it. */
+.avatarDrag {
+  position: absolute;
+  left: calc(960px - 50cqw);
+  top: 0;
+  width: calc(50cqw - 428px);
+  height: 942px;
+}
+.hints {
+  position: absolute;
+  left: calc(500px - 25cqw);
+  top: var(--bar-top);
+  z-index: 3;
+  pointer-events: auto;
+}
+/* Centred under the avatar (the preview's middle) and lined up with the hints button. */
+.randomizeBar {
+  position: absolute;
+  left: calc(740px - 25cqw);
+  top: var(--bar-top);
+  z-index: 3;
+  display: flex;
+  gap: 8px;
+  transform: translateX(-50%);
+  pointer-events: auto;
+}
+.card {
+  position: absolute;
+  left: 532px;
+  top: 20px;
+  width: 1368px;
+  height: 902px;
+  display: flex;
+  flex-direction: column;
+  padding-right: 380px;
+  border-radius: var(--r-xl);
+  background: var(--scrim-40);
+  pointer-events: auto;
+}
+.contentHead {
+  position: relative;
+  flex: none;
+  height: 70px;
+  margin-right: -380px;
+  border-bottom: 1px solid var(--divider-pink);
+}
+.sectionTabs {
+  position: absolute;
+  left: 30px;
+  top: 0;
+}
+.shop {
+  position: absolute;
+  right: 16px;
+  top: 15px;
+}
+
+.catalog {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.catalog > * {
+  pointer-events: auto;
+}
+
+/* Category column — a two-column grid of 138×80 slots, with a divider row after the face group
+   (three rows) and the body group (two rows). */
+.catColumn {
+  position: absolute;
+  left: 29px;
+  top: 99px;
+  width: 286px;
+  height: 774px;
+  display: grid;
+  grid-template-columns: 138px 138px;
+  grid-template-rows: repeat(3, 80px) 7px repeat(2, 80px) 7px repeat(4, 80px);
+  column-gap: 10px;
+  row-gap: 4px;
+}
+.catColumn::before,
+.catColumn::after {
+  content: '';
+  grid-column: 1 / -1;
+  align-self: center;
+  width: 216px;
+  height: 1px;
+  margin-left: 64px;
+  background: var(--divider-pink);
+}
+.catColumn::before {
+  grid-row: 4;
+}
+.catColumn::after {
+  grid-row: 7;
+}
+.slotTip {
+  z-index: 3;
+}
+
+.tooltipTitle {
+  display: block;
+}
+.tooltipNote {
+  display: block;
+  font-weight: var(--fw-regular);
+  text-transform: none;
+}
+.tooltipNote b {
+  font-weight: var(--fw-bold);
+}
+/* Grid area. */
+.gridArea {
+  position: absolute;
+  left: 364px;
+  top: 104px;
+  width: 616px;
+  bottom: 20px;
+  display: flex;
+  flex-direction: column;
+}
+/* The breadcrumb starts 5px right of the grid, as the design draws it. */
+.breadcrumb {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+  margin-left: 5px;
+  height: 42px;
+  margin-bottom: 42px;
+}
+/* All keeps the light root's look while it is pressed: the shared Chip would draw a pressed chip orange. */
+.crumbRoot {
+  display: contents;
+}
+.crumbRoot > span {
+  background: var(--dcl-neutrals-snow);
+  color: var(--dcl-neutrals-shadow);
+}
+.crumbArrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 0;
+  height: 42px;
+  color: var(--text);
+}
+.crumbArrow > span {
+  transform: scaleX(-1);
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(4, 120px);
+  grid-auto-rows: 120px;
+  gap: 34px 30px;
+  align-content: start;
+  width: 570px;
+  height: 582px;
+}
+.pager {
+  position: absolute;
+  left: 0;
+  top: 712px;
+  width: 570px;
+  justify-content: center;
+}
+
+/* Emotes tab: the ten wheel slots (left) and the emote grid with its slot chip. */
+.slotList {
+  position: absolute;
+  left: 28px;
+  top: 34px;
+  display: flex;
+  flex-direction: column;
+  gap: 4.7px;
+  width: 286px;
+}
+/* Figma's emote-slot rows, 80px high and 84.7px apart, a rule between each two from the name's start. */
+.emoteRow {
+  position: relative;
+  flex: none;
+  width: 286px;
+  height: 80px;
+}
+.emoteDivider {
+  position: absolute;
+  left: 60px;
+  top: -2.35px;
+  width: 226px;
+  height: 1px;
+  background: var(--divider-pink);
+}
+.gridAreaEmotes {
+  left: 363px;
+  top: 53px;
+}
+.gridAreaEmotes .breadcrumb {
+  margin-bottom: 50px;
+}
+.gridAreaEmotes .grid {
+  margin-left: 2.5px;
+}
+.gridAreaEmotes .pager {
+  top: 753px;
+}
+/* The emotes grid starts 51px higher; its empty state sits where the wearables' does. */
+.gridAreaEmotes .emptyState {
+  top: 398px;
+}
+.chipDeck {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  background-size: contain;
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
+}
+
+/* Detail panel (right), inside the card: a rarity-coloured 9-slice background. */
+.detail {
+  position: absolute;
+  left: 988px;
+  top: 86px;
+  width: 364px;
+  height: 800px;
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+}
+.cardEmotes .detail {
+  top: 16px;
+  height: 870px;
+}
+.detail::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-style: solid;
+  border-width: 391px 0 200px;
+  border-image: var(--panel-art) 391 0 200 fill / 391px 0 200px stretch;
+}
+.detailEmpty {
+  align-items: center;
+  justify-content: center;
+}
+.detailEmptyText {
+  color: var(--text);
+  font-size: var(--type-15);
+  font-weight: var(--fw-semibold);
+}
+.detailImage {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 290px;
+  margin-top: 5px;
+  border-radius: var(--r-md) var(--r-md) 0 0;
+  overflow: hidden;
+}
+.detailImage img {
+  width: 80%;
+  height: 80%;
+  object-fit: contain;
+}
+/* Fills the rest of the panel, so a long description scrolls inside it instead of running past the panel art. */
+.detailInfo {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 4px 0 0;
+  padding: 0 22px 22px;
+}
+.detailName {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: var(--type-24);
+  font-weight: var(--fw-semibold);
+}
+.detailRarity {
+  display: flex;
+}
+.detailCreator {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.detailCreatorName {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
+}
+.detailDescLabel {
+  margin-top: 12px;
+  color: var(--text);
+  font-size: var(--type-15);
+  font-weight: var(--fw-semibold);
+}
+.detailDesc {
+  color: var(--text);
+  font-size: var(--type-16);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  /* The only row that shrinks: the name, the rarity and the HIDES chips stay in view. */
+  align-self: stretch;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.detailHidesLabel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 16.66px;
+  color: var(--text);
+  font-size: var(--type-15);
+  font-weight: var(--fw-semibold);
+}
+.detailHides {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+/* Saved Outfits: two rows of five 237×360 slots across the card (the second row is the NAME
+   banner for accounts without a NAME). */
+.outfits {
+  position: absolute;
+  left: 28px;
+  top: 109px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  width: 1308px;
+  pointer-events: auto;
+}
+.outfitNotice,
+.outfitError {
+  position: absolute;
+  left: 0;
+  right: 0;
+  font-size: var(--type-16);
+  text-align: center;
+}
+.outfitNotice {
+  bottom: 100%;
+  margin: 0 0 12px;
+}
+.outfitError {
+  top: 100%;
+  margin: 12px 0 0;
+  color: var(--error-text);
+}
+.outfitRow {
+  display: flex;
+  justify-content: center;
+  gap: 30px;
+  height: 360px;
+}
+.nameBanner {
+  position: relative;
+  display: flex;
+  height: 360px;
+  border-radius: var(--r-lg);
+  background:
+    radial-gradient(ellipse 40% 60% at 85% 50%, var(--glow-pink) 0%, transparent 70%),
+    radial-gradient(ellipse 50% 70% at 10% 0%, var(--glow-pink-faint) 0%, transparent 70%),
+    var(--outfit-banner);
+}
+.nameBannerText {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 20px;
+  width: 720px;
+  padding: 56px 0 0 64px;
+}
+.nameBannerTitle {
+  margin: 0;
+  color: var(--text);
+  max-width: 600px;
+  margin-bottom: 1px;
+  font-size: var(--type-30);
+  font-weight: var(--fw-semibold);
+  line-height: 36px;
+}
+.nameBannerBody {
+  margin: 0;
+  max-width: 624px;
+  margin-left: 2px;
+  color: var(--text);
+  font-size: var(--type-16);
+  line-height: 19px;
+}
+.nameBannerLink {
+  color: var(--brand);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.nameBannerLink:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+.nameBannerCta {
+  margin: 19px 0 0 2px;
+}
+.nameBannerArt {
+  position: absolute;
+  /* The art overhangs the banner's right edge. */
+  right: -30px;
+  bottom: 0;
+  width: 491px;
+  height: 360px;
+  object-fit: contain;
+}
+
+
+/* ---- Filter & Sort menu: 55px below the button top, 50px left of it ---- */
+.filterMenu {
+  position: absolute;
+  left: -50px;
+  top: 55px;
+  z-index: 5;
+}
+
+/* Empty results: Figma's empty-state, its middle 347px below the breadcrumb's top and 474.5px right of the grid's
+   left edge, its description up to the design's 581px. */
+.emptyState {
+  position: absolute;
+  left: -27.5px;
+  top: 347px;
+  width: 1004px;
+  transform: translateY(-50%);
+  --es-pad: 0;
+  --es-sub-width: 581px;
+}
+/* The modal's card has no detail column: the empty state is centred in the 620px between the grid's left edge and
+   the card's right edge, 10px clear of each. */
+.inModal .emptyState {
+  left: 10px;
+  width: 600px;
+  --es-sub-width: 560px;
+}
+
+/* Loading: one skeleton tile per slot on the page, with a sweeping shimmer. */
+.skeleton {
+  width: 126px;
+  height: 126px;
+  margin: 6px 0 0 -3px;
+  border-radius: var(--r-md);
+  --skeleton-sweep: 100%;
+}
+
+/* Opening: the header slides down while the content fades in. */
+.headIn {
+  animation: headIn var(--dur-panel) var(--ease-inout);
+}
+@keyframes headIn {
+  from {
+    transform: translateY(-64px);
+  }
+  to {
+    transform: none;
+  }
+}
+.fadeIn {
+  animation: fadeIn var(--dur-panel) var(--ease-inout);
+}
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Categories <-> Saved Outfits: the incoming section slides in by the card width with an
+   overshoot while it fades in. The card clips it for as long as it slides, so its tiles and
+   thumbnails never cross the avatar; once in place nothing is clipped, and the colour picker's
+   popup may hang past the card. */
+.slideMask {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  animation: slideMask var(--dur-slide);
+}
+@keyframes slideMask {
+  from,
+  to {
+    clip-path: inset(0 round var(--r-xl));
+  }
+}
+.slideFromLeft,
+.slideFromRight {
+  animation:
+    slideIn var(--dur-slide) var(--ease-spring),
+    fadeIn 280ms var(--ease-outquad);
+}
+.slideFromLeft {
+  --slide-from: -1368px;
+}
+.slideFromRight {
+  --slide-from: 1368px;
+}
+@keyframes slideIn {
+  from {
+    translate: var(--slide-from) 0;
+  }
+  to {
+    translate: 0 0;
+  }
+}

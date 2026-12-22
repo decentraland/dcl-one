@@ -6,7 +6,7 @@
 //! depending on it.
 
 use crate::shared::identity::Address;
-use crate::world_identity::{ParcelSet, SceneId, WorldName};
+use crate::world_identity::{Parcel, ParcelSet, SceneId, WorldName};
 
 /// `worlds.worlds.access_type`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,6 +35,57 @@ impl AccessType {
             "allow-list" => Some(Self::AllowList),
             _ => None,
         }
+    }
+}
+
+/// How long a quota-blocked owner's worlds stay open (WCS `TWO_DAYS_IN_MS`).
+pub const QUOTA_BLOCK_GRACE: chrono::TimeDelta = chrono::TimeDelta::days(2);
+
+/// The one "world refused" predicate `/about` and the comms mints share: an
+/// operator disable (`worlds.blocked_since`) applies at once, the owner's
+/// quota block (`worlds.quota_blocks.created_at`) after its grace.
+pub fn world_blocked(
+    disabled_since: Option<chrono::NaiveDateTime>,
+    quota_blocked_since: Option<chrono::NaiveDateTime>,
+    now: chrono::NaiveDateTime,
+) -> bool {
+    disabled_since.is_some()
+        || quota_blocked_since.is_some_and(|since| now - since > QUOTA_BLOCK_GRACE)
+}
+
+/// Whether a world can be joined at all, before any actor is considered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorldAdmission {
+    /// No `worlds.worlds` row.
+    Unknown,
+    /// Disabled, or its owner's quota block is past [`QUOTA_BLOCK_GRACE`].
+    Blocked,
+    Open(AccessType),
+}
+
+/// The `social.scene_bans.place_id` a scene's bans live under, stable across
+/// redeploys: a world scene by world and base parcel (the old
+/// worlds-content-server's key), a Genesis scene by its place, the key its
+/// admins share (`rooms::ActiveDeployment::place_key`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SceneBanKey(String);
+
+impl SceneBanKey {
+    pub fn world(world: &WorldName, base: Parcel) -> Self {
+        Self(format!("{}:{base}", world.key()))
+    }
+
+    /// A Genesis deployment's key: its place.
+    pub fn genesis(deployment: &crate::rooms::ActiveDeployment) -> Self {
+        Self(deployment.place_key())
+    }
+
+    pub fn scene(scene: &SceneId) -> Self {
+        Self(scene.as_str().to_owned())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -73,23 +124,24 @@ pub enum Access {
     NotAllowed,
 }
 
-/// Which scene a moderation question is about.
+/// Which scene a moderation question is about. `place` is where its explicit
+/// admins are granted (`rooms::ActiveDeployment::place_key`).
 #[derive(Debug, Clone)]
 pub enum SceneRef<'a> {
     World {
         world: &'a WorldName,
-        scene: &'a SceneId,
+        place: &'a str,
     },
     Genesis {
-        scene: &'a SceneId,
+        place: &'a str,
         parcels: &'a ParcelSet,
     },
 }
 
 impl SceneRef<'_> {
-    pub fn scene_id(&self) -> &SceneId {
+    pub fn place(&self) -> &str {
         match self {
-            Self::World { scene, .. } | Self::Genesis { scene, .. } => scene,
+            Self::World { place, .. } | Self::Genesis { place, .. } => place,
         }
     }
 }
@@ -127,5 +179,23 @@ impl LandOperators {
     /// or approvedForAll.
     pub fn manages(&self, actor: &Address) -> bool {
         self.addresses().any(|a| a == actor.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_operator_disable_applies_at_once_and_a_quota_block_after_two_days() {
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0)
+            .unwrap()
+            .naive_utc();
+        let ago = |s: i64| Some(now - chrono::TimeDelta::seconds(s));
+        assert!(!world_blocked(None, None, now));
+        assert!(world_blocked(Some(now), None, now));
+        assert!(!world_blocked(None, Some(now), now));
+        assert!(!world_blocked(None, ago(2 * 86_400), now));
+        assert!(world_blocked(None, ago(2 * 86_400 + 1), now));
     }
 }

@@ -1,5 +1,10 @@
+#![allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
+use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use base64::Engine;
@@ -7,6 +12,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 use super::*;
 use crate::gatekeeper::bus::{DisabledBus, InProcessBus, PublishOutcome, RequestError};
+use crate::test_logs::LogBuffer;
 
 const WALLET: &str = "0x1111111111111111111111111111111111111111";
 const SESSION_A: &str = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -58,6 +64,11 @@ struct FakeGateway {
     held_sessions: Mutex<HashMap<String, String>>,
     holds_error: AtomicBool,
     holds_calls: AtomicUsize,
+    /// The LiveKit status every island occupant read fails with while set.
+    occupant_error: Mutex<Option<u16>>,
+    /// Island occupant reads never answer while set, as a stalled LiveKit.
+    occupant_stalled: AtomicBool,
+    occupant_reads: AtomicUsize,
     mint_parked: AtomicBool,
     mint_pause: Mutex<Option<Arc<Notify>>>,
     mint_entered: Notify,
@@ -66,19 +77,19 @@ struct FakeGateway {
 
 impl FakeGateway {
     fn minted(&self) -> Vec<MintCall> {
-        self.minted.lock().unwrap().clone()
+        self.minted.lock().clone()
     }
 
     fn removals(&self) -> Vec<RemoveCall> {
-        self.removals.lock().unwrap().clone()
+        self.removals.lock().clone()
     }
 
     fn fences(&self) -> Vec<TokenFence> {
-        self.fences.lock().unwrap().clone()
+        self.fences.lock().clone()
     }
 
     fn queue_removals(&self, outcomes: impl IntoIterator<Item = Result<Removal, String>>) {
-        *self.remove_outcomes.lock().unwrap() = outcomes.into_iter().collect();
+        *self.remove_outcomes.lock() = outcomes.into_iter().collect();
     }
 }
 
@@ -93,14 +104,14 @@ impl ClusterGateway for FakeGateway {
     }
     async fn is_denied(&self, wallet: &str) -> Result<bool, GatewayError> {
         self.access_entered.notify_one();
-        let pause = self.access_pause.lock().unwrap().clone();
+        let pause = self.access_pause.lock().clone();
         if let Some(pause) = pause {
             pause.notified().await;
         }
         if self.deny_error.load(Ordering::Relaxed) {
             return Err(GatewayError::new("ban store unreachable"));
         }
-        Ok(self.denied.lock().unwrap().contains(wallet))
+        Ok(self.denied.lock().contains(wallet))
     }
 
     async fn mint_connection_string(
@@ -113,7 +124,7 @@ impl ClusterGateway for FakeGateway {
         not_before_unix: Option<u64>,
     ) -> Result<String, GatewayError> {
         self.mint_entered.notify_one();
-        let pause = self.mint_pause.lock().unwrap().clone();
+        let pause = self.mint_pause.lock().clone();
         if let Some(pause) = pause {
             pause.notified().await;
         }
@@ -123,7 +134,7 @@ impl ClusterGateway for FakeGateway {
         if self.mint_error.load(Ordering::Relaxed) {
             return Err(GatewayError::new("livekit refused the mint"));
         }
-        self.minted.lock().unwrap().push(MintCall {
+        self.minted.lock().push(MintCall {
             wallet: wallet.to_string(),
             session: session.map(str::to_string),
             room: room.to_string(),
@@ -139,20 +150,20 @@ impl ClusterGateway for FakeGateway {
         identity: &str,
         revoke_tokens_minted_before: Option<i64>,
     ) -> Result<Removal, GatewayError> {
-        self.removals.lock().unwrap().push(RemoveCall {
+        self.removals.lock().push(RemoveCall {
             room: room.to_string(),
             identity: identity.to_string(),
             revoke_before: revoke_tokens_minted_before,
         });
         self.remove_entered.notify_one();
-        let pause = self.remove_pause.lock().unwrap().clone();
+        let pause = self.remove_pause.lock().clone();
         if let Some(pause) = pause {
             pause.notified().await;
         }
-        if let Some(error) = self.remove_errors.lock().unwrap().pop_front() {
+        if let Some(error) = self.remove_errors.lock().pop_front() {
             return Err(error);
         }
-        match self.remove_outcomes.lock().unwrap().pop_front() {
+        match self.remove_outcomes.lock().pop_front() {
             Some(Ok(removal)) => Ok(removal),
             Some(Err(error)) => Err(GatewayError::new(error)),
             None => Ok(Removal::Removed),
@@ -168,7 +179,7 @@ impl ClusterGateway for FakeGateway {
         fence: &TokenFence,
         not_before_unix: Option<u64>,
     ) -> Result<String, GatewayError> {
-        self.fences.lock().unwrap().push(fence.clone());
+        self.fences.lock().push(fence.clone());
         self.mint_connection_string(
             _admission,
             wallet,
@@ -185,22 +196,23 @@ impl ClusterGateway for FakeGateway {
         if self.holds_error.load(Ordering::Relaxed) {
             return Err(GatewayError::new("livekit lookup failed"));
         }
-        Ok(self
-            .holds
-            .lock()
-            .unwrap()
-            .get(room)
-            .copied()
-            .unwrap_or(false))
+        Ok(self.holds.lock().get(room).copied().unwrap_or(false))
     }
 
     async fn island_occupant(
         &self,
         room: &str,
         wallet: &str,
-    ) -> Result<IslandOccupant, GatewayError> {
+    ) -> Result<IslandOccupant, OccupantError> {
+        self.occupant_reads.fetch_add(1, Ordering::Relaxed);
+        if self.occupant_stalled.load(Ordering::Relaxed) {
+            std::future::pending::<()>().await;
+        }
+        if let Some(status) = *self.occupant_error.lock() {
+            return Err(crate::gatekeeper::livekit::RoomServiceError::Status(status).into());
+        }
         let held = self.holds_participant(room, wallet).await?;
-        if let Some(session) = self.held_sessions.lock().unwrap().get(room) {
+        if let Some(session) = self.held_sessions.lock().get(room) {
             return Ok(IslandOccupant::Session(session.clone()));
         }
         Ok(if held {
@@ -234,7 +246,7 @@ impl IslandSockets for RecordingSockets {
             &crate::gatekeeper::admission::cluster::fence::PulseAdmissionStamp,
         >,
     ) -> IslandDelivery {
-        self.0.lock().unwrap().push(Delivered {
+        self.0.lock().push(Delivered {
             wallet: wallet.to_owned(),
             session: session.to_owned(),
             message: assignment.clone(),
@@ -271,13 +283,15 @@ fn metric_value(rendered: &str, name: &str) -> Option<f64> {
         .find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse().ok())
 }
 
+type Lookups = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
 struct Harness {
     bus: Arc<InProcessBus>,
     gateway: Arc<FakeGateway>,
     subscriber: Arc<ClusterSubscriber>,
     source: Arc<Mutex<HashMap<String, PeerClusterSnapshot>>>,
     sockets: Arc<RecordingSockets>,
-    lookups: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+    lookups: Lookups,
     _completion: NatsSubscription,
 }
 
@@ -316,12 +330,9 @@ fn harness_with_store(
     let replies = source.clone();
     let asked = lookups.clone();
     bus.respond_to_requests(Arc::new(move |subject, payload| {
-        asked
-            .lock()
-            .unwrap()
-            .push((subject.to_owned(), payload.to_vec()));
+        asked.lock().push((subject.to_owned(), payload.to_vec()));
         let lookup = ClusterLookup::decode(subject, payload).map_err(|_| RequestError::Invalid)?;
-        let current = replies.lock().unwrap();
+        let current = replies.lock();
         let snapshot = current
             .get(&lookup.wallet)
             .filter(|s| s.session.as_bytes() == payload)
@@ -338,7 +349,7 @@ fn harness_with_store(
             else {
                 return;
             };
-            let mut source = completed.lock().unwrap();
+            let mut source = completed.lock();
             let Some(plan) = source.get_mut(&completion.wallet) else {
                 return;
             };
@@ -363,7 +374,7 @@ fn harness_with_store(
         config,
         assignment_fence,
     );
-    *subscriber.test_clock.lock().unwrap() =
+    *subscriber.test_clock.lock() =
         Some((now_unix_ms().max(0) as u64, tokio::time::Instant::now()));
     let sockets = Arc::new(RecordingSockets::default());
     subscriber.attach_sockets(sockets.clone());
@@ -401,11 +412,11 @@ impl<L> RecordingLink<L> {
     }
 
     fn subscribed(&self) -> Vec<(String, Option<String>)> {
-        self.subscribed.lock().unwrap().clone()
+        self.subscribed.lock().clone()
     }
 
     fn requested(&self) -> Vec<String> {
-        self.requested.lock().unwrap().clone()
+        self.requested.lock().clone()
     }
 }
 
@@ -435,7 +446,6 @@ impl<L: NatsBus> NatsBus for RecordingLink<L> {
     ) -> NatsSubscription {
         self.subscribed
             .lock()
-            .unwrap()
             .push((subject.to_owned(), queue.map(str::to_owned)));
         self.link.subscribe(subject, queue, handler)
     }
@@ -445,7 +455,7 @@ impl<L: NatsBus> NatsBus for RecordingLink<L> {
     }
 
     async fn request(&self, subject: &str, payload: Vec<u8>) -> Result<Vec<u8>, RequestError> {
-        self.requested.lock().unwrap().push(subject.to_owned());
+        self.requested.lock().push(subject.to_owned());
         self.link.request(subject, payload).await
     }
 }
@@ -468,6 +478,21 @@ struct FakeRealmLease {
 
 #[async_trait]
 impl AssignmentFence for FakeAssignmentFence {
+    async fn lock_selected(
+        &self,
+        snapshot: &PeerClusterSnapshot,
+    ) -> Result<
+        Box<dyn crate::gatekeeper::admission::cluster::fence::RealmAssignmentLease>,
+        crate::gatekeeper::admission::cluster::fence::FenceError,
+    > {
+        use crate::gatekeeper::admission::cluster::fence::FenceError;
+        let floor = snapshot.token_not_before.ok_or(FenceError::Invalid)?;
+        if !PulseAdmissionStamp::from_snapshot(snapshot, floor).is_some_and(|stamp| stamp.valid()) {
+            return Err(FenceError::Invalid);
+        }
+        self.lock_realm(&snapshot.wallet, &snapshot.session).await
+    }
+
     async fn lock_realm(
         &self,
         _wallet: &str,
@@ -500,6 +525,8 @@ impl AssignmentFence for FakeAssignmentFence {
 impl crate::gatekeeper::admission::cluster::fence::RealmAssignmentLease for FakeRealmLease {
     fn previous_pulse_admission(&self) -> Option<PulseAdmissionStamp> {
         Some(PulseAdmissionStamp {
+            selected_origin: super::super::fence::SelectedRoomOrigin::Native,
+            selected_identity: 1,
             wallet: WALLET.into(),
             session: self.fence.owner_session.clone(),
             cluster_id: self.previous.as_ref()?.strip_prefix("island-")?.into(),
@@ -531,7 +558,7 @@ impl crate::gatekeeper::admission::cluster::fence::RealmAssignmentLease for Fake
         if self.commit_error {
             return Err(crate::gatekeeper::admission::cluster::fence::FenceError::Conflict);
         }
-        self.commits.lock().unwrap().push(assignment);
+        self.commits.lock().push(assignment);
         Ok(())
     }
 }
@@ -563,7 +590,7 @@ async fn fenced_realm_assignment_uses_live_source_and_commits_without_legacy_pub
             fencing_token: 3,
         }]
     );
-    let committed = commits.lock().unwrap();
+    let committed = commits.lock();
     assert_eq!(committed.len(), 1);
     assert_eq!(committed[0].island_id, "island-new");
     assert_eq!(committed[0].from_island_id.as_deref(), Some("island-old"));
@@ -588,8 +615,8 @@ async fn fenced_takeover_unit_model_settles_before_committing_replacement() {
 
     assert_eq!(h.gateway.removals().len(), 1);
     assert_eq!(h.gateway.fences().len(), 1);
-    assert_eq!(commits.lock().unwrap().len(), 1);
-    assert_eq!(commits.lock().unwrap()[0].island_id, "island-new");
+    assert_eq!(commits.lock().len(), 1);
+    assert_eq!(commits.lock()[0].island_id, "island-new");
     assert!(h.delivered().is_empty());
 }
 
@@ -619,8 +646,8 @@ async fn fenced_hints_resolve_current_state_and_owner_conflict_never_falls_back(
         "the old hint may recover only current source authority"
     );
     assert_eq!(h.gateway.fences().len(), 1);
-    assert_eq!(commits.lock().unwrap().len(), 1);
-    assert_eq!(commits.lock().unwrap()[0].island_id, "island-different");
+    assert_eq!(commits.lock().len(), 1);
+    assert_eq!(commits.lock()[0].island_id, "island-different");
     assert!(h.delivered().is_empty());
 }
 
@@ -638,7 +665,7 @@ async fn stale_lease_commit_exposes_neither_assignment_nor_legacy_frame() {
     h.feed(WALLET, &change("new", SESSION_A)).await;
 
     assert_eq!(h.gateway.minted().len(), 1);
-    assert!(commits.lock().unwrap().is_empty());
+    assert!(commits.lock().is_empty());
     assert!(h.delivered().is_empty());
 }
 
@@ -657,14 +684,13 @@ async fn a_fenced_connect_refills_a_cleared_claim_without_a_legacy_publish() {
     h.gateway
         .held_sessions
         .lock()
-        .unwrap()
         .insert("island-current".into(), SESSION_A.into());
 
     h.connect(WALLET, SESSION_A).await;
 
     assert!(h.delivered().is_empty());
     assert_eq!(h.gateway.fences().len(), 1);
-    let committed = commits.lock().unwrap();
+    let committed = commits.lock();
     assert_eq!(committed.len(), 1);
     assert_eq!(committed[0].island_id, "island-current");
     assert_eq!(committed[0].from_island_id, None);
@@ -686,14 +712,13 @@ async fn a_fenced_connect_does_not_reissue_an_existing_current_assignment() {
     h.gateway
         .held_sessions
         .lock()
-        .unwrap()
         .insert("island-current".into(), SESSION_A.into());
 
     h.connect(WALLET, SESSION_A).await;
 
     assert!(h.gateway.minted().is_empty());
     assert!(h.gateway.fences().is_empty());
-    assert!(commits.lock().unwrap().is_empty());
+    assert!(commits.lock().is_empty());
     assert!(h.delivered().is_empty());
 }
 
@@ -714,14 +739,13 @@ async fn a_fresh_same_room_token_suppresses_absent_or_different_session_recovery
             h.gateway
                 .held_sessions
                 .lock()
-                .unwrap()
                 .insert("island-current".into(), occupant.into());
         }
 
         h.connect(WALLET, SESSION_A).await;
 
         assert!(h.gateway.minted().is_empty());
-        assert!(commits.lock().unwrap().is_empty());
+        assert!(commits.lock().is_empty());
         assert!(h.delivered().is_empty());
     }
 }
@@ -744,14 +768,13 @@ async fn an_expired_or_unstamped_same_room_token_is_renewed_without_the_exact_pa
                 h.gateway
                     .held_sessions
                     .lock()
-                    .unwrap()
                     .insert("island-current".into(), occupant.into());
             }
 
             h.connect(WALLET, SESSION_A).await;
 
             assert_eq!(h.gateway.fences().len(), 1, "{previous_expires_at:?}");
-            let committed = commits.lock().unwrap();
+            let committed = commits.lock();
             assert_eq!(committed.len(), 1, "{previous_expires_at:?}");
             assert!(fenced_token_is_fresh(committed[0].token_expires_at_unix));
             assert!(h.delivered().is_empty());
@@ -775,19 +798,130 @@ async fn an_unknown_or_unreadable_occupant_blocks_even_expired_fenced_recovery()
         if lookup_error {
             h.gateway.holds_error.store(true, Ordering::Relaxed);
         } else {
-            h.gateway
-                .holds
-                .lock()
-                .unwrap()
-                .insert("island-current".into(), true);
+            h.gateway.holds.lock().insert("island-current".into(), true);
         }
 
         h.connect(WALLET, SESSION_A).await;
 
         assert!(h.gateway.minted().is_empty(), "{lookup_error}");
-        assert!(commits.lock().unwrap().is_empty(), "{lookup_error}");
+        assert!(commits.lock().is_empty(), "{lookup_error}");
         assert!(h.delivered().is_empty(), "{lookup_error}");
     }
+}
+
+/// Records the island occupant outcomes the subscriber reports to the authority.
+struct OccupantReports {
+    inner: FakeAssignmentFence,
+    reports: Mutex<Vec<bool>>,
+    /// Counts occupant reads as the desire generation, so a failure shows when its was taken.
+    gateway: Mutex<Option<Arc<FakeGateway>>>,
+    failed_generations: Mutex<Vec<Option<u64>>>,
+}
+
+#[async_trait]
+impl AssignmentFence for OccupantReports {
+    async fn lock_selected(
+        &self,
+        snapshot: &PeerClusterSnapshot,
+    ) -> Result<
+        Box<dyn crate::gatekeeper::admission::cluster::fence::RealmAssignmentLease>,
+        crate::gatekeeper::admission::cluster::fence::FenceError,
+    > {
+        self.inner.lock_selected(snapshot).await
+    }
+
+    async fn lock_realm(
+        &self,
+        wallet: &str,
+        session: &str,
+    ) -> Result<
+        Box<dyn crate::gatekeeper::admission::cluster::fence::RealmAssignmentLease>,
+        crate::gatekeeper::admission::cluster::fence::FenceError,
+    > {
+        self.inner.lock_realm(wallet, session).await
+    }
+
+    fn selected_occupant_generation(&self, _wallet: &str) -> Option<u64> {
+        let gateway = self.gateway.lock().clone()?;
+        u64::try_from(gateway.occupant_reads.load(Ordering::Relaxed)).ok()
+    }
+
+    fn selected_occupant_failed(&self, _wallet: &str, generation: Option<u64>) {
+        self.failed_generations.lock().push(generation);
+        self.reports.lock().push(false);
+    }
+
+    fn selected_occupant_read(&self, _wallet: &str) {
+        self.reports.lock().push(true);
+    }
+}
+
+/// A failed occupant read names the provider's error in its warning and lets the authority slow
+/// the wallet's maintenance; a completed one lets it return to its usual pace.
+#[tokio::test(flavor = "current_thread")]
+async fn fenced_occupant_reads_report_each_outcome_and_log_a_failure() {
+    let (logs, _guard) = LogBuffer::capture(tracing::Level::WARN);
+    let authority = Arc::new(OccupantReports {
+        inner: FakeAssignmentFence {
+            owner_session: SESSION_A.into(),
+            previous: Some("island-current".into()),
+            previous_expires_at: Some(1),
+            commits: Arc::new(Mutex::new(Vec::new())),
+            commit_error: false,
+        },
+        reports: Mutex::new(Vec::new()),
+        gateway: Mutex::new(None),
+        failed_generations: Mutex::new(Vec::new()),
+    });
+    let h = harness_with_fence(config(), Some(authority.clone()));
+    h.snapshot(WALLET, "current", SESSION_A);
+    *h.gateway.occupant_error.lock() = Some(503);
+    h.connect(WALLET, SESSION_A).await;
+    assert!(h.gateway.minted().is_empty());
+    assert_eq!(*authority.reports.lock(), vec![false]);
+    let logged = logs.text();
+    assert!(
+        logged
+            .lines()
+            .any(|line| line.contains("cannot safely recover")
+                && line.contains("gateway failure")
+                && line.contains("livekit returned status 503")),
+        "{logged}"
+    );
+    *h.gateway.occupant_error.lock() = None;
+    h.connect(WALLET, SESSION_A).await;
+    assert_eq!(authority.reports.lock().first(), Some(&false));
+    assert!(authority.reports.lock()[1..].iter().all(|read| *read));
+    assert!(authority.reports.lock().len() > 1);
+}
+
+/// A stalled occupant read ends at its own deadline, inside the recovery budget, as a reported
+/// failure.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_fenced_occupant_read_is_reported_failed_before_the_recovery_deadline() {
+    let authority = Arc::new(OccupantReports {
+        inner: FakeAssignmentFence {
+            owner_session: SESSION_A.into(),
+            previous: Some("island-current".into()),
+            previous_expires_at: Some(1),
+            commits: Arc::new(Mutex::new(Vec::new())),
+            commit_error: false,
+        },
+        reports: Mutex::new(Vec::new()),
+        gateway: Mutex::new(None),
+        failed_generations: Mutex::new(Vec::new()),
+    });
+    let h = harness_with_fence(config(), Some(authority.clone()));
+    h.snapshot(WALLET, "current", SESSION_A);
+    h.gateway.occupant_stalled.store(true, Ordering::Relaxed);
+    *authority.gateway.lock() = Some(h.gateway.clone());
+    let started = tokio::time::Instant::now();
+    h.connect(WALLET, SESSION_A).await;
+    assert!(started.elapsed() < Duration::from_millis(config().recovery_deadline_ms));
+    assert!(h.gateway.minted().is_empty());
+    assert_eq!(*authority.reports.lock(), vec![false]);
+    // The generation is the one from before the read began.
+    assert_eq!(*authority.failed_generations.lock(), vec![Some(0)]);
 }
 
 #[tokio::test]
@@ -803,7 +937,7 @@ async fn a_source_change_during_fenced_recovery_discards_the_private_token() {
     let h = harness_with_fence(config(), Some(authority));
     h.snapshot(WALLET, "current", SESSION_A);
     let release = Arc::new(Notify::new());
-    *h.gateway.mint_pause.lock().unwrap() = Some(release.clone());
+    *h.gateway.mint_pause.lock() = Some(release.clone());
     h.subscriber.announce_connect(WALLET, SESSION_A);
     h.gateway.mint_entered.notified().await;
     h.snapshot(WALLET, "moved", SESSION_A);
@@ -811,7 +945,7 @@ async fn a_source_change_during_fenced_recovery_discards_the_private_token() {
     h.subscriber.settle().await;
 
     assert_eq!(h.gateway.minted().len(), 1);
-    assert!(commits.lock().unwrap().is_empty());
+    assert!(commits.lock().is_empty());
     assert!(h.delivered().is_empty());
 }
 
@@ -828,7 +962,7 @@ async fn a_source_change_during_fenced_cluster_mint_cannot_be_committed() {
     let h = harness_with_fence(config(), Some(authority));
     h.snapshot(WALLET, "current", SESSION_A);
     let release = Arc::new(Notify::new());
-    *h.gateway.mint_pause.lock().unwrap() = Some(release.clone());
+    *h.gateway.mint_pause.lock() = Some(release.clone());
     h.bus.inject(
         &format!("peer.{WALLET}.cluster_change"),
         &change("current", SESSION_A).encode_to_vec(),
@@ -839,7 +973,7 @@ async fn a_source_change_during_fenced_cluster_mint_cannot_be_committed() {
     h.subscriber.settle().await;
 
     assert_eq!(h.gateway.minted().len(), 1);
-    assert!(commits.lock().unwrap().is_empty());
+    assert!(commits.lock().is_empty());
     assert!(h.delivered().is_empty());
 }
 
@@ -848,6 +982,21 @@ struct UnownedFence;
 
 #[async_trait]
 impl AssignmentFence for UnownedFence {
+    async fn lock_selected(
+        &self,
+        snapshot: &PeerClusterSnapshot,
+    ) -> Result<
+        Box<dyn crate::gatekeeper::admission::cluster::fence::RealmAssignmentLease>,
+        crate::gatekeeper::admission::cluster::fence::FenceError,
+    > {
+        use crate::gatekeeper::admission::cluster::fence::FenceError;
+        let floor = snapshot.token_not_before.ok_or(FenceError::Invalid)?;
+        if !PulseAdmissionStamp::from_snapshot(snapshot, floor).is_some_and(|stamp| stamp.valid()) {
+            return Err(FenceError::Invalid);
+        }
+        self.lock_realm(&snapshot.wallet, &snapshot.session).await
+    }
+
     async fn lock_realm(
         &self,
         _wallet: &str,
@@ -864,6 +1013,21 @@ struct RejectedFence(crate::gatekeeper::admission::cluster::fence::FenceError);
 
 #[async_trait]
 impl AssignmentFence for RejectedFence {
+    async fn lock_selected(
+        &self,
+        snapshot: &PeerClusterSnapshot,
+    ) -> Result<
+        Box<dyn crate::gatekeeper::admission::cluster::fence::RealmAssignmentLease>,
+        crate::gatekeeper::admission::cluster::fence::FenceError,
+    > {
+        use crate::gatekeeper::admission::cluster::fence::FenceError;
+        let floor = snapshot.token_not_before.ok_or(FenceError::Invalid)?;
+        if !PulseAdmissionStamp::from_snapshot(snapshot, floor).is_some_and(|stamp| stamp.valid()) {
+            return Err(FenceError::Invalid);
+        }
+        self.lock_realm(&snapshot.wallet, &snapshot.session).await
+    }
+
     async fn lock_realm(
         &self,
         _wallet: &str,
@@ -932,7 +1096,7 @@ async fn a_session_that_cannot_own_a_fenced_lane_never_asks_the_authority() {
     h.feed(WALLET, &change("new", "")).await;
 
     assert!(h.gateway.fences().is_empty());
-    assert!(commits.lock().unwrap().is_empty());
+    assert!(commits.lock().is_empty());
     assert!(h.delivered().is_empty());
     assert!(h.gateway.minted().is_empty());
 }
@@ -966,15 +1130,13 @@ fn change(cluster_id: &str, session: &str) -> PeerClusterChange {
 
 impl Harness {
     fn snapshot(&self, wallet: &str, cluster: &str, session: &str) {
-        let previous = self
-            .source
-            .lock()
-            .unwrap()
-            .get(&wallet.to_lowercase())
-            .cloned();
-        self.source.lock().unwrap().insert(
+        let previous = self.source.lock().get(&wallet.to_lowercase()).cloned();
+        self.source.lock().insert(
             wallet.to_lowercase(),
             PeerClusterSnapshot {
+                selected_origin: 1,
+                selected_identity: Some(1),
+                assignment_state: 1,
                 wallet: wallet.to_lowercase(),
                 session: session.to_lowercase(),
                 cluster_id: cluster.into(),
@@ -1003,7 +1165,6 @@ impl Harness {
             && self
                 .source
                 .lock()
-                .unwrap()
                 .get(wallet)
                 .unwrap()
                 .pending_takeovers
@@ -1011,7 +1172,6 @@ impl Harness {
         {
             self.source
                 .lock()
-                .unwrap()
                 .get_mut(wallet)
                 .unwrap()
                 .pending_takeovers = vec![
@@ -1040,70 +1200,17 @@ impl Harness {
     }
 
     fn delivered(&self) -> Vec<Delivered> {
-        self.sockets.0.lock().unwrap().clone()
+        self.sockets.0.lock().clone()
     }
 
     /// Every lookup the subscriber asked Pulse, as (subject, payload).
     fn lookups(&self) -> Vec<(String, Vec<u8>)> {
-        self.lookups.lock().unwrap().clone()
+        self.lookups.lock().clone()
     }
 }
 
 fn delivered_to(delivery: &Delivered) -> (&str, &str) {
     (delivery.wallet.as_str(), delivery.session.as_str())
-}
-
-/// This thread's `warn` and `error` lines, captured until the guard drops.
-#[derive(Clone, Default)]
-struct LogBuffer(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogBuffer {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// A capture in force: this thread's subscriber, and a second live dispatcher beside it.
-///
-/// `tracing` caches a callsite's interest when the callsite is first hit. While one dispatcher
-/// alone is live, a first hit on another test's thread asks only that thread's subscriber (none)
-/// and caches "never", hiding the event from this capture. With two live, every first hit asks
-/// all of them.
-struct Capture {
-    _default: tracing::subscriber::DefaultGuard,
-    _second: tracing::Dispatch,
-}
-
-impl LogBuffer {
-    fn capture() -> (Self, Capture) {
-        let second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-        let buffer = Self::default();
-        let writer = buffer.clone();
-        let guard = tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::WARN)
-                .without_time()
-                .with_ansi(false)
-                .with_writer(move || writer.clone())
-                .finish(),
-        );
-        (
-            buffer,
-            Capture {
-                _default: guard,
-                _second: second,
-            },
-        )
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-    }
 }
 
 /// The island subscriber hands the connector's socket the assignment it minted by call: the
@@ -1175,9 +1282,9 @@ async fn the_next_assignment_names_the_room_the_peer_came_from() {
 /// Invalid internal assignments must not mint, evict or reach any socket.
 #[tokio::test(flavor = "current_thread")]
 async fn invalid_sessions_are_dropped_and_counted_without_side_effects() {
-    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
     let series = recorder.handle();
-    let _recording = metrics::set_default_local_recorder(&recorder);
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let h = harness();
     for malformed in ["", "not-a-session", "0xABCDEF", "0x", "0x11.22"] {
         let mut event = change("c1", malformed);
@@ -1198,9 +1305,9 @@ async fn invalid_sessions_are_dropped_and_counted_without_side_effects() {
 /// The direct public entry point shares the feed's reject-before-side-effects rule.
 #[tokio::test(flavor = "current_thread")]
 async fn direct_processing_drops_invalid_sessions_before_mint_or_eviction() {
-    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
     let series = recorder.handle();
-    let _recording = metrics::set_default_local_recorder(&recorder);
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let h = harness();
     for displaced in [false, true] {
         for malformed in ["", "not-a-session", "0xABCDEF", "0x", "0x11.22"] {
@@ -1239,25 +1346,52 @@ async fn the_wallet_is_taken_from_the_subject_and_lower_cased() {
     assert_eq!(h.delivered()[0].wallet, mixed.to_lowercase());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn a_banned_wallet_is_skipped_entirely() {
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+    let series = recorder.handle();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let h = harness();
-    h.gateway.denied.lock().unwrap().insert(WALLET.into());
+    h.gateway.denied.lock().insert(WALLET.into());
     h.feed(WALLET, &change("c1", SESSION_A)).await;
     assert!(h.gateway.minted().is_empty());
     assert!(h.delivered().is_empty());
+    let rendered = series.render();
+    assert_eq!(
+        metric_value(&rendered, "comms_cluster_banned_skipped_total"),
+        Some(1.0)
+    );
+    assert_eq!(
+        metric_value(&rendered, "comms_cluster_access_check_failed_total"),
+        None
+    );
 }
 
-#[tokio::test]
-async fn an_access_check_failure_lets_the_peer_through() {
+/// An undecided ban lookup defers the assignment; the next hint after the store recovers mints.
+#[tokio::test(flavor = "current_thread")]
+async fn an_access_check_failure_defers_the_assignment() {
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+    let series = recorder.handle();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let h = harness();
     h.gateway.deny_error.store(true, Ordering::Relaxed);
     h.feed(WALLET, &change("c1", SESSION_A)).await;
+    assert!(h.gateway.minted().is_empty());
+    assert!(h.delivered().is_empty());
+    let rendered = series.render();
     assert_eq!(
-        h.gateway.minted().len(),
-        1,
-        "the gate fails open: a background feed has nobody to report the error to"
+        metric_value(&rendered, "comms_cluster_access_check_failed_total"),
+        Some(1.0)
     );
+    assert_eq!(
+        metric_value(&rendered, "comms_cluster_banned_skipped_total"),
+        None
+    );
+
+    h.gateway.deny_error.store(false, Ordering::Relaxed);
+    h.feed(WALLET, &change("c1", SESSION_A)).await;
+    assert_eq!(h.gateway.minted().len(), 1);
+    assert_eq!(delivered_to(&h.delivered()[0]), (WALLET, SESSION_A));
 }
 
 #[tokio::test]
@@ -1272,7 +1406,7 @@ async fn an_empty_cluster_id_is_dropped_before_anything_is_minted() {
 /// of its subject. The capture is this test's thread, on a current-thread runtime.
 #[tokio::test(flavor = "current_thread")]
 async fn a_malformed_change_is_logged_once() {
-    let (logs, _guard) = LogBuffer::capture();
+    let (logs, _guard) = LogBuffer::capture(tracing::Level::WARN);
     let h = harness();
     h.bus.inject(
         &format!("peer.{WALLET}.cluster_change"),
@@ -1534,15 +1668,15 @@ async fn an_accepted_but_stale_successor_cannot_cancel_the_current_quarantine() 
 /// received never becomes the next `from_island_id`.
 #[tokio::test(flavor = "current_thread")]
 async fn an_assignment_with_no_sockets_attached_reaches_nobody_and_records_nothing() {
-    let (logs, _guard) = LogBuffer::capture();
-    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let (logs, _guard) = LogBuffer::capture(tracing::Level::WARN);
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
     let series = recorder.handle();
-    let _recording = metrics::set_default_local_recorder(&recorder);
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let h = harness();
     let bus = h.bus.clone();
     let gateway = h.gateway.clone();
     let subscriber = h.subscriber.clone();
-    *subscriber.sockets.lock().unwrap() = None;
+    *subscriber.sockets.lock() = None;
     let feed = |cluster: &str| {
         h.snapshot(WALLET, cluster, SESSION_A);
         bus.inject(
@@ -1578,7 +1712,7 @@ async fn an_assignment_with_no_sockets_attached_reaches_nobody_and_records_nothi
     subscriber.attach_sockets(sockets.clone());
     feed("c3");
     subscriber.settle().await;
-    let delivered = sockets.0.lock().unwrap().clone();
+    let delivered = sockets.0.lock().clone();
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0].message.island_id, "island-c3");
     assert_eq!(
@@ -1598,9 +1732,9 @@ async fn an_assignment_with_no_sockets_attached_reaches_nobody_and_records_nothi
 /// as a submitted publish was, so the next assignment names it as the room the peer came from.
 #[tokio::test(flavor = "current_thread")]
 async fn an_assignment_no_socket_takes_is_counted_undelivered_and_still_recorded() {
-    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
     let series = recorder.handle();
-    let _recording = metrics::set_default_local_recorder(&recorder);
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let h = harness();
     h.feed(WALLET, &change("c1", SESSION_A)).await;
 
@@ -1759,11 +1893,7 @@ async fn a_connect_payload_that_is_not_a_session_key_cannot_query_authority() {
 async fn a_wallet_already_in_its_room_is_not_re_announced() {
     let h = harness();
     h.feed(WALLET, &change("c1", SESSION_A)).await;
-    h.gateway
-        .holds
-        .lock()
-        .unwrap()
-        .insert("island-c1".into(), true);
+    h.gateway.holds.lock().insert("island-c1".into(), true);
     h.connect(WALLET, SESSION_A).await;
     assert_eq!(h.delivered().len(), 1);
 }
@@ -1778,6 +1908,24 @@ async fn a_participant_lookup_that_fails_suppresses_the_re_announcement() {
         h.delivered().len(),
         1,
         "this lookup fails closed: announcing a peer that is still in its room ends its session"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_legacy_occupant_read_logs_its_error() {
+    let (logs, _guard) = LogBuffer::capture(tracing::Level::WARN);
+    let h = harness();
+    h.feed(WALLET, &change("c1", SESSION_A)).await;
+    *h.gateway.occupant_error.lock() = Some(503);
+    h.connect(WALLET, SESSION_A).await;
+    assert_eq!(h.delivered().len(), 1);
+    let logged = logs.text();
+    assert!(
+        logged
+            .lines()
+            .any(|line| line.contains("cannot tell whether")
+                && line.contains("livekit returned status 503")),
+        "{logged}"
     );
 }
 
@@ -1847,7 +1995,7 @@ async fn a_lost_event_recovers_from_current_source_state() {
 async fn an_unavailable_source_cannot_be_replaced_by_a_previous_assignment() {
     let h = harness();
     h.feed(WALLET, &change("old", SESSION_A)).await;
-    h.source.lock().unwrap().clear();
+    h.source.lock().clear();
     h.connect(WALLET, SESSION_A).await;
     assert_eq!(h.delivered().len(), 1);
     assert_eq!(h.gateway.holds_calls.load(Ordering::Relaxed), 0);
@@ -1858,7 +2006,7 @@ async fn snapshot_identity_and_source_fields_are_checked_before_minting() {
     for field in ["wallet", "session", "cluster", "source", "pass", "protobuf"] {
         let h = harness();
         h.snapshot(WALLET, "c1", SESSION_A);
-        let mut snapshot = h.source.lock().unwrap().get(WALLET).unwrap().clone();
+        let mut snapshot = h.source.lock().get(WALLET).unwrap().clone();
         match field {
             "wallet" => snapshot.wallet = SESSION_B.into(),
             "session" => snapshot.session = SESSION_B.into(),
@@ -1886,13 +2034,13 @@ async fn changes_at_the_source_during_mint_discard_the_token_without_a_local_eve
     ] {
         let h = harness();
         h.snapshot(WALLET, "c1", SESSION_A);
-        h.source.lock().unwrap().get_mut(WALLET).unwrap().pass = 10;
+        h.source.lock().get_mut(WALLET).unwrap().pass = 10;
         let release = Arc::new(Notify::new());
-        *h.gateway.mint_pause.lock().unwrap() = Some(release.clone());
+        *h.gateway.mint_pause.lock() = Some(release.clone());
         h.subscriber.announce_connect(WALLET, SESSION_A);
         h.gateway.mint_entered.notified().await;
         {
-            let mut source = h.source.lock().unwrap();
+            let mut source = h.source.lock();
             let snapshot = source.get_mut(WALLET).unwrap();
             match field {
                 "owner" => snapshot.session = SESSION_B.into(),
@@ -1924,7 +2072,7 @@ async fn another_sessions_announcement_cannot_cancel_the_current_owners_recovery
     let h = harness();
     h.snapshot(WALLET, "c1", SESSION_A);
     let release = Arc::new(Notify::new());
-    *h.gateway.mint_pause.lock().unwrap() = Some(release.clone());
+    *h.gateway.mint_pause.lock() = Some(release.clone());
     h.subscriber.announce_connect(WALLET, SESSION_A);
     h.gateway.mint_entered.notified().await;
     h.subscriber.announce_connect(WALLET, SESSION_B);
@@ -1948,12 +2096,12 @@ async fn a_source_owner_change_rejects_a_held_mint_before_the_new_session_recove
     let h = harness();
     h.snapshot(WALLET, "c1", SESSION_A);
     let release = Arc::new(Notify::new());
-    *h.gateway.mint_pause.lock().unwrap() = Some(release.clone());
+    *h.gateway.mint_pause.lock() = Some(release.clone());
     h.subscriber.announce_connect(WALLET, SESSION_A);
     h.gateway.mint_entered.notified().await;
     h.snapshot(WALLET, "c2", SESSION_B);
     h.subscriber.announce_connect(WALLET, SESSION_B);
-    *h.gateway.mint_pause.lock().unwrap() = None;
+    *h.gateway.mint_pause.lock() = None;
     release.notify_one();
     h.subscriber.settle().await;
     assert_eq!(h.gateway.minted().len(), 2);
@@ -2017,7 +2165,7 @@ async fn repeated_connects_coalesce_and_a_stalled_mint_has_a_recovery_deadline()
         h.subscriber.announce_connect(WALLET, SESSION_A);
     }
     assert_eq!(h.subscriber.in_flight.load(Ordering::SeqCst), 1);
-    tokio::time::advance(RECOVERY_DEADLINE).await;
+    tokio::time::advance(Duration::from_millis(config().recovery_deadline_ms)).await;
     h.subscriber.settle().await;
     assert!(h.delivered().is_empty());
     assert_eq!(h.subscriber.queue.tracked_wallets(), 0);
@@ -2036,17 +2184,13 @@ async fn a_room_join_or_failed_participant_check_during_mint_suppresses_recovery
         let h = harness();
         h.snapshot(WALLET, "c1", SESSION_A);
         let release = Arc::new(Notify::new());
-        *h.gateway.mint_pause.lock().unwrap() = Some(release.clone());
+        *h.gateway.mint_pause.lock() = Some(release.clone());
         h.subscriber.announce_connect(WALLET, SESSION_A);
         h.gateway.mint_entered.notified().await;
         if lookup_error {
             h.gateway.holds_error.store(true, Ordering::Relaxed);
         } else {
-            h.gateway
-                .holds
-                .lock()
-                .unwrap()
-                .insert("island-c1".into(), true);
+            h.gateway.holds.lock().insert("island-c1".into(), true);
         }
         release.notify_one();
         h.subscriber.settle().await;
@@ -2062,7 +2206,6 @@ async fn an_attributed_displaced_occupant_allows_current_session_admission_witho
     h.gateway
         .held_sessions
         .lock()
-        .unwrap()
         .insert("island-c1".into(), SESSION_A.into());
     h.connect(WALLET, SESSION_B).await;
     assert_eq!(h.gateway.minted()[0].session.as_deref(), Some(SESSION_B));
@@ -2071,7 +2214,6 @@ async fn an_attributed_displaced_occupant_allows_current_session_admission_witho
     h.gateway
         .held_sessions
         .lock()
-        .unwrap()
         .insert("island-c1".into(), SESSION_B.into());
     h.connect(WALLET, SESSION_B).await;
     assert_eq!(h.gateway.minted().len(), 1);
@@ -2085,16 +2227,14 @@ async fn a_current_session_join_during_displaced_owner_recovery_discards_the_min
     h.gateway
         .held_sessions
         .lock()
-        .unwrap()
         .insert("island-c1".into(), SESSION_A.into());
     let release = Arc::new(Notify::new());
-    *h.gateway.mint_pause.lock().unwrap() = Some(release.clone());
+    *h.gateway.mint_pause.lock() = Some(release.clone());
     h.subscriber.announce_connect(WALLET, SESSION_B);
     h.gateway.mint_entered.notified().await;
     h.gateway
         .held_sessions
         .lock()
-        .unwrap()
         .insert("island-c1".into(), SESSION_B.into());
     release.notify_one();
     h.subscriber.settle().await;
@@ -2221,7 +2361,7 @@ async fn invalid_or_oversized_feed_cannot_cancel_or_mutate_a_valid_recovery() {
     let h = harness();
     h.snapshot(WALLET, "current", SESSION_A);
     let release = Arc::new(Notify::new());
-    *h.gateway.mint_pause.lock().unwrap() = Some(release.clone());
+    *h.gateway.mint_pause.lock() = Some(release.clone());
     h.subscriber.announce_connect(WALLET, SESSION_A);
     h.gateway.mint_entered.notified().await;
     let oversized = change(&"x".repeat(MAX_PAYLOAD_BYTES), SESSION_B).encode_to_vec();
@@ -2252,7 +2392,7 @@ async fn all_concurrent_settle_waiters_observe_the_last_completion() {
     let h = harness();
     h.snapshot(WALLET, "current", SESSION_A);
     let release = Arc::new(Notify::new());
-    *h.gateway.mint_pause.lock().unwrap() = Some(release.clone());
+    *h.gateway.mint_pause.lock() = Some(release.clone());
     h.bus.inject(
         &format!("peer.{WALLET}.cluster_change"),
         &change("current", SESSION_A).encode_to_vec(),
@@ -2375,7 +2515,7 @@ async fn a_mint_released_after_stop_cannot_publish() {
         });
         h.snapshot(WALLET, "old", SESSION_A);
         let release = Arc::new(Notify::new());
-        *h.gateway.mint_pause.lock().unwrap() = Some(release.clone());
+        *h.gateway.mint_pause.lock() = Some(release.clone());
         h.bus.inject(
             &format!("peer.{WALLET}.cluster_change"),
             &change("old", SESSION_A).encode_to_vec(),
@@ -2400,7 +2540,7 @@ async fn an_old_stop_cancels_only_its_incarnation_when_start_races_the_drain() {
     });
     h.snapshot(WALLET, "old-active", SESSION_A);
     let old_release = Arc::new(Notify::new());
-    *h.gateway.mint_pause.lock().unwrap() = Some(old_release.clone());
+    *h.gateway.mint_pause.lock() = Some(old_release.clone());
     for cluster in ["old-active", "old-queued"] {
         h.bus.inject(
             &format!("peer.{WALLET}.cluster_change"),
@@ -2411,10 +2551,10 @@ async fn an_old_stop_cancels_only_its_incarnation_when_start_races_the_drain() {
     let subscriber = h.subscriber.clone();
     let stopping = tokio::spawn(async move { subscriber.stop().await });
     tokio::task::yield_now().await;
-    assert!(h.subscriber.lifecycle.lock().unwrap().owner.is_none());
+    assert!(h.subscriber.lifecycle.lock().owner.is_none());
     h.subscriber.start();
     let new_release = Arc::new(Notify::new());
-    *h.gateway.mint_pause.lock().unwrap() = Some(new_release.clone());
+    *h.gateway.mint_pause.lock() = Some(new_release.clone());
     h.snapshot(WALLET, "new", SESSION_B);
     h.bus.inject(
         &format!("peer.{WALLET}.cluster_change"),
@@ -2445,7 +2585,6 @@ async fn callbacks_cloned_before_unsubscribe_cannot_enter_a_restarted_subscriber
         .subscriber
         .lifecycle
         .lock()
-        .unwrap()
         .owner
         .as_ref()
         .unwrap()
@@ -2457,7 +2596,7 @@ async fn callbacks_cloned_before_unsubscribe_cannot_enter_a_restarted_subscriber
     h.subscriber.start();
     h.snapshot(WALLET, "new", SESSION_B);
     let release = Arc::new(Notify::new());
-    *h.gateway.mint_pause.lock().unwrap() = Some(release.clone());
+    *h.gateway.mint_pause.lock() = Some(release.clone());
     h.subscriber.announce_connect(WALLET, SESSION_B);
     h.gateway.mint_entered.notified().await;
     stale(
@@ -2476,7 +2615,7 @@ async fn graceful_stop_allows_already_accepted_work_to_finish() {
     let h = harness();
     h.snapshot(WALLET, "current", SESSION_A);
     let release = Arc::new(Notify::new());
-    *h.gateway.mint_pause.lock().unwrap() = Some(release.clone());
+    *h.gateway.mint_pause.lock() = Some(release.clone());
     h.bus.inject(
         &format!("peer.{WALLET}.cluster_change"),
         &change("current", SESSION_A).encode_to_vec(),
@@ -2485,7 +2624,7 @@ async fn graceful_stop_allows_already_accepted_work_to_finish() {
     let subscriber = h.subscriber.clone();
     let stopping = tokio::spawn(async move { subscriber.stop().await });
     tokio::task::yield_now().await;
-    assert!(h.subscriber.lifecycle.lock().unwrap().owner.is_none());
+    assert!(h.subscriber.lifecycle.lock().owner.is_none());
     release.notify_one();
     stopping.await.unwrap();
     assert_eq!(h.delivered()[0].message.island_id, "island-current");
@@ -2569,10 +2708,10 @@ fn moving_a_token_s_not_before_leaves_every_other_claim_alone() {
 }
 
 #[tokio::test]
-async fn poisoned_lane_registry_still_drains_new_work() {
+async fn panicked_lane_registry_still_drains_new_work() {
     let h = harness();
     let queue = h.subscriber.queue.clone();
-    queue.poison_for_test();
+    queue.panic_while_locked_for_test();
     let ran = Arc::new(AtomicBool::new(false));
     let flag = ran.clone();
     h.subscriber.spawn(WALLET.to_string(), move |_| {
@@ -2604,17 +2743,12 @@ async fn changed_assignment_version_during_access_refuses_stale_work() {
     let h = harness();
     h.snapshot(WALLET, "current", SESSION_A);
     let pause = Arc::new(Notify::new());
-    *h.gateway.access_pause.lock().unwrap() = Some(pause.clone());
+    *h.gateway.access_pause.lock() = Some(pause.clone());
     let subscriber = h.subscriber.clone();
     let work =
         tokio::spawn(async move { subscriber.process_peer_connect(WALLET, SESSION_A).await });
     h.gateway.access_entered.notified().await;
-    h.source
-        .lock()
-        .unwrap()
-        .get_mut(WALLET)
-        .unwrap()
-        .assignment_version += 1;
+    h.source.lock().get_mut(WALLET).unwrap().assignment_version += 1;
     pause.notify_one();
     work.await.unwrap();
     assert!(h.gateway.minted().is_empty());
@@ -2627,17 +2761,12 @@ async fn authoritative_floor_change_during_mint_discards_old_credential() {
     let h = harness();
     h.snapshot(WALLET, "current", SESSION_A);
     let pause = Arc::new(Notify::new());
-    *h.gateway.mint_pause.lock().unwrap() = Some(pause.clone());
+    *h.gateway.mint_pause.lock() = Some(pause.clone());
     let subscriber = h.subscriber.clone();
     let work =
         tokio::spawn(async move { subscriber.process_peer_connect(WALLET, SESSION_A).await });
     h.gateway.mint_entered.notified().await;
-    h.source
-        .lock()
-        .unwrap()
-        .get_mut(WALLET)
-        .unwrap()
-        .token_not_before = Some(now_unix_seconds() + 2);
+    h.source.lock().get_mut(WALLET).unwrap().token_not_before = Some(now_unix_seconds() + 2);
     pause.notify_one();
     work.await.unwrap();
     assert_eq!(h.gateway.minted().len(), 1);
@@ -2657,29 +2786,19 @@ fn retained_operation() -> crate::protocol::pulse::decentraland::pulse::PendingT
 async fn confirmed_remove_survives_changed_authority_and_does_not_repeat_rpc() {
     let h = harness();
     h.snapshot(WALLET, "current", SESSION_B);
-    h.source
-        .lock()
-        .unwrap()
-        .get_mut(WALLET)
-        .unwrap()
-        .pending_takeovers = vec![retained_operation()];
+    h.source.lock().get_mut(WALLET).unwrap().pending_takeovers = vec![retained_operation()];
     let pause = Arc::new(Notify::new());
-    *h.gateway.remove_pause.lock().unwrap() = Some(pause.clone());
+    *h.gateway.remove_pause.lock() = Some(pause.clone());
     let subscriber = h.subscriber.clone();
     let work =
         tokio::spawn(async move { subscriber.process_peer_connect(WALLET, SESSION_B).await });
     h.gateway.remove_entered.notified().await;
-    h.source
-        .lock()
-        .unwrap()
-        .get_mut(WALLET)
-        .unwrap()
-        .assignment_version += 1;
+    h.source.lock().get_mut(WALLET).unwrap().assignment_version += 1;
     pause.notify_one();
     work.await.unwrap();
     assert!(h.gateway.minted().is_empty());
     assert!(h.delivered().is_empty());
-    *h.gateway.remove_pause.lock().unwrap() = None;
+    *h.gateway.remove_pause.lock() = None;
     h.subscriber
         .reconcile_current(WALLET, SESSION_B, false, None)
         .await;
@@ -2692,21 +2811,16 @@ async fn confirmed_remove_survives_changed_authority_and_does_not_repeat_rpc() {
 async fn cancelled_dispatched_removal_stays_unknown_after_long_elapsed_time() {
     let h = harness();
     h.snapshot(WALLET, "current", SESSION_B);
-    h.source
-        .lock()
-        .unwrap()
-        .get_mut(WALLET)
-        .unwrap()
-        .pending_takeovers = vec![retained_operation()];
+    h.source.lock().get_mut(WALLET).unwrap().pending_takeovers = vec![retained_operation()];
     let pause = Arc::new(Notify::new());
-    *h.gateway.remove_pause.lock().unwrap() = Some(pause);
+    *h.gateway.remove_pause.lock() = Some(pause);
     let subscriber = h.subscriber.clone();
     let work =
         tokio::spawn(async move { subscriber.process_peer_connect(WALLET, SESSION_B).await });
     h.gateway.remove_entered.notified().await;
     work.abort();
     let _ = work.await;
-    *h.gateway.remove_pause.lock().unwrap() = None;
+    *h.gateway.remove_pause.lock() = None;
     tokio::time::advance(Duration::from_secs(100 * 365 * 86400)).await;
     h.subscriber.process_peer_connect(WALLET, SESSION_B).await;
     assert_eq!(h.gateway.removals().len(), 1);
@@ -2718,16 +2832,10 @@ async fn cancelled_dispatched_removal_stays_unknown_after_long_elapsed_time() {
 async fn definite_missing_room_creates_once_then_revalidates_and_removes_with_fresh_cutoff() {
     let h = harness();
     h.snapshot(WALLET, "current", SESSION_B);
-    h.source
-        .lock()
-        .unwrap()
-        .get_mut(WALLET)
-        .unwrap()
-        .pending_takeovers = vec![retained_operation()];
+    h.source.lock().get_mut(WALLET).unwrap().pending_takeovers = vec![retained_operation()];
     h.gateway
         .remove_errors
         .lock()
-        .unwrap()
         .push_back(GatewayError::RoomMissing);
     h.subscriber
         .reconcile_current(WALLET, SESSION_B, false, None)
@@ -2743,16 +2851,10 @@ async fn definite_missing_room_creates_once_then_revalidates_and_removes_with_fr
 async fn definite_rejections_are_bounded_and_do_not_become_unknown_receipts() {
     let h = harness();
     h.snapshot(WALLET, "current", SESSION_B);
-    h.source
-        .lock()
-        .unwrap()
-        .get_mut(WALLET)
-        .unwrap()
-        .pending_takeovers = vec![retained_operation()];
+    h.source.lock().get_mut(WALLET).unwrap().pending_takeovers = vec![retained_operation()];
     h.gateway
         .remove_errors
         .lock()
-        .unwrap()
         .extend([GatewayError::DefiniteRejection; 3]);
     h.subscriber
         .reconcile_current(WALLET, SESSION_B, false, None)
@@ -2771,12 +2873,7 @@ async fn a_backward_wall_clock_during_floor_wait_never_advertises_future_credent
     let h = harness();
     h.snapshot(WALLET, "current", SESSION_A);
     let floor = h.subscriber.admission_now_ms() / 1000 + 2;
-    h.source
-        .lock()
-        .unwrap()
-        .get_mut(WALLET)
-        .unwrap()
-        .token_not_before = Some(floor);
+    h.source.lock().get_mut(WALLET).unwrap().token_not_before = Some(floor);
     let subscriber = h.subscriber.clone();
     let work = tokio::spawn(async move {
         subscriber
@@ -2787,7 +2884,7 @@ async fn a_backward_wall_clock_during_floor_wait_never_advertises_future_credent
         tokio::task::yield_now().await;
     }
     {
-        let mut clock = h.subscriber.test_clock.lock().unwrap();
+        let mut clock = h.subscriber.test_clock.lock();
         clock.as_mut().unwrap().0 -= 10_000;
     }
     tokio::time::advance(Duration::from_secs(3)).await;
@@ -2801,14 +2898,9 @@ async fn a_backward_wall_clock_during_mint_discards_the_signed_candidate() {
     let h = harness();
     h.snapshot(WALLET, "current", SESSION_A);
     let floor = 0;
-    h.source
-        .lock()
-        .unwrap()
-        .get_mut(WALLET)
-        .unwrap()
-        .token_not_before = Some(floor);
+    h.source.lock().get_mut(WALLET).unwrap().token_not_before = Some(floor);
     let pause = Arc::new(Notify::new());
-    *h.gateway.mint_pause.lock().unwrap() = Some(pause.clone());
+    *h.gateway.mint_pause.lock() = Some(pause.clone());
     let subscriber = h.subscriber.clone();
     let work = tokio::spawn(async move {
         subscriber
@@ -2817,7 +2909,7 @@ async fn a_backward_wall_clock_during_mint_discards_the_signed_candidate() {
     });
     h.gateway.mint_entered.notified().await;
     {
-        let mut clock = h.subscriber.test_clock.lock().unwrap();
+        let mut clock = h.subscriber.test_clock.lock();
         clock.as_mut().unwrap().0 -= 5_000;
     }
     pause.notify_one();
@@ -2830,14 +2922,9 @@ async fn a_backward_wall_clock_during_mint_discards_the_signed_candidate() {
 async fn positively_settled_late_removal_gets_a_fresh_cutoff_but_unknown_does_not() {
     let h = harness();
     h.snapshot(WALLET, "current", SESSION_B);
-    h.source
-        .lock()
-        .unwrap()
-        .get_mut(WALLET)
-        .unwrap()
-        .pending_takeovers = vec![retained_operation()];
+    h.source.lock().get_mut(WALLET).unwrap().pending_takeovers = vec![retained_operation()];
     let pause = Arc::new(Notify::new());
-    *h.gateway.remove_pause.lock().unwrap() = Some(pause.clone());
+    *h.gateway.remove_pause.lock() = Some(pause.clone());
     let subscriber = h.subscriber.clone();
     let work = tokio::spawn(async move {
         subscriber
@@ -2846,7 +2933,7 @@ async fn positively_settled_late_removal_gets_a_fresh_cutoff_but_unknown_does_no
     });
     h.gateway.remove_entered.notified().await;
     tokio::time::advance(Duration::from_secs(8)).await;
-    *h.gateway.remove_pause.lock().unwrap() = None;
+    *h.gateway.remove_pause.lock() = None;
     pause.notify_one();
     work.await.unwrap();
     let calls = h.gateway.removals();
@@ -2865,13 +2952,8 @@ async fn unknown_cleanup_entering_during_final_lookup_closes_ready_and_stamp_del
         } else {
             h.subscriber.admission_now_ms() / 1000 + 1
         };
-        h.source
-            .lock()
-            .unwrap()
-            .get_mut(WALLET)
-            .unwrap()
-            .token_not_before = Some(floor);
-        let expected = h.source.lock().unwrap().get(WALLET).unwrap().clone();
+        h.source.lock().get_mut(WALLET).unwrap().token_not_before = Some(floor);
+        let expected = h.source.lock().get(WALLET).unwrap().clone();
         let replies = h.source.clone();
         let subscriber = Arc::downgrade(&h.subscriber);
         let calls = AtomicUsize::new(0);
@@ -2891,7 +2973,7 @@ async fn unknown_cleanup_entering_during_final_lookup_closes_ready_and_stamp_del
                     )
                     .unwrap();
             }
-            Ok(replies.lock().unwrap().get(WALLET).unwrap().encode_to_vec())
+            Ok(replies.lock().get(WALLET).unwrap().encode_to_vec())
         }));
         if stamp_check {
             let stamp = PulseAdmissionStamp::from_snapshot(&expected, floor).unwrap();
@@ -2911,14 +2993,9 @@ async fn settled_cleanup_obeys_conservative_allowance_boundary() {
     for offset_ms in [-1_i64, 0, 1, 1500] {
         let h = harness();
         h.snapshot(WALLET, "current", SESSION_B);
-        h.source
-            .lock()
-            .unwrap()
-            .get_mut(WALLET)
-            .unwrap()
-            .pending_takeovers = vec![retained_operation()];
+        h.source.lock().get_mut(WALLET).unwrap().pending_takeovers = vec![retained_operation()];
         let pause = Arc::new(Notify::new());
-        *h.gateway.remove_pause.lock().unwrap() = Some(pause.clone());
+        *h.gateway.remove_pause.lock() = Some(pause.clone());
         let subscriber = h.subscriber.clone();
         let work = tokio::spawn(async move {
             subscriber
@@ -2930,7 +3007,7 @@ async fn settled_cleanup_obeys_conservative_allowance_boundary() {
         let target = (original * 1000 - 1000) as i64 + offset_ms;
         let remaining = target as u64 - h.subscriber.admission_now_ms();
         tokio::time::advance(Duration::from_millis(remaining)).await;
-        *h.gateway.remove_pause.lock().unwrap() = None;
+        *h.gateway.remove_pause.lock() = None;
         pause.notify_one();
         work.await.unwrap();
         let removals = h.gateway.removals();
@@ -2977,7 +3054,7 @@ async fn stamp_local_readiness_closes_clock_and_receipt_changes_after_authority_
     for unknown in [false, true] {
         let h = harness();
         h.snapshot(WALLET, "current", SESSION_A);
-        let expected = h.source.lock().unwrap().get(WALLET).unwrap().clone();
+        let expected = h.source.lock().get(WALLET).unwrap().clone();
         let nbf = island_token_not_before(0, h.subscriber.admission_now_ms());
         let stamp = PulseAdmissionStamp::from_snapshot(&expected, nbf).unwrap();
         assert!(h.subscriber.verify_stamp(&stamp).await);
@@ -2994,7 +3071,7 @@ async fn stamp_local_readiness_closes_clock_and_receipt_changes_after_authority_
                 )
                 .unwrap();
         } else {
-            h.subscriber.test_clock.lock().unwrap().as_mut().unwrap().0 -= 5000;
+            h.subscriber.test_clock.lock().as_mut().unwrap().0 -= 5000;
         }
         assert!(!h.subscriber.stamp_ready(&stamp).await);
         assert!(h.gateway.minted().is_empty());
@@ -3011,143 +3088,147 @@ async fn wait_durable_sql_barrier(pool: &sqlx::PgPool, fragment: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn durable_soft_invalidation_preserves_exact_commit_rpc_and_positive_settlement() {
+async fn durable_soft_invalidation_preserves_exact_commit_and_positive_settlement() {
+    durable_soft_invalidation_case("commit").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn durable_soft_invalidation_preserves_exact_rpc_and_positive_settlement() {
+    durable_soft_invalidation_case("rpc").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn durable_soft_invalidation_preserves_exact_settlement() {
+    durable_soft_invalidation_case("settle").await;
+}
+
+async fn durable_soft_invalidation_case(phase: &str) {
     assert!(
         std::env::var("CATALYST_TEST_DATABASE_URL").is_ok(),
         "real PostgreSQL required"
     );
-    for phase in ["commit", "rpc", "settle"] {
-        let (pool, admin, db_name) = liveness_isolated_pool().await;
-        let wallet = format!("0x00000000{}", uuid::Uuid::new_v4().simple());
-        let store = super::super::safety::SafetyStore::new(pool.clone());
-        let (_broker, client, subscriber, gateway, source, sockets, responder, completions) =
-            durable_nats_subscriber(store.clone(), &wallet).await;
-        let release = Arc::new(Notify::new());
-        *gateway.remove_pause.lock().unwrap() = Some(release.clone());
-        let mut lock = None;
-        if phase == "commit" {
+    let (pool, admin, db_name) = liveness_isolated_pool().await;
+    let wallet = format!("0x00000000{}", uuid::Uuid::new_v4().simple());
+    let store = super::super::safety::SafetyStore::new(pool.clone());
+    let (_broker, client, subscriber, gateway, source, sockets, responder, completions) =
+        durable_nats_subscriber(store.clone(), &wallet, config()).await;
+    let release = Arc::new(Notify::new());
+    *gateway.remove_pause.lock() = Some(release.clone());
+    let mut lock = None;
+    if phase == "commit" {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE social.island_cleanup_dispatches IN SHARE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        lock = Some(tx);
+    }
+    subscriber.announce_connect(&wallet, SESSION_B);
+    if phase == "commit" {
+        wait_durable_sql_barrier(&pool, "INSERT INTO social.island_cleanup_dispatches").await;
+    } else {
+        tokio::time::timeout(Duration::from_secs(2), gateway.remove_entered.notified())
+            .await
+            .unwrap();
+        if phase == "settle" {
             let mut tx = pool.begin().await.unwrap();
-            sqlx::query("LOCK TABLE social.island_cleanup_dispatches IN SHARE MODE")
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-            lock = Some(tx);
-        }
-        subscriber.announce_connect(&wallet, SESSION_B);
-        if phase == "commit" {
-            wait_durable_sql_barrier(&pool, "INSERT INTO social.island_cleanup_dispatches").await;
-        } else {
-            tokio::time::timeout(Duration::from_secs(2), gateway.remove_entered.notified())
-                .await
-                .unwrap();
-            if phase == "settle" {
-                let mut tx = pool.begin().await.unwrap();
-                sqlx::query(
-                    "SELECT wallet FROM social.island_admission_fences WHERE wallet=$1 FOR UPDATE",
-                )
-                .bind(&wallet)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-                lock = Some(tx);
-                release.notify_one();
-                wait_durable_sql_barrier(&pool, "SELECT generation,token_floor").await;
-            }
-        }
-        // Keep the authoritative old operation valid: only the actual NATS
-        // ticket invalidation may suppress stale completion/retry here.
-        assert!(source.lock().unwrap().is_some());
-        client
-            .publish(
-                format!("peer.{wallet}.cluster_change"),
-                change("next", SESSION_C).encode_to_vec().into(),
+            sqlx::query(
+                "SELECT wallet FROM social.island_admission_fences WHERE wallet=$1 FOR UPDATE",
             )
+            .bind(&wallet)
+            .execute(&mut *tx)
             .await
             .unwrap();
-        client.flush().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                if subscriber.queue.outstanding_work() >= 2 {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("real NATS event invalidated ticket and queued same-wallet work");
-        assert!(
-            subscriber.queue.running_work() > 0,
-            "critical work remains owned/accounted"
-        );
-        if let Some(tx) = lock {
-            tx.rollback().await.unwrap();
-        }
-        if phase != "settle" {
+            lock = Some(tx);
             release.notify_one();
+            wait_durable_sql_barrier(&pool, "SELECT generation,token_floor").await;
         }
-        tokio::time::timeout(Duration::from_secs(3), subscriber.settle())
-            .await
-            .unwrap();
-        let rows: Vec<(String, Option<chrono::NaiveDateTime>)> = sqlx::query_as(
-            "SELECT state,settled_at FROM social.island_cleanup_dispatches WHERE wallet=$1",
+    }
+    // Keep the authoritative old operation valid: only the actual NATS
+    // ticket invalidation may suppress stale completion/retry here.
+    assert!(source.lock().is_some());
+    client
+        .publish(
+            format!("peer.{wallet}.cluster_change"),
+            change("next", SESSION_C).encode_to_vec().into(),
         )
-        .bind(&wallet)
-        .fetch_all(&pool)
         .await
         .unwrap();
-        assert_eq!(rows.len(), 1, "{phase}: one immutable attempt only");
-        assert_eq!(
-            rows[0].0, "confirmed",
-            "{phase}: soft cancellation must preserve positive result"
-        );
-        assert!(rows[0].1.is_some());
-        assert_eq!(gateway.removals().len(), 1);
-        assert!(gateway.minted().is_empty());
-        assert!(sockets.0.lock().unwrap().is_empty());
-        assert_eq!(
-            completions.load(Ordering::SeqCst),
-            0,
-            "stale work cannot acknowledge Pulse"
-        );
-        assert_eq!(subscriber.queue.outstanding_work(), 0);
-        // Only after exact settlement may a fresh recovery complete the same
-        // retained operation, without issuing another destructive RPC.
+    client.flush().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if subscriber.queue.outstanding_work() >= 2 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("real NATS event invalidated ticket and queued same-wallet work");
+    assert!(
+        subscriber.queue.running_work() > 0,
+        "critical work remains owned/accounted"
+    );
+    if let Some(tx) = lock {
+        tx.rollback().await.unwrap();
+    }
+    if phase != "settle" {
+        release.notify_one();
+    }
+    tokio::time::timeout(Duration::from_secs(3), subscriber.settle())
+        .await
+        .unwrap();
+    let rows: Vec<(String, Option<chrono::NaiveDateTime>)> = sqlx::query_as(
+        "SELECT state,settled_at FROM social.island_cleanup_dispatches WHERE wallet=$1",
+    )
+    .bind(&wallet)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "{phase}: one immutable attempt only");
+    assert_eq!(
+        rows[0].0, "confirmed",
+        "{phase}: soft cancellation must preserve positive result"
+    );
+    assert!(rows[0].1.is_some());
+    assert_eq!(gateway.removals().len(), 1);
+    assert!(gateway.minted().is_empty());
+    assert!(sockets.0.lock().is_empty());
+    assert_eq!(
+        completions.load(Ordering::SeqCst),
+        0,
+        "stale work cannot acknowledge Pulse"
+    );
+    assert_eq!(subscriber.queue.outstanding_work(), 0);
+    // Only after exact settlement may a fresh recovery complete the same
+    // retained operation, without issuing another destructive RPC.
+    subscriber.announce_connect(&wallet, SESSION_B);
+    tokio::time::timeout(Duration::from_secs(12), subscriber.settle())
+        .await
+        .unwrap();
+    if gateway.minted().is_empty() {
+        assert_eq!(completions.load(Ordering::SeqCst), 1);
         subscriber.announce_connect(&wallet, SESSION_B);
         tokio::time::timeout(Duration::from_secs(12), subscriber.settle())
             .await
             .unwrap();
-        if gateway.minted().is_empty() {
-            assert_eq!(completions.load(Ordering::SeqCst), 1);
-            subscriber.announce_connect(&wallet, SESSION_B);
-            tokio::time::timeout(Duration::from_secs(12), subscriber.settle())
-                .await
-                .unwrap();
-        }
-        assert_eq!(gateway.removals().len(), 1);
-        assert_eq!(gateway.minted().len(), 1);
-        assert_eq!(sockets.0.lock().unwrap().len(), 1);
-        assert!(
-            source
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .pending_takeovers
-                .is_empty()
-        );
-        assert!(
-            sqlx::query_scalar::<_, bool>(
-                "SELECT acknowledged FROM social.island_takeover_receipts WHERE wallet=$1"
-            )
-            .bind(&wallet)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        );
-        subscriber.stop().await;
-        responder.abort();
-        liveness_drop_pool(&pool, &admin, &db_name).await;
     }
+    assert_eq!(gateway.removals().len(), 1);
+    assert_eq!(gateway.minted().len(), 1);
+    assert_eq!(sockets.0.lock().len(), 1);
+    assert!(source.lock().as_ref().unwrap().pending_takeovers.is_empty());
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT acknowledged FROM social.island_takeover_receipts WHERE wallet=$1"
+        )
+        .bind(&wallet)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
+    subscriber.stop().await;
+    responder.abort();
+    liveness_drop_pool(&pool, &admin, &db_name).await;
 }
 
 async fn liveness_isolated_pool() -> (sqlx::PgPool, sqlx::PgPool, String) {
@@ -3158,16 +3239,12 @@ async fn liveness_isolated_pool() -> (sqlx::PgPool, sqlx::PgPool, String) {
         .await
         .unwrap();
     let name = format!("dcl_liveness_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
-        .execute(&admin)
-        .await
-        .unwrap();
+    crate::db::scratch::create_database_with_schema(&admin, &name).await;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(8)
         .connect_with(base.connect_options().as_ref().clone().database(&name))
         .await
         .unwrap();
-    crate::db::apply_schema(&pool).await.unwrap();
     (pool, admin, name)
 }
 async fn liveness_drop_pool(pool: &sqlx::PgPool, admin: &sqlx::PgPool, name: &str) {
@@ -3215,10 +3292,10 @@ fn liveness_broker() -> LivenessBroker {
             let Ok(line) = line else {
                 break;
             };
-            if let Some((_, address)) = line.split_once("Listening for client connections on ") {
-                if let Ok(address) = address.trim().parse::<std::net::SocketAddr>() {
-                    let _ = send.try_send(address.port());
-                }
+            if let Some((_, address)) = line.split_once("Listening for client connections on ")
+                && let Ok(address) = address.trim().parse::<std::net::SocketAddr>()
+            {
+                let _ = send.try_send(address.port());
             }
         }
     });
@@ -3240,6 +3317,7 @@ type DurableNatsSource = Arc<Mutex<Option<PeerClusterSnapshot>>>;
 async fn durable_nats_subscriber(
     store: super::super::safety::SafetyStore,
     wallet: &str,
+    mut cfg: ClusterConfig,
 ) -> (
     LivenessBroker,
     async_nats::Client,
@@ -3254,6 +3332,9 @@ async fn durable_nats_subscriber(
     let broker = liveness_broker();
     let client = async_nats::connect(&broker.url).await.unwrap();
     let source = Arc::new(Mutex::new(Some(PeerClusterSnapshot {
+        selected_origin: 1,
+        selected_identity: Some(1),
+        assignment_state: 1,
         wallet: wallet.into(),
         session: SESSION_B.into(),
         cluster_id: "current".into(),
@@ -3280,13 +3361,12 @@ async fn durable_nats_subscriber(
     let responder = tokio::spawn(async move {
         loop {
             tokio::select! {
-                    Some(request)=requests.next()=>{let snapshot=responses.lock().unwrap().clone();if let (Some(reply),Some(snapshot))=(request.reply,snapshot){sender.publish(reply,snapshot.encode_to_vec().into()).await.unwrap();}},
+                    Some(request)=requests.next()=>{let snapshot=responses.lock().clone();if let (Some(reply),Some(snapshot))=(request.reply,snapshot){sender.publish(reply,snapshot.encode_to_vec().into()).await.unwrap();}},
                     Some(message)=completed.next()=>{
-                if let Ok(completion)=crate::protocol::pulse::decentraland::pulse::TakeoverCompleted::decode(message.payload.as_ref()) {
-                    if let Some(snapshot)=responses.lock().unwrap().as_mut() {
-                        snapshot.pending_takeovers.retain(|op|op.takeover_id!=completion.takeover_id);
-                        snapshot.token_not_before=Some(snapshot.token_not_before.unwrap_or(0).max(completion.revoke_before));
-                    }
+                if let Ok(completion)=crate::protocol::pulse::decentraland::pulse::TakeoverCompleted::decode(message.payload.as_ref())
+                    && let Some(snapshot)=responses.lock().as_mut() {
+                    snapshot.pending_takeovers.retain(|op|op.takeover_id!=completion.takeover_id);
+                    snapshot.token_not_before=Some(snapshot.token_not_before.unwrap_or(0).max(completion.revoke_before));
                 }
                 observed.fetch_add(1,Ordering::SeqCst);
             },
@@ -3302,7 +3382,6 @@ async fn durable_nats_subscriber(
         safety: Some(store),
         ..Default::default()
     });
-    let mut cfg = config();
     cfg.drain_timeout_ms = 50;
     let subscriber = ClusterSubscriber::new(
         bus.clone(),
@@ -3336,63 +3415,78 @@ async fn durable_nats_subscriber(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn durable_soft_deadline_records_positive_result_but_hard_stop_retains_unknown() {
+async fn durable_soft_deadline_records_a_late_positive_result() {
+    durable_deadline_case(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn durable_hard_stop_retains_an_unknown_result() {
+    durable_deadline_case(true).await;
+}
+
+async fn durable_deadline_case(hard: bool) {
     assert!(
         std::env::var("CATALYST_TEST_DATABASE_URL").is_ok(),
         "real PostgreSQL required"
     );
-    for hard in [false, true] {
-        let (pool, admin, name) = liveness_isolated_pool().await;
-        let store = super::super::safety::SafetyStore::new(pool.clone());
-        let wallet = format!("0x00000000{}", uuid::Uuid::new_v4().simple());
-        let (_broker, _client, subscriber, gateway, source, sockets, responder, completions) =
-            durable_nats_subscriber(store.clone(), &wallet).await;
-        let release = Arc::new(Notify::new());
-        *gateway.remove_pause.lock().unwrap() = Some(release.clone());
-        subscriber.announce_connect(&wallet, SESSION_B);
-        tokio::time::timeout(Duration::from_secs(2), gateway.remove_entered.notified())
+    // Long enough for the cleanup to be dispatched (and marked critical) first.
+    let cfg = ClusterConfig {
+        recovery_deadline_ms: 2_000,
+        ..config()
+    };
+    let (pool, admin, name) = liveness_isolated_pool().await;
+    let store = super::super::safety::SafetyStore::new(pool.clone());
+    let wallet = format!("0x00000000{}", uuid::Uuid::new_v4().simple());
+    let (_broker, _client, subscriber, gateway, source, sockets, responder, completions) =
+        durable_nats_subscriber(store.clone(), &wallet, cfg.clone()).await;
+    let release = Arc::new(Notify::new());
+    *gateway.remove_pause.lock() = Some(release.clone());
+    subscriber.announce_connect(&wallet, SESSION_B);
+    tokio::time::timeout(Duration::from_secs(2), gateway.remove_entered.notified())
+        .await
+        .unwrap();
+    let id:uuid::Uuid=sqlx::query_scalar("SELECT dispatch_id FROM social.island_cleanup_dispatches WHERE wallet=$1 AND state='dispatched'").bind(&wallet).fetch_one(&pool).await.unwrap();
+    assert!(source.lock().is_some());
+    if hard {
+        // Existing drain grace then owner cancellation; no extra lifetime.
+        tokio::time::timeout(Duration::from_secs(3), subscriber.stop())
+            .await
+            .expect("bounded hard stop");
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT state FROM social.island_cleanup_dispatches WHERE dispatch_id=$1"
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            "dispatched"
+        );
+    } else {
+        tokio::time::sleep(Duration::from_millis(cfg.recovery_deadline_ms + 100)).await;
+        assert_eq!(
+            subscriber.queue.running_work(),
+            1,
+            "soft deadline cannot release committed cleanup lane"
+        );
+        // Release past the dispatch's cutoff, so the positive result settles late.
+        sqlx::query("SELECT pg_sleep(GREATEST(0, cutoff - extract(epoch FROM timezone('UTC',clock_timestamp())))) FROM social.island_cleanup_dispatches WHERE dispatch_id=$1")
+            .bind(id).execute(&pool).await.unwrap();
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(3), subscriber.settle())
             .await
             .unwrap();
-        let id:uuid::Uuid=sqlx::query_scalar("SELECT dispatch_id FROM social.island_cleanup_dispatches WHERE wallet=$1 AND state='dispatched'").bind(&wallet).fetch_one(&pool).await.unwrap();
-        assert!(source.lock().unwrap().is_some());
-        if hard {
-            // Existing drain grace then owner cancellation; no extra lifetime.
-            tokio::time::timeout(Duration::from_secs(3), subscriber.stop())
-                .await
-                .expect("bounded hard stop");
-            assert_eq!(
-                sqlx::query_scalar::<_, String>(
-                    "SELECT state FROM social.island_cleanup_dispatches WHERE dispatch_id=$1"
-                )
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap(),
-                "dispatched"
-            );
-        } else {
-            tokio::time::sleep(RECOVERY_DEADLINE + Duration::from_millis(100)).await;
-            assert_eq!(
-                subscriber.queue.running_work(),
-                1,
-                "soft deadline cannot release committed cleanup lane"
-            );
-            release.notify_one();
-            tokio::time::timeout(Duration::from_secs(3), subscriber.settle())
-                .await
-                .unwrap();
-            assert_eq!(sqlx::query_as::<_,(String,bool)>("SELECT state,settled_at IS NOT NULL FROM social.island_cleanup_dispatches WHERE dispatch_id=$1").bind(id).fetch_one(&pool).await.unwrap(),("settled_late".into(),true));
-            subscriber.stop().await;
-        }
-        assert_eq!(gateway.removals().len(), 1);
-        assert!(gateway.minted().is_empty());
-        assert!(sockets.0.lock().unwrap().is_empty());
-        assert_eq!(completions.load(Ordering::SeqCst), 0);
-        assert_eq!(subscriber.queue.outstanding_work(), 0);
-        assert!(store.snapshot(&wallet).await.is_err());
-        responder.abort();
-        liveness_drop_pool(&pool, &admin, &name).await;
+        assert_eq!(sqlx::query_as::<_,(String,bool)>("SELECT state,settled_at IS NOT NULL FROM social.island_cleanup_dispatches WHERE dispatch_id=$1").bind(id).fetch_one(&pool).await.unwrap(),("settled_late".into(),true));
+        subscriber.stop().await;
     }
+    assert_eq!(gateway.removals().len(), 1);
+    assert!(gateway.minted().is_empty());
+    assert!(sockets.0.lock().is_empty());
+    assert_eq!(completions.load(Ordering::SeqCst), 0);
+    assert_eq!(subscriber.queue.outstanding_work(), 0);
+    assert!(store.snapshot(&wallet).await.is_err());
+    responder.abort();
+    liveness_drop_pool(&pool, &admin, &name).await;
 }
 
 #[tokio::test]
@@ -3401,9 +3495,9 @@ async fn durable_hard_queue_expiry_keeps_unknown_and_releases_original_owned_lan
     let store = super::super::safety::SafetyStore::new(pool.clone());
     let wallet = format!("0x00000000{}", uuid::Uuid::new_v4().simple());
     let (_broker, _client, subscriber, gateway, _source, sockets, responder, completions) =
-        durable_nats_subscriber(store.clone(), &wallet).await;
+        durable_nats_subscriber(store.clone(), &wallet, config()).await;
     let release = Arc::new(Notify::new());
-    *gateway.remove_pause.lock().unwrap() = Some(release);
+    *gateway.remove_pause.lock() = Some(release);
     subscriber.announce_connect(&wallet, SESSION_B);
     tokio::time::timeout(Duration::from_secs(2), gateway.remove_entered.notified())
         .await
@@ -3434,10 +3528,59 @@ async fn durable_hard_queue_expiry_keeps_unknown_and_releases_original_owned_lan
     );
     assert_eq!(gateway.removals().len(), 1);
     assert!(gateway.minted().is_empty());
-    assert!(sockets.0.lock().unwrap().is_empty());
+    assert!(sockets.0.lock().is_empty());
     assert_eq!(completions.load(Ordering::SeqCst), 0);
     assert!(store.snapshot(&wallet).await.is_err());
     subscriber.stop().await;
     responder.abort();
     liveness_drop_pool(&pool, &admin, &name).await;
+}
+
+struct ShutdownSettlementFence(AtomicUsize);
+#[async_trait]
+impl AssignmentFence for ShutdownSettlementFence {
+    async fn lock_selected(
+        &self,
+        snapshot: &PeerClusterSnapshot,
+    ) -> Result<
+        Box<dyn crate::gatekeeper::admission::cluster::fence::RealmAssignmentLease>,
+        crate::gatekeeper::admission::cluster::fence::FenceError,
+    > {
+        use crate::gatekeeper::admission::cluster::fence::FenceError;
+        let floor = snapshot.token_not_before.ok_or(FenceError::Invalid)?;
+        if !PulseAdmissionStamp::from_snapshot(snapshot, floor).is_some_and(|stamp| stamp.valid()) {
+            return Err(FenceError::Invalid);
+        }
+        self.lock_realm(&snapshot.wallet, &snapshot.session).await
+    }
+
+    fn selected_reconciliation_targets(&self) -> Vec<(String, String)> {
+        (0..256)
+            .map(|index| (format!("0x{index:040x}"), SESSION_A.into()))
+            .collect()
+    }
+    async fn selected_reconciliation_batch(&self, _: usize, _: usize) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    async fn settle_idle(&self, _: &str) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+    async fn lock_realm(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<
+        Box<dyn crate::gatekeeper::admission::cluster::fence::RealmAssignmentLease>,
+        crate::gatekeeper::admission::cluster::fence::FenceError,
+    > {
+        Err(crate::gatekeeper::admission::cluster::fence::FenceError::Unavailable)
+    }
+}
+
+#[tokio::test]
+async fn shutdown_settles_all_selected_targets_independently_of_due_maintenance_filter() {
+    let fence = Arc::new(ShutdownSettlementFence(AtomicUsize::new(0)));
+    let h = harness_with_fence(config(), Some(fence.clone()));
+    h.subscriber.stop().await;
+    assert_eq!(fence.0.load(Ordering::SeqCst), 256);
 }

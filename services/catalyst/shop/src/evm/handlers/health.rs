@@ -10,10 +10,7 @@ use serde_json::{Value, json};
 use crate::evm::SharedState;
 
 pub async fn health(State(state): State<SharedState>) -> (StatusCode, Json<Value>) {
-    let db_ok = sqlx::query_scalar::<_, i32>("SELECT 1")
-        .fetch_one(&state.pool)
-        .await
-        .is_ok();
+    let db_ok = crate::shared::health::database_ready(&state.pool).await;
     let status = if db_ok {
         StatusCode::OK
     } else {
@@ -26,6 +23,7 @@ pub async fn health(State(state): State<SharedState>) -> (StatusCode, Json<Value
         "relayer_mode": state.settings.relay_mode(),
         "data_writes_enabled": state.settings.data_writes_enabled,
         "usd_pegged_stale_refusals": crate::evm::oracle::stale_refusal_count(),
+        "shop_mana_usd_feed": crate::mana::feed_rate::health(),
     });
     (status, Json(body))
 }

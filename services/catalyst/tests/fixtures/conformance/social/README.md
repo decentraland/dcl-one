@@ -13,8 +13,8 @@ in `source-contracts/` and those in `tooling/`; names need not match.
 | `decentraland/social-service-ea` | `b6b2cefefdf727b2ed47ddb887e77d226a41eea6` |
 | `decentraland/comms-gatekeeper` | `be6a4b97a2189157884503485892ff46d0ac68da` |
 
-Capture entry points require Node 26. The committed runtime receipts and CI
-use Node 26.12.0; use that version for byte comparisons, including V8 error
+Capture entry points require Node 26. The committed runtime receipts record
+Node 26.12.0. Use that version for byte comparisons, including V8 error
 messages. Install each source project's locked dependencies before capturing.
 The shared `tooling/social-capture-common.cjs` verifies each required checkout
 is the Git working-tree root, at its exact pin, with no staged, unstaged or
@@ -78,9 +78,11 @@ node tooling/social-capture-check.cjs
 python3 tooling/owners.py --check
 ```
 
-The `Social source captures` workflow runs these checks on pull requests and
-main with Node 26.12.0. It validates the complete script-to-fixture mapping,
-repository-contained paths, source/runtime metadata and frozen JSON digests,
+The `Social source captures` workflow runs these checks with Node 26.15.1 on
+pull requests and main pushes that change a file the checks read; a test
+fails when the workflow's path lists miss one. It validates the complete
+script-to-fixture mapping, repository-contained paths, source/runtime
+metadata and frozen JSON digests,
 and syntax-checks capture, helper and test scripts. Negative tests exercise
 checkout/runtime/database preflight and request-failure cleanup. This consumes
 the catalog independently of service runtime activation.
@@ -88,3 +90,13 @@ the catalog independently of service runtime activation.
 CI does not regenerate the source fixtures or establish service equivalence.
 Runtime conformance, deployed clients, provider routing and stateful cutover
 require their own evidence. A recorded source difference is not approval.
+
+## Compatibility boundary
+
+The native stack preserves client HTTP/RPC, authorization and user-visible
+notification/referral behavior. Internal SNS envelopes, SQS acknowledgement
+policy and AWS SDK scheduling are source evidence, not required architecture.
+The [native social events decision](../../../../../../docs/adr/2026-11-04-native-social-events.md)
+uses local transactions, the email outbox and existing workers while retaining
+NATS for cross-process updates. Keep frozen source captures intact; cite native
+effect tests when an internal transport assertion no longer applies.

@@ -6,6 +6,12 @@
 //! `CATALYST_TEST_DATABASE_URL` (a `catalyst` database with schema.sql
 //! applied, e.g. the lab one) and are skipped without it.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::path::PathBuf;
 
 use axum::Router;
@@ -43,13 +49,19 @@ pub(crate) mod support {
 
     impl TestNode {
         /// A node over a lazy pool that never connects: every route that
-        /// does not touch Postgres works, the others answer 500.
+        /// does not touch Postgres works; database-backed routes report their
+        /// unavailable dependency.
         pub async fn without_db(tag: &str) -> Self {
             Self::build(tag, None, Settings::for_tests()).await
         }
 
         pub async fn without_db_settings(tag: &str, settings: Settings) -> Self {
             Self::build(tag, None, settings).await
+        }
+
+        /// A node over `pool` (a stalling one, say) with `settings`.
+        pub async fn with_pool_settings(tag: &str, pool: sqlx::PgPool, settings: Settings) -> Self {
+            Self::build(tag, Some(pool), settings).await
         }
 
         /// `None` (skip) without CATALYST_TEST_DATABASE_URL; otherwise over
@@ -78,8 +90,9 @@ pub(crate) mod support {
             }
         }
 
+        /// The router as `serve` mounts it, with upstream's routing under `/content/`.
         pub fn router(&self) -> axum::Router {
-            build_router(self.state.clone())
+            crate::routing::upstream_routing(build_router(self.state.clone()))
         }
 
         pub async fn store(&self, hash: &str, data: Bytes) {
@@ -111,6 +124,26 @@ pub(crate) mod support {
         };
     }
     pub(crate) use require_test_db;
+
+    /// The transactions waiting for the store lock in `mode` (`ShareLock` or
+    /// `ExclusiveLock`) in `pool`'s database: queued for the shared side, trying
+    /// for the exclusive one (never queued).
+    pub async fn store_lock_waiters(pool: &sqlx::PgPool, mode: &str) -> Vec<String> {
+        if mode == "ExclusiveLock" {
+            return crate::storage::gc::exclusive_store_lock_tries(pool).await;
+        }
+        sqlx::query_scalar(
+            "SELECT virtualtransaction FROM pg_locks \
+             WHERE locktype = 'advisory' AND mode = $2 AND NOT granted \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+               AND (classid::bigint << 32 | objid::bigint) = $1",
+        )
+        .bind(crate::storage::gc::STORE_LOCK_KEY)
+        .bind(mode)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
 }
 
 /// Fixtures whose answer comes out of Postgres (an empty one): skipped
@@ -119,8 +152,10 @@ const DB_FIXTURES: &[&str] = &[
     "active-entities-200-nonexistent-id",
     "active-entities-200-nonexistent-pointer",
     "audit-200-scenes-canonicalized",
+    "audit-404-outfits-accepted",
     "audit-404-unknown-entity",
     "contents-active-entities-404-unknown-hash",
+    "entities-200-outfits-accepted",
 ];
 
 /// The replay fixtures are the two edge-case directories; `tests/fixtures`
@@ -252,6 +287,58 @@ async fn replay_one(router: Router, section: &str, fx: &Fixture) -> Vec<String> 
 }
 
 #[tokio::test]
+async fn the_packaged_document_is_an_ordinary_negotiated_not_found_response() {
+    let node = TestNode::without_db("document-representation").await;
+    let page = bytes::Bytes::from_static(b"<h1>Page missing</h1>");
+    let integrated = node
+        .router()
+        .layer(axum::Extension(crate::SiteNotFoundDocument(page.clone())));
+    let standalone = node.router();
+    for (router, method, marker, mode, destination, html) in [
+        (&integrated, "GET", "1", "navigate", "document", true),
+        (&integrated, "GET", "", "navigate", "document", false),
+        (&integrated, "GET", "0", "navigate", "document", false),
+        (&integrated, "GET", "1", "cors", "document", false),
+        (&integrated, "GET", "1", "navigate", "empty", false),
+        (&integrated, "POST", "1", "navigate", "document", false),
+        (&standalone, "GET", "1", "navigate", "document", false),
+    ] {
+        let mut req = Request::builder()
+            .method(method)
+            .uri("/unknown")
+            .header("sec-fetch-mode", mode)
+            .header("sec-fetch-dest", destination);
+        if !marker.is_empty() {
+            req = req.header("x-dcl-site-error-document", marker);
+        }
+        let (status, headers, body) = send(router.clone(), req.body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(headers.get("x-accel-redirect").is_none());
+        if html {
+            assert_eq!(body, page);
+            assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        } else {
+            assert_eq!(body, b"Not found");
+        }
+    }
+    let (status, _, body) = send(
+        integrated,
+        Request::get("/scenes")
+            .header("x-dcl-site-error-document", "1")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({"scenes":[],"total":0})
+    );
+}
+
+#[tokio::test]
 async fn edge_case_fixtures_replay_exactly() {
     let node = match TestNode::with_db("fixtures").await {
         Some(node) => node,
@@ -260,6 +347,17 @@ async fn edge_case_fixtures_replay_exactly() {
     let has_db = std::env::var("CATALYST_TEST_DATABASE_URL").is_ok();
     // A node that has caught up reports Syncing; the status fixture was captured on one.
     node.state.sync.set_state(SyncState::Syncing);
+    // The write fixture is a node that takes deploys (upstream outside `READ_ONLY`).
+    node.state.attach_writes(
+        true,
+        std::sync::Arc::new(
+            super::write_deployer::WriteDeployer::with_partial_validation_for_tests(
+                node.state.pool.clone(),
+                node.state.storage.clone(),
+                None,
+            ),
+        ),
+    );
 
     let mut failures = Vec::new();
     let mut replayed = 0;
@@ -283,6 +381,25 @@ async fn edge_case_fixtures_replay_exactly() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+#[tokio::test]
+async fn lambdas_about_uses_the_public_lambdas_policy() {
+    let node = TestNode::without_db("lambdas-about-cors").await;
+    for method in ["GET", "OPTIONS"] {
+        let (_, headers, _) = send(
+            node.router(),
+            Request::builder()
+                .method(method)
+                .uri("/lambdas/about")
+                .header(header::ORIGIN, "https://example.org")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS));
+    }
 }
 
 async fn get_json(router: Router, uri: &str) -> (StatusCode, Value) {
@@ -319,6 +436,21 @@ async fn post_json(router: Router, uri: &str, body: Value) -> (StatusCode, Value
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
+/// With the check on a busy host only loses `acceptingUsers`: `/about`
+/// still answers 200 and `healthy` follows the sync state.
+#[tokio::test]
+async fn about_with_the_resource_check_keeps_healthy() {
+    let mut settings = crate::Settings::for_tests();
+    settings.about_resource_check = true;
+    let node = TestNode::without_db_settings("about-check", settings).await;
+    node.state.sync.set_state(SyncState::Syncing);
+    node.state.sync.beat();
+    let (status, body) = get_json(node.router(), "/about").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["healthy"], true);
+    assert!(body["acceptingUsers"].is_boolean(), "{body}");
+}
+
 #[tokio::test]
 async fn about_and_status_report_the_sync_state_honestly() {
     let node = TestNode::without_db("about").await;
@@ -341,7 +473,8 @@ async fn about_and_status_report_the_sync_state_honestly() {
         body["synchronizationStatus"]["synchronizationState"],
         "Bootstrapping"
     );
-    assert_eq!(body["commitHash"], "unknown");
+    assert_eq!(body["commitHash"], "Unknown");
+    assert_eq!(body["synchronizationStatus"]["lastSyncWithDAO"], 0);
     assert!(body["synchronizationStatus"].get("up").is_none());
 
     node.state.sync.set_state(SyncState::Syncing);
@@ -350,13 +483,31 @@ async fn about_and_status_report_the_sync_state_honestly() {
     let (status, body) = get_json(node.router(), "/about").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["healthy"], true);
+    let (lambdas_status, lambdas_body) = get_json(node.router(), "/lambdas/about").await;
+    assert_eq!(
+        (lambdas_status, lambdas_body),
+        (status, body),
+        "/lambdas/about is the root /about"
+    );
     let (_, body) = get_json(node.router(), "/status").await;
     assert_eq!(body["synchronizationStatus"]["up"], true);
     assert_eq!(body["synchronizationStatus"]["syncFrontier"], 42);
+    let heartbeat = node.state.sync.heartbeat_ms().unwrap();
+    assert_eq!(body["synchronizationStatus"]["lastSyncWithDAO"], heartbeat);
 
+    // Upstream answers 200 whatever the sync state.
     node.state.sync.set_state(SyncState::Failed);
-    let (status, _) = get_json(node.router(), "/content/status").await;
+    let (status, body) = get_json(node.router(), "/content/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["synchronizationStatus"]["synchronizationState"],
+        "Failed"
+    );
+    // `/about` is healthy only while `Syncing`: a failed sync is a 503 there.
+    let (status, body) = get_json(node.router(), "/about").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["healthy"], false);
+    assert_eq!(body["content"]["synchronizationStatus"], "Failed");
 }
 
 struct FakeCore(bool, u64);
@@ -466,8 +617,7 @@ async fn about_carries_the_comms_block_and_its_health_gates_the_realm() {
             "protocol": "v3",
             "commitHash": "abc",
             "usersCount": 4,
-            "adapter": "fixed-adapter:archipelago:wss://realm.example/ws",
-            "fixedAdapter": "archipelago:wss://realm.example/ws"
+            "adapter": "archipelago:archipelago:wss://realm.example/ws"
         })
     );
     assert_eq!(body["acceptingUsers"], true);
@@ -498,6 +648,37 @@ async fn about_carries_the_comms_block_and_its_health_gates_the_realm() {
     assert_eq!(body["comms"]["healthy"], false);
 }
 
+/// A core whose population is unavailable: the count is unknown.
+struct UnknownCore;
+impl super::about_comms::CommsCore for UnknownCore {
+    fn core_status(&self) -> (bool, u64) {
+        (true, 0)
+    }
+    fn core_probe(&self) -> (bool, u64, bool) {
+        (true, 0, false)
+    }
+}
+
+/// An unavailable population keeps the integer shapes: `usersCount` 0, no `userParcels`,
+/// the block healthy, and a `MAX_USERS` of zero does not refuse on an unknown count.
+#[tokio::test]
+async fn an_unknown_count_keeps_the_integer_shapes_and_does_not_refuse() {
+    let node = TestNode::without_db("about-comms-unknown").await;
+    node.state.sync.set_state(SyncState::Syncing);
+    let about = about_comms_state(Some(0), None);
+    about.attach_core(std::sync::Arc::new(UnknownCore));
+    node.state.attach_about_comms(about);
+    let (status, body) = get_json(node.router(), "/about").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["comms"]["usersCount"], 0);
+    assert_eq!(body["comms"]["healthy"], true);
+    assert_eq!(body["acceptingUsers"], true);
+    let (status, body) = get_json(node.router(), "/lambdas/explore/realms").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body[0]["usersCount"], 0);
+    assert_eq!(body[0]["userParcels"], json!([]));
+}
+
 /// The old conformance suite's `example/about-golden.json`, the one stage-1
 /// replay fixture v2 failed while `/about` had no comms block.
 #[tokio::test]
@@ -514,15 +695,18 @@ async fn about_golden_replays_with_the_comms_block() {
     assert!(notes.is_empty(), "about-golden: {}", notes.join("\n"));
 }
 
+/// Upstream mints one bare UUID per process (`logic/peer-cluster/component.ts:51`)
+/// and answers it on every call.
 #[tokio::test]
-async fn challenge_is_fresh_per_call() {
+async fn challenge_is_one_uuid_per_process() {
     let node = TestNode::without_db("challenge").await;
     let (status, a) = get_json(node.router(), "/content/challenge").await;
     assert_eq!(status, StatusCode::OK);
     let (_, b) = get_json(node.router(), "/challenge").await;
     let a = a["challengeText"].as_str().unwrap().to_string();
-    assert!(a.starts_with("dcl-crypto-"));
-    assert_ne!(a, b["challengeText"]);
+    assert!(uuid::Uuid::parse_str(&a).is_ok(), "{a}");
+    assert_eq!(a.len(), 36);
+    assert_eq!(a, b["challengeText"]);
 }
 
 #[tokio::test]
@@ -550,6 +734,225 @@ async fn unknown_routes_and_write_routes() {
         StatusCode::SERVICE_UNAVAILABLE,
         "a node without CONTENT_WRITES_ENABLED refuses the deploy (write_path_tests has the rest)"
     );
+}
+
+async fn send(router: Router, request: Request<Body>) -> (StatusCode, header::HeaderMap, Vec<u8>) {
+    let resp = router.oneshot(request).await.unwrap();
+    let (parts, body) = resp.into_parts();
+    let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    (parts.status, parts.headers, bytes.to_vec())
+}
+
+/// `conformance/content-lambdas/captures/content-reads/CR-12-*.json`: the
+/// production peer's answers to a method its router does not serve on a path.
+#[tokio::test]
+async fn wrong_methods_answer_like_the_captured_router() {
+    let node = TestNode::without_db("methods").await;
+    let (status, headers, body) = send(
+        node.router(),
+        Request::get("/content/entities/active")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+    assert_eq!(body, br#"{"error":"Unrecognized type: active"}"#);
+
+    for (method, path, allow) in [
+        ("PUT", "/content/status", "HEAD, GET"),
+        ("PATCH", "/content/status", "HEAD, GET"),
+        ("DELETE", "/content/entities/active", "HEAD, GET, POST"),
+        ("POST", "/content/contents/bafkreiabc", "HEAD, GET"),
+    ] {
+        let (status, headers, body) = send(
+            node.router(),
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
+        assert_eq!(headers[header::ALLOW], allow, "{method} {path}");
+        assert!(body.is_empty(), "{method} {path}");
+    }
+}
+
+/// `CR-16-path-case-*.json`, `CS-23-path-case-deployments.json`: the static
+/// segments under `/content/` match whatever their case.
+#[tokio::test]
+async fn content_paths_match_case_insensitively() {
+    let node = TestNode::without_db("path-case").await;
+    node.store(support::TEST_CID, bytes::Bytes::from_static(b"hello"))
+        .await;
+    let (status, headers, _) = send(
+        node.router(),
+        Request::head(format!("/content/Contents/{}", support::TEST_CID))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_LENGTH], "5");
+
+    let (status, body) = get_json(node.router(), "/content/Status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["synchronizationStatus"].is_object(), "{body}");
+
+    // The history handler reaches SQL instead of falling through to a 404.
+    let (status, body) = get_json(node.router(), "/content/Deployments?limit=1").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, json!({ "error": "Internal Server Error" }));
+
+    // A GET keeps `/entities/{type}` and echoes the type as sent, as
+    // upstream's `/entities/:type` does.
+    let (status, _, body) = send(
+        node.router(),
+        Request::get("/content/Entities/Active")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, br#"{"error":"Unrecognized type: Active"}"#);
+
+    // The write routes keep their case: the gateway's deploy location and
+    // its limits match these spellings.
+    let (status, _, _) = send(
+        node.router(),
+        Request::post("/content/Entities")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The root mounts stay case-sensitive: upstream production has none.
+    let (status, _, _) = send(
+        node.router(),
+        Request::get("/Status").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// The case rewrite's route lists name only routed paths: a `PATCH` (served
+/// on none) is each one's 405, not the 404 fallback.
+#[tokio::test]
+async fn every_listed_content_route_is_routed() {
+    let node = TestNode::without_db("route-list").await;
+    for route in crate::routing::CONTENT_ROUTE_PATHS
+        .iter()
+        .chain(crate::routing::CASE_SENSITIVE_ROUTE_PATHS)
+    {
+        let path: Vec<&str> = route
+            .split('/')
+            .map(|s| if s.starts_with('{') { "x" } else { s })
+            .collect();
+        let path = format!("/content{}", path.join("/"));
+        let (status, _, _) = send(
+            node.router(),
+            Request::patch(&path).body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{path}");
+    }
+}
+
+/// Upstream's preflight allows `GET,HEAD,POST,OPTIONS` only, so a content
+/// route that takes another method must keep the shared CORS rule
+/// (`routing::upstream_cors_path` false), or browsers could not call it.
+#[tokio::test]
+async fn every_route_outside_upstreams_cors_methods_is_exempt() {
+    let node = TestNode::without_db("cors-methods").await;
+    for route in crate::routing::CONTENT_ROUTE_PATHS
+        .iter()
+        .chain(crate::routing::CASE_SENSITIVE_ROUTE_PATHS)
+    {
+        let path: Vec<&str> = route
+            .split('/')
+            .map(|s| if s.starts_with('{') { "x" } else { s })
+            .collect();
+        let path = format!("/content{}", path.join("/"));
+        let (status, headers, _) = send(
+            node.router(),
+            Request::patch(&path).body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{path}");
+        let allow = headers[header::ALLOW].to_str().unwrap().to_string();
+        let other = allow
+            .split(',')
+            .map(str::trim)
+            .any(|m| !["GET", "HEAD", "POST", "OPTIONS"].contains(&m));
+        if other {
+            assert!(
+                !crate::routing::upstream_cors_path(&path),
+                "{path} allows {allow} but takes upstream's CORS rule"
+            );
+        }
+    }
+}
+
+/// The other direction: every path `content_routes` registers is in exactly
+/// one of the two lists, so a new route cannot silently stay out of the
+/// case rewrite.
+#[test]
+fn every_content_route_is_listed_once() {
+    let source = include_str!("lib.rs").replace("\r\n", "\n");
+    let body = source
+        .split("fn content_routes(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("content_routes in lib.rs");
+    let mut registered: Vec<&str> = body
+        .split(".route(")
+        .skip(1)
+        .filter_map(|call| call.split('"').nth(1))
+        .collect();
+    registered.sort_unstable();
+    let mut listed: Vec<&str> = crate::routing::CONTENT_ROUTE_PATHS
+        .iter()
+        .chain(crate::routing::CASE_SENSITIVE_ROUTE_PATHS)
+        .copied()
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(registered, listed);
+}
+
+/// `CR-17-body-over-10mib.json`: upstream caps the `POST /entities/active`
+/// body at `MAX_ACTIVE_ENTITIES_BODY_SIZE` (10 MiB) with a plain-text 413.
+#[tokio::test]
+async fn active_entities_body_cap_is_ten_mib() {
+    let node = TestNode::without_db("body-cap").await;
+    let body_of = |len: usize| {
+        let mut body = br#"{"pointers":[""#.to_vec();
+        body.resize(len - 3, b'a');
+        body.extend_from_slice(br#""]}"#);
+        body
+    };
+    let post = |body: Vec<u8>| {
+        Request::post("/content/entities/active")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let (status, headers, body) = send(
+        node.router(),
+        post(body_of(
+            crate::routing::MAX_ACTIVE_ENTITIES_BODY_BYTES + 512,
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+    assert_eq!(body, b"Payload Too Large");
+
+    // Under the cap the body reaches the lookup (the absent database's 500).
+    let (status, _, _) = send(node.router(), post(body_of(1024 * 1024))).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[tokio::test]
@@ -613,10 +1016,12 @@ async fn active_entities_parses_the_body_whatever_the_content_type() {
 async fn snapshot_routes_over_the_database() {
     require_test_db!(Some(node) = TestNode::with_db("snapshots").await);
     let pool = node.state.pool.clone();
-    sqlx::query("DELETE FROM content.snapshots WHERE hash LIKE 'test-snap-%'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "DELETE FROM content.snapshots WHERE hash LIKE 'test-snap-%' OR (hash IS NULL AND init_timestamp = to_timestamp(5))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let (status, body) = get_json(node.router(), "/content/snapshots").await;
     if status == StatusCode::OK {
@@ -649,17 +1054,43 @@ async fn snapshot_routes_over_the_database() {
         .await
         .unwrap();
     }
+    // A row without a hash is not a stored snapshot: upstream never lists one.
+    sqlx::query(
+        "INSERT INTO content.snapshots (hash, init_timestamp, end_timestamp, replaced_hashes, number_of_entities, generation_time)
+         VALUES (NULL, to_timestamp(5), to_timestamp(6), '{}', 1, to_timestamp(7))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     node.state.deployments_cache.clear();
 
     let (status, body) = get_json(node.router(), "/content/snapshots").await;
     assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.as_array()
+            .unwrap()
+            .iter()
+            .all(|s| !s["hash"].as_str().unwrap().is_empty()),
+        "{body}"
+    );
     let listed: Vec<&Value> = body
         .as_array()
         .unwrap()
         .iter()
         .filter(|s| s["hash"].as_str().unwrap_or("").starts_with("test-snap-"))
         .collect();
-    assert_eq!(listed.len(), 4);
+    // Division order, as upstream: oldest window first, then the shorter
+    // windows that start later.
+    let order: Vec<&str> = listed.iter().map(|s| s["hash"].as_str().unwrap()).collect();
+    assert_eq!(
+        order,
+        [
+            "test-snap-year",
+            "test-snap-month",
+            "test-snap-week",
+            "test-snap-day"
+        ]
+    );
     let month = listed
         .iter()
         .find(|s| s["hash"] == "test-snap-month")
@@ -693,10 +1124,12 @@ async fn snapshot_routes_over_the_database() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body, json!({"error": "Unrecognized type: banana"}));
 
-    sqlx::query("DELETE FROM content.snapshots WHERE hash LIKE 'test-snap-%'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "DELETE FROM content.snapshots WHERE hash LIKE 'test-snap-%' OR (hash IS NULL AND init_timestamp = to_timestamp(5))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 }
 
 struct SeededEntity {
@@ -725,8 +1158,27 @@ async fn seed_deployment_with_pointers(
     pointers: &[&str],
     ts_ms: i64,
 ) -> SeededEntity {
-    let id = format!("test-{tag}-{n}");
-    let hash = format!("test-{tag}-hash-{n}");
+    seed_deployment_as(
+        pool,
+        format!("test-{tag}-{n}"),
+        format!("test-{tag}-hash-{n}"),
+        entity_type,
+        pointers,
+        ts_ms,
+    )
+    .await
+}
+
+/// One deployment of entity `id` with one content file `hash`, active on
+/// every pointer of `pointers`.
+async fn seed_deployment_as(
+    pool: &sqlx::PgPool,
+    id: String,
+    hash: String,
+    entity_type: &str,
+    pointers: &[&str],
+    ts_ms: i64,
+) -> SeededEntity {
     let pointers: Vec<String> = pointers.iter().map(|p| p.to_string()).collect();
     let deployment_id: i32 = sqlx::query_scalar(
         "INSERT INTO content.deployments
@@ -842,6 +1294,29 @@ async fn active_entities_by_pointers_dedupe_multi_pointer_entities() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(answer, json!([]));
 
+    // CR-8: upstream's POST answer has no `Cache-Control`, while the
+    // `GET /entities/:type` one does (`CR-14-active-entity-key-order.json`,
+    // `CR-16-trailing-slash-entities.json`).
+    let (status, headers, _) = send(
+        node.router(),
+        Request::post("/content/entities/active")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"pointers":["7401,7401"]}"#))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get(header::CACHE_CONTROL).is_none());
+    let (status, headers, _) = send(
+        node.router(),
+        Request::get("/content/entities/scene?pointer=7401,7401")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=10");
+
     unseed(&pool, tag).await;
 }
 
@@ -902,6 +1377,187 @@ async fn content_files_list_in_upstream_collation_order() {
         .collect();
     assert_eq!(answer["deployments"][0]["content"], json!(by_key));
     unseed(&pool, tag).await;
+}
+
+/// The collection listing accepts what `parseUrn` resolves to a v1 or v2
+/// collection, a third party by name or the base avatars or emotes, spelled as
+/// the client sent it; the prefix matches pointers in any letter case.
+#[tokio::test]
+async fn collection_listing_parses_the_urn_like_upstream() {
+    require_test_db!(Some(node) = TestNode::with_db("collections").await);
+    let pool = node.state.pool.clone();
+    let tag = "collections";
+    unseed(&pool, tag).await;
+    let v2 = "0x5e1c00000000000000000000000000000000beef";
+    let v1 = "0x5e1c00000000000000000000000000000000f00d";
+    let seeded = [
+        format!("urn:decentraland:matic:collections-v2:{v2}:0"),
+        format!("urn:decentraland:ethereum:collections-v1:{v1}:hat"),
+        "urn:decentraland:ethereum:collections-v1:halloween_2019:collectionstest_hat".to_string(),
+        "urn:decentraland:amoy:collections-thirdparty:collectionstest:winter:hat".to_string(),
+        "urn:decentraland:off-chain:base-avatars:collectionstest_eyes".to_string(),
+        "urn:decentraland:off-chain:base-emotes:collectionstest_wave".to_string(),
+    ];
+    let mut ids = Vec::new();
+    for (n, pointer) in seeded.iter().enumerate() {
+        let entity =
+            seed_deployment(&pool, tag, n as u32, "wearable", pointer, 1_700_000_000_000).await;
+        ids.push(entity.id);
+    }
+    let listed = |body: &Value| -> Vec<String> {
+        body["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    for (urn, id) in [
+        (
+            format!("urn:decentraland:matic:collections-v2:{v2}"),
+            &ids[0],
+        ),
+        (
+            "urn:decentraland:matic:collections-v2:0x5E1C00000000000000000000000000000000BeEf"
+                .to_string(),
+            &ids[0],
+        ),
+        (
+            format!("URN:decentraland:MATIC:collections-v2:{v2}"),
+            &ids[0],
+        ),
+        (
+            format!("urn:decentraland:ethereum:collections-v1:{v1}"),
+            &ids[1],
+        ),
+        (
+            "urn:decentraland:ethereum:collections-v1:0x5E1C00000000000000000000000000000000F00D"
+                .to_string(),
+            &ids[1],
+        ),
+        (
+            "urn:decentraland:amoy:collections-thirdparty:collectionstest".to_string(),
+            &ids[3],
+        ),
+        (
+            "urn:decentraland:off-chain:base-avatars:collectionstest_eyes".to_string(),
+            &ids[4],
+        ),
+        (
+            "urn:decentraland:off-chain:base-emotes:collectionstest_wave".to_string(),
+            &ids[5],
+        ),
+    ] {
+        let (status, body) = get_json(
+            node.router(),
+            &format!("/content/entities/active/collections/{urn}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{urn}: {body}");
+        assert_eq!(body["total"], 1, "{urn}: {body}");
+        assert_eq!(listed(&body), std::slice::from_ref(id), "{urn}");
+    }
+    let (status, body) = get_json(
+        node.router(),
+        "/content/entities/active/collections/urn:decentraland:ethereum:collections-v1:halloween_2019",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(listed(&body).contains(&ids[2]), "{body}");
+
+    for urn in [
+        format!("URN:Decentraland:matic:Collections-V2:{v2}"),
+        format!("urn:decentraland:matic:collections-v2:{v2}:0"),
+        "urn:decentraland:ethereum:collections-v1:not_a_v1_collection".to_string(),
+        "urn:decentraland:ethereum:collections-thirdparty:collectionstest".to_string(),
+        "urn:decentraland:amoy:collections-thirdparty:collectionstest:winter".to_string(),
+        "urn:decentraland:off-chain:base-scene-emotes:collectionstest_wave".to_string(),
+    ] {
+        let (status, body) = get_json(
+            node.router(),
+            &format!("/content/entities/active/collections/{urn}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{urn}");
+        assert_eq!(
+            body,
+            json!({"error": format!("Invalid collection urn param, it must be a valid urn prefix of a collection or a third party id, instead: '{urn}'")})
+        );
+    }
+    let (status, body) = get_json(
+        node.router(),
+        "/content/entities/active/collections/not-a-real-urn",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, json!({"error": "Invalid URN format: not-a-real-urn"}));
+    unseed(&pool, tag).await;
+}
+
+/// A `%` or `_` in the collection URN is a literal in the pointer prefix, not
+/// a LIKE wildcard.
+#[tokio::test]
+async fn collection_listing_matches_percent_and_underscore_literally() {
+    require_test_db!(Some(node) = TestNode::with_db("likeescape").await);
+    let pool = node.state.pool.clone();
+    let tag = "likeescape";
+    unseed(&pool, tag).await;
+    let base = "urn:decentraland:off-chain:base-avatars:likeprefixtest";
+    let seeded = [
+        format!("{base}_eyes"),
+        format!("{base}xeyes"),
+        format!("{base}%25hat"),
+        format!("{base}x25hat"),
+    ];
+    let mut ids = Vec::new();
+    for (n, pointer) in seeded.iter().enumerate() {
+        let entity =
+            seed_deployment(&pool, tag, n as u32, "wearable", pointer, 1_700_000_000_000).await;
+        ids.push(entity.id);
+    }
+    // `_` sent as `%5F`, and the URN's `%25` sent as `%2525`.
+    for (path, id) in [
+        (format!("{base}%5F"), &ids[0]),
+        (format!("{base}%2525"), &ids[2]),
+    ] {
+        let (status, body) = get_json(
+            node.router(),
+            &format!("/content/entities/active/collections/{path}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        assert_eq!(body["total"], 1, "{path}: {body}");
+        assert_eq!(body["entities"][0]["id"], json!(id), "{path}: {body}");
+    }
+    unseed(&pool, tag).await;
+}
+
+/// `parseUrn` throwing on a malformed escape inside a matched route answers
+/// "Invalid URN format"; a malformed escape in a path no route matches
+/// answers the collection sentence.
+#[tokio::test]
+async fn collection_listing_answers_a_malformed_escape_like_upstream() {
+    let node = TestNode::without_db("urnescape").await;
+    for (path, urn, error) in [
+        (
+            "urn:decentraland:off-chain:base-emotes:%25ZZ",
+            "urn:decentraland:off-chain:base-emotes:%ZZ",
+            "Invalid URN format: urn:decentraland:off-chain:base-emotes:%ZZ",
+        ),
+        (
+            "urn:decentraland:off-chain:base-emotes:%25ZZ:extra",
+            "urn:decentraland:off-chain:base-emotes:%ZZ:extra",
+            "Invalid collection urn param, it must be a valid urn prefix of a collection or a third party id, instead: 'urn:decentraland:off-chain:base-emotes:%ZZ:extra'",
+        ),
+    ] {
+        let (status, body) = get_json(
+            node.router(),
+            &format!("/content/entities/active/collections/{path}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{urn}");
+        assert_eq!(body, json!({ "error": error }), "{urn}");
+    }
 }
 
 async fn unseed(pool: &sqlx::PgPool, tag: &str) {
@@ -1020,7 +1676,7 @@ async fn entity_reads_over_seeded_rows() {
 
     let (status, body) = get_json(
         node.router(),
-        "/content/entities/active/collections/URN:Decentraland:matic:Collections-V2:0x000000000000000000000000000000000000CAFE",
+        "/content/entities/active/collections/URN:decentraland:MATIC:collections-v2:0x000000000000000000000000000000000000CAFE",
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1036,6 +1692,16 @@ async fn entity_reads_over_seeded_rows() {
     assert_eq!(body["localTimestamp"], 1_700_000_000_000i64);
     assert_eq!(body["authChain"][0]["type"], "SIGNER");
     assert!(body.get("localProvenance").is_none());
+
+    // Upstream filters the audit lookup on the type too: the scene's id under
+    // another type is not found.
+    let (status, body) = get_json(
+        node.router(),
+        &format!("/content/audit/wearable/{}", scene.id),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, json!({"error": "No deployment found"}));
 
     node.state.denylist.add(&scene.id);
     let (status, body) = post_json(
@@ -1054,6 +1720,143 @@ async fn entity_reads_over_seeded_rows() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     unseed(&pool, tag).await;
+}
+
+/// An id only a remote list (`DENYLIST_URLS`) names is hidden from the
+/// active-entity and history reads as an operator-listed one is
+/// (`AB-10-peer-active-by-denylisted-id.json`: production answers `[]`).
+#[tokio::test]
+async fn a_remote_listed_entity_is_hidden_from_the_reads() {
+    require_test_db!(Some(node) = TestNode::with_db("remotedeny").await);
+    let pool = node.state.pool.clone();
+    let tag = "remotedeny";
+    unseed(&pool, tag).await;
+    let scene = seed_deployment(&pool, tag, 1, "scene", "-7332,7332", 1_700_000_000_000).await;
+    let (status, body) = post_json(
+        node.router(),
+        "/content/entities/active",
+        json!({"ids": [scene.id]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 1);
+
+    node.state
+        .denylist
+        .set_remote("https://registry.example/denylist", [scene.id.clone()]);
+    for body in [
+        json!({"ids": [scene.id]}),
+        json!({"pointers": [scene.pointer]}),
+    ] {
+        let (status, answer) = post_json(node.router(), "/content/entities/active", body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(answer, json!([]));
+    }
+    let (status, answer) = get_json(
+        node.router(),
+        &format!("/content/entities/scene?id={}", scene.id),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer, json!([]));
+    let (status, _) = get_json(
+        node.router(),
+        &format!("/content/contents/{}/active-entities", scene.hash),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, answer) = get_json(
+        node.router(),
+        &format!("/content/deployments?entityId={}", scene.id),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer["deployments"], json!([]));
+
+    unseed(&pool, tag).await;
+}
+
+/// An entity id imported from the old content server's denylist file is
+/// hidden from the active-entity, `/pointer-changes` and `/deployments`
+/// reads once the projection loads the table (boot, or the reload job).
+#[tokio::test]
+async fn an_imported_entity_id_is_hidden_from_the_reads() {
+    require_test_db!(Some(node) = TestNode::with_db("filedeny").await);
+    let pool = node.state.pool.clone();
+    let id = format!("bafkreifiledeny{}", "a".repeat(44));
+    let clean = || async {
+        crate::denylist::remove(&pool, &id).await.unwrap();
+        for sql in [
+            "DELETE FROM content.active_pointers WHERE entity_id = $1",
+            "DELETE FROM content.content_files WHERE deployment IN \
+             (SELECT id FROM content.deployments WHERE entity_id = $1)",
+            "DELETE FROM content.deployments WHERE entity_id = $1",
+        ] {
+            sqlx::query(sql).bind(&id).execute(&pool).await.unwrap();
+        }
+    };
+    clean().await;
+    let ts = 1_650_000_123_000i64;
+    let scene = seed_deployment_as(
+        &pool,
+        id.clone(),
+        "test-filedeny-hash-1".into(),
+        "scene",
+        &["-7334,7334"],
+        ts,
+    )
+    .await;
+    let reads = || async {
+        let (_, by_id) = post_json(
+            node.router(),
+            "/content/entities/active",
+            json!({"ids": [id]}),
+        )
+        .await;
+        let (_, by_pointer) = post_json(
+            node.router(),
+            "/content/entities/active",
+            json!({"pointers": [scene.pointer]}),
+        )
+        .await;
+        let (_, changes) = get_json(
+            node.router(),
+            &format!("/content/pointer-changes?entityType=scene&from={ts}&to={ts}"),
+        )
+        .await;
+        let (_, deployments) = get_json(
+            node.router(),
+            &format!("/content/deployments?entityId={id}"),
+        )
+        .await;
+        [
+            by_id.as_array().unwrap().len(),
+            by_pointer.as_array().unwrap().len(),
+            changes["deltas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|d| d["entityId"] == id.as_str())
+                .count(),
+            deployments["deployments"].as_array().unwrap().len(),
+        ]
+    };
+    assert_eq!(reads().await, [1, 1, 1, 1]);
+
+    let out = crate::denylist::import_file(
+        &pool,
+        format!("{id}\n").as_bytes(),
+        "0x00000000000000000000000000000000000000aa",
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.imported, 1);
+    node.state.load_denylist().await.unwrap();
+    // The history reads' answers are cached for DEPLOYMENTS_CACHE_TTL.
+    node.state.deployments_cache.clear();
+    assert_eq!(reads().await, [0, 0, 0, 0]);
+
+    clean().await;
 }
 
 #[tokio::test]
@@ -1116,6 +1919,38 @@ async fn history_reads_over_seeded_rows() {
     assert_eq!(body["deployments"].as_array().unwrap().len(), 1);
     assert_eq!(body["deployments"][0]["entityId"], ids[0]);
     assert_eq!(body["pagination"]["moreData"], false);
+
+    // As upstream `qsGetArray`, a single empty value is no filter, while an
+    // empty element inside a list is kept and matches nothing.
+    let (status, body) = get_json(
+        node.router(),
+        &format!("/content/deployments?{id_filter}&pointer=&entityType="),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["deployments"].as_array().unwrap().len(), 3);
+    let (status, body) = get_json(
+        node.router(),
+        &format!("/content/deployments?{id_filter}&pointer=-1,7000&pointer="),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["deployments"].as_array().unwrap().len(), 1);
+    assert_eq!(body["filters"]["pointers"], json!(["-1,7000", ""]));
+
+    // Upstream sends no cache headers on /deployments; the memo is internal.
+    let resp = node
+        .router()
+        .oneshot(
+            Request::get(format!("/content/deployments?{id_filter}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.headers().get(header::CACHE_CONTROL).is_none());
+    assert!(resp.headers().get("x-cache").is_none());
 
     // Upstream drops denylisted entities from the page after computing
     // `moreData` (`logic/deployments/component.ts:316-318`): the page is
@@ -1223,7 +2058,31 @@ async fn history_reads_over_seeded_rows() {
     assert_eq!(failed["failureTimestamp"], base);
     assert_eq!(failed["retryCount"], 0);
     assert_eq!(failed["errorDescription"], "boom");
+    assert_eq!(failed["reason"], "Deployment error");
+    assert_eq!(failed["snapshotHash"], "test-history-snapshot");
     assert!(failed["nextRetryAt"].as_i64().unwrap() > 0);
+
+    // CS-10: a failure outside a snapshot has no `snapshotHash` key, and every
+    // reason reads as upstream's only one.
+    sqlx::query(
+        "INSERT INTO content.failed_deployments
+            (entity_id, entity_type, failure_time, reason, auth_chain, error_description, snapshot_hash)
+         VALUES ($1, 'scene', to_timestamp($2 / 1000.0), 'No entity', '[]'::json, 'gone', '')",
+    )
+    .bind(format!("test-{tag}-unsnapshotted"))
+    .bind(base as f64)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, body) = get_json(node.router(), "/content/failed-deployments").await;
+    let failed = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["entityId"] == format!("test-{tag}-unsnapshotted"))
+        .expect("the seeded failure is listed");
+    assert_eq!(failed["reason"], "Deployment error");
+    assert!(failed.get("snapshotHash").is_none(), "{failed}");
     let (status, body) = get_json(
         node.router(),
         "/content/failed-deployments?offset=0&limit=1",
@@ -1233,4 +2092,89 @@ async fn history_reads_over_seeded_rows() {
     assert!(body.as_array().unwrap().len() <= 1);
 
     unseed(&pool, tag).await;
+}
+
+#[tokio::test]
+async fn ordinary_content_routes_keep_value_metadata_projection() {
+    let node = TestNode::with_db("ordered-metadata")
+        .await
+        .expect("test database required");
+    let pool = &node.state.pool;
+    let id = format!("ordered-{}", uuid::Uuid::new_v4());
+    let pointer = id.to_lowercase();
+    let metadata = r#"{"v":{"z":1,"a":2,"nested":{"z":true,"a":null}}}"#;
+    sqlx::query("INSERT INTO content.deployments (deployer_address,version,entity_type,entity_id,entity_metadata,entity_timestamp,entity_pointers,local_timestamp,auth_chain) VALUES ('0x0000000000000000000000000000000000000001','v3','scene',$1,$2::json,to_timestamp(1),$3,to_timestamp(1),'[]'::json)")
+        .bind(&id).bind(metadata).bind(vec![pointer.clone()]).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO content.active_pointers (pointer,entity_id,entity_type) VALUES ($1,$2,'scene')").bind(&pointer).bind(&id).execute(pool).await.unwrap();
+    let expected = format!(
+        r#"{{"id":"{id}","type":"scene","pointers":["{pointer}"],"content":[],"version":"v3","timestamp":1000,"metadata":{{"a":2,"nested":{{"a":null,"z":true}},"z":1}}}}"#
+    );
+    for selector in [
+        json!({"pointers":[pointer.to_uppercase(),pointer]}),
+        json!({"ids":[id]}),
+    ] {
+        for path in ["/entities/active", "/content/entities/active"] {
+            let (status, _, body) = send(
+                node.router(),
+                Request::post(path)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(selector.to_string()))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(String::from_utf8(body).unwrap(), format!("[{expected}]"));
+        }
+    }
+    let ids = vec![id.clone()];
+    let pointers = vec![pointer.to_uppercase(), pointer.clone()];
+    let columns = crate::queries::MaskedColumns {
+        content: true,
+        metadata: true,
+    };
+    for docs in [
+        crate::queries::active_entity_docs_by_ids(pool, &ids)
+            .await
+            .unwrap(),
+        crate::queries::masked_entity_docs_by_ids(pool, &ids, columns)
+            .await
+            .unwrap(),
+        crate::queries::masked_entity_docs_by_pointers(pool, &pointers, columns)
+            .await
+            .unwrap(),
+        crate::queries::active_entity_docs_by_prefix(pool, &pointer, 0, 10)
+            .await
+            .unwrap()
+            .entities,
+    ] {
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].json.as_ref(), expected.as_bytes());
+    }
+    let ordered =
+        crate::queries::active_entity_docs_with_ordered_metadata_by_pointers(pool, &pointers)
+            .await
+            .unwrap();
+    assert_eq!(ordered.len(), 1);
+    assert_eq!(ordered[0].id, id);
+    assert!(
+        std::str::from_utf8(&ordered[0].json)
+            .unwrap()
+            .ends_with(r#""metadata":{"z":1,"a":2,"nested":{"z":true,"a":null}}}"#)
+    );
+    // Stored order is authoritative here: already normalized rows are not repaired.
+    sqlx::query("UPDATE content.deployments SET entity_metadata=$2::json WHERE entity_id=$1")
+        .bind(&id)
+        .bind(r#"{"v":{"a":2,"z":1}}"#)
+        .execute(pool)
+        .await
+        .unwrap();
+    let ordered =
+        crate::queries::active_entity_docs_with_ordered_metadata_by_pointers(pool, &pointers)
+            .await
+            .unwrap();
+    assert!(
+        std::str::from_utf8(&ordered[0].json)
+            .unwrap()
+            .ends_with(r#""metadata":{"a":2,"z":1}}"#)
+    );
 }

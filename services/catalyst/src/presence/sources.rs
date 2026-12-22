@@ -1,225 +1,229 @@
-//! Where a pass reads. The old collector polled archipelago (`/peers`,
-//! `/islands`, `/hot-scenes`), comms (`/scene-participants?pointer=&realm_name=`,
-//! `/scene-participants?realm_name=<world>`) and the worlds server
-//! (`/live-data`) over HTTP with a client and retry ladder of its own. In v2
-//! all three are modules of this process, so [`Sources`] is answered by
-//! [`ModuleSources`] over their states: the same rows those routes serialize,
-//! without the hop, the JSON or the retries (a module call either answers or
-//! fails the pass, and the periodic job retries the pass). The tests answer
-//! it with a fake.
-
-use std::collections::HashMap;
+//! What one archive pass reads: the population view, once.
+//!
+//! Peers, scene occupancy and world membership all come from one retained
+//! [`Population`] state, so a pass never mixes two moments of the view even
+//! while the content lookup for the hot scenes awaits. Islands come from the
+//! snapshot the same statistics reader holds, read right after the view. The reader
+//! updates the view first, so the islands can be one update older than the view.
 use std::sync::Arc;
 
 use async_trait::async_trait;
 
 use super::model::{HotScene, Island, Peer};
-use crate::comms::archipelago;
-use crate::comms::archipelago::content::Scene;
-use crate::comms::archipelago::feed::IslandReport;
-use crate::comms::archipelago::peers::{PeerState, to_parcel};
-use crate::comms::gatekeeper;
-use crate::comms::gatekeeper::admission::handlers::{ParticipantsQuery, participants};
+use crate::comms::population::{Population, Realm, State, classify};
+use crate::comms::stats;
 
-/// The worlds presence map as `/live-data` serves it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LiveData {
-    pub total_users: i64,
-    pub per_world: Vec<(String, i64)>,
+/// The busiest scenes one pass keeps, as the `/hot-scenes` route does.
+const HOT_SCENE_LIMIT: usize = 100;
+
+/// One pass's reading of the view.
+#[derive(Debug, Clone, Default)]
+pub struct Observation {
+    /// The Genesis realm name the view classifies by: the label of the
+    /// snapshot's `scene_occupancy.realm`, so label and classification cannot differ.
+    pub realm: String,
+    /// The Genesis members, with their parcel and last position.
+    pub peers: Vec<Peer>,
+    pub islands: Vec<Island>,
+    /// The busiest scenes: Genesis parcels grouped by the scene deployed on them.
+    pub hot_scenes: Vec<HotScene>,
+    /// `(base-parcel pointer, scene name, wallets)` per hot scene: the wallets
+    /// standing on any parcel of the scene.
+    pub occupancy: Vec<(String, Option<String>, Vec<String>)>,
+    /// `(world, wallets)` per World with at least one member.
+    pub worlds: Vec<(String, Vec<String>)>,
 }
 
 #[async_trait]
 pub trait Sources: Send + Sync {
-    /// Archipelago's connected peers.
-    async fn peers(&self) -> anyhow::Result<Vec<Peer>>;
-    /// Archipelago's islands, each counting the members this replica knows.
-    async fn islands(&self) -> anyhow::Result<Vec<Island>>;
-    /// The Genesis scenes with peers on their parcels, busiest first.
-    async fn hot_scenes(&self) -> anyhow::Result<Vec<HotScene>>;
-    /// The wallets in the room of the Genesis scene at `pointer` in `realm`,
-    /// as reported (the collector lowercases and deduplicates them); `None`
-    /// when no scene is deployed there (the old 404, which skipped the
-    /// occupancy row).
-    async fn scene_participants(
-        &self,
-        realm: &str,
-        pointer: &str,
-    ) -> anyhow::Result<Option<Vec<String>>>;
-    /// The wallets in a world's room; `None` when the world is unknown.
-    async fn world_participants(&self, world: &str) -> anyhow::Result<Option<Vec<String>>>;
-    /// The worlds presence map; `None` when this node serves none.
-    async fn worlds_live_data(&self) -> anyhow::Result<Option<LiveData>>;
+    /// One consistent reading, or `None` while the view is
+    /// [`State::Unavailable`]: nothing is known then, and the pass records
+    /// nothing rather than a quiet realm.
+    async fn observe(&self) -> anyhow::Result<Option<Observation>>;
 }
 
-/// [`Sources`] over the in-process archipelago, comms and worlds states.
+/// [`Sources`] over the in-process statistics reader and its population view.
 pub struct ModuleSources {
-    pub archipelago: archipelago::AppState,
-    pub comms: gatekeeper::SharedState,
-    pub worlds: crate::worlds::core::SharedState,
+    pub statistics: Arc<stats::Reader>,
+    pub content: Arc<dyn stats::content::Source>,
+    pub content_url: String,
 }
 
 impl ModuleSources {
     pub fn new(
-        archipelago: archipelago::AppState,
-        comms: gatekeeper::SharedState,
-        worlds: crate::worlds::core::SharedState,
+        statistics: Arc<stats::Reader>,
+        content: Arc<dyn stats::content::Source>,
+        content_url: String,
     ) -> Arc<Self> {
         Arc::new(Self {
-            archipelago,
-            comms,
-            worlds,
+            statistics,
+            content,
+            content_url,
         })
-    }
-
-    async fn participants(&self, query: ParticipantsQuery) -> anyhow::Result<Option<Vec<String>>> {
-        match participants(&self.comms, query).await {
-            Ok(addresses) => Ok(Some(addresses)),
-            Err(e) if e.code == 404 => Ok(None),
-            Err(e) => anyhow::bail!("scene-participants answered {}: {}", e.code, e.message),
-        }
     }
 }
 
 #[async_trait]
 impl Sources for ModuleSources {
-    async fn peers(&self) -> anyhow::Result<Vec<Peer>> {
-        Ok(self
-            .archipelago
-            .peers
-            .peers_snapshot()
-            .iter()
-            .map(peer_of)
-            .collect())
+    async fn observe(&self) -> anyhow::Result<Option<Observation>> {
+        observe(&self.statistics, self.content.as_ref(), &self.content_url).await
     }
+}
 
-    async fn islands(&self) -> anyhow::Result<Vec<Island>> {
-        let known = self.archipelago.peers.peers_by_address();
-        Ok(self
-            .archipelago
-            .feed
-            .islands()
-            .iter()
-            .map(|i| island_of(i, &known))
-            .collect())
+/// Acquire the view and the island snapshot once, before content I/O; every
+/// projection uses these same retained states.
+pub async fn observe(
+    reader: &stats::Reader,
+    content: &dyn stats::content::Source,
+    url: &str,
+) -> anyhow::Result<Option<Observation>> {
+    let population = reader.population().read();
+    if population.state() == State::Unavailable {
+        return Ok(None);
     }
-
-    async fn hot_scenes(&self) -> anyhow::Result<Vec<HotScene>> {
-        let peers = self.archipelago.peers.peers_snapshot();
-        let per_tile = peers_per_tile(&peers);
-        let tiles: Vec<String> = per_tile.keys().cloned().collect();
-        let scenes = self
-            .archipelago
-            .content
-            .fetch_scenes(&tiles)
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "hot-scenes: the scene lookup for {} occupied tiles failed",
-                    tiles.len()
-                )
-            })?;
-        Ok(hot_scenes_of(&per_tile, scenes))
-    }
-
-    async fn scene_participants(
-        &self,
-        realm: &str,
-        pointer: &str,
-    ) -> anyhow::Result<Option<Vec<String>>> {
-        self.participants(ParticipantsQuery {
-            pointer: Some(pointer.to_string()),
-            realm_name: Some(realm.to_string()),
-            room: None,
-        })
+    let snapshot = reader.snapshot();
+    let mut tiles: Vec<(String, usize)> = population
+        .parcel_counts(&Realm::Genesis)
+        .into_iter()
+        .map(|((x, y), count)| (format!("{x},{y}"), count))
+        .collect();
+    tiles.sort_unstable();
+    let documents = stats::content::tile_documents(content, &tiles)
         .await
-    }
-
-    async fn world_participants(&self, world: &str) -> anyhow::Result<Option<Vec<String>>> {
-        self.participants(ParticipantsQuery {
-            pointer: None,
-            realm_name: Some(world.to_string()),
-            room: None,
-        })
-        .await
-    }
-
-    async fn worlds_live_data(&self) -> anyhow::Result<Option<LiveData>> {
-        let per_world = self.worlds.presence.world_counts();
-        let total_users = per_world.iter().map(|(_, n)| n).sum();
-        Ok(Some(LiveData {
-            total_users,
-            per_world,
-        }))
-    }
-}
-
-/// The `/peers` row: `parcel` from the heartbeat position, `lastPing` in ms.
-pub fn peer_of(p: &PeerState) -> Peer {
-    let [px, py, pz] = p.position;
-    let [x, y] = to_parcel(px, pz);
-    Peer {
-        address: p.address.clone(),
-        parcel_x: Some(x),
-        parcel_y: Some(y),
-        position_x: Some(px as f64),
-        position_y: Some(py as f64),
-        position_z: Some(pz as f64),
-        last_ping: Some(p.last_heartbeat.timestamp_millis()),
-    }
-}
-
-/// The `/islands` row: a member this replica never heard a heartbeat from is
-/// left out of the count, as the route leaves it out of the list.
-pub fn island_of(i: &IslandReport, known: &HashMap<String, PeerState>) -> Island {
-    Island {
-        island_id: i.id.clone(),
-        peer_count: i.peers.iter().filter(|a| known.contains_key(*a)).count() as i32,
-        max_peers: Some(i.max_peers as i32),
-        center_x: Some(i.center[0] as f64),
-        center_y: Some(i.center[1] as f64),
-        center_z: Some(i.center[2] as f64),
-        radius: Some(i.radius as f64),
-    }
-}
-
-/// Peers per parcel `x,y`, from the heartbeat positions.
-pub fn peers_per_tile(peers: &[PeerState]) -> HashMap<String, u32> {
-    let mut per_tile: HashMap<String, u32> = HashMap::new();
-    for p in peers {
-        let [px, _py, pz] = p.position;
-        let [x, y] = to_parcel(px, pz);
-        *per_tile.entry(format!("{x},{y}")).or_insert(0) += 1;
-    }
-    per_tile
-}
-
-pub const HOT_SCENES_LIMIT: usize = 100;
-
-/// The `/hot-scenes` rows: each scene's headcount is the sum over its
-/// parcels, busiest first, at most [`HOT_SCENES_LIMIT`].
-pub fn hot_scenes_of(per_tile: &HashMap<String, u32>, scenes: Vec<Scene>) -> Vec<HotScene> {
-    let mut hot: Vec<(u32, HotScene)> = scenes
+        .map_err(|_| anyhow::anyhow!("archive active content query failed"))?;
+    let projected = stats::content::project_scenes(&documents, &tiles, url)
+        .map_err(|_| anyhow::anyhow!("archive hot scene projection failed"))?;
+    // The scene's users are the wallets on its distinct parcels: a parcel a
+    // malformed scene lists twice holds its users once. (The projection's own
+    // total, which the `/hot-scenes` route serves, counts a repeated parcel twice,
+    // so the archive ranks and cuts on this count, not on that one.)
+    let mut ranked: Vec<_> = projected
         .into_iter()
         .map(|scene| {
-            let users: u32 = scene
+            let parcels: Vec<(i32, i32)> = scene
                 .parcels
                 .iter()
-                .map(|tile| per_tile.get(tile).copied().unwrap_or(0))
-                .sum();
-            let row = HotScene {
-                scene_id: scene.id,
-                name: scene.name,
-                base_x: Some(scene.base[0]),
-                base_y: Some(scene.base[1]),
-                users_count: Some(users as i32),
-                parcel_count: scene.parcels.len() as i32,
-                creator: scene.creator,
-                description: scene.description,
-            };
-            (users, row)
+                .filter_map(|parcel| Some((integer(*parcel.first()?)?, integer(*parcel.get(1)?)?)))
+                .collect();
+            let wallets = population.wallets_in(&Realm::Genesis, &parcels);
+            (scene, wallets)
         })
         .collect();
-    hot.sort_by_key(|(users, _)| std::cmp::Reverse(*users));
-    hot.truncate(HOT_SCENES_LIMIT);
-    hot.into_iter().map(|(_, row)| row).collect()
+    ranked.sort_by_key(|(_, wallets)| std::cmp::Reverse(wallets.len()));
+    ranked.truncate(HOT_SCENE_LIMIT);
+    let mut hot_scenes = Vec::with_capacity(ranked.len());
+    let mut occupancy = Vec::with_capacity(ranked.len());
+    for (scene, wallets) in ranked {
+        let users_in_scene = wallets.len();
+        let hot_scene = HotScene {
+            scene_id: scene
+                .id
+                .and_then(crate::content::OrderedJson::as_str)
+                .ok_or_else(|| anyhow::anyhow!("archive scene id is not a string"))?
+                .to_owned(),
+            name: scene
+                .name
+                .and_then(crate::content::OrderedJson::as_str)
+                .map(str::to_owned),
+            base_x: scene.base_coords.first().copied().and_then(integer),
+            base_y: scene.base_coords.get(1).copied().and_then(integer),
+            users_count: Some(i32::try_from(users_in_scene)?),
+            parcel_count: i32::try_from(scene.parcels.len())?,
+            creator: scene
+                .creator
+                .and_then(crate::content::OrderedJson::as_str)
+                .map(str::to_owned),
+            description: scene
+                .description
+                .and_then(crate::content::OrderedJson::as_str)
+                .map(str::to_owned),
+        };
+        if let Some(pointer) = super::model::hot_scene_pointer(&hot_scene) {
+            occupancy.push((pointer, hot_scene.name.clone(), wallets));
+        }
+        hot_scenes.push(hot_scene);
+    }
+    let listed = stats::render::genesis_peers(population.members(), population.genesis_realm());
+    let roster = stats::render::Roster {
+        islands: stats::render::islands_of_listed(&snapshot.islands, &listed),
+        peers: listed,
+    };
+    Ok(Some(Observation {
+        realm: population.genesis_realm().to_string(),
+        peers: peers(&population),
+        // The islands that hold a placed Genesis member, the rule `/islands` applies. The
+        // roster is read from the same population state as `peers` and only the topology
+        // from the snapshot; `/islands` reads both from one retained snapshot, so the two can
+        // differ briefly around an update.
+        islands: stats::render::public_islands(&roster)
+            .into_iter()
+            .map(|island| {
+                Ok(Island {
+                    island_id: island.id,
+                    peer_count: i32::try_from(island.peers.len())?,
+                    max_peers: Some(i32::try_from(island.max_peers)?),
+                    center_x: island.center[0].is_finite().then_some(island.center[0]),
+                    center_y: island.center[1].is_finite().then_some(island.center[1]),
+                    center_z: island.center[2].is_finite().then_some(island.center[2]),
+                    radius: island.radius.is_finite().then_some(island.radius),
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?,
+        hot_scenes,
+        occupancy,
+        worlds: worlds(&population),
+    }))
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "range-checked against i32 just before the cast"
+)]
+fn integer(value: f64) -> Option<i32> {
+    (value.is_finite() && value >= f64::from(i32::MIN) && value <= f64::from(i32::MAX))
+        .then_some(value as i32)
+}
+
+/// The members standing in the Genesis realm, by wallet.
+fn peers(population: &Population) -> Vec<Peer> {
+    let genesis = population.genesis_realm();
+    let mut peers: Vec<Peer> = population
+        .members()
+        .filter(|member| {
+            member.realm.as_deref().and_then(|r| classify(r, genesis)) == Some(Realm::Genesis)
+        })
+        .map(|member| Peer {
+            address: member.wallet.to_string(),
+            parcel_x: member.parcel.map(|p| p.0),
+            parcel_y: member.parcel.map(|p| p.1),
+            position_x: member.position[0].is_finite().then_some(member.position[0]),
+            position_y: member.position[1].is_finite().then_some(member.position[1]),
+            position_z: member.position[2].is_finite().then_some(member.position[2]),
+            last_ping: Some(member.updated_ms),
+        })
+        .collect();
+    peers.sort_unstable_by(|a, b| a.address.cmp(&b.address));
+    peers
+}
+
+/// The members of each World, by World name then wallet.
+fn worlds(population: &Population) -> Vec<(String, Vec<String>)> {
+    let genesis = population.genesis_realm();
+    let mut by_world: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for member in population.members() {
+        if let Some(Realm::World(name)) = member.realm.as_deref().and_then(|r| classify(r, genesis))
+        {
+            by_world
+                .entry(name)
+                .or_default()
+                .push(member.wallet.to_string());
+        }
+    }
+    by_world
+        .into_iter()
+        .map(|(name, mut wallets)| {
+            wallets.sort_unstable();
+            (name, wallets)
+        })
+        .collect()
 }

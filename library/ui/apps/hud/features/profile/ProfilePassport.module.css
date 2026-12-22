@@ -1,0 +1,720 @@
+/* Every length here is a pixel of the 1920x1080 canvas.
+   Layout: the avatar (or the selected badge) down the whole left
+   side, and on the right the name, the tab row and the scrolling sections. */
+/* the passport's backdrop: the passport scrim colour, unblurred */
+.scrim.scrim {
+  background: none;
+  backdrop-filter: none;
+}
+/* Drawn apart from the scrim's box, so the popup layer can open it over the engine's avatar
+   (`--popup-hole`, see lib/engineWindow) while the panel in it keeps the pointer there. */
+.scrim.scrim::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--passport-scrim);
+  clip-path: var(--popup-hole, none);
+}
+.panel {
+  --passport-width: 1650px;
+  --passport-column: 514px;
+  /* two pixels of the screen, whatever the HUD's scale */
+  --passport-overlap: calc(2px / var(--ui-scale, 1));
+  /* the backdrop does not drift: a fixed gradient. The bridge scene draws the part under the avatar
+     column from these (react-web/scripts/passport-backgrounds.mjs): run it again when they change. */
+  --passport-bg: linear-gradient(173deg, #2f043f 9%, #330444 34%, #3e0b63 54%, #47096e 60%, #b22d5b 77%);
+  position: relative;
+  isolation: isolate;
+  width: min(var(--passport-width), 100%);
+  height: min(928px, 100%);
+  display: flex;
+  border-radius: var(--r-xl);
+  overflow: hidden;
+  background: var(--passport-bg);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6);
+  font-size: 16px;
+  color: var(--text);
+}
+.panel[data-tab='photos'] {
+  --passport-bg: linear-gradient(192deg, #2f043f 14%, #3a0858 34%, #4b087d 55%, #b22d5b 79%);
+}
+.panel[data-tab='creations'] {
+  --passport-bg:
+    radial-gradient(ellipse 56% 62% at 100% 66%, #b22d5b 0%, #b22d5b 22%, rgba(178, 45, 91, 0) 100%),
+    linear-gradient(180deg, #3b055c 0%, #330444 48%, #3e0c65 100%);
+}
+/* The engine draws the avatar under the column (PassportAvatar). */
+.panel[data-live-avatar] {
+  background: none;
+}
+.panel[data-live-avatar]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--passport-bg);
+  /* It starts a little inside the column. The engine's picture ends on a whole pixel and the world is drawn
+     right after it, so a background that began at the column's edge would let the world show through the
+     pixel it only half covers there. */
+  clip-path: inset(0 0 0 calc(var(--passport-column) - var(--passport-overlap)));
+}
+.avatarCol {
+  position: relative;
+  flex: 0 0 var(--passport-column);
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 118px 40px 68px;
+}
+.avatarPending {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin: -35px 0 0 -35px;
+}
+/* Full-body avatar snapshot (catalyst body image). */
+.avatarImg {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  object-position: bottom;
+}
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* --- header --------------------------------------------------------------- */
+.head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 30px 36px 0 0;
+  /* Fixed: the name, the wallet and the mutual friends rows, 6px apart (40 + 6 + 27 + 6 + 28), so a passport
+     without the last (your own, or no friend in common) keeps its tabs where the others have them. */
+  height: 137px;
+}
+.nameRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+}
+.nameMarks {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.nameMarks > .tag {
+  margin-left: 4px;
+}
+.name {
+  font-size: var(--type-24);
+  font-weight: var(--fw-semibold);
+  line-height: 1;
+  /* The player's name colour (claimed custom colour or the derived hue), set per profile. */
+  color: var(--name-color);
+}
+.tag {
+  font-size: var(--type-24);
+  font-weight: var(--fw-regular);
+  line-height: 1;
+  color: var(--white-30);
+}
+.addrRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 27px;
+  margin-top: 6px;
+}
+.addr {
+  font-size: var(--type-16);
+  font-weight: var(--fw-regular);
+  color: var(--text);
+}
+.copy {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--ink-6);
+  cursor: pointer;
+}
+.copy:hover,
+.copy:focus-visible {
+  background: var(--white-3);
+}
+/* The address's plate is lilac under the pointer and dark while pressed. */
+.copyAddress:hover,
+.copyAddress:focus-visible {
+  background: color-mix(in srgb, var(--dcl-rarities-legendary-light) 10%, transparent);
+}
+.copyAddress:active {
+  background: var(--dcl-transparencies-black-20);
+}
+/* The copied notice, the shared toast, beside its button on one line. The toast fades in by itself; this fades it
+   out after its time, and the end of this transition is what takes the notice away. */
+.copied {
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 50%;
+  z-index: 1;
+  width: max-content;
+  white-space: nowrap;
+  transform: translateY(-50%);
+  pointer-events: none;
+  transition: opacity var(--dur-fast) ease-in;
+}
+.copied[data-leaving] {
+  opacity: 0;
+}
+/* The pencil beside the name: the shared 40px square button, 16px after the copy button with the row's gap. */
+.nameBtn {
+  flex: none;
+  margin-left: 10px;
+}
+/* The name colour button and GET A NAME, 10px after the pencil with the row's gap; the colour popup opens from
+   its button's left edge. */
+.nameColor {
+  display: inline-flex;
+  margin-left: 4px;
+}
+.getName {
+  margin-left: 4px;
+}
+/* An official wallet's mark: the logo alone, the size of the verified mark beside it. */
+.official {
+  display: inline-flex;
+  flex: none;
+  margin: 0 2px;
+}
+/* The friends row: how many friends the player has, then the faces and the count of those you share. */
+.friendsRow {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 28px;
+  margin-top: 6px;
+}
+.friendCount {
+  color: var(--pearl);
+  font-size: var(--type-16);
+  white-space: nowrap;
+}
+.friendCountNumber {
+  font-weight: var(--fw-semibold);
+}
+
+.headActions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+/* Call, Chat, Jump to Location and the menu: the shared square control, level with the friendship button. */
+.headIconBtn {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-md);
+  background: var(--black-60);
+}
+.headIconBtn:hover:not(:disabled),
+.headIconBtn[aria-expanded='true'] {
+  background: var(--white-3);
+}
+.headIconBtn:active:not(:disabled) {
+  background: var(--black-60);
+}
+/* Close: the shared close button, set apart from the actions. */
+.close {
+  flex: none;
+  margin-left: 10px;
+}
+/* --- tabs ----------------------------------------------------------------- */
+/* The shared underline strip, sized for the passport: 16px labels, 4px each side of them and 50px
+   apart, centred on the 46px strip, over a 1px hairline, the selected one over a 4px brand bar. */
+.tabs.tabs {
+  flex: none;
+  margin: 20px 36px 0 0;
+  height: 46px;
+  gap: 50px;
+  align-items: stretch;
+  border-bottom: 1px solid var(--dcl-transparencies-white-40);
+}
+.tabs.tabs [role='tab'] {
+  justify-content: center;
+  padding: 0 4px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--dcl-text-secondary);
+}
+/* The shared strip's rules sit in a cascade layer, so the dimmed colour above would hold on hover. */
+.tabs.tabs [role='tab']:hover:not(:disabled),
+.tabs.tabs [role='tab'][aria-selected='true'] {
+  color: var(--text);
+}
+.tabs.tabs [role='tab']::after {
+  bottom: -1px;
+  height: 4px;
+}
+
+/* --- sections ------------------------------------------------------------- */
+/* The sections scroll under the tab row; their own bar is hidden and the dark 12px
+   capsule (ScrollThumb) is drawn in the margin right of the cards, 8px from the panel's edge. */
+.scrollWrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin-top: 20px;
+  display: flex;
+}
+.content {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 0 36px 37px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.content::-webkit-scrollbar {
+  display: none;
+}
+.thumb {
+  right: 8px;
+  bottom: 37px;
+}
+/* The Photos tab: its grid scrolls by itself and runs to the panel's bottom edge, which clips it. */
+.contentToEdge {
+  padding-bottom: 0;
+}
+
+.card {
+  position: relative;
+  flex: none;
+  background: var(--black-40);
+  border-radius: var(--r-xl);
+  padding: 30px 40px;
+}
+/* An empty tab's card takes the whole section area. */
+.cardFill {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+/* About and Links: the title in a 36px row, the pencil at its right edge, 10px over the
+   intro and, for Links (32px under the fields), 16px over the buttons. */
+.cardHead {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  margin-bottom: 10px;
+}
+.cardHead:not(:first-child) {
+  margin-top: 32px;
+  margin-bottom: 16px;
+}
+/* The section's own edit affordance, the shared 40px square button, at the right edge of its title's row and
+   centred on it. */
+.cardEdit {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  margin-block: auto;
+}
+.cardTitle {
+  margin: 0 0 16px;
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
+  line-height: 20px;
+  text-transform: uppercase;
+  color: var(--text);
+}
+.cardHead .cardTitle {
+  margin-bottom: 0;
+}
+.cardTitle:not(:first-child) {
+  margin-top: 30px;
+}
+
+/* A Creations category: its title in a 36px row with VIEW ALL at the right edge, 30px over its cards. */
+.creationsHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 36px;
+  margin-bottom: 30px;
+}
+.creationsHead .cardTitle {
+  margin: 0;
+}
+/* A category in full: Back, then the title, 10px apart at the left. */
+.creationsBack {
+  justify-content: flex-start;
+  height: 40px;
+}
+/* A card of a paged row: six fill the card's 1020px, 24px apart. */
+.creationSlot {
+  width: 150px;
+}
+/* Equipped Items: the title in the same 36px row, 30px over the grid. */
+.equippedCard > .cardTitle {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  margin-bottom: 30px;
+}
+/* --- Badges tab: the category pills, then a heading over each category's cards --- */
+/* The tab's one card reaches the end of the panel, however few badges it holds. */
+.cardGrow {
+  flex: 1 0 auto;
+}
+.badgePills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 47px;
+}
+.badgeGroup + .badgeGroup {
+  margin-top: 47px;
+}
+.badgeGroupTitle {
+  margin: 0 0 20px;
+  padding-bottom: 4px;
+  border-bottom: 1.5px solid var(--passport-rule);
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
+  line-height: 20px;
+  text-transform: uppercase;
+}
+/* "No badges achieved.", in the middle of the card. */
+.badgesNone {
+  margin: 0;
+  font-size: var(--type-20);
+  color: var(--ink-7);
+}
+/* --- 150x214 cards, 6 per row (minmax(0, 1fr): see .equippedRow) --- */
+.badgeGrid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 24px;
+}
+.badgeCard {
+  height: 214px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 16px 12px 0;
+  min-width: 0;
+  background: var(--black-40);
+  border: none;
+  border-radius: 12px;
+  color: var(--text);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+.badgeCard:hover {
+  background: var(--passport-film);
+}
+.badgeCard .badge {
+  flex: none;
+  width: 80px;
+  height: 80px;
+  border-radius: 0;
+  background: none;
+}
+.badgeCard .badge img {
+  object-fit: contain;
+}
+.badgeName {
+  margin-top: 12px;
+  font-size: var(--type-14);
+  font-weight: var(--fw-semibold);
+  line-height: 17px;
+  min-height: 34px;
+  display: flex;
+  align-items: flex-start;
+}
+/* The card's last 50px: the unlock month, or on your own passport the bar toward the next tier. */
+.badgeFoot {
+  width: 100%;
+  margin-top: auto;
+  height: 50px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: var(--type-13);
+  color: var(--ink-7);
+}
+.badgeNextTier {
+  font-size: var(--type-12);
+  line-height: 15px;
+}
+/* The green mark on your own badge whose every tier is reached: small on the card, larger under the tiers. */
+.badgeAchieved,
+.badgeTopTier {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  background: var(--passport-achieved);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+  text-transform: uppercase;
+}
+.badgeAchieved {
+  gap: 3px;
+  height: 14px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: var(--type-9);
+}
+.badgeTopTier {
+  align-self: flex-start;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  border-radius: var(--r-sm);
+  font-size: var(--type-14);
+}
+.badgeLocked img,
+.badgeLocked canvas,
+.badgeLocked .badgePlaceholder {
+  filter: grayscale(1) brightness(0.35);
+  opacity: 0.5;
+}
+/* The shared progress bar, sized: 80px on a card, a 340px track before its count in the detail. */
+.badgeBarCard {
+  width: 80px;
+}
+.badgeBarDetail {
+  max-width: 380px;
+}
+/* --- the selected badge, in the avatar column: the picture over its name, date and requirement --- */
+.badgeDetail {
+  position: absolute;
+  /* 40px from the column's sides: 6px of it inside the scroller, so a picked tier's ring is not cut. */
+  inset: 153px 34px 30px;
+  padding: 0 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+}
+.badgeDetailName {
+  margin: 30px 0 0;
+  font-size: var(--type-24);
+  font-weight: var(--fw-semibold);
+  line-height: 30px;
+}
+.badgeDetailDate {
+  font-size: var(--type-16);
+  line-height: 20px;
+  color: var(--ink-7);
+}
+.badgeDetailDesc {
+  margin: 0;
+  font-size: var(--type-18);
+  line-height: 24px;
+}
+.tierRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 26px 0;
+}
+.tierBtn {
+  width: 50px;
+  height: 50px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-md);
+  background: var(--passport-card-light);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tierBtn:hover {
+  background: var(--passport-film);
+}
+/* The selected card, ringed in orange at its edge; the selected tier's ring stands off its plate. */
+.badgeCard.picked {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.tierBtn.picked {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.badgeNext {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--type-16);
+}
+.badgeNextLabel {
+  color: var(--ink-7);
+}
+.badgeNextLabel span {
+  color: var(--white);
+}
+.badgeNextDesc {
+  color: var(--text);
+}
+.badge {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.badge img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.badgePlaceholder {
+  width: 60%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.15);
+}
+/* Size modifiers for .badge; after it so they win the cascade. */
+.badgeSm {
+  width: 34px;
+  height: 34px;
+  border-radius: 0;
+  background: none;
+}
+.badgeSm img {
+  object-fit: contain;
+}
+.badgeHero {
+  flex: none;
+  align-self: center;
+  width: 400px;
+  max-width: 100%;
+  height: 400px;
+  border-radius: 0;
+  background: none;
+}
+.badgeHero img {
+  object-fit: contain;
+}
+/* The lit 3D badge (BadgeModel): square, filling the hero. */
+.badgeHero canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.badgeHero canvas[hidden] {
+  display: none;
+}
+
+/* minmax(0, 1fr): a plain 1fr track's min size is the item's min-content, and the card's
+   nowrap name would stretch its column (uneven tiles, horizontal overflow) — clamping to 0
+   keeps all 6 columns equal and lets the name ellipsize instead. */
+.equippedRow {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 26px 24px;
+}
+.about {
+  margin: 0;
+  font-size: var(--type-16);
+  line-height: 20px;
+  color: var(--white);
+}
+.about:empty {
+  display: none;
+}
+/* "No description yet" and "No links yet", where the owner has written none. */
+.aboutNone {
+  color: var(--ink-7);
+}
+/* Four fixed columns 16px apart, which the editor's grid of inputs keeps; each field is 50px high at least,
+   its label and value in the middle. */
+.infoGrid {
+  display: grid;
+  grid-template-columns: repeat(4, 240px);
+  gap: 16px;
+  margin-top: 32px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 50px;
+}
+.fieldLabel {
+  display: flex;
+  align-items: center;
+  min-height: 20px;
+  font-size: var(--type-14);
+  font-weight: var(--fw-semibold);
+  text-transform: uppercase;
+  color: var(--ink-7);
+}
+.fieldLabel svg {
+  flex: none;
+}
+.fieldValue {
+  font-size: var(--type-16);
+  font-weight: var(--fw-regular);
+  overflow-wrap: anywhere;
+  color: var(--white);
+}
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+/* A link's button: the shared outlined button, no wider than the card. */
+.link {
+  max-width: 100%;
+}
+
+/* An empty Photos or Creations tab: the shared empty state in the middle of the card, its second line on one
+   line of the card's width. */
+.empty {
+  --es-pad: 0 20px;
+}
+.empty > p + p {
+  max-width: none;
+}
+/* The header's options menu (⋯): Gift and Invite, then Report and Block, dropped below the button. */
+.menuWrap {
+  position: relative;
+}
+.menu {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: 4px;
+  z-index: 1;
+}

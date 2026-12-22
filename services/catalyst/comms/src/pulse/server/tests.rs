@@ -1,4 +1,12 @@
+#![allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
 use super::*;
+use crate::pulse::hardening::WriterStep;
+use alloy::signers::local::PrivateKeySigner;
 
 #[test]
 fn connection_limiter_precedes_admission_and_rolls_back_refused_pre_auth() {
@@ -12,15 +20,15 @@ fn connection_limiter_precedes_admission_and_rolls_back_refused_pre_auth() {
     assert!(!srv.peers.contains_key(&4096));
     srv.ip_limiter_options.whitelist =
         crate::pulse::hardening::IpWhitelist::parse("192.0.2.1").unwrap();
-    srv.pre_auth_enet = PreAuthAdmission::new(1, 1);
-    srv.pre_auth_enet.try_admit(1, "192.0.2.1");
+    srv.pre_auth = PreAuthAdmission::new(1, 1);
+    srv.pre_auth.try_admit(1, "192.0.2.1");
     assert_eq!(
         srv.connect_pending(2, "192.0.2.1".into(), 0),
         Err(DisconnectReason::PreAuthIpLimitExhausted)
     );
     srv.ip_limiter_options.whitelist = crate::pulse::hardening::IpWhitelist::new();
     srv.ip_limiter.release(1);
-    srv.pre_auth_enet.release_on_disconnect(1);
+    srv.pre_auth.release_on_disconnect(1);
     assert_eq!(srv.connect_pending(3, "192.0.2.1".into(), 0), Ok(()));
 }
 
@@ -110,6 +118,97 @@ fn authed(srv: &mut PulseServer, peer: u32, wallet: &str) {
     srv.board.set_active(peer);
 }
 
+#[tokio::test(start_paused = true)]
+async fn world_avatar_admission_excludes_guest_and_removes_expired_views() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct Policy {
+        unavailable: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl AvatarAuthority for Policy {
+        async fn admit(&self, _: &str, wallet: &str, _: &str) -> AvatarAdmissionVerdict {
+            if self.unavailable.load(Ordering::SeqCst) {
+                AvatarAdmissionVerdict::Unavailable
+            } else if wallet == "guest" {
+                AvatarAdmissionVerdict::Denied
+            } else {
+                AvatarAdmissionVerdict::Allowed(Duration::from_secs(10))
+            }
+        }
+    }
+
+    let policy = Arc::new(Policy::default());
+    let mut server = PulseServer::new().with_avatar_authority(policy.clone());
+    let now = 100;
+    let teleport = client_msg(client_message::Message::Teleport(teleport_request(
+        0,
+        "invitation-only",
+    )));
+    authed(&mut server, 0, "guest");
+    server.request_avatar_placement(
+        0,
+        now,
+        Placement::Initial(Box::new(PlayerInitialState {
+            state: Some(valid_state(0)),
+            realm: "invitation-only".into(),
+            ..Default::default()
+        })),
+    );
+    assert!(server.board.try_read(0).is_none());
+    for (peer, wallet) in [(1, "invited-a"), (2, "invited-b")] {
+        authed(&mut server, peer, wallet);
+        assert_eq!(
+            server.dispatch(peer, channel::RELIABLE, &teleport, 0, now),
+            Action::Applied
+        );
+        assert!(server.board.try_read(peer).is_none());
+    }
+    for _ in 0..3 {
+        if let Some(update) = server.avatar_admissions.as_mut().unwrap().completed().await {
+            server.apply_avatar_update(update, now);
+        }
+    }
+    assert_eq!(
+        server.dispatch(0, channel::RELIABLE, &teleport, 0, now),
+        Action::Applied
+    );
+    assert!(server.board.try_read(0).is_none());
+    let out = server.simulate(now + 50);
+    assert!(out.iter().all(|m| m.target != 0));
+    assert!(out.iter().any(|m| m.target == 1
+        && matches!(&m.message.message,
+        Some(server_message::Message::PlayerJoined(j)) if j.user_id == "invited-b")));
+    assert!(out.iter().all(|m| !matches!(&m.message.message,
+        Some(server_message::Message::PlayerJoined(j)) if j.user_id == "guest")));
+
+    policy.unavailable.store(true, Ordering::SeqCst);
+    tokio::time::advance(Duration::from_secs(9)).await;
+    let admissions = server.avatar_admissions.as_mut().unwrap();
+    let instant = tokio::time::Instant::now();
+    assert!(admissions.expire(instant).is_empty());
+    admissions.schedule(instant);
+    for _ in 0..3 {
+        assert!(admissions.completed().await.is_none());
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for peer in admissions.expire(tokio::time::Instant::now()) {
+        server.suspend_avatar(peer);
+    }
+    assert!(server.board.try_read(1).is_none());
+    assert!(server.board.try_read(2).is_none());
+    assert!(server.avatar_departures.iter().any(|m| m.target == 1
+        && matches!(&m.message.message,
+        Some(server_message::Message::PlayerLeft(left)) if left.subject_id == 2)));
+    assert!(server.simulate(now + 10_200).iter().all(|m| !matches!(
+        &m.message.message,
+        Some(server_message::Message::PlayerJoined(_))
+    )));
+}
+
 #[test]
 fn gameplay_from_unauthenticated_peer_is_ignored() {
     let mut srv = PulseServer::new();
@@ -117,6 +216,7 @@ fn gameplay_from_unauthenticated_peer_is_ignored() {
         .insert(7, PeerState::new(PeerConnectionState::PendingAuth, 0));
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(PlayerState::default()),
+        sample_ms: None,
     }));
     assert_eq!(
         srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &bytes, 0, 0),
@@ -156,6 +256,7 @@ fn early_reserved_and_oversized_application_rejection_is_terminal_for_queued_gam
         authed(&mut srv, 7, "wallet");
         let input = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(valid_state(5)),
+            sample_ms: None,
         }));
         assert_eq!(srv.dispatch(7, 1, &input, 0, 100), Action::Applied);
         let before = srv.board.try_read(7).unwrap().clone();
@@ -172,6 +273,7 @@ fn early_reserved_and_oversized_application_rejection_is_terminal_for_queued_gam
         );
         let queued = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(valid_state(6)),
+            sample_ms: None,
         }));
         assert_eq!(srv.dispatch(7, 1, &queued, 0, 300), Action::Ignore);
         let teleport = client_msg(client_message::Message::Teleport(teleport_request(
@@ -191,6 +293,7 @@ fn authenticated_input_publishes_snapshot_with_real_sequence() {
     assert_eq!(srv.board.last_seq(7), crate::pulse::snapshot::NO_SEQ);
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(valid_state(5)),
+        sample_ms: None,
     }));
     assert_eq!(
         srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &bytes, 0, 100),
@@ -205,6 +308,7 @@ fn authenticated_input_publishes_snapshot_with_real_sequence() {
 
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(valid_state(6)),
+        sample_ms: None,
     }));
     srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &bytes, 0, 150);
     assert_eq!(srv.board.last_seq(7), 1);
@@ -435,24 +539,32 @@ async fn signed_handshake_request() -> (Vec<u8>, String, i64) {
 }
 
 async fn signed_handshake_request_with_expiration(expiration: &str) -> (Vec<u8>, String, i64) {
-    use crate::auth::{AuthLink, AuthLinkType};
-    use crate::pulse::handshake::build_signed_fetch_payload;
-    use alloy::signers::{Signer, local::PrivateKeySigner};
-
     let root: PrivateKeySigner = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
         .parse()
         .unwrap();
-    let root_addr = format!("{:#x}", root.address());
     let ephemeral: PrivateKeySigner =
         "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
             .parse()
             .unwrap();
+    signed_handshake_with_keys(expiration, 1_700_000_000_000, &root, &ephemeral).await
+}
+
+async fn signed_handshake_with_keys(
+    expiration: &str,
+    now_ms: i64,
+    root: &PrivateKeySigner,
+    ephemeral: &PrivateKeySigner,
+) -> (Vec<u8>, String, i64) {
+    use crate::auth::{AuthLink, AuthLinkType};
+    use crate::pulse::handshake::build_signed_fetch_payload;
+    use alloy::signers::Signer;
+
+    let root_addr = format!("{:#x}", root.address());
     let eph_addr = format!("{:#x}", ephemeral.address());
 
-    let ts = "1700000000000";
-    let now_ms: i64 = ts.parse().unwrap();
+    let ts = now_ms.to_string();
     let metadata = "{\"signer\":\"dcl:explorer\"}";
-    let connect_payload = build_signed_fetch_payload("connect", "/", ts, metadata);
+    let connect_payload = build_signed_fetch_payload("connect", "/", &ts, metadata);
 
     let eph_payload =
         format!("Decentraland Login\nEphemeral address: {eph_addr}\nExpiration: {expiration}");
@@ -492,10 +604,7 @@ async fn signed_handshake_request_with_expiration(expiration: &str) -> (Vec<u8>,
             serde_json::Value::String(serde_json::to_string(link).unwrap()),
         );
     }
-    map.insert(
-        "x-identity-timestamp".into(),
-        serde_json::Value::String(ts.into()),
-    );
+    map.insert("x-identity-timestamp".into(), serde_json::Value::String(ts));
     map.insert(
         "x-identity-metadata".into(),
         serde_json::Value::String(metadata.into()),
@@ -606,6 +715,7 @@ fn input_with_out_of_range_code_is_rejected() {
     state.rotation_y = 128;
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(state),
+        sample_ms: None,
     }));
     assert_eq!(
         srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &bytes, 0, 100),
@@ -991,7 +1101,72 @@ async fn duplicate_committed_handshake_replies_without_reapplying_admission() {
 }
 
 #[tokio::test]
-async fn future_dated_signature_is_consumed_before_reply_and_across_restart() {
+async fn handshake_signed_ahead_of_the_server_clock_is_admitted_once_inside_the_window() {
+    let (bytes, wallet, timestamp) = signed_handshake_request().await;
+    let skew = crate::pulse::handshake::MAX_TIMESTAMP_SKEW_MS;
+    let mut srv = PulseServer::with_config(4, 2, &[50], false);
+    for peer in 1..=4 {
+        srv.peers
+            .insert(peer, PeerState::new(PeerConnectionState::PendingAuth, 0));
+    }
+    // More than the window ahead: refused with a retryable reply, before any replay state.
+    match srv.dispatch(1, channel::RELIABLE, &bytes, timestamp - skew - 1, 0) {
+        Action::Reply(ServerMessage {
+            message: Some(server_message::Message::Handshake(h)),
+        }) => assert!(!h.success),
+        other => panic!("a handshake signed beyond the window should be refused, got {other:?}"),
+    }
+    assert_eq!(
+        srv.peers[&1].connection_state,
+        PeerConnectionState::PendingAuth
+    );
+    // A client clock 310 ms fast, as measured against a deployed Pulse.
+    match srv.dispatch(2, channel::RELIABLE, &bytes, timestamp - 310, 0) {
+        Action::Authenticated { wallet: w, .. } => assert_eq!(w, wallet),
+        other => panic!("a handshake signed 310 ms ahead should authenticate, got {other:?}"),
+    }
+    // The bytes stay used for the rest of their window.
+    for (peer, now_ms) in [(3, timestamp), (4, timestamp + skew)] {
+        assert!(matches!(
+            srv.dispatch(peer, channel::RELIABLE, &bytes, now_ms, 0),
+            Action::Reject {
+                reason: DisconnectReason::HandshakeReplayRejected,
+                ..
+            }
+        ));
+    }
+}
+
+#[tokio::test]
+async fn replay_refusal_of_a_far_ahead_signature_is_retryable_and_names_the_clock() {
+    let (bytes, _, timestamp) = signed_handshake_request().await;
+    let mut srv = PulseServer::with_config(4, 2, &[50], false);
+    // A replay window narrower than the signature's, so the replay policy is what refuses.
+    srv.replay_policy = HandshakeReplayPolicy::new(true, 1_000, 4);
+    srv.peers
+        .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
+    match srv.dispatch(1, channel::RELIABLE, &bytes, timestamp - 1_001, 0) {
+        Action::Reply(ServerMessage {
+            message: Some(server_message::Message::Handshake(h)),
+        }) => {
+            assert!(!h.success);
+            assert_eq!(
+                h.error.as_deref(),
+                Some(
+                    "timestamp is too far ahead of this server; synchronize the clock and sign a new handshake"
+                )
+            );
+        }
+        other => panic!("expected a failed handshake reply, got {other:?}"),
+    }
+    assert_eq!(
+        srv.peers[&1].connection_state,
+        PeerConnectionState::PendingAuth
+    );
+}
+
+#[tokio::test]
+async fn clock_ahead_signature_is_consumed_before_reply_and_across_restart() {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
@@ -1014,14 +1189,10 @@ async fn future_dated_signature_is_consumed_before_reply_and_across_restart() {
         server
             .peers
             .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
+        // Signed a whole window ahead of this server's clock: admitted, and journaled first.
         assert!(matches!(
             server.dispatch(1, channel::RELIABLE, &bytes, earliest, 0),
-            Action::Reply(ServerMessage {
-                message: Some(server_message::Message::Handshake(HandshakeResponse {
-                    success: false,
-                    ..
-                }))
-            })
+            Action::Authenticated { .. }
         ));
     }
 
@@ -1048,6 +1219,402 @@ async fn future_dated_signature_is_consumed_before_reply_and_across_restart() {
 
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(path.with_extension("replay-journal.tmp"));
+}
+
+struct JournalPath(std::path::PathBuf);
+
+impl JournalPath {
+    fn new(label: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(std::env::temp_dir().join(format!(
+            "catalyrst-pulse-server-{label}-{}-{id}.tsv",
+            std::process::id()
+        )))
+    }
+}
+
+impl Drop for JournalPath {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(self.0.with_extension("replay-journal.tmp"));
+        let _ = std::fs::remove_file(self.0.with_extension("replay-journal.lock"));
+    }
+}
+
+fn journaled_server(
+    path: &std::path::Path,
+    now_ms: i64,
+) -> (PulseServer, std::sync::mpsc::Sender<WriterStep>) {
+    let mut server = PulseServer::with_config(4, 2, &[50], false);
+    let (policy, gate) = HandshakeReplayPolicy::durable_gated(
+        crate::pulse::handshake::MAX_TIMESTAMP_SKEW_MS,
+        4,
+        path,
+        now_ms,
+    );
+    server.replay_policy = policy;
+    server
+        .peers
+        .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
+    (server, gate)
+}
+
+async fn journal_settled(server: &mut PulseServer) -> Vec<HeldHandshake> {
+    tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, async {
+        loop {
+            let ready = server.take_journaled();
+            if !ready.is_empty() {
+                return ready;
+            }
+            server.replay_policy.journal_progressed().await;
+        }
+    })
+    .await
+    .expect("the journal writer reports progress")
+}
+
+#[tokio::test]
+async fn a_handshake_is_answered_only_after_its_journal_sync() {
+    let path = JournalPath::new("answer-after-sync");
+    let (bytes, wallet, timestamp) = signed_handshake_request().await;
+    {
+        let (mut server, gate) = journaled_server(&path.0, timestamp);
+        assert!(
+            server
+                .dispatch_or_hold(1, channel::RELIABLE, &bytes, timestamp, 1)
+                .is_none()
+        );
+        let resync = client_msg(client_message::Message::Resync(Default::default()));
+        assert!(
+            server
+                .dispatch_or_hold(1, channel::RELIABLE, &resync, timestamp, 2)
+                .is_none(),
+            "the peer's next packet waits behind its handshake"
+        );
+        assert!(
+            server.take_journaled().is_empty(),
+            "no answer before the sync"
+        );
+        assert!(!server.is_authenticated(1));
+
+        gate.send(WriterStep::Write).unwrap();
+        let ready = journal_settled(&mut server).await;
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].peer, 1);
+        assert_eq!(ready[0].packets.len(), 1);
+        match server.recheck_held(1, ready[0].action.clone()) {
+            Action::Authenticated { wallet: w, .. } => assert_eq!(w, wallet),
+            other => panic!("expected the held admission, got {other:?}"),
+        }
+        assert!(
+            std::fs::read_to_string(&path.0)
+                .unwrap()
+                .contains(&format!("\t{wallet}\t{timestamp}\n"))
+        );
+    }
+
+    let mut restarted = PulseServer::with_config(4, 2, &[50], false);
+    restarted.replay_policy = HandshakeReplayPolicy::durable_after_restart(
+        true,
+        crate::pulse::handshake::MAX_TIMESTAMP_SKEW_MS,
+        4,
+        &path.0,
+        timestamp,
+    )
+    .unwrap();
+    restarted
+        .peers
+        .insert(2, PeerState::new(PeerConnectionState::PendingAuth, 0));
+    assert!(matches!(
+        restarted.dispatch(2, channel::RELIABLE, &bytes, timestamp, 0),
+        Action::Reject {
+            reason: DisconnectReason::HandshakeReplayRejected,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn a_crash_before_the_journal_sync_answers_nothing_of_that_batch() {
+    let path = JournalPath::new("crash-before-sync");
+    let (bytes, wallet, timestamp) = signed_handshake_request().await;
+    {
+        let (mut server, gate) = journaled_server(&path.0, timestamp);
+        assert!(
+            server
+                .dispatch_or_hold(1, channel::RELIABLE, &bytes, timestamp, 1)
+                .is_none()
+        );
+        // Crash: the writer stops before the batch reaches the file.
+        drop(gate);
+        assert!(
+            server
+                .take_journaled()
+                .iter()
+                .all(|held| matches!(held.action, Action::Reject { reply: None, .. })),
+            "a batch that never synced is never answered"
+        );
+        assert!(!server.is_authenticated(1));
+    }
+
+    // The pair was never answered, so losing it with the batch admits nothing twice.
+    let mut restarted = PulseServer::with_config(4, 2, &[50], false);
+    restarted.replay_policy = HandshakeReplayPolicy::durable_after_restart(
+        true,
+        crate::pulse::handshake::MAX_TIMESTAMP_SKEW_MS,
+        4,
+        &path.0,
+        timestamp,
+    )
+    .unwrap();
+    restarted
+        .peers
+        .insert(2, PeerState::new(PeerConnectionState::PendingAuth, 0));
+    match restarted.dispatch(2, channel::RELIABLE, &bytes, timestamp, 0) {
+        Action::Authenticated { wallet: w, .. } => assert_eq!(w, wallet),
+        other => panic!("the unanswered pair is admitted once after restart, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_failed_journal_sync_refuses_the_held_handshake_without_an_answer() {
+    let path = JournalPath::new("failed-sync");
+    let (bytes, _, timestamp) = signed_handshake_request().await;
+    let (mut server, gate) = journaled_server(&path.0, timestamp);
+    assert!(
+        server
+            .dispatch_or_hold(1, channel::RELIABLE, &bytes, timestamp, 1)
+            .is_none()
+    );
+    gate.send(WriterStep::Fail).unwrap();
+    let ready = journal_settled(&mut server).await;
+    assert_eq!(ready.len(), 1);
+    assert_eq!(
+        ready[0].action,
+        Action::Reject {
+            reply: None,
+            reason: DisconnectReason::ServerFull
+        }
+    );
+    assert_eq!(
+        server.peers[&1].connection_state,
+        PeerConnectionState::PendingDisconnect
+    );
+}
+
+#[tokio::test]
+async fn a_panicked_journal_writer_wakes_the_loop_to_refuse_held_handshakes() {
+    let path = JournalPath::new("writer-panic");
+    let (bytes, _, timestamp) = signed_handshake_request().await;
+    let (mut server, gate) = journaled_server(&path.0, timestamp);
+    assert!(
+        server
+            .dispatch_or_hold(1, channel::RELIABLE, &bytes, timestamp, 1)
+            .is_none()
+    );
+    gate.send(WriterStep::Panic).unwrap();
+    // The event loop waits on the writer's progress, not on polling: the panic must wake it.
+    tokio::time::timeout(
+        crate::shared::test_wait::HANG_GUARD,
+        server.replay_policy.journal_progressed(),
+    )
+    .await
+    .expect("a writer panic wakes the event loop");
+    let ready = server.take_journaled();
+    assert_eq!(ready.len(), 1);
+    assert_eq!(
+        ready[0].action,
+        Action::Reject {
+            reply: None,
+            reason: DisconnectReason::ServerFull
+        }
+    );
+    assert_eq!(
+        server.peers[&1].connection_state,
+        PeerConnectionState::PendingDisconnect
+    );
+}
+
+#[tokio::test]
+async fn a_peer_that_floods_while_its_handshake_is_held_is_refused() {
+    let path = JournalPath::new("held-overflow");
+    let (bytes, _, timestamp) = signed_handshake_request().await;
+    let (mut server, gate) = journaled_server(&path.0, timestamp);
+    assert!(
+        server
+            .dispatch_or_hold(1, channel::RELIABLE, &bytes, timestamp, 1)
+            .is_none()
+    );
+    let filler = vec![0u8; 4096];
+    for _ in 0..8 {
+        assert!(
+            server
+                .dispatch_or_hold(1, channel::RELIABLE, &filler, timestamp, 2)
+                .is_none()
+        );
+    }
+    let held = server.held_handshakes.front().unwrap();
+    assert!(held.overflowed);
+    assert!(held.packets.is_empty(), "nothing more of the peer is kept");
+    gate.send(WriterStep::Write).unwrap();
+    let ready = journal_settled(&mut server).await;
+    assert_eq!(
+        ready[0].action,
+        Action::Reject {
+            reply: None,
+            reason: DisconnectReason::InputRateExceeded
+        }
+    );
+    assert_eq!(
+        server.peers[&1].connection_state,
+        PeerConnectionState::PendingDisconnect
+    );
+}
+
+#[tokio::test]
+async fn a_held_handshake_is_answered_on_release_before_the_packets_behind_it() {
+    let path = JournalPath::new("release-over-enet");
+    let (bytes, wallet, timestamp) = signed_handshake_request().await;
+    let host = Host::bind(HostConfig {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        max_peers: 2,
+        channel_limit: 3,
+    })
+    .await
+    .unwrap();
+    let addr = host.local_addr().unwrap();
+    let mut transports = Transports::enet_only(host, 2);
+    let mut client = rusty_enet::Host::new(
+        std::net::UdpSocket::bind("127.0.0.1:0").unwrap(),
+        rusty_enet::HostSettings {
+            peer_limit: 1,
+            channel_limit: 3,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    client.connect(addr, 3, 0).unwrap();
+    let (mut server, gate) = journaled_server(&path.0, timestamp);
+    server.peers.clear();
+    let mut peer = None;
+    let mut connected = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while peer.is_none() || !connected {
+        assert!(std::time::Instant::now() < deadline);
+        if let Some(Event::Connect { peer: id, .. }) = transports.service().await.unwrap() {
+            server
+                .connect_pending(id as u32, "127.0.0.1".into(), 0)
+                .unwrap();
+            peer = Some(id as u32);
+        }
+        if let Some(rusty_enet::Event::Connect { .. }) = client.service().unwrap() {
+            connected = true;
+        }
+    }
+    let peer = peer.unwrap();
+
+    let profile = client_msg(client_message::Message::ProfileAnnouncement(
+        ProfileVersionAnnouncement { version: 7 },
+    ));
+    for data in [bytes, profile] {
+        client
+            .peer_mut(rusty_enet::PeerID(0))
+            .send(channel::RELIABLE, &rusty_enet::Packet::reliable(data))
+            .unwrap();
+    }
+    client.flush();
+    let mut received = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while received < 2 {
+        assert!(std::time::Instant::now() < deadline, "packets missing");
+        let _ = client.service().unwrap();
+        if let Some(Event::Receive {
+            peer: id,
+            channel,
+            packet,
+        }) = transports.service().await.unwrap()
+        {
+            server
+                .receive(
+                    &mut transports,
+                    id as u32,
+                    channel,
+                    &packet.data,
+                    timestamp,
+                    1,
+                )
+                .await
+                .unwrap();
+            received += 1;
+        }
+    }
+    assert!(!server.is_authenticated(peer), "no answer before the sync");
+    assert_eq!(server.profiles.get(peer), 0);
+
+    gate.send(WriterStep::Write).unwrap();
+    tokio::time::timeout(
+        crate::shared::test_wait::HANG_GUARD,
+        server.replay_policy.journal_progressed(),
+    )
+    .await
+    .unwrap();
+    server.release_journaled(&mut transports).await.unwrap();
+    assert!(server.is_authenticated(peer));
+    assert_eq!(server.identity.peer_by_wallet(&wallet), Some(peer));
+    assert_eq!(
+        server.profiles.get(peer),
+        7,
+        "the packet behind the handshake is applied after it"
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "handshake answer missing"
+        );
+        let _ = transports.service().await.unwrap();
+        if let Some(rusty_enet::Event::Receive { packet, .. }) = client.service().unwrap() {
+            assert!(matches!(
+                ServerMessage::decode(packet.data()).unwrap(),
+                ServerMessage {
+                    message: Some(server_message::Message::Handshake(HandshakeResponse {
+                        success: true,
+                        ..
+                    }))
+                }
+            ));
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_disconnect_drops_the_held_handshake() {
+    let path = JournalPath::new("disconnect-held");
+    let (bytes, _, timestamp) = signed_handshake_request().await;
+    let (mut server, gate) = journaled_server(&path.0, timestamp);
+    assert!(
+        server
+            .dispatch_or_hold(1, channel::RELIABLE, &bytes, timestamp, 1)
+            .is_none()
+    );
+    server.remove_peer_state(1);
+    // A new connection reusing the slot is not answered with the old outcome.
+    server
+        .peers
+        .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
+    gate.send(WriterStep::Write).unwrap();
+    let issued = server.replay_policy.journal_issued();
+    tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, async {
+        while server.replay_policy.journal_progress().durable_through < issued {
+            server.replay_policy.journal_progressed().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(server.take_journaled().is_empty());
 }
 
 #[tokio::test]
@@ -1113,7 +1680,7 @@ async fn replay_memory_exhaustion_is_transient_capacity_without_eviction() {
     assert_eq!(
         server
             .replay_policy
-            .try_admit(timestamp, "other-wallet", &other),
+            .try_admit(timestamp, None, "other-wallet", &other),
         Ok(())
     );
     server
@@ -1129,9 +1696,117 @@ async fn replay_memory_exhaustion_is_transient_capacity_without_eviction() {
     assert_eq!(
         server
             .replay_policy
-            .try_admit(timestamp + 2, "other-wallet", &other),
+            .try_admit(timestamp + 2, None, "other-wallet", &other),
         Err(ReplayRejection::Duplicate)
     );
+}
+
+#[tokio::test]
+async fn replay_table_is_bounded_per_source() {
+    let (bytes, wallet, timestamp) = signed_handshake_request().await;
+    let mut server = PulseServer::new();
+    server.replay_policy.set_max_entries_per_source(2);
+    let signed = timestamp.to_string();
+    for other in ["0x1", "0x2"] {
+        assert_eq!(
+            server
+                .replay_policy
+                .try_admit(timestamp, Some("192.0.2.1"), other, &signed),
+            Ok(())
+        );
+    }
+    for (peer, ip) in [(1, "192.0.2.1"), (2, "192.0.2.2")] {
+        let mut state = PeerState::new(PeerConnectionState::PendingAuth, 0);
+        state.ip = Some(ip.into());
+        server.peers.insert(peer, state);
+    }
+
+    match server.dispatch(1, channel::RELIABLE, &bytes, timestamp, 1) {
+        Action::Reject { reply, reason } => {
+            assert_eq!(reason, DisconnectReason::PreAuthIpLimitExhausted);
+            assert!(reply.is_none());
+        }
+        other => panic!("expected the source's quota to refuse, got {other:?}"),
+    }
+    // The refused pair was not consumed: the same signed bytes from another source are admitted.
+    match server.dispatch(2, channel::RELIABLE, &bytes, timestamp, 2) {
+        Action::Authenticated { wallet: w, .. } => assert_eq!(w, wallet),
+        other => panic!("another source should authenticate, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn wallet_over_its_replay_quota_is_refused_with_a_retryable_code() {
+    let (bytes, wallet, timestamp) = signed_handshake_request().await;
+    let mut server = PulseServer::new();
+    server.replay_policy.set_max_entries_per_wallet(1);
+    assert_eq!(
+        server
+            .replay_policy
+            .try_admit(timestamp, None, &wallet, &(timestamp - 1).to_string()),
+        Ok(())
+    );
+    server
+        .peers
+        .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
+
+    match server.dispatch(1, channel::RELIABLE, &bytes, timestamp, 1) {
+        Action::Reject { reply, reason } => {
+            assert_eq!(reason, DisconnectReason::PreAuthBudgetExhausted);
+            assert!(reply.is_none());
+        }
+        other => panic!("expected the wallet's quota to refuse, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn whitelisted_source_is_not_held_to_the_replay_quota() {
+    let (bytes, wallet, timestamp) = signed_handshake_request().await;
+    let mut server = PulseServer::new();
+    server.replay_policy.set_max_entries_per_source(1);
+    server.ip_limiter_options.whitelist =
+        crate::pulse::hardening::IpWhitelist::parse("192.0.2.1").unwrap();
+    assert_eq!(
+        server
+            .replay_policy
+            .try_admit(timestamp, Some("192.0.2.1"), "0x1", &timestamp.to_string()),
+        Ok(())
+    );
+    let mut state = PeerState::new(PeerConnectionState::PendingAuth, 0);
+    state.ip = Some("192.0.2.1".into());
+    server.peers.insert(1, state);
+
+    match server.dispatch(1, channel::RELIABLE, &bytes, timestamp, 1) {
+        Action::Authenticated { wallet: w, .. } => assert_eq!(w, wallet),
+        other => panic!("a whitelisted source should authenticate, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn whitelisted_sources_over_their_shared_replay_quota_are_refused_with_a_retryable_code() {
+    let (bytes, _wallet, timestamp) = signed_handshake_request().await;
+    let mut server = PulseServer::new();
+    server.replay_policy.set_max_entries_whitelisted(1);
+    server.ip_limiter_options.whitelist =
+        crate::pulse::hardening::IpWhitelist::parse("192.0.2.1,192.0.2.2").unwrap();
+    // Another whitelisted address already holds the shared bucket.
+    assert_eq!(
+        server
+            .replay_policy
+            .try_admit(timestamp, None, "0x1", &timestamp.to_string()),
+        Ok(())
+    );
+    let mut state = PeerState::new(PeerConnectionState::PendingAuth, 0);
+    state.ip = Some("192.0.2.2".into());
+    server.peers.insert(1, state);
+
+    match server.dispatch(1, channel::RELIABLE, &bytes, timestamp, 1) {
+        Action::Reject { reply, reason } => {
+            assert_eq!(reason, DisconnectReason::PreAuthBudgetExhausted);
+            assert!(reply.is_none());
+        }
+        other => panic!("expected the whitelisted bucket to refuse, got {other:?}"),
+    }
 }
 
 #[test]
@@ -1428,59 +2103,216 @@ async fn handshake_initial_state_rejects_overlong_realm() {
 }
 
 #[test]
-fn wt_flood_at_budget_does_not_starve_enet_admission() {
-    use crate::pulse::hardening::AdmitResult;
-    let mut srv = PulseServer::new();
-    let wt_base = ENET_CAPACITY as u32;
+fn pending_auth_budget_is_shared_by_enet_and_webtransport() {
+    let mut server = PulseServer::new();
+    let wt_base = ENET_CAPACITY_U32;
+    let half = DEFAULT_PRE_AUTH_BUDGET as u32 / 2;
 
-    for i in 0..DEFAULT_PRE_AUTH_BUDGET_WT as u32 {
-        let peer = wt_base + i;
-        let ip = format!("10.{}.{}.1", i / 256, i % 256);
-        assert_eq!(srv.pre_auth_for(peer).try_admit(peer, &ip), AdmitResult::Ok);
+    for i in 0..half {
+        let ip = format!("192.0.2.{}", i % 256);
+        server.connect_pending(i, ip.clone(), 0).unwrap();
+        server.connect_pending(wt_base + i, ip, 0).unwrap();
     }
-    assert_eq!(srv.pre_auth_wt.in_flight(), DEFAULT_PRE_AUTH_BUDGET_WT);
 
-    let extra = wt_base + DEFAULT_PRE_AUTH_BUDGET_WT as u32;
-    assert_eq!(
-        srv.pre_auth_for(extra).try_admit(extra, "192.0.2.254"),
-        AdmitResult::BudgetExhausted
-    );
-
-    assert_eq!(srv.pre_auth_for(7).try_admit(7, "1.2.3.4"), AdmitResult::Ok);
-    assert_eq!(srv.pre_auth_enet.in_flight(), 1);
+    for peer in [half, wt_base + half] {
+        assert_eq!(
+            server.connect_pending(peer, "198.51.100.1".into(), 0),
+            Err(DisconnectReason::PreAuthBudgetExhausted)
+        );
+    }
+    server.remove_peer_state(wt_base);
+    server
+        .connect_pending(half, "198.51.100.1".into(), 0)
+        .unwrap();
 }
 
 #[test]
-fn pre_auth_release_credits_the_admitting_transport() {
-    use crate::pulse::hardening::AdmitResult;
-    let mut srv = PulseServer::new();
-    let enet = 3u32;
-    let wt = ENET_CAPACITY as u32 + 1;
+fn pending_auth_source_budget_is_shared_with_mapped_ipv4_addresses() {
+    let mut server = PulseServer::new();
+    let wt_base = ENET_CAPACITY_U32;
+    let half = DEFAULT_MAX_CONCURRENT_PRE_AUTH_PER_IP as u32 / 2;
+
+    for i in 0..half {
+        server.connect_pending(i, "192.0.2.1".into(), 0).unwrap();
+        server
+            .connect_pending(wt_base + i, "::ffff:192.0.2.1".into(), 0)
+            .unwrap();
+    }
 
     assert_eq!(
-        srv.pre_auth_for(enet).try_admit(enet, "1.1.1.1"),
-        AdmitResult::Ok
+        server.connect_pending(wt_base + half, "192.0.2.1".into(), 0),
+        Err(DisconnectReason::PreAuthIpLimitExhausted)
     );
-    assert_eq!(
-        srv.pre_auth_for(wt).try_admit(wt, "2.2.2.2"),
-        AdmitResult::Ok
-    );
-    assert_eq!(srv.pre_auth_enet.in_flight(), 1);
-    assert_eq!(srv.pre_auth_wt.in_flight(), 1);
-
-    srv.pre_auth_for(wt).release_on_disconnect(wt);
-    assert_eq!(srv.pre_auth_wt.in_flight(), 0);
-    assert_eq!(
-        srv.pre_auth_enet.in_flight(),
-        1,
-        "enet budget untouched by a WT release"
-    );
-
-    srv.pre_auth_for(enet).release_on_promotion(enet);
-    assert_eq!(srv.pre_auth_enet.in_flight(), 0);
+    server.remove_peer_state(0);
+    server
+        .connect_pending(wt_base + half, "::ffff:192.0.2.1".into(), 0)
+        .unwrap();
 }
 
+#[tokio::test]
+async fn shared_connection_capacity_is_held_until_transport_disconnect() {
+    let mut server = PulseServer::new();
+    let wt_base = ENET_CAPACITY_U32;
+    for peer in (0..wt_base - 1).chain([wt_base]) {
+        // Embedded transports can report no IP. The connection still holds a slot.
+        server.connect_pending(peer, String::new(), 0).unwrap();
+        server.remove_peer_state(peer);
+    }
+
+    let extra = wt_base + 1;
+    assert_eq!(
+        server.connect_pending(extra, String::new(), 0),
+        Err(DisconnectReason::ServerFull)
+    );
+
+    let host = Host::bind(HostConfig {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        max_peers: 4,
+        channel_limit: 8,
+    })
+    .await
+    .unwrap();
+    let mut transports = Transports::enet_only(host, wt_base);
+    server.on_disconnect(&mut transports, 0).await.unwrap();
+    server.on_disconnect(&mut transports, 0).await.unwrap();
+    server.connect_pending(extra, String::new(), 0).unwrap();
+    assert_eq!(
+        server.connect_pending(wt_base - 1, String::new(), 0),
+        Err(DisconnectReason::ServerFull)
+    );
+}
+
+#[tokio::test]
+async fn shared_capacity_refusal_names_the_webtransport_connection_that_was_refused() {
+    use crate::shared::test_wait::HANG_GUARD;
+
+    async fn next_event(events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>) -> Event {
+        tokio::time::timeout(HANG_GUARD, events.recv())
+            .await
+            .expect("WebTransport lifecycle event timed out")
+            .expect("WebTransport host closed")
+    }
+
+    let wt_base = ENET_CAPACITY_U32;
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let client = web_transport_quinn::ClientBuilder::new()
+        .with_server_certificate_hashes(vec![Sha256::digest(cert.cert.der()).to_vec()])
+        .unwrap();
+    let config = WtConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        cert_pem: cert.cert.pem(),
+        key_pem: cert.signing_key.serialize_pem(),
+        slot_base: wt_base,
+        slot_capacity: 1,
+        max_message_bytes: 4096,
+        max_datagram_bytes: 1200,
+        service_timeout_ms: 1,
+        server_full_reason: DisconnectReason::ServerFull.code(),
+    };
+    let (wt, mut events) = tokio::task::spawn_blocking(move || WtHost::start(config))
+        .await
+        .unwrap()
+        .unwrap();
+    let url = url::Url::parse(&format!("https://{}/", wt.local_addr())).unwrap();
+    let first = tokio::time::timeout(HANG_GUARD, client.connect(url.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let Event::Connect {
+        peer,
+        webtransport_connection: Some(first_id),
+        ..
+    } = next_event(&mut events).await
+    else {
+        panic!("expected the first connection");
+    };
+    first.close(0, b"");
+    assert!(matches!(next_event(&mut events).await, Event::Disconnect { peer: id } if id == peer));
+
+    let replacement = tokio::time::timeout(HANG_GUARD, client.connect(url))
+        .await
+        .unwrap()
+        .unwrap();
+    let Event::Connect {
+        peer: reused,
+        webtransport_connection: Some(replacement_id),
+        ..
+    } = next_event(&mut events).await
+    else {
+        panic!("expected the replacement connection");
+    };
+    assert_eq!(peer, reused);
+    assert_ne!(first_id, replacement_id);
+
+    let enet = Host::bind(HostConfig {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        max_peers: 2,
+        channel_limit: 3,
+    })
+    .await
+    .unwrap();
+    let transports = Transports::with_webtransport(enet, wt_base, wt, events);
+    let mut server = PulseServer::new();
+    server.max_admitted_connections = 1;
+    server.connect_pending(0, "127.0.0.1".into(), 0).unwrap();
+    let reason = server
+        .connect_pending(u32::from(reused), "127.0.0.1".into(), 0)
+        .unwrap_err();
+    assert_eq!(reason, DisconnectReason::ServerFull);
+
+    // A different reason on the stale refusal makes misrouting visible on the wire.
+    transports
+        .refuse_webtransport_connection(first_id, DisconnectReason::PreAuthIpLimitExhausted.code());
+    transports.refuse_webtransport_connection(replacement_id, reason.code());
+    let closed = tokio::time::timeout(HANG_GUARD, replacement.closed())
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            closed,
+            web_transport_quinn::SessionError::WebTransportError(
+                web_transport_quinn::WebTransportError::Closed(code, _)
+            ) if code == DisconnectReason::ServerFull.code()
+        ),
+        "{closed:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_uses_the_configured_simulation_base_tick() {
+    use std::time::Duration;
+
+    let recorder = crate::metrics::prometheus_builder()
+        .unwrap()
+        .build_recorder();
+    let handle = recorder.handle();
+    let _local_recorder = dcl_metrics::set_default_local_recorder(&recorder);
+    let server = PulseServer::with_config(4, 2, &[75, 150, 300], false);
+    let running = crate::shared::task::spawn_with(server.run("127.0.0.1:0".parse().unwrap()));
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        handle
+            .render()
+            .contains("pulse_simulation_tick_duration_seconds_count 1")
+    );
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    assert!(
+        handle
+            .render()
+            .contains("pulse_simulation_tick_duration_seconds_count 2")
+    );
+
+    running.abort();
+    assert!(running.await.unwrap_err().is_cancelled());
+}
+
+mod listener_grant;
+mod population;
+mod scene_animation;
 mod scene_listener;
+mod sender_time;
+mod socket_errors;
 
 #[tokio::test]
 async fn bans_snapshot_evicts_all_matching_peers_and_retains_other_players() {
@@ -1535,6 +2367,7 @@ fn baseline_observer_round_trip_reseeds_once_after_history_eviction() {
         state.position_x = now - 300;
         let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(state),
+            sample_ms: None,
         }));
         srv.dispatch(
             0,
@@ -1613,6 +2446,7 @@ fn baseline_input_boundaries_duplicate_history() {
         state.position_x = seq;
         let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(state),
+            sample_ms: None,
         }));
         srv.dispatch(1, 0, &bytes, 0, seq * 100);
         let before = srv.board.try_read(1).unwrap().clone();
@@ -1633,12 +2467,16 @@ fn baseline_input_boundaries_invalid_gameplay_is_terminal() {
     invalid.position_x = 256;
     for (message, reason) in [
         (
-            client_message::Message::Input(PlayerStateInput { state: None }),
+            client_message::Message::Input(PlayerStateInput {
+                state: None,
+                sample_ms: None,
+            }),
             DisconnectReason::InvalidInputField,
         ),
         (
             client_message::Message::Input(PlayerStateInput {
                 state: Some(invalid.clone()),
+                sample_ms: None,
             }),
             DisconnectReason::InvalidInputField,
         ),
@@ -1684,6 +2522,7 @@ fn baseline_input_boundaries_invalid_gameplay_is_terminal() {
         );
         let next = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(valid_state(1)),
+            sample_ms: None,
         }));
         assert_eq!(srv.dispatch(1, 0, &next, 0, 1000), Action::Ignore);
         assert!(srv.board.try_read(1).is_none());
@@ -1691,15 +2530,9 @@ fn baseline_input_boundaries_invalid_gameplay_is_terminal() {
 }
 
 #[test]
-fn baseline_input_boundaries_rate_rejections_are_terminal() {
+fn baseline_input_boundaries_discrete_rate_rejections_are_terminal() {
     use crate::protocol::pulse::decentraland::pulse::EmoteStart;
     for (message, reason) in [
-        (
-            client_message::Message::Input(PlayerStateInput {
-                state: Some(valid_state(0)),
-            }),
-            DisconnectReason::InputRateExceeded,
-        ),
         (
             client_message::Message::Teleport(teleport_request(0, "realm")),
             DisconnectReason::DiscreteEventRateExceeded,
@@ -1738,6 +2571,89 @@ fn baseline_input_boundaries_rate_rejections_are_terminal() {
     }
 }
 
+// a position that differs for each `x`, so that no input is suppressed as a duplicate
+fn input_at(x: u32) -> Vec<u8> {
+    let mut state = valid_state(0);
+    state.set_position_x_f(1.0 + f32::from((x % 140) as u16) * 0.1);
+    client_msg(client_message::Message::Input(PlayerStateInput {
+        state: Some(state),
+        sample_ms: None,
+    }))
+}
+
+#[test]
+fn an_uplink_stall_delivered_at_once_drops_inputs_and_keeps_the_player() {
+    let mut srv = PulseServer::new();
+    authed(&mut srv, 1, "wallet");
+    let mut now = 1_000;
+    let mut x = 0;
+    for _ in 0..20 {
+        now += 100;
+        x += 1;
+        assert_eq!(srv.dispatch(1, 0, &input_at(x), 0, now), Action::Applied);
+    }
+    now += 2_000;
+    let mut applied = 0;
+    for _ in 0..23 {
+        x += 1;
+        match srv.dispatch(1, 0, &input_at(x), 0, now) {
+            Action::Applied => applied += 1,
+            Action::Ignore => {}
+            other => panic!("input {x} of the burst: {other:?}"),
+        }
+    }
+    assert_eq!(applied, DEFAULT_INPUT_BURST as usize);
+    assert_eq!(
+        srv.peers[&1].connection_state,
+        PeerConnectionState::Authenticated
+    );
+    now += 100;
+    x += 1;
+    assert_eq!(srv.dispatch(1, 0, &input_at(x), 0, now), Action::Applied);
+}
+
+#[test]
+fn a_sustained_input_flood_is_refused_after_the_window() {
+    use crate::pulse::hardening::INPUT_SUSTAINED_OVERFLOW_MS;
+    let mut srv = PulseServer::new();
+    authed(&mut srv, 1, "wallet");
+    let start = 1_000;
+    let mut now = start;
+    let mut first_drop = None;
+    let mut x = 0;
+    let refused_at = loop {
+        now += 10;
+        x += 1;
+        match srv.dispatch(1, 0, &input_at(x), 0, now) {
+            Action::Applied => {}
+            Action::Ignore => {
+                first_drop.get_or_insert(now);
+            }
+            Action::Reject {
+                reply: None,
+                reason: DisconnectReason::InputRateExceeded,
+            } => break now,
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            now - start < 4 * INPUT_SUSTAINED_OVERFLOW_MS,
+            "never refused"
+        );
+    };
+    let streak = refused_at - first_drop.expect("inputs were dropped first");
+    assert!(
+        (INPUT_SUSTAINED_OVERFLOW_MS..INPUT_SUSTAINED_OVERFLOW_MS + 100).contains(&streak),
+        "refused {streak} ms after the first drop"
+    );
+    assert_eq!(
+        srv.peers[&1].connection_state,
+        PeerConnectionState::PendingDisconnect
+    );
+    let before = srv.board.try_read(1).cloned();
+    srv.dispatch(1, 0, &input_at(x + 1), 0, now + 2_000);
+    assert_eq!(srv.board.try_read(1).cloned(), before);
+}
+
 #[test]
 fn baseline_input_boundaries_realms_count_utf16() {
     let srv = PulseServer::new();
@@ -1774,7 +2690,7 @@ fn baseline_input_boundaries_realms_count_utf16() {
             accepted
         );
         assert_eq!(
-            validate::realm_length(&realm, 255) && !realm.is_empty(),
+            realm_within_limit(&realm, 255) && !realm.is_empty(),
             accepted
         );
     }
@@ -1805,36 +2721,38 @@ fn baseline_input_boundaries_raw_fields_and_pointing_aggregate() {
         let mut srv = PulseServer::new();
         authed(&mut srv, 1, "wallet");
         let mut state = valid_state(0);
-        let input = |state| {
+        let input = |state: &PlayerState| {
             client_msg(client_message::Message::Input(PlayerStateInput {
-                state: Some(state),
+                state: Some(state.clone()),
+                sample_ms: None,
             }))
         };
-        srv.dispatch(1, 0, &input(state.clone()), 0, 0);
+        srv.dispatch(1, 0, &input(&state), 0, 0);
         change(&mut state);
-        srv.dispatch(1, 0, &input(state.clone()), 0, 100);
+        srv.dispatch(1, 0, &input(&state), 0, 100);
         assert_eq!(srv.board.last_seq(1), 1);
-        srv.dispatch(1, 0, &input(state), 0, 200);
+        srv.dispatch(1, 0, &input(&state), 0, 200);
         assert_eq!(srv.board.last_seq(1), 1);
     }
     let mut srv = PulseServer::new();
     authed(&mut srv, 1, "wallet");
     let mut state = valid_state(0);
-    let input = |state| {
+    let input = |state: &PlayerState| {
         client_msg(client_message::Message::Input(PlayerStateInput {
-            state: Some(state),
+            state: Some(state.clone()),
+            sample_ms: None,
         }))
     };
     state.state_flags = PlayerAnimationFlags::PointingAt as u32;
     state.point_at_x = Some(1);
-    srv.dispatch(1, 0, &input(state.clone()), 0, 0);
+    srv.dispatch(1, 0, &input(&state), 0, 0);
     assert_eq!(srv.board.try_read(1).unwrap().point_at_x, None);
     state.point_at_x = Some(2);
-    srv.dispatch(1, 0, &input(state.clone()), 0, 100);
+    srv.dispatch(1, 0, &input(&state), 0, 100);
     assert_eq!(srv.board.last_seq(1), 0);
     state.point_at_y = Some(3);
     state.point_at_z = Some(4);
-    srv.dispatch(1, 0, &input(state.clone()), 0, 200);
+    srv.dispatch(1, 0, &input(&state), 0, 200);
     assert_eq!(srv.board.last_seq(1), 1);
     for axis in 0..3 {
         match axis {
@@ -1842,18 +2760,18 @@ fn baseline_input_boundaries_raw_fields_and_pointing_aggregate() {
             1 => state.point_at_y = Some(4),
             _ => state.point_at_z = Some(5),
         }
-        srv.dispatch(1, 0, &input(state.clone()), 0, 300 + axis * 100);
+        srv.dispatch(1, 0, &input(&state), 0, 300 + axis * 100);
         assert_eq!(srv.board.last_seq(1), 2 + axis);
     }
     state.state_flags = 0;
-    srv.dispatch(1, 0, &input(state.clone()), 0, 700);
+    srv.dispatch(1, 0, &input(&state), 0, 700);
     assert_eq!(srv.board.try_read(1).unwrap().point_at_x, None);
     state.point_at_x = Some(7);
-    srv.dispatch(1, 0, &input(state.clone()), 0, 800);
+    srv.dispatch(1, 0, &input(&state), 0, 800);
     assert_eq!(srv.board.last_seq(1), 5);
     state.point_at_x = Some(1 << 17);
     assert_eq!(
-        srv.dispatch(1, 0, &input(state), 0, 900),
+        srv.dispatch(1, 0, &input(&state), 0, 900),
         Action::Reject {
             reply: None,
             reason: DisconnectReason::InvalidInputField
@@ -1879,6 +2797,7 @@ fn baseline_input_boundaries_first_post_teleport_is_published() {
         crate::protocol::pulse::decentraland::pulse::PlayerAnimationFlags::Grounded as u32;
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(state),
+        sample_ms: None,
     }));
     srv.dispatch(1, 0, &bytes, 0, 100);
     assert_eq!(srv.board.last_seq(1), 1);
@@ -1912,13 +2831,14 @@ async fn baseline_input_boundaries_preserve_inclusive_pulse6_freshness() {
         let mut srv = PulseServer::with_config(4, 2, &[50], false);
         srv.peers
             .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
-        // pulse-6 keeps inclusive signature freshness while consuming/refusing future signatures.
+        // pulse-6: one inclusive window of 60 s either side, the replay journal included.
         assert_eq!(
             matches!(
                 srv.dispatch(1, channel::RELIABLE, &bytes, timestamp + offset, 1000),
                 Action::Authenticated { .. }
             ),
-            accepted && offset >= 0
+            accepted,
+            "offset={offset}"
         );
     }
 }
@@ -1942,15 +2862,16 @@ fn baseline_input_boundaries_duplicate_has_no_outbound_and_resync_respects_histo
             );
         }
         srv.simulate(1050);
-        let input = |state| {
+        let input = |state: &PlayerState| {
             client_msg(client_message::Message::Input(PlayerStateInput {
-                state: Some(state),
+                state: Some(state.clone()),
+                sample_ms: None,
             }))
         };
-        srv.dispatch(1, 0, &input(valid_state(0)), 0, 1100);
+        srv.dispatch(1, 0, &input(&valid_state(0)), 0, 1100);
         srv.simulate(1150);
         let baseline = srv.board.last_seq(1);
-        srv.dispatch(1, 0, &input(valid_state(0)), 0, 1200);
+        srv.dispatch(1, 0, &input(&valid_state(0)), 0, 1200);
         assert!(
             !srv.simulate(1250).iter().any(|m| m.target == 0),
             "duplicate movement emitted observer traffic"
@@ -1958,7 +2879,7 @@ fn baseline_input_boundaries_duplicate_has_no_outbound_and_resync_respects_histo
         for n in 1..=changes {
             let mut state = valid_state(0);
             state.position_x += n;
-            srv.dispatch(1, 0, &input(state), 0, 1300 + n * 100);
+            srv.dispatch(1, 0, &input(&state), 0, 1300 + n * 100);
         }
         assert_eq!(srv.board.try_read_seq(1, baseline).is_some(), retained);
         srv.peers.get_mut(&0).unwrap().request_resync(1, baseline);
@@ -2027,6 +2948,7 @@ fn baseline_input_boundaries_history_preserves_retained_stop_reason() {
             state.position_x += n + 1;
             let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
                 state: Some(state),
+                sample_ms: None,
             }));
             srv.dispatch(1, 0, &bytes, 0, 1300 + n * 100);
             let before = srv.board.last_seq(1);
@@ -2190,6 +3112,17 @@ async fn envelope_rig() -> (
     rusty_enet::Host<std::net::UdpSocket>,
     u32,
 ) {
+    let (mut server, transports, client, peer) = pending_enet_rig().await;
+    authed(&mut server, peer, "0xabc");
+    (server, transports, client, peer)
+}
+
+async fn pending_enet_rig() -> (
+    PulseServer,
+    Transports,
+    rusty_enet::Host<std::net::UdpSocket>,
+    u32,
+) {
     let host = Host::bind(HostConfig {
         bind: "127.0.0.1:0".parse().unwrap(),
         max_peers: 2,
@@ -2219,7 +3152,6 @@ async fn envelope_rig() -> (
             server
                 .connect_pending(id as u32, "127.0.0.1".into(), 0)
                 .unwrap();
-            authed(&mut server, id as u32, "0xabc");
             peer = Some(id as u32);
         }
         if let Some(rusty_enet::Event::Connect { .. }) = client.service().unwrap() {
@@ -2443,36 +3375,75 @@ fn assert_corruption_rejection_blocks_gameplay(srv: &mut PulseServer, peer: u32)
     let before = srv.board.try_read(peer).unwrap().clone();
     let profile = srv.profiles.get(peer);
     let packets = [
-        (1, client_message::Message::Input(PlayerStateInput { state: Some(valid_state(6)) })),
-        (0, client_message::Message::Teleport(teleport_request(9, "next-realm"))),
-        (0, client_message::Message::ProfileAnnouncement(ProfileVersionAnnouncement { version: 9 })),
-        (2, client_message::Message::EmoteStart(crate::protocol::pulse::decentraland::pulse::EmoteStart {
-            emote_id: "urn:decentraland:off-chain:base-emotes:wave".into(),
-            duration_ms: Some(2000), player_state: Some(valid_state(3)), mask: None,
-        })),
+        (
+            1,
+            client_message::Message::Input(PlayerStateInput {
+                state: Some(valid_state(6)),
+                sample_ms: None,
+            }),
+        ),
+        (
+            0,
+            client_message::Message::Teleport(teleport_request(9, "next-realm")),
+        ),
+        (
+            0,
+            client_message::Message::ProfileAnnouncement(ProfileVersionAnnouncement { version: 9 }),
+        ),
+        (
+            2,
+            client_message::Message::EmoteStart(
+                crate::protocol::pulse::decentraland::pulse::EmoteStart {
+                    emote_id: "urn:decentraland:off-chain:base-emotes:wave".into(),
+                    duration_ms: Some(2000),
+                    player_state: Some(valid_state(3)),
+                    mask: None,
+                },
+            ),
+        ),
         (2, client_message::Message::EmoteStop(Default::default())),
     ];
     for (channel, message) in packets {
-        assert_eq!(srv.dispatch(peer, channel, &client_msg(message), 1000, 1100), Action::Ignore);
+        assert_eq!(
+            srv.dispatch(peer, channel, &client_msg(message), 1000, 1100),
+            Action::Ignore
+        );
         assert_eq!(srv.board.try_read(peer), Some(&before));
         assert_eq!(srv.board.last_seq(peer), before.seq);
         assert_eq!(srv.profiles.get(peer), profile);
     }
-    assert_eq!(srv.peers[&peer].connection_state, PeerConnectionState::PendingDisconnect);
+    assert_eq!(
+        srv.peers[&peer].connection_state,
+        PeerConnectionState::PendingDisconnect
+    );
 }
 
 #[test]
 fn decode_corruption_rejection_is_terminal_for_queued_gameplay() {
     let mut srv = PulseServer::new();
     authed(&mut srv, 7, "wallet");
-    let input = client_msg(client_message::Message::Input(PlayerStateInput { state: Some(valid_state(5)) }));
+    let input = client_msg(client_message::Message::Input(PlayerStateInput {
+        state: Some(valid_state(5)),
+        sample_ms: None,
+    }));
     assert_eq!(srv.dispatch(7, 1, &input, 0, 100), Action::Applied);
     for _ in 0..5 {
-        assert_eq!(srv.dispatch(7, 0, &[0x0a, 0xff], 1000, 1000), Action::Ignore);
-        assert_eq!(srv.peers[&7].connection_state, PeerConnectionState::Authenticated);
+        assert_eq!(
+            srv.dispatch(7, 0, &[0x0a, 0xff], 1000, 1000),
+            Action::Ignore
+        );
+        assert_eq!(
+            srv.peers[&7].connection_state,
+            PeerConnectionState::Authenticated
+        );
     }
-    assert_eq!(srv.dispatch(7, 0, &[0x0a, 0xff], 1000, 1000),
-        Action::Reject { reply: None, reason: DisconnectReason::PacketCorrupted });
+    assert_eq!(
+        srv.dispatch(7, 0, &[0x0a, 0xff], 1000, 1000),
+        Action::Reject {
+            reply: None,
+            reason: DisconnectReason::PacketCorrupted
+        }
+    );
     assert_corruption_rejection_blocks_gameplay(&mut srv, 7);
 }
 
@@ -2480,15 +3451,34 @@ fn decode_corruption_rejection_is_terminal_for_queued_gameplay() {
 async fn native_corruption_rejection_is_terminal_before_transport_disconnect() {
     for size in [4097, 8192] {
         let (mut server, mut transports, mut client, peer) = envelope_rig().await;
-        let input = client_msg(client_message::Message::Input(PlayerStateInput { state: Some(valid_state(5)) }));
+        let input = client_msg(client_message::Message::Input(PlayerStateInput {
+            state: Some(valid_state(5)),
+            sample_ms: None,
+        }));
         assert_eq!(server.dispatch(peer, 1, &input, 0, 100), Action::Applied);
         // Decode failures and oversize native envelopes share one corruption budget.
         for _ in 0..5 {
-            assert_eq!(server.dispatch(peer, 0, &[0x0a, 0xff], 1000, 1000), Action::Ignore);
+            assert_eq!(
+                server.dispatch(peer, 0, &[0x0a, 0xff], 1000, 1000),
+                Action::Ignore
+            );
         }
-        server.receive(&mut transports, peer, 0, &envelope_profile(size, 9), 1000, 1000).await.unwrap();
+        server
+            .receive(
+                &mut transports,
+                peer,
+                0,
+                &envelope_profile(size, 9),
+                1000,
+                1000,
+            )
+            .await
+            .unwrap();
         assert_corruption_rejection_blocks_gameplay(&mut server, peer);
-        assert!(server.ip_limiter.contains_peer(peer), "retain IP reservation until disconnect");
+        assert!(
+            server.ip_limiter.contains_peer(peer),
+            "retain IP reservation until disconnect"
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let mut wire_reason = None;
         let mut disconnected = false;
@@ -2557,7 +3547,7 @@ async fn native_aggregate_limit_disconnect_releases_preauth_and_reuses_slot() {
     )
     .unwrap();
     let mut server = PulseServer::new();
-    server.pre_auth_enet = PreAuthAdmission::new(1, 1);
+    server.pre_auth = PreAuthAdmission::new(1, 1);
     server.ip_limiter_options.enabled = true;
     server.ip_limiter_options.max_concurrency = 1;
     client.connect(address, 3, 0).unwrap();
@@ -2578,7 +3568,7 @@ async fn native_aggregate_limit_disconnect_releases_preauth_and_reuses_slot() {
             connected = true;
         }
     }
-    assert_eq!(server.pre_auth_enet.in_flight(), 1);
+    assert_eq!(server.pre_auth.in_flight(), 1);
     assert!(server.ip_limiter.contains_peer(0));
     assert_eq!(
         server.peers[&0].connection_state,
@@ -2627,7 +3617,7 @@ async fn native_aggregate_limit_disconnect_releases_preauth_and_reuses_slot() {
                     .receive_limit(&mut transports, peer as u32, kind)
                     .await
                     .unwrap();
-                assert_eq!(server.pre_auth_enet.in_flight(), 1);
+                assert_eq!(server.pre_auth.in_flight(), 1);
                 assert!(server.ip_limiter.contains_peer(0));
                 limited = true;
             }
@@ -2644,7 +3634,7 @@ async fn native_aggregate_limit_disconnect_releases_preauth_and_reuses_slot() {
             None => {}
         }
     }
-    assert_eq!(server.pre_auth_enet.in_flight(), 0);
+    assert_eq!(server.pre_auth.in_flight(), 0);
     assert!(!server.ip_limiter.contains_peer(0));
     assert!(!server.peers.contains_key(&0));
 
@@ -2663,6 +3653,23 @@ async fn native_aggregate_limit_disconnect_releases_preauth_and_reuses_slot() {
         }
         let _ = client.service().unwrap();
     }
-    assert_eq!(server.pre_auth_enet.in_flight(), 1);
+    assert_eq!(server.pre_auth.in_flight(), 1);
     assert!(server.ip_limiter.contains_peer(0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn simulation_ticker_runs_one_pass_after_an_overrun() {
+    use std::time::Duration;
+
+    let period = Duration::from_millis(50);
+    let mut ticker = PulseServer::simulation_ticker(50);
+    ticker.tick().await;
+
+    tokio::time::advance(period * 4 + Duration::from_millis(10)).await;
+    let stalled = tokio::time::Instant::now();
+    ticker.tick().await;
+    assert_eq!(stalled.elapsed(), Duration::ZERO);
+
+    ticker.tick().await;
+    assert_eq!(stalled.elapsed(), period);
 }

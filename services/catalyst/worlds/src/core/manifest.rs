@@ -4,17 +4,15 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::shared::identity::Address;
-
-use super::SharedState;
-use super::http::{ApiError, clamp_limit};
+use super::http::{ApiError, QueryPairs, authorized_deployer, pagination, query_param};
 use super::permissions::parse_world;
+use super::settings_policy::text_len;
 use super::store::{
     self, OrderDirection, WorldInfoRow, WorldsListFilters, WorldsListOptions, WorldsOrderBy,
 };
+use super::{CoreState, SharedState};
 
 pub async fn get_world_manifest(
     State(state): State<SharedState>,
@@ -46,45 +44,51 @@ pub async fn get_world_manifest(
     })))
 }
 
-const MAX_SEARCH_TERM_LENGTH: usize = 64;
-const DEFAULT_LIMIT: i64 = 100;
-const MAX_LIMIT: i64 = 1000;
-
-#[derive(Debug, Deserialize)]
-pub struct WorldsQuery {
-    #[serde(default)]
-    pub limit: Option<i64>,
-    #[serde(default)]
-    pub offset: Option<i64>,
-    #[serde(default)]
-    pub authorized_deployer: Option<String>,
-    #[serde(default)]
-    pub search: Option<String>,
-    #[serde(default)]
-    pub has_deployed_scenes: Option<String>,
-    #[serde(default)]
-    pub sort: Option<String>,
-    #[serde(default)]
-    pub order: Option<String>,
+/// The layout the Registry's `GET /worlds/{name}/manifest` answers for a world
+/// this node holds as its own, `None` for any other (not held here, or only a
+/// mirrored copy), which the Registry source answers. Every occupied parcel is
+/// listed, as clients ask for the scenes at exactly those parcels. A name on
+/// the name deny list answers the empty layout whether or not it is held here,
+/// a world an operator blocked has no parcels, and scenes on the content
+/// `denylist` are left out, as `POST /entities/active` leaves them out.
+pub async fn registry_layout(
+    state: &CoreState,
+    world_name: &str,
+    denylist: &crate::content::Denylist,
+) -> Result<Option<store::WorldManifest>, ApiError> {
+    // A name this area cannot hold is not this node's world: the source answers it.
+    let Ok(world) = parse_world(world_name) else {
+        return Ok(None);
+    };
+    if !state
+        .names
+        .check_name_deny_list(&state.pool, world_name)
+        .await
+    {
+        return Ok(Some(store::WorldManifest::default()));
+    }
+    store::registry_manifest(&state.pool, &world, |id| {
+        !crate::content::queries::non_denylisted(id, denylist)
+    })
+    .await
 }
 
+const MAX_SEARCH_TERM_LENGTH: usize = 64;
+
+/// GET /worlds. Each parameter is read as `URLSearchParams.get` reads it
+/// (the first of a repeated key); deny-listed bare names are left out.
 pub async fn get_worlds(
     State(state): State<SharedState>,
-    Query(q): Query<WorldsQuery>,
+    Query(q): Query<QueryPairs>,
 ) -> Result<Json<Value>, ApiError> {
-    let limit = clamp_limit(q.limit, DEFAULT_LIMIT, MAX_LIMIT);
-    let offset = q.offset.unwrap_or(0).max(0);
+    let (limit, offset) = pagination(&q);
 
-    let deployer = match q.authorized_deployer.as_deref() {
-        Some(d) if !d.is_empty() => Some(
-            Address::parse(d)
-                .map_err(|_| ApiError::bad_request(format!("Invalid authorized_deployer address: {d}. Must be a valid Ethereum address.")))?
-                .into_string(),
-        ),
-        _ => None,
-    };
-    let search = match q.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(s) if s.len() > MAX_SEARCH_TERM_LENGTH => {
+    let deployer = authorized_deployer(&q)?;
+    let search = match query_param(&q, "search")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(s) if text_len(s) > MAX_SEARCH_TERM_LENGTH => {
             return Err(ApiError::bad_request(format!(
                 "Invalid search parameter: must be at most {MAX_SEARCH_TERM_LENGTH} characters."
             )));
@@ -92,8 +96,8 @@ pub async fn get_worlds(
         Some(s) => Some(s.to_string()),
         None => None,
     };
-    let has_deployed_scenes = q.has_deployed_scenes.as_deref().map(|v| v == "true");
-    let order_by = match q.sort.as_deref().unwrap_or("name") {
+    let has_deployed_scenes = query_param(&q, "has_deployed_scenes").map(|v| v == "true");
+    let order_by = match query_param(&q, "sort").unwrap_or("name") {
         "name" => WorldsOrderBy::Name,
         "last_deployed_at" => WorldsOrderBy::LastDeployedAt,
         other => {
@@ -102,7 +106,7 @@ pub async fn get_worlds(
             )));
         }
     };
-    let order_direction = match q.order.as_deref().unwrap_or("asc") {
+    let order_direction = match query_param(&q, "order").unwrap_or("asc") {
         "asc" => OrderDirection::Asc,
         "desc" => OrderDirection::Desc,
         other => {
@@ -116,6 +120,7 @@ pub async fn get_worlds(
         authorized_deployer: deployer,
         search,
         has_deployed_scenes,
+        banned_names: state.names.snapshot(&state.pool).await.banned_names(),
     };
     let options = WorldsListOptions {
         limit,
@@ -130,7 +135,7 @@ pub async fn get_worlds(
 
 fn rfc3339(t: chrono::NaiveDateTime) -> String {
     t.and_utc()
-        .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 fn world_info_json(w: &WorldInfoRow) -> Value {

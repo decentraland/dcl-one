@@ -1,25 +1,33 @@
-// The /shop SSR loaders' server-only reads. Every read goes through ui3's ONE Shop client over the
+// The /shop SSR loaders' server-only reads. Every read goes through the shared Shop client over the
 // canonical /shop-api paths (SHOP_API_MODE=legacy sends them to the legacy aliases while a node has
 // not mounted /shop-api), unsigned: the server never reads anything on a visitor's behalf, so only
 // public catalogue answers are fetched and primed into the page's query cache. Each answer is primed
-// under the exact key the ui3 page asks for, so the first paint and hydration show it and the page's
+// under the exact key the Shop page asks for, so the first paint and hydration show it and the page's
 // own hooks keep it current (a money read such as a listing is refetched on mount, never trusted).
 
-import { createShopClient, type ShopClient } from "@ui/shop/api";
-import { fetchCollection, fetchShopItems, fetchTrendingItems } from "@ui/shop/discovery/api";
-import { fetchItemDescription, fetchItemMeta, fetchTokenById, fetchUnifiedListingForItem } from "@ui/shop/detail/api";
-import { itemIdFromTokenId } from "@ui/shop/detail/lib/token-id";
-import { routeSegment } from "@ui/shop/discovery/lib/routes";
-import { dealsRequestedIn, itemsFilterDefaults, itemsGrid, itemsQuery } from "@ui/shop/discovery/lib/itemsGrid";
-import { readUrlFilters } from "@ui/shop/discovery/hooks";
-import { fetchLandNfts } from "@ui/shop/land/api";
-import { landsFiltersFromParams, landsListingFilters, landsListingKey, landsListKey } from "@ui/shop/land/LandsPage";
-import { shopFlags } from "@ui/shop/discovery/flags";
-import { primeRemoteFlags } from "@ui/shop/discovery/lib/remoteFlags";
-import type { ShopPageId } from "@ui/shop/routes";
+import { createShopClient, type ShopClient } from "@shop/api/shop";
+import { fetchTransport } from "@web-core/auth/shopRequest";
+import { ENDPOINTS as E, SHOP_API_PREFIX } from "@shop/api/endpoints";
+import { memberName } from "@web-core/catalyst/memberProfiles";
+import { fetchCollection } from "@shop/discovery/api";
+import { fetchItemMeta, fetchPrimaryListingForItem, fetchTokenById, itemListingKey, type OwnedToken } from "@shop/detail/api";
+import { LAND_NETWORKS } from "@shop/land/contracts";
+import { DEFAULT_LIST_ID } from "@shop/market/lib/favorites";
+import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
+import { routeSegment } from "@shop/discovery/lib/routes";
+import { dealsRequestedIn, itemsFilterDefaults, itemsGrid, itemsPageIndex, itemsPageRequest, itemsQuery } from "@shop/discovery/lib/itemsGrid";
+import { readUrlFilters } from "@shop/discovery/lib/urlFilters";
+import { REMOTE_FLAG, remoteFlagOn } from "@shop/discovery/lib/rolloutFlags";
+import { RAIL_KEYS, readDeals, readListings, readTrending } from "@shop/discovery/overviewRails";
+import { CAMPAIGN_KEYS, readActiveCampaign, readCampaignRail } from "@shop/discovery/campaign";
+import type { ShopPageId } from "@shop/route-pages";
+import { SHOP_BASE } from "@shop/route-aliases";
+import type { Campaign } from "@catalyst-api/market/Campaign";
 
-import { catalystUrl, processEnv, publicCatalystUrl, type BaseEnv } from "../catalyst/bases";
-import { dappsFlags, type DappsFlags } from "../feature-flags.server";
+import { catalystUrl, processEnv, publicPageUrl, type BaseEnv } from "../catalyst/bases";
+import { fetchProfile } from "../catalyst/social/profile";
+import { isUuid } from "../creators/ids";
+import { dappsFlagsAnswer, hasCachedDappsFlags, type DappsFlags, type DappsFlagsAnswer, type DappsFlagVariants } from "../feature-flags.server";
 import { serverShopApiMode } from "./mode";
 import { defaultShopSeo, type PrimedQuery, type ShopPageData, type ShopSeo } from "./pages";
 
@@ -28,13 +36,20 @@ export const SHOP_SSR_READ_MS = 1_500;
 
 let shared: { key: string; client: ShopClient } | null = null;
 
-/** The server's unsigned client for CATALYST_URL, rebuilt when the base or the mode changes. */
-export function serverShopClient(env: BaseEnv = processEnv(), fetchImpl?: typeof fetch): ShopClient {
+function shopTarget(env: BaseEnv) {
   const base = catalystUrl(undefined, env);
   const mode = serverShopApiMode(env);
-  const key = `${base}|${mode}`;
-  if (fetchImpl) return createShopClient({ base, mode, signer: null, fetchImpl });
-  if (!shared || shared.key !== key) shared = { key, client: createShopClient({ base, mode, signer: null }) };
+  return { base, mode, key: JSON.stringify([base, mode]) };
+}
+
+/** The server's unsigned client for CATALYST_URL, rebuilt when the base or the mode changes. */
+export function serverShopClient(env: BaseEnv = processEnv(), fetchImpl?: typeof fetch): ShopClient {
+  const { base, mode, key } = shopTarget(env);
+  if (fetchImpl || !shared || shared.key !== key) {
+    const client = createShopClient({ base, mode, signer: null, transport: fetchTransport(fetchImpl) });
+    if (fetchImpl) return client;
+    shared = { key, client };
+  }
   return shared.client;
 }
 
@@ -46,9 +61,24 @@ export type ShopLoadInput = {
   env?: BaseEnv;
   /** decentraland.org's rollout flags; read from the service when absent, none for an injected (test) client. */
   flags?: DappsFlags;
+  /** Their variants' payloads, with `flags`; none when absent. */
+  flagVariants?: DappsFlagVariants;
+  /** A creator's public profile name; the profile service's when absent, no read for an injected (test) client. */
+  readProfileName?: ProfileNameRead;
 };
 
-export type ShopPageLoad = { data: ShopPageData; status: number };
+/** The name a wallet's profile shows, or null when it has none of its own. */
+export type ProfileNameRead = (address: string, signal: AbortSignal) => Promise<string | null>;
+
+const profileNameFrom = (env: BaseEnv): ProfileNameRead => async (address, signal) => {
+  const avatar = await fetchProfile(address, { base: catalystUrl(undefined, env), signal });
+  // The name as the page's own title writes it once it has read the profile: a profile without a name of its own
+  // is named after an address, which says nothing in a card.
+  return memberName(avatar?.name ?? "") || null;
+};
+
+/** `redirect`: where the document sends the visitor instead (the campaign page, with no campaign running). */
+export type ShopPageLoad = { data: ShopPageData; status: number; redirect?: string };
 
 function deadline(request: Request): AbortSignal {
   return AbortSignal.any([request.signal, AbortSignal.timeout(SHOP_SSR_READ_MS)]);
@@ -60,24 +90,66 @@ function deadline(request: Request): AbortSignal {
  * still runs from the read, not from the document; ~200ms of a grid's first byte is that read.
  */
 export const SHOP_SSR_SHARE_MS = 10_000;
+/**
+ * How long after SHOP_SSR_SHARE_MS an item or collection document still takes the last answer at once while one
+ * reload runs. The listing is still refetched on mount (staleMs 0), so an older price shows only until then.
+ */
+export const SHOP_SSR_STALE_MS = 60_000;
 const SHARED_MAX = 256;
-const sharedReads = new Map<string, { at: number; read: Promise<{ value: unknown; at: number }> }>();
+/** `missed`: a read whose null answer means "not found" (`missIsFinal` off) answered null; it is not served past its share. */
+type Shared = { at: number; read: Promise<{ value: unknown; at: number }>; reloading?: boolean; missed?: boolean };
+const sharedReads = new Map<string, Shared>();
 
-type ReadCtx = { request: Request; now: () => number; share: boolean };
+type ReadCtx = { request: Request; now: () => number; shareTarget: string | null; creatorSales: boolean };
 
-/** A public read, shared across documents for SHOP_SSR_SHARE_MS on the server's own client. */
-function publicRead<T>(ctx: ReadCtx, key: string, read: (signal: AbortSignal) => Promise<T>): Promise<{ value: T; at: number }> {
-  if (!ctx.share) return read(deadline(ctx.request)).then((value) => ({ value, at: ctx.now() }));
+/** Newest last, so the oldest entry goes first when the map is full. */
+function remember(key: string, entry: Shared, trackMiss: boolean): void {
+  sharedReads.delete(key);
+  sharedReads.set(key, entry);
+  if (sharedReads.size > SHARED_MAX) sharedReads.delete(sharedReads.keys().next().value!);
+  if (trackMiss)
+    entry.read.then(
+      ({ value }) => {
+        entry.missed = value === null || value === undefined;
+      },
+      () => {},
+    );
+}
+
+/**
+ * A public read, shared across documents for SHOP_SSR_SHARE_MS on the server's own client. With `staleMs`, an
+ * answer past its share serves for that much longer at once, and the first document then starts one reload. With
+ * `missIsFinal` off, a null answer (the asset is not known) is not served past its share: an item or collection
+ * indexed since then renders on the next document instead of a 404.
+ */
+function publicRead<T>(ctx: ReadCtx, queryKey: string, read: (signal: AbortSignal) => Promise<T>, staleMs = 0, missIsFinal = true): Promise<{ value: T; at: number }> {
+  if (ctx.shareTarget === null) return read(deadline(ctx.request)).then((value) => ({ value, at: ctx.now() }));
+  const key = JSON.stringify([ctx.shareTarget, ctx.creatorSales, queryKey]);
   const at = ctx.now();
   const hit = sharedReads.get(key);
   if (hit && at - hit.at < SHOP_SSR_SHARE_MS) return hit.read as Promise<{ value: T; at: number }>;
   // Not tied to this visitor's request: a later document may be waiting on the same read.
-  const pending = read(AbortSignal.timeout(SHOP_SSR_READ_MS)).then((value) => ({ value, at }));
-  sharedReads.set(key, { at, read: pending });
+  const load = () => read(AbortSignal.timeout(SHOP_SSR_READ_MS)).then((value) => ({ value, at }));
+  if (hit && !hit.missed && at - hit.at < SHOP_SSR_SHARE_MS + staleMs) {
+    if (!hit.reloading) {
+      hit.reloading = true;
+      const next = load();
+      next.then(
+        () => {
+          if (sharedReads.get(key) === hit) remember(key, { at, read: next }, !missIsFinal);
+        },
+        () => {
+          hit.reloading = false;
+        },
+      );
+    }
+    return hit.read as Promise<{ value: T; at: number }>;
+  }
+  const pending = load();
+  remember(key, { at, read: pending }, !missIsFinal);
   pending.catch(() => {
     if (sharedReads.get(key)?.read === pending) sharedReads.delete(key);
   });
-  if (sharedReads.size > SHARED_MAX) sharedReads.delete(sharedReads.keys().next().value!);
   return pending;
 }
 
@@ -89,136 +161,391 @@ async function settle<T>(read: Promise<T>): Promise<{ ok: true; value: T } | { o
   }
 }
 
-/** The public origin a canonical URL names: PUBLIC_CATALYST_URL when set, else the request's. */
-function canonicalFor(request: Request, pathname: string, env: BaseEnv): string {
-  const configured = env.PUBLIC_CATALYST_URL?.trim() ? publicCatalystUrl(env) : new URL(request.url).origin;
-  return `${configured.replace(/\/$/, "")}${pathname}`;
+/**
+ * `read` settled, or a failure once `budget` runs out: the document stops waiting for it there, while a shared read goes
+ * on for the documents after it.
+ */
+function settleWithin<T>(read: Promise<T>, budget: AbortSignal): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
+  if (budget.aborted) return Promise.resolve({ ok: false, error: budget.reason });
+  return Promise.race([
+    settle(read),
+    new Promise<{ ok: false; error: unknown }>((resolve) => budget.addEventListener("abort", () => resolve({ ok: false, error: budget.reason }), { once: true })),
+  ]);
 }
 
 const ADDRESS = /^0x[0-9a-f]{40}$/;
+const ITEM_ID = /^\d{1,78}$/;
+
+/** Shares only reads whose key parts are well formed, so made-up URLs cannot push real pages out of the share. */
+const sharedIf = (ctx: ReadCtx, wellFormed: boolean): ReadCtx => (wellFormed ? ctx : { ...ctx, shareTarget: null });
 
 type Collected = { queries: PrimedQuery[]; seo: ShopSeo; status: number };
 
-async function itemPage(input: Required<Pick<ShopLoadInput, "request" | "params" | "client">> & { now: () => number; env: BaseEnv; token: boolean }): Promise<Collected> {
-  const { request, params, client, now, env, token } = input;
+const BLOB_HASH = /^[0-9a-f]{64}$/;
+const COORDINATE = /^-?\d{1,3}$/;
+
+/**
+ * A read whose answer can stop being public (an outfit unpublished, a list made private): made for this document
+ * alone, under its deadline, and never kept, so the card says only what the node answers anyone right now.
+ */
+const freshRead = <T>(request: Request, read: (signal: AbortSignal) => Promise<T>) => settle(read(deadline(request)));
+
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/**
+ * User-written text as one line of a card, cut at `max` characters as a reader counts them: an emoji, a flag or a
+ * letter with its accents is kept or dropped whole, never cut inside.
+ */
+function cardText(text: unknown, max: number): string | undefined {
+  if (typeof text !== "string") return undefined;
+  const line = text.replace(/\s+/g, " ").trim();
+  if (!line) return undefined;
+  // No string of at most `max` code units holds more than `max` characters.
+  if (line.length <= max) return line;
+  const characters = Array.from(GRAPHEMES.segment(line), (part) => part.segment);
+  return characters.length > max ? `${characters.slice(0, max - 1).join("").trimEnd()}…` : line;
+}
+
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** "an epic wearable", "a rare emote": what an item without a description of its own is, from its catalogue row. */
+function itemKind(rarity: string | null | undefined, category: string | null | undefined): string | undefined {
+  if (category !== "wearable" && category !== "emote") return undefined;
+  const words = rarity && /^[a-z]+$/.test(rarity) ? `${rarity} ${category}` : category;
+  // "a unique wearable": the one rarity that starts with a vowel and not with its sound.
+  return `${/^[aeiou]/.test(words) && !words.startsWith("uni") ? "an" : "a"} ${words}`;
+}
+
+type TokenCard = { socialTitle?: string; description?: string };
+
+/** What a LAND or NAME token's card says beyond its name; nothing for a wearable or emote token. */
+function tokenCard(token: OwnedToken): TokenCard {
+  if (token.category === "parcel" && token.parcel && COORDINATE.test(token.parcel.x) && COORDINATE.test(token.parcel.y)) {
+    const at = `${token.parcel.x},${token.parcel.y}`;
+    // An unnamed parcel is called "Parcel" by the index; its coordinates are what tells it apart.
+    const title = token.name && token.name !== "Parcel" ? `${token.name} (${at})` : `Parcel ${at}`;
+    return { socialTitle: title, description: `LAND parcel ${at} in Decentraland's Genesis City.` };
+  }
+  if (token.category === "estate" && Number.isInteger(token.estateSize) && token.estateSize! > 0) {
+    const size = `Estate of ${count(token.estateSize!, "parcel", "parcels")} in Decentraland's Genesis City.`;
+    // An unnamed Estate is called "Estate" by the index, which the sentence already says.
+    return { description: token.name && token.name !== "Estate" ? `${token.name}, an ${size}` : `An ${size}` };
+  }
+  if (token.category === "ens" && token.name) return { description: `${token.name}.dcl.eth, a Decentraland NAME.` };
+  return {};
+}
+
+async function itemPage(ctx: ReadCtx, client: ShopClient, params: ShopLoadInput["params"], env: BaseEnv, token: boolean): Promise<Collected> {
+  const { request, now } = ctx;
   const contract = (routeSegment(params.contractAddress) ?? "").toLowerCase();
   const tokenId = token ? (routeSegment(params.tokenId) ?? null) : null;
   const itemId = token ? itemIdFromTokenId(tokenId) : (routeSegment(params.itemId) ?? null);
   const path = token ? `/shop/token/${contract}/${tokenId ?? ""}` : `/shop/item/${contract}/${itemId ?? ""}`;
-  const seo = defaultShopSeo(token ? "tokenDetail" : "itemDetail", canonicalFor(request, path, env));
+  const seo = defaultShopSeo(token ? "tokenDetail" : "itemDetail", publicPageUrl(request, path, env));
   if (!ADDRESS.test(contract) || (token ? !tokenId : !itemId)) return { queries: [], seo, status: 404 };
 
-  const signal = deadline(request);
-  const opts = { client, signal };
-  const [listing, meta, desc, collection, owned] = await Promise.all([
-    token ? Promise.resolve(null) : settle(fetchUnifiedListingForItem(contract, itemId!, opts)),
-    itemId ? settle(fetchItemMeta(contract, itemId, opts)) : Promise.resolve(null),
-    itemId ? settle(fetchItemDescription(contract, itemId, opts)) : Promise.resolve(null),
-    settle(fetchCollection(contract, opts)),
-    token ? settle(fetchTokenById(contract, tokenId!, opts)) : Promise.resolve(null),
+  const opts = { client, creatorSales: () => ctx.creatorSales };
+  const itemCtx = sharedIf(ctx, ITEM_ID.test(itemId ?? ""));
+  /**
+   * One of the item's public facts, shared across documents under its page key; it keeps the time it was read. A
+   * fact whose null decides a 404 (`missIsFinal` off) is read again after its share instead of served stale.
+   */
+  const shared = async <T>(key: readonly unknown[], read: (signal: AbortSignal) => Promise<T>, missIsFinal = true) => {
+    const answer = await settle(publicRead(itemCtx, JSON.stringify(key), read, SHOP_SSR_STALE_MS, missIsFinal));
+    return answer.ok ? { ok: true as const, key, ...answer.value } : answer;
+  };
+  const [listing, meta, collection, owned] = await Promise.all([
+    // The creator's primary sale only: the page's first render reads it while the Marketplace (resales, for a web3
+    // session with the rollout on) is still pending, so a resale is never server-rendered as the item's price.
+    token ? Promise.resolve(null) : shared(itemListingKey(contract, itemId!, "primary"), (signal) => fetchPrimaryListingForItem(contract, itemId!, { ...opts, signal })),
+    itemId ? shared(["item-meta", contract, itemId], (signal) => fetchItemMeta(contract, itemId, { ...opts, signal }), false) : Promise.resolve(null),
+    // Shared with the collection page under the same key, so with the same rule for a null.
+    shared(["collection-meta", contract], (signal) => fetchCollection(contract, { ...opts, signal }), false),
+    // The owner changes with every transfer: read for this document only.
+    token ? settle(fetchTokenById(contract, tokenId!, { ...opts, signal: deadline(request) })) : Promise.resolve(null),
   ]);
 
-  const at = now();
   const queries: PrimedQuery[] = [];
-  if (listing?.ok) queries.push([["shop-item", contract, itemId], listing.value, at]);
-  if (meta?.ok) queries.push([["item-meta", contract, itemId], meta.value, at]);
-  if (desc?.ok) queries.push([["item-desc", contract, itemId], desc.value, at]);
-  if (collection.ok) queries.push([["collection-meta", contract], collection.value, at]);
-  if (owned?.ok) queries.push([["token", contract, tokenId], owned.value, at]);
+  for (const read of [listing, meta, collection]) if (read?.ok) queries.push([read.key, read.value, read.at]);
+  if (owned?.ok) queries.push([["token", contract, tokenId], owned.value, now()]);
 
   const name = (owned?.ok ? owned.value?.name : undefined) || (meta?.ok ? meta.value?.name : undefined) || (listing?.ok ? listing.value?.name : undefined);
   const image = (owned?.ok ? owned.value?.image : undefined) || (meta?.ok ? meta.value?.thumbnail : undefined) || (listing?.ok ? listing.value?.thumbnail : undefined);
   const collectionName = collection.ok ? collection.value?.name : undefined;
-  const description = desc?.ok && desc.value ? desc.value : name ? `${name}${collectionName ? ` from ${collectionName}` : ""} in the Decentraland Shop.` : seo.description;
+  const kind = meta?.ok ? itemKind(meta.value?.rarity, meta.value?.category) : undefined;
+  const fallback = name ? `${name}${kind ? `, ${kind}` : ""}${collectionName ? ` from ${collectionName}` : ""} in the Decentraland Shop.` : seo.description;
+  const card: TokenCard = owned?.ok && owned.value ? tokenCard(owned.value) : {};
+  const description = (meta?.ok ? meta.value?.description : undefined) || card.description || fallback;
 
   // Missing only when every read answered and none knows the asset; an index outage is not a 404.
   const answered = [token ? owned : meta, token ? null : listing].filter((r) => r !== null);
   const known = !!name;
   const missing = !known && answered.length > 0 && answered.every((r) => r!.ok);
+  // A LAND token's page is the Marketplace's (LAND, its owner's actions, its sales): drawn as a stripped page for
+  // anyone without it, so never indexed, as /shop/lands is not.
+  const land = token && Object.values(LAND_NETWORKS).some((n) => n.land.toLowerCase() === contract || n.estate.toLowerCase() === contract);
   return {
     queries,
-    seo: { ...seo, title: name || seo.title, description, image: image || undefined, noindex: missing },
+    seo: {
+      ...seo,
+      title: name || seo.title,
+      ...(card.socialTitle ? { socialTitle: card.socialTitle } : {}),
+      description,
+      image: image || undefined,
+      ...(image && name ? { imageAlt: card.socialTitle ?? name } : {}),
+      ...(land ? { largeImage: true } : {}),
+      noindex: missing || land,
+      canonical: land ? undefined : seo.canonical,
+    },
     status: missing ? 404 : 200,
   };
 }
 
-async function collectionPage(request: Request, params: ShopLoadInput["params"], client: ShopClient, now: () => number, env: BaseEnv): Promise<Collected> {
+async function collectionPage(ctx: ReadCtx, client: ShopClient, params: ShopLoadInput["params"], env: BaseEnv): Promise<Collected> {
   const contract = routeSegment(params.contractAddress);
-  const seo = defaultShopSeo("collection", canonicalFor(request, `/shop/collection/${contract ?? ""}`, env));
+  const seo = defaultShopSeo("collection", publicPageUrl(ctx.request, `/shop/collection/${contract ?? ""}`, env));
   if (!contract) return { queries: [], seo, status: 404 };
-  const found = await settle(fetchCollection(contract, { client, signal: deadline(request) }));
-  if (!found.ok) return { queries: [], seo, status: 200 };
-  const queries: PrimedQuery[] = [[["collection-meta", contract], found.value, now()]];
-  if (!found.value) return { queries, seo: { ...seo, noindex: true }, status: 404 };
+  const key = ["collection-meta", contract];
+  const opts = (signal: AbortSignal) => ({ client, creatorSales: () => ctx.creatorSales, signal });
+  const collectionCtx = sharedIf(ctx, ADDRESS.test(contract.toLowerCase()));
+  const [read, cover] = await Promise.all([
+    settle(publicRead(collectionCtx, JSON.stringify(key), (signal) => fetchCollection(contract, opts(signal)), SHOP_SSR_STALE_MS, false)),
+    // The card's picture only (its first item's thumbnail): never primed, and the card goes without it when it fails.
+    settle(
+      publicRead(
+        collectionCtx,
+        JSON.stringify(["collection-cover", contract]),
+        (signal) => client.market.items<{ data?: { name?: unknown; thumbnail?: unknown }[] }>({ contractAddress: contract, first: 1 }, { signal }),
+        SHOP_SSR_STALE_MS,
+      ),
+    ),
+  ]);
+  if (!read.ok) return { queries: [], seo, status: 200 };
+  const found = read.value.value;
+  const queries: PrimedQuery[] = [[key, found, read.value.at]];
+  if (!found) return { queries, seo: { ...seo, noindex: true }, status: 404 };
+  const first = cover.ok ? cover.value.value?.data?.[0] : undefined;
+  const image = typeof first?.thumbnail === "string" && /^https?:\/\//i.test(first.thumbnail) ? first.thumbnail : undefined;
+  const firstName = cardText(first?.name, 80);
   return {
     queries,
-    seo: { ...seo, title: found.value.name, description: `The ${found.value.name} collection in the Decentraland Shop.` },
+    seo: {
+      ...seo,
+      title: found.name,
+      description: `The ${found.name} collection in the Decentraland Shop.`,
+      ...(image ? { image, imageAlt: firstName ? `${firstName}, from ${found.name}` : found.name } : {}),
+    },
     status: 200,
   };
 }
 
+/**
+ * A published outfit's name and picture, as the node answers anyone now (it answers a draft or an unpublished outfit
+ * with the 404 of an unknown one, uncached). A draft, an unknown id or a failed read keeps the page's default card.
+ */
+async function outfitPage(request: Request, client: ShopClient, params: ShopLoadInput["params"], env: BaseEnv): Promise<Collected> {
+  const id = routeSegment(params.id) ?? "";
+  const seo = defaultShopSeo("outfitDetail", publicPageUrl(request, `/shop/items/outfits/${id}`, env));
+  // The node keys an outfit by its lowercase id as text: an id in another case is an unknown outfit there, and here.
+  if (!isUuid(id) || id !== id.toLowerCase()) return { queries: [], seo, status: 200 };
+  type Outfit = { id?: unknown; name?: unknown; items?: unknown; thumbnailHash?: unknown; published?: unknown };
+  const read = await freshRead(request, (signal) => client.outfits.get<{ outfit?: Outfit }>(id, { signal }));
+  const outfit = read.ok ? read.value?.outfit : undefined;
+  const name = cardText(outfit?.name, 80);
+  // Only an answer that names this outfit and says it is published.
+  if (!outfit || outfit.published !== true || outfit.id !== id || !name) return { queries: [], seo, status: 200 };
+  const items = Array.isArray(outfit.items) ? outfit.items.length : 0;
+  const hash = typeof outfit.thumbnailHash === "string" && BLOB_HASH.test(outfit.thumbnailHash) ? outfit.thumbnailHash : null;
+  return {
+    queries: [],
+    seo: {
+      ...seo,
+      title: name,
+      description: items > 0 ? `${name}, an outfit of ${count(items, "item", "items")} in the Decentraland Shop.` : `${name}, an outfit in the Decentraland Shop.`,
+      ...(hash ? { image: publicPageUrl(request, `${SHOP_API_PREFIX}${E.outfitThumbnail.path.replace("{hash}", hash)}`, env), imageAlt: name } : {}),
+    },
+    status: 200,
+  };
+}
+
+/**
+ * A public favorites list's name and description, as the node answers anyone now: an unsigned `GET /v1/lists/{id}`
+ * answers a list granted to everyone with `isPrivate: false`, and a private one with the 404 of an unknown one. Only
+ * that explicit answer names the card. The default list, which the node answers to anyone, is each visitor's own and
+ * is never read.
+ */
+async function favoriteListPage(request: Request, client: ShopClient, params: ShopLoadInput["params"]): Promise<Collected> {
+  const raw = routeSegment(params.listId) ?? "";
+  const seo = defaultShopSeo("favoriteList");
+  const id = raw.toLowerCase();
+  if (!isUuid(raw) || id === DEFAULT_LIST_ID) return { queries: [], seo, status: 200 };
+  type List = { id?: unknown; name?: unknown; description?: unknown; isPrivate?: unknown; itemsCount?: unknown };
+  const read = await freshRead(request, (signal) => client.lists.list<{ ok?: unknown; data?: List }>(id, { signal }));
+  const list = read.ok && read.value?.ok === true ? read.value.data : undefined;
+  const name = cardText(list?.name, 80);
+  if (!list || list.isPrivate !== false || typeof list.id !== "string" || list.id.toLowerCase() !== id || !name) return { queries: [], seo, status: 200 };
+  const items = typeof list.itemsCount === "number" && list.itemsCount > 0 ? list.itemsCount : 0;
+  const fallback = items > 0 ? `${name}, a list of ${count(items, "item", "items")} in the Decentraland Shop.` : `${name}, a list in the Decentraland Shop.`;
+  return { queries: [], seo: { ...seo, title: name, description: cardText(list.description, 200) ?? fallback }, status: 200 };
+}
+
+/**
+ * A creator's page under their profile name. Without one (no profile, a failed read) the card keeps its default.
+ * Read for this document alone: any well-formed address is a creator's page, so a shared read would let made-up
+ * addresses push real pages out of the share.
+ */
+async function creatorPage(request: Request, params: ShopLoadInput["params"], env: BaseEnv, readName: ProfileNameRead | null): Promise<Collected> {
+  const address = (routeSegment(params.address) ?? "").toLowerCase();
+  const seo = defaultShopSeo("creator", publicPageUrl(request, `/shop/items/creator/${address}`, env));
+  if (!readName || !ADDRESS.test(address)) return { queries: [], seo, status: 200 };
+  const read = await freshRead(request, (signal) => readName(address, signal));
+  const name = read.ok ? cardText(read.value, 80) : undefined;
+  if (!name) return { queries: [], seo, status: 200 };
+  return { queries: [], seo: { ...seo, title: name, description: `Wearables and emotes by ${name} in the Decentraland Shop.` }, status: 200 };
+}
+
 async function overviewPage(ctx: ReadCtx, client: ShopClient, env: BaseEnv): Promise<Collected> {
-  const seo = defaultShopSeo("overview", canonicalFor(ctx.request, "/shop/overview", env));
-  const flags = shopFlags();
-  const listingType = flags.secondarySales ? undefined : ("primary" as const);
+  const seo = defaultShopSeo("overview", publicPageUrl(ctx.request, "/shop/overview", env));
+  // The server reads for no one, and the Marketplace is a web3 session's (market/access.tsx): primary sales only.
   const [listings, trending, deals] = await Promise.all([
-    settle(publicRead(ctx, "overview-listings", (signal) => fetchShopItems({ first: 12, sortBy: "newest", listingType: "primary" }, { client, signal }))),
-    settle(publicRead(ctx, `overview-trending|${listingType ?? "all"}`, (signal) => fetchTrendingItems({ first: 12, listingType }, { client, signal }))),
-    flags.creatorSales
-      ? settle(publicRead(ctx, "overview-deals", (signal) => fetchShopItems({ first: 12, discounted: true, sortBy: "discount", listingType: "primary" }, { client, signal })))
-      : Promise.resolve(null),
+    settle(publicRead(ctx, "overview-listings", (signal) => readListings({ client, creatorSales: () => ctx.creatorSales, signal }))),
+    settle(publicRead(ctx, "overview-trending|primary", (signal) => readTrending("primary", { client, creatorSales: () => ctx.creatorSales, signal }))),
+    ctx.creatorSales ? settle(publicRead(ctx, "overview-deals", (signal) => readDeals({ client, creatorSales: () => ctx.creatorSales, signal }))) : Promise.resolve(null),
   ]);
+  // Under the page's own keys (overviewRails.ts), so the page and a link's prefetch find them.
   const queries: PrimedQuery[] = [];
-  if (listings.ok) queries.push([["overview-listings"], listings.value.value, listings.value.at]);
-  if (trending.ok) queries.push([["overview-trending", listingType ?? "all"], trending.value.value, trending.value.at]);
-  if (deals?.ok) queries.push([["overview-deals"], deals.value.value, deals.value.at]);
+  if (listings.ok) queries.push([RAIL_KEYS.listings, listings.value.value, listings.value.at]);
+  if (trending.ok) queries.push([RAIL_KEYS.trending("primary"), trending.value.value, trending.value.at]);
+  if (deals?.ok) queries.push([RAIL_KEYS.deals, deals.value.value, deals.value.at]);
   return { queries, seo, status: 200 };
 }
 
 /** The grid's first page under the URL's filters, so the cards (the page's largest paint) arrive with the document. */
 async function itemsPage(ctx: ReadCtx, client: ShopClient, env: BaseEnv): Promise<Collected> {
   const url = new URL(ctx.request.url);
-  const seo = defaultShopSeo("items", canonicalFor(ctx.request, url.pathname, env));
+  const seo = defaultShopSeo("items", publicPageUrl(ctx.request, url.pathname, env));
   const { q } = itemsQuery(url.searchParams);
-  const filters = readUrlFilters(url.searchParams, itemsFilterDefaults(q, dealsRequestedIn(url.searchParams)));
-  const grid = itemsGrid(filters, q);
-  if (!grid.key) return { queries: [], seo, status: 200 };
-  const page = await settle(publicRead(ctx, JSON.stringify(grid.key), (signal) => grid.fetchPage(0, { client, signal })));
-  return { queries: page.ok ? [[grid.key, page.value.value, page.value.at]] : [], seo, status: 200 };
+  const filters = readUrlFilters(url.searchParams, itemsFilterDefaults(q, dealsRequestedIn(url.searchParams, ctx.creatorSales)));
+  const grid = itemsGrid(filters, q, ctx.creatorSales);
+  const { key, skip } = itemsPageRequest(grid.key, itemsPageIndex(url.searchParams));
+  if (!key) return { queries: [], seo, status: 200 };
+  const page = await settle(publicRead(ctx, JSON.stringify(key), (signal) => grid.fetchPage(skip, { client, creatorSales: () => ctx.creatorSales, signal })));
+  return { queries: page.ok ? [[key, page.value.value, page.value.at]] : [], seo, status: 200 };
 }
 
-/** The LAND grid's first page (not the map, and never a visitor's own LAND: the server reads for no one). */
-async function landsPage(ctx: ReadCtx, client: ShopClient, env: BaseEnv): Promise<Collected> {
-  const url = new URL(ctx.request.url);
-  const seo = defaultShopSeo("lands", canonicalFor(ctx.request, url.pathname, env));
-  if (url.searchParams.get("isMap") === "true" || url.searchParams.get("owned") === "true") return { queries: [], seo, status: 200 };
-  const filters = landsFiltersFromParams(url.searchParams);
-  const key = landsListingKey(landsListKey(filters, null));
-  const page = await settle(publicRead(ctx, JSON.stringify(key), (signal) => fetchLandNfts(landsListingFilters(filters, null), { client, signal })));
-  return { queries: page.ok ? [[key, page.value.value, page.value.at]] : [], seo, status: 200 };
+const CAMPAIGN_PAGES: ReadonlySet<ShopPageId> = new Set<ShopPageId>(["overview", "event", "items"]);
+
+/**
+ * The active campaign under the page's key, and on the overview its rail. The rail waits on the campaign, so both reads
+ * share one SSR budget: past it the document goes without the rail, and the browser reads it. `none`: the read answered
+ * that no campaign is running (never set by a failed read).
+ */
+async function campaignQueries(
+  ctx: ReadCtx,
+  client: ShopClient,
+  page: ShopPageId,
+  read: Promise<{ ok: true; value: { value: Campaign | null; at: number } } | { ok: false; error: unknown }>,
+  budget: AbortSignal,
+): Promise<{ queries: PrimedQuery[]; none: boolean }> {
+  const answer = await read;
+  // A failed read paints the Shop's own hero and no tab, as an answer already stale so the browser asks again once it
+  // hydrates. Not on the event page, which that "none" would send away: it waits for the browser's read instead.
+  if (!answer.ok) return { queries: page === "event" ? [] : [[CAMPAIGN_KEYS.active, null, 0]], none: false };
+  const { value: campaign, at } = answer.value;
+  const queries: PrimedQuery[] = [[CAMPAIGN_KEYS.active, campaign, at]];
+  if (!campaign) return { queries, none: true };
+  const opts = (signal: AbortSignal) => ({ client, creatorSales: () => ctx.creatorSales, signal });
+  const key = `${campaign.id}|${campaign.updatedAt}`;
+  if (page === "overview") {
+    const rail = await settleWithin(publicRead(ctx, `shop-campaign-rail|${key}`, (signal) => readCampaignRail(campaign, opts(signal))), budget);
+    if (rail.ok) queries.push([CAMPAIGN_KEYS.rail(campaign), rail.value.value, rail.value.at]);
+  }
+  return { queries, none: false };
+}
+
+/** Statuses whose response has no body (a Response built with one throws). */
+const NULL_BODY: ReadonlySet<number> = new Set([101, 204, 205, 304]);
+
+/**
+ * A fetch whose answers wait for `ready` (the page's flags) before they are handed on, with each body already read: the
+ * body is read under the request's own deadline, which waiting first would leave running against a slow `ready`.
+ */
+export function readBodyThenWait(fetchImpl: typeof fetch, ready: Promise<unknown>): typeof fetch {
+  return async (...args) => {
+    const res = await fetchImpl(...args);
+    const body = NULL_BODY.has(res.status) ? null : await res.arrayBuffer();
+    await ready;
+    return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+  };
+}
+
+/** The page of an outfit, a list or a creator, whose card depends on no flag; null for any other page. */
+function flaglessPage(page: ShopPageId, input: ShopLoadInput, env: BaseEnv): Promise<Collected> | null {
+  const { request, params } = input;
+  switch (page) {
+    case "outfitDetail":
+      return outfitPage(request, input.client ?? serverShopClient(env), params, env);
+    case "favoriteList":
+      return favoriteListPage(request, input.client ?? serverShopClient(env), params);
+    case "creator":
+      return creatorPage(request, params, env, input.readProfileName ?? (input.client ? null : profileNameFrom(env)));
+    default:
+      return null;
+  }
 }
 
 /** The SSR data for one /shop page: its head, its primed public reads and the HTTP status. */
 export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Promise<ShopPageLoad> {
   const env = input.env ?? processEnv();
-  const client = input.client ?? serverShopClient(env);
-  // The page's flags decide what it reads (the Best Deals rail): primed here before any read, and sent with the page
-  // so the browser primes the same answer before it hydrates.
-  const featureFlags = input.flags ?? (input.client ? {} : await dappsFlags());
-  primeRemoteFlags(featureFlags);
-  const now = input.now ?? Date.now;
   const { request, params } = input;
+  const now = input.now ?? Date.now;
   const pathname = new URL(request.url).pathname;
-  // Only the server's own client shares reads: an injected one (a test's node) always asks.
-  const ctx: ReadCtx = { request, now, share: !input.client };
+  const detail = page === "itemDetail" || page === "tokenDetail" || page === "collection";
+  // A cold detail read can start before its flags, but cannot use a shared cache key until the flag is known.
+  const coldDetail = detail && !input.flags && !input.client && !hasCachedDappsFlags();
+  const flagsRead: Promise<DappsFlagsAnswer> = input.flags
+    ? Promise.resolve({ flags: input.flags, variants: input.flagVariants ?? {} })
+    : input.client
+      ? Promise.resolve({ flags: {}, variants: {} })
+      : dappsFlagsAnswer();
+  let creatorSales = false;
+  const ready = flagsRead.then((answer) => {
+    creatorSales = remoteFlagOn(answer, REMOTE_FLAG.creatorSales);
+    return answer;
+  });
+  // Started beside the flags, so the document waits for the slower of the two under one read's budget.
+  const flagless = flaglessPage(page, input, env);
+  if (!coldDetail) await ready;
+  const client = input.client ?? serverShopClient(env, coldDetail ? readBodyThenWait((...args) => fetch(...args), ready) : undefined);
+  const ctx: ReadCtx = {
+    request,
+    now,
+    shareTarget: input.client || coldDetail ? null : shopTarget(env).key,
+    get creatorSales() { return creatorSales; },
+  };
+  // The overview and event pages draw the campaign's banner and items, and the collectibles grid sits beside its tab,
+  // so their first paint shows the campaign as it stands, never a default the client's answer then replaces. Item,
+  // private and Marketplace pages keep their reads as they are; their tab arrives with the page's own read.
+  // Started beside the page's own reads, so the document waits for the slower of the two rather than for both in turn;
+  // the campaign and its rail or items, read one after the other, keep to one read's budget between them.
+  const campaignReads: Promise<{ queries: PrimedQuery[]; none: boolean }> = CAMPAIGN_PAGES.has(page)
+    ? campaignQueries(
+        ctx,
+        client,
+        page,
+        settle(publicRead(ctx, "shop-campaign", (signal) => readActiveCampaign({ client, creatorSales: () => ctx.creatorSales, signal }))),
+        deadline(request),
+      )
+    : Promise.resolve({ queries: [], none: false });
   let collected: Collected;
-  switch (page) {
+  if (flagless) collected = await flagless;
+  else switch (page) {
     case "itemDetail":
     case "tokenDetail":
-      collected = await itemPage({ request, params, client, now, env, token: page === "tokenDetail" });
+      collected = await itemPage(ctx, client, params, env, page === "tokenDetail");
       break;
     case "collection":
-      collected = await collectionPage(request, params, client, now, env);
+      collected = await collectionPage(ctx, client, params, env);
       break;
     case "overview":
       collected = await overviewPage(ctx, client, env);
@@ -226,14 +553,25 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
     case "items":
       collected = await itemsPage(ctx, client, env);
       break;
-    case "lands":
-      collected = await landsPage(ctx, client, env);
+    case "names":
+      collected = { queries: [], seo: { ...defaultShopSeo(page, publicPageUrl(request, pathname, env)), socialTitle: "Decentraland NAMEs" }, status: 200 };
       break;
     case "notFound":
       collected = { queries: [], seo: defaultShopSeo("notFound"), status: 404 };
       break;
     default:
-      collected = { queries: [], seo: defaultShopSeo(page, canonicalFor(request, pathname, env)), status: 200 };
+      collected = { queries: [], seo: defaultShopSeo(page, publicPageUrl(request, pathname, env)), status: 200 };
   }
-  return { data: { page, seo: collected.seo, queries: collected.queries, featureFlags }, status: collected.status };
+  const campaign = await campaignReads;
+  const answer = await ready;
+  const featureFlags = answer.flags;
+  const featureFlagVariants = Object.keys(answer.variants).length > 0 ? answer.variants : undefined;
+  // The campaign page without a campaign running goes to the collectibles from the server, as the page would once
+  // hydrated. Only on an answer that none runs: after a failed read the browser reads it again.
+  const noCampaign = page === "event" && campaign.none;
+  return {
+    data: { page, seo: collected.seo, queries: [...collected.queries, ...campaign.queries], featureFlags, ...(featureFlagVariants ? { featureFlagVariants } : {}) },
+    status: collected.status,
+    ...(noCampaign ? { redirect: `${SHOP_BASE}/items` } : {}),
+  };
 }

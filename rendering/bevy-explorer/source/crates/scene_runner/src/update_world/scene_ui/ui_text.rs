@@ -15,12 +15,12 @@ use crate::{
     update_scene::pointer_results::UiPointerTarget,
     update_world::{
         fonts::{SceneFontServer, TextFontFamily},
-        text_shape::{make_text_section, UnrecognisedTags},
+        text_shape::make_text_section,
     },
     SceneEntity,
 };
 
-use super::{UiLink, UiTransform};
+use super::{MaybeSize, UiLink, UiTransform};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum VAlign {
@@ -86,8 +86,64 @@ impl From<PbUiText> for UiText {
     }
 }
 
+/// Space outside a scene label's text box, in UI px. Every label carries the same margin and
+/// [`LABEL_PADDING`] whichever way it is laid out, so giving a label a size changes where its
+/// box sits, never the spacing around its text.
+const LABEL_MARGIN: UiRect = UiRect {
+    top: Val::Px(4.0),
+    right: Val::Px(4.0),
+    bottom: Val::Px(2.0),
+    left: Val::Px(2.0),
+};
+
+/// Space between a scene label's text box and its glyphs, in UI px. See [`LABEL_MARGIN`].
+const LABEL_PADDING: UiRect = UiRect {
+    top: Val::Px(4.0),
+    right: Val::Px(2.0),
+    bottom: Val::Px(4.0),
+    left: Val::Px(1.0),
+};
+
+/// How a label's text lays out against its entity, from the size the entity is given.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LabelLayout {
+    /// An axis is auto: the text sizes the entity and flows as its child.
+    ContentSized,
+    /// Neither axis is given: the text takes no space.
+    NoSize,
+    /// A px or % axis: the entity is a box the text aligns inside.
+    Boxed,
+}
+
+impl LabelLayout {
+    fn of(size: MaybeSize) -> Self {
+        let axes = [size.width, size.height];
+        if axes.contains(&Some(Val::Auto)) {
+            Self::ContentSized
+        } else if axes.iter().all(Option::is_none) {
+            Self::NoSize
+        } else {
+            Self::Boxed
+        }
+    }
+
+    /// The size of the text's node: content-sized text takes its own size; otherwise the node
+    /// takes the entity's size on each given axis.
+    fn node_size(self, size: MaybeSize) -> (Val, Val) {
+        let axis = |v: Option<Val>| match v {
+            Some(Val::Px(px)) if self != Self::ContentSized => Val::Px(px),
+            Some(Val::Percent(_)) if self != Self::ContentSized => Val::Percent(100.0),
+            _ => Val::Auto,
+        };
+        (axis(size.width), axis(size.height))
+    }
+}
+
+/// The node [`set_ui_text`] builds for a label's text, with the layout it was built for.
 #[derive(Component)]
-pub struct UiTextMarker;
+pub struct UiTextMarker {
+    layout: LabelLayout,
+}
 
 /// A text built before its font family was ready; rebuilt once it is, so the text picks up
 /// the family's metrics.
@@ -107,6 +163,35 @@ pub fn retry_ui_text_fonts(
     }
 }
 
+/// Keeps the node of a label's text the size of its entity when the entity's size changes and
+/// its text does not: [`set_ui_text`] builds that node only for a new text. A size that changes
+/// how the text lays out has the text built again.
+pub fn resize_ui_text(
+    mut texts: Query<(&mut UiText, &UiTransform, &UiLink), Changed<UiTransform>>,
+    children: Query<&Children>,
+    mut text_nodes: Query<(&UiTextMarker, &mut Node)>,
+) {
+    for (mut ui_text, ui_transform, link) in texts.iter_mut() {
+        let Ok(children) = children.get(link.ui_entity) else {
+            continue;
+        };
+        let layout = LabelLayout::of(ui_transform.size);
+        let (width, height) = layout.node_size(ui_transform.size);
+
+        for child in children.iter() {
+            let Ok((marker, mut node)) = text_nodes.get_mut(child) else {
+                continue;
+            };
+            if marker.layout != layout {
+                ui_text.set_changed();
+            } else if node.width != width || node.height != height {
+                node.width = width;
+                node.height = height;
+            }
+        }
+    }
+}
+
 pub fn set_ui_text(
     mut commands: Commands,
     texts: Query<
@@ -118,7 +203,6 @@ pub fn set_ui_text(
     children: Query<&Children>,
     prev_texts: Query<&UiTextMarker>,
     mut node_style: Query<&mut Node>,
-    mut unrecognized_tags: ResMut<UnrecognisedTags>,
     mut scene_fonts: SceneFontServer,
     scenes: Query<&RendererSceneContext>,
 ) {
@@ -176,7 +260,6 @@ pub fn set_ui_text(
             &mut scene_fonts,
             ui_text.h_align,
             ui_text.wrapping,
-            &mut unrecognized_tags,
         );
         if !scene_fonts.family_ready(&family) {
             ent_cmds
@@ -185,63 +268,51 @@ pub fn set_ui_text(
                 .try_insert(UiTextFontPending(family));
         }
 
-        // with text nodes the axis sizes are unusual.
-        // a) if either size axis is NOT NONE, (explicit or auto), we want auto to size appropriately for the content.
-        // b) if both axes are NONE, we want to size to zero.
-        // a) - we tackle this by using a nested position-type: relative node which will size it's parent appropriately, and default the parent to Auto
-        //    - for alignment we use align-items and justify-content
-        // b) - we use a nested position-type: absolute node, and default the parent to auto
-        //    - for alignment we use align-items and justify-content as above, and we also set left/right/top/bottom to 50% if required
+        // text lays out in one of three ways:
+        // a) an axis is auto (react-ecs sends every node's width as auto): the text sizes the entity
+        //    and flows as an ordinary child, placed by the entity's own justify-content and
+        //    align-items, so a label in a start-aligned column starts at the left edge; the text
+        //    alignment acts only inside the text's box.
+        // b) neither axis is given: the text takes no space; an absolute node holds it, aligned
+        //    about the entity's centre by the text alignment.
+        // c) otherwise (px or % on an axis, the other px, % or unset): the entity is a box the
+        //    text aligns inside, by justify-content and align-items; an unset axis follows the
+        //    content.
+        // all three give the text's own box the same margin and padding.
+        let layout = LabelLayout::of(ui_transform.size);
+        let content_sized = layout == LabelLayout::ContentSized;
+        let no_size = layout == LabelLayout::NoSize;
 
-        let any_axis_specified = [ui_transform.size.width, ui_transform.size.height]
-            .iter()
-            .any(Option::is_some);
-
-        let inner_style = if any_axis_specified {
+        let inner_style = if content_sized {
             Node {
                 position_type: PositionType::Relative,
-                margin: UiRect::all(Val::Px(ui_text.font_size * 0.5)),
+                margin: LABEL_MARGIN,
+                padding: LABEL_PADDING,
+                ..Default::default()
+            }
+        } else if no_size {
+            let half_if = |edge: bool| if edge { Val::Percent(50.0) } else { Val::Auto };
+            Node {
+                position_type: PositionType::Absolute,
+                left: half_if(ui_text.h_align == JustifyText::Left),
+                right: half_if(ui_text.h_align == JustifyText::Right),
+                top: half_if(ui_text.v_align == VAlign::Top),
+                bottom: half_if(ui_text.v_align == VAlign::Bottom),
+                margin: LABEL_MARGIN,
+                padding: LABEL_PADDING,
                 ..Default::default()
             }
         } else {
             Node {
-                position_type: PositionType::Absolute,
-                left: if ui_text.h_align == JustifyText::Left {
-                    Val::Percent(50.0)
-                } else {
-                    Val::Auto
-                },
-                right: if ui_text.h_align == JustifyText::Right {
-                    Val::Percent(50.0)
-                } else {
-                    Val::Auto
-                },
-                top: if ui_text.v_align == VAlign::Top {
-                    Val::Percent(50.0)
-                } else {
-                    Val::Auto
-                },
-                bottom: if ui_text.v_align == VAlign::Bottom {
-                    Val::Percent(50.0)
-                } else {
-                    Val::Auto
-                },
+                position_type: PositionType::Relative,
+                margin: LABEL_MARGIN,
+                padding: LABEL_PADDING,
                 ..Default::default()
             }
         };
 
-        // we need to set size for the first inner element depending
-        // on how the outer was specified
-        let width = match ui_transform.size.width {
-            Some(Val::Px(px)) => Val::Px(px),
-            Some(Val::Percent(_)) => Val::Percent(100.0),
-            _ => Val::Auto,
-        };
-        let height = match ui_transform.size.height {
-            Some(Val::Px(px)) => Val::Px(px),
-            Some(Val::Percent(_)) => Val::Percent(100.0),
-            _ => Val::Auto,
-        };
+        // `resize_ui_text` keeps this size when the entity's size changes under the same text
+        let (width, height) = layout.node_size(ui_transform.size);
 
         let text_element = ent_cmds
             .commands()
@@ -261,12 +332,21 @@ pub fn set_ui_text(
                     },
                     width,
                     height,
-                    align_self: AlignSelf::FlexStart,
-                    // elements are horizontally centered by default
-                    margin: UiRect::horizontal(Val::Auto),
+                    // content-sized text follows the entity's own flex layout (a above);
+                    // otherwise the text's node is horizontally centred in its entity
+                    align_self: if content_sized {
+                        AlignSelf::Auto
+                    } else {
+                        AlignSelf::FlexStart
+                    },
+                    margin: if content_sized {
+                        UiRect::ZERO
+                    } else {
+                        UiRect::horizontal(Val::Auto)
+                    },
                     ..Default::default()
                 },
-                UiTextMarker,
+                UiTextMarker { layout },
             ))
             .try_with_children(|c| {
                 c.spawn(inner_style).try_with_children(|c| {
@@ -284,6 +364,10 @@ pub fn set_ui_text(
             })
             .id();
 
+        // first among the node's children, so behind the scene's child nodes: those are only
+        // ever appended, both when spawned and when `layout_scene_ui` re-inserts their
+        // `ChildOf`, which moves them to the end. the only other child inserted at 0 is the
+        // background, and its `ZIndex` keeps it behind the text whichever of them comes first
         ent_cmds.insert_children(0, &[text_element]);
 
         // try and enforce wrapping ? not sure if this is a good idea but
@@ -402,5 +486,126 @@ pub fn check_text_links(
 
             ui_target.0.set_label(label);
         }
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+    use dcl_component::proto_components::sdk::components::{PbUiTransform, YgUnit};
+
+    #[derive(Resource, Default)]
+    struct Builds(usize);
+
+    /// Counts what `set_ui_text` would build: it runs for a changed text.
+    fn count_builds(texts: Query<(), Changed<UiText>>, mut builds: ResMut<Builds>) {
+        builds.0 += texts.iter().count();
+    }
+
+    fn sized(width: (YgUnit, f32), height: (YgUnit, f32)) -> UiTransform {
+        UiTransform::from(PbUiTransform {
+            width_unit: width.0 as i32,
+            width: width.1,
+            height_unit: height.0 as i32,
+            height: height.1,
+            ..Default::default()
+        })
+    }
+
+    /// A label as `set_ui_text` leaves it: the scene's entity, and the node of its text under
+    /// the entity's ui node.
+    fn label(transform: UiTransform) -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.init_resource::<Builds>();
+        app.add_systems(Update, (resize_ui_text, count_builds).chain());
+
+        let layout = LabelLayout::of(transform.size);
+        let (width, height) = layout.node_size(transform.size);
+        let world = app.world_mut();
+        let ui_entity = world.spawn(Node::default()).id();
+        let text_node = world
+            .spawn((
+                Node {
+                    width,
+                    height,
+                    ..Default::default()
+                },
+                UiTextMarker { layout },
+                ChildOf(ui_entity),
+            ))
+            .id();
+        let label = world
+            .spawn((
+                UiText {
+                    text: "CONTINUE".to_owned(),
+                    color: Color::WHITE,
+                    h_align: JustifyText::Left,
+                    v_align: VAlign::Middle,
+                    font: Default::default(),
+                    font_src: None,
+                    font_size: 40.0,
+                    wrapping: false,
+                },
+                transform,
+                UiLink {
+                    ui_entity,
+                    ..Default::default()
+                },
+            ))
+            .id();
+        app.update();
+        (app, label, text_node)
+    }
+
+    fn node_size(app: &App, text_node: Entity) -> (Val, Val) {
+        let node = app.world().get::<Node>(text_node).unwrap();
+        (node.width, node.height)
+    }
+
+    fn resize(app: &mut App, label: Entity, transform: UiTransform) {
+        app.world_mut().entity_mut(label).insert(transform);
+        app.update();
+    }
+
+    #[test]
+    fn a_resized_label_resizes_the_node_of_its_text() {
+        let px = |v| (YgUnit::YguPoint, v);
+        let (mut app, label, text_node) = label(sized(px(400.0), px(80.0)));
+        assert_eq!(node_size(&app, text_node), (Val::Px(400.0), Val::Px(80.0)));
+
+        resize(&mut app, label, sized(px(600.0), px(84.0)));
+        assert_eq!(node_size(&app, text_node), (Val::Px(600.0), Val::Px(84.0)));
+
+        // a % axis fills the entity, an axis left out follows the content
+        resize(
+            &mut app,
+            label,
+            sized((YgUnit::YguPercent, 50.0), (YgUnit::YguUndefined, 0.0)),
+        );
+        assert_eq!(node_size(&app, text_node), (Val::Percent(100.0), Val::Auto));
+
+        // the text was built once, for the new label
+        assert_eq!(app.world().resource::<Builds>().0, 1);
+    }
+
+    #[test]
+    fn a_size_that_changes_the_layout_builds_the_text_again() {
+        let px = |v| (YgUnit::YguPoint, v);
+        let (mut app, label, text_node) = label(sized(px(400.0), px(80.0)));
+
+        // an auto axis: the text sizes the entity
+        resize(&mut app, label, sized((YgUnit::YguAuto, 0.0), px(80.0)));
+        assert_eq!(app.world().resource::<Builds>().0, 2);
+        // the node is left for the new build to replace
+        assert_eq!(node_size(&app, text_node), (Val::Px(400.0), Val::Px(80.0)));
+
+        // neither axis: the text takes no space
+        let (mut app, label, _) = self::label(sized(px(400.0), px(80.0)));
+        resize(
+            &mut app,
+            label,
+            sized((YgUnit::YguUndefined, 0.0), (YgUnit::YguUndefined, 0.0)),
+        );
+        assert_eq!(app.world().resource::<Builds>().0, 2);
     }
 }

@@ -1,0 +1,77 @@
+/* The hex value with its swatch, and the opacity beside it: one control of two cells, 1px apart,
+   with the outer corners rounded. */
+.RgbaColorField {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.RgbaColorField .RgbaColorHex {
+  flex: 1 1 76px;
+  min-width: 0;
+}
+
+.RgbaColorField .RgbaColorHex .InputContainer {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.RgbaColorField .RgbaColorHex .input {
+  font-variant-numeric: tabular-nums;
+  text-transform: uppercase;
+}
+
+.RgbaColorField .RgbaColorAlpha {
+  flex: 0 0 66px;
+}
+
+.RgbaColorField .RgbaColorAlpha .InputContainer {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+/* The 16px swatch, radius 4 with a White 20 edge; a checkerboard shows through a translucent
+   colour. */
+.RgbaColorSwatch {
+  display: block;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid var(--palette-whiteTransparent-soft);
+  border-radius: 4px;
+  cursor: pointer;
+  overflow: hidden;
+  background-color: var(--white);
+  background-image:
+    linear-gradient(45deg, var(--palette-neutral-gray4) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--palette-neutral-gray4) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--palette-neutral-gray4) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--palette-neutral-gray4) 75%);
+  background-size: 6px 6px;
+  background-position:
+    0 0,
+    0 3px,
+    3px -3px,
+    -3px 0;
+}
+
+.RgbaColorSwatch:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.RgbaColorSwatchFill {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* The picker itself takes the colour panel's look; this adds its place on the page. */
+.RgbaColorPopover {
+  z-index: 1000;
+}

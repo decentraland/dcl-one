@@ -1,0 +1,111 @@
+/* The HUD's own event pieces, at the reference canvas's px: the picture, the open press over a
+   card or row, the action buttons and the share menu. */
+
+.open {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.open:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+  border-radius: var(--r-lg);
+}
+
+.image {
+  position: absolute;
+  display: block;
+  overflow: hidden;
+}
+.imageArt {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity var(--dur-mid) linear;
+}
+.imageShown {
+  opacity: 1;
+}
+.imageLoading {
+  position: absolute;
+  inset: 0;
+}
+
+
+.actions {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+}
+.actionsSmall {
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+}
+.actionsLarge {
+  gap: 8px;
+  height: 48px; /* the toggle icon buttons' lg square, so REMIND ME and JUMP IN stretch to it */
+}
+.remindWide {
+  flex: 1;
+  font-size: var(--type-14);
+}
+.remindDetail {
+  flex: none;
+  width: 300px;
+  font-size: var(--type-15);
+}
+.remind[aria-busy='true'] {
+  opacity: 0.5;
+}
+.jumpIn {
+  flex: 1;
+  gap: 8px;
+  font-size: var(--type-16);
+  font-weight: 700;
+}
+
+.remindRow,
+.jumpInRow {
+  flex: none;
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px;
+  font-size: var(--type-14);
+}
+.remindRow {
+  width: 130px;
+}
+.jumpInRow {
+  width: 120px;
+  font-weight: 700;
+}
+
+.jumpInDetail {
+  flex: none;
+  gap: 8px;
+  width: 156px;
+  font-size: var(--type-15);
+  font-weight: 700;
+}
+
+.shareMenu {
+  position: fixed;
+  top: var(--menu-top);
+  left: var(--menu-left);
+  width: 180px;
+  transform: scale(var(--ui-scale));
+  transform-origin: top left;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .imageArt {
+    transition: none;
+  }
+}

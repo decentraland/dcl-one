@@ -1,68 +1,66 @@
-import { Material, MeshRenderer, TextShape, Transform, VideoPlayer, VideoState, engine, videoEventsSystem } from '@dcl/sdk/ecs'
-import { Color4, Vector3 } from '@dcl/sdk/math'
-import { setupVisualTest } from './visual-test-setup'
+import type { Entity } from '@dcl/sdk/ecs'
+import {
+  Material,
+  MeshRenderer,
+  Transform,
+  VideoPlayer,
+  VideoState,
+  engine,
+  videoEventsSystem,
+} from '@dcl/sdk/ecs'
+import { Vector3 } from '@dcl/sdk/math'
 
 /**
- * video — scene video through the engine's player: UUAV on the standalone, the browser's video
- * element on the web. After unity-explorer's UUAV PlayMode suite (PlaybackShould: the state
- * reaches Playing, the clock advances, a presented frame is the fixture's colour).
+ * video: the screens of `specs/media-retry.test.ts`, which serves this scene from a loopback realm
+ * that fails the media files' first requests.
  *
- * The screen loops `assets/video/red_tone.mp4` (generate-fixture.sh): 6 s of solid red at
- * 320x240 with a 440 Hz tone, so every frame is the same red and the source has an audio stream.
- * The label under the screen shows the last video event the scene received.
+ * Three planes facing the spawn, each showing (looped) one file of `assets/` in its own basic
+ * material: `recover` (`assets/recover.webm`, at (5, 2, 8)), nearest the spawn, and `broken`
+ * (`assets/broken.webm`, at (11, 2, 15)), nearest (11, 0, 12), play from the start; `paused`
+ * (`assets/paused.webm`, at (2, 2, 15)), nearest (2, 0, 12), starts paused and is set playing
+ * 1 s after it first reports `VsError`, logging `video paused play`. Each logs
+ * `video <name> state=<VideoState name>` whenever its reported state changes, and `video ready`
+ * once all exist.
  */
-/** `VideoState` is a const enum: no reverse lookup at runtime. */
-const STATE_NAMES: Record<number, string> = {
-  [VideoState.VS_NONE]: 'none',
-  [VideoState.VS_ERROR]: 'error',
-  [VideoState.VS_LOADING]: 'loading',
-  [VideoState.VS_READY]: 'ready',
-  [VideoState.VS_PLAYING]: 'playing',
-  [VideoState.VS_BUFFERING]: 'buffering',
-  [VideoState.VS_SEEKING]: 'seeking',
-  [VideoState.VS_PAUSED]: 'paused',
+
+/** `VideoState`'s names: the SDK's enum is a `const enum`, which has no reverse mapping. */
+const STATE_NAMES: Record<VideoState, string> = {
+  [VideoState.VS_NONE]: 'VS_NONE',
+  [VideoState.VS_ERROR]: 'VS_ERROR',
+  [VideoState.VS_LOADING]: 'VS_LOADING',
+  [VideoState.VS_READY]: 'VS_READY',
+  [VideoState.VS_PLAYING]: 'VS_PLAYING',
+  [VideoState.VS_BUFFERING]: 'VS_BUFFERING',
+  [VideoState.VS_SEEKING]: 'VS_SEEKING',
+  [VideoState.VS_PAUSED]: 'VS_PAUSED'
 }
 
-export function main() {
-  const ground = engine.addEntity()
-  Transform.create(ground, {
-    position: Vector3.create(8, 0, 8),
-    scale: Vector3.create(16, 0.05, 16),
+function screen(name: string, src: string, x: number, z: number, playing: boolean, onState?: (state: VideoState) => void): Entity {
+  const entity = engine.addEntity()
+  Transform.create(entity, { position: Vector3.create(x, 2, z), scale: Vector3.create(4, 4, 1) })
+  MeshRenderer.setPlane(entity)
+  VideoPlayer.create(entity, { src, playing, loop: true })
+  Material.setBasicMaterial(entity, { texture: Material.Texture.Video({ videoPlayerEntity: entity }) })
+  videoEventsSystem.registerVideoEventsEntity(entity, (event) => {
+    console.log(`video ${name} state=${STATE_NAMES[event.state]}`)
+    onState?.(event.state)
   })
-  MeshRenderer.setBox(ground)
-  Material.setPbrMaterial(ground, {
-    albedoColor: Color4.create(0.4, 0.4, 0.42, 1),
-    roughness: 0.9,
-    metallic: 0,
-  })
+  return entity
+}
 
-  // The screen: a box so every face carries the texture, whichever side the camera sees.
-  const screen = engine.addEntity()
-  Transform.create(screen, {
-    position: Vector3.create(8, 2, 8),
-    scale: Vector3.create(4, 3, 0.1),
+export function main(): void {
+  screen('recover', 'assets/recover.webm', 5, 8, true)
+  screen('broken', 'assets/broken.webm', 11, 15, true)
+  let playPausedInSeconds: number | undefined
+  const paused = screen('paused', 'assets/paused.webm', 2, 15, false, (state) => {
+    if (state === VideoState.VS_ERROR && playPausedInSeconds === undefined) playPausedInSeconds = 1
   })
-  MeshRenderer.setBox(screen)
-  VideoPlayer.create(screen, {
-    src: 'assets/video/red_tone.mp4',
-    playing: true,
-    loop: true,
+  engine.addSystem((dt) => {
+    if (playPausedInSeconds === undefined || playPausedInSeconds <= 0) return
+    playPausedInSeconds -= dt
+    if (playPausedInSeconds > 0) return
+    VideoPlayer.getMutable(paused).playing = true
+    console.log('video paused play')
   })
-  Material.setBasicMaterial(screen, {
-    texture: Material.Texture.Video({ videoPlayerEntity: screen }),
-  })
-
-  const label = engine.addEntity()
-  Transform.create(label, { position: Vector3.create(8, 0.3, 7.9) })
-  TextShape.create(label, {
-    text: 'video: waiting for the first event',
-    fontSize: 2,
-    textColor: Color4.White(),
-  })
-
-  videoEventsSystem.registerVideoEventsEntity(screen, (event) => {
-    TextShape.getMutable(label).text = `video: ${STATE_NAMES[event.state] ?? event.state} at ${event.currentOffset.toFixed(1)} s`
-  })
-
-  setupVisualTest({ lookAt: screen, cameraPos: Vector3.create(8, 2, 2.5) })
+  console.log('video ready')
 }

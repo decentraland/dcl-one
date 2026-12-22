@@ -4,6 +4,7 @@
 //! plays to its end writes `playing = false` back into the scene's `PBAudioSource`.
 
 use bevy::prelude::*;
+use common::structs::MonotonicTimestamp;
 use dcl_component::{
     proto_components::sdk::components::{common::MediaState, PbAudioEvent, PbAudioSource},
     CrdtType, SceneComponentId,
@@ -15,7 +16,11 @@ use crate::audio_source::{AudioSource, ClipLoad, LastPropagatedAudioState, Playi
 /// The state a clip reports (`AudioEventsSystem.GetAudioSourceState`): nothing to play, the clip
 /// loading, a load failure, or playing versus ready. A stopped or finished clip is `Ready`:
 /// Unity has no paused or finished state for clips.
-pub fn audio_source_state(url_empty: bool, load: Option<ClipLoad>, playing: bool) -> MediaState {
+pub(crate) fn audio_source_state(
+    url_empty: bool,
+    load: Option<ClipLoad>,
+    playing: bool,
+) -> MediaState {
     if url_empty {
         return MediaState::MsNone;
     }
@@ -35,7 +40,11 @@ pub fn audio_source_state(url_empty: bool, load: Option<ClipLoad>, playing: bool
 /// A clip played to its end: it was playing, it is ready again, `playing` is still set and it
 /// does not loop (`AudioEventsSystem.cs:111-148`). A source with `playing` cleared or looping is
 /// not a finish.
-pub fn is_natural_finish(previous: MediaState, state: MediaState, source: &PbAudioSource) -> bool {
+pub(crate) fn is_natural_finish(
+    previous: MediaState,
+    state: MediaState,
+    source: &PbAudioSource,
+) -> bool {
     previous == MediaState::MsPlaying
         && state == MediaState::MsReady
         && source.playing()
@@ -45,7 +54,7 @@ pub fn is_natural_finish(previous: MediaState, state: MediaState, source: &PbAud
 /// Appends an `AudioEvent` for every AudioSource whose state changed since the last one, and
 /// writes the finish of a non-looping clip back as `playing = false`.
 #[expect(clippy::type_complexity)]
-pub fn report_audio_source_events(
+pub(crate) fn report_audio_source_events(
     mut sources: Query<(
         &ContainerEntity,
         &mut AudioSource,
@@ -54,6 +63,7 @@ pub fn report_audio_source_events(
         &mut LastPropagatedAudioState,
     )>,
     mut scenes: Query<&mut RendererSceneContext>,
+    timestamp: Res<MonotonicTimestamp<PbAudioEvent>>,
 ) {
     for (container, mut source, maybe_load, playing, mut last) in sources.iter_mut() {
         let state = audio_source_state(
@@ -69,9 +79,10 @@ pub fn report_audio_source_events(
         };
         let finished = is_natural_finish(last.0, state, &source.0);
         last.0 = state;
+        // the protocol's monotonic counter, shared with the AudioStream events
         let event = PbAudioEvent {
             state: state as i32,
-            timestamp: context.tick_number,
+            timestamp: timestamp.next_timestamp(),
         };
         context.update_crdt(
             SceneComponentId::AUDIO_EVENT,
@@ -180,10 +191,9 @@ mod tests {
 
     fn harness(source: PbAudioSource, previous: MediaState, playing: bool) -> Harness {
         let mut app = App::new();
-        app.add_systems(Update, report_audio_source_events);
-        let mut context = scene_context();
-        context.tick_number = 7;
-        let scene = app.world_mut().spawn(context).id();
+        app.init_resource::<MonotonicTimestamp<PbAudioEvent>>()
+            .add_systems(Update, report_audio_source_events);
+        let scene = app.world_mut().spawn(scene_context()).id();
         let mut clip = app.world_mut().spawn((
             AudioSource(source),
             ContainerEntity {
@@ -260,7 +270,7 @@ mod tests {
         let (events, written) = h.take();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].state, MediaState::MsReady as i32);
-        assert_eq!(events[0].timestamp, 7);
+        assert_eq!(events[0].timestamp, 1);
         let written = written.expect("the AudioSource is written back");
         assert_eq!(written.playing, Some(false));
         assert_eq!(

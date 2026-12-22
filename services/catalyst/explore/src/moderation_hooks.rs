@@ -1,0 +1,859 @@
+//! The moderation outbox: the Slack notices the events writes
+//! (`events::hooks`), the places moderation (`places::moderation`) and the
+//! place ingestion (`places::ingestion_notices`) capture in their own
+//! transaction, one table (`explore.moderation_hooks`)
+//! whose `channel` names the webhook each row goes to, and the leased
+//! dispatcher handler (`moderation-hook`, on wake or every minute) that posts outside the
+//! transaction: at least once (Slack has no idempotency contract), six
+//! attempts with exponential backoff from thirty seconds, thirty days of
+//! retention for completed and exhausted rows, deliverable retries never
+//! removed except on the `places_ingestion` channel, whose rows are only
+//! delivered within [`INGESTION_EXPIRY_HOURS`] of their capture and removed
+//! after the retention whatever their state. An events row stores the public
+//! labels and renders its message at delivery; a places row stores the
+//! rendered message. A rendered message Slack refuses (400) is sent once more
+//! without its images, in the same attempt.
+//!
+//! The outbox is live from its first capture (`moderation_hook_activation`,
+//! the database clock, written in the author's transaction): rows older than
+//! that instant are never delivered, so an unconfigured node's history is
+//! not replayed once a webhook is set. The instant is never moved forward:
+//! setting a webhook again after a pause delivers what is still due.
+//!
+//! The table replaced `explore.event_moderation_hooks`; a node upgraded from
+//! that layout keeps its pending rows there until a worker pass adopts them
+//! ([`adopt_legacy_rows`], every pass while the table exists, so rows an
+//! older replica writes during a rolling deploy move too), and a later
+//! release drops the table.
+
+use std::time::Duration;
+
+use chrono::{NaiveDateTime, Utc};
+use serde_json::Value;
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::events::hooks::Links;
+
+pub(crate) const WAKE_TOPIC: &str = crate::shared::notifications::wake::MODERATION;
+const RETENTION_DAYS: i32 = 30;
+pub(crate) const CLEANUP_LIMIT: i64 = 1000;
+/// A place ingestion notice older than this is never delivered: it reports
+/// catalogue changes, stale once the webhook was unset for a while.
+pub(crate) const INGESTION_EXPIRY_HOURS: i32 = 24;
+
+/// The webhook a notice goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    /// `SLACK_WEBHOOK`: the events moderation notices.
+    Events,
+    /// `PLACES_MODERATION_WEBHOOK`: the places moderation notices.
+    Places,
+    /// `PLACES_INGESTION_WEBHOOK`: the place ingestion notices of the
+    /// `places-derive` job.
+    PlacesIngestion,
+}
+
+impl Channel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Channel::Events => "events",
+            Channel::Places => "places",
+            Channel::PlacesIngestion => "places_ingestion",
+        }
+    }
+}
+
+/// The configured webhooks by channel; a channel without one keeps its rows
+/// queued (retention applies to completed and exhausted rows only).
+#[derive(Clone, Default)]
+pub struct Endpoints {
+    pub events: Option<String>,
+    pub places: Option<String>,
+    pub places_ingestion: Option<String>,
+}
+
+/// A webhook setting that names an endpoint: set and not blank. The one test
+/// for capture and delivery alike.
+pub fn configured(endpoint: Option<&str>) -> Option<&str> {
+    endpoint
+        .map(str::trim)
+        .filter(|endpoint| !endpoint.is_empty())
+}
+
+impl Endpoints {
+    fn configured(&self) -> Vec<(Channel, &str)> {
+        [
+            (Channel::Events, self.events.as_deref()),
+            (Channel::Places, self.places.as_deref()),
+            (Channel::PlacesIngestion, self.places_ingestion.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(channel, endpoint)| configured(endpoint).map(|endpoint| (channel, endpoint)))
+        .collect()
+    }
+
+    /// Whether any channel has an endpoint.
+    pub fn any(&self) -> bool {
+        !self.configured().is_empty()
+    }
+}
+
+/// The capture instant of a notice, floored at the activation cutoff: the
+/// database clock for capture and activation alike, in the author's
+/// transaction, so the first worker tick cannot discard queued work.
+pub(crate) async fn capture_at(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<NaiveDateTime, sqlx::Error> {
+    sqlx::query("INSERT INTO explore.moderation_hook_activation(activated_at) VALUES(clock_timestamp() AT TIME ZONE 'UTC') ON CONFLICT DO NOTHING")
+        .execute(&mut **tx).await?;
+    // A concurrent author may have won activation while this INSERT waited.
+    sqlx::query_scalar("SELECT GREATEST(clock_timestamp() AT TIME ZONE 'UTC',activated_at) FROM explore.moderation_hook_activation WHERE singleton")
+        .fetch_one(&mut **tx).await
+}
+
+/// Queues one notice in the author's transaction, due at once.
+pub(crate) async fn enqueue(
+    tx: &mut Transaction<'_, Postgres>,
+    channel: Channel,
+    subject: &str,
+    kind: &str,
+    payload: &Value,
+    creator_address: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let at = capture_at(tx).await?;
+    sqlx::query(
+        "INSERT INTO explore.moderation_hooks (id,channel,subject,kind,payload,creator_address,created_at,next_attempt_at) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$7)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(channel.as_str())
+    .bind(subject)
+    .bind(kind)
+    .bind(payload)
+    .bind(creator_address)
+    .bind(at)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Queues one notice keyed by the state change it reports, unless a row with
+/// that key is still kept on the channel (`moderation_hooks_dedupe_idx`), or,
+/// with a `bucket`, a row of the same subject and kind already holds it
+/// (`UNIQUE (channel, subject, kind, edit_bucket)`): `true` when this call
+/// queued it.
+pub(crate) async fn enqueue_once(
+    tx: &mut Transaction<'_, Postgres>,
+    channel: Channel,
+    subject: &str,
+    kind: &str,
+    payload: &Value,
+    dedupe_key: &str,
+    bucket: Option<NaiveDateTime>,
+) -> Result<bool, sqlx::Error> {
+    let at = capture_at(tx).await?;
+    let queued = sqlx::query(
+        "INSERT INTO explore.moderation_hooks (id,channel,subject,kind,payload,dedupe_key,edit_bucket,created_at,next_attempt_at) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8) ON CONFLICT DO NOTHING",
+    )
+    .bind(Uuid::new_v4())
+    .bind(channel.as_str())
+    .bind(subject)
+    .bind(kind)
+    .bind(payload)
+    .bind(dedupe_key)
+    .bind(bucket)
+    .bind(at)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    Ok(queued == 1)
+}
+
+/// Drops expired terminal rows, expired place ingestion rows and history
+/// outside the activation boundary, a bounded batch under short timeouts;
+/// deliverable retries of the other channels are never removed, delivery
+/// enabled or not.
+pub(crate) async fn cleanup(pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<u64> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL statement_timeout = '500ms'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SET LOCAL lock_timeout = '100ms'")
+        .execute(&mut *tx)
+        .await?;
+    let removed = sqlx::query(
+        "DELETE FROM explore.moderation_hooks h WHERE h.id IN ( \
+            SELECT id FROM explore.moderation_hooks \
+            WHERE created_at < $1 - $2::int4 * interval '1 day' \
+              AND (completed_at < $1 - $2::int4 * interval '1 day' \
+                OR (attempts >= 6 AND next_attempt_at < $1 - $2::int4 * interval '1 day') \
+                OR channel = 'places_ingestion' \
+                OR created_at < COALESCE((SELECT activated_at FROM explore.moderation_hook_activation WHERE singleton),$1)) \
+            ORDER BY created_at,id LIMIT $3 FOR UPDATE SKIP LOCKED)",
+    )
+    .bind(now)
+    .bind(RETENTION_DAYS)
+    .bind(CLEANUP_LIMIT)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(removed)
+}
+
+/// One claimed row.
+#[derive(sqlx::FromRow)]
+struct Claimed {
+    id: Uuid,
+    channel: String,
+    subject: String,
+    kind: String,
+    payload: Value,
+    attempts: i32,
+}
+
+/// One worker pass: bounded cleanup, then up to ten due rows of the
+/// configured channels, claimed one at a time (a short lease, `SKIP
+/// LOCKED`), operator actions first, and posted outside the claim
+/// transaction with a five-second budget per request (two for a message
+/// refused with images); a failure backs off exponentially
+/// and a sixth failure stays exhausted, distinct from completion. Returns
+/// how many were delivered.
+pub(crate) async fn run_once(
+    pool: &PgPool,
+    client: &crate::http::Outbound,
+    endpoints: &Endpoints,
+    links: &Links,
+    now: NaiveDateTime,
+) -> anyhow::Result<u64> {
+    match tokio::time::timeout(Duration::from_secs(1), cleanup(pool, now)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "moderation hook cleanup deferred"),
+        Err(_) => tracing::warn!("moderation hook cleanup exceeded budget"),
+    }
+    let configured = endpoints.configured();
+    if configured.is_empty() {
+        return Ok(0);
+    }
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM explore.moderation_hook_activation)",
+    )
+    .fetch_one(pool)
+    .await?
+    {
+        return Ok(0);
+    }
+    let channels: Vec<&str> = configured
+        .iter()
+        .map(|(channel, _)| channel.as_str())
+        .collect();
+    let mut sent = 0;
+    for _ in 0..10 {
+        let claim = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout='2s'")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SET LOCAL lock_timeout='100ms'")
+            .execute(&mut *tx)
+            .await?;
+        let row: Option<Claimed> = sqlx::query_as(
+            "WITH due AS (SELECT id FROM explore.moderation_hooks \
+             WHERE completed_at IS NULL AND attempts<6 AND next_attempt_at<=$1 AND channel=ANY($3) \
+               AND created_at >= (SELECT activated_at FROM explore.moderation_hook_activation WHERE singleton) \
+               AND (channel<>'places_ingestion' OR created_at >= $1 - $4::int4 * interval '1 hour') \
+             ORDER BY CASE WHEN kind IN ('approved','rejected','deleted','disabled','rating_upgraded') THEN 0 WHEN kind='submitted' THEN 1 ELSE 2 END,next_attempt_at,id LIMIT 1 FOR UPDATE SKIP LOCKED) \
+             UPDATE explore.moderation_hooks h SET claim=$2,attempts=attempts+1,next_attempt_at=$1+interval '1 minute' \
+             FROM due WHERE h.id=due.id RETURNING h.id,h.channel,h.subject,h.kind,h.payload,h.attempts",
+        )
+        .bind(now)
+        .bind(claim)
+        .bind(&channels)
+        .bind(INGESTION_EXPIRY_HOURS)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let Some(Claimed {
+            id,
+            channel,
+            subject,
+            kind,
+            payload,
+            attempts,
+        }) = row
+        else {
+            break;
+        };
+        let Some((_, endpoint)) = configured
+            .iter()
+            .find(|(configured, _)| configured.as_str() == channel)
+        else {
+            tracing::warn!(%id, channel, "moderation hook row names an unknown channel");
+            continue;
+        };
+        let body = match channel.as_str() {
+            "events" => crate::events::hooks::render(&subject, &kind, &payload, links),
+            _ => payload,
+        };
+        let mut status = post(client, endpoint, &body).await;
+        if status == Some(reqwest::StatusCode::BAD_REQUEST)
+            && let Some(plain) = without_images(&body)
+        {
+            // An image Slack cannot fetch fails the whole message.
+            tracing::warn!(%id, channel, "moderation hook refused; sending it without images");
+            status = post(client, endpoint, &plain).await;
+        }
+        let success = status.is_some_and(|status| status.is_success());
+        sqlx::query("UPDATE explore.moderation_hooks SET completed_at=CASE WHEN $3 THEN $4 ELSE NULL END,next_attempt_at=$4 + $5::int4*interval '1 second',claim=NULL WHERE id=$1 AND claim=$2")
+            .bind(id).bind(claim).bind(success).bind(now).bind(30_i32 * (1 << attempts.min(6))).execute(pool).await?;
+        if success {
+            sent += 1
+        } else {
+            tracing::warn!(%id, channel, attempts, "moderation hook delivery failed");
+        }
+    }
+    Ok(sent)
+}
+
+/// Posts one message with a five-second budget: the response status, `None`
+/// when no response came. Errors are not kept: they can name the endpoint.
+async fn post(
+    client: &crate::http::Outbound,
+    endpoint: &str,
+    body: &Value,
+) -> Option<reqwest::StatusCode> {
+    client
+        .post(endpoint)
+        .timeout(Duration::from_secs(5))
+        .json(body)
+        .send()
+        .await
+        .ok()
+        .map(|response| response.status())
+}
+
+/// The message without its image blocks and image accessories, `None` when
+/// it has none.
+fn without_images(body: &Value) -> Option<Value> {
+    let mut plain = body.clone();
+    let blocks = plain.get_mut("blocks")?.as_array_mut()?;
+    let before = blocks.len();
+    blocks.retain(|block| block["type"] != "image");
+    let mut changed = blocks.len() != before;
+    for block in blocks.iter_mut() {
+        if block["accessory"]["type"] == "image"
+            && let Some(block) = block.as_object_mut()
+        {
+            block.remove("accessory");
+            changed = true;
+        }
+    }
+    changed.then_some(plain)
+}
+
+/// Moves the pending rows of the layout this outbox replaced
+/// (`explore.event_moderation_hooks`, dropped by a later release) into it,
+/// with their activation instant, so an upgrade loses no notice; the cutoff
+/// moves back to cover the adopted rows even when a capture on some replica
+/// set it first. A node without that table, or with nothing pending there,
+/// moves nothing. Only due rows move: a row an older worker claimed keeps
+/// its retry minute, so a notice in flight is not posted twice.
+pub async fn adopt_legacy_rows(pool: &PgPool) -> anyhow::Result<u64> {
+    let mut tx = pool.begin().await?;
+    let legacy: bool =
+        sqlx::query_scalar("SELECT to_regclass('explore.event_moderation_hooks') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await?;
+    if !legacy {
+        return Ok(0);
+    }
+    let activation: bool = sqlx::query_scalar(
+        "SELECT to_regclass('explore.event_moderation_hook_activation') IS NOT NULL",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if activation {
+        sqlx::query("INSERT INTO explore.moderation_hook_activation (activated_at) SELECT activated_at FROM explore.event_moderation_hook_activation WHERE singleton \
+                     ON CONFLICT (singleton) DO UPDATE SET activated_at = LEAST(explore.moderation_hook_activation.activated_at, EXCLUDED.activated_at)")
+            .execute(&mut *tx).await?;
+    }
+    let moved = sqlx::query(
+        "WITH pending AS ( \
+            DELETE FROM explore.event_moderation_hooks h WHERE h.id IN ( \
+                SELECT id FROM explore.event_moderation_hooks WHERE completed_at IS NULL AND attempts < 6 AND next_attempt_at <= (now() AT TIME ZONE 'UTC') FOR UPDATE SKIP LOCKED) \
+            RETURNING h.id, COALESCE(h.subject, h.event_id) AS subject, h.kind, h.event, h.creator_address, h.edit_bucket, h.created_at, h.next_attempt_at, h.attempts) \
+         INSERT INTO explore.moderation_hooks (id, channel, subject, kind, payload, creator_address, edit_bucket, created_at, next_attempt_at, attempts) \
+         SELECT id, 'events', subject, kind, event, creator_address, edit_bucket, created_at, next_attempt_at, attempts FROM pending WHERE subject IS NOT NULL \
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if moved > 0 {
+        // Adopted rows stay deliverable: an activation no later than them.
+        sqlx::query("INSERT INTO explore.moderation_hook_activation (activated_at) SELECT min(created_at) FROM explore.moderation_hooks HAVING min(created_at) IS NOT NULL \
+                     ON CONFLICT (singleton) DO UPDATE SET activated_at = LEAST(explore.moderation_hook_activation.activated_at, EXCLUDED.activated_at)")
+            .execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(moved)
+}
+
+/// One worker pass: the earlier layout's pending rows are adopted while that
+/// table exists (one `to_regclass` check), then the due rows are delivered.
+pub(crate) async fn pass(
+    pool: &PgPool,
+    client: &crate::http::Outbound,
+    endpoints: &Endpoints,
+    links: &Links,
+    now: NaiveDateTime,
+) -> anyhow::Result<u64> {
+    let moved = adopt_legacy_rows(pool).await?;
+    if moved > 0 {
+        tracing::info!(
+            moved,
+            "moderation outbox adopted the earlier layout's pending rows"
+        );
+    }
+    run_once(pool, client, endpoints, links, now).await
+}
+
+/// The leased worker, on enqueue and every minute. Without an endpoint it still
+/// adopts and cleans up.
+pub(crate) fn spawn(
+    pool: PgPool,
+    client: crate::http::Outbound,
+    endpoints: Endpoints,
+    links: Links,
+    jobs: &crate::jobs::Jobs,
+) {
+    jobs.register_delivery(
+        "moderation-hook",
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(60)).with_wake(WAKE_TOPIC),
+        move |_| {
+            let (pool, client, endpoints, links) = (
+                pool.clone(),
+                client.clone(),
+                endpoints.clone(),
+                links.clone(),
+            );
+            async move {
+                pass(&pool, &client, &endpoints, &links, Utc::now().naive_utc()).await?;
+                Ok(())
+            }
+        },
+    );
+}
+
+/// Held by every test that drains the shared outbox or needs it to hold only
+/// its own rows. A test that deletes or rewrites the activation singleton runs
+/// on `scratch::isolated_pool` instead: a capture on the shared database reads
+/// the singleton in a statement after its insert, so a concurrent deletion
+/// there fails an unrelated capture.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// An unactivated node with the layout step 0024 leaves behind, its
+    /// outbox activated two days ago: the wallet of a permission notice
+    /// queued before that step sits in `event_id`, one after it in `subject`.
+    async fn create_legacy_layout(pool: &PgPool) {
+        sqlx::query("DELETE FROM explore.moderation_hook_activation")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE explore.event_moderation_hooks (id uuid PRIMARY KEY, event_id text, subject text, kind text NOT NULL, event jsonb NOT NULL, \
+                creator_address text, edit_bucket timestamp, created_at timestamp NOT NULL, next_attempt_at timestamp NOT NULL, \
+                attempts integer NOT NULL DEFAULT 0, claim uuid, completed_at timestamp); \
+             CREATE TABLE explore.event_moderation_hook_activation (singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton), activated_at timestamp NOT NULL); \
+             INSERT INTO explore.event_moderation_hook_activation (activated_at) VALUES (timezone('UTC', now()) - interval '2 days');",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_earlier_layouts_pending_rows_are_adopted_on_every_pass_with_their_activation() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let prefix = Uuid::new_v4().to_string();
+        assert_eq!(
+            adopt_legacy_rows(&pool).await.unwrap(),
+            0,
+            "a fresh layout has nothing to adopt"
+        );
+        create_legacy_layout(&pool).await;
+        for (suffix, event_id, subject, kind, attempts, completed) in [
+            ("submitted", Some("ev"), None, "submitted", 0, false),
+            (
+                "legacy-wallet",
+                Some("0xwallet"),
+                None,
+                "profile_permissions",
+                2,
+                false,
+            ),
+            (
+                "wallet",
+                None,
+                Some("0xwallet2"),
+                "profile_permissions",
+                0,
+                false,
+            ),
+            ("done", Some("ev-done"), None, "approved", 1, true),
+            ("exhausted", Some("ev-gone"), None, "edited", 6, false),
+        ] {
+            sqlx::query("INSERT INTO explore.event_moderation_hooks (id,event_id,subject,kind,event,creator_address,created_at,next_attempt_at,attempts,completed_at) \
+                VALUES ($1,$2,$3,$4,$5,'creator',timezone('UTC', now()) - interval '1 day',timezone('UTC', now()),$6,CASE WHEN $7 THEN timezone('UTC', now()) END)")
+                .bind(Uuid::new_v4())
+                .bind(event_id.map(|e| format!("{prefix}-{e}")))
+                .bind(subject.map(|s| format!("{prefix}-{s}")))
+                .bind(kind)
+                .bind(json!({"name": suffix}))
+                .bind(attempts)
+                .bind(completed)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        assert_eq!(adopt_legacy_rows(&pool).await.unwrap(), 3);
+        let adopted: Vec<(String, String, String, i32)> = sqlx::query_as(
+            "SELECT channel, subject, kind, attempts FROM explore.moderation_hooks WHERE subject LIKE $1 ORDER BY subject",
+        )
+        .bind(format!("{prefix}-%"))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            adopted,
+            vec![
+                (
+                    "events".into(),
+                    format!("{prefix}-0xwallet"),
+                    "profile_permissions".into(),
+                    2
+                ),
+                (
+                    "events".into(),
+                    format!("{prefix}-0xwallet2"),
+                    "profile_permissions".into(),
+                    0
+                ),
+                (
+                    "events".into(),
+                    format!("{prefix}-ev"),
+                    "submitted".into(),
+                    0
+                ),
+            ]
+        );
+        let left: Vec<String> =
+            sqlx::query_scalar("SELECT kind FROM explore.event_moderation_hooks ORDER BY kind")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            left,
+            vec!["approved", "edited"],
+            "completed and exhausted rows stay as the old table's history"
+        );
+        let eligible: bool = sqlx::query_scalar(
+            "SELECT bool_and(h.created_at >= a.activated_at) FROM explore.moderation_hooks h CROSS JOIN explore.moderation_hook_activation a WHERE h.subject LIKE $1",
+        )
+        .bind(format!("{prefix}-%"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            eligible,
+            "the adopted activation keeps the rows deliverable"
+        );
+        assert_eq!(adopt_legacy_rows(&pool).await.unwrap(), 0);
+        // A replica still on the earlier layout queues a notice after the
+        // first adoption (a rolling deploy): the next worker pass moves it.
+        sqlx::query("INSERT INTO explore.event_moderation_hooks (id,event_id,kind,event,created_at,next_attempt_at) \
+            VALUES ($1,$2,'approved','{}',timezone('UTC', now()),timezone('UTC', now()))")
+            .bind(Uuid::new_v4())
+            .bind(format!("{prefix}-late"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let links = Links {
+            base: "https://example.org".into(),
+            asset_base: "https://example.org/events".into(),
+            public_base: Some("https://example.org".into()),
+        };
+        pass(
+            &pool,
+            &crate::http::Outbound::for_tests(),
+            &Endpoints::default(),
+            &links,
+            Utc::now().naive_utc(),
+        )
+        .await
+        .unwrap();
+        let (adopted_late, left_late): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM explore.moderation_hooks WHERE subject=$1), \
+                    (SELECT count(*) FROM explore.event_moderation_hooks WHERE event_id=$1)",
+        )
+        .bind(format!("{prefix}-late"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((adopted_late, left_late), (1, 0), "every pass adopts");
+    }
+
+    #[tokio::test]
+    async fn adoption_moves_the_cutoff_back_over_a_capture_that_came_first() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let prefix = Uuid::new_v4().to_string();
+        create_legacy_layout(&pool).await;
+        sqlx::query("INSERT INTO explore.event_moderation_hooks (id,event_id,kind,event,created_at,next_attempt_at) \
+            VALUES ($1,$2,'submitted','{}',timezone('UTC', now()) - interval '1 day',timezone('UTC', now()))")
+            .bind(Uuid::new_v4())
+            .bind(format!("{prefix}-ev"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        // A moderation write on any replica activates the outbox at the
+        // present instant before the worker's first pass adopts the queue.
+        let mut tx = pool.begin().await.unwrap();
+        capture_at(&mut tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(adopt_legacy_rows(&pool).await.unwrap(), 1);
+        let (eligible, earlier): (bool, bool) = sqlx::query_as(
+            "SELECT bool_and(h.created_at >= a.activated_at), bool_and(a.activated_at = l.activated_at) \
+             FROM explore.moderation_hooks h CROSS JOIN explore.moderation_hook_activation a \
+             CROSS JOIN explore.event_moderation_hook_activation l WHERE h.subject LIKE $1",
+        )
+        .bind(format!("{prefix}-%"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(eligible, "the adopted row sits above the cutoff");
+        assert!(earlier, "the cutoff is the earlier layout's activation");
+    }
+
+    /// The ingestion webhook alone delivers its channel, once per key, and
+    /// leaves the moderation channels' rows queued.
+    #[tokio::test]
+    async fn the_ingestion_channel_delivers_alone_and_queues_each_key_once() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let bodies = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+        let captured = bodies.clone();
+        let app = axum::Router::new().route(
+            "/hook",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let captured = captured.clone();
+                async move {
+                    captured.lock().await.push(body);
+                    axum::http::StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/hook", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut tx = pool.begin().await.unwrap();
+        let message = json!({ "blocks": [] });
+        for expected in [true, false] {
+            assert_eq!(
+                enqueue_once(
+                    &mut tx,
+                    Channel::PlacesIngestion,
+                    "p",
+                    "new",
+                    &message,
+                    "new:p:e",
+                    None,
+                )
+                .await
+                .unwrap(),
+                expected
+            );
+        }
+        enqueue(&mut tx, Channel::Places, "p", "disabled", &message, None)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let endpoints = Endpoints {
+            places_ingestion: Some(format!("  {endpoint} ")),
+            ..Endpoints::default()
+        };
+        assert!(endpoints.any());
+        assert!(!Endpoints::default().any());
+        let links = Links {
+            base: "https://example.org".into(),
+            asset_base: "https://example.org/events".into(),
+            public_base: None,
+        };
+        let sent = run_once(
+            &pool,
+            &crate::http::Outbound::for_tests(),
+            &endpoints,
+            &links,
+            Utc::now().naive_utc(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent, 1);
+        assert_eq!(*bodies.lock().await, vec![message]);
+        let pending: Vec<String> = sqlx::query_scalar(
+            "SELECT channel FROM explore.moderation_hooks WHERE completed_at IS NULL",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pending, vec!["places"]);
+        server.abort();
+    }
+
+    /// Slack refuses a message whose image it cannot fetch (400): the same
+    /// attempt sends it again without the image. A place ingestion notice
+    /// queued more than a day ago is not delivered when its webhook is set
+    /// again, and the retention removes it undelivered; a moderation notice
+    /// as old is still delivered, and an undeliverable events row is kept.
+    #[tokio::test]
+    async fn a_refused_image_is_dropped_and_a_stale_ingestion_notice_expires() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let bodies = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+        let captured = bodies.clone();
+        let app = axum::Router::new().route(
+            "/hook",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let captured = captured.clone();
+                async move {
+                    let refused = body.to_string().contains("accessory");
+                    captured.lock().await.push(body);
+                    if refused {
+                        axum::http::StatusCode::BAD_REQUEST
+                    } else {
+                        axum::http::StatusCode::OK
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/hook", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let with_image = json!({ "blocks": [
+            { "type": "section", "text": { "type": "mrkdwn", "text": "fresh" },
+              "accessory": { "type": "image", "image_url": "https://img.example.invalid/x.png", "alt_text": "x" } }
+        ] });
+        let mut tx = pool.begin().await.unwrap();
+        assert!(
+            enqueue_once(
+                &mut tx,
+                Channel::PlacesIngestion,
+                "p",
+                "new",
+                &with_image,
+                "new:p:e",
+                None
+            )
+            .await
+            .unwrap()
+        );
+        tx.commit().await.unwrap();
+        // The node captured its first notice three days ago; the webhook was
+        // unset for the last two.
+        sqlx::query("UPDATE explore.moderation_hook_activation SET activated_at = timezone('UTC', now()) - interval '3 days'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (channel, kind, text) in [
+            ("places_ingestion", "summary", "stale"),
+            ("places", "disabled", "old moderation"),
+            ("events", "submitted", "undeliverable"),
+        ] {
+            sqlx::query(
+                "INSERT INTO explore.moderation_hooks (id,channel,subject,kind,payload,created_at,next_attempt_at) \
+                 VALUES ($1,$2,'old',$3,$4,timezone('UTC', now()) - interval '2 days',timezone('UTC', now()) - interval '2 days')",
+            )
+            .bind(Uuid::new_v4())
+            .bind(channel)
+            .bind(kind)
+            .bind(json!({ "text": text }))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let endpoints = Endpoints {
+            places: Some(endpoint.clone()),
+            places_ingestion: Some(endpoint),
+            ..Endpoints::default()
+        };
+        let links = Links {
+            base: "https://example.org".into(),
+            asset_base: "https://example.org/events".into(),
+            public_base: None,
+        };
+        let now = Utc::now().naive_utc();
+        let sent = run_once(
+            &pool,
+            &crate::http::Outbound::for_tests(),
+            &endpoints,
+            &links,
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent, 2);
+        let mut stripped = with_image.clone();
+        stripped["blocks"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("accessory");
+        assert_eq!(
+            *bodies.lock().await,
+            vec![json!({ "text": "old moderation" }), with_image, stripped]
+        );
+        let states: Vec<(String, i32, bool)> = sqlx::query_as(
+            "SELECT subject || ':' || channel, attempts, completed_at IS NOT NULL FROM explore.moderation_hooks ORDER BY 1",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            states,
+            vec![
+                ("old:events".to_string(), 0, false),
+                ("old:places".to_string(), 1, true),
+                ("old:places_ingestion".to_string(), 0, false),
+                ("p:places_ingestion".to_string(), 1, true),
+            ]
+        );
+
+        cleanup(&pool, now + chrono::Duration::days(31))
+            .await
+            .unwrap();
+        let kept: Vec<String> = sqlx::query_scalar(
+            "SELECT subject || ':' || channel FROM explore.moderation_hooks ORDER BY 1",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, vec!["old:events"]);
+        server.abort();
+    }
+}

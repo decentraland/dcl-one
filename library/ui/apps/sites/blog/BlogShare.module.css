@@ -1,0 +1,23 @@
+.share {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-8);
+}
+
+.label {
+  margin-right: var(--dcl-space-4);
+  color: var(--dcl-transparencies-white-60);
+  font-size: var(--dcl-font-size-heading-4);
+  text-transform: uppercase;
+}
+
+.status {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: var(--dcl-space-4);
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-sm);
+  white-space: nowrap;
+}

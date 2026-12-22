@@ -1,13 +1,14 @@
+import { expectConsoleOutput } from '@explorer-core/test/console'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, waitFor } from '@testing-library/react'
-import { renderSession, enterAsGuest, FakeDriver } from './harness'
-import { openProfileCard } from '../features/profileCard/ProfileCard'
-import { resetPopups } from '../design'
+import { renderSession, enterAsGuest, FakeDriver } from '@hud/test/harness'
+import { openProfileCard } from '@hud/features/profileCard/ProfileCard'
+import { resetPopups } from '@hud/design'
 import { DEFAULT_REALM } from '../lib/baseDomain'
 import { leave, visit } from './entryUrl'
 
 // The avatarClick handler opens the world profile card as a popup; stub it so we can assert the call.
-vi.mock('../features/profileCard/ProfileCard', () => ({ openProfileCard: vi.fn() }))
+vi.mock('@hud/features/profileCard/ProfileCard', () => ({ openProfileCard: vi.fn() }))
 afterEach(resetPopups)
 
 // Records launch() so tests can assert the realm/position the engine was booted with.
@@ -85,13 +86,11 @@ describe('session domain', () => {
     expect(driver.launches).toHaveLength(1)
   })
 
-  it('jump-in reuses the stored login', async () => {
+  it('a stored login goes in by itself, then the lobby', async () => {
     const h = renderSession({ userId: '0xabc' })
     await waitFor(() => expect(h.session().login.status).toBe('reuse-login-or-new'))
-    act(() => h.session().login.jumpIn())
-    // Jump in signs in and shows the lobby.
-    await waitFor(() => expect(h.session().phase).toBe('lobby'))
     await waitFor(() => expect(h.driver.calls).toContain('jumpIn'))
+    await waitFor(() => expect(h.session().phase).toBe('lobby'))
   })
 
   // A ?realm/?position launch goes straight in — never the Places picker. The /about probe blocks
@@ -113,7 +112,7 @@ describe('session domain', () => {
       await waitFor(() => expect(driver.launches).toHaveLength(1))
       expect(h.session().phase).toBe('entering')
       expect(driver.launches[0]).toEqual(['http://127.0.0.1:8000', '0,0'])
-      expect(fetchSpy).toHaveBeenCalledWith('http://127.0.0.1:8000/about')
+      expect(fetchSpy).toHaveBeenCalledWith('http://127.0.0.1:8000/about', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     } finally {
       fetchSpy.mockRestore()
       history.replaceState(null, '', url.pathname + url.search)
@@ -121,6 +120,7 @@ describe('session domain', () => {
   })
 
   it('a ?position login that fails retries to the same destination, not the lobby', async () => {
+    expectConsoleOutput('error', [['[login] post-launch login failed:', 'profile fetch failed']])
     const url = new URL(location.href)
     class FailOnceDriver extends LaunchRecordingDriver {
       failed = false
@@ -178,7 +178,7 @@ describe('session domain', () => {
         })
       )
       expect(driver.launches).toHaveLength(0)
-      expect(fetchSpy).toHaveBeenCalledWith('https://worlds-content-server.decentraland.org/world/nope.dcl.eth/about')
+      expect(fetchSpy).toHaveBeenCalledWith('https://worlds-content-server.decentraland.org/world/nope.dcl.eth/about', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     } finally {
       fetchSpy.mockRestore()
       history.replaceState(null, '', url.pathname + url.search)
@@ -255,6 +255,7 @@ describe('session domain', () => {
   })
 
   it('a fetch the bridge failed is asked again on the next open', async () => {
+    expectConsoleOutput('error', [['[bridge] getWearables failed:', 'catalyst down']])
     const h = renderSession({ userId: null })
     await enterAsGuest(h)
     act(() => h.session().backpack.toggle())
@@ -276,8 +277,9 @@ describe('session domain', () => {
     await waitFor(() => expect(h.session().login.busy).toBe(false))
     h.driver.sent.length = 0
     act(() => h.session().pickDestination({ kind: 'parcel', x: 10, y: 20 }))
-    // the engine keeps the parcel as the realm's landing target, so it isn't held for playerReady
-    expect(h.driver.sentOf('teleport')).toEqual([{ kind: 'teleport', realm: DEFAULT_REALM, x: 10, y: 20, travelId: 2 }])
+    // the engine keeps the parcel as the realm's landing target, so it isn't held for playerReady;
+    // the sign-out took an id of its own
+    expect(h.driver.sentOf('teleport')).toEqual([{ kind: 'teleport', realm: DEFAULT_REALM, x: 10, y: 20, travelId: 3 }])
   })
 
   it('a runtime crash from the watchdog sets a dismissable fatal; dismiss re-arms the watchdog', async () => {
@@ -333,9 +335,10 @@ describe('session domain', () => {
     )
   })
 
-  it('a nearby-avatar click (avatarClick) opens the profile-card popup at the cursor', () => {
+  it('a nearby-avatar click (avatarClick) opens the profile-card popup at the cursor', async () => {
     vi.mocked(openProfileCard).mockClear()
     const h = renderSession({ userId: null })
+    await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
     // avatarClick carries only the address; the card resolves name/avatar from the roster itself. The
     // handler anchors it at the DOM cursor (0,0 in jsdom, unlocked).
     act(() => h.driver.emit({ kind: 'avatarClick', address: '0xABC' }))
@@ -509,6 +512,7 @@ describe('autopilot boot (?autopilot)', () => {
   })
 
   it('a sign-in that fails is reported once to the engine, with no screen and no retry', async () => {
+    expectConsoleOutput('error', [['[login] post-launch login failed:', 'profile fetch failed: 503']])
     window.history.replaceState(null, '', '/?autopilot&realm=supportteam.dcl.eth')
     class RefusedDriver extends FakeDriver {
       async loginLocalGuest(): Promise<void> {
@@ -524,6 +528,26 @@ describe('autopilot boot (?autopilot)', () => {
     expect(h.session().login.status).toBe('loading')
     expect(h.session().login.error).toBeNull()
     expect(h.session().phase).not.toBe('lobby')
+  })
+
+  it('a sign-in refused after a sign-out is still reported, so the run ends', async () => {
+    expectConsoleOutput('error', [['[login] post-launch login failed:', 'profile fetch failed: 503']])
+    window.history.replaceState(null, '', '/?autopilot&realm=supportteam.dcl.eth')
+    let refuse!: () => void
+    class HeldRefusalDriver extends FakeDriver {
+      async loginLocalGuest(): Promise<void> {
+        this.calls.push('loginLocalGuest')
+        await new Promise<void>((go) => (refuse = go))
+        throw 'profile fetch failed: 503'
+      }
+    }
+    const driver = new HeldRefusalDriver()
+    const h = renderSession({ userId: null }, driver)
+    await waitFor(() => expect(driver.calls).toContain('loginLocalGuest'))
+    // signed out (the debug panel's hud/signout) while the engine holds the sign-in
+    act(() => h.session().logout())
+    refuse()
+    await waitFor(() => expect(driver.autopilotFailures).toEqual(['sign-in failed: profile fetch failed: 503']))
   })
 
   it('logs a failure report the engine did not take, which would leave the run to time out', async () => {

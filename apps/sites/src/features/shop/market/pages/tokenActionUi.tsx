@@ -1,0 +1,55 @@
+// from: marketplace@3bf3662f:webapp/src/components/AssetAction (AssetAction.css),
+//       lib/date (formatDistanceToNow)
+// Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
+
+import type { CSSProperties, ReactNode } from "react";
+
+import { rarityMedia } from "@shop/discovery/lib/rarity";
+import { isPolygon } from "@shop/model/chain";
+import "./tokenactions.css";
+
+export function TokenActionRoot({ children, rarity }: { children: ReactNode; rarity?: string | null }) {
+  const media = rarity ? rarityMedia(rarity) : "none";
+  return (
+    <div className="shop-ta" style={media !== "none" ? ({ "--ta-media": `${media}, #242129` } as CSSProperties) : undefined}>
+      {children}
+    </div>
+  );
+}
+
+export function manaNetwork(chainId: number): "polygon" | "ethereum" {
+  return isPolygon(chainId) ? "polygon" : "ethereum";
+}
+
+const UNITS: [number, string][] = [
+  [365 * 86_400_000, "year"],
+  [30 * 86_400_000, "month"],
+  [86_400_000, "day"],
+  [3_600_000, "hour"],
+  [60_000, "minute"],
+];
+
+export function distanceToNow(ms: number, { addSuffix = false, now = Date.now() }: { addSuffix?: boolean; now?: number } = {}): string {
+  const diff = ms - now;
+  const abs = Math.abs(diff);
+  let text = "less than a minute";
+  for (const [size, unit] of UNITS) {
+    if (abs >= size) {
+      const n = Math.round(abs / size);
+      text = `${unit === "hour" || unit === "month" || unit === "year" ? "about " : ""}${n} ${unit}${n === 1 ? "" : "s"}`;
+      break;
+    }
+  }
+  if (!addSuffix) return text;
+  return diff < 0 ? `${text} ago` : `in ${text}`;
+}
+
+export function dateInputValue(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+export function dateInputMs(value: string): number {
+  const [y, m, d] = value.split("-").map(Number);
+  return new Date(y!, (m ?? 1) - 1, d ?? 1).getTime();
+}

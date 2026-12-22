@@ -1,0 +1,43 @@
+/* In the Creator Hub modal pattern: the shared `Modal--glow` panel, `ModalTitleBar`, `ModalBody`
+   and `ModalActions` (Modal.css). */
+
+.IncompatibleAssetModalBody p {
+  margin: 0 0 16px;
+  color: var(--palette-neutral-gray4);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.IncompatibleAssetModalBody p strong {
+  color: var(--palette-neutral-softWhite);
+}
+
+.IncompatibleAssetModalBody p:last-child {
+  margin-bottom: 0;
+}
+
+.IncompatibleComponentList {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.IncompatibleComponentList li {
+  padding: 4px 0;
+  color: var(--palette-neutral-softWhite);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.IncompatibleComponentList code {
+  font-family: monospace;
+}
+
+.IncompatibleReason {
+  margin-left: 4px;
+  color: var(--palette-neutral-gray3);
+}
+
+.IncompatibleAssetModalBody .IncompatibleAssetModalError {
+  margin: 16px 0 0;
+}

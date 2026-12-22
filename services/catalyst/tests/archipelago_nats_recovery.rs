@@ -3,14 +3,12 @@
 //! subscriber by call, so what crosses the broker for them is the subscriber's lookup of each
 //! announced session (`peer.{wallet}.cluster_lookup`): an observer subscribed to it stands in
 //! for Pulse.
-#[path = "support/archipelago.rs"]
-mod archipelago;
+use crate::archipelago;
 #[path = "support/db.rs"]
 mod db;
 #[path = "support/gate.rs"]
 mod gate;
-#[path = "support/nats_broker.rs"]
-mod nats_broker;
+use crate::nats_broker;
 #[path = "support/pulse_tracker.rs"]
 mod pulse_tracker;
 use alloy::signers::{SignerSync, local::PrivateKeySigner};
@@ -21,6 +19,7 @@ use catalyst::comms::protocol::archipelago::archipelago::{
     ChallengeRequestMessage, ClientPacket, IslandChangedMessage, ServerPacket,
     SignedChallengeMessage, client_packet, server_packet,
 };
+use catalyst::comms::protocol::pulse::decentraland::pulse::PeerClusterChange;
 use futures::{SinkExt, StreamExt};
 use nats_broker::Broker;
 use prost::Message;
@@ -50,6 +49,7 @@ async fn state_over(
     let state = catalyst::comms::archipelago::build_state(
         cfg,
         archipelago::gatekeeper(Some(link.clone())),
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
         jobs,
     )
     .await
@@ -231,7 +231,17 @@ async fn reconciliation_announces_current_sessions_after_a_real_broker_restart()
     assert!(state.gatekeeper.bus.is_enabled());
     wait_for(|| bus.is_ready()).await;
     assert_eq!(next_lookup(&mut lookups).await.1, old_session.as_bytes());
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(
+        catalyst::shared::test_wait::HANG_GUARD,
+        state
+            .gatekeeper
+            .island_subscriber()
+            .upgrade()
+            .unwrap()
+            .settle(),
+    )
+    .await
+    .unwrap();
     drain(&mut lookups);
     assert_eq!(
         next_lookup(&mut lookups).await.1,
@@ -245,7 +255,17 @@ async fn reconciliation_announces_current_sessions_after_a_real_broker_restart()
         .registry
         .on_peer_disconnected(&address, &old_session, old.id);
     wait_for(|| !bus.is_ready()).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(
+        catalyst::shared::test_wait::HANG_GUARD,
+        state
+            .gatekeeper
+            .island_subscriber()
+            .upgrade()
+            .unwrap()
+            .settle(),
+    )
+    .await
+    .unwrap();
     drain(&mut lookups);
 
     let mut expected = HashSet::new();
@@ -455,7 +475,7 @@ impl NatsBus for CompletionFaultBus {
             self.completions.lock().unwrap().push(payload.clone());
             if self
                 .lose
-                .fetch_update(
+                .try_update(
                     std::sync::atomic::Ordering::SeqCst,
                     std::sync::atomic::Ordering::SeqCst,
                     |n| n.checked_sub(1),
@@ -477,21 +497,33 @@ struct ControlledLivekit {
 }
 impl ControlledLivekit {
     async fn start() -> Self {
-        use axum::{Json, Router, http::StatusCode, routing::post};
+        use axum::{Json, http::StatusCode, routing::post};
         let removals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let unknown = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let count = removals.clone();
         let fault = unknown.clone();
-        let app = Router::new()
-            .route("/twirp/livekit.RoomService/GetParticipant", post(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({"code":"not_found","msg":"participant does not exist"}))) }))
-            .route("/twirp/livekit.RoomService/RemoveParticipant", post(move || { let count = count.clone(); let fault = fault.clone(); async move {
-                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if fault.load(std::sync::atomic::Ordering::SeqCst) { (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"code":"internal","msg":"unknown outcome"}))) }
-                else { (StatusCode::OK, Json(serde_json::json!({}))) }
-            }}));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let rooms =
+            std::sync::Arc::new(catalyst::shared::livekit::test_support::FakeLivekit::default());
+        rooms.host_every_room();
+        let app = rooms.router().route(
+            "/twirp/livekit.RoomService/RemoveParticipant",
+            post(move || {
+                let count = count.clone();
+                let fault = fault.clone();
+                async move {
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if fault.load(std::sync::atomic::Ordering::SeqCst) {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({"code":"internal","msg":"unknown outcome"})),
+                        )
+                    } else {
+                        (StatusCode::OK, Json(serde_json::json!({})))
+                    }
+                }
+            }),
+        );
+        let (url, task) = catalyst::shared::livekit::test_support::serve(app).await;
         Self {
             url,
             removals,
@@ -543,7 +575,7 @@ async fn real_state(
     let state = Arc::try_unwrap(state)
         .ok()
         .unwrap()
-        .with_cluster(
+        .with_cluster_for_test(
             catalyst::comms::gatekeeper::admission::cluster::ClusterConfig {
                 nats_url: Some("nats://fixture".into()),
                 self_hosted_token_quarantine: false,
@@ -553,9 +585,14 @@ async fn real_state(
         )
         .unwrap()
         .with_bus(bus);
-    catalyst::comms::archipelago::build_state(config(), Arc::new(state), jobs)
-        .await
-        .unwrap()
+    catalyst::comms::archipelago::build_state(
+        config(),
+        Arc::new(state),
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
+        jobs,
+    )
+    .await
+    .unwrap()
 }
 
 async fn real_lookup(
@@ -579,21 +616,24 @@ async fn real_lookup(
     .ok()
 }
 
-async fn actual_island(ws: &mut WsStream) -> IslandChangedMessage {
+async fn actual_island(ws: &mut WsStream, stage: &str) -> IslandChangedMessage {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let frame = ws.next().await.expect("current socket open").unwrap();
-            if let WsMessage::Binary(bytes) = frame {
-                if let Some(server_packet::Message::IslandChanged(island)) =
+            if let WsMessage::Binary(bytes) = frame
+                && let Some(server_packet::Message::IslandChanged(island)) =
                     ServerPacket::decode(bytes.as_ref()).unwrap().message
-                {
-                    return island;
-                }
+            {
+                return island;
             }
         }
     })
     .await
-    .expect("real tracker/feed -> NATS -> production gatekeeper -> signed WS assignment")
+    .unwrap_or_else(|_| {
+        panic!(
+            "real tracker/feed -> NATS -> production gatekeeper -> signed WS assignment: {stage}"
+        )
+    })
 }
 
 fn jwt_payload(island: &IslandChangedMessage, session: &str) -> serde_json::Value {
@@ -615,13 +655,13 @@ fn jwt_payload(island: &IslandChangedMessage, session: &str) -> serde_json::Valu
 async fn no_island(ws: &mut WsStream) {
     let observed = tokio::time::timeout(Duration::from_millis(400), async {
         while let Some(Ok(frame)) = ws.next().await {
-            if let WsMessage::Binary(bytes) = frame {
-                if matches!(
+            if let WsMessage::Binary(bytes) = frame
+                && matches!(
                     ServerPacket::decode(bytes.as_ref()).unwrap().message,
                     Some(server_packet::Message::IslandChanged(_))
-                ) {
-                    return true;
-                }
+                )
+            {
+                return true;
             }
         }
         false
@@ -657,10 +697,20 @@ async fn real_pulse_retained_recovery_reaches_signed_ws_with_lost_completion_and
     let address = format!("{:#x}", wallet.address());
     let (mut a, session_a) = assigned_socket(port, &wallet).await;
     let mut world = pulse_tracker::World::new(broker.url());
+    let mut hints = client
+        .subscribe(format!("peer.{address}.cluster_change"))
+        .await
+        .unwrap();
+    client.flush().await.unwrap();
     world.place(0, &address, &session_a);
     world.pass();
     // This assignment hint predates the gatekeeper subscription and is deliberately lost.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        PeerClusterChange::decode(next(&mut hints).await.payload)
+            .unwrap()
+            .session,
+        session_a
+    );
     let world = Arc::new(std::sync::Mutex::new(world));
     let ticking = world.clone();
     let ticks = tokio::spawn(async move {
@@ -670,12 +720,13 @@ async fn real_pulse_retained_recovery_reaches_signed_ws_with_lost_completion_and
         }
     });
     state.gatekeeper.start_island_feed(&jobs, state.clone());
-    let first = actual_island(&mut a).await;
+    let first = actual_island(&mut a, "initial native recovery after lost hint").await;
     jwt_payload(&first, &session_a);
+    let issued_at = chrono::Utc::now().timestamp();
     // Registration refresh in the same room must deliver the complete new credential.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    wait_for(|| chrono::Utc::now().timestamp() > issued_at).await;
     world.lock().unwrap().place(0, &address, &session_a);
-    let refreshed = actual_island(&mut a).await;
+    let refreshed = actual_island(&mut a, "same-room native registration refresh").await;
     assert_eq!(first.island_id, refreshed.island_id);
     assert_ne!(first.conn_str, refreshed.conn_str);
     jwt_payload(&refreshed, &session_a);
@@ -688,7 +739,7 @@ async fn real_pulse_retained_recovery_reaches_signed_ws_with_lost_completion_and
         world.place(0, &address, &session_c);
         world.pass();
     }
-    let successor = actual_island(&mut c).await;
+    let successor = actual_island(&mut c, "retained cleanup successor C").await;
     let claims = jwt_payload(&successor, &session_c);
     assert_eq!(
         livekit.count(),
@@ -737,7 +788,10 @@ async fn real_pulse_retained_recovery_reaches_signed_ws_with_lost_completion_and
     world.lock().unwrap().place(0, &address, &session_d);
     world.lock().unwrap().pass();
     state.gatekeeper.start_island_feed(&jobs, state.clone());
-    jwt_payload(&actual_island(&mut d).await, &session_d);
+    jwt_payload(
+        &actual_island(&mut d, "settled gatekeeper restart successor D").await,
+        &session_d,
+    );
     assert_eq!(livekit.count(), 2);
     no_island(&mut c).await;
     ticks.abort();
@@ -766,13 +820,35 @@ async fn real_pulse_departed_pending_wallet_cleans_without_socket_and_unknown_di
     let address = format!("0x{:040x}", 201);
     let a = format!("0x{:040x}", 202);
     let b = format!("0x{:040x}", 203);
+    let mut hints = client
+        .subscribe(format!("peer.{address}.cluster_change"))
+        .await
+        .unwrap();
+    client.flush().await.unwrap();
     world.place(0, &address, &a);
     world.pass();
+    assert_eq!(
+        PeerClusterChange::decode(next(&mut hints).await.payload)
+            .unwrap()
+            .session,
+        a
+    );
     world.place(0, &address, &b);
     world.pass();
+    assert_eq!(
+        PeerClusterChange::decode(next(&mut hints).await.payload)
+            .unwrap()
+            .session,
+        b
+    );
     world.remove(0);
     world.pass();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        PeerClusterChange::decode(next(&mut hints).await.payload)
+            .unwrap()
+            .session,
+        b
+    );
     let jobs = catalyst::jobs::Jobs::new();
     let state = real_state(fault.clone(), &jobs, &livekit, Some(db.pool.clone()), None).await;
     state.gatekeeper.start_island_feed(&jobs, state.clone());
@@ -803,7 +879,13 @@ async fn real_pulse_departed_pending_wallet_cleans_without_socket_and_unknown_di
     world.remove(1);
     world.pass();
     wait_for(|| livekit.count() == 2).await;
-    tokio::time::sleep(Duration::from_millis(2300)).await;
+    let subscriber = state.gatekeeper.island_subscriber().upgrade().unwrap();
+    for _ in 0..2 {
+        state.gatekeeper.announce_session(&address2, &d);
+        tokio::time::timeout(catalyst::shared::test_wait::HANG_GUARD, subscriber.settle())
+            .await
+            .unwrap();
+    }
     assert_eq!(
         livekit.count(),
         2,
@@ -856,13 +938,47 @@ async fn real_pulse_configured_legacy_owner_completes_durable_fenced_takeover() 
         }
     });
     state.gatekeeper.start_island_feed(&jobs, state.clone());
-    jwt_payload(&actual_island(&mut a).await, &session_a);
-    // An unstamped retained row cannot authorize credentials; stationary reconciliation
-    // repopulates it from the actual Pulse plan even while the old token is still fresh.
+    jwt_payload(
+        &actual_island(&mut a, "configured initial selected assignment").await,
+        &session_a,
+    );
+    // External revision/JSON interference ends exact local ownership. The fresh
+    // same-session row is read-only, including when its admission stamp is missing.
     sqlx::query("UPDATE social.archipelago_v4_assignments SET assignment_json = assignment_json - 'pulseAdmission', assignment_revision = assignment_revision + 1 WHERE deployment_audience = $1 AND owner_address = $2 AND lane_key = 'realm'")
         .bind("retained-test").bind(&address).execute(&db.pool).await.unwrap();
     state.gatekeeper.announce_session(&address, &session_a);
-    jwt_payload(&actual_island(&mut a).await, &session_a);
+    let interfered: serde_json::Value = sqlx::query_scalar("SELECT to_jsonb(a) FROM social.archipelago_v4_assignments a WHERE deployment_audience=$1 AND owner_address=$2 AND lane_key='realm'")
+        .bind("retained-test").bind(&address).fetch_one(&db.pool).await.unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        state
+            .gatekeeper
+            .island_subscriber()
+            .upgrade()
+            .unwrap()
+            .settle(),
+    )
+    .await
+    .unwrap();
+    no_island(&mut a).await;
+    let still_foreign: serde_json::Value = sqlx::query_scalar("SELECT to_jsonb(a) FROM social.archipelago_v4_assignments a WHERE deployment_audience=$1 AND owner_address=$2 AND lane_key='realm'")
+        .bind("retained-test").bind(&address).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(
+        still_foreign, interfered,
+        "fresh external same-session interference cannot be renewed or repopulated"
+    );
+    sqlx::query("UPDATE social.archipelago_v4_assignments SET updated_at=timezone('UTC',clock_timestamp())-interval '91 seconds' WHERE deployment_audience=$1 AND owner_address=$2 AND lane_key='realm'")
+        .bind("retained-test").bind(&address).execute(&db.pool).await.unwrap();
+    // The actual started periodic replay can now acquire the safely lapsed row;
+    // no replacement Pulse hint, manual second claim or socket reconnect drives it.
+    jwt_payload(
+        &actual_island(
+            &mut a,
+            "configured automatic recovery after external lease lapse",
+        )
+        .await,
+        &session_a,
+    );
     let restored: serde_json::Value = sqlx::query_scalar("SELECT assignment_json FROM social.archipelago_v4_assignments WHERE deployment_audience = $1 AND owner_address = $2 AND lane_key = 'realm'")
         .bind("retained-test").bind(&address).fetch_one(&db.pool).await.unwrap();
     assert!(
@@ -873,7 +989,7 @@ async fn real_pulse_configured_legacy_owner_completes_durable_fenced_takeover() 
     );
     let (mut b, session_b) = assigned_socket(port, &wallet).await;
     world.lock().unwrap().place(0, &address, &session_b);
-    let next = actual_island(&mut b).await;
+    let next = actual_island(&mut b, "configured durable takeover successor").await;
     let claims = jwt_payload(&next, &session_b);
     assert_eq!(
         livekit.count(),
@@ -888,7 +1004,7 @@ async fn real_pulse_configured_legacy_owner_completes_durable_fenced_takeover() 
     .await
     .unwrap();
     assert!(generation > 1 && floor > 0);
-    assert!(claims["nbf"].as_u64().unwrap() >= floor as u64);
+    assert!(claims["nbf"].as_u64().unwrap() >= u64::try_from(floor).unwrap());
     let client = async_nats::connect(broker.url()).await.unwrap();
     assert!(
         real_lookup(&client, &address, &session_b)
@@ -983,7 +1099,7 @@ async fn real_pulse_read_only_replica_refresh_and_unknown_restart_survive_ban_li
         }
     });
     primary.gatekeeper.start_island_feed(&jobs, primary.clone());
-    actual_island(&mut a).await;
+    actual_island(&mut a, "replica fixture initial selected assignment").await;
     // A separately constructed serve state starts no connector or destructive
     // subscriber. It uses the production read-only verifier and shared pool.
     let replica = real_gatekeeper(db.pool.clone(), &livekit);
@@ -992,7 +1108,7 @@ async fn real_pulse_read_only_replica_refresh_and_unknown_restart_survive_ban_li
         Arc::try_unwrap(replica)
             .ok()
             .unwrap()
-            .with_cluster(ClusterConfig {
+            .with_cluster_for_test(ClusterConfig {
                 nats_url: Some("nats://fixture".into()),
                 control_v4_audience: Some("replica-test".into()),
                 island_token_ttl_seconds: 1,
@@ -1070,15 +1186,25 @@ async fn real_pulse_read_only_replica_refresh_and_unknown_restart_survive_ban_li
         .unwrap()
         .place(1, &other_address, &other_session);
     world.lock().unwrap().pass();
-    actual_island(&mut unrelated).await;
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    actual_island(
+        &mut unrelated,
+        "unrelated wallet selected assignment after ban lift",
+    )
+    .await;
+    let subscriber = restarted.gatekeeper.island_subscriber().upgrade().unwrap();
+    for _ in 0..2 {
+        restarted.gatekeeper.announce_session(&address, &session_c);
+        tokio::time::timeout(catalyst::shared::test_wait::HANG_GUARD, subscriber.settle())
+            .await
+            .unwrap();
+    }
     assert_eq!(
         livekit.count(),
         1,
         "restart/lift/new owner cannot repeat an unknown dispatch"
     );
     assert!(
-        SafetyStore::new(db.pool.clone())
+        SafetyStore::unfenced_test(db.pool.clone())
             .snapshot(&address)
             .await
             .is_err()

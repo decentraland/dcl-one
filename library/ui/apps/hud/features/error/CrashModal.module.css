@@ -1,0 +1,23 @@
+/* The crash surface is self-contained: it can't use PopupHost (it renders in the ErrorBoundary
+   fallback and in embedded mode, where the popup layer isn't mounted), so it mounts the popup layer's
+   scrim itself, at --z-fatal so it sits above the whole popup layer (--z-popup) and login. */
+.scrim {
+  z-index: var(--z-fatal);
+}
+
+/* The raw panic / crash message, monospaced + scrollable. */
+.detail {
+  margin: var(--dcl-space-16) 0 0;
+  max-height: calc(30vh / var(--ui-scale, 1));
+  overflow: auto;
+  padding: 12px;
+  text-align: left;
+  border-radius: var(--r-card);
+  background: var(--fill-2);
+  color: var(--ink-6);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

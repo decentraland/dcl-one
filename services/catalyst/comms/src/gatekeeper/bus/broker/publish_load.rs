@@ -1,4 +1,9 @@
 //! Test-only load fixture: real AppState -> feed outbox -> BrokerBus -> loopback NATS.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "load-test durations and sample counts stay far below each target type's range"
+)]
 use super::*;
 use crate::archipelago::{Settings, feed::ControlPositionAnnouncement, test_support::state_on};
 use crate::protocol::bus::control_position::{ControlPosition, SUBJECT};
@@ -36,7 +41,7 @@ impl NatsBus for TimedBus {
         let started = Instant::now();
         let outcome = self.inner.publish(subject, payload).await;
         {
-            let mut values = self.handoffs.lock().unwrap();
+            let mut values = self.handoffs.lock();
             if values.len() < self.capacity {
                 values.push(0);
                 let last = values.len() - 1;
@@ -108,9 +113,9 @@ async fn production_feed_position_load() {
             && seconds <= 120
             && rate > 0
             && rate <= 40000
-            && rate % 1000 == 0
+            && rate.is_multiple_of(1000)
             && lookup_rate <= 5000
-            && lookup_rate % 1000 == 0
+            && lookup_rate.is_multiple_of(1000)
     );
     let observer = async_nats::connect(url.clone()).await.unwrap();
     let mut positions = observer.subscribe(SUBJECT).await.unwrap();
@@ -215,10 +220,10 @@ async fn production_feed_position_load() {
             let now = origin.elapsed().as_micros() as u64;
             let latency = now.saturating_sub(created[index].load(Ordering::Acquire));
             let scheduled_latency = now.saturating_sub(scheduled[index].load(Ordering::Acquire));
-            let mut values = latencies.lock().unwrap();
+            let mut values = latencies.lock();
             if values.len() < rate * seconds {
                 values.push(latency);
-                scheduled_latencies.lock().unwrap().push(scheduled_latency);
+                scheduled_latencies.lock().push(scheduled_latency);
             }
             drop(values);
             received_counter.fetch_add(1, Ordering::Release);
@@ -271,7 +276,7 @@ async fn production_feed_position_load() {
         .map(|value| value.load(Ordering::Acquire))
         .collect();
     let warmup_receipts = warmup_received.load(Ordering::Acquire);
-    let warmup_handoffs = timed.handoffs.lock().unwrap().len();
+    let warmup_handoffs = timed.handoffs.lock().len();
     assert!(
         warmup_accepted > 0 && warmup_receipts > 0,
         "warmup requires real admitted and delivered traffic"
@@ -284,7 +289,7 @@ async fn production_feed_position_load() {
     assert_eq!(warmup_receipts, warmup_outcomes[0]);
     assert_eq!(warmup_handoffs, warmup_accepted);
     let warmup_evidence = serde_json::json!({"offered":rate*5,"admitted":warmup_accepted,"submitted":warmup_outcomes[0],"no_connection":warmup_outcomes[1],"failed":warmup_outcomes[2],"unconfirmed":warmup_outcomes[3],"received":warmup_receipts,"handoff_samples":warmup_handoffs,"receipt_sample_count":warmup_receipts,"handoff_residual":0,"receipt_residual":0});
-    timed.handoffs.lock().unwrap().clear();
+    timed.handoffs.lock().clear();
     for outcome in &timed.outcomes {
         outcome.store(0, Ordering::Relaxed);
     }
@@ -315,7 +320,7 @@ async fn production_feed_position_load() {
         for tick in 0..seconds * 1000 {
             tokio::time::sleep_until(run_started + Duration::from_millis(tick as u64)).await;
             let planned = run_started + Duration::from_millis(tick as u64);
-            lookup_lags.lock().unwrap().push(
+            lookup_lags.lock().push(
                 Instant::now()
                     .saturating_duration_since(planned)
                     .as_micros() as u64,
@@ -324,7 +329,7 @@ async fn production_feed_position_load() {
             for _ in 0..lookup_rate / 1000 {
                 let bin = run_started.elapsed().as_secs() as usize;
                 if bin < seconds {
-                    lookup_bins.lock().unwrap()[bin] += 1;
+                    lookup_bins.lock()[bin] += 1;
                 } else {
                     lookup_overflow.fetch_add(1, Ordering::Relaxed);
                 }
@@ -346,11 +351,8 @@ async fn production_feed_position_load() {
                     if result.as_deref() != Ok(b"ok") {
                         errors.fetch_add(1, Ordering::Relaxed);
                     }
-                    values
-                        .lock()
-                        .unwrap()
-                        .push(started.elapsed().as_micros() as u64);
-                    scheduled_values.lock().unwrap().push(
+                    values.lock().push(started.elapsed().as_micros() as u64);
+                    scheduled_values.lock().push(
                         Instant::now()
                             .saturating_duration_since(planned)
                             .as_micros() as u64,
@@ -426,59 +428,55 @@ async fn production_feed_position_load() {
     .await
     .is_ok();
     let drain_elapsed_seconds = drain_started.elapsed().as_secs_f64();
-    let mut positions = position_latencies.lock().unwrap();
-    let mut lookups = lookup_latencies.lock().unwrap();
-    let mut handoffs = timed.handoffs.lock().unwrap();
-    let mut scheduled_positions = position_scheduled_latencies.lock().unwrap();
-    let mut scheduled_lookups = lookup_scheduled_latencies.lock().unwrap();
-    let lookup_lags = lookup_driver_lags.lock().unwrap();
-    let driver_late_ticks = driver_lags.iter().filter(|value| **value > 1000).count();
-    let max_lateness_us = driver_lags.iter().copied().max().unwrap_or(0);
-    let mut profile = serde_json::json!({
-            "schema_version":1,"steady_start_unix_ms":steady_start_unix_ms,"steady_end_unix_ms":steady_end_unix_ms,"warmup_seconds":5,"warmup":warmup_evidence,
-            "offered_rate": rate, "players": 10000, "seconds": seconds,
-            "offered": rate * seconds, "outbox_accepted": accepted,
-            "sdk_outcomes": {"submitted":timed.outcomes[0].load(Ordering::Relaxed),"no_connection":timed.outcomes[1].load(Ordering::Relaxed),"failed":timed.outcomes[2].load(Ordering::Relaxed),"unconfirmed":timed.outcomes[3].load(Ordering::Relaxed)},
-            "received": received.load(Ordering::Relaxed), "offering_elapsed_seconds": offering_elapsed.as_secs_f64(),
-            "actual_offered_rate":(rate*seconds) as f64/offering_elapsed.as_secs_f64(),
-            "actual_accepted_rate":accepted as f64/offering_elapsed.as_secs_f64(),
-            "actual_received_rate":received.load(Ordering::Relaxed) as f64/offering_elapsed.as_secs_f64(),
-            "offered_per_second":offered_bins,"offered_after_full_seconds":offered_overflow,"driver_late_ticks":driver_late_ticks,"max_lateness_us":max_lateness_us,
-            "driver_lateness_us":[percentile(&mut driver_lags,50),percentile(&mut driver_lags,95),percentile(&mut driver_lags,99)],
-            "pacing":"absolute 1ms batches; catch-up bursts and scheduled latency are explicitly measured",
-    });
-    let outcomes = serde_json::json!({
-            "payload_bytes": payload_bytes, "feed_dropped": state.outbox.dropped() - dropped_before,
-            "handoff_samples": handoffs.len(), "handoff_us": [percentile(&mut handoffs, 50), percentile(&mut handoffs, 95), percentile(&mut handoffs, 99)],
-            "handoff_measurement": "test-only delegator, clock and bounded recording overhead; first N completions",
-            "maximum_outbox": maximum_queue, "outbox_capacity": crate::archipelago::feed::OUTBOUND_CAPACITY,
-            "drained": drain, "receipt_residual":timed.outcomes[0].load(Ordering::Relaxed).saturating_sub(received.load(Ordering::Relaxed)),
-            "drain_elapsed_seconds":drain_elapsed_seconds,"latency_sample_count":positions.len(),"scheduled_latency_sample_count":scheduled_positions.len(),
-            "handoff_residual":accepted.saturating_sub(timed.outcomes.iter().map(|value|value.load(Ordering::Relaxed)).sum()),
-            "fence_messages": fences.load(Ordering::Relaxed),
-            "position_end_to_end_us": [percentile(&mut positions, 50), percentile(&mut positions, 95), percentile(&mut positions, 99)],
-            "position_scheduled_to_receipt_us":[percentile(&mut scheduled_positions,50),percentile(&mut scheduled_positions,95),percentile(&mut scheduled_positions,99)],
-            "latency_origin":"position_end_to_end_us begins at actual frame creation; scheduled_to_receipt includes generator lag",
-            "lookup_offered": lookup_rate * seconds, "lookup_completed": lookups.len(),"lookup_latency_sample_count":lookups.len(),"lookup_scheduled_latency_sample_count":scheduled_lookups.len(),
-            "lookup_errors": lookup_errors.load(Ordering::Relaxed), "lookup_timeouts": lookup_timeouts.load(Ordering::Relaxed), "lookup_driver_overload": lookup_overload.load(Ordering::Relaxed),
-            "lookup_us": [percentile(&mut lookups, 50), percentile(&mut lookups, 95), percentile(&mut lookups, 99)]
-            ,"lookup_scheduled_to_completion_us":[percentile(&mut scheduled_lookups,50),percentile(&mut scheduled_lookups,95),percentile(&mut scheduled_lookups,99)],
-            "lookup_offered_per_second":*lookup_offered_bins.lock().unwrap(),
-            "lookup_offered_after_full_seconds":lookup_overflow_offers.load(Ordering::Relaxed),
-            "lookup_driver_late_ticks":lookup_lags.iter().filter(|value|**value>1000).count(),
-            "lookup_max_lateness_us":lookup_lags.iter().copied().max().unwrap_or(0)
-    });
-    profile
-        .as_object_mut()
-        .unwrap()
-        .extend(outcomes.as_object().unwrap().clone());
-    println!("BUS_PROFILE {profile}");
-    drop(positions);
-    drop(lookups);
-    drop(handoffs);
-    drop(scheduled_positions);
-    drop(scheduled_lookups);
-    drop(lookup_lags);
+    {
+        let mut positions = position_latencies.lock();
+        let mut lookups = lookup_latencies.lock();
+        let mut handoffs = timed.handoffs.lock();
+        let mut scheduled_positions = position_scheduled_latencies.lock();
+        let mut scheduled_lookups = lookup_scheduled_latencies.lock();
+        let lookup_lags = lookup_driver_lags.lock();
+        let driver_late_ticks = driver_lags.iter().filter(|value| **value > 1000).count();
+        let max_lateness_us = driver_lags.iter().copied().max().unwrap_or(0);
+        let mut profile = serde_json::json!({
+                "schema_version":1,"steady_start_unix_ms":steady_start_unix_ms,"steady_end_unix_ms":steady_end_unix_ms,"warmup_seconds":5,"warmup":warmup_evidence,
+                "offered_rate": rate, "players": 10000, "seconds": seconds,
+                "offered": rate * seconds, "outbox_accepted": accepted,
+                "sdk_outcomes": {"submitted":timed.outcomes[0].load(Ordering::Relaxed),"no_connection":timed.outcomes[1].load(Ordering::Relaxed),"failed":timed.outcomes[2].load(Ordering::Relaxed),"unconfirmed":timed.outcomes[3].load(Ordering::Relaxed)},
+                "received": received.load(Ordering::Relaxed), "offering_elapsed_seconds": offering_elapsed.as_secs_f64(),
+                "actual_offered_rate":(rate*seconds) as f64/offering_elapsed.as_secs_f64(),
+                "actual_accepted_rate":accepted as f64/offering_elapsed.as_secs_f64(),
+                "actual_received_rate":received.load(Ordering::Relaxed) as f64/offering_elapsed.as_secs_f64(),
+                "offered_per_second":offered_bins,"offered_after_full_seconds":offered_overflow,"driver_late_ticks":driver_late_ticks,"max_lateness_us":max_lateness_us,
+                "driver_lateness_us":[percentile(&mut driver_lags,50),percentile(&mut driver_lags,95),percentile(&mut driver_lags,99)],
+                "pacing":"absolute 1ms batches; catch-up bursts and scheduled latency are explicitly measured",
+        });
+        let outcomes = serde_json::json!({
+                "payload_bytes": payload_bytes, "feed_dropped": state.outbox.dropped() - dropped_before,
+                "handoff_samples": handoffs.len(), "handoff_us": [percentile(&mut handoffs, 50), percentile(&mut handoffs, 95), percentile(&mut handoffs, 99)],
+                "handoff_measurement": "test-only delegator, clock and bounded recording overhead; first N completions",
+                "maximum_outbox": maximum_queue, "outbox_capacity": crate::archipelago::feed::OUTBOUND_CAPACITY,
+                "drained": drain, "receipt_residual":timed.outcomes[0].load(Ordering::Relaxed).saturating_sub(received.load(Ordering::Relaxed)),
+                "drain_elapsed_seconds":drain_elapsed_seconds,"latency_sample_count":positions.len(),"scheduled_latency_sample_count":scheduled_positions.len(),
+                "handoff_residual":accepted.saturating_sub(timed.outcomes.iter().map(|value|value.load(Ordering::Relaxed)).sum()),
+                "fence_messages": fences.load(Ordering::Relaxed),
+                "position_end_to_end_us": [percentile(&mut positions, 50), percentile(&mut positions, 95), percentile(&mut positions, 99)],
+                "position_scheduled_to_receipt_us":[percentile(&mut scheduled_positions,50),percentile(&mut scheduled_positions,95),percentile(&mut scheduled_positions,99)],
+                "latency_origin":"position_end_to_end_us begins at actual frame creation; scheduled_to_receipt includes generator lag",
+                "lookup_offered": lookup_rate * seconds, "lookup_completed": lookups.len(),"lookup_latency_sample_count":lookups.len(),"lookup_scheduled_latency_sample_count":scheduled_lookups.len(),
+                "lookup_errors": lookup_errors.load(Ordering::Relaxed), "lookup_timeouts": lookup_timeouts.load(Ordering::Relaxed), "lookup_driver_overload": lookup_overload.load(Ordering::Relaxed),
+                "lookup_us": [percentile(&mut lookups, 50), percentile(&mut lookups, 95), percentile(&mut lookups, 99)]
+                ,"lookup_scheduled_to_completion_us":[percentile(&mut scheduled_lookups,50),percentile(&mut scheduled_lookups,95),percentile(&mut scheduled_lookups,99)],
+                "lookup_offered_per_second":*lookup_offered_bins.lock(),
+                "lookup_offered_after_full_seconds":lookup_overflow_offers.load(Ordering::Relaxed),
+                "lookup_driver_late_ticks":lookup_lags.iter().filter(|value|**value>1000).count(),
+                "lookup_max_lateness_us":lookup_lags.iter().copied().max().unwrap_or(0)
+        });
+        profile
+            .as_object_mut()
+            .unwrap()
+            .extend(outcomes.as_object().unwrap().clone());
+        println!("BUS_PROFILE {profile}");
+    }
     receiver.abort();
     responder.abort();
     fence_task.abort();
@@ -515,13 +513,12 @@ async fn paced_core_nats_40000() {
                 warmup_counter.fetch_add(1, Ordering::Release);
                 continue;
             }
-            let mut samples = values.lock().unwrap();
+            let mut samples = values.lock();
             if samples.len() < seconds * 40000 {
                 samples.push((origin.elapsed().as_micros() as u64).saturating_sub(sent));
                 let planned = u64::from_le_bytes(message.payload[8..16].try_into().unwrap());
                 scheduled_values
                     .lock()
-                    .unwrap()
                     .push((origin.elapsed().as_micros() as u64).saturating_sub(planned));
             }
             drop(samples);
@@ -592,8 +589,8 @@ async fn paced_core_nats_40000() {
     .await
     .is_ok();
     let drain_elapsed_seconds = drain_started.elapsed().as_secs_f64();
-    let mut samples = measurements.lock().unwrap();
-    let mut scheduled_samples = scheduled_measurements.lock().unwrap();
+    let mut samples = measurements.lock();
+    let mut scheduled_samples = scheduled_measurements.lock();
     let late_ticks = driver_lags.iter().filter(|value| **value > 1000).count();
     let max_lateness_us = driver_lags.iter().copied().max().unwrap_or(0);
     println!(
@@ -626,7 +623,7 @@ async fn pending_submission_deadline_cancels_the_bounded_queue() {
     let link = Arc::new(Link::default());
     link.client.set(client).ok().unwrap();
     link.ready_revision.store(1, Ordering::SeqCst);
-    *bus.shared.link.lock().unwrap() = Some(link);
+    *bus.shared.link.lock() = Some(link);
     let mut pending = tokio::task::JoinSet::new();
     for _ in 0..OUTBOUND_CAPACITY {
         let bus = bus.clone();
@@ -648,7 +645,7 @@ async fn pending_submission_deadline_cancels_the_bounded_queue() {
     while let Some(result) = pending.join_next().await {
         assert_eq!(result.unwrap(), PublishOutcome::Failed);
     }
-    let mut receiver = bus.shared.rx.lock().unwrap().take().unwrap();
+    let mut receiver = bus.shared.rx.lock().take().unwrap();
     let mut cancelled = 0;
     while let Ok(outbound) = receiver.try_recv() {
         let Outbound::Publish(publish) = outbound else {
@@ -758,12 +755,14 @@ async fn restart_rejects_disconnected_calls_and_restores_fresh_positions_once() 
     let bus = BrokerBus::new(Some(broker.url()), "restart-submission-test");
     let deliveries = Arc::new(AtomicUsize::new(0));
     let count = deliveries.clone();
-    let _subscription = bus.subscribe(
+    let restored = Arc::new(Notify::new());
+    let _subscription = bus.subscribe_with_restore(
         "test.restored",
         None,
         Arc::new(move |_, _| {
             count.fetch_add(1, Ordering::SeqCst);
         }),
+        restored.clone(),
     );
     bus.connect();
     timeout(Duration::from_secs(12), async {
@@ -773,6 +772,14 @@ async fn restart_rejects_disconnected_calls_and_restores_fresh_positions_once() 
     })
     .await
     .unwrap();
+    let _extra = bus.subscribe("test.other", None, Arc::new(|_, _| {}));
+    let observer = async_nats::connect(broker.url()).await.unwrap();
+    settle_periodic_probe(&bus, &observer).await;
+    assert!(
+        futures::poll!(std::pin::pin!(restored.notified())).is_pending(),
+        "startup, registration changes and ordinary probes keep the same transport"
+    );
+    drop(observer);
     let old = bus.shared.link().unwrap();
     let old_revision = old.revision.load(Ordering::SeqCst);
     let old_weak = Arc::downgrade(&old);
@@ -803,10 +810,13 @@ async fn restart_rejects_disconnected_calls_and_restores_fresh_positions_once() 
     .await
     .unwrap();
     let current = bus.shared.link().unwrap();
-    if let Some(old) = old_weak.upgrade() {
-        if Arc::ptr_eq(&old, &current) {
-            assert!(current.revision.load(Ordering::SeqCst) > old_revision);
-        }
+    timeout(Duration::from_secs(2), restored.notified())
+        .await
+        .expect("previously ready subscription restored across the broker restart");
+    if let Some(old) = old_weak.upgrade()
+        && Arc::ptr_eq(&old, &current)
+    {
+        assert!(current.revision.load(Ordering::SeqCst) > old_revision);
     }
     drop(current);
     assert_eq!(

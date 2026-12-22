@@ -1,7 +1,8 @@
 //! The place/world wire rows and the SQL that projects `explore.place_indexed`
 //! onto them. Every raw jsonb key a third party wrote is read through a
-//! `jsonb_typeof` guard (query.rs): one malformed value must cost one field,
-//! never the whole listing.
+//! `jsonb_typeof` guard, at write time into the stored `*_num`, `*_ts` and
+//! `textsearch` columns (schemas/10_explore.sql) or here (query.rs): one
+//! malformed value must cost one field, never the whole listing.
 
 use std::sync::LazyLock;
 
@@ -11,23 +12,35 @@ use sqlx::Row;
 
 use super::query::{
     EXCLUDE_FROM_RANKING_SQL, IS_PRIVATE_SQL, SHOW_IN_PLACES_SQL, SINGLE_PLAYER_SQL,
-    USER_DISLIKE_SQL, USER_FAVORITE_SQL, USER_LIKE_SQL, raw_float8_sql, raw_int_sql,
-    raw_timestamptz_sql,
+    USER_DISLIKE_SQL, USER_FAVORITE_SQL, USER_LIKE_SQL, textsearch_column_sql,
 };
-use crate::sanitize::{ContentOrigin, sanitize_image_url, sanitize_place_description};
+use crate::sanitize::{
+    ContentOrigin, sanitize_image_url, sanitize_place_description, strip_all_markup_opt,
+};
+
+/// Prefer the mirrored count, then count current visitors only for a local
+/// Genesis place. Sorting and projection use the same statement clock.
+pub(super) const USER_VISITS_SQL: &str = "COALESCE(user_visits_num, CASE \
+    WHEN place_indexed.world OR place_indexed.disabled OR v.place_id IS NULL THEN 0 \
+    WHEN timezone('UTC',statement_timestamp()) >= v.valid_from \
+    AND timezone('UTC',statement_timestamp()) < v.valid_until THEN v.visitors \
+    ELSE explore.local_visits(place_indexed.id, timezone('UTC',statement_timestamp())) END)";
+
+pub(super) const VISITS_JOIN: &str =
+    "LEFT JOIN explore.place_visit_totals v ON v.place_id = place_indexed.id";
+
+/// The lookup is outside the candidate/page sort and uses the world name primary key.
+pub(super) const WORLD_THUMBNAIL_JOIN: &str = "LEFT JOIN (SELECT name AS thumbnail_world_name, \
+    thumbnail_hash AS world_thumbnail_hash FROM worlds.worlds) thumbnails \
+    ON place_indexed.world AND thumbnail_world_name = lower(place_indexed.world_name)";
+
+/// Interaction fields are projected only for returned rows, after page selection.
+pub(super) const INTERACTIONS_JOIN: &str =
+    "LEFT JOIN explore.place_interaction_counts ic ON ic.entity_id = place_indexed.id";
 
 pub(super) fn place_columns() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
-        let disabled_at = raw_timestamptz_sql("disabled_at");
-        let created_at = raw_timestamptz_sql("created_at");
-        let updated_at = raw_timestamptz_sql("updated_at");
-        let ranking = raw_float8_sql("ranking");
-        let skybox_time = raw_float8_sql("skybox_time");
-        let user_count = raw_int_sql("user_count");
-        let user_visits = raw_int_sql("user_visits");
-        let settings_version = raw_int_sql("settings_version");
-        let like_rate = raw_float8_sql("like_rate");
-        let like_score = raw_float8_sql("like_score");
+        let textsearch = textsearch_column_sql();
         format!(
             r#"
     id, title, description, raw->>'image' AS image,
@@ -39,17 +52,17 @@ pub(super) fn place_columns() -> &'static str {
     raw->>'contact_email' AS contact_email,
     content_rating,
     disabled,
-    {disabled_at} AS disabled_at,
+    disabled_at_ts AS disabled_at,
     raw->>'disabled_reason' AS disabled_reason,
-    {created_at} AS created_at,
-    {updated_at} AS updated_at,
-    favorites + COALESCE((SELECT ic.favorites FROM explore.place_interaction_counts ic WHERE ic.entity_id = place_indexed.id), 0) AS favorites,
-    likes + COALESCE((SELECT ic.likes FROM explore.place_interaction_counts ic WHERE ic.entity_id = place_indexed.id), 0) AS likes,
-    dislikes + COALESCE((SELECT ic.dislikes FROM explore.place_interaction_counts ic WHERE ic.entity_id = place_indexed.id), 0) AS dislikes,
+    created_at_ts AS created_at,
+    updated_at_ts AS updated_at,
+    place_indexed.favorites + COALESCE(ic.favorites, 0) AS favorites,
+    CASE WHEN ic.imported > 0 THEN ic.likes ELSE place_indexed.likes + COALESCE(ic.likes, 0) END AS likes,
+    CASE WHEN ic.imported > 0 THEN ic.dislikes ELSE place_indexed.dislikes + COALESCE(ic.dislikes, 0) END AS dislikes,
     categories,
     highlighted,
     raw->>'highlighted_image' AS highlighted_image,
-    {ranking} AS ranking,
+    ranking_num AS ranking,
     {EXCLUDE_FROM_RANKING_SQL} AS exclude_from_ranking,
     raw->>'sdk' AS sdk,
     deployed_at,
@@ -60,15 +73,15 @@ pub(super) fn place_columns() -> &'static str {
     {IS_PRIVATE_SQL} AS is_private,
     {SHOW_IN_PLACES_SQL} AS show_in_places,
     {SINGLE_PLAYER_SQL} AS single_player,
-    {skybox_time} AS skybox_time,
+    skybox_time_num AS skybox_time,
     {USER_FAVORITE_SQL} AS user_favorite,
     {USER_LIKE_SQL} AS user_like,
     {USER_DISLIKE_SQL} AS user_dislike,
-    {user_count} AS user_count,
-    COALESCE({user_visits}, 0) AS user_visits,
-    {settings_version} AS settings_version,
-    {like_rate} AS like_rate,
-    {like_score} AS like_score
+    {USER_VISITS_SQL} AS user_visits,
+    settings_version_num AS settings_version,
+    CASE WHEN ic.imported > 0 THEN ic.like_rate ELSE COALESCE(ic.like_rate, like_rate_num) END AS like_rate,
+    CASE WHEN ic.imported > 0 THEN ic.like_score ELSE COALESCE(ic.like_score, like_score_num) END AS like_score,
+    {textsearch} AS textsearch
 "#
         )
     });
@@ -93,11 +106,14 @@ pub struct PlaceRow {
     pub content_rating: Option<String>,
     pub disabled: bool,
     #[cfg_attr(feature = "ts", ts(type = "string | null"))]
+    #[serde(serialize_with = "crate::json_date::serialize_opt")]
     pub disabled_at: Option<DateTime<Utc>>,
     pub disabled_reason: Option<String>,
     #[cfg_attr(feature = "ts", ts(type = "string | null"))]
+    #[serde(serialize_with = "crate::json_date::serialize_opt")]
     pub created_at: Option<DateTime<Utc>>,
     #[cfg_attr(feature = "ts", ts(type = "string | null"))]
+    #[serde(serialize_with = "crate::json_date::serialize_opt")]
     pub updated_at: Option<DateTime<Utc>>,
     pub favorites: i32,
     pub likes: i32,
@@ -114,6 +130,7 @@ pub struct PlaceRow {
     /// Null for legacy rows awaiting reconciliation (upstream places #856).
     pub deployment_id: Option<String>,
     #[cfg_attr(feature = "ts", ts(type = "string | null"))]
+    #[serde(serialize_with = "crate::json_date::serialize_opt")]
     pub deployed_at: Option<DateTime<Utc>>,
     pub world: bool,
     pub world_name: Option<String>,
@@ -136,6 +153,15 @@ pub struct PlaceRow {
     pub user_visits: i32,
     pub like_rate: Option<f64>,
     pub like_score: Option<f64>,
+    /// The serialized `textsearch` tsvector of upstream's places table (`p.*`,
+    /// places `Place/types.ts:64`): the mirrored value when upstream sent one,
+    /// otherwise the same vector computed here (`query::textsearch_sql`).
+    pub textsearch: Option<String>,
+    /// `ts_rank_cd(textsearch, query)`, selected only when `search` is set
+    /// (places `Place/model.ts:305,323-328`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub rank: Option<f32>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -159,12 +185,14 @@ impl PlaceRow {
     /// in the place. Upstream reads them off the hot scenes of every realm;
     /// this node knows one realm, its own, so the list is that realm with
     /// the row's headcount, or empty when nobody is there. Worlds carry none.
+    /// A row whose headcount is unknown (`user_count` is `None`) carries none
+    /// either: an empty list would say the place is known to be empty.
     pub fn apply_realms_detail(&mut self, realm: Option<&str>) {
         let Some(realm) = realm else { return };
         if self.world {
             return;
         }
-        let users = self.user_count.unwrap_or(0);
+        let Some(users) = self.user_count else { return };
         self.realms_detail = Some(if users > 0 {
             vec![serde_json::json!({ "serverName": realm, "usersCount": users })]
         } else {
@@ -190,15 +218,19 @@ pub struct WorldRow {
     pub like_rate: Option<f64>,
     pub like_score: Option<f64>,
     #[cfg_attr(feature = "ts", ts(type = "string | null"))]
+    #[serde(serialize_with = "crate::json_date::serialize_opt")]
     pub created_at: Option<DateTime<Utc>>,
     #[cfg_attr(feature = "ts", ts(type = "string | null"))]
+    #[serde(serialize_with = "crate::json_date::serialize_opt")]
     pub updated_at: Option<DateTime<Utc>>,
     pub disabled: bool,
     #[cfg_attr(feature = "ts", ts(type = "string | null"))]
+    #[serde(serialize_with = "crate::json_date::serialize_opt")]
     pub disabled_at: Option<DateTime<Utc>>,
     pub base_position: String,
     pub contact_name: Option<String>,
     #[cfg_attr(feature = "ts", ts(type = "string | null"))]
+    #[serde(serialize_with = "crate::json_date::serialize_opt")]
     pub deployed_at: Option<DateTime<Utc>>,
     pub highlighted: bool,
     pub highlighted_image: Option<String>,
@@ -215,10 +247,39 @@ pub struct WorldRow {
     pub user_favorite: bool,
     pub user_count: Option<i32>,
     pub user_visits: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub rank: Option<f32>,
+}
+
+impl PlaceRow {
+    /// A row of upstream's `worlds` table rather than of its `places` table:
+    /// the catalogue keys a world by its lowercased name (places
+    /// `World/model.ts:466-469`; `derive.rs` `UPSERT_LOCAL_WORLDS`), while a
+    /// world scene keeps its own id and names its world in `world_name`.
+    pub fn is_world_catalogue_row(&self) -> bool {
+        self.world
+            && !self.scene_place
+            && self
+                .world_name
+                .as_deref()
+                .is_some_and(|name| name.to_lowercase() == self.id)
+    }
+
+    /// The constants upstream selects for a world row in place of the places
+    /// columns it lacks (`World/model.ts:207-215`, `Destination/model.ts:39-49`):
+    /// `'0,0' as base_position`, `'{}' as positions`.
+    pub fn synthesize_world_fields(&mut self) {
+        if self.is_world_catalogue_row() {
+            self.base_position = "0,0".to_string();
+            self.positions.clear();
+        }
+    }
 }
 
 impl From<PlaceRow> for WorldRow {
-    fn from(p: PlaceRow) -> Self {
+    fn from(mut p: PlaceRow) -> Self {
+        p.synthesize_world_fields();
         Self {
             id: p.id,
             title: p.title,
@@ -255,8 +316,19 @@ impl From<PlaceRow> for WorldRow {
             user_favorite: p.user_favorite,
             user_count: p.user_count,
             user_visits: p.user_visits,
+            rank: p.rank,
         }
     }
+}
+
+/// The rows that lead `order_by=most_active` on `GET /api/places`: the places
+/// with players (`Place/model.ts:291-303,630`), by id, as `live::Live::counts_by_id`
+/// lists them. Without players (or without a known population) nobody leads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ActiveRows {
+    #[default]
+    All,
+    Live(Vec<String>),
 }
 
 #[derive(Debug, Default, Clone)]
@@ -264,32 +336,49 @@ pub struct PlaceListFilters {
     pub limit: i64,
     pub offset: i64,
     pub positions: Vec<String>,
+    /// World names matched exactly after lowercasing (`/api/places?names=`,
+    /// `/api/worlds?names=`, `/api/destinations?world_names=`).
     pub names: Vec<String>,
-    /// Legacy worlds `names` matches a substring; `world_names` stays exact.
+    /// `/api/destinations?names=` matches a substring (`World/model.ts:121-130`).
     pub partial_names: Vec<String>,
+    /// `/api/map/places?names=`: `world_name IN (...)` verbatim, case-sensitive
+    /// (`Place/model.ts:1348-1351`).
+    pub exact_world_names: Vec<String>,
     pub categories: Vec<String>,
     pub only_highlighted: bool,
     pub only_excluded_from_ranking: bool,
     pub search: Option<String>,
     pub creator_address: Option<String>,
+    /// `creator_address` matches the served column alone (`GET /api/places`'
+    /// `only_served_creator`), not a mirrored document's own creator.
+    pub only_served_creator: bool,
     pub sdk: Option<String>,
     pub order_by: PlaceOrderBy,
     pub order_desc: bool,
     pub ids: Vec<String>,
+    /// Upstream's `worlds` table rows only (`PlaceRow::is_world_catalogue_row`).
     pub only_worlds: bool,
+    /// Genesis places only (`world is false`).
     pub only_places: bool,
+    /// Upstream's `places` table: genesis places and world scenes, never a
+    /// world catalogue row (`/api/places` once `names`, `ids` or
+    /// `only_highlighted` lift `world is false`, `Place/model.ts:150-156`;
+    /// `/api/map/places`, `:1331-1354`).
+    pub places_table: bool,
     /// `/api/map` lists categorized places only (upstream's
     /// `array_length(p.categories, 1) > 0`, applied to the count as well).
     pub only_categorized: bool,
     pub operated_positions: Vec<String>,
     pub owner_filtered: bool,
     pub owner: Option<String>,
-    pub include_opted_out: bool,
+    pub active: ActiveRows,
     pub destinations_mode: bool,
     pub require_content_places: bool,
     pub require_content_worlds: bool,
+    /// The headcount of each place that has players, by place id
+    /// (`live::Live::counts_by_id`), which `query::build_live_user_count_order`
+    /// sorts on. A place not listed counts 0.
     pub place_user_counts: Vec<(String, i32)>,
-    pub world_user_counts: Vec<(String, i32)>,
     /// Lowercased signer whose favorites/likes ride along in the page query.
     pub viewer: Option<String>,
     /// Restrict the page to `viewer`'s favorites inside the query (EXISTS).
@@ -324,20 +413,43 @@ impl PlaceOrderBy {
             _ => Self::LikeScore,
         }
     }
+
+    /// Upstream's `oneOf(options.order_by, [...]) ?? default` (`World/model.ts:351-355`,
+    /// `Place/model.ts:1150-1156,1319-1325`, `Destination/model.ts:189-195`):
+    /// a value outside the route's own list is the route default, never a
+    /// column another route knows.
+    pub fn parse_allowed(s: Option<&str>, allowed: &[&str], default: Self) -> Self {
+        match s {
+            Some(value) if allowed.contains(&value) => Self::parse(Some(value)),
+            _ => default,
+        }
+    }
+    /// The stored read of the raw key (schemas/10_explore.sql, both legs):
+    /// the `most_active` filter and the order of every value but the like
+    /// score, which `order_expr` renders. `user_visits` is the served value
+    /// (`USER_VISITS_SQL`), the mirrored figure before this node's count.
     pub(super) fn column(self) -> &'static str {
-        static UPDATED_AT: LazyLock<String> = LazyLock::new(|| raw_timestamptz_sql("updated_at"));
-        static CREATED_AT: LazyLock<String> = LazyLock::new(|| raw_timestamptz_sql("created_at"));
-        static USER_VISITS: LazyLock<String> =
-            LazyLock::new(|| format!("COALESCE({}, 0)", raw_int_sql("user_visits")));
-        static MOST_ACTIVE: LazyLock<String> =
-            LazyLock::new(|| format!("COALESCE({}, 0)", raw_int_sql("user_count")));
-        static LIKE_SCORE: LazyLock<String> = LazyLock::new(|| raw_float8_sql("like_score"));
         match self {
-            Self::LikeScore => &LIKE_SCORE,
-            Self::UpdatedAt => &UPDATED_AT,
-            Self::CreatedAt => &CREATED_AT,
-            Self::UserVisits => &USER_VISITS,
-            Self::MostActive => &MOST_ACTIVE,
+            Self::LikeScore => "like_score_num",
+            Self::UpdatedAt => "updated_at_ts",
+            Self::CreatedAt => "created_at_ts",
+            Self::UserVisits => USER_VISITS_SQL,
+            // No stored read: the headcount is the population's, and the mirrored
+            // `user_count_num` is never ordered on. A cast, not a bare `0`:
+            // ORDER BY reads that as a position.
+            Self::MostActive => "0::int",
+        }
+    }
+
+    /// What a list orders on: the value the row answers. The like score is
+    /// `query::LIKE_SCORE_ORDER_SQL` (this node's recount, else the mirrored
+    /// value, as `place_columns` serves it), read from the `recount` alias
+    /// `query::like_score_recount_join` puts beside the row; the rest is the
+    /// stored column.
+    pub(super) fn order_expr(self) -> &'static str {
+        match self {
+            Self::LikeScore => super::query::LIKE_SCORE_ORDER_SQL,
+            other => other.column(),
         }
     }
 }
@@ -363,6 +475,7 @@ impl CategoryTarget {
 pub struct PlaceStatusRow {
     pub id: String,
     pub disabled: bool,
+    pub disabled_reason: Option<String>,
     pub world: bool,
     pub world_name: Option<String>,
     pub base_position: String,
@@ -376,9 +489,45 @@ fn ts(r: &sqlx::postgres::PgRow, col: &str) -> Option<DateTime<Utc>> {
     r.try_get::<Option<DateTime<Utc>>, _>(col).unwrap_or(None)
 }
 
+// Keep the accepted key forms in sync with content::get_content's worlds mount.
+pub(super) fn world_thumbnail_key(key: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if crate::auth::is_canonical_cid(key) {
+        Some(std::borrow::Cow::Borrowed(key))
+    } else {
+        crate::auth::raw_cid_v1_from_sha256_hex(key).map(std::borrow::Cow::Owned)
+    }
+}
+
+pub(super) fn place_image_url(
+    value: Option<&str>,
+    content_origin: Option<&ContentOrigin>,
+    asset_base: Option<&str>,
+    world_thumbnail: Option<&str>,
+) -> Option<String> {
+    let value = value?;
+    let sanitized = sanitize_image_url(Some(value), content_origin)?;
+    // Match the stored URL because sanitization drops default ports and normalizes dot segments.
+    let Some(mapped) =
+        asset_base.and_then(|domain| crate::node_assets::node_asset_url(value, domain))
+    else {
+        return Some(sanitized);
+    };
+    if let Some(thumbnail) = world_thumbnail
+        && let Some((prefix, current)) = mapped.rsplit_once('/')
+        && prefix.ends_with("/worlds-content-server/contents")
+        && current != thumbnail
+        && let Some(thumbnail_key) = world_thumbnail_key(thumbnail)
+        && world_thumbnail_key(current).as_deref() != Some(thumbnail_key.as_ref())
+    {
+        return Some(format!("{prefix}/{thumbnail}"));
+    }
+    Some(mapped)
+}
+
 pub(super) fn row_to_place(
     r: sqlx::postgres::PgRow,
     content_origin: Option<&ContentOrigin>,
+    asset_base: Option<&str>,
 ) -> PlaceRow {
     let viewer_favorite = r.try_get::<bool, _>("viewer_favorite").ok();
     let viewer_like = r.try_get::<Option<bool>, _>("viewer_like").ok().flatten();
@@ -399,24 +548,29 @@ pub(super) fn row_to_place(
     PlaceRow {
         scene_place: false,
         id: r.get::<String, _>("id"),
-        title: r.try_get::<Option<String>, _>("title").unwrap_or(None),
+        title: strip_all_markup_opt(r.try_get::<Option<String>, _>("title").unwrap_or(None)),
         description: sanitize_place_description(
             r.try_get::<Option<String>, _>("description")
                 .unwrap_or(None)
                 .as_deref(),
         ),
-        image: sanitize_image_url(
+        image: place_image_url(
             r.try_get::<Option<String>, _>("image")
                 .unwrap_or(None)
                 .as_deref(),
             content_origin,
+            asset_base,
+            r.try_get::<Option<String>, _>("world_thumbnail_hash")
+                .unwrap_or(None)
+                .as_deref(),
         ),
         owner: r.try_get::<Option<String>, _>("owner").unwrap_or(None),
         positions: r.try_get::<Vec<String>, _>("positions").unwrap_or_default(),
         base_position: r.get::<String, _>("base_position"),
-        contact_name: r
-            .try_get::<Option<String>, _>("contact_name")
-            .unwrap_or(None),
+        contact_name: strip_all_markup_opt(
+            r.try_get::<Option<String>, _>("contact_name")
+                .unwrap_or(None),
+        ),
         contact_email: r
             .try_get::<Option<String>, _>("contact_email")
             .unwrap_or(None),
@@ -465,10 +619,13 @@ pub(super) fn row_to_place(
         user_favorite,
         user_like,
         user_dislike,
-        user_count: r.try_get::<Option<i32>, _>("user_count").unwrap_or(None),
+        // Never the mirrored figure: `live::fill_user_counts` sets it.
+        user_count: None,
         user_visits: r.try_get::<i32, _>("user_visits").unwrap_or(0),
         like_rate: r.try_get::<Option<f64>, _>("like_rate").unwrap_or(None),
         like_score: r.try_get::<Option<f64>, _>("like_score").unwrap_or(None),
+        textsearch: r.try_get::<Option<String>, _>("textsearch").unwrap_or(None),
+        rank: r.try_get::<Option<f32>, _>("rank").unwrap_or(None),
         live: None,
         live_event_name: None,
         connected_addresses: None,
@@ -522,6 +679,8 @@ pub(crate) fn sample_row() -> PlaceRow {
         user_visits: 0,
         like_rate: None,
         like_score: None,
+        textsearch: None,
+        rank: None,
         live: None,
         live_event_name: None,
         connected_addresses: None,
@@ -532,6 +691,247 @@ pub(crate) fn sample_row() -> PlaceRow {
 #[cfg(test)]
 mod wire_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn place_images_point_at_the_node() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let place_image = "https://peer-ec1.decentraland.org/content/contents/bafyA";
+        let cdn_image = "https://cdn.example/p.png";
+        let cases = [
+            (
+                Some("https://node.example"),
+                Some(place_image),
+                Some("https://node.example/content/contents/bafyA"),
+            ),
+            (
+                Some("https://node.example"),
+                Some("https://worlds-content-server.decentraland.org/contents/1b79"),
+                Some("https://node.example/worlds-content-server/contents/1b79"),
+            ),
+            (
+                Some("https://node.example"),
+                Some("https://api.decentraland.org/v2/map.png?center=1,1"),
+                Some("https://node.example/api/v2/map.png?center=1,1"),
+            ),
+            (
+                Some("https://node.example"),
+                Some(cdn_image),
+                Some(cdn_image),
+            ),
+            (
+                Some("https://node.example"),
+                Some("javascript:alert(1)"),
+                None,
+            ),
+            (Some("https://node.example"), None, None),
+            (
+                Some("https://node.example"),
+                Some("https://peer-ec1.decentraland.org:443/content/contents/bafyA"),
+                Some(place_image),
+            ),
+            (
+                Some("https://node.example"),
+                Some("https://peer-ec1.decentraland.org/content/contents/unused/../bafyA"),
+                Some(place_image),
+            ),
+            (None, Some(place_image), Some(place_image)),
+        ];
+        for (asset_base, image, expected) in cases {
+            let state = crate::ExploreState::new(
+                pool.clone(),
+                crate::Settings {
+                    asset_rewrite_base: asset_base.map(str::to_owned),
+                    ..crate::Settings::for_tests()
+                },
+                None,
+            );
+            let row = sqlx::query(
+                "SELECT 'place'::text AS id, '0,0'::text AS base_position, $1::text AS image",
+            )
+            .bind(image)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let place = row_to_place(
+                row,
+                state.places.content_origin(),
+                state.places.asset_base(),
+            );
+            assert_eq!(place.image.as_deref(), expected, "{image:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn world_images_use_the_catalogue_thumbnail_with_a_different_digest() {
+        use std::sync::Arc;
+
+        use axum::body::{Body, to_bytes};
+        use axum::http::{Request, StatusCode};
+        use serde_json::{Value, json};
+        use sha2::{Digest, Sha256};
+        use tower::ServiceExt;
+
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let key = crate::auth::hash_bytes_v1(b"catalogue poster");
+        let distinct_legacy = hex::encode(Sha256::digest(b"old poster"));
+        let equivalent_legacy = hex::encode(Sha256::digest(b"catalogue poster"));
+        let production =
+            |hash| format!("https://worlds-content-server.decentraland.org/contents/{hash}");
+        let node = |hash| format!("https://node.example/worlds-content-server/contents/{hash}");
+        let legacy_catalogue = hex::encode(Sha256::digest(b"catalogue legacy"));
+        let external = "https://cdn.example/world.jpg";
+        let cases = [
+            (
+                "different.dcl.eth",
+                production(&distinct_legacy),
+                Some(key.as_str()),
+                node(&key),
+            ),
+            (
+                "equivalent.dcl.eth",
+                production(&equivalent_legacy),
+                Some(key.as_str()),
+                node(&equivalent_legacy),
+            ),
+            (
+                "missing.dcl.eth",
+                production(&distinct_legacy),
+                None,
+                node(&distinct_legacy),
+            ),
+            (
+                "malformed.dcl.eth",
+                production(&distinct_legacy),
+                Some("../unsafe"),
+                node(&distinct_legacy),
+            ),
+            (
+                "legacy-catalogue.dcl.eth",
+                production(&distinct_legacy),
+                Some(legacy_catalogue.as_str()),
+                node(&legacy_catalogue),
+            ),
+            (
+                "external.dcl.eth",
+                external.to_owned(),
+                Some(key.as_str()),
+                external.to_owned(),
+            ),
+        ];
+        for (name, stored, catalogue, _) in &cases {
+            if let Some(catalogue) = catalogue {
+                sqlx::query("INSERT INTO worlds.worlds (name, thumbnail_hash) VALUES ($1, $2)")
+                    .bind(name)
+                    .bind(catalogue)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            sqlx::query("INSERT INTO explore.place (id, title, base_position, raw) VALUES ($1, 'Catalogue Example', '0,0', $2)")
+                .bind(name)
+                .bind(json!({
+                    "world": true,
+                    "world_name": name,
+                    "image": stored,
+                    "owner": "0x00000000000000000000000000000000000000bb",
+                }))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        let scene_id = "9a1e0000-0000-4000-8000-000000000003";
+        let stored_scene_image = production(&distinct_legacy);
+        sqlx::query("INSERT INTO explore.place (id, title, base_position, raw) VALUES ($1, 'Copied world scene', '1,1', $2)")
+            .bind(scene_id)
+            .bind(json!({"world": true, "world_name": "Different.DCL.eth", "image": stored_scene_image, "positions": ["1,1"]}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let canonical_id = "9a1e0000-0000-4000-8000-000000000004";
+        sqlx::query("INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) VALUES ('different.dcl.eth', 'scene', '[]', $1, '0xaa', ARRAY['1,1'], 1)")
+            .bind(json!({"metadata": {"scene": {"base": "1,1"}}}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, parcels, entity_id) VALUES ('different.dcl.eth', $1::uuid, ARRAY['1,1'], 'scene')")
+            .bind(canonical_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        async fn get_body(app: &axum::Router, route: &str) -> String {
+            let response = app
+                .clone()
+                .oneshot(Request::get(route).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{route}");
+            String::from_utf8(
+                to_bytes(response.into_body(), 1 << 20)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap()
+        }
+
+        async fn get(app: &axum::Router, route: &str) -> Value {
+            serde_json::from_str(&get_body(app, route).await).unwrap()
+        }
+
+        for domain in [Some("https://node.example".to_owned()), None] {
+            let state = Arc::new(crate::ExploreState::new(
+                pool.clone(),
+                crate::Settings {
+                    asset_rewrite_base: domain.clone(),
+                    ..crate::Settings::for_tests()
+                },
+                None,
+            ));
+            let app = crate::router(state.clone()).nest("/places", crate::router(state));
+            let worlds = get(&app, "/api/worlds").await;
+            let destinations = get(&app, "/places/api/destinations").await;
+            let scene = get(&app, &format!("/api/places/{scene_id}")).await;
+            let card = get_body(&app, "/places/world?id=different.dcl.eth").await;
+            let canonical = get(&app, "/api/worlds/different.dcl.eth/scenes").await;
+            let expected = if domain.is_some() {
+                &cases[0].3
+            } else {
+                &stored_scene_image
+            };
+            assert_eq!(scene["data"]["image"], *expected, "copied scene");
+            assert!(card.contains(expected), "social card: {card}");
+            let canonical = canonical["data"].as_array().unwrap();
+            assert_eq!(canonical.len(), 1);
+            assert_eq!(canonical[0]["id"], canonical_id);
+            let canonical_image = if domain.is_some() {
+                node(&key)
+            } else {
+                format!("http://localhost/content/contents/{key}")
+            };
+            assert_eq!(canonical[0]["image"], canonical_image, "canonical scene");
+
+            for (name, stored, _, mapped) in &cases {
+                let expected = if domain.is_some() { mapped } else { stored };
+                for collection in [&worlds, &destinations] {
+                    let item = collection["data"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|item| item["id"] == *name)
+                        .unwrap();
+                    assert_eq!(item["image"], *expected, "{name}");
+                }
+                let detail = get(&app, &format!("/api/worlds/{name}")).await;
+                assert_eq!(detail["data"]["image"], *expected, "{name}");
+            }
+        }
+    }
 
     #[test]
     fn base_place_omits_destination_only_fields_and_carries_read_path_fields() {

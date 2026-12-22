@@ -103,6 +103,24 @@
   gap: 48px;
 }
 
+/* Under the connection on a link for someone without an account yet (upstream's NewUserInfo): the way back to the
+   plain sign-in title, in the theme's primary colour. */
+.newUserInfo {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.5;
+}
+.newUserInfo button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--ruby);
+  text-decoration: underline;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
 /* Connection */
 .connection {
   color: #fff;
@@ -183,47 +201,6 @@
 .emailInput[aria-invalid="true"]:focus {
   border-color: #ff6b6b;
 }
-.next {
-  position: relative;
-  background: var(--ruby);
-  color: #fff;
-  border: none;
-  border-radius: 8px;
-  padding: 14px 28px;
-  font-family: Arial;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: normal;
-  letter-spacing: 0.5px;
-  cursor: pointer;
-  transition: background-color 0.2s, opacity 0.2s;
-  min-width: 90px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.next:hover:not(:disabled) {
-  background: #e6284d;
-}
-.next:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.next[data-busy="true"] > span:first-child {
-  visibility: hidden;
-}
-.nextSpinner {
-  position: absolute;
-  width: 18px;
-  height: 18px;
-  border: 2px solid rgba(255, 255, 255, 0.3);
-  border-top-color: #fff;
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
 .emailError {
   color: #ff6b6b;
   font-size: 13px;
@@ -266,13 +243,14 @@
   transition: transform 0.2s ease-in-out;
   -webkit-tap-highlight-color: transparent;
 }
-.button:hover:not(:disabled) {
+.button:hover:not(:disabled, [aria-disabled="true"]) {
   transform: translateY(-2px);
 }
-.button:active:not(:disabled) {
+.button:active:not(:disabled, [aria-disabled="true"]) {
   transform: translateY(0);
 }
-.button:focus-visible {
+.button:focus-visible,
+.moreButton:focus-visible {
   outline: 2px solid #fff;
   outline-offset: 2px;
 }
@@ -293,10 +271,13 @@
   line-height: 24px;
   letter-spacing: 0.4px;
 }
-.primary:disabled {
+.primary:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.6;
-  pointer-events: none;
   cursor: default;
+}
+/* An unavailable option keeps the pointer, so a hover opens the tip that says why. */
+.primary:disabled {
+  pointer-events: none;
 }
 .primaryIcon {
   flex-shrink: 0;
@@ -334,9 +315,6 @@
 .moreButton:focus:not(:focus-visible) {
   color: var(--ruby);
 }
-.moreButton:focus-visible {
-  outline: none;
-}
 .moreButton svg {
   width: 24px;
   height: 24px;
@@ -360,7 +338,7 @@
   line-height: 24px;
   letter-spacing: 0.46px;
 }
-.option:disabled {
+.option:is(:disabled, [aria-disabled="true"]) {
   background: rgb(160, 155, 168);
   color: rgba(255, 255, 255, 0.38);
   cursor: default;
@@ -372,54 +350,6 @@
   background-size: contain;
   background-repeat: no-repeat;
   background-position: center;
-}
-
-/* The tooltip a hover over an option shows: MUI's, in the theme's dark grey. */
-.tip {
-  position: relative;
-  display: block;
-  width: 100%;
-}
-.tip > .tipText {
-  position: absolute;
-  bottom: calc(100% + 14px);
-  left: 50%;
-  z-index: 3;
-  width: max-content;
-  max-width: 300px;
-  padding: 4px 8px;
-  border-radius: 4px;
-  background: rgba(97, 97, 97, 0.92);
-  color: #fff;
-  font-family: var(--font);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.4;
-  letter-spacing: normal;
-  text-align: center;
-  text-transform: none;
-  transform: translateX(-50%);
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition: opacity 0.2s, visibility 0.2s;
-}
-.tip > .tipText[data-size="large"] {
-  font-size: 14px;
-}
-.tip > .tipText[data-arrow="true"]::after {
-  content: "";
-  position: absolute;
-  top: 100%;
-  left: 50%;
-  border: 6px solid transparent;
-  border-top-color: rgba(97, 97, 97, 0.92);
-  transform: translateX(-50%);
-}
-.tip:hover > .tipText,
-.tip:focus-within > .tipText {
-  opacity: 1;
-  visibility: visible;
 }
 
 @media (max-width: 1279.95px) {

@@ -21,13 +21,21 @@
 //! (formerly in `shared::livekit`) are named here too, so every LiveKit room
 //! name has this one owner.
 
+#![allow(
+    clippy::large_enum_variant,
+    reason = "`ParsedRoom` and `RoomClassification` carry a `ResolvedRoom` by value; boxing it would ripple through every match"
+)]
+
 use crate::shared::identity::CommunityId;
 use crate::world_identity::{
     Parcel, ParcelSet, RealmId, SceneId, SceneNamespace, WorldName, is_world_realm_name,
 };
 
 pub const WORLD_ROOM_PREFIX: &str = "world-";
+pub const LEGACY_WORLD_SCENE_ROOM_PREFIX: &str = "world-scene-room-";
 pub const GATEKEEPER_SCENE_ROOM_PREFIX: &str = "scene:";
+/// The one mark of a world scene room: `decode_world_scene_room` reads it,
+/// and SQL tells a world scene room by binding it (`starts_with(room_id, $n)`).
 pub const SCENE_ROOM_PREFIX: &str = "w1:";
 
 // Part of the w1 wire format: never reorder, renumber or derive this table
@@ -46,9 +54,13 @@ fn encode_scene_v1(scene: &SceneId) -> String {
     for ch in scene.as_str().chars() {
         if ch == '\u{212a}' {
             encoded.push('/');
-        } else if let Some(index) = SCENE_CONTRACTIONS_V1.iter().position(|&entry| entry == ch) {
+        } else if let Some((_, letter)) = SCENE_CONTRACTIONS_V1
+            .iter()
+            .zip('A'..)
+            .find(|&(&entry, _)| entry == ch)
+        {
             encoded.push(' ');
-            encoded.push((b'A' + index as u8) as char);
+            encoded.push(letter);
         } else {
             encoded.push(ch);
         }
@@ -96,12 +108,12 @@ pub fn worlds_service_world_room(world: &WorldName) -> String {
 /// key, not its character count; both keys may themselves contain colons.
 /// Preserve entity ID bytes: case-bearing hashes name distinct deployments.
 pub fn worlds_service_scene_room(world: &WorldName, scene: &SceneId) -> String {
-    format!(
-        "{SCENE_ROOM_PREFIX}{}:{}{}",
-        base36(world.key().len()),
-        world.key(),
-        encode_scene_v1(scene)
-    )
+    world_scene_room_prefix(world.key()) + &encode_scene_v1(scene)
+}
+
+/// What the scene rooms of the world with this key start with, and no other room.
+pub fn world_scene_room_prefix(world: &str) -> String {
+    format!("{SCENE_ROOM_PREFIX}{}:{world}", base36(world.len()))
 }
 
 /// Decode identity without granting deployment or participant authority.
@@ -138,13 +150,27 @@ pub fn private_voice_chat_room_name(call_id: &uuid::Uuid) -> String {
     format!("{PRIVATE_VOICE_CHAT_ROOM_PREFIX}{call_id}")
 }
 
+pub(crate) fn private_room(call_id: uuid::Uuid, generation: Option<uuid::Uuid>) -> String {
+    let name = private_voice_chat_room_name(&call_id);
+    match generation {
+        None => name,
+        Some(id) => format!("{name}:{id}"),
+    }
+}
+
 pub fn is_private_voice_chat_room(room_name: &str) -> bool {
     room_name.starts_with(PRIVATE_VOICE_CHAT_ROOM_PREFIX)
 }
 
 /// The call id a private room name carries, if it is one.
 pub fn private_call_id_from_room_name(room_name: &str) -> Option<uuid::Uuid> {
-    uuid::Uuid::parse_str(room_name.strip_prefix(PRIVATE_VOICE_CHAT_ROOM_PREFIX)?).ok()
+    let suffix = room_name.strip_prefix(PRIVATE_VOICE_CHAT_ROOM_PREFIX)?;
+    if let Some((call, generation)) = suffix.split_once(':') {
+        let id = uuid::Uuid::parse_str(call).ok()?;
+        let generation = uuid::Uuid::parse_str(generation).ok()?;
+        return (private_room(id, Some(generation)) == room_name).then_some(id);
+    }
+    uuid::Uuid::parse_str(suffix).ok()
 }
 
 pub fn is_community_voice_chat_room(room_name: &str) -> bool {
@@ -155,9 +181,28 @@ pub fn community_voice_chat_room_name(community: &CommunityId) -> String {
     format!("{COMMUNITY_VOICE_CHAT_ROOM_PREFIX}{}", community.as_uuid())
 }
 
+pub(crate) fn community_room(community: CommunityId, generation: Option<uuid::Uuid>) -> String {
+    let name = community_voice_chat_room_name(&community);
+    match generation {
+        None => name,
+        Some(id) => format!("{name}:{id}"),
+    }
+}
+
 /// The community id carried by its room name.
 pub fn community_id_from_room_name(room_name: &str) -> Option<CommunityId> {
-    CommunityId::parse(room_name.strip_prefix(COMMUNITY_VOICE_CHAT_ROOM_PREFIX)?).ok()
+    community_room_parts(room_name).map(|(id, _)| id)
+}
+
+pub(crate) fn community_room_parts(room_name: &str) -> Option<(CommunityId, Option<uuid::Uuid>)> {
+    let suffix = room_name.strip_prefix(COMMUNITY_VOICE_CHAT_ROOM_PREFIX)?;
+    if let Some((community, generation)) = suffix.split_once(':') {
+        let id = CommunityId::parse(community).ok()?;
+        let generation = uuid::Uuid::parse_str(generation).ok()?;
+        return (community_room(id, Some(generation)) == room_name)
+            .then_some((id, Some(generation)));
+    }
+    CommunityId::parse(suffix).ok().map(|id| (id, None))
 }
 
 /// The room a Pulse cluster is published as; no other room shape here starts
@@ -225,7 +270,15 @@ pub enum RoomRefusal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoomClassification {
     Canonical(ResolvedRoom),
-    RelevantRefused { room: String, reason: RoomRefusal },
+    /// A unique legacy spelling for public presence only.
+    LegacyWorldScene {
+        world: WorldName,
+        scene: SceneId,
+    },
+    RelevantRefused {
+        room: String,
+        reason: RoomRefusal,
+    },
     Unrelated,
 }
 
@@ -251,7 +304,9 @@ pub async fn resolve_room_name(
 ) -> Result<Option<ResolvedRoom>, ResolveError> {
     Ok(match classify_room_name(scenes, room).await? {
         RoomClassification::Canonical(resolved) => Some(resolved),
-        RoomClassification::RelevantRefused { .. } | RoomClassification::Unrelated => None,
+        RoomClassification::LegacyWorldScene { .. }
+        | RoomClassification::RelevantRefused { .. }
+        | RoomClassification::Unrelated => None,
     })
 }
 
@@ -274,8 +329,23 @@ pub struct ActiveDeployment {
     pub local: bool,
 }
 
+impl ActiveDeployment {
+    /// The place this scene's explicit admins are granted on
+    /// (`social.scene_admins.place_id`): its storage scope, which a redeploy
+    /// of the same place keeps. A world scene without an identity has its
+    /// entity id alone.
+    pub fn place_key(&self) -> String {
+        self.namespace.as_ref().map_or_else(
+            || self.scene_id.as_str().to_owned(),
+            SceneNamespace::scene_namespace,
+        )
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ResolveError {
+    #[error("the World avatar realm catalogue is unavailable")]
+    AvatarCatalogueUnavailable,
     #[error("unknown or ambiguous canonical room {0}")]
     UnresolvedRoom(String),
     #[error("Scene \"{scene}\" not found in world \"{world}\".")]
@@ -324,6 +394,86 @@ pub struct ResolvedRoom {
     /// The active deployment behind `scene_id`, when this node holds one.
     pub deployment: Option<ActiveDeployment>,
     pub room: String,
+}
+
+/// A world scene a redeploy recently replaced: its own base and the bases of
+/// the active scenes now standing on its parcels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplacedScene {
+    pub base: Parcel,
+    pub successors: Vec<Parcel>,
+}
+
+impl ReplacedScene {
+    /// Every key whose ban reaches this scene's room: its own and its successors'.
+    pub fn ban_keys(&self, world: &WorldName) -> Vec<crate::access::SceneBanKey> {
+        std::iter::once(self.base)
+            .chain(self.successors.iter().copied())
+            .map(|base| crate::access::SceneBanKey::world(world, base))
+            .collect()
+    }
+}
+
+/// A local preview scene: a `b64-` scene id or a `preview`/`localpreview` realm.
+pub fn is_local_preview(realm_name: &str, scene_id: &str) -> bool {
+    scene_id.starts_with("b64-")
+        || realm_name.eq_ignore_ascii_case("preview")
+        || realm_name.eq_ignore_ascii_case("localpreview")
+}
+
+impl ResolvedRoom {
+    /// The key this scene's bans live under; `None` for the world lobby. A
+    /// scene with no deployment here (a local preview) has its entity id.
+    pub fn ban_key(&self) -> Option<crate::access::SceneBanKey> {
+        match (&self.realm, &self.deployment) {
+            (RealmId::World(world), Some(deployment)) => {
+                Some(crate::access::SceneBanKey::world(world, deployment.base))
+            }
+            (_, Some(deployment)) => Some(crate::access::SceneBanKey::genesis(deployment)),
+            _ => self
+                .scene_id
+                .as_ref()
+                .map(crate::access::SceneBanKey::scene),
+        }
+    }
+
+    /// [`Self::ban_key`], reading the deployment that a Genesis room name
+    /// does not carry, so the key is the scene's place. A Genesis scene this
+    /// node does not hold (an overwritten deployment) is
+    /// [`ResolveError::UnresolvedRoom`], never its entity id; a local preview
+    /// keeps its entity id only with `ALLOW_LOCAL_PREVIEW` (`allow_preview`).
+    pub async fn resolve_ban_key(
+        &self,
+        scenes: &dyn crate::interfaces::SceneIdentity,
+        allow_preview: bool,
+    ) -> Result<Option<crate::access::SceneBanKey>, ResolveError> {
+        if self.deployment.is_none()
+            && !self.realm.is_world()
+            && let Some(scene) = &self.scene_id
+        {
+            let request = RoomRequest::Adapter {
+                realm: &self.realm,
+                scene,
+            };
+            if allow_preview && is_local_preview(self.realm.as_str(), scene.as_str()) {
+                return Ok(self.ban_key());
+            }
+            return match scenes.resolve(request).await {
+                Ok(found)
+                    if found.realm == self.realm
+                        && found
+                            .deployment
+                            .as_ref()
+                            .is_some_and(|d| d.scene_id == *scene) =>
+                {
+                    Ok(found.ban_key())
+                }
+                Err(error @ ResolveError::Db(_)) => Err(error),
+                Ok(_) | Err(_) => Err(ResolveError::UnresolvedRoom(self.room.clone())),
+            };
+        }
+        Ok(self.ban_key())
+    }
 }
 
 #[cfg(test)]
@@ -701,12 +851,22 @@ fn identifier(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
 }
 
+/// Whether a room name can classify as anything but
+/// [`RoomClassification::Unrelated`]: a world scene, world lobby, upstream
+/// `scene-` or gatekeeper `scene:` name. Island and voice chat rooms cannot.
+pub(crate) fn may_classify_relevant(room: &str) -> bool {
+    [
+        SCENE_ROOM_PREFIX,
+        "scene-",
+        WORLD_ROOM_PREFIX,
+        GATEKEEPER_SCENE_ROOM_PREFIX,
+    ]
+    .iter()
+    .any(|prefix| room.starts_with(prefix))
+}
+
 pub(crate) fn room_scope(room: &str) -> Option<RoomScope<'_>> {
-    if room.starts_with(SCENE_ROOM_PREFIX)
-        || room.starts_with("scene-")
-        || room.starts_with(WORLD_ROOM_PREFIX)
-        || room.starts_with(GATEKEEPER_SCENE_ROOM_PREFIX)
-    {
+    if may_classify_relevant(room) {
         return Some(RoomScope::WorldScene(room));
     }
     room.strip_prefix(ISLAND_ROOM_PREFIX)
@@ -720,6 +880,90 @@ pub(crate) fn room_scope(room: &str) -> Option<RoomScope<'_>> {
 pub fn is_world_room(room: &str, world: &WorldName) -> bool {
     room == worlds_service_world_room(world)
         || decode_world_scene_room(room).is_some_and(|(owner, _)| owner == *world)
+}
+
+#[cfg(test)]
+mod ban_key_tests {
+    use super::*;
+    use crate::interfaces::test_support::StubScenes;
+
+    fn genesis(scene: &str, realm: &str) -> ResolvedRoom {
+        let realm = RealmId::Shared(realm.into());
+        let base = Parcel::parse("4,5").unwrap();
+        let scene = SceneId::parse(scene).unwrap();
+        ResolvedRoom {
+            room: gatekeeper_scene_room(realm.as_str(), scene.as_str()),
+            scene_id: Some(scene.clone()),
+            deployment: Some(ActiveDeployment {
+                title: None,
+                scene_id: scene,
+                parcels: [base].into_iter().collect(),
+                base,
+                namespace: SceneNamespace::new(&realm, base, None),
+                local: true,
+            }),
+            realm,
+        }
+    }
+
+    /// A Genesis room name carries no deployment: its bans are on the place
+    /// of the deployment the resolver holds for that realm and scene; any
+    /// other answer refuses the room, and a store fault is not a key.
+    #[tokio::test]
+    async fn a_genesis_room_name_reads_its_bans_on_the_place() {
+        let Some(ParsedRoom::Local(named)) = parse_room("scene:main:bafyA") else {
+            panic!("Genesis")
+        };
+        let key = |room: Result<ResolvedRoom, ResolveError>| {
+            let named = named.clone();
+            async move {
+                let scenes = StubScenes {
+                    room,
+                    ..Default::default()
+                };
+                named
+                    .resolve_ban_key(&scenes, false)
+                    .await
+                    .map(|key| key.map(|key| key.as_str().to_owned()))
+            }
+        };
+        assert_eq!(
+            key(Ok(genesis("bafyA", "main"))).await.unwrap().as_deref(),
+            Some("4,5")
+        );
+        for other in [genesis("bafyB", "main"), genesis("bafyA", "other")] {
+            assert!(matches!(
+                key(Ok(other)).await,
+                Err(ResolveError::UnresolvedRoom(_))
+            ));
+        }
+        let unknown = ResolveError::UnresolvedRoom("bafyA".into());
+        assert!(matches!(
+            key(Err(unknown)).await,
+            Err(ResolveError::UnresolvedRoom(_))
+        ));
+        // A local preview has no deployment here: its entity id.
+        let Some(ParsedRoom::Local(preview)) = parse_room("scene:preview:bafyP") else {
+            panic!("preview")
+        };
+        let scenes = StubScenes::default();
+        let preview_key = preview
+            .resolve_ban_key(&scenes, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview_key.as_str(), "bafyP");
+        // Without `ALLOW_LOCAL_PREVIEW` a preview room is refused like any other.
+        assert!(matches!(
+            preview.resolve_ban_key(&scenes, false).await,
+            Err(ResolveError::UnresolvedRoom(_))
+        ));
+        assert!(
+            key(Err(ResolveError::Db(sqlx::Error::PoolClosed)))
+                .await
+                .is_err()
+        );
+    }
 }
 
 #[cfg(test)]

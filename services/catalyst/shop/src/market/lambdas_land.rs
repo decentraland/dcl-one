@@ -16,27 +16,30 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use serde_json::{Value, json};
-use sqlx::Row;
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Row};
 
-use crate::land_authz::{ESTATE_REGISTRY_MAINNET, LAND_REGISTRY_MAINNET};
+use crate::chain_index::names::{NamesError, Purpose};
+use crate::land_authz::{LandNetwork, land_network};
+use crate::shared::http_util::{fetcher_error, lambdas_internal_error};
 use crate::shared::query_params::{
-    MAX_PAGE_SIZE, NonPositivePolicy, OversizePolicy, Pagination, parse_pagination_with,
-    parse_query_string,
+    JsPagination, MAX_PAGE_SIZE, NonPositivePolicy, OversizePolicy, Pagination,
+    parse_pagination_with, parse_query_string,
 };
 
-use super::chain_walk::{ChainNet, INDEXER_NFT, ready_cursor};
+use super::chain_walk::{ChainNet, INDEXER_NFT, cursor, fresh_fold_on};
 use super::graph::{self, OwnedLand};
-use super::nft_index::DCL_REGISTRAR;
-use super::nft_reads::land_ready;
-use super::{SharedState, Source, bad_request, internal_server_error, unavailable};
+use super::nft_reads::land_snapshot;
+use super::{SharedState, Source, bad_request, unavailable};
 
-/// The land routes' pagination: an oversized page clamps to 1000, a
-/// non-positive page or size to 1.
-fn parse_pagination(req: &Request) -> (i64, i64) {
+/// `/genesis-parcels`' pagination: a page over `max` clamps to it, a
+/// non-positive page or size to 1. `/lands` pages as lamb2 does
+/// ([`JsPagination`], no maximum: `paginationObject(url, Number.MAX_VALUE)`).
+fn parse_pagination(req: &Request, max: i64) -> (i64, i64) {
     let params = parse_query_string(req.uri().query().unwrap_or(""));
     let p = parse_pagination_with(
         &params,
-        MAX_PAGE_SIZE as i64,
+        max,
         OversizePolicy::Clamp,
         NonPositivePolicy::ClampToOne,
     )
@@ -60,16 +63,25 @@ fn land_index_unavailable() -> Response {
     )
 }
 
-async fn nft_index_ready(pool: &sqlx::PgPool) -> bool {
-    ready_cursor(pool, INDEXER_NFT, ChainNet::Ethereum, Utc::now())
-        .await
-        .is_some()
+/// [`nft_index_ready`] on the caller's connection: the land snapshot a
+/// LAND read already holds, so the check takes no second connection from the
+/// pool and sees the state the read does. A database error is an error, not
+/// an index that is not ready.
+async fn nft_index_ready_on(conn: &mut PgConnection, chain_id: i64) -> Result<bool, sqlx::Error> {
+    Ok(cursor(conn, INDEXER_NFT, ChainNet::Ethereum)
+        .await?
+        .and_then(|c| fresh_fold_on(&c, chain_id, Utc::now()))
+        .is_some())
 }
 
 /// The owner's parcels and estates, newest transfer first (the old
 /// `transferred_at DESC`): each with its LAND data (name, description) and
 /// its open legacy order's price, the image the squid stored (the map
-/// service's parcel or estate PNG, under `LAND_IMAGE_BASE_URL`).
+/// service's parcel or estate PNG, under `LAND_IMAGE_BASE_URL`). The price
+/// is the marketplace subgraph's `activeOrder.price`: the latest legacy
+/// order while it is neither sold nor cancelled, also once it expired or
+/// its seller sold the LAND elsewhere (the subgraph's `transferred` status;
+/// captured 2026-11-04).
 const USER_LANDS_SQL: &str = "\
 SELECT ld.name, tr.token_address AS contract_address, tr.token_id::text AS token_id, \
        CASE WHEN tr.token_address = $4 THEN 'parcel' ELSE 'estate' END AS category, \
@@ -78,7 +90,7 @@ SELECT ld.name, tr.token_address AS contract_address, tr.token_id::text AS token
 FROM land_authz.token_right tr \
 LEFT JOIN shop.land_data ld ON ld.token_address = tr.token_address AND ld.token_id = tr.token_id \
 LEFT JOIN shop.nft_order o ON o.network = 'ethereum' AND o.contract_address = tr.token_address AND o.token_id = tr.token_id \
-      AND o.status = 'open' AND o.expires_at > $6 AND o.seller = tr.owner \
+      AND o.status = 'open' \
 LEFT JOIN LATERAL (SELECT e.block_number, e.log_index FROM land_authz.authz_event e \
                    WHERE e.token_address = tr.token_address AND e.token_id = tr.token_id AND e.kind = 'transfer' \
                    ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1) moved ON true \
@@ -87,6 +99,19 @@ ORDER BY moved.block_number DESC NULLS LAST, moved.log_index DESC NULLS LAST, tr
 LIMIT $2 OFFSET $3";
 
 const USER_LANDS_COUNT_SQL: &str = "SELECT count(*) FROM land_authz.token_right tr WHERE tr.token_address IN ($2, $3) AND tr.owner = $1";
+
+async fn user_lands_count(
+    conn: &mut PgConnection,
+    net: LandNetwork,
+    owner: &str,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(USER_LANDS_COUNT_SQL)
+        .bind(owner)
+        .bind(net.land_registry)
+        .bind(net.estate_registry)
+        .fetch_one(conn)
+        .await
+}
 
 fn land_image(
     base: &str,
@@ -126,45 +151,42 @@ fn land_element(base: &str, land: &OwnedLand) -> Value {
     if let Some(p) = &land.price {
         obj["price"] = json!(p);
     }
-    if let Some(img) = land_image(base, &land.category, &land.token_id, land.x, land.y) {
+    // The reader can supply the same map PNG as the index, with the
+    // upstream host attached. Keep custom and signed images verbatim.
+    let map = |base: &str| land_image(base, &land.category, &land.token_id, land.x, land.y);
+    let image = match &land.image {
+        Some(url) if map("https://api.decentraland.org").as_ref() != Some(url) => Some(url.clone()),
+        _ => map(base),
+    };
+    if let Some(img) = image {
         obj["image"] = json!(img);
     }
     obj
 }
 
-fn lands_page(base: &str, lands: &[OwnedLand], page_size: i64, page_num: i64) -> Response {
-    let offset = page_offset(page_num, page_size).max(0) as usize;
-    let elements: Vec<Value> = lands
+fn lands_page(base: &str, lands: &[OwnedLand], page: JsPagination) -> Response {
+    let elements: Vec<Value> = lands[page.range(lands.len())]
         .iter()
-        .skip(offset)
-        .take(page_size.max(0) as usize)
         .map(|l| land_element(base, l))
         .collect();
-    Json(json!({ "elements": elements, "totalAmount": lands.len() as i64, "pageNum": page_num, "pageSize": page_size })).into_response()
+    Json(json!({ "elements": elements, "totalAmount": crate::market::casts::len_i64(lands.len()), "pageNum": page.page_num, "pageSize": page.page_size })).into_response()
 }
 
 /// The owner's lands from the marketplace subgraph, paged here (the reader
 /// holds the whole holding for 30 s, so `totalAmount` is the same count the
-/// index path reports).
+/// index path reports). A failed reader answers the owner's last good list,
+/// as lamb2 does (`graph::owned_lands_or_stale`), else lamb2's 502.
 async fn user_lands_from_reader(
     state: &SharedState,
+    requested: &str,
     owner: &str,
-    page_size: i64,
-    page_num: i64,
+    page: JsPagination,
 ) -> Response {
-    match graph::owned_lands(&state.index, owner).await {
-        Ok(lands) => lands_page(
-            &state.settings.land_image_base_url,
-            &lands,
-            page_size,
-            page_num,
-        ),
+    match graph::owned_lands_or_stale(&state.index, owner).await {
+        Ok(lands) => lands_page(&state.settings.land_image_base_url, &lands, page),
         Err(e) => {
             tracing::warn!(owner = %owner, error = %e, "marketplace LAND reader failed");
-            unavailable(
-                Source::MarketplaceSubgraph,
-                "the marketplace LAND reader did not answer",
-            )
+            fetcher_error(requested)
         }
     }
 }
@@ -176,12 +198,40 @@ pub async fn user_lands(
     Path(addr): Path<String>,
     req: Request,
 ) -> Response {
-    let (page_size, page_num) = parse_pagination(&req);
+    let params = parse_query_string(req.uri().query().unwrap_or(""));
+    let page = match JsPagination::parse(&params, i64::MAX) {
+        Ok(p) => p,
+        Err(msg) => return bad_request(&msg),
+    };
     let owner = addr.to_lowercase();
-    let land_ready = land_ready(&state.pool).await;
-    if !land_ready || !nft_index_ready(&state.pool).await {
+    // The nft index check, the count and the page all read the land
+    // snapshot: one connection, one state.
+    let net = land_network(&state.settings.eth_network);
+    let mut land = match net {
+        Some(net) => land_snapshot(&state.pool, net).await,
+        None => None,
+    };
+    let land_ready = land.is_some();
+    let nft_ready = match land.as_mut() {
+        Some(snapshot) => match nft_index_ready_on(
+            &mut snapshot.tx,
+            state.settings.market.indexes.chain_id_ethereum,
+        )
+        .await
+        {
+            Ok(ready) => ready,
+            Err(e) => {
+                crate::db::read_scope::observe(&e);
+                tracing::error!(error = %e, "user lands: cannot read the nft index cursor");
+                return lambdas_internal_error();
+            }
+        },
+        None => false,
+    };
+    // A snapshot that will not be read is released before any fallback.
+    let (Some(mut land), Some(net)) = (land.filter(|_| nft_ready), net) else {
         if state.settings.marketplace_subgraph_url.is_some() {
-            return user_lands_from_reader(&state, &owner, page_size, page_num).await;
+            return user_lands_from_reader(&state, &addr, &owner, page).await;
         }
         if !land_ready {
             return land_index_unavailable();
@@ -190,32 +240,53 @@ pub async fn user_lands(
             Source::NftIndex,
             "LAND names, descriptions and orders read the ethereum nft index, which is not published yet",
         );
-    }
+    };
+    // A negative bound counts from the end of the list: its length first.
+    let (offset, limit, counted) = match page.sql_window() {
+        Some((offset, limit)) => (offset, limit, None),
+        None => match user_lands_count(&mut land.tx, net, &owner).await {
+            Ok(total) => {
+                let r = page.range(crate::market::casts::page(total));
+                (
+                    crate::market::casts::len_i64(r.start),
+                    crate::market::casts::len_i64(r.len()),
+                    Some(total),
+                )
+            }
+            Err(e) => {
+                crate::db::read_scope::observe(&e);
+                tracing::error!(error = %e, "user lands count failed");
+                return lambdas_internal_error();
+            }
+        },
+    };
     let rows = match sqlx::query(USER_LANDS_SQL)
         .bind(&owner)
-        .bind(page_size)
-        .bind(page_offset(page_num, page_size))
-        .bind(LAND_REGISTRY_MAINNET)
-        .bind(ESTATE_REGISTRY_MAINNET)
-        .bind(Utc::now().timestamp_millis())
-        .fetch_all(&state.pool)
+        .bind(limit)
+        .bind(offset)
+        .bind(net.land_registry)
+        .bind(net.estate_registry)
+        .fetch_all(&mut *land.tx)
         .await
     {
         Ok(rows) => rows,
         Err(e) => {
+            crate::db::read_scope::observe(&e);
             tracing::error!(error = %e, "user lands query failed");
-            return internal_server_error();
+            return lambdas_internal_error();
         }
     };
-    let total: i64 = match rows.first() {
-        Some(r) => r.get("total"),
-        None => sqlx::query_scalar(USER_LANDS_COUNT_SQL)
-            .bind(&owner)
-            .bind(LAND_REGISTRY_MAINNET)
-            .bind(ESTATE_REGISTRY_MAINNET)
-            .fetch_one(&state.pool)
-            .await
-            .unwrap_or(0),
+    let total: i64 = match (counted, rows.first()) {
+        (Some(total), _) => total,
+        (None, Some(r)) => r.get("total"),
+        (None, None) => match user_lands_count(&mut land.tx, net, &owner).await {
+            Ok(total) => total,
+            Err(e) => {
+                crate::db::read_scope::observe(&e);
+                tracing::error!(error = %e, "user lands count failed");
+                return lambdas_internal_error();
+            }
+        },
     };
     let base = &state.settings.land_image_base_url;
     let elements: Vec<Value> = rows
@@ -228,17 +299,22 @@ pub async fn user_lands(
                 name: r.get("name"),
                 x: r.get("x"),
                 y: r.get("y"),
+                // For parcels, parse_land_data stores empty and missing
+                // descriptions as NULL; has_data makes that answer an empty string.
                 description: r.get::<bool, _>("has_data").then(|| {
-                    r.get::<Option<String>, _>("description")
-                        .unwrap_or_default()
+                    Some(
+                        r.get::<Option<String>, _>("description")
+                            .unwrap_or_default(),
+                    )
                 }),
                 price: r.get("price"),
+                image: None,
                 transferred_at: 0,
             };
             land_element(base, &land)
         })
         .collect();
-    Json(json!({ "elements": elements, "totalAmount": total, "pageNum": page_num, "pageSize": page_size })).into_response()
+    Json(json!({ "elements": elements, "totalAmount": total, "pageNum": page.page_num, "pageSize": page.page_size })).into_response()
 }
 
 /// Every Genesis parcel owned directly or through an owned estate: a parcel
@@ -263,6 +339,39 @@ SELECT (SELECT count(*) FROM land_authz.token_right tr WHERE tr.token_address = 
         JOIN land_authz.token_right p ON p.token_address = $2 AND p.token_id = el.land_token_id \
         WHERE e.token_address = $3 AND e.owner = $1 AND p.x IS NOT NULL)";
 
+/// One page of `owner`'s Genesis parcels and their total, on the land
+/// snapshot the caller checked ([`land_snapshot`]): both legs read one state,
+/// so the estate leg never joins these registries' estates to another
+/// registry's links.
+pub(crate) async fn genesis_parcels_page(
+    conn: &mut PgConnection,
+    net: LandNetwork,
+    owner: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<PgRow>, i64), sqlx::Error> {
+    let rows = sqlx::query(GENESIS_PARCELS_SQL)
+        .bind(owner)
+        .bind(net.land_registry)
+        .bind(net.estate_registry)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&mut *conn)
+        .await?;
+    let total: i64 = match rows.first() {
+        Some(r) => r.get("total"),
+        None => {
+            sqlx::query_scalar(GENESIS_PARCELS_COUNT_SQL)
+                .bind(owner)
+                .bind(net.land_registry)
+                .bind(net.estate_registry)
+                .fetch_one(&mut *conn)
+                .await?
+        }
+    };
+    Ok((rows, total))
+}
+
 /// `GET /lambdas/users/{address}/genesis-parcels`: an ownership list, not a
 /// claim about delegated deployment permissions.
 pub async fn user_genesis_parcels(
@@ -274,40 +383,28 @@ pub async fn user_genesis_parcels(
     if !super::is_valid_eth_address(&owner) {
         return bad_request("Address must be a valid Ethereum address");
     }
-    if !land_ready(&state.pool).await {
+    let Some(net) = land_network(&state.settings.eth_network) else {
         return land_index_unavailable();
-    }
-    let (page_size, page_num) = parse_pagination(&req);
-    let rows = match sqlx::query(GENESIS_PARCELS_SQL)
-        .bind(&owner)
-        .bind(LAND_REGISTRY_MAINNET)
-        .bind(ESTATE_REGISTRY_MAINNET)
-        .bind(page_size)
-        .bind(page_offset(page_num, page_size))
-        .fetch_all(&state.pool)
-        .await
+    };
+    let Some(mut land) = land_snapshot(&state.pool, net).await else {
+        return land_index_unavailable();
+    };
+    let (page_size, page_num) = parse_pagination(&req, MAX_PAGE_SIZE as i64);
+    let (rows, total) = match genesis_parcels_page(
+        &mut land.tx,
+        net,
+        &owner,
+        page_size,
+        page_offset(page_num, page_size),
+    )
+    .await
     {
-        Ok(rows) => rows,
+        Ok(page) => page,
         Err(err) => {
+            crate::db::read_scope::observe(&err);
             tracing::warn!(owner = %owner, error = %err, "owned Genesis parcels lookup failed");
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
-    };
-    let total: i64 = match rows.first() {
-        Some(r) => r.get("total"),
-        None => match sqlx::query_scalar::<_, i64>(GENESIS_PARCELS_COUNT_SQL)
-            .bind(&owner)
-            .bind(LAND_REGISTRY_MAINNET)
-            .bind(ESTATE_REGISTRY_MAINNET)
-            .fetch_one(&state.pool)
-            .await
-        {
-            Ok(total) => total,
-            Err(err) => {
-                tracing::warn!(owner = %owner, error = %err, "owned Genesis parcels count failed");
-                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-            }
-        },
     };
     let elements: Vec<Value> = rows
         .iter()
@@ -324,92 +421,79 @@ pub async fn user_genesis_parcels(
 }
 
 /// `GET /lambdas/names/{name}/owner`: the holder of the DCL name (`.dcl.eth`
-/// optional), matched case-insensitively; 404 when nobody holds it.
+/// optional), matched case-insensitively, from the node's NAME source as a
+/// display read; 404 when nobody holds it.
 pub async fn name_owner(State(state): State<SharedState>, Path(name): Path<String>) -> Response {
-    // Preserve the public route's existing fallback posture on cursor faults.
-    let ready = nft_index_ready(&state.pool).await;
-    match read_name_owner(&state, &name, ready).await {
+    match read_name_owner(&state, &name, Purpose::Display).await {
         Ok(Some(owner)) => Json(json!({"owner":owner.as_str()})).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(NameOwnerError::Unavailable(source, message)) => unavailable(source, message),
+        Err(NameOwnerError::Unavailable(source, message)) => unavailable(source, &message),
+        Err(NameOwnerError::Fetcher(name)) => fetcher_error(&name),
         Err(NameOwnerError::Store(error)) => {
             tracing::error!(%error, "name owner query failed");
-            internal_server_error()
+            lambdas_internal_error()
         }
     }
 }
 
 enum NameOwnerError {
-    Unavailable(Source, &'static str),
+    /// The source cannot answer for this purpose now.
+    Unavailable(Source, String),
+    /// The NAME source failed for this (normalized) name: lamb2's 502.
+    Fetcher(String),
     Store(String),
 }
 
-/// One source-complete owner lookup shared by the public lambdas route and
-/// comms. Shop retains ownership of its NFT SQL and source selection.
+/// One owner lookup through the node's NAME source, shared by the public
+/// lambdas route (a display read) and comms' Admin Toolkit (an
+/// authorization: it picks the target of a moderation write). The index
+/// reads a published database whether or not this process walks it.
 async fn read_name_owner(
     state: &super::MarketplaceState,
     name: &str,
-    ready: bool,
+    purpose: Purpose,
 ) -> Result<Option<crate::shared::identity::Address>, NameOwnerError> {
-    let normalized = name.to_lowercase();
+    let normalized = name.trim().to_lowercase();
     let dcl_name = normalized.strip_suffix(".dcl.eth").unwrap_or(&normalized);
-    if !ready {
-        if state.settings.marketplace_subgraph_url.is_none() {
-            return Err(NameOwnerError::Unavailable(
-                Source::NftIndex,
-                "DCL names read the ethereum nft index, which is not published yet",
-            ));
+    let source = state.name_source();
+    let authority = state
+        .names()
+        .map_err(|e| NameOwnerError::Unavailable(source, e.to_string()))?;
+    match authority.name_owner(dcl_name, purpose).await {
+        Ok(answer) => answer
+            .value
+            .map(|owner| {
+                crate::shared::identity::Address::parse(&owner)
+                    .map_err(|error| NameOwnerError::Store(error.to_string()))
+            })
+            .transpose(),
+        Err(NamesError::NotEstablished(message) | NamesError::Ambiguous(message)) => {
+            Err(NameOwnerError::Unavailable(source, message))
         }
-        return match graph::name_owner(&state.index, dcl_name).await {
-            Ok(Some(owner)) => crate::shared::identity::Address::parse(&owner)
-                .map(Some)
-                .map_err(|error| NameOwnerError::Store(error.to_string())),
-            Ok(None) => Ok(None),
-            Err(e) => {
-                tracing::warn!(name = %dcl_name, error = %e, "marketplace names reader failed");
-                Err(NameOwnerError::Unavailable(
-                    Source::MarketplaceSubgraph,
-                    "the marketplace names reader did not answer",
-                ))
-            }
-        };
-    }
-    let owner: Result<Option<String>, sqlx::Error> = sqlx::query_scalar(
-        "SELECT n.owner FROM shop.nft n \
-         WHERE lower(n.ens_subdomain) = lower($1) AND n.ens_subdomain IS NOT NULL \
-           AND n.network = 'ethereum' AND n.contract_address = $2 AND n.owner IS NOT NULL \
-         ORDER BY n.token_id LIMIT 1",
-    )
-    .bind(dcl_name)
-    .bind(DCL_REGISTRAR)
-    .fetch_optional(&state.pool)
-    .await
-    .map(Option::flatten);
-    match owner {
-        Ok(Some(owner)) if !owner.is_empty() => crate::shared::identity::Address::parse(&owner)
-            .map(Some)
-            .map_err(|error| NameOwnerError::Store(error.to_string())),
-        Ok(_) => Ok(None),
-        Err(error) => Err(NameOwnerError::Store(error.to_string())),
+        // A failed read, of either source, is lamb2's 502 for the name.
+        Err(NamesError::Failed(e) | NamesError::Transient(e)) => {
+            tracing::warn!(name = %dcl_name, error = %e, "DCL NAME source failed");
+            Err(NameOwnerError::Fetcher(dcl_name.to_string()))
+        }
     }
 }
 
-#[async_trait::async_trait]
-impl crate::comms::interfaces::NameOwnerReader for super::MarketplaceState {
-    async fn name_owner(
+impl super::MarketplaceState {
+    /// The owner of `name` as the gatekeeper's Admin Toolkit asks it (`serve`
+    /// hands it to comms as its `NameOwnerReader`): an authorization, so the
+    /// index must be current, and an unavailable source is an error, never a
+    /// verified absence.
+    pub async fn name_owner(
         &self,
         name: &str,
     ) -> Result<Option<crate::shared::identity::Address>, String> {
-        // A moderation write cannot infer an absent/unready source from a
-        // failed readiness read, even when a subgraph fallback is configured.
-        let ready = super::chain_walk::cursor(&self.pool, INDEXER_NFT, ChainNet::Ethereum)
-            .await
-            .map_err(|error| error.to_string())?
-            .is_some_and(|cursor| super::chain_walk::is_ready(&cursor, Utc::now()));
-        read_name_owner(self, name, ready)
+        read_name_owner(self, name, Purpose::Authorize)
             .await
             .map_err(|error| match error {
-                NameOwnerError::Unavailable(_, message) => message.to_string(),
+                NameOwnerError::Unavailable(_, message) => message,
+                NameOwnerError::Fetcher(name) => {
+                    format!("the DCL NAME source did not answer for {name}")
+                }
                 NameOwnerError::Store(error) => error,
             })
     }
@@ -421,7 +505,6 @@ mod tests {
 
     #[tokio::test]
     async fn moderation_name_owner_store_fault_is_unavailable_even_with_a_fallback() {
-        use crate::comms::interfaces::NameOwnerReader;
         let pool = sqlx::PgPool::connect_lazy("postgres://postgres@127.0.0.1:1/postgres").unwrap();
         pool.close().await;
         let state = super::super::MarketplaceState::new(
@@ -432,7 +515,7 @@ mod tests {
                 ..super::super::Settings::for_tests()
             },
         );
-        assert!(NameOwnerReader::name_owner(&state, "Alice").await.is_err());
+        assert!(state.name_owner("Alice").await.is_err());
     }
 
     #[test]
@@ -456,14 +539,55 @@ mod tests {
     }
 
     #[test]
-    fn pages_clamp_like_the_other_land_routes() {
+    fn reader_land_images_use_the_same_base_as_indexed_land() {
+        let base = "https://node.example/prefix/api/";
+        let mut land = OwnedLand {
+            contract_address: "0xabc".into(),
+            token_id: "42".into(),
+            category: "parcel".into(),
+            name: None,
+            x: Some(-3),
+            y: Some(12),
+            description: None,
+            price: None,
+            image: Some("https://api.decentraland.org/v1/parcels/-3/12/map.png".into()),
+            transferred_at: 0,
+        };
+        assert_eq!(
+            land_element(base, &land)["image"],
+            "https://node.example/prefix/api/v1/parcels/-3/12/map.png"
+        );
+        land.category = "estate".into();
+        land.image = Some("https://api.decentraland.org/v1/estates/42/map.png".into());
+        assert_eq!(
+            land_element(base, &land)["image"],
+            "https://node.example/prefix/api/v1/estates/42/map.png"
+        );
+        for other in [
+            "https://other.example/custom.png",
+            "https://api.decentraland.org/v1/estates/42/map.png?signed=1",
+        ] {
+            land.image = Some(other.into());
+            assert_eq!(land_element(base, &land)["image"], other);
+        }
+    }
+
+    #[test]
+    fn pages_clamp_to_the_route_maximum() {
         let req = |q: &str| {
             Request::get(format!("/x?{q}"))
                 .body(axum::body::Body::empty())
                 .unwrap()
         };
-        assert_eq!(parse_pagination(&req("pageSize=5000&pageNum=0")), (1000, 1));
-        assert_eq!(parse_pagination(&req("pageSize=10&pageNum=3")), (10, 3));
+        let genesis = MAX_PAGE_SIZE as i64;
+        assert_eq!(
+            parse_pagination(&req("pageSize=5000&pageNum=0"), genesis),
+            (1000, 1)
+        );
+        assert_eq!(
+            parse_pagination(&req("pageSize=10&pageNum=3"), genesis),
+            (10, 3)
+        );
         assert_eq!(page_offset(3, 10), 20);
     }
 }

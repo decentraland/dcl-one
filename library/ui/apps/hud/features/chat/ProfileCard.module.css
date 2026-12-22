@@ -1,0 +1,9 @@
+/* The profile card's place on screen. Fixed to the viewport (the popup layer has no transformed ancestor), so the
+   HUD's scale is applied here, from the top-left corner the card is placed by. The shared ContextMenu draws it. */
+.card {
+  position: fixed;
+  z-index: calc(var(--z-modal, 1000) + 1);
+  transform: scale(var(--ui-scale, 1));
+  transform-origin: top left;
+  pointer-events: auto;
+}

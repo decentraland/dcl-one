@@ -7,19 +7,13 @@
 //! alerts as that account), so a caller only ever reads, writes or cancels
 //! their own row (`shop.item_notify_requests`).
 //!
-//! The two hops shop-server made over the network are local here
-//! (`delivery`): the trigger is the `shop-notify-availability` job reading
-//! the pending items' state from the items mirror and recording an on-sale
-//! transition together with one outbox row per pending subscriber
-//! (`shop.item_notify_outbox`, the SQS hop); the sender is the
-//! `shop-notify-deliveries` job claiming due rows under a lease, mailing
-//! each through `social::notifications::email` (the upstream
-//! code-rendered template, web2 copy only) outside any transaction, and
-//! marking the row sent and the request notified in one statement, so a
-//! duplicate trigger or a redelivery never re-notifies. An in-process
-//! caller (an indexer that sees the ITEM_PUBLISHED event) may call
-//! [`item_on_sale`] directly: the upstream `POST /notify/item-on-sale`
-//! without the bearer.
+//! The notification dispatcher runs two handlers under separate leases.
+//! `shop-notify-availability` checks the catalogue and records an on-sale
+//! transition with one `shop.item_notify_outbox` row per pending subscriber.
+//! An in-process caller can also enqueue through [`item_on_sale`] directly.
+//! `shop-notify-deliveries` claims due rows, sends through
+//! `social::notifications::email` outside the transaction and records each
+//! sent row and its request's notified status in one statement.
 //!
 //! Routes (`shop_router`, under `/shop-api`, the writes behind
 //! `DATA_WRITES_ENABLED`): `POST|GET|DELETE /v1/notify-requests`, the
@@ -35,13 +29,13 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::shared::routing::{erase, get};
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Query, State as Extract};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
@@ -65,6 +59,7 @@ pub struct Settings {
     /// `SHOP_NOTIFY_DELIVERY_INTERVAL_SECS`, `SHOP_NOTIFY_WATCH_INTERVAL_SECS`.
     pub delivery_interval: Duration,
     pub watch_interval: Duration,
+    pub skip_delivery: bool,
     pub writes_enabled: bool,
 }
 
@@ -74,6 +69,7 @@ impl Default for Settings {
             shop_base_url: DEFAULT_SHOP_BASE_URL.to_string(),
             delivery_interval: DEFAULT_DELIVERY_INTERVAL,
             watch_interval: DEFAULT_WATCH_INTERVAL,
+            skip_delivery: false,
             writes_enabled: false,
         }
     }
@@ -103,21 +99,15 @@ impl State {
         }
     }
 
-    /// The two loops: the availability watcher (the trigger) and the
-    /// deliveries worker (the sender). Both run whatever the write gate
-    /// says: a row already durable is delivered; with no sender configured
-    /// every claimed row ends `skipped`, never a silent success.
+    /// The watcher queues alerts independently of local mail credentials and the write gate.
+    /// Only eligible replicas compete for the delivery lease.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        let configured = self.mailer.is_configured();
-        if !configured {
-            tracing::info!(
-                "SENDGRID_API_KEY / SENDGRID_FROM_EMAIL unset: availability alerts are recorded as skipped"
-            );
-        }
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_delivery(
             "shop-notify-availability",
             PeriodicCfg::every(self.settings.watch_interval.max(Duration::from_secs(1)))
+                .with_batched_wakes()
+                .with_wake(crate::shared::notifications::wake::CATALOGUE)
                 .with_jitter(Duration::from_secs(5))
                 .with_error_backoff(Duration::from_secs(600)),
             move |ctx| {
@@ -132,19 +122,33 @@ impl State {
                 }
             },
         );
+        let Some(policy) = delivery::DeliveryPolicy::for_replica(
+            self.mailer.as_ref(),
+            self.settings.skip_delivery,
+        ) else {
+            tracing::info!("availability alert delivery waits for a replica with mail credentials");
+            return;
+        };
+        if self.settings.skip_delivery {
+            tracing::info!(
+                "SHOP_NOTIFY_SKIP_DELIVERY enabled: availability alerts are recorded as skipped"
+            );
+        }
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_delivery(
             "shop-notify-deliveries",
             PeriodicCfg::every(self.settings.delivery_interval.max(Duration::from_secs(1)))
+                .with_wake(delivery::WAKE)
                 .with_jitter(Duration::from_secs(5))
                 .with_error_backoff(Duration::from_secs(300)),
             move |ctx| {
                 let state = state.clone();
                 async move {
-                    let summary = delivery::run_pass(
+                    let summary = delivery::run_eligible_pass(
                         state.store.pool(),
                         state.mailer.as_ref(),
                         &state.settings.shop_base_url,
+                        policy,
                     )
                     .await?;
                     if summary.claimed > 0 {
@@ -164,10 +168,12 @@ pub fn shop_router(state: SharedState) -> Router {
     let api = Router::new()
         .route(
             "/v1/notify-requests",
-            get(read).post(create).delete(unsubscribe),
+            get(read).post(erase(create)).delete(erase(unsubscribe)),
         )
         .with_state(state);
-    DataWrites::guard(api, enabled)
+    DataWrites::guard(api, enabled).layer(axum::middleware::from_fn(
+        crate::shared::cors::decentraland_cors,
+    ))
 }
 
 #[derive(Debug)]
@@ -209,11 +215,12 @@ impl IntoResponse for ApiError {
 
 fn signed_fetch_error(e: SignedFetchError) -> ApiError {
     match e {
-        SignedFetchError::MalformedChain { detail }
-            if detail.starts_with("invalid metadata content")
-                || detail.contains("non-canonical metadata") =>
-        {
+        SignedFetchError::MalformedChain { ref detail } if e.is_metadata_refusal() => {
             ApiError::bad_request(format!("Invalid signer: {detail}"))
+        }
+        // The client source spent its contract-wallet checks: retry later.
+        SignedFetchError::RateLimited => {
+            ApiError::Status(StatusCode::TOO_MANY_REQUESTS, e.to_string())
         }
         other => {
             tracing::debug!(error = %other, "signed-fetch verification failed for /notify-requests");
@@ -274,6 +281,11 @@ pub fn is_email(s: &str) -> bool {
         && !local.contains("..")
 }
 
+/// Pending notify requests one wallet may hold.
+pub const MAX_PENDING_PER_WALLET: i64 = 50;
+/// Pending notify requests one email address may receive, across wallets.
+pub const MAX_PENDING_PER_EMAIL: i64 = 20;
+
 pub fn validate_create(req: &CreateNotifyRequest) -> Result<(), String> {
     if !crate::market::is_valid_eth_address(&req.contract_address) {
         return Err("contractAddress must be a 0x-prefixed 40-hex-char address".into());
@@ -311,16 +323,26 @@ async fn create(
         .map_err(|e| ApiError::bad_request(format!("invalid request body: {e}")))?;
     validate_create(&req).map_err(ApiError::bad_request)?;
     let contract = req.contract_address.to_ascii_lowercase();
-    state
+    let chain_id = i32::try_from(req.chain_id)
+        .map_err(|_| ApiError::bad_request("chainId is out of range"))?;
+    let stored = state
         .store
-        .upsert(
+        .upsert_capped(
             &address,
             &req.email,
             &contract,
             &req.item_id,
-            req.chain_id as i32,
+            chain_id,
+            MAX_PENDING_PER_WALLET,
+            MAX_PENDING_PER_EMAIL,
         )
         .await?;
+    if !stored {
+        return Err(ApiError::Status(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many pending notify requests for this wallet or email".into(),
+        ));
+    }
     tracing::info!(address = %address, contract = %contract, item_id = %req.item_id, "notify request upserted");
     Ok((StatusCode::CREATED, Json(json!({ "ok": true }))).into_response())
 }

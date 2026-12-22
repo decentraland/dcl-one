@@ -1,0 +1,82 @@
+/* Events — on the menu's reference canvas. The header is a 68px band across the canvas; below it
+   the content keeps a 1920-wide frame, centred when the canvas is wider.
+   The page holds its own backdrop under a see-through menu body, so the page itself never fades:
+   the world would show behind it on every switch to this tab. The header and the content fade in
+   over the backdrop instead. */
+.page {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-family);
+  pointer-events: auto;
+}
+@keyframes pageIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+
+.header {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  /* a presenting card keeps its close button clear (--menu-title-end) */
+  padding-inline-end: var(--menu-title-end, 24px);
+  animation:
+    headerIn var(--dur-panel) var(--ease-outquad),
+    pageIn var(--dur-panel) linear;
+}
+@keyframes headerIn {
+  from {
+    transform: translateY(-64px);
+  }
+  to {
+    transform: none;
+  }
+}
+
+
+/* The design's Today is a toggle-icon-text-button whose label it overrides: 18px semibold in its own case,
+   on a 42px button. */
+.today {
+  min-height: 42px;
+  font-size: var(--type-18);
+  text-transform: none;
+}
+
+.content {
+  position: absolute;
+  top: 68px;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  animation: pageIn var(--dur-panel) linear;
+}
+.frame {
+  position: relative;
+  width: 1920px;
+  max-width: 100%;
+  height: 100%;
+  margin: 0 auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .header,
+  .content {
+    animation: none;
+  }
+}
+
+/* In the startup lobby's modal, the header's controls end clear of the modal's close button (46px, 20px in). */
+.compact {
+  --menu-title-end: 86px;
+}
+.compact .header {
+  background: var(--lobby-black-40);
+}

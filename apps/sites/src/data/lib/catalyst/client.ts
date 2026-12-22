@@ -1,5 +1,6 @@
 import type { AuthIdentity, SignedFetchMetadata } from "../auth/types";
-import { catalystUrl, publicWorldsUrl, worldsUrl } from "./bases";
+import { catalystUrl, worldsUrl } from "./bases";
+import { countFrom, populationState, type PopulationState } from "@explorer-core/features/places/population";
 
 async function signedFetch(
   ...args: Parameters<typeof import("../auth/signer").signedFetch>
@@ -24,8 +25,10 @@ export class CatalystError extends Error {
 export async function errorFromResponse(res: Response, url: string): Promise<CatalystError> {
   let server: string | null = null;
   try {
-    const body: unknown = JSON.parse(await res.text());
-    const msg = (body as { message?: unknown })?.message;
+    const body = JSON.parse(await res.text()) as { message?: unknown; error?: unknown } | null;
+    // `message` where a host still sends it; the places and events routes answer
+    // the old services' `{ok, error, code}` envelope.
+    const msg = typeof body?.message === "string" ? body.message : body?.error;
     if (typeof msg === "string" && msg.trim()) server = msg.trim();
   } catch {
   }
@@ -46,13 +49,7 @@ export function worldsBase(override?: string): string {
   return worldsUrl(override);
 }
 
-/** The worlds origin browsers can reach. `worldsBase()` may point the server at a loopback
-    twin (WORLDS_URL); links and thumbnails that ship to the page must not. */
-export function publicWorldsBase(): string {
-  return publicWorldsUrl();
-}
-
-export type QueryValue = string | number | boolean | undefined | null;
+export type QueryValue = string | number | boolean | readonly string[] | undefined | null;
 export type Query = Record<string, QueryValue>;
 
 export function buildQuery(query?: Query): string {
@@ -60,7 +57,11 @@ export function buildQuery(query?: Query): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
     if (value === undefined || value === null || value === "") continue;
-    params.set(key, String(value));
+    if (Array.isArray(value)) {
+      for (const item of value) if (item) params.append(key, item);
+    } else {
+      params.set(key, String(value));
+    }
   }
   const qs = params.toString();
   return qs ? `?${qs}` : "";
@@ -71,11 +72,16 @@ export type GetOptions = {
   query?: Query;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  /** Retain the server message for endpoints with a structured error contract. */
+  readErrorBody?: boolean;
   cache?: RequestCache;
   headers?: Record<string, string>;
 };
 
-type Fetched = { status: number; text: string };
+// The `X-Population-State` reading is the explorer core's: one helper for every client of the places service.
+export { countFrom, populationState, type PopulationState };
+
+type Fetched = { status: number; text: string; population: PopulationState | null };
 
 const inflightByRequest = new WeakMap<AbortSignal, Map<string, Promise<Fetched>>>();
 
@@ -83,6 +89,7 @@ async function fetchText(
   url: string,
   init: RequestInit,
   doFetch: typeof fetch,
+  readErrorBody: boolean,
 ): Promise<Fetched> {
   let res: Response;
   try {
@@ -94,6 +101,7 @@ async function fetchText(
     );
   }
   if (!res.ok) {
+    if (readErrorBody) throw await errorFromResponse(res, url);
     await res.body?.cancel().catch(() => {});
     throw new CatalystError(
       `Catalyst returned ${res.status} ${res.statusText}`,
@@ -102,7 +110,7 @@ async function fetchText(
     );
   }
   try {
-    return { status: res.status, text: await res.text() };
+    return { status: res.status, text: await res.text(), population: populationState(res.headers) };
   } catch (err) {
     throw new CatalystError(
       `Catalyst returned invalid JSON: ${(err as Error)?.message ?? "parse error"}`,
@@ -118,18 +126,19 @@ function fetchShared(
   init: RequestInit,
   doFetch: typeof fetch,
   signal: AbortSignal | undefined,
+  readErrorBody: boolean,
 ): Promise<Fetched> {
-  if (!signal) return fetchText(url, init, doFetch);
+  if (!signal) return fetchText(url, init, doFetch, readErrorBody);
   let perRequest = inflightByRequest.get(signal);
   if (!perRequest) {
     perRequest = new Map();
     inflightByRequest.set(signal, perRequest);
   }
-  const key = `${url}\0${init.cache ?? ""}\0${JSON.stringify(init.headers ?? {})}`;
+  const key = `${url}\0${init.cache ?? ""}\0${JSON.stringify(init.headers ?? {})}\0${readErrorBody}`;
   const pending = perRequest.get(key);
   if (pending) return pending;
   const map = perRequest;
-  const p = fetchText(url, init, doFetch).finally(() => {
+  const p = fetchText(url, init, doFetch, readErrorBody).finally(() => {
     map.delete(key);
   });
   map.set(key, p);
@@ -137,12 +146,17 @@ function fetchShared(
 }
 
 export async function getJSON<T>(path: string, opts: GetOptions = {}): Promise<T> {
+  return (await getJSONWithState<T>(path, opts)).body;
+}
+
+/** `getJSON` that also returns the population state the response carried. */
+export async function getJSONWithState<T>(path: string, opts: GetOptions = {}): Promise<{ body: T; population: PopulationState | null }> {
   const base = catalystBase(opts.base);
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
   const url = `${base}${cleanPath}${buildQuery(opts.query)}`;
   const doFetch = opts.fetchImpl ?? fetch;
 
-  const { status, text } = await fetchShared(
+  const { status, text, population } = await fetchShared(
     url,
     {
       signal: opts.signal,
@@ -151,10 +165,11 @@ export async function getJSON<T>(path: string, opts: GetOptions = {}): Promise<T
     },
     doFetch,
     opts.signal,
+    opts.readErrorBody ?? false,
   );
 
   try {
-    return JSON.parse(text) as T;
+    return { body: JSON.parse(text) as T, population };
   } catch (err) {
     throw new CatalystError(
       `Catalyst returned invalid JSON: ${(err as Error)?.message ?? "parse error"}`,
@@ -166,7 +181,7 @@ export async function getJSON<T>(path: string, opts: GetOptions = {}): Promise<T
 
 export type PostOptions = {
   identity: AuthIdentity;
-  method?: "POST" | "PATCH" | "DELETE";
+  method?: "POST" | "PUT" | "PATCH" | "DELETE";
   base?: string;
   query?: Query;
   signal?: AbortSignal;
@@ -184,10 +199,14 @@ export type SignedGetOptions = {
   signPath?: string;
 };
 
-export async function signedGetJSON<T>(
+export async function signedGetJSON<T>(path: string, opts: SignedGetOptions): Promise<T> {
+  return (await signedGetJSONWithState<T>(path, opts)).body;
+}
+
+export async function signedGetJSONWithState<T>(
   path: string,
   opts: SignedGetOptions,
-): Promise<T> {
+): Promise<{ body: T; population: PopulationState | null }> {
   const base = catalystBase(opts.base);
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
   const url = `${base}${cleanPath}${buildQuery(opts.query)}`;
@@ -211,7 +230,7 @@ export async function signedGetJSON<T>(
     throw await errorFromResponse(res, url);
   }
   try {
-    return (await res.json()) as T;
+    return { body: (await res.json()) as T, population: populationState(res.headers) };
   } catch (err) {
     throw new CatalystError(
       `Catalyst returned invalid JSON: ${(err as Error)?.message ?? "parse error"}`,
@@ -219,6 +238,27 @@ export async function signedGetJSON<T>(
       res.status,
     );
   }
+}
+
+/** An unsigned JSON `POST` for the node's public batch reads (`/lambdas/profiles`, `/content/entities/active`). */
+export async function postPublicJSON(
+  path: string,
+  body: unknown,
+  opts: GetOptions & { allowEmpty?: boolean } = {},
+): Promise<unknown> {
+  const url = `${catalystBase(opts.base)}${path}`;
+  const { text } = await fetchText(
+    url,
+    {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: opts.signal,
+    },
+    opts.fetchImpl ?? fetch,
+    true,
+  );
+  return opts.allowEmpty && !text ? undefined : JSON.parse(text);
 }
 
 export async function postJSON<T>(

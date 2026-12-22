@@ -52,7 +52,25 @@
       "path": "ui"
     },
     {
+      "path": "smart-wearable"
+    },
+    {
+      "path": "pointer-targets"
+    },
+    {
+      "path": "raycast-storm"
+    },
+    {
       "path": "video"
+    },
+    {
+      "path": "environment"
+    },
+    {
+      "path": "material-fidelity"
+    },
+    {
+      "path": "placed-colliders"
     },
     {
       "path": "audio"

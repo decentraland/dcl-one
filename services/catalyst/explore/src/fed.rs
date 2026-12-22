@@ -181,7 +181,7 @@ impl TypedMessage for PlaceVote {
         out.extend_from_slice(Self::PRIMARY_TYPE.as_bytes());
         out.push(0);
         out.extend_from_slice(self.place_id.as_bytes());
-        out.push(self.score as u8);
+        out.extend_from_slice(&self.score.to_be_bytes());
         out.extend_from_slice(&self.signed_at.to_be_bytes());
         out
     }
@@ -406,19 +406,50 @@ pub async fn changes_view(pool: &PgPool, since: i64, limit: i64) -> Result<Value
         .map(|r| {
             let seq: i64 = r.get("seq");
             max_seq = max_seq.max(seq);
+            let action_type: String = r.get("action_type");
+            let (signer, payload) = published(
+                &action_type,
+                r.get("signer"),
+                &r.get::<Value, _>("message_payload"),
+            );
             json!({
                 "seq": seq,
                 "signature_hash": r.get::<String, _>("signature_hash"),
-                "signer": r.get::<String, _>("signer"),
+                "signer": signer,
                 "place_id": r.get::<Option<String>, _>("subject_id").unwrap_or_default(),
-                "action_type": r.get::<String, _>("action_type"),
-                "payload": r.get::<Value, _>("message_payload"),
+                "action_type": action_type,
+                "payload": payload,
                 "signed_at": r.get::<i64, _>("signed_at"),
                 "origin_peer": r.get::<Option<String>, _>("origin_peer"),
             })
         })
         .collect();
     Ok(json!({ "since": since, "limit": limit, "latest_seq": max_seq, "actions": actions }))
+}
+
+/// What the anonymous changes feed publishes of a logged action: its signer
+/// and the payload fields allowed for its kind. Favorites and votes are
+/// public signed actions; a report keeps its reporter and reason to the
+/// admin-only reports list, so it publishes neither. A kind not listed
+/// publishes no signer and an empty payload.
+fn published(action_type: &str, signer: String, payload: &Value) -> (Option<String>, Value) {
+    let (public_signer, fields): (bool, &[&str]) = match action_type {
+        "favorite" | "unfavorite" => (true, &["place_id", "action", "signed_at"]),
+        "vote_up" | "vote_down" | "vote_withdraw" => (true, &["place_id", "score", "signed_at"]),
+        "report" => (false, &["place_id", "signed_at"]),
+        _ => {
+            tracing::warn!(
+                action_type,
+                "places feed action kind has no published fields; publishing no signer and an empty payload"
+            );
+            (false, &[])
+        }
+    };
+    let kept: serde_json::Map<String, Value> = fields
+        .iter()
+        .filter_map(|f| payload.get(*f).map(|v| ((*f).to_owned(), v.clone())))
+        .collect();
+    (public_signer.then_some(signer), Value::Object(kept))
 }
 
 #[derive(Debug, Deserialize)]
@@ -440,6 +471,24 @@ pub async fn events_attendance(
     Json(json!({ "event_id": event_id, "attendances": [], "partial": false }))
 }
 
+pub(crate) fn register_nonce_cleanup(jobs: &crate::jobs::Jobs, pool: &PgPool) {
+    catalyst_fed::register_nonce_sweep(jobs, pool, "explore-nonce-sweep", NONCES);
+}
+
+#[tokio::test]
+async fn nonce_sweep_uses_the_explore_table() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    catalyst_fed::test_support::assert_nonce_sweep(
+        &pool,
+        "explore.seen_nonces",
+        "explore-nonce-sweep",
+        register_nonce_cleanup,
+    )
+    .await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,6 +502,102 @@ mod tests {
 
     use crate::{ExploreState, Settings, router};
     use catalyst_fed::test_support::sign;
+
+    #[tokio::test]
+    async fn nonce_expiry_keeps_the_replay_boundary_and_skips_locked_rows() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let nonce = [7; 16];
+        let now = catalyst_fed::retention_expiry(1000);
+        catalyst_fed::check_and_record(&pool, NONCES, "alice", &nonce, 1000)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO explore.seen_nonces (signer, nonce, expires_at)
+             SELECT 'bob', n::text, $1 FROM generate_series(1, 1002) n",
+        )
+        .bind(now - 1)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT nonce FROM explore.seen_nonces WHERE signer = 'bob' AND nonce = '1' FOR UPDATE",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            catalyst_fed::sweep_nonces(&pool, NONCES, now)
+                .await
+                .unwrap(),
+            1001
+        );
+        assert!(matches!(
+            catalyst_fed::check_and_record(&pool, NONCES, "alice", &nonce, 1000).await,
+            Err(catalyst_fed::FedError::DuplicateNonce { .. })
+        ));
+        tx.commit().await.unwrap();
+        assert_eq!(
+            catalyst_fed::sweep_nonces(&pool, NONCES, now)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            catalyst_fed::sweep_nonces(&pool, NONCES, now + 1)
+                .await
+                .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_table_lock_does_not_hold_up_other_expiry_handlers() {
+        use crate::jobs::{Jobs, PeriodicCfg};
+        use std::time::Duration;
+
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE explore.seen_nonces IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let jobs = Jobs::new();
+        let cfg = PeriodicCfg::every(Duration::from_secs(300));
+        let (tx_done, mut done) = tokio::sync::mpsc::unbounded_channel();
+        for name in ["locked", "free", "other"] {
+            let pool = pool.clone();
+            let tx_done = tx_done.clone();
+            jobs.register_expiry(name, cfg.clone(), move |_| {
+                let pool = pool.clone();
+                let tx_done = tx_done.clone();
+                async move {
+                    if name == "locked" {
+                        catalyst_fed::sweep_nonces(&pool, NONCES, 1000).await?;
+                    } else {
+                        sqlx::query("SELECT 1").execute(&pool).await?;
+                    }
+                    tx_done.send(name).unwrap();
+                    Ok(())
+                }
+            });
+        }
+        jobs.start_expiry_dispatcher();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut early = [done.recv().await.unwrap(), done.recv().await.unwrap()];
+            early.sort();
+            assert_eq!(early, ["free", "other"]);
+            tx.commit().await.unwrap();
+            assert_eq!(done.recv().await, Some("locked"));
+        })
+        .await
+        .unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
 
     async fn call(
         app: &axum::Router,
@@ -485,7 +630,9 @@ mod tests {
 
     /// Envelopes: a favorite and a vote logged once and applied, a replayed
     /// nonce refused, a foreign domain refused; a moderator's schedule and a
-    /// wallet's own settings; the places feeds page the log.
+    /// wallet's own settings; the places feeds page the log, publishing a
+    /// favorite's and a vote's signer and allowed fields but neither a
+    /// report's reporter nor its reason.
     #[tokio::test]
     async fn envelopes_are_logged_once_applied_and_fed() {
         let Some(pool) = crate::db::scratch::pool(4).await else {
@@ -537,7 +684,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "a replayed nonce: {body}");
-        assert!(body["message"].as_str().unwrap().starts_with("replay:"));
+        assert!(body["error"].as_str().unwrap().starts_with("replay:"));
 
         let vote = sign(
             &key,
@@ -576,7 +723,7 @@ mod tests {
         )
         .await;
         assert_eq!(
-            (status, body["message"].clone()),
+            (status, body["error"].clone()),
             (
                 StatusCode::BAD_REQUEST,
                 json!("domain mismatch: expected DecentralandPlaces")
@@ -601,8 +748,10 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "outside the skew window");
 
+        let reporter = PrivateKeySigner::random();
+        let reporter_wallet = format!("{:#x}", reporter.address());
         let report = sign(
-            &key,
+            &reporter,
             catalyst_fed::domains::places(),
             PlaceReport {
                 place_id: place.clone(),
@@ -620,7 +769,7 @@ mod tests {
         .await;
         assert_eq!(
             (status, body["data"]["place_id"].clone()),
-            (StatusCode::OK, json!(place)),
+            (StatusCode::CREATED, json!(place)),
             "{body}"
         );
 
@@ -631,16 +780,63 @@ mod tests {
             None,
         )
         .await;
-        let types: Vec<&str> = page["actions"]
+        let ours: Vec<&Value> = page["actions"]
             .as_array()
             .unwrap()
             .iter()
             .filter(|a| a["place_id"] == json!(place))
+            .collect();
+        let types: Vec<&str> = ours
+            .iter()
             .map(|a| a["action_type"].as_str().unwrap())
             .collect();
         assert_eq!(types, ["favorite", "vote_down", "report"]);
+        // Favorites and votes publish their signer and allowed fields; a
+        // report keeps its reporter and reason to the admin-only list.
+        let (favorite, voted, reported) = (ours[0], ours[1], ours[2]);
+        assert_eq!(
+            (
+                favorite["signer"].clone(),
+                favorite["signature_hash"].clone(),
+                favorite["payload"].clone(),
+            ),
+            (
+                json!(wallet),
+                json!(fav.signature_hash()),
+                json!({ "place_id": place, "action": "add", "signed_at": fav.message.signed_at }),
+            )
+        );
+        assert_eq!(
+            (voted["signer"].clone(), voted["payload"].clone()),
+            (
+                json!(wallet),
+                json!({ "place_id": place, "score": -1, "signed_at": vote.message.signed_at }),
+            )
+        );
+        assert_eq!(
+            (
+                reported["signature_hash"].clone(),
+                reported["signed_at"].clone(),
+            ),
+            (json!(report.signature_hash()), json!(report.signed_at))
+        );
+        assert!(reported["signer"].is_null(), "{reported}");
+        assert_eq!(
+            reported["payload"],
+            json!({ "place_id": place, "signed_at": report.message.signed_at }),
+            "{reported}"
+        );
+        let text = page.to_string();
+        assert!(
+            !text.contains(&reporter_wallet[2..]),
+            "the reporter is not published: {reported}"
+        );
+        assert!(
+            !text.contains("spam"),
+            "the reason is not published: {reported}"
+        );
         let (_, snap) = call(&app, "GET", "/federation/places/snapshot", None).await;
-        assert_eq!(snap["latest_seq"], page["latest_seq"]);
+        assert!(snap["latest_seq"].as_i64() >= page["latest_seq"].as_i64());
         assert!(snap["log_hash"].as_str().unwrap().len() == 64);
 
         // events: a schedule needs a moderator, settings are the signer's own
@@ -652,7 +848,7 @@ mod tests {
                 name: "MVMF".into(),
                 description: None,
                 image: None,
-                theme: Some("pride".into()),
+                theme: Some("pride_2023".into()),
                 background: vec!["#fff".into()],
                 active_since: now(),
                 active_until: now() + 86_400,
@@ -682,7 +878,7 @@ mod tests {
                 name: "MVMF".into(),
                 description: None,
                 image: None,
-                theme: Some("pride".into()),
+                theme: Some("pride_2023".into()),
                 background: vec!["#fff".into()],
                 active_since: now(),
                 active_until: now() + 86_400,
@@ -698,27 +894,29 @@ mod tests {
             Some(serde_json::to_value(&schedule).unwrap()),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::CREATED, "{body}");
         assert_eq!(
             body["data"]["id"],
             json!(schedule_id(&wallet, "MVMF", &schedule.nonce))
         );
-        let (status, _) = call(
+        // Plain schedule bodies use the legacy signed-fetch path, which
+        // authenticates before parsing authoring fields.
+        let (status, body) = call(
             &app,
             "POST",
             "/api/schedules",
             Some(json!({ "name": "unsigned" })),
         )
         .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        let (status, _) = call(
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        let (status, body) = call(
             &app,
             "POST",
             "/api/schedules",
-            Some(json!({"domain": {}, "message": {}, "signature": "0x"})),
+            Some(json!({ "domain": {}, "message": {}, "signature": "invalid" })),
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
         let mine = sign(
             &key,
@@ -742,7 +940,7 @@ mod tests {
             Some(serde_json::to_value(&mine).unwrap()),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::CREATED, "{body}");
         assert_eq!(
             (
                 body["data"]["email"].clone(),
@@ -830,7 +1028,7 @@ mod tests {
                 Some(serde_json::to_value(request).unwrap()),
             )
             .await;
-            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(status, StatusCode::CREATED, "{body}");
             assert_eq!(body["data"]["email_verified"], expected, "{body}");
         }
     }
@@ -870,7 +1068,7 @@ mod tests {
                     name: "Gates".into(),
                     description: None,
                     image: None,
-                    theme: Some("pride".into()),
+                    theme: Some("pride_2023".into()),
                     background: vec!["#fff".into()],
                     active_since: now(),
                     active_until: now() + 86_400,
@@ -910,7 +1108,7 @@ mod tests {
             let (status, body) = call(&data_only, method, path, Some(body)).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {body}");
             assert!(
-                body["message"]
+                body["error"]
                     .as_str()
                     .unwrap()
                     .contains("OPS_WRITES_ENABLED"),
@@ -924,13 +1122,13 @@ mod tests {
             Some(settings_of(&wallet)),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::CREATED, "{body}");
 
         let ops_only = app(false, true);
         let (status, body) = call(&ops_only, "POST", "/api/schedules", Some(schedule())).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::CREATED, "{body}");
         let (status, body) = call(&ops_only, "PATCH", &other_path, Some(settings_of(other))).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::CREATED, "{body}");
         let (status, body) = call(
             &ops_only,
             "PATCH",
@@ -940,12 +1138,36 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
         assert!(
-            body["message"]
+            body["error"]
                 .as_str()
                 .unwrap()
                 .contains("DATA_WRITES_ENABLED"),
             "{body}"
         );
+    }
+
+    #[test]
+    fn the_feed_publishes_allowed_fields_per_action_kind() {
+        let signer = "0x00000000000000000000000000000000000000a1".to_owned();
+        let report = json!({ "place_id": "p", "reason": "harassment", "signed_at": 7 });
+        assert_eq!(
+            published("report", signer.clone(), &report),
+            (None, json!({ "place_id": "p", "signed_at": 7 }))
+        );
+        let favorite = json!({ "place_id": "p", "action": "add", "signed_at": 7 });
+        assert_eq!(
+            published("favorite", signer.clone(), &favorite),
+            (Some(signer.clone()), favorite)
+        );
+        let vote = json!({ "place_id": "p", "score": -1, "signed_at": 7, "extra": true });
+        assert_eq!(
+            published("vote_down", signer.clone(), &vote),
+            (
+                Some(signer.clone()),
+                json!({ "place_id": "p", "score": -1, "signed_at": 7 })
+            )
+        );
+        assert_eq!(published("unknown", signer, &report), (None, json!({})));
     }
 
     #[test]

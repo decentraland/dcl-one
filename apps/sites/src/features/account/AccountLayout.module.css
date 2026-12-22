@@ -1,0 +1,167 @@
+/* The account settings frame (Figma Account Settings): the brand background, and from 1024px the menu
+ * rail beside the open section's panel. Below 1024px `/account` is the menu alone, edge to edge down
+ * to the bottom, and a section is its own screen under a back and close header. The background has
+ * no token: the brand purples draw its light corner and the violet its glow at the opposite one. */
+.root {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  /* The top bar overlays the page (as on the source), so the frame is one screen tall and its top
+   * padding clears the bar: 24px below it on a section screen, flush for the phone menu. */
+  min-height: 100dvh;
+  padding-top: calc(var(--site-header-h, 64px) + var(--dcl-space-24));
+  padding-bottom: var(--dcl-space-64);
+  background:
+    radial-gradient(70% 60% at 100% 100%, var(--dcl-brand-violet) 0%, transparent 100%),
+    radial-gradient(
+      123.58% 82% at 9.01% 25.79%,
+      var(--dcl-brand-purple) 0%,
+      var(--dcl-brand-purple-dark) 37.11%,
+      color-mix(in srgb, var(--dcl-brand-purple-dark) 45%, var(--dcl-neutrals-black)) 100%
+    );
+  color: var(--dcl-text-primary);
+}
+
+.root[data-view='menu'] {
+  padding-top: var(--site-header-h, 64px);
+  padding-bottom: 0;
+}
+
+.frame {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.content {
+  box-sizing: border-box;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  padding: 0 var(--dcl-space-16);
+}
+
+.root[data-view='menu'] .content,
+.root[data-view='section'] .sidebar {
+  display: none;
+}
+
+.mobileHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcl-space-16);
+  padding-bottom: var(--dcl-space-12);
+}
+
+.backIcon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+}
+
+.mobileTitle {
+  display: flex;
+  margin: 0;
+}
+
+/* Figma's page-header: a 32px back control with a 20px chevron, then the heading/4 title. */
+.back {
+  composes: text68656164696e672f34 from '@dcl/one-ui/text-styles.module.css';
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dcl-space-8);
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dcl-radius-sm);
+  background: none;
+  color: var(--dcl-text-primary);
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .back:hover {
+    color: var(--dcl-neutrals-gray);
+  }
+}
+
+.back:focus-visible {
+  outline: 2px solid var(--dcl-transparencies-white-60);
+  outline-offset: 2px;
+}
+
+.signedOut {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dcl-space-24);
+  min-height: 50vh;
+  padding: 0 var(--dcl-space-16);
+  text-align: center;
+}
+
+.signedOutTitle {
+  composes: text68656164696e672f34 from '@dcl/one-ui/text-styles.module.css';
+  margin: 0;
+}
+
+.checking {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dcl-space-12);
+  min-height: 50vh;
+  color: var(--dcl-text-secondary);
+}
+
+@media (min-width: 1024px) {
+  /* Figma: the frame starts 59px below the 92px bar (the tokens' 60px stand in) and ends 40px above
+   * the fold; from 1440px it keeps 100px of margin on each side. */
+  .root,
+  .root[data-view='menu'] {
+    padding-top: calc(var(--site-header-h, 92px) + var(--dcl-space-48) + var(--dcl-space-12));
+    padding-bottom: calc(var(--dcl-space-32) + var(--dcl-space-8));
+  }
+
+  .frame {
+    flex-direction: row;
+    align-items: stretch;
+    gap: var(--dcl-space-32);
+    padding: 0 var(--dcl-space-24);
+  }
+
+  .root[data-view='section'] .sidebar {
+    display: flex;
+  }
+
+  /* The open section's panel: one translucent surface as tall as the rail, whatever the section. */
+  .content,
+  .root[data-view='menu'] .content {
+    display: block;
+    padding: var(--dcl-space-32);
+    border-radius: var(--dcl-radius-xl);
+    background: var(--dcl-transparencies-black-20);
+  }
+
+  .mobileHeader {
+    display: none;
+  }
+}
+
+@media (min-width: 1440px) {
+  .frame {
+    padding: 0 100px;
+  }
+}

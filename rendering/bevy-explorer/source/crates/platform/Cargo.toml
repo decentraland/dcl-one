@@ -3,6 +3,9 @@ name = "platform"
 version = "0.1.0"
 edition = "2021"
 
+[lints]
+workspace = true
+
 [lib]
 
 [features]
@@ -11,6 +14,7 @@ edition = "2021"
 
 bevy = { workspace = true }
 anyhow = { workspace = true }
+bytes = { workspace = true }
 tungstenite = { workspace = true }
 futures-util = { workspace = true }
 async-std = { workspace = true }

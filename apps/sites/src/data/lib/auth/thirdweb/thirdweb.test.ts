@@ -6,7 +6,7 @@ import {
   EnclaveSignatureSchema,
   ThirdwebAuthResultSchema,
   WalletsMeSchema,
-} from "@ui/data/auth/thirdwebSchema";
+} from "@web-core/auth/thirdwebSchema";
 
 import {
   completeEmailLogin,
@@ -15,6 +15,7 @@ import {
   signMessageEnclave,
   signTypedDataEnclave,
 } from "./api";
+import { thirdwebSessionFingerprint } from "./session";
 import { makeInAppSigner } from "./signer";
 import { createIdentityWith } from "../identity";
 
@@ -182,5 +183,25 @@ describe("ADR-44 bridge: enclave login produces a catalyrst-valid chain", () => 
     expect(recovered.toLowerCase()).toBe(walletAddress.toLowerCase());
     expect(identity.signer).toBe(walletAddress.toLowerCase());
     expect(identity.ephemeral.address).not.toBe(walletAddress.toLowerCase());
+  });
+});
+
+describe("a thirdweb session's fingerprint", () => {
+  const token = "header-example.payload-example-0123456789abcdefghij.signature-example-ZYXWVUTSRQ";
+
+  it("should name the same session the same way, and another session another way", () => {
+    expect(thirdwebSessionFingerprint({ token })).toBe(thirdwebSessionFingerprint({ token }));
+    expect(thirdwebSessionFingerprint({ token: `${token.slice(0, -1)}P` })).not.toBe(thirdwebSessionFingerprint({ token }));
+    expect(thirdwebSessionFingerprint({ token: `${token}Q` })).not.toBe(thirdwebSessionFingerprint({ token }));
+  });
+
+  it("should tell apart two sessions of one length that end alike, without copying the token's end", () => {
+    const other = `other-prefix.${token.slice("other-prefix.".length)}`;
+    expect(other).toHaveLength(token.length);
+    expect(other.slice(-8)).toBe(token.slice(-8));
+    expect(thirdwebSessionFingerprint({ token: other })).not.toBe(thirdwebSessionFingerprint({ token }));
+    const [length, hash] = thirdwebSessionFingerprint({ token }).split(":");
+    expect(length).toBe(String(token.length));
+    expect(hash).not.toContain(token.slice(-8));
   });
 });

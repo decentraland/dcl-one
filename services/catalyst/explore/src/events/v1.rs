@@ -84,19 +84,35 @@ pub async fn get_v1_event(
         return Err(not_found());
     }
     let viewer = state.viewer(&headers, "get", uri.path()).await;
-    let admin = super::handlers::viewer_is_admin(&state, &headers, viewer.as_deref()).await?;
+    let access = super::handlers::access(&state, &headers, viewer.as_deref()).await?;
+    // dcl-one's own route: a soft-deleted event stays hidden from everyone
+    // but its owner and the moderation readers.
     let event = state
         .events
         .get_for_viewer(&event_id, viewer.as_deref())
         .await?
-        .filter(|evt| super::handlers::visible_to_viewer(evt, viewer.as_deref(), admin))
+        .filter(|evt| {
+            super::handlers::visible_to_viewer(evt, viewer.as_deref(), access.allow_pending)
+                && (access.allow_pending
+                    || !super::handlers::is_soft_deleted(evt)
+                    || matches!((viewer.as_deref(), evt.user.as_deref()), (Some(v), Some(u)) if v.eq_ignore_ascii_case(u)))
+        })
         .ok_or_else(not_found)?;
     let destination_id = destination_id(&event);
     let destination = match &destination_id {
-        Some(id) => crate::places::v1::find_destination_for(&state, id, viewer.as_deref())
-            .await?
-            .map(crate::places::destinations::Destination::from)
-            .and_then(|d| serde_json::to_value(d).ok()),
+        Some(id) => {
+            match crate::places::v1::find_destination_for(&state, id, viewer.as_deref()).await? {
+                Some(mut row) => {
+                    // The live headcount, never the mirrored figure the row stores.
+                    crate::places::live::fill_user_counts_or_null(
+                        std::slice::from_mut(&mut row),
+                        &state.live.headcount(),
+                    );
+                    serde_json::to_value(crate::places::destinations::Destination::from(row)).ok()
+                }
+                None => None,
+            }
+        }
         None => None,
     };
     Ok(Json(ApiData::ok(V1EventRecord {

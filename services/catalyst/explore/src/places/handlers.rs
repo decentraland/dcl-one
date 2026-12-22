@@ -1,17 +1,179 @@
 //! The places, map, worlds and categories read routes (`/api/...`).
+//!
+//! Each route first validates the object its upstream handler built from the
+//! URL (`validate`, wkc flavour: `Router.validator`), so a malformed query
+//! answers upstream's 400 before any lookup; the parsed filters follow.
+//! `GET /api/places` follows the discovery server instead: it reads the
+//! query like `get-places-handler.ts` and has no schema 400.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, Method};
+use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use serde::ser::SerializeMap;
+use serde_json::json;
 
 use super::{
-    CategoryTarget, PlaceListFilters, PlaceOrderBy, PlaceRow, PlaceStatusRow, WorldRow, live,
+    ActiveRows, CategoryTarget, PlaceListFilters, PlaceOrderBy, PlaceRow, PlaceStatusRow, WorldRow,
+    live,
 };
 use crate::SharedState;
-use crate::shared::errors::{ApiData, ApiDataTotal, ApiDataTotalMap, ApiError};
+use crate::casts;
+use crate::shared::errors::{ApiData, ApiDataTotal, ApiError};
+use crate::validate::{self, Flavour, QueryBody};
+
+/// `getPlaceParamsSchema` on `:place_id` (places `Place/routes/getPlace.ts:23`,
+/// `getPlaceCategories.ts:16`): a non-UUID is a 400, not a lookup miss.
+/// Captures `places.get_place.invalid_uuid`, `places.get_place_categories.invalid_uuid`.
+fn validate_place_id(place_id: &str) -> Result<(), ApiError> {
+    validate::validate(
+        &validate::PLACE_PARAMS,
+        &json!({ "place_id": place_id }),
+        Flavour::Wkc,
+    )
+}
+
+/// The `order_by` values `POST /api/places` and the map's place list map
+/// through `oneOf` (`getPlaceListById.ts:38-49`, `Place/model.ts:1150-1156`).
+const LIST_ORDER_BY: &[&str] = &["like_score", "updated_at", "created_at"];
+/// The orders `GET /api/places` accepts (discovery server
+/// `get-places-handler.ts:10`); any other value is `like_score`.
+const PLACE_LIST_ORDER_BY: &[&str] = &["like_score", "updated_at", "created_at", "most_active"];
+/// `MAX_BATCH_ITEMS` (`query-params.ts`): more values of a list parameter is a 400.
+const LIST_VALUES_MAX: usize = 1000;
+/// The map routes' orders: the list's plus `most_active`
+/// (`getAllPlacesMostActiveList.ts`, `getPlaceMostActiveList.ts`).
+const MAP_ORDER_BY: &[&str] = &["like_score", "updated_at", "created_at", "most_active"];
+/// `GET /api/worlds` (`World/schemas.ts:5-81`, `World/model.ts:351-355`):
+/// `most_active` is dcl-one's live sort, the rest upstream's `oneOf`; anything
+/// else is upstream's `like_score` fallback.
+const WORLD_ORDER_BY: &[&str] = &["most_active", "like_score", "created_at"];
+
+/// The query of `GET /api/places` as the discovery server reads it
+/// (`get-places-handler.ts:12-34`, `query-params.ts:12-41`), plus places'
+/// own `only_excluded_from_ranking` (`getPlaceList.ts:49-51`), which it does
+/// not read, and dcl-one's `only_served_creator`, which narrows
+/// `creator_address` to the rows that serve that wallet as their
+/// `creator_address`. A flag is true only as `true`, except places' own, read
+/// as gatsby `bool()` reads it. `limit` and `offset` are JavaScript non-negative
+/// integers; any other value is the default. `categories` and `names` split
+/// on commas. More than 1000 positions, categories or names is a 400.
+/// `names` turns `positions` off. An empty text parameter is absent.
+fn list_filters(pairs: &[(String, String)]) -> Result<PlaceListFilters, ApiError> {
+    let get = |k: &str| pairs.iter().find(|(p, _)| p == k).map(|(_, v)| v.as_str());
+    let text = |k: &str| get(k).filter(|v| !v.is_empty()).map(str::to_string);
+    let number = |k: &str| get(k).and_then(js_uint);
+    let list = |k: &str| {
+        capped(
+            k,
+            pairs
+                .iter()
+                .filter(|(p, _)| p == k)
+                .flat_map(|(_, v)| v.split(','))
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+                .collect(),
+        )
+    };
+    let positions = capped(
+        "positions",
+        pairs
+            .iter()
+            .filter(|(p, v)| p == "positions" && !v.is_empty())
+            .map(|(_, v)| v.clone())
+            .collect(),
+    )?;
+    let categories = list("categories")?;
+    let names = list("names")?;
+    let only_highlighted = get("only_highlighted") == Some("true");
+    Ok(PlaceListFilters {
+        limit: number("limit").unwrap_or(100).min(100),
+        offset: number("offset").unwrap_or(0),
+        positions: if names.is_empty() { positions } else { vec![] },
+        categories,
+        only_highlighted,
+        only_excluded_from_ranking: get("only_excluded_from_ranking").is_some_and(gatsby_bool),
+        search: text("search"),
+        creator_address: text("creator_address").map(|s| s.to_lowercase()),
+        only_served_creator: get("only_served_creator") == Some("true"),
+        sdk: text("sdk"),
+        order_by: PlaceOrderBy::parse_allowed(
+            get("order_by"),
+            PLACE_LIST_ORDER_BY,
+            PlaceOrderBy::LikeScore,
+        ),
+        order_desc: get("order") != Some("asc"),
+        // `places-repository/component.ts:65-67`: `world IS false` unless
+        // `only_highlighted` or `names` ask for world scenes too.
+        only_places: !only_highlighted && names.is_empty(),
+        places_table: true,
+        names,
+        ..Default::default()
+    })
+}
+
+fn capped(key: &str, values: Vec<String>) -> Result<Vec<String>, ApiError> {
+    if values.len() > LIST_VALUES_MAX {
+        return Err(ApiError::bad_request(format!(
+            "Too many {key} (max {LIST_VALUES_MAX})"
+        )));
+    }
+    Ok(values)
+}
+
+/// `getPlaceMostActiveList.ts:83-99`: the rows by headcount, busiest first
+/// (`order=asc`: emptiest first), the stored order on ties, then the requested
+/// page; `total` is the size of the set. An offset past the places with
+/// players answers nothing, total 0 (`:51-56`): `hot` is the number of places
+/// with players in the population, whatever the filters kept (`None`: the rows
+/// of the set that show players).
+fn busiest_first(
+    mut rows: Vec<PlaceRow>,
+    (offset, limit): (usize, usize),
+    desc: bool,
+    hot: Option<usize>,
+) -> (Vec<PlaceRow>, i64) {
+    let count = |row: &PlaceRow| row.user_count.unwrap_or(0);
+    let hot = hot.unwrap_or_else(|| rows.iter().filter(|row| count(row) > 0).count());
+    if offset > hot {
+        return (vec![], 0);
+    }
+    if desc {
+        rows.sort_by_key(|row| std::cmp::Reverse(count(row)));
+    } else {
+        rows.sort_by_key(count);
+    }
+    let total = casts::len_i64(rows.len());
+    (rows.into_iter().skip(offset).take(limit).collect(), total)
+}
+
+/// `intParam` (`query-params.ts:27-32`): `Number(raw)` when that is a
+/// non-negative integer; blank or any other value is none.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "follows JavaScript's Number, which rounds above 2^53"
+)]
+fn js_uint(raw: &str) -> Option<i64> {
+    let raw = raw.trim();
+    let digits = |radix: u32| {
+        let digits = &raw[2..];
+        (!digits.is_empty() && digits.chars().all(|c| c.is_digit(radix)))
+            .then(|| u64::from_str_radix(digits, radix).ok())
+            .flatten()
+            .map(|n| n as f64)
+    };
+    let n = match raw.get(..2).map(str::to_ascii_lowercase).as_deref() {
+        Some("0x") => digits(16),
+        Some("0o") => digits(8),
+        Some("0b") => digits(2),
+        _ => raw.parse::<f64>().ok(),
+    }?;
+    (n.is_finite() && n.fract() == 0.0 && n >= 0.0).then_some(casts::f64_i64(n))
+}
 
 /// Explicit favorites requests must not disguise a failed signed login as an empty list.
 /// Keep the legacy unsigned read empty; public optional viewer reads remain anonymous.
@@ -39,6 +201,7 @@ pub async fn get_place(
     Query(pairs): Query<Vec<(String, String)>>,
     Path(place_id): Path<String>,
 ) -> Result<Json<ApiData<PlaceRow>>, ApiError> {
+    validate_place_id(&place_id)?;
     let user = state.viewer(&headers, method.as_str(), uri.path()).await;
     match state
         .places
@@ -46,11 +209,8 @@ pub async fn get_place(
         .await?
     {
         Some(mut p) => {
-            live::fill_user_counts(
-                std::slice::from_mut(&mut p),
-                &state.live.live_user_counts().await,
-            );
-            p.apply_realms_detail(realms_detail_for(&state, &pairs));
+            live::fill_user_counts(std::slice::from_mut(&mut p), &state.live.headcount());
+            p.apply_realms_detail(realms_detail_for(&state, &pairs, false));
             Ok(Json(ApiData::ok(p)))
         }
         None => Err(ApiError::not_found(format!(
@@ -59,6 +219,13 @@ pub async fn get_place(
     }
 }
 
+/// `GET /api/places` as the discovery server serves it
+/// (`logic/places/component.ts:43-73`); `most_active` as the places service
+/// does (`getPlaceMostActiveList.ts:75-99`, `Place/model.ts:630`): 100 rows,
+/// the places with players first and the rest in like-score order, sorted by
+/// headcount in memory in the requested direction and paged; `total` is the
+/// size of that set, 0 with nothing once the offset passes the places with
+/// players (`:51-56`).
 pub async fn get_place_list(
     State(state): State<SharedState>,
     method: Method,
@@ -66,10 +233,9 @@ pub async fn get_place_list(
     headers: HeaderMap,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Json<ApiDataTotal<PlaceRow>>, ApiError> {
-    let mut filters = parse_filters(&pairs);
-    let only_favorites = pairs
-        .iter()
-        .any(|(k, v)| k == "only_favorites" && matches!(v.as_str(), "true" | "1"));
+    let mut filters = list_filters(&pairs)?;
+    let get = |k: &str| pairs.iter().find(|(p, _)| p == k).map(|(_, v)| v.as_str());
+    let only_favorites = get("only_favorites") == Some("true");
     let user = favorites_viewer(
         &state,
         &headers,
@@ -84,16 +250,45 @@ pub async fn get_place_list(
     {
         return Ok(Json(ApiDataTotal::ok(vec![], 0)));
     }
-    if let Some(owner) = pairs.iter().find(|(k, _)| k == "owner").map(|(_, v)| v) {
+    if let Some(owner) = get("owner").filter(|o| !o.is_empty()) {
         filters.owner_filtered = true;
         filters.owner = Some(owner.to_lowercase());
         filters.operated_positions = state.places.operated_positions(owner).await?;
     }
-    let counts = state.live.live_user_counts().await;
-    live::apply_count_order(&mut filters, &counts);
-    let (mut data, total) = state.places.list_page(&filters).await?;
+    let counts = state.live.headcount();
+    let most_active = matches!(filters.order_by, PlaceOrderBy::MostActive);
+    let page = (casts::page(filters.offset), casts::page(filters.limit));
+    let mut hot = None;
+    if most_active {
+        // The places with players lead the 100-row cut, then the rest follow
+        // in like-score order; `hot` is how many listed rows have players. A
+        // list that shows places only does not count Worlds; `only_highlighted`
+        // and `names` list World scenes too.
+        let listing = if filters.only_places {
+            live::Listing::Genesis
+        } else {
+            live::Listing::PlacesTable
+        };
+        let ids: Vec<String> = state
+            .live
+            .counts_by_id(&counts, listing)
+            .await
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        hot = Some(ids.len());
+        filters.active = ActiveRows::Live(ids);
+        filters.order_by = PlaceOrderBy::LikeScore;
+        filters.offset = 0;
+        filters.limit = 100;
+    }
+    let (mut data, mut total) = state.places.list_page(&filters).await?;
     live::fill_user_counts(&mut data, &counts);
-    let realms = realms_detail_for(&state, &pairs);
+    if most_active {
+        (data, total) = busiest_first(data, page, filters.order_desc, hot);
+    }
+    let realms =
+        (get("with_realms_detail") == Some("true")).then_some(state.settings.realm_name.as_str());
     for row in &mut data {
         row.apply_realms_detail(realms);
     }
@@ -101,11 +296,12 @@ pub async fn get_place_list(
 }
 
 pub const MAX_BATCH_ITEMS: usize = 100;
-const MAX_WORLD_NAMES: usize = 1000;
 const MAX_WORLD_NAME_BYTES: usize = 255;
 
+/// A dcl-one guard beyond upstream's schema (which caps the count at 1000):
+/// a name longer than the column cannot match and is refused instead of bound.
 fn validate_world_names(names: &[String]) -> Result<(), ApiError> {
-    if names.len() > MAX_WORLD_NAMES || names.iter().any(|name| name.len() > MAX_WORLD_NAME_BYTES) {
+    if names.iter().any(|name| name.len() > MAX_WORLD_NAME_BYTES) {
         return Err(ApiError::bad_request(
             "names accepts at most 1000 entries of 255 bytes each",
         ));
@@ -113,21 +309,48 @@ fn validate_world_names(names: &[String]) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn ids_body(ids: serde_json::Value) -> Result<Vec<String>, ApiError> {
-    let ids = ids
-        .as_array()
-        .ok_or_else(|| {
-            ApiError::bad_request("Invalid request body. Expected an array of place IDs.")
-        })?
-        .iter()
-        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-        .collect::<Vec<_>>();
-    if ids.len() > MAX_BATCH_ITEMS {
-        return Err(ApiError::bad_request(
+/// The JSON body of a batch read as express's `json()` parser left it for
+/// the route: a body sent as `application/json` and parsing, else nothing
+/// (`Null`), which the route refuses as "not an array". No request shape
+/// reaches the framework's text 400/415/422.
+pub(super) fn json_body(headers: &HeaderMap, body: &[u8]) -> serde_json::Value {
+    let is_json = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| {
+            v.split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .is_some_and(|essence| {
+            essence == "application/json"
+                || (essence.starts_with("application/") && essence.ends_with("+json"))
+        });
+    if !is_json {
+        return serde_json::Value::Null;
+    }
+    serde_json::from_slice(body).unwrap_or(serde_json::Value::Null)
+}
+
+/// The id array of the batch reads; `too_many` is the status upstream gave an
+/// oversize list: 400 on `POST /api/places` (`getPlaceListById.ts:31-36`),
+/// 404 on `POST /api/places/status` (`getPlaceStatusListById.ts:24-29`).
+fn ids_body(ids: serde_json::Value, too_many: u16) -> Result<Vec<String>, ApiError> {
+    let items = ids.as_array().ok_or_else(|| {
+        ApiError::bad_request("Invalid request body. Expected an array of place IDs.")
+    })?;
+    if items.len() > MAX_BATCH_ITEMS {
+        return Err(ApiError::http(
+            too_many,
             "Cannot request more than 100 places at once",
         ));
     }
-    Ok(ids)
+    Ok(items
+        .iter()
+        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+        .collect())
 }
 
 pub async fn post_place_list_by_id(
@@ -135,77 +358,88 @@ pub async fn post_place_list_by_id(
     method: Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
-    Json(ids): Json<serde_json::Value>,
+    Query(pairs): Query<Vec<(String, String)>>,
+    body: axum::body::Bytes,
 ) -> Result<Json<ApiDataTotal<PlaceRow>>, ApiError> {
-    let ids = ids_body(ids)?;
+    let ids = ids_body(json_body(&headers, &body), 400)?;
+    // getPlaceListById.ts:38-49: the paging and order query, validated after the body.
+    let body = QueryBody::new(&pairs)
+        .get("offset")
+        .get("limit")
+        .one_of("order_by", LIST_ORDER_BY, "like_score")
+        .one_of("order", &["asc", "desc"], "desc")
+        .get("search")
+        .finish();
+    validate::validate(&validate::PLACE_LIST_QUERY, &body, Flavour::Wkc)?;
     let user = state.viewer(&headers, method.as_str(), uri.path()).await;
-    // No LIMIT on an id lookup, so the page is the whole match set.
-    let mut data = state.places.find_by_ids_for(&ids, user.as_deref()).await?;
-    live::fill_user_counts(&mut data, &state.live.live_user_counts().await);
-    let total = data.len() as i64;
+    // getPlaceListById.ts:53-70: the ids under the normal listing (`disabled is
+    // false`, the order, LIMIT <= 100; `ids` lifts `world is false`,
+    // `Place/model.ts:150-156,208-211`), `total` from countByIds (`:579-592`),
+    // which counts the disabled ids the page leaves out.
+    let get = |k: &str| pairs.iter().find(|(p, _)| p == k).map(|(_, v)| v.as_str());
+    let mut filters = PlaceListFilters {
+        limit: paging(get("limit"), 100, 100),
+        offset: paging(get("offset"), 0, i64::MAX),
+        search: get("search").map(str::to_string),
+        order_by: PlaceOrderBy::parse(get("order_by")),
+        order_desc: !matches!(get("order"), Some("asc")),
+        ids: ids.clone(),
+        places_table: true,
+        ..Default::default()
+    };
+    state
+        .places
+        .scope_to_viewer(&mut filters, user.as_deref(), false);
+    let counts = live::inject_live_user_counts(&state.live, &mut filters).await;
+    let (mut data, _) = state.places.list_page(&filters).await?;
+    let total = state.places.count_by_ids(&ids).await?;
+    live::fill_user_counts(&mut data, &counts);
     Ok(Json(ApiDataTotal::ok(data, total)))
 }
 
+/// gatsby `numeric(value, {min: 0, max})` on a validated `uint` string.
+fn paging(value: Option<&str>, default: i64, max: i64) -> i64 {
+    value
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(default)
+        .clamp(0, max)
+}
+
+/// `getPlaceStatusListById.ts:15-37`: `findByIds` (no `disabled` filter) and
+/// `countByIds`.
 pub async fn post_place_status_list_by_id(
     State(state): State<SharedState>,
-    Json(ids): Json<serde_json::Value>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
 ) -> Result<Json<ApiDataTotal<PlaceStatusRow>>, ApiError> {
-    let ids = ids_body(ids)?;
+    let ids = ids_body(json_body(&headers, &body), 404)?;
     let data = state.places.find_by_ids_status(&ids).await?;
-    let total = data.len() as i64;
+    let total = state.places.count_by_ids(&ids).await?;
     Ok(Json(ApiDataTotal::ok(data, total)))
 }
 
-pub fn with_realms_detail(pairs: &[(String, String)]) -> bool {
-    pairs
-        .iter()
-        .any(|(k, v)| k == "with_realms_detail" && matches!(v.as_str(), "true" | "1"))
+/// gatsby's `bool()` (`decentraland-gatsby` `Schema/utils.ts:1-22`): the
+/// spellings of true in a query value.
+pub fn gatsby_bool(value: &str) -> bool {
+    matches!(value, "1" | "true" | "True" | "TRUE")
+}
+
+/// `with_realms_detail` as the discovery server reads it on the place detail
+/// (`get-places-handler.ts:57`, `=== 'true'`) and as gatsby reads it on the
+/// map routes (`bool()`).
+pub fn with_realms_detail(pairs: &[(String, String)], gatsby: bool) -> bool {
+    pairs.iter().any(|(k, v)| {
+        k == "with_realms_detail" && if gatsby { gatsby_bool(v) } else { v == "true" }
+    })
 }
 
 /// This node's realm name when the request asks for `realms_detail`.
-fn realms_detail_for<'a>(state: &'a SharedState, pairs: &[(String, String)]) -> Option<&'a str> {
-    with_realms_detail(pairs).then_some(state.settings.realm_name.as_str())
-}
-
-fn parse_filters(pairs: &[(String, String)]) -> PlaceListFilters {
-    let get = |k: &str| pairs.iter().find(|(p, _)| p == k).map(|(_, v)| v.clone());
-    let get_all = |k: &str| {
-        pairs
-            .iter()
-            .filter(|(p, _)| p == k)
-            .map(|(_, v)| v.clone())
-            .collect::<Vec<_>>()
-    };
-    let bool_q = |k: &str| {
-        get(k)
-            .map(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes"))
-            .unwrap_or(false)
-    };
-    let limit = get("limit")
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(100)
-        .clamp(0, 100);
-    let offset = get("offset")
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(0)
-        .max(0);
-    PlaceListFilters {
-        limit,
-        offset,
-        positions: get_all("positions"),
-        names: get_all("names"),
-        categories: get_all("categories"),
-        only_highlighted: bool_q("only_highlighted"),
-        only_excluded_from_ranking: bool_q("only_excluded_from_ranking"),
-        include_opted_out: bool_q("include_opted_out"),
-        search: get("search"),
-        creator_address: get("creator_address").map(|s| s.to_lowercase()),
-        sdk: get("sdk"),
-        order_by: PlaceOrderBy::parse(get("order_by").as_deref()),
-        order_desc: !matches!(get("order").as_deref(), Some("asc")),
-        only_places: true,
-        ..Default::default()
-    }
+fn realms_detail_for<'a>(
+    state: &'a SharedState,
+    pairs: &[(String, String)],
+    gatsby: bool,
+) -> Option<&'a str> {
+    with_realms_detail(pairs, gatsby).then_some(state.settings.realm_name.as_str())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -248,7 +482,48 @@ impl From<&PlaceRow> for MapEntry {
     }
 }
 
-fn map_filters(pairs: &[(String, String)]) -> (PlaceListFilters, bool) {
+/// The map queries as upstream built them: `GET /api/map` validates
+/// `getPlaceListQuerySchema` over `getMapPlaces.ts:34-52` (most active:
+/// `getMapPlacesMostActive.ts:22-36`); `GET /api/map/places` validates
+/// `getAllPlacesListQuerySchema` (`Map/schemas.ts:88-177`) over
+/// `getAllPlacesList.ts:35-58` (most active: `getAllPlacesMostActiveList.ts:22-36`).
+fn validate_map_query(pairs: &[(String, String)], all_places: bool) -> Result<(), ApiError> {
+    let most_active = pairs
+        .iter()
+        .any(|(k, v)| k == "order_by" && v == "most_active");
+    let mut q = QueryBody::new(pairs)
+        .get_all("positions")
+        .get("offset")
+        .get("limit")
+        .get("only_favorites")
+        .get("only_featured")
+        .get("only_highlighted")
+        .one_of("order", &["asc", "desc"], "desc")
+        .get("with_realms_detail")
+        .get("search")
+        .get_all("categories");
+    q = if most_active {
+        q.fixed("order_by", "most_active")
+    } else {
+        q.one_of("order_by", LIST_ORDER_BY, "like_score")
+    };
+    if all_places {
+        q = q.get_all("names");
+        if !most_active {
+            q = q.get_lower("creator_address").get("sdk");
+        }
+    }
+    let schema = if all_places {
+        &*validate::MAP_ALL_PLACES_QUERY
+    } else {
+        &*validate::PLACE_LIST_QUERY
+    };
+    validate::validate(schema, &q.finish(), Flavour::Wkc)
+}
+
+/// The filters of both map routes; `all_places` is `GET /api/map/places`,
+/// which also reads `names` (`getAllPlacesList.ts:42`).
+fn map_filters(pairs: &[(String, String)], all_places: bool) -> (PlaceListFilters, bool) {
     let get = |k: &str| pairs.iter().find(|(p, _)| p == k).map(|(_, v)| v.clone());
     let get_all = |k: &str| {
         pairs
@@ -269,22 +544,72 @@ fn map_filters(pairs: &[(String, String)]) -> (PlaceListFilters, bool) {
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0)
         .max(0);
-    let f = PlaceListFilters {
+    let positions = get_all("positions");
+    let only_highlighted = get("only_highlighted")
+        .map(|v| matches!(v.as_str(), "true" | "1"))
+        .unwrap_or(false);
+    let mut f = PlaceListFilters {
         limit,
         offset,
-        positions: get_all("positions"),
         categories: get_all("categories"),
-        only_highlighted: get("only_highlighted")
-            .map(|v| matches!(v.as_str(), "true" | "1"))
-            .unwrap_or(false),
+        only_highlighted,
         search: get("search"),
         creator_address: get("creator_address").map(|s| s.to_lowercase()),
         sdk: get("sdk"),
-        order_by: PlaceOrderBy::parse(get("order_by").as_deref()),
+        // `most_active` is its own route upstream (`getAllPlacesMostActiveList.ts`);
+        // the list route orders by `Place/model.ts:1150-1156,1319-1325`, where
+        // `user_visits` (or anything else) is `like_score`.
+        order_by: PlaceOrderBy::parse_allowed(
+            get("order_by").as_deref(),
+            MAP_ORDER_BY,
+            PlaceOrderBy::LikeScore,
+        ),
         order_desc: !matches!(get("order").as_deref(), Some("asc")),
+        places_table: true,
         ..Default::default()
     };
+    if all_places {
+        // Place/model.ts:1331-1354: `positions`, `names` (verbatim
+        // `world_name IN`), either when both, `world is false` when neither.
+        let names = get_all("names");
+        f.only_places = positions.is_empty() && names.is_empty();
+        f.exact_world_names = names;
+    } else {
+        // Place/model.ts:1215-1219: `world is false` unless `only_highlighted`;
+        // categorized places only.
+        f.only_places = !only_highlighted;
+        f.only_categorized = true;
+    }
+    f.positions = positions;
     (f, only_favorites)
+}
+
+/// `GET /api/map`: the page keyed by `base_position` in the query's order, as
+/// `placesWithCoordinatesAggregates` built it (`Map/utils.ts:6-46`); a JS
+/// client reading the keys sees that order, so it is kept, not sorted.
+struct MapPage {
+    entries: Vec<MapEntry>,
+    total: i64,
+}
+
+impl Serialize for MapPage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        struct Entries<'a>(&'a [MapEntry]);
+        impl Serialize for Entries<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut map = serializer.serialize_map(Some(self.0.len()))?;
+                for entry in self.0 {
+                    map.serialize_entry(&entry.base_position, entry)?;
+                }
+                map.end()
+            }
+        }
+        let mut body = serializer.serialize_map(Some(3))?;
+        body.serialize_entry("ok", &true)?;
+        body.serialize_entry("data", &Entries(&self.entries))?;
+        body.serialize_entry("total", &self.total)?;
+        body.end()
+    }
 }
 
 pub async fn get_map_places(
@@ -293,28 +618,36 @@ pub async fn get_map_places(
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Query(pairs): Query<Vec<(String, String)>>,
-) -> Result<Json<ApiDataTotalMap<MapEntry>>, ApiError> {
-    let (mut filters, only_favorites) = map_filters(&pairs);
+) -> Result<Response, ApiError> {
+    validate_map_query(&pairs, false)?;
+    let (mut filters, only_favorites) = map_filters(&pairs, false);
     let user = state.viewer(&headers, method.as_str(), uri.path()).await;
     if !state
         .places
         .scope_to_viewer(&mut filters, user.as_deref(), only_favorites)
     {
-        return Ok(Json(ApiDataTotalMap::ok(BTreeMap::new(), 0)));
+        // getMapPlaces.ts:56-58: the anonymous favorites short-circuit answers
+        // an array, not the keyed object (capture `places.get_map.only_favorites_anonymous`).
+        return Ok(Json(ApiDataTotal::<MapEntry>::ok(vec![], 0)).into_response());
     }
-    filters.only_places = !filters.only_highlighted;
-    filters.only_categorized = true;
-    let counts = state.live.live_user_counts().await;
-    live::apply_count_order(&mut filters, &counts);
+    let counts = live::inject_live_user_counts(&state.live, &mut filters).await;
     let (mut data, total) = state.places.list_page(&filters).await?;
     live::fill_user_counts(&mut data, &counts);
-    let realms = realms_detail_for(&state, &pairs);
-    let mut map: BTreeMap<String, MapEntry> = BTreeMap::new();
+    let realms = realms_detail_for(&state, &pairs, true);
+    let mut entries: Vec<MapEntry> = Vec::with_capacity(data.len());
+    let mut slot_of: HashMap<String, usize> = HashMap::with_capacity(data.len());
     for place in &mut data {
         place.apply_realms_detail(realms);
-        map.insert(place.base_position.clone(), MapEntry::from(&*place));
+        let entry = MapEntry::from(&*place);
+        match slot_of.get(&entry.base_position) {
+            Some(&slot) => entries[slot] = entry,
+            None => {
+                slot_of.insert(entry.base_position.clone(), entries.len());
+                entries.push(entry);
+            }
+        }
     }
-    Ok(Json(ApiDataTotalMap::ok(map, total)))
+    Ok(Json(MapPage { entries, total }).into_response())
 }
 
 pub async fn get_all_places_list(
@@ -324,7 +657,8 @@ pub async fn get_all_places_list(
     headers: HeaderMap,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Json<ApiDataTotal<PlaceRow>>, ApiError> {
-    let (mut filters, only_favorites) = map_filters(&pairs);
+    validate_map_query(&pairs, true)?;
+    let (mut filters, only_favorites) = map_filters(&pairs, true);
     let user = state.viewer(&headers, method.as_str(), uri.path()).await;
     if !state
         .places
@@ -332,15 +666,42 @@ pub async fn get_all_places_list(
     {
         return Ok(Json(ApiDataTotal::ok(vec![], 0)));
     }
-    let counts = state.live.live_user_counts().await;
-    live::apply_count_order(&mut filters, &counts);
+    let counts = live::inject_live_user_counts(&state.live, &mut filters).await;
     let (mut data, total) = state.places.list_page(&filters).await?;
     live::fill_user_counts(&mut data, &counts);
-    let realms = realms_detail_for(&state, &pairs);
+    let realms = realms_detail_for(&state, &pairs, true);
     for place in &mut data {
         place.apply_realms_detail(realms);
     }
     Ok(Json(ApiDataTotal::ok(data, total)))
+}
+
+/// `GET /api/worlds` as upstream built it (`World/routes/getWorldList.ts:27-47`),
+/// The worlds list order: `most_active` is dcl-one's live sort (a superset:
+/// upstream drops the value), the other listed values upstream's columns,
+/// anything else, an absent value included, upstream's `like_score` fallback
+/// (`World/model.ts:351-355`).
+fn world_order_by(value: Option<&str>) -> PlaceOrderBy {
+    PlaceOrderBy::parse_allowed(value, WORLD_ORDER_BY, PlaceOrderBy::LikeScore)
+}
+
+/// validated against `getWorldListQuerySchema` (`World/schemas.ts:5-81`).
+/// Captures `places.get_worlds.invalid_limit`, `places.get_worlds.invalid_owner`.
+fn validate_world_list_query(pairs: &[(String, String)]) -> Result<(), ApiError> {
+    let body = QueryBody::new(pairs)
+        .get_all("names")
+        .get("offset")
+        .get("limit")
+        .get("only_favorites")
+        .get("only_highlighted")
+        .get("only_excluded_from_ranking")
+        .one_of("order_by", WORLD_ORDER_BY, "most_active")
+        .get("search")
+        .one_of("order", &["asc", "desc"], "desc")
+        .get_all("categories")
+        .get_lower("owner")
+        .finish();
+    validate::validate(&validate::WORLD_LIST_QUERY, &body, Flavour::Wkc)
 }
 
 pub async fn get_world(
@@ -351,16 +712,17 @@ pub async fn get_world(
     Path(world_id): Path<String>,
 ) -> Result<Json<ApiData<WorldRow>>, ApiError> {
     let user = state.viewer(&headers, method.as_str(), uri.path()).await;
+    // World/model.ts:333: `WHERE w.id = $1` on the worlds table, the parameter
+    // verbatim, so an upper-case name or a world scene's id is a miss
+    // (capture `places.get_world.upper_case_name`).
     match state
         .places
         .find_world_by_id_for(&world_id, user.as_deref())
         .await?
+        .filter(|w| w.id == world_id && w.is_world_catalogue_row())
     {
         Some(mut w) => {
-            live::fill_user_counts(
-                std::slice::from_mut(&mut w),
-                &state.live.live_user_counts().await,
-            );
+            live::fill_user_counts(std::slice::from_mut(&mut w), &state.live.headcount());
             Ok(Json(ApiData::ok(WorldRow::from(w))))
         }
         None => Err(ApiError::not_found(format!(
@@ -376,6 +738,7 @@ pub async fn get_world_list(
     headers: HeaderMap,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Json<ApiDataTotal<WorldRow>>, ApiError> {
+    validate_world_list_query(&pairs)?;
     let get = |k: &str| pairs.iter().find(|(p, _)| p == k).map(|(_, v)| v.clone());
     let get_all = |k: &str| {
         pairs
@@ -384,11 +747,7 @@ pub async fn get_world_list(
             .map(|(_, v)| v.clone())
             .collect::<Vec<_>>()
     };
-    let bool_q = |k: &str| {
-        get(k)
-            .map(|v| matches!(v.as_str(), "true" | "1"))
-            .unwrap_or(false)
-    };
+    let bool_q = |k: &str| get(k).is_some_and(|v| gatsby_bool(v.as_str()));
     let only_favorites = bool_q("only_favorites");
     let user = favorites_viewer(
         &state,
@@ -408,13 +767,15 @@ pub async fn get_world_list(
         .max(0);
     let names = get_all("names");
     validate_world_names(&names)?;
+    // World/model.ts:369,115-120: `names` are the world ids, lowercased and
+    // matched exactly (capture `places.get_worlds.names_exact`).
     let mut filters = PlaceListFilters {
         limit,
         offset,
-        partial_names: names,
+        names,
         categories: get_all("categories"),
         search: get("search"),
-        order_by: PlaceOrderBy::parse(Some(get("order_by").as_deref().unwrap_or("most_active"))),
+        order_by: world_order_by(get("order_by").as_deref()),
         order_desc: !matches!(get("order").as_deref(), Some("asc")),
         only_highlighted: bool_q("only_highlighted"),
         only_excluded_from_ranking: bool_q("only_excluded_from_ranking"),
@@ -428,10 +789,10 @@ pub async fn get_world_list(
     {
         return Ok(Json(ApiDataTotal::ok(vec![], 0)));
     }
-    let counts = state.live.live_user_counts().await;
-    live::apply_count_order(&mut filters, &counts);
+    let counts = live::inject_live_user_counts(&state.live, &mut filters).await;
     let (mut data, total) = state.places.list_page(&filters).await?;
     live::fill_user_counts(&mut data, &counts);
+    state.places.fill_world_place_fields(&mut data).await?;
     let worlds: Vec<WorldRow> = data.into_iter().map(WorldRow::from).collect();
     Ok(Json(ApiDataTotal::ok(worlds, total)))
 }
@@ -440,9 +801,30 @@ pub async fn get_world_names_list(
     State(state): State<SharedState>,
 ) -> Result<Json<ApiDataTotal<String>>, ApiError> {
     let names = state.places.world_names().await?;
-    let total = names.len() as i64;
+    let total = casts::len_i64(names.len());
     Ok(Json(ApiDataTotal::ok(names, total)))
 }
+
+/// Upstream's `categories` table, active rows in table order
+/// (`migrations/1696876576229_update-categories-table.ts:7-30`, then
+/// `1743671852197_add-parkour-category.ts:15-18`); `findActiveCategories`
+/// reads them without an ORDER BY (`Category/model.ts:20-29`).
+pub(crate) const CURATED_CATEGORIES: [&str; 14] = [
+    "poi",
+    "featured",
+    "game",
+    "casino",
+    "social",
+    "music",
+    "art",
+    "fashion",
+    "crypto",
+    "education",
+    "shop",
+    "sports",
+    "business",
+    "parkour",
+];
 
 pub(crate) fn category_i18n_en(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -464,18 +846,22 @@ pub(crate) fn category_i18n_en(name: &str) -> Option<&'static str> {
     })
 }
 
+/// `getCategoryList` (`Category/routes.ts:13-41`): every active category in
+/// table order with its count, 0 when no place carries it; raw scene tags
+/// that are not categories are dropped.
 pub(crate) fn curated_counts(counts: Vec<(String, i64)>) -> Vec<(String, i64)> {
-    counts
-        .into_iter()
-        .filter(|(name, _)| category_i18n_en(name).is_some())
+    let counts: HashMap<String, i64> = counts.into_iter().collect();
+    CURATED_CATEGORIES
+        .iter()
+        .map(|name| (name.to_string(), counts.get(*name).copied().unwrap_or(0)))
         .collect()
 }
 
+/// `{name, count, i18n: {en}}` (`Category/routes.ts:29-38`).
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "places/"))]
 pub struct CategoryOut {
     pub name: String,
-    pub active: bool,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub count: i64,
     pub i18n: I18n,
@@ -489,9 +875,14 @@ pub struct I18n {
 
 pub async fn get_categories(
     State(state): State<SharedState>,
-    Query(pairs): Query<HashMap<String, String>>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Json<ApiData<Vec<CategoryOut>>>, ApiError> {
-    let target = CategoryTarget::parse(pairs.get("target").map(|s| s.as_str()));
+    let target = CategoryTarget::parse(
+        pairs
+            .iter()
+            .find(|(k, _)| k == "target")
+            .map(|(_, v)| v.as_str()),
+    );
     let counts = curated_counts(state.places.category_counts(target).await?);
     let data = counts
         .into_iter()
@@ -499,7 +890,6 @@ pub async fn get_categories(
             i18n: I18n {
                 en: category_i18n_en(&name).map(|s| s.to_string()),
             },
-            active: true,
             count,
             name,
         })
@@ -516,6 +906,7 @@ pub async fn get_place_categories(
     State(state): State<SharedState>,
     Path(place_id): Path<String>,
 ) -> Result<Json<ApiData<PlaceCategoriesOut>>, ApiError> {
+    validate_place_id(&place_id)?;
     let categories = state.places.categories_for_place(&place_id).await?;
     Ok(Json(ApiData::ok(PlaceCategoriesOut { categories })))
 }
@@ -538,6 +929,773 @@ mod tests {
         serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap()
     }
 
+    /// Every answer that carries a live count says how current the population
+    /// was when it was read, and exposes the header to browsers.
+    #[tokio::test]
+    async fn answers_with_counts_say_the_state_of_the_population() {
+        use crate::places::live::{Headcount, PopulationState, tests::Fixed};
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let state_with = |population: Option<Headcount>| {
+            let state = Arc::new(crate::ExploreState::new(
+                pool.clone(),
+                crate::Settings::for_tests(),
+                None,
+            ));
+            if let Some(headcount) = population {
+                state.live.set_population(Arc::new(Fixed(headcount)));
+            }
+            state
+        };
+        let get = |state: SharedState, uri: &'static str, origin: &'static str| async move {
+            let response = crate::router(state)
+                .oneshot(
+                    Request::get(uri)
+                        .header("origin", origin)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            response.headers().clone()
+        };
+        let crowd = || Headcount::known(Arc::default());
+        let phases = [
+            ("fresh", Some(crowd())),
+            ("stale", Some(crowd().with_state(PopulationState::Stale))),
+            ("unavailable", Some(Headcount::unknown())),
+            ("unavailable", None),
+        ];
+        // The pinned `/api` families list the header among the exposed ones
+        // for a listed origin; `/v1` for any origin that asks.
+        for (want, population) in phases {
+            for (uri, origin) in [
+                ("/api/places", "https://play.decentraland.zone"),
+                (
+                    "/api/places?order_by=most_active",
+                    "https://play.decentraland.zone",
+                ),
+                ("/api/destinations", "https://play.decentraland.zone"),
+                ("/api/worlds", "https://play.decentraland.zone"),
+                ("/api/map?positions=1,1", "https://play.decentraland.zone"),
+                (
+                    "/api/events?with_connected_users=true",
+                    "https://play.decentraland.zone",
+                ),
+                ("/v1/destinations", "https://example.org"),
+            ] {
+                let headers = get(state_with(population.clone()), uri, origin).await;
+                assert_eq!(
+                    headers
+                        .get("x-population-state")
+                        .map(|v| v.to_str().unwrap()),
+                    Some(want),
+                    "{uri}: {headers:?}"
+                );
+                let exposed = headers["access-control-expose-headers"].to_str().unwrap();
+                assert!(
+                    exposed.to_ascii_lowercase().contains("x-population-state"),
+                    "{uri}: {exposed}"
+                );
+            }
+        }
+        // A route that reads no population sends no header.
+        let headers = get(
+            state_with(None),
+            "/api/categories",
+            "https://play.decentraland.zone",
+        )
+        .await;
+        assert!(headers.get("x-population-state").is_none());
+    }
+
+    /// `EXPLORE_OWNER_TIMING=1`: times `GET /api/places?owner=` for an owner
+    /// whose LAND holding is large (`EXPLORE_OWNER_TIMING_PARCELS`, 100000)
+    /// over a scaled catalogue (`EXPLORE_OWNER_TIMING_PLACES`, 10000) of which
+    /// `EXPLORE_OWNER_TIMING_COVERED` (500) parcels carry a place. Prints
+    /// p50/p95/max in microseconds; passes without the flag.
+    #[tokio::test]
+    async fn owner_filter_timing_over_a_large_holding() {
+        if std::env::var("EXPLORE_OWNER_TIMING").is_err() {
+            return;
+        }
+        let number = |key: &str, default: i64| {
+            std::env::var(key)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(default)
+        };
+        let (parcels, places, covered) = (
+            number("EXPLORE_OWNER_TIMING_PARCELS", 100_000),
+            number("EXPLORE_OWNER_TIMING_PLACES", 10_000),
+            number("EXPLORE_OWNER_TIMING_COVERED", 500),
+        );
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let owner = "0x00000000000000000000000000000000000000b1";
+        // Places on a 300x300 grid; parcel g sits at the same pointer as place
+        // g, so the first `covered` parcels have a place and the rest none.
+        // Batched: the removal-capture trigger takes a lock per row.
+        for from in (1..=places).step_by(1000) {
+            sqlx::query(
+                "INSERT INTO explore.place (id, base_position, title, disabled, raw) \
+                 SELECT gen_random_uuid(), s.pos, 'Timing ' || s.g, false, \
+                        jsonb_build_object('positions', jsonb_build_array(s.pos), 'owner', '0x00000000000000000000000000000000000000ee') \
+                 FROM (SELECT g, ((g % 300) - 150)::text || ',' || ((g / 300) - 150)::text AS pos \
+                       FROM generate_series($1::int, $2::int) g) s",
+            )
+            .bind(i32::try_from(from).unwrap())
+            .bind(i32::try_from((from + 999).min(places)).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let settings = crate::land_authz::Settings::for_tests();
+        sqlx::query("INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, folded_block, folded_at) VALUES ($1, $2, $3, 100, 100, timezone('UTC', now())) ON CONFLICT (network) DO UPDATE SET folded_at = EXCLUDED.folded_at, folded_block = 100, last_block = 100")
+            .bind(&settings.network).bind(&settings.land_registry).bind(&settings.estate_registry).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO land_authz.token_right (token_address, token_id, x, y, owner, updated_block, updated_log) \
+             SELECT $1, 5000000000 + g, CASE WHEN g <= $3 THEN (g % 300) - 150 ELSE 1000 + g END, \
+                    CASE WHEN g <= $3 THEN (g / 300) - 150 ELSE 1000 END, $2, 100, 0 \
+             FROM generate_series(1, $4::int) g ON CONFLICT DO NOTHING",
+        )
+        .bind(&settings.land_registry)
+        .bind(owner)
+        .bind(i32::try_from(covered).unwrap())
+        .bind(i32::try_from(parcels).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings::for_tests(),
+            None,
+        ));
+        state
+            .places
+            .set_land_authz(Arc::new(crate::land_authz::LandAuthzState::new(
+                pool.clone(),
+                crate::http::Outbound::new(Default::default()).unwrap(),
+                settings,
+            )));
+        let n = 30;
+        let mut samples = Vec::with_capacity(n);
+        let mut total = 0;
+        for i in 0..n + 3 {
+            let start = std::time::Instant::now();
+            let body = response(state.clone(), &format!("/api/places?owner={owner}")).await;
+            let elapsed = start.elapsed().as_micros();
+            total = body["total"].as_i64().unwrap();
+            if i >= 3 {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        println!(
+            "owner filter over {parcels} parcels, {places} places, {covered} covered: total {total}, p50 {} µs, p95 {} µs, max {} µs",
+            samples[n / 2],
+            samples[n * 95 / 100],
+            samples[n - 1]
+        );
+        assert_eq!(total, covered.min(places));
+    }
+
+    #[tokio::test]
+    async fn only_excluded_from_ranking_narrows_the_places_list() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let [absent, kept, unset, excluded] = [(); 4].map(|_| uuid::Uuid::new_v4().to_string());
+        for (id, pointer, raw) in [
+            (&absent, "-150,-150", json!({"positions": ["-150,-150"]})),
+            (
+                &kept,
+                "-150,-152",
+                json!({"positions": ["-150,-152"], "exclude_from_ranking": false}),
+            ),
+            (
+                &unset,
+                "-150,-153",
+                json!({"positions": ["-150,-153"], "exclude_from_ranking": null}),
+            ),
+            (
+                &excluded,
+                "-150,-151",
+                json!({"positions": ["-150,-151"], "exclude_from_ranking": true}),
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO explore.place (id, base_position, title, raw) VALUES ($1, $2, $3, $4)",
+            )
+            .bind(id)
+            .bind(pointer)
+            .bind(&token)
+            .bind(raw)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let state = Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings::for_tests(),
+            None,
+        ));
+        let all = response(state.clone(), &format!("/api/places?search={token}")).await;
+        assert_eq!(all["total"], 4, "{all}");
+        for order in ["like_score", "most_active"] {
+            let uri = format!(
+                "/api/places?search={token}&order_by={order}&only_excluded_from_ranking=true"
+            );
+            let body = response(state.clone(), &uri).await;
+            assert_eq!(body["total"], 1, "{uri}: {body}");
+            assert_eq!(body["data"][0]["id"], excluded, "{uri}");
+        }
+    }
+
+    /// A mirror whose places and worlds are counted from a fake population:
+    /// every route answers the players standing there and never the figure the
+    /// old places service reported, every `most_active` list orders on the
+    /// number it shows, a place of two parcels adds both, and with the
+    /// population unavailable or not attached every count is 0, every
+    /// `connected_addresses` is `null` and the lists fall to their tie order.
+    #[tokio::test]
+    async fn most_active_orders_every_list_on_the_headcount_it_shows() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let owner = "0x00000000000000000000000000000000000000a1";
+        let document = |extra: Value| {
+            let mut raw = json!({"owner": owner, "image": "https://example.com/card.png"});
+            raw.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            raw
+        };
+        // (title, position, mirrored headcount, the players standing there, day deployed);
+        // no position is a road, which the destinations leave out. The tie
+        // order (newest first) is the mirrored order reversed.
+        let places = [
+            ("Amber", "12,12", Some(5), Some(9), 3),
+            ("Birch", "20,20", Some(7), None, 2),
+            ("Cedar", "30,30", None, Some(6), 5),
+            ("Dune", "40,40", Some(8), Some(3), 1),
+            ("Ember", "52,52", Some(1), None, 4),
+        ];
+        let deployed = |day: i32| format!("2026-01-0{day}T00:00:00");
+        let mut place_ids = Vec::new();
+        for (title, position, mirrored, _, day) in places {
+            let id = uuid::Uuid::new_v4().to_string();
+            // A place derived here carries no mirrored figure.
+            let (origin, raw) = match mirrored {
+                Some(n) => (
+                    "upstream",
+                    document(json!({"positions": [position], "user_count": n})),
+                ),
+                None => (
+                    "local",
+                    document(json!({"positions": [position], "source": "content"})),
+                ),
+            };
+            // Categorized, as `/api/map` asks.
+            sqlx::query("INSERT INTO explore.place (id, base_position, title, origin, raw, deployed_at, categories) VALUES ($1, $2, $3, $4, $5, $6::timestamp, '{art}')")
+                .bind(&id).bind(position).bind(title).bind(origin).bind(raw).bind(deployed(day))
+                .execute(&pool).await.unwrap();
+            place_ids.push(id);
+        }
+        // (title, name, mirrored headcount, the players in its realm, day deployed);
+        // the world without a mirrored figure is one this node hosts.
+        let worlds = [
+            ("Fjord", "fjord.dcl.eth", Some(4), None, 7),
+            ("Grove", "grove.dcl.eth", Some(2), Some(11), 8),
+            ("Haven", "haven.dcl.eth", None, Some(5), 9),
+            ("Isle", "isle.dcl.eth", Some(10), Some(1), 6),
+        ];
+        for (title, name, mirrored, _, day) in worlds {
+            match mirrored {
+                Some(n) => sqlx::query("INSERT INTO explore.place (id, base_position, title, raw, deployed_at) VALUES ($1, '0,0', $2, $3, $4::timestamp)")
+                    .bind(name).bind(title)
+                    .bind(document(json!({"world": true, "world_name": name, "user_count": n}))),
+                None => sqlx::query("INSERT INTO explore.place_world_local (id, world_name, world, base_position, title, raw, deployed_at) VALUES ($1, $1, true, '0,0', $2, $3, $4::timestamp)")
+                    .bind(name).bind(title).bind(document(json!({}))),
+            }
+            .bind(deployed(day)).execute(&pool).await.unwrap();
+        }
+        // Cedar spans two parcels; its players stand on both.
+        sqlx::query("UPDATE explore.place SET raw = jsonb_set(raw, '{positions}', '[\"30,30\", \"30,31\"]') WHERE title = 'Cedar'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (amber, birch, dune) = (&place_ids[0], &place_ids[1], &place_ids[3]);
+        // An event at Dune and one at Birch, for the destination each embeds.
+        let mut event_ids = Vec::new();
+        for place in [dune, birch] {
+            let id = uuid::Uuid::new_v4().to_string();
+            sqlx::query(
+                "INSERT INTO explore.event (id, name, approved, raw) VALUES ($1, 'e', true, $2)",
+            )
+            .bind(&id)
+            .bind(json!({"id": id, "name": "e", "approved": true, "place_id": place}))
+            .execute(&pool)
+            .await
+            .unwrap();
+            event_ids.push(id);
+        }
+        sqlx::raw_sql(
+            "INSERT INTO explore.mirror_state (mirror, source_url, last_complete_pass_at) VALUES
+                 ('places', 'https://places.example', timezone('UTC', now())),
+                 ('worlds', 'https://places.example', timezone('UTC', now()));",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Who stands where: each wallet is its own member. Cedar's six are
+        // split over its two parcels; a world's players are in its realm, the
+        // first of them on parcel (0,0) and the rest on none.
+        let crowd = {
+            let mut crowd = crate::places::live::Crowd::default();
+            for (title, position, _, seen, _) in places {
+                let Some(n) = seen else { continue };
+                let (x, y) = position.split_once(',').unwrap();
+                let (x, y): (i32, i32) = (x.parse().unwrap(), y.parse().unwrap());
+                for i in 0..n {
+                    let parcel = if title == "Cedar" && i >= 4 {
+                        (x, y + 1)
+                    } else {
+                        (x, y)
+                    };
+                    crowd.place(None, Some(parcel), &format!("0x{title}{i}"));
+                }
+            }
+            for (title, name, _, seen, _) in worlds {
+                let Some(n) = seen else { continue };
+                for i in 0..n {
+                    let parcel = (i == 0).then_some((0, 0));
+                    crowd.place(Some(name), parcel, &format!("0x{title}{i}"));
+                }
+            }
+            // Genesis and a World's parcel (12,12) are different places.
+            crowd.place(Some("grove.dcl.eth"), Some((12, 12)), "0xelsewhere");
+            std::sync::Arc::new(crowd)
+        };
+
+        // One state per phase: the population it reads, or none attached.
+        let state = |population: Option<crate::places::live::Headcount>| {
+            let settings = crate::Settings {
+                places_upstream: Some(crate::MirrorSource::unchecked("https://places.example")),
+                worlds_upstream: Some(crate::MirrorSource::unchecked("https://places.example")),
+                ..crate::Settings::for_tests()
+            };
+            let state = Arc::new(crate::ExploreState::new(pool.clone(), settings, None));
+            if let Some(headcount) = population {
+                state
+                    .live
+                    .set_population(Arc::new(crate::places::live::tests::Fixed(headcount)));
+            }
+            state
+        };
+        let shown = |body: &Value| -> Vec<(String, i64)> {
+            body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    (
+                        row["title"].as_str().unwrap().to_string(),
+                        row["user_count"].as_i64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let named = |rows: &[(&str, i64)]| -> Vec<(String, i64)> {
+            rows.iter().map(|(t, n)| (t.to_string(), *n)).collect()
+        };
+        let posted = |state: SharedState, uri: &'static str, body: Value| async move {
+            let response = crate::router(state)
+                .oneshot(
+                    Request::post(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            // The old service answers 201 to every POST.
+            assert_eq!(response.status(), axum::http::StatusCode::CREATED);
+            serde_json::from_slice::<Value>(
+                &to_bytes(response.into_body(), 1024 * 1024).await.unwrap(),
+            )
+            .unwrap()
+        };
+        // Every route that answers one row, a map entry or an embedded
+        // destination, with the headcount each of Dune, Birch, Isle and
+        // Fjord must show.
+        // `unknown` is the phase without a population: the `/v1` answers then
+        // say `null` where the pinned `/api` ones say 0.
+        let singles = |state: SharedState,
+                       [dune_n, birch_n, isle_n, fjord_n]: [i64; 4],
+                       unknown: bool| {
+            let v1 = move |n: i64| if unknown { Value::Null } else { json!(n) };
+            let (dune, birch) = (dune.clone(), birch.clone());
+            let events = event_ids.clone();
+            async move {
+                for (id, n) in [(&dune, dune_n), (&birch, birch_n)] {
+                    let body = response(
+                        state.clone(),
+                        &format!("/api/places/{id}?with_realms_detail=true"),
+                    )
+                    .await;
+                    assert_eq!(body["data"]["user_count"], n, "{body}");
+                    let realms = if n > 0 {
+                        json!([{"serverName": "main", "usersCount": n}])
+                    } else {
+                        json!([])
+                    };
+                    assert_eq!(body["data"]["realms_detail"], realms, "{body}");
+                    let body = response(state.clone(), &format!("/v1/destinations/{id}")).await;
+                    assert_eq!(body["data"]["user_count"], v1(n), "{body}");
+                }
+                for (name, n) in [("isle.dcl.eth", isle_n), ("fjord.dcl.eth", fjord_n)] {
+                    let body = response(state.clone(), &format!("/api/worlds/{name}")).await;
+                    assert_eq!(body["data"]["user_count"], n, "{body}");
+                    let body = response(state.clone(), &format!("/v1/destinations/{name}")).await;
+                    assert_eq!(body["data"]["user_count"], v1(n), "{body}");
+                }
+                let body =
+                    response(state.clone(), "/api/map?positions=40,40&positions=20,20").await;
+                assert_eq!(body["data"]["40,40"]["user_count"], dune_n, "{body}");
+                assert_eq!(body["data"]["20,20"]["user_count"], birch_n, "{body}");
+                for (event, n) in events.iter().zip([dune_n, birch_n]) {
+                    let body = response(state.clone(), &format!("/v1/events/{event}")).await;
+                    assert_eq!(body["data"]["destination"]["user_count"], v1(n), "{body}");
+                }
+                // The in-process batch read the communities use.
+                let batch = super::super::destinations::destinations_by_ids(
+                    &state,
+                    vec![dune.clone(), birch.clone()],
+                )
+                .await
+                .unwrap();
+                let mut counts: Vec<_> =
+                    batch.iter().map(|d| d.user_count.map(i64::from)).collect();
+                counts.sort();
+                let mut want = [Some(dune_n), Some(birch_n)];
+                want.sort();
+                assert_eq!(counts, want);
+            }
+        };
+
+        let live = state(Some(crate::places::live::Headcount::known(crowd.clone())));
+        // Amber and Dune show the players there, Dune's mirrored figure being
+        // the larger; Birch and Ember, mirrored and empty, show nobody.
+        let seen_places = named(&[
+            ("Amber", 9),
+            ("Cedar", 6),
+            ("Dune", 3),
+            ("Ember", 0),
+            ("Birch", 0),
+        ]);
+        let body = response(live.clone(), "/api/places?order_by=most_active").await;
+        assert_eq!(
+            (shown(&body), &body["total"]),
+            (seen_places.clone(), &json!(5))
+        );
+        let body = response(live.clone(), "/api/places?order_by=most_active&order=asc").await;
+        assert_eq!(
+            shown(&body),
+            named(&[
+                ("Ember", 0),
+                ("Birch", 0),
+                ("Dune", 3),
+                ("Cedar", 6),
+                ("Amber", 9),
+            ])
+        );
+        let body = response(
+            live.clone(),
+            "/api/places?order_by=most_active&limit=2&offset=1",
+        )
+        .await;
+        assert_eq!(
+            (shown(&body), &body["total"]),
+            (seen_places[1..3].to_vec(), &json!(5))
+        );
+        // Three places and three Worlds have players, and the list shows
+        // places: an offset past the third has nothing to show.
+        let body = response(
+            live.clone(),
+            "/api/places?order_by=most_active&limit=2&offset=4",
+        )
+        .await;
+        assert_eq!((shown(&body), &body["total"]), (vec![], &json!(0)));
+        let body = response(live.clone(), "/api/map/places?order_by=most_active").await;
+        assert_eq!(shown(&body), seen_places);
+        let body = posted(
+            live.clone(),
+            "/api/places?order_by=most_active",
+            json!(place_ids),
+        )
+        .await;
+        assert_eq!(shown(&body), seen_places);
+        // Another order shows the same figures.
+        let body = response(live.clone(), "/api/places").await;
+        let mut any_order = shown(&body);
+        any_order.sort();
+        let mut want = seen_places.clone();
+        want.sort();
+        assert_eq!(any_order, want);
+        let seen_worlds = named(&[("Grove", 12), ("Haven", 5), ("Isle", 1), ("Fjord", 0)]);
+        let body = response(live.clone(), "/api/worlds?order_by=most_active").await;
+        assert_eq!(shown(&body), seen_worlds, "{body}");
+        let body = response(live.clone(), "/api/worlds?order_by=most_active&order=asc").await;
+        assert_eq!(
+            shown(&body),
+            seen_worlds.iter().rev().cloned().collect::<Vec<_>>()
+        );
+        let seen_destinations = named(&[
+            ("Grove", 12),
+            ("Amber", 9),
+            ("Cedar", 6),
+            ("Haven", 5),
+            ("Dune", 3),
+            ("Isle", 1),
+            ("Fjord", 0),
+            ("Ember", 0),
+            ("Birch", 0),
+        ]);
+        for uri in [
+            "/api/destinations?order_by=most_active",
+            "/v1/destinations?order_by=most_active",
+        ] {
+            let body = response(live.clone(), uri).await;
+            assert_eq!(shown(&body), seen_destinations, "{uri}: {body}");
+        }
+        let body = posted(
+            live.clone(),
+            "/api/destinations?order_by=most_active",
+            json!([amber, birch, "isle.dcl.eth"]),
+        )
+        .await;
+        assert_eq!(
+            shown(&body),
+            named(&[("Amber", 9), ("Isle", 1), ("Birch", 0)]),
+            "{body}"
+        );
+        // The wallets standing there: both parcels of Cedar, a known empty
+        // place as `[]`, a world's whole realm.
+        let connected = |body: &Value| -> HashMap<String, Value> {
+            body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    (
+                        row["title"].as_str().unwrap().to_string(),
+                        row["connected_addresses"].clone(),
+                    )
+                })
+                .collect()
+        };
+        let body = response(
+            live.clone(),
+            "/api/destinations?order_by=most_active&with_connected_users=true",
+        )
+        .await;
+        let wallets = connected(&body);
+        assert_eq!(
+            wallets["Cedar"],
+            json!([
+                "0xCedar0", "0xCedar1", "0xCedar2", "0xCedar3", "0xCedar4", "0xCedar5"
+            ]),
+            "{body}"
+        );
+        assert_eq!(wallets["Birch"], json!([]), "{body}");
+        assert_eq!(wallets["Ember"], json!([]), "{body}");
+        assert_eq!(wallets["Isle"], json!(["0xIsle0"]), "{body}");
+        assert_eq!(wallets["Fjord"], json!([]), "{body}");
+        assert_eq!(
+            wallets["Grove"].as_array().map(Vec::len),
+            Some(12),
+            "{body}"
+        );
+        // `/v1` lists the same wallets, and a known empty place is `0` with `[]`.
+        let body = response(
+            live.clone(),
+            "/v1/destinations?order_by=most_active&with_connected_users=true",
+        )
+        .await;
+        let wallets = connected(&body);
+        assert_eq!(wallets["Birch"], json!([]), "{body}");
+        assert_eq!(wallets["Isle"], json!(["0xIsle0"]), "{body}");
+        let row = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["title"] == "Birch")
+            .unwrap();
+        assert_eq!(row["user_count"], 0, "{body}");
+        singles(live, [3, 0, 1, 0], false).await;
+
+        // The population is unavailable (nothing received for 30 s) or none is
+        // attached: nobody is counted, and the lists read in their tie order
+        // (newest first), which no mirrored figure moves.
+        let unseen_places = named(&[
+            ("Cedar", 0),
+            ("Ember", 0),
+            ("Amber", 0),
+            ("Birch", 0),
+            ("Dune", 0),
+        ]);
+        let unseen_worlds = named(&[("Haven", 0), ("Grove", 0), ("Fjord", 0), ("Isle", 0)]);
+        let unseen_destinations: Vec<_> = unseen_worlds
+            .iter()
+            .chain(&unseen_places)
+            .cloned()
+            .collect();
+        for phase in ["unavailable", "none"] {
+            let state =
+                state((phase == "unavailable").then(crate::places::live::Headcount::unknown));
+            let body = response(state.clone(), "/api/places?order_by=most_active").await;
+            assert_eq!(
+                (shown(&body), &body["total"]),
+                (unseen_places.clone(), &json!(5)),
+                "{phase}"
+            );
+            // Nobody has players: an offset past none answers nothing.
+            let body = response(
+                state.clone(),
+                "/api/places?order_by=most_active&limit=2&offset=1",
+            )
+            .await;
+            assert_eq!(
+                (&body["data"], &body["total"]),
+                (&json!([]), &json!(0)),
+                "{phase}"
+            );
+            let body = response(state.clone(), "/api/map/places?order_by=most_active").await;
+            assert_eq!(shown(&body), unseen_places, "{phase}");
+            let body = posted(
+                state.clone(),
+                "/api/places?order_by=most_active",
+                json!(place_ids),
+            )
+            .await;
+            assert_eq!(shown(&body), unseen_places, "{phase}");
+            let body = response(state.clone(), "/api/worlds?order_by=most_active").await;
+            assert_eq!(shown(&body), unseen_worlds, "{phase}");
+            let body = response(state.clone(), "/api/destinations?order_by=most_active").await;
+            assert_eq!(shown(&body), unseen_destinations, "{phase}");
+            // The `/v1` feed lists the same rows and says `null`, never 0.
+            let body = response(state.clone(), "/v1/destinations?order_by=most_active").await;
+            let rows = body["data"].as_array().unwrap();
+            assert_eq!(rows.len(), unseen_destinations.len(), "{phase}: {body}");
+            assert!(
+                rows.iter().all(|row| row["user_count"].is_null()),
+                "{phase}: {body}"
+            );
+            // An unknown count carries no realms detail: an empty list would
+            // say the place is known to be empty.
+            let body = response(
+                state.clone(),
+                "/v1/destinations?order_by=most_active&with_realms_detail=true",
+            )
+            .await;
+            assert!(
+                body["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row["realms_detail"].is_null()),
+                "{phase}: {body}"
+            );
+            // `/v1` answers a batch read with 200.
+            let v1_batch = crate::router(state.clone())
+                .oneshot(
+                    Request::post("/v1/destinations?order_by=most_active")
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({"ids": place_ids}).to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(v1_batch.status(), axum::http::StatusCode::OK, "{phase}");
+            let body: Value =
+                serde_json::from_slice(&to_bytes(v1_batch.into_body(), 1024 * 1024).await.unwrap())
+                    .unwrap();
+            assert!(
+                body["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row["user_count"].is_null()),
+                "{phase}: {body}"
+            );
+            // Nothing is known: `null`, never an empty room.
+            let body = response(
+                state.clone(),
+                "/api/destinations?order_by=most_active&with_connected_users=true",
+            )
+            .await;
+            assert!(
+                connected(&body).values().all(Value::is_null),
+                "{phase}: {body}"
+            );
+            let body = response(
+                state.clone(),
+                "/v1/destinations?order_by=most_active&with_connected_users=true",
+            )
+            .await;
+            assert!(
+                connected(&body).values().all(Value::is_null),
+                "{phase}: {body}"
+            );
+            singles(state, [0, 0, 0, 0], true).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_world_without_land_or_rentals_is_listed_until_the_owner_opts_out() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let name = format!("{token}.dcl.eth");
+        let owner = format!("0x{token}00000000");
+        sqlx::query(
+            "INSERT INTO explore.place (id, base_position, title, disabled, raw)
+                     VALUES ($1, '0,0', $1, false, $2)",
+        )
+        .bind(&name)
+        .bind(json!({"world": true, "world_name": name, "owner": owner, "show_in_places": true}))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings::for_tests(),
+            None,
+        ));
+        let urls = [
+            format!("/api/worlds?names={name}"),
+            format!("/api/destinations?only_worlds=true&world_names={name}"),
+        ];
+        for url in &urls {
+            let visible = response(state.clone(), url).await;
+            assert_eq!(visible["total"], 1, "{visible}");
+            assert_eq!(visible["data"][0]["id"], name);
+        }
+        assert!(state.places.world_names().await.unwrap().contains(&name));
+        sqlx::query("UPDATE explore.place SET raw = raw || jsonb_build_object('show_in_places', false) WHERE id = $1")
+            .bind(&name).execute(&pool).await.unwrap();
+        for url in &urls {
+            let hidden = response(state.clone(), url).await;
+            assert_eq!(hidden["total"], 0, "{hidden}");
+        }
+        assert!(!state.places.world_names().await.unwrap().contains(&name));
+    }
+
     #[tokio::test]
     async fn owner_pointer_opt_out_and_world_names_keep_their_independent_meanings() {
         let Some(pool) = crate::db::scratch::pool(4).await else {
@@ -548,6 +1706,7 @@ mod tests {
         let owned = uuid::Uuid::new_v4().to_string();
         let opted_out = uuid::Uuid::new_v4().to_string();
         let world = format!("{token}.dcl.eth");
+        let local_world = format!("local-{token}.dcl.eth");
         for (id, pointer, disabled, raw) in [
             (
                 &owned,
@@ -571,19 +1730,29 @@ mod tests {
             sqlx::query("INSERT INTO explore.place (id, base_position, title, disabled, raw) VALUES ($1, $2, $3, $4, $5)")
                 .bind(id).bind(pointer).bind(&token).bind(disabled).bind(raw).execute(&pool).await.unwrap();
         }
+        // A world deployed here (world_scenes.rs) has no `owner` in its document;
+        // its deployer is the served owner.
+        sqlx::query("INSERT INTO explore.place (id, base_position, title, disabled, creator_address, raw) VALUES ($1, '0,0', $2, false, $3, $4)")
+            .bind(&local_world).bind(&token).bind(&owner)
+            .bind(json!({"world": true, "world_name": local_world}))
+            .execute(&pool).await.unwrap();
         let state = Arc::new(crate::ExploreState::new(
             pool.clone(),
             crate::Settings::for_tests(),
             None,
         ));
+        // Place/model.ts:186-188: the row's own owner matches without any
+        // LAND index; the catalogue world is not a places-table row.
         let body = response(state.clone(), &format!("/api/places?owner={owner}")).await;
-        assert_eq!(body["total"], 0, "raw owner is not LAND authority");
+        assert_eq!(body["total"], 1, "{body}");
+        assert_eq!(body["data"][0]["id"], owned);
         assert!(
             state
                 .places
-                .owns_places(&[owned.clone()], &owner)
+                .owns_places(std::slice::from_ref(&owned), &owner)
                 .await
-                .is_err()
+                .is_err(),
+            "the owner column is not LAND authority for community writes"
         );
         let settings = crate::land_authz::Settings::for_tests();
         sqlx::query("INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, folded_block, folded_at) VALUES ($1, $2, $3, 100, 100, timezone('UTC', now())) ON CONFLICT (network) DO UPDATE SET folded_at = EXCLUDED.folded_at, folded_block = 100, last_block = 100")
@@ -596,12 +1765,11 @@ mod tests {
                 pool.clone(),
                 crate::http::Outbound::new(Default::default()).unwrap(),
                 settings,
-                None,
             )));
         assert!(
             state
                 .places
-                .owns_places(&[owned.clone()], &owner)
+                .owns_places(std::slice::from_ref(&owned), &owner)
                 .await
                 .unwrap()
         );
@@ -609,7 +1777,7 @@ mod tests {
             !state
                 .places
                 .owns_places(
-                    &[owned.clone()],
+                    std::slice::from_ref(&owned),
                     "0xffffffffffffffffffffffffffffffffffffffff"
                 )
                 .await
@@ -618,90 +1786,754 @@ mod tests {
         let body = response(state.clone(), &format!("/api/places?owner={owner}")).await;
         assert_eq!(body["data"].as_array().unwrap().len(), 1);
         assert_eq!(body["data"][0]["id"], owned);
+        // `places-repository/component.ts:91-100`: another creator's place on
+        // a parcel the owner operates (5,6), or holds through an estate (7,8),
+        // is the owner's answer too; an owned parcel without a place (9,9)
+        // and the whole holding never reach the list's clause.
+        let operated = uuid::Uuid::new_v4().to_string();
+        let estate_place = uuid::Uuid::new_v4().to_string();
+        for (id, pointer) in [(&operated, "5,6"), (&estate_place, "7,8")] {
+            sqlx::query("INSERT INTO explore.place (id, base_position, title, disabled, raw) VALUES ($1, $2, $3, false, $4)")
+                .bind(id).bind(pointer).bind(&token)
+                .bind(json!({"owner": "0x00000000000000000000000000000000000000ee", "positions": [pointer]}))
+                .execute(&pool).await.unwrap();
+        }
+        let settings = crate::land_authz::Settings::for_tests();
+        let estate_token = 700_000 + (uuid::Uuid::new_v4().as_u128() % 100_000) as i64;
+        sqlx::query(
+            "INSERT INTO land_authz.token_right (token_address, token_id, x, y, owner, update_operator, updated_block, updated_log) VALUES \
+             ($1, 1701411834604692317316873037158841057286, 5, 6, '0x00000000000000000000000000000000000000ee', $2, 100, 0), \
+             ($1, 2381976568446569244243622252022377480198, 7, 8, '0x00000000000000000000000000000000000000ee', NULL, 100, 0), \
+             ($1, 3062541302288446171170371466885913903110, 9, 9, $2, NULL, 100, 0), \
+             ($3, $4::numeric, NULL, NULL, $2, NULL, 100, 0) \
+             ON CONFLICT (token_address, token_id) DO UPDATE SET owner = EXCLUDED.owner, update_operator = EXCLUDED.update_operator",
+        )
+        .bind(&settings.land_registry).bind(&owner).bind(&settings.estate_registry).bind(estate_token)
+        .execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO land_authz.estate_land (land_token_id, estate_token_id, updated_block, updated_log) \
+             VALUES (2381976568446569244243622252022377480198, $1::numeric, 100, 0) \
+             ON CONFLICT (land_token_id) DO UPDATE SET estate_token_id = EXCLUDED.estate_token_id",
+        )
+        .bind(estate_token)
+        .execute(&pool).await.unwrap();
+        assert_eq!(
+            state.places.operated_positions(&owner).await.unwrap(),
+            vec!["1,2", "3,4", "5,6", "7,8"],
+            "only pointers the catalogue holds"
+        );
+        let body = response(state.clone(), &format!("/api/places?owner={owner}")).await;
+        let mut ids: Vec<String> = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        let mut expected = vec![owned.clone(), operated.clone(), estate_place.clone()];
+        expected.sort();
+        assert_eq!(ids, expected, "{body}");
         let body = response(
             state.clone(),
             &format!("/api/places?owner={owner}&positions=3,4"),
         )
         .await;
         assert_eq!(body["total"], 0);
-        let body = response(
-            state.clone(),
-            &format!("/api/places?owner={owner}&positions=3,4&include_opted_out=true"),
-        )
-        .await;
-        assert_eq!(body["total"], 0, "opt-out inclusion requires names");
         let body = response(state.clone(), &format!("/api/destinations?owner={owner}")).await;
-        assert_eq!(body["data"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            body["data"].as_array().unwrap().len(),
+            5,
+            "the local world too"
+        );
+        // World/model.ts:115-120: `/api/worlds` names are exact ids ...
         let body = response(state.clone(), &format!("/api/worlds?names={token}")).await;
-        assert_eq!(body["data"][0]["id"], world);
+        assert_eq!(body["total"], 0, "a substring is not a world id");
+        let upper = world.to_uppercase();
+        let body = response(state.clone(), &format!("/api/worlds?names={upper}")).await;
+        assert_eq!(body["data"][0]["id"], world, "lowercased before the match");
+        let body = response(state.clone(), &format!("/api/worlds?owner={owner}")).await;
+        let mut ids: Vec<String> = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        let mut expected = vec![world.clone(), local_world.clone()];
+        expected.sort();
+        assert_eq!(
+            ids, expected,
+            "the owner filter matches the served owner: {body}"
+        );
+        // ... while `/api/destinations` names are a LIKE (`:121-130`), escaped.
         let body = response(state.clone(), &format!("/api/destinations?names={token}")).await;
         assert_eq!(body["data"][0]["id"], world);
-        let body = response(state.clone(), "/api/worlds?names=%25").await;
+        let body = response(state.clone(), "/api/destinations?names=%25").await;
         assert_eq!(body["total"], 0, "percent is literal, not a wildcard");
-        let body = response(state.clone(), "/api/worlds?names=%5F").await;
+        let body = response(state.clone(), "/api/destinations?names=%5F").await;
         assert_eq!(body["total"], 0, "underscore is literal, not a wildcard");
         let body = response(state, &format!("/api/destinations?world_names={token}")).await;
         assert_eq!(body["total"], 0);
     }
 
-    #[test]
-    fn world_name_patterns_are_bounded() {
-        assert!(validate_world_names(&vec!["name".into(); 1000]).is_ok());
-        assert!(validate_world_names(&vec!["name".into(); 1001]).is_err());
-        assert!(validate_world_names(&["x".repeat(255)]).is_ok());
-        assert!(validate_world_names(&["x".repeat(256)]).is_err());
+    async fn fetch(state: SharedState, uri: &str) -> (axum::http::StatusCode, String) {
+        let response = crate::router(state)
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
     }
 
+    async fn post(state: SharedState, uri: &str, body: Value) -> Value {
+        let response = crate::router(state)
+            .oneshot(
+                Request::post(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let expected = if uri.starts_with("/v1/") {
+            axum::http::StatusCode::OK
+        } else {
+            axum::http::StatusCode::CREATED
+        };
+        assert_eq!(response.status(), expected, "{uri}");
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap()
+    }
+
+    fn ids(body: &Value) -> Vec<String> {
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// The places read routes against seeded genesis, disabled, catalogue-world
+    /// and world-scene rows, each rule cited to the pinned upstream source
+    /// (places e660fbc2); the harness fixtures `places.get_places.*`,
+    /// `.post_places*`, `.get_place.*`, `.get_categories.*`, `.get_map*`,
+    /// `.get_destinations.*`, `.post_destinations.valid_ids`, `.get_worlds.*`,
+    /// `.get_world.upper_case_name` cover the same rules over the shared seed.
     #[tokio::test]
-    async fn scoped_opt_out_cannot_override_operator_moderation() {
-        let Some(pool) = crate::db::scratch::pool(2).await else {
+    async fn the_read_routes_follow_the_upstream_tables_and_fields() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
             return;
         };
-        let id = uuid::Uuid::new_v4().to_string();
-        let name = format!("{id}.dcl.eth");
-        sqlx::query("INSERT INTO explore.place (id, base_position, disabled, raw) VALUES ($1, '0,0', true, $2)")
-            .bind(&id).bind(json!({"world":true,"world_name":name,"disabled_reason":"opt_out"})).execute(&pool).await.unwrap();
-        let places = super::super::PlacesComponent::new(pool.clone(), "/content");
-        let filters = PlaceListFilters {
-            names: vec![name],
-            include_opted_out: true,
-            ..Default::default()
-        };
-        assert_eq!(places.list_page(&filters).await.unwrap().1, 1);
-        super::super::moderation::apply(
-            &pool,
-            super::super::moderation::Target::World(&id),
-            &super::super::moderation::Decision::Disabled {
-                disabled: true,
-                reason: Some("policy".into()),
-            },
-            "operator",
-        )
-        .await
-        .unwrap();
-        assert_eq!(places.list_page(&filters).await.unwrap().1, 0);
-        sqlx::query("UPDATE explore.place_moderation SET reason = NULL WHERE place_id = $1")
-            .bind(&id)
+        let tag = format!("t{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let owner = "0x00000000000000000000000000000000000000aa";
+        let plaza = uuid::Uuid::new_v4().to_string();
+        let closed = uuid::Uuid::new_v4().to_string();
+        let featured = uuid::Uuid::new_v4().to_string();
+        let scene = uuid::Uuid::new_v4().to_string();
+        let world = format!("{tag}.dcl.eth");
+        let dark = format!("{tag}dark.dcl.eth");
+        let (px, px2, pdis, pfeat) = ("-137,142", "-137,143", "-138,142", "-139,142");
+        // (id, base_position, title, disabled, highlighted, categories, raw)
+        type Seed<'a> = (&'a str, &'a str, String, bool, bool, Vec<&'a str>, Value);
+        let rows: Vec<Seed<'_>> = vec![
+            (
+                plaza.as_str(),
+                px,
+                format!("{tag} Plaza"),
+                false,
+                false,
+                vec!["art", "poi"],
+                json!({"owner": owner, "positions": [px, px2], "textsearch": null, "sdk": "7"}),
+            ),
+            (
+                closed.as_str(),
+                pdis,
+                format!("{tag} Closed"),
+                true,
+                false,
+                vec!["art"],
+                json!({"owner": owner, "positions": [pdis], "disabled_reason": "moderation"}),
+            ),
+            (
+                featured.as_str(),
+                pfeat,
+                format!("{tag} Featured"),
+                false,
+                true,
+                vec!["game"],
+                json!({"owner": owner, "positions": [pfeat]}),
+            ),
+            (
+                world.as_str(),
+                "0,0",
+                format!("{tag} World"),
+                false,
+                false,
+                vec!["social"],
+                json!({"world": true, "world_name": world, "owner": "0x00000000000000000000000000000000000000bb", "show_in_places": true, "image": "https://cdn.example/w.png", "base_position": "0,0"}),
+            ),
+            (
+                dark.as_str(),
+                "0,0",
+                format!("{tag} Dark"),
+                true,
+                false,
+                vec![],
+                json!({"world": true, "world_name": dark, "show_in_places": true}),
+            ),
+            (
+                scene.as_str(),
+                "0,0",
+                format!("{tag} Scene"),
+                false,
+                true,
+                vec!["social"],
+                json!({"world": true, "world_name": world, "world_id": world, "positions": ["0,0"], "contact_name": "Scenic", "contact_email": "s@example.org", "sdk": "7"}),
+            ),
+        ];
+        // `world` and `world_name` are generated from `raw` (schemas/10_explore.sql).
+        for (id, base, title, disabled, highlighted, categories, raw) in &rows {
+            sqlx::query(
+                "INSERT INTO explore.place (id, base_position, title, description, creator_address, categories, disabled, highlighted, deployed_at, raw) \
+                 VALUES ($1, $2, $3, $3 || ' description', $4, $5, $6, $7, timezone('UTC', now()), $8)",
+            )
+            .bind(id)
+            .bind(base)
+            .bind(title)
+            .bind(raw.get("owner").and_then(Value::as_str).unwrap_or(owner))
+            .bind(categories.iter().map(|c| c.to_string()).collect::<Vec<_>>())
+            .bind(disabled)
+            .bind(highlighted)
+            .bind(raw)
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(
-            places.list_page(&filters).await.unwrap().1,
-            0,
-            "an operator disable without a reason also overrides opt-out"
+        }
+        let state = Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings::for_tests(),
+            None,
+        ));
+        let get = |uri: String| {
+            let state = state.clone();
+            async move { response(state, &uri).await }
+        };
+
+        // GET /api/places: `p.*` carries textsearch (Place/types.ts:64), no rank
+        // without a search; disabled rows are out (model.ts:144-148).
+        let body = get(format!("/api/places?positions={px}&positions={pdis}")).await;
+        assert_eq!(body["total"], 1, "{body}");
+        assert_eq!(body["data"][0]["id"], plaza);
+        assert!(
+            body["data"][0]["textsearch"]
+                .as_str()
+                .is_some_and(|t| t.contains("plaza")),
+            "{body}"
         );
+        assert!(body["data"][0].get("rank").is_none());
+        // names (`world_id IN`) and only_highlighted lift `world is false`
+        // (model.ts:150-162): world scenes answer, catalogue worlds never do.
+        let body = get(format!("/api/places?names={}", world.to_uppercase())).await;
+        assert_eq!(ids(&body), vec![scene.clone()], "{body}");
+        assert_eq!(body["data"][0]["world"], true);
+        let body = get("/api/places?only_highlighted=true&limit=100".to_string()).await;
+        let listed = ids(&body);
+        assert!(
+            listed.contains(&featured) && listed.contains(&scene) && !listed.contains(&world),
+            "{listed:?}"
+        );
+        // owner: the row's own owner, lowercased (model.ts:186-188, getPlaceList.ts:60).
+        let body = get(format!(
+            "/api/places?owner={}&positions={px}",
+            owner.to_uppercase()
+        ))
+        .await;
+        assert_eq!(ids(&body), vec![plaza.clone()], "{body}");
+        // search: ts_rank_cd on textsearch, `rank > 0`, rank selected (model.ts:171,305,323-328).
+        let body = get(format!("/api/places?search={tag}%20plaz")).await;
+        assert_eq!(ids(&body), vec![plaza.clone()], "{body}");
+        assert!(
+            body["data"][0]["rank"].as_f64().is_some_and(|r| r > 0.0),
+            "{body}"
+        );
+        let body = get(format!("/api/places?search={tag}zzz")).await;
+        assert_eq!(body["total"], 0);
+
+        // POST /api/places: the listing over the ids, total = countByIds
+        // (getPlaceListById.ts:53-70, model.ts:579-592).
+        let body = post(
+            state.clone(),
+            "/api/places?order_by=created_at&order=asc",
+            json!([plaza, closed]),
+        )
+        .await;
+        assert_eq!(ids(&body), vec![plaza.clone()]);
+        assert_eq!(body["total"], 2, "{body}");
+        let body = post(state.clone(), "/api/places?limit=0", json!([plaza])).await;
         assert_eq!(
-            places
-                .list_page(&PlaceListFilters {
-                    ids: vec![id],
-                    include_opted_out: true,
-                    ..Default::default()
-                })
-                .await
+            (
+                body["data"].as_array().unwrap().len(),
+                body["total"].as_i64()
+            ),
+            (0, Some(1))
+        );
+        // POST /api/places/status: findByIds with disabled_reason (model.ts:556-577).
+        let body = post(state.clone(), "/api/places/status", json!([plaza, closed])).await;
+        assert_eq!(body["total"], 2);
+        let status: Vec<(String, bool, Value)> = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| {
+                (
+                    d["id"].as_str().unwrap().to_string(),
+                    d["disabled"].as_bool().unwrap(),
+                    d["disabled_reason"].clone(),
+                )
+            })
+            .collect();
+        assert!(
+            status.contains(&(plaza.clone(), false, Value::Null)),
+            "{status:?}"
+        );
+        assert!(
+            status.contains(&(closed.clone(), true, json!("moderation"))),
+            "{status:?}"
+        );
+
+        // GET /api/places/:id: ids verbatim (model.ts:549), textsearch present.
+        let (status, _) = fetch(
+            state.clone(),
+            &format!("/api/places/{}", plaza.to_uppercase()),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+        let body = get(format!("/api/places/{plaza}")).await;
+        assert!(body["data"].get("textsearch").is_some(), "{body}");
+        let body = get(format!("/api/places/{closed}")).await;
+        assert_eq!(body["data"]["disabled_reason"], "moderation");
+
+        // GET /api/categories: every active category in table order, zero
+        // counts shown, counts over disabled rows too, no `active`
+        // (Category/routes.ts:13-41, Category/model.ts:34-51).
+        let body = get("/api/categories".to_string()).await;
+        let names: Vec<&str> = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, CURATED_CATEGORIES.to_vec());
+        assert!(body["data"][0].get("active").is_none(), "{body}");
+        let count = |body: &Value, name: &str| {
+            body["data"]
+                .as_array()
                 .unwrap()
-                .1,
-            0
+                .iter()
+                .find(|c| c["name"] == name)
+                .unwrap()["count"]
+                .as_i64()
+                .unwrap()
+        };
+        assert!(
+            count(&body, "art") >= 2,
+            "the disabled place counts: {body}"
         );
+        let places = get("/api/categories?target=places".to_string()).await;
+        assert!(
+            count(&places, "art") >= 2 && count(&places, "social") <= count(&body, "social") - 2,
+            "{places}"
+        );
+        let worlds = get("/api/categories?target=worlds".to_string()).await;
+        assert!(count(&worlds, "social") >= 2, "{worlds}");
+
+        // GET /api/map: `[]` for anonymous favorites (getMapPlaces.ts:56-58);
+        // otherwise keyed by base_position in query order.
+        let (_, text) = fetch(state.clone(), "/api/map?only_favorites=true").await;
+        assert_eq!(text, r#"{"ok":true,"data":[],"total":0}"#);
+        let body = get(format!("/api/map?positions={px2}")).await;
+        assert_eq!(body["data"][px]["id"], plaza, "{body}");
+        // GET /api/map/places: `world is false` by default, names verbatim,
+        // positions OR names (Place/model.ts:1331-1354).
+        let body = get(format!("/api/map/places?names={world}")).await;
+        assert_eq!(ids(&body), vec![scene.clone()], "{body}");
+        let body = get(format!("/api/map/places?names={}", world.to_uppercase())).await;
+        assert_eq!(body["total"], 0, "{body}");
+        let body = get(format!("/api/map/places?names={world}&positions={px}")).await;
+        let both = ids(&body);
+        assert!(
+            both.contains(&plaza) && both.contains(&scene) && both.len() == 2,
+            "{both:?}"
+        );
+        let body = get("/api/map/places?limit=500".to_string()).await;
+        assert!(
+            body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d["world"] == false),
+            "{body}"
+        );
+
+        // GET /api/destinations: the union of genesis places and catalogue
+        // worlds (Destination/model.ts:234-304); a world row carries
+        // upstream's constants and the latest scene's fields (:39-49), and
+        // none of dcl-one's keys.
+        let body = get(format!("/api/destinations?names={tag}&only_worlds=true")).await;
+        assert_eq!(ids(&body), vec![world.clone()], "{body}");
+        let w = &body["data"][0];
+        assert_eq!(
+            (
+                w["base_position"].as_str(),
+                w["positions"].as_array().map(Vec::len)
+            ),
+            (Some("0,0"), Some(0))
+        );
+        assert_eq!(
+            (w["contact_name"].as_str(), w["sdk"].as_str()),
+            (Some("Scenic"), Some("7"))
+        );
+        assert!(
+            w.get("kind").is_none() && w.get("live_event").is_none(),
+            "{w}"
+        );
+        let body = get(format!(
+            "/api/destinations?only_places=true&only_worlds=true&pointer={px}"
+        ))
+        .await;
+        assert_eq!(
+            ids(&body),
+            vec![plaza.clone()],
+            "only_places wins (model.ts:234): {body}"
+        );
+        let body = get(format!(
+            "/api/destinations?world_names={}&only_worlds=true",
+            world.to_uppercase()
+        ))
+        .await;
+        assert_eq!(ids(&body), vec![world.clone()], "{body}");
+        let body = get(format!("/api/destinations?search={tag}%20scene")).await;
+        assert_eq!(
+            body["total"], 0,
+            "a world scene is not a destination: {body}"
+        );
+        // POST /api/destinations: the ids under the GET query (getDestinationsListById.ts:54-137).
+        let body = post(state.clone(), "/api/destinations", json!([plaza, world])).await;
+        let mut both = ids(&body);
+        both.sort();
+        let mut expected = vec![plaza.clone(), world.clone()];
+        expected.sort();
+        assert_eq!((both, body["total"].as_i64()), (expected, Some(2)));
+        let body = post(
+            state.clone(),
+            "/api/destinations?only_worlds=true",
+            json!([plaza]),
+        )
+        .await;
+        assert_eq!(body["total"], 0);
+        let body = post(
+            state.clone(),
+            "/api/destinations?limit=1&order_by=created_at",
+            json!([plaza, world]),
+        )
+        .await;
+        assert_eq!(
+            (
+                body["data"].as_array().unwrap().len(),
+                body["total"].as_i64()
+            ),
+            (1, Some(2))
+        );
+        // /v1/destinations keeps dcl-one's keys.
+        let body = get(format!("/v1/destinations?names={tag}&only_worlds=true")).await;
+        assert_eq!(body["data"][0]["kind"], "world");
+
+        // GET /api/worlds: exact lowercased names (World/model.ts:115-120,369);
+        // GET /api/worlds/:id verbatim (:333); world_names enabled only (:434-443).
+        let body = get(format!("/api/worlds?names={}", world.to_uppercase())).await;
+        assert_eq!(ids(&body), vec![world.clone()], "{body}");
+        assert_eq!(body["data"][0]["contact_name"], "Scenic");
+        let (status, _) = fetch(
+            state.clone(),
+            &format!("/api/worlds/{}", world.to_uppercase()),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+        let (status, _) = fetch(state.clone(), &format!("/api/worlds/{scene}")).await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::NOT_FOUND,
+            "a scene is not a world"
+        );
+        let body = get(format!("/api/worlds/{world}")).await;
+        assert_eq!(
+            (
+                body["data"]["base_position"].as_str(),
+                body["data"]["contact_name"].as_str()
+            ),
+            (Some("0,0"), Some("Scenic"))
+        );
+        let body = get("/api/world_names".to_string()).await;
+        let names: Vec<&str> = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            names.contains(&world.as_str()) && !names.contains(&dark.as_str()),
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn world_name_patterns_are_bounded() {
+        assert!(validate_world_names(&["x".repeat(255)]).is_ok());
+        assert!(validate_world_names(&["x".repeat(256)]).is_err());
+        let many: Vec<(String, String)> = (0..1001)
+            .map(|_| ("names".to_string(), "name".to_string()))
+            .collect();
+        assert!(
+            validate_world_list_query(&many).is_err(),
+            "schema caps names at 1000"
+        );
+        assert!(validate_world_list_query(&many[..1000]).is_ok());
+    }
+
+    /// The world query upstream validated, and the 400s it answers
+    /// (captures `places.get_worlds.*`).
+    #[test]
+    fn world_queries_validate_like_upstream() {
+        let line = |err: ApiError| match err {
+            ApiError::HttpData {
+                status,
+                message,
+                data,
+            } => (status, message, data),
+            other => panic!("{other:?}"),
+        };
+        let (_, message, _) =
+            line(validate_world_list_query(&pairs(&[("limit", "abc")])).unwrap_err());
+        assert!(message.starts_with("Error validating input:\n- limit must match format \"uint\""));
+        let (_, message, data) =
+            line(validate_world_list_query(&pairs(&[("owner", "bad")])).unwrap_err());
+        assert!(
+            message.contains("owner must match pattern \"^0x[a-fA-F0-9]{40}$\""),
+            "{message}"
+        );
+        assert_eq!(data["body"]["order_by"], "most_active");
+        assert!(
+            validate_world_list_query(&pairs(&[("names", "a"), ("order_by", "user_visits")]))
+                .is_ok()
+        );
+
+        assert!(
+            validate_map_query(&pairs(&[("positions", "0,0"), ("positions", "1,1")]), false)
+                .is_ok()
+        );
+        assert!(validate_map_query(&pairs(&[("positions", "x")]), false).is_err());
+        assert!(validate_map_query(&pairs(&[("creator_address", "nope")]), true).is_err());
+        assert!(
+            validate_map_query(
+                &pairs(&[("creator_address", "nope"), ("order_by", "most_active")]),
+                true
+            )
+            .is_ok(),
+            "the most-active handler never reads creator_address"
+        );
+        assert!(
+            validate_map_query(
+                &pairs(&[("names", "metadynelabs.dcl.eth"), ("positions", "0,0")]),
+                true
+            )
+            .is_ok()
+        );
+
+        assert!(validate_place_id("3ca25728-5b41-48f6-8e24-5cb0e3f2bb5d").is_ok());
+        let (status, message, data) = line(validate_place_id("not-a-uuid").unwrap_err());
+        assert_eq!(status, 400);
+        assert_eq!(
+            message,
+            "Error validating input:\n- place_id must match format \"uuid\" {\"format\":\"uuid\"}"
+        );
+        assert_eq!(data["body"], json!({"place_id": "not-a-uuid"}));
+    }
+
+    /// `POST /api/places` caps at 100 with a 400, `POST /api/places/status`
+    /// with upstream's 404 (`getPlaceStatusListById.ts:24-29`).
+    #[test]
+    fn batch_ids_follow_upstream_limits_and_statuses() {
+        let ids: Vec<Value> = (0..101).map(|i| json!(i.to_string())).collect();
+        assert_eq!(
+            ids_body(Value::Array(ids.clone()), 400)
+                .unwrap_err()
+                .status(),
+            400
+        );
+        assert_eq!(ids_body(Value::Array(ids), 404).unwrap_err().status(), 404);
+        assert_eq!(
+            ids_body(json!(["a", 7, "b"]), 400).unwrap(),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        let err = ids_body(json!({"ids": []}), 400).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Invalid request body. Expected an array of place IDs."
+        );
+    }
+
+    /// Exercise the same catalog through both APIs, with and without filters.
+    #[tokio::test]
+    async fn newest_destinations_use_creation_time_before_curation_and_pagination() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let newer = uuid::Uuid::new_v4().to_string();
+        let featured = uuid::Uuid::new_v4().to_string();
+        let ranked = uuid::Uuid::new_v4().to_string();
+        let oldest = uuid::Uuid::new_v4().to_string();
+        for (id, base, title, highlighted, year, ranking) in [
+            (&newer, "-140,142", "Amber Hollow", false, 2025, 0),
+            (&featured, "-141,142", "Cobalt Spire", true, 2023, 2000),
+            (&ranked, "-143,142", "Silver Terrace", false, 2024, 5000),
+            (&oldest, "-142,142", "Quiet Orchard", false, 2022, 0),
+        ] {
+            sqlx::query(
+                "INSERT INTO explore.place (id, base_position, title, description, categories, highlighted, deployed_at, raw) \
+                 VALUES ($1, $2, $3, $3 || ' description', '{art,music}', $4, timezone('UTC', now()), $5)",
+            )
+            .bind(id)
+            .bind(base)
+            .bind(title)
+            .bind(highlighted)
+            .bind(json!({
+                "owner": "0x00000000000000000000000000000000000000aa",
+                "positions": [base],
+                "image": "https://cdn.example/thumbnail.png",
+                "created_at": format!("{year}-06-01T00:00:00.000Z"),
+                "ranking": ranking,
+            }))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let world = "orchard.dcl.eth";
+        sqlx::query(
+            "INSERT INTO explore.place_world_local (id, world_name, world, base_position, title, raw, deployed_at)
+             VALUES ($1, $1, true, '0,0', 'Orchard World', $2, timezone('UTC', now()))",
+        )
+        .bind(world)
+        .bind(json!({
+            "owner": "0x00000000000000000000000000000000000000aa",
+            "image": "https://cdn.example/thumbnail.png",
+            "created_at": "2025-01-01T00:00:00.000Z",
+            "ranking": 9000,
+        }))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = Arc::new(crate::ExploreState::new(
+            pool,
+            crate::Settings::for_tests(),
+            None,
+        ));
+        for api in ["api", "v1"] {
+            let path = format!("/{api}/destinations?order_by=created_at");
+            for order in ["", "&order=desc"] {
+                let uri = format!("{path}{order}&limit=2&offset=1");
+                let body = response(state.clone(), &uri).await;
+                assert_eq!(body["total"], 5, "{uri}: {body}");
+                assert_eq!(ids(&body), [world, ranked.as_str()], "{uri}: {body}");
+            }
+            let places = response(state.clone(), &format!("{path}&only_places=true")).await;
+            assert_eq!(
+                ids(&places),
+                [&newer, &ranked, &featured, &oldest].map(String::as_str)
+            );
+            let worlds = response(state.clone(), &format!("{path}&only_worlds=true")).await;
+            assert_eq!(ids(&worlds), [world]);
+            let ascending = response(state.clone(), &format!("{path}&order=asc&limit=1")).await;
+            assert_eq!(ids(&ascending), [featured.as_str()]);
+            // Multiple matching categories still occupy a single page slot.
+            let filtered = response(
+                state.clone(),
+                &format!("{path}&categories=art&categories=music&limit=2&offset=1"),
+            )
+            .await;
+            assert_eq!(filtered["total"], 4);
+            assert_eq!(ids(&filtered), [ranked.as_str(), featured.as_str()]);
+            let subset = json!([ranked, newer, featured]);
+            let selection = if api == "api" {
+                subset
+            } else {
+                json!({"ids": subset})
+            };
+            let selected = post(state.clone(), &format!("{path}&limit=1"), selection).await;
+            assert_eq!(ids(&selected), [newer.as_str()]);
+            assert_eq!(selected["total"], 3);
+        }
+    }
+
+    /// Case-insensitive world ids: upstream reads `WHERE w.id = $1` verbatim
+    /// (`World/model.ts:333`), so `PATCH /api/worlds/FOO.dcl.eth/favorites`
+    /// and the admin PUTs miss a mixed-case id; dcl-one's resolvers fold the
+    /// name on purpose, as a superset. `GET /api/worlds/:id` keeps the
+    /// verbatim rule on top (`get_world`).
+    #[tokio::test]
+    async fn world_resolvers_fold_mixed_case_ids_as_a_documented_superset() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let name = format!("wp10-{}.dcl.eth", uuid::Uuid::new_v4().simple());
+        let mixed = name.to_uppercase();
+        sqlx::query("INSERT INTO explore.place (id, base_position, title, raw) VALUES ($1, '0,0', 'Folded world', $2)")
+            .bind(&name)
+            .bind(json!({"world": true, "world_name": name}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let places = super::super::PlacesComponent::new(pool.clone(), "/content", None);
+        let found = places
+            .find_world_by_id_for(&mixed, None)
+            .await
+            .unwrap()
+            .expect("the interaction routes' lookup folds the id");
+        assert_eq!(found.id, name);
+        assert!(found.is_world_catalogue_row(), "{found:?}");
+        let resolved = super::super::moderation::resolve(
+            &pool,
+            &super::super::moderation::Target::World(&mixed),
+        )
+        .await
+        .unwrap()
+        .expect("the admin routes' resolver folds the id");
+        assert_eq!(resolved.id, name);
+
+        // `World/model.ts:333` reads the worlds table: a world known only
+        // through its scenes takes no write.
+        let scene_only = format!("wp11-{}.dcl.eth", uuid::Uuid::new_v4().simple());
+        sqlx::query("INSERT INTO explore.place (id, base_position, title, raw) VALUES ($1, '1,1', 'A scene of a world without a catalogue row', $2)")
+            .bind(uuid::Uuid::new_v4().to_string())
+            .bind(json!({"world": true, "world_name": scene_only}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let found = places
+            .find_world_by_id_for(&scene_only, None)
+            .await
+            .unwrap();
+        assert!(
+            found.is_some_and(|row| !row.is_world_catalogue_row()),
+            "the lookup finds the scene row, which the write routes refuse"
+        );
+        let resolved = super::super::moderation::resolve(
+            &pool,
+            &super::super::moderation::Target::World(&scene_only),
+        )
+        .await
+        .unwrap();
+        assert!(resolved.is_none(), "{resolved:?}");
     }
 
     fn pairs(kvs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -711,47 +2543,208 @@ mod tests {
     }
 
     #[test]
-    fn with_realms_detail_is_truthy_only() {
-        assert!(with_realms_detail(&pairs(&[(
-            "with_realms_detail",
-            "true"
-        )])));
-        assert!(with_realms_detail(&pairs(&[("with_realms_detail", "1")])));
-        assert!(!with_realms_detail(&pairs(&[(
-            "with_realms_detail",
-            "false"
-        )])));
-        assert!(!with_realms_detail(&pairs(&[("with_realms_detail", "0")])));
-        assert!(!with_realms_detail(&pairs(&[])));
+    fn with_realms_detail_follows_each_oracle() {
+        let p = |v: &str| pairs(&[("with_realms_detail", v)]);
+        assert!(with_realms_detail(&p("true"), false));
+        assert!(
+            !with_realms_detail(&p("1"), false),
+            "the discovery server: `=== 'true'`"
+        );
+        assert!(with_realms_detail(&p("1"), true) && with_realms_detail(&p("True"), true));
+        assert!(!with_realms_detail(&p("false"), true) && !with_realms_detail(&p("0"), true));
+        assert!(!with_realms_detail(&pairs(&[]), true));
     }
 
+    /// A value outside a route's `oneOf` is the
+    /// route default (`Place/model.ts:1150-1156,1319-1325`,
+    /// `World/model.ts:351-355`), never a column another route knows.
     #[test]
-    fn parse_filters_reads_residual_filters() {
-        let f = parse_filters(&pairs(&[
-            ("names", "Foo.dcl.eth"),
-            ("names", "Bar.dcl.eth"),
+    fn order_by_outside_a_routes_enum_falls_back_to_its_default() {
+        for all_places in [false, true] {
+            let order = |value: &str| {
+                map_filters(&pairs(&[("order_by", value)]), all_places)
+                    .0
+                    .order_by
+            };
+            assert_eq!(order("user_visits"), PlaceOrderBy::LikeScore);
+            assert_eq!(order("nope"), PlaceOrderBy::LikeScore);
+            assert_eq!(order("updated_at"), PlaceOrderBy::UpdatedAt);
+            assert_eq!(order("created_at"), PlaceOrderBy::CreatedAt);
+            assert_eq!(order("most_active"), PlaceOrderBy::MostActive);
+            assert_eq!(
+                map_filters(&pairs(&[]), all_places).0.order_by,
+                PlaceOrderBy::LikeScore
+            );
+        }
+        assert_eq!(world_order_by(None), PlaceOrderBy::LikeScore);
+        assert_eq!(
+            world_order_by(Some("most_active")),
+            PlaceOrderBy::MostActive
+        );
+        assert_eq!(world_order_by(Some("like_score")), PlaceOrderBy::LikeScore);
+        assert_eq!(world_order_by(Some("created_at")), PlaceOrderBy::CreatedAt);
+        assert_eq!(world_order_by(Some("updated_at")), PlaceOrderBy::LikeScore);
+        assert_eq!(world_order_by(Some("user_visits")), PlaceOrderBy::LikeScore);
+        // `get-places-handler.ts:10-16`: `/api/places` knows four orders.
+        let list_order = |value: &str| {
+            list_filters(&pairs(&[("order_by", value)]))
+                .unwrap()
+                .order_by
+        };
+        assert_eq!(list_order("user_visits"), PlaceOrderBy::LikeScore);
+        assert_eq!(list_order("most_active"), PlaceOrderBy::MostActive);
+    }
+
+    /// `get-places-handler.ts:12-34` and `query-params.ts:12-41`.
+    #[test]
+    fn the_list_query_reads_like_the_discovery_server() {
+        let f = list_filters(&pairs(&[
+            ("names", "Foo.dcl.eth, Bar.dcl.eth,"),
+            ("names", ""),
             ("sdk", "7"),
             ("creator_address", "0xABC"),
             ("only_highlighted", "true"),
-            ("only_excluded_from_ranking", "1"),
+            ("only_excluded_from_ranking", "true"),
             ("positions", "1,2"),
+            ("categories", "art,poi"),
             ("limit", "500"),
-        ]));
+            ("offset", "2.0"),
+        ]))
+        .unwrap();
         assert_eq!(f.names, vec!["Foo.dcl.eth", "Bar.dcl.eth"]);
+        assert_eq!(f.categories, vec!["art", "poi"]);
         assert_eq!(f.sdk.as_deref(), Some("7"));
         assert_eq!(f.creator_address.as_deref(), Some("0xabc"));
-        assert!(f.only_highlighted);
-        assert!(f.only_excluded_from_ranking);
-        assert_eq!(f.positions, vec!["1,2"]);
-        assert_eq!(f.limit, 100);
-        assert!(f.only_places && !f.only_worlds);
-        assert!(!parse_filters(&pairs(&[])).only_excluded_from_ranking);
+        assert!(f.only_highlighted && f.only_excluded_from_ranking);
+        assert!(!f.only_served_creator);
         assert!(
-            !parse_filters(&pairs(&[("only_excluded_from_ranking", "false")]))
+            list_filters(&pairs(&[("only_served_creator", "true")]))
+                .unwrap()
+                .only_served_creator
+        );
+        assert!(
+            !list_filters(&pairs(&[("only_served_creator", "1")]))
+                .unwrap()
+                .only_served_creator
+        );
+        assert!(f.positions.is_empty(), "names turn positions off");
+        assert_eq!((f.limit, f.offset), (100, 2));
+        // `places-repository/component.ts:65-67`: names and only_highlighted lift `world IS false`.
+        assert!(!f.only_places && f.places_table && !f.only_worlds);
+
+        let default = list_filters(&pairs(&[
+            ("limit", "abc"),
+            ("offset", "-1"),
+            ("search", ""),
+            ("sdk", ""),
+            ("only_highlighted", "1"),
+            ("only_excluded_from_ranking", "1"),
+            ("order", "ASC"),
+        ]))
+        .unwrap();
+        assert_eq!((default.limit, default.offset), (100, 0));
+        assert!(default.search.is_none() && default.sdk.is_none());
+        assert!(!default.only_highlighted && default.only_places && default.order_desc);
+        // gatsby `bool()` for the places-only flag: `1` is true, `yes` is not.
+        assert!(default.only_excluded_from_ranking);
+        assert!(
+            !list_filters(&pairs(&[("only_excluded_from_ranking", "yes")]))
+                .unwrap()
                 .only_excluded_from_ranking
         );
+        assert!(
+            !list_filters(&pairs(&[("order", "asc")]))
+                .unwrap()
+                .order_desc
+        );
+
+        let f = list_filters(&pairs(&[
+            ("positions", "1,2"),
+            ("positions", ""),
+            ("search", "ab"),
+        ]))
+        .unwrap();
+        assert_eq!(f.positions, vec!["1,2"]);
+        assert_eq!(f.search.as_deref(), Some("ab"));
+
+        let many = (0..1001).map(|_| "a").collect::<Vec<_>>().join(",");
+        let err = list_filters(&pairs(&[("categories", &many)])).unwrap_err();
+        assert!(
+            matches!(&err, ApiError::Http { status: 400, message } if message == "Too many categories (max 1000)"),
+            "{err:?}"
+        );
+        let thousand = (0..1000).map(|_| ("positions", "0,0")).collect::<Vec<_>>();
+        assert!(list_filters(&pairs(&thousand)).is_ok());
+        let mut over = thousand;
+        over.push(("positions", "0,0"));
+        assert!(list_filters(&pairs(&over)).is_err());
     }
 
+    /// `intParam` (`query-params.ts:27-32`): JavaScript `Number`, kept when a
+    /// non-negative integer.
+    #[test]
+    fn most_active_pages_the_busiest_rows_first() {
+        let row = |like: f64, users: i32| PlaceRow {
+            like_score: Some(like),
+            user_count: Some(users),
+            ..Default::default()
+        };
+        let set = || vec![row(9.0, 1), row(1.0, 1), row(5.0, 3), row(2.0, 0)];
+        let likes = |rows: &[PlaceRow]| rows.iter().map(|r| r.like_score).collect::<Vec<_>>();
+        let (rows, total) = busiest_first(set(), (0, 10), true, Some(3));
+        assert_eq!(
+            (likes(&rows), total),
+            (vec![Some(5.0), Some(9.0), Some(1.0), Some(2.0)], 4)
+        );
+        let (page, total) = busiest_first(set(), (1, 1), true, Some(3));
+        assert_eq!((page[0].like_score, page.len(), total), (Some(9.0), 1, 4));
+        // `getPlaceMostActiveList.ts:51-56`: three places have players, so
+        // offset 3 still pages the set and offset 4 answers nothing.
+        let (page, total) = busiest_first(set(), (3, 1), true, Some(3));
+        assert_eq!((page[0].like_score, total), (Some(2.0), 4));
+        let (page, total) = busiest_first(set(), (4, 1), true, Some(3));
+        assert_eq!((page.len(), total), (0, 0));
+        // `order=asc`: the emptiest first, the stored order still breaking ties.
+        let (rows, total) = busiest_first(set(), (0, 10), false, Some(3));
+        assert_eq!(
+            (likes(&rows), total),
+            (vec![Some(2.0), Some(9.0), Some(1.0), Some(5.0)], 4)
+        );
+        // A search kept one of the three places with players: page 2 of the
+        // filtered set still pages it, as `offset` is held to `hotScenes.length`.
+        let filtered = || vec![row(5.0, 3), row(2.0, 0), row(1.0, 0)];
+        let (page, total) = busiest_first(filtered(), (2, 1), true, Some(3));
+        assert_eq!((page[0].like_score, page.len(), total), (Some(1.0), 1, 3));
+        // Without a hot count the rows of the set that show players are the
+        // only hot list there is.
+        let (page, total) = busiest_first(filtered(), (2, 1), true, None);
+        assert_eq!((page.len(), total), (0, 0));
+    }
+
+    #[test]
+    fn the_list_numbers_read_like_javascript() {
+        for (raw, want) in [
+            ("10", Some(10)),
+            (" 7 ", Some(7)),
+            ("1.0", Some(1)),
+            ("1e1", Some(10)),
+            ("0x10", Some(16)),
+            ("-0", Some(0)),
+            ("", None),
+            ("abc", None),
+            ("-1", None),
+            ("1.5", None),
+            ("Infinity", None),
+            ("0x", None),
+            ("0x+1", None),
+        ] {
+            assert_eq!(js_uint(raw), want, "{raw:?}");
+        }
+    }
+
+    /// `Category/routes.ts:13-41`: every active category in table order,
+    /// zero counts included (captures `places.get_categories.*`); raw scene
+    /// tags are not categories.
     #[test]
     fn the_category_list_keeps_curated_names_in_order_and_drops_raw_scene_tags() {
         let counts = vec![
@@ -762,32 +2755,51 @@ mod tests {
             ("authoritative-server".to_string(), 7),
             ("parkour".to_string(), 14),
         ];
-        assert_eq!(
-            curated_counts(counts),
-            vec![
-                ("art".to_string(), 889),
-                ("game".to_string(), 509),
-                ("parkour".to_string(), 14)
-            ]
-        );
-        for name in [
-            "poi",
-            "featured",
-            "game",
-            "casino",
-            "social",
-            "music",
-            "art",
-            "fashion",
-            "crypto",
-            "education",
-            "shop",
-            "sports",
-            "business",
-            "parkour",
-        ] {
+        let curated = curated_counts(counts);
+        assert_eq!(curated.len(), CURATED_CATEGORIES.len());
+        let names: Vec<&str> = curated.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, CURATED_CATEGORIES.to_vec());
+        assert_eq!(curated[0], ("poi".to_string(), 0));
+        assert_eq!(curated[2], ("game".to_string(), 509));
+        assert_eq!(curated[6], ("art".to_string(), 889));
+        assert_eq!(curated[13], ("parkour".to_string(), 14));
+        for name in CURATED_CATEGORIES {
             assert!(category_i18n_en(name).is_some(), "{name} must stay listed");
         }
+        let out = CategoryOut {
+            name: "poi".into(),
+            count: 0,
+            i18n: I18n {
+                en: category_i18n_en("poi").map(str::to_string),
+            },
+        };
+        let v = serde_json::to_value(out).unwrap();
+        let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec!["count", "i18n", "name"],
+            "no `active` key (Category/routes.ts:29-38)"
+        );
+    }
+
+    #[test]
+    fn the_map_page_keeps_the_query_order_of_its_keys() {
+        let mut first = super::super::rows::sample_row();
+        first.base_position = "9,9".into();
+        let mut second = super::super::rows::sample_row();
+        second.base_position = "-1,3".into();
+        let page = MapPage {
+            entries: vec![MapEntry::from(&first), MapEntry::from(&second)],
+            total: 2,
+        };
+        let text = serde_json::to_string(&page).unwrap();
+        assert!(
+            text.starts_with("{\"ok\":true,\"data\":{\"9,9\":"),
+            "{text}"
+        );
+        assert!(text.find("\"9,9\"").unwrap() < text.find("\"-1,3\"").unwrap());
+        assert!(text.ends_with(",\"total\":2}"), "{text}");
     }
 
     #[test]
@@ -897,27 +2909,31 @@ mod tests {
         let prefixed = Router::new().nest("/places", local.clone());
         let owner = PrivateKeySigner::random();
         let user = format!("{:#x}", owner.address());
+        // a catalogue world is keyed by its lowercased name
         for (id, position, world) in [
             ("favorite-native", "23,24", false),
             ("favorite-other", "25,26", false),
-            ("favorite-world", "27,28", true),
+            ("favorite-world.dcl.eth", "27,28", true),
         ] {
             let name = world.then_some("favorite-world.dcl.eth");
             sqlx::query("INSERT INTO explore.place (id,base_position,title,highlighted,raw) VALUES ($1,$2,$1,true,$3)")
                 .bind(id).bind(position).bind(serde_json::json!({"image":"https://native.example/cover.png","owner":user,"positions":[position],"world":world,"world_name":name}))
                 .execute(&pool).await.unwrap();
         }
-        sqlx::query("INSERT INTO explore.user_favorites (\"user\",entity_id) VALUES ($1,'favorite-native'),($1,'favorite-world'),('0xother','favorite-other')")
+        sqlx::query("INSERT INTO explore.user_favorites (\"user\",entity_id) VALUES ($1,'favorite-native'),($1,'favorite-world.dcl.eth'),('0xother','favorite-other')")
             .bind(&user).execute(&pool).await.unwrap();
         let timestamp = chrono::Utc::now().timestamp_millis().to_string();
         for (endpoint, expected_ids) in [
             (
                 "api/destinations",
-                vec!["favorite-native", "favorite-world"],
+                vec!["favorite-native", "favorite-world.dcl.eth"],
             ),
-            ("v1/destinations", vec!["favorite-native", "favorite-world"]),
+            (
+                "v1/destinations",
+                vec!["favorite-native", "favorite-world.dcl.eth"],
+            ),
             ("api/places", vec!["favorite-native"]),
-            ("api/worlds", vec!["favorite-world"]),
+            ("api/worlds", vec!["favorite-world.dcl.eth"]),
         ] {
             let signed_path = format!("/places/{endpoint}");
             let gateway_uri = format!("{signed_path}?only_favorites=true");

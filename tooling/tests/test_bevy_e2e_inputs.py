@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +16,7 @@ SHA_PR = 'a' * 40
 SHA_MAIN = 'b' * 40
 SHA_OLD = 'c' * 40
 SHA_NEW = 'd' * 40
+SHA_SUITE = 'e' * 40
 
 
 def run(run_id, sha, event, branch='main', status='completed', conclusion='success'):
@@ -58,6 +60,7 @@ class ResolveTests(unittest.TestCase):
             f'repos/{REPO}/actions/runs/31/artifacts': artifacts('other'),
             f'repos/{REPO}/actions/runs/32/artifacts': artifacts(f'bevy-explorer-web-{SHA_NEW}', 'other', expired=(f'bevy-explorer-web-{SHA_NEW}',)),
             f'repos/{REPO}/actions/workflows/bevy-explorer-ci.yml/runs?head_sha={SHA_NEW}&status=success': {'workflow_runs': [run(32, SHA_NEW, 'pull_request')]},
+            f'repos/{REPO}/actions/workflows/bevy-explorer-ci.yml/runs?head_sha={SHA_SUITE}&status=success': {'workflow_runs': [run(31, SHA_SUITE, 'pull_request')]},
             f'repos/{REPO}/actions/runs/20/artifacts': artifacts(f'bevy-explorer-web-{SHA_MAIN}'),
             f'repos/{REPO}/actions/runs/10/artifacts': artifacts(f'bevy-explorer-web-{SHA_OLD}'),
             f'repos/{REPO}/actions/workflows/bevy-explorer-ci.yml/runs?branch=main': self.main_runs,
@@ -66,7 +69,7 @@ class ResolveTests(unittest.TestCase):
             f'repos/{REPO}/pulls/194/files': [{'filename': 'services/catalyst/src/main.rs'}, {'filename': 'apps/bevy-explorer/e2e/specs/chat.test.ts'}],
             f'repos/{REPO}/pulls/195/files': [{'filename': 'services/catalyst/src/main.rs'}, {'filename': 'apps/sites/package.json'}],
         })
-        inputs.bench.api = self.api
+        inputs.api = self.api
         self.waits = []
         self.deleted = []
         inputs.api_delete = self.deleted.append
@@ -79,11 +82,6 @@ class ResolveTests(unittest.TestCase):
                 raise result
             return result
         return wait_
-
-    def workflow_run(self, run_id, sha, event, pulls=(), repo=REPO, conclusion='success', branch='main'):
-        return {'workflow_run': {'id': run_id, 'event': event, 'conclusion': conclusion, 'head_sha': sha,
-                                 'head_branch': branch, 'head_repository': {'full_name': repo},
-                                 'pull_requests': [{'number': number} for number in pulls]}}
 
     # --- pull requests, from their own event ---
 
@@ -171,52 +169,59 @@ class ResolveTests(unittest.TestCase):
                   {'workflow_runs': [run(30, SHA_PR, 'pull_request', status='in_progress', conclusion=None)]},
                   {'workflow_runs': [run(30, SHA_PR, 'pull_request', status='in_progress', conclusion=None)]},
                   {'workflow_runs': [run(30, SHA_PR, 'pull_request')]}]
-        inputs.bench.api = lambda path, raw=False: states.pop(0)
+        inputs.api = lambda path: states.pop(0)
         clock = iter(range(0, 10_000, 30))
         slept = []
         found = inputs.wait_for_ci(REPO, SHA_PR, 600, poll_seconds=30, sleep=slept.append, clock=lambda: next(clock))
         self.assertEqual(found['id'], 30)
-        self.assertEqual(slept, [30, 30, 30])
+        self.assertEqual(slept, [2, 4, 8])
 
     def test_wait_for_ci_gives_up_on_a_commit_that_started_no_run(self):
-        inputs.bench.api = lambda path, raw=False: {'workflow_runs': [run(40, SHA_PR, 'pull_request', branch='x') | {'head_sha': SHA_NEW}]}
+        inputs.api = lambda path: {'workflow_runs': [run(40, SHA_PR, 'pull_request', branch='x') | {'head_sha': SHA_NEW}]}
         clock = iter(range(0, 10_000, 60))
         self.assertIsNone(inputs.wait_for_ci(REPO, SHA_PR, 600, sleep=lambda _: None, clock=lambda: next(clock)))
 
     def test_wait_for_ci_raises_past_the_wait_for_a_run_still_going(self):
-        inputs.bench.api = lambda path, raw=False: {'workflow_runs': [run(30, SHA_PR, 'pull_request', status='in_progress', conclusion=None)]}
+        inputs.api = lambda path: {'workflow_runs': [run(30, SHA_PR, 'pull_request', status='in_progress', conclusion=None)]}
         clock = iter(range(0, 10_000, 100))
         with self.assertRaises(inputs.StillRunning) as caught:
             inputs.wait_for_ci(REPO, SHA_PR, 300, sleep=lambda _: None, clock=lambda: next(clock))
         self.assertEqual(caught.exception.args[0], 30)
 
-    # --- main, nightly, by hand ---
+    # --- other events ---
 
-    def test_a_main_push_run_tests_its_own_and_skips_without_one(self):
-        result = inputs.resolve('workflow_run', self.workflow_run(20, SHA_MAIN, 'push'), REPO)
-        self.assertEqual((result['run'], result['pr'], result['web_run_id']), (True, '', '20'))
-        result = inputs.resolve('workflow_run', self.workflow_run(31, SHA_MAIN, 'push'), REPO)
-        self.assertEqual(result['run'], False)
-        self.assertIn('built no web app', result['reason'])
+    def test_events_the_workflow_does_not_list_start_nothing(self):
+        for name in ('workflow_run', 'issue_comment'):
+            with self.subTest(event=name):
+                self.assertEqual(inputs.resolve(name, {}, REPO)['run'], False)
 
-    def test_a_pull_requests_ci_run_is_skipped_as_a_workflow_run(self):
-        result = inputs.resolve('workflow_run', self.workflow_run(30, SHA_PR, 'pull_request', pulls=(194,)), REPO)
-        self.assertEqual(result['run'], False)
-        self.assertIn('its own event', result['reason'])
-        self.assertEqual(self.api.calls, [])
-
-    def test_other_runs_are_skipped(self):
-        for event in (self.workflow_run(30, SHA_PR, 'push', repo='someone/fork'),
-                      self.workflow_run(30, SHA_MAIN, 'push', conclusion='failure'),
-                      self.workflow_run(30, SHA_PR, 'push', branch='feature'),
-                      self.workflow_run(30, SHA_PR, 'workflow_dispatch')):
-            with self.subTest(event=event['workflow_run']):
-                self.assertEqual(inputs.resolve('workflow_run', event, REPO)['run'], False)
-        self.assertEqual(inputs.resolve('issue_comment', {}, REPO)['run'], False)
+    # --- nightly, by hand ---
 
     def test_the_schedule_takes_mains_newest(self):
         result = inputs.resolve('schedule', {}, REPO)
         self.assertEqual((result['run'], result['sha'], result['web_run_id'], result['pr']), (True, SHA_MAIN, '20', ''))
+
+    def test_schedule_finds_an_older_main_push_when_the_newest_lacks_one_unexpired_web_build(self):
+        main_web = f'bevy-explorer-web-{SHA_MAIN}'
+        lookup = f'repos/{REPO}/actions/runs/20/artifacts'
+        for listing in (artifacts(main_web, expired=(main_web,)), artifacts(main_web, f'bevy-explorer-web-{SHA_NEW}')):
+            with self.subTest(listing=listing):
+                self.api.responses[lookup] = listing
+                result = inputs.resolve('schedule', {}, REPO)
+                self.assertEqual((result['sha'], result['web_run_id']), (SHA_OLD, '10'))
+        self.api.responses[lookup] = {'total_count': 101, 'artifacts': []}
+        with self.assertRaisesRegex(ValueError, 'more artifacts than one page'):
+            inputs.resolve('schedule', {}, REPO)
+
+    def test_the_main_build_search_uses_successful_same_repository_main_pushes(self):
+        for invalid in ({'event': 'pull_request'}, {'path': 'other.yml'}, {'head_branch': 'topic'},
+                        {'head_repository': {'full_name': 'another/repo'}}, {'head_sha': 'short'},
+                        {'status': 'in_progress'}, {'conclusion': 'failure'}):
+            with self.subTest(invalid=invalid):
+                self.main_runs['workflow_runs'][0] = run(20, SHA_MAIN, 'push') | invalid
+                result = inputs.resolve('schedule', {}, REPO)
+                self.assertEqual((result['sha'], result['web_run_id']), (SHA_OLD, '10'))
+        self.assertFalse(any('/runs/20/artifacts' in call for call in self.api.calls))
 
     def test_a_manual_run_takes_the_named_commit(self):
         result = inputs.resolve('workflow_dispatch', {'inputs': {'sha': SHA_OLD}}, REPO)
@@ -227,6 +232,12 @@ class ResolveTests(unittest.TestCase):
         result = inputs.resolve('workflow_dispatch', {'inputs': {'sha': ''}}, REPO)
         self.assertEqual(result['sha'], SHA_MAIN)
 
+    def test_a_manual_run_of_a_commit_without_a_web_app_takes_mains_newest(self):
+        result = inputs.resolve('workflow_dispatch', {'inputs': {'sha': SHA_SUITE}}, REPO)
+        self.assertEqual((result['run'], result['sha'], result['web_artifact'], result['web_run_id'], result['pr']),
+                         (True, SHA_SUITE, f'bevy-explorer-web-{SHA_MAIN}', '20', ''))
+        self.assertIn('built no web app', result['reason'])
+
     # --- the files and the summary ---
 
     def test_changes_suite_reads_every_page_of_files(self):
@@ -234,7 +245,7 @@ class ResolveTests(unittest.TestCase):
             f'repos/{REPO}/pulls/7/files?per_page=100&page=1': [{'filename': f'services/catalyst/src/{index}.rs'} for index in range(100)],
             f'repos/{REPO}/pulls/7/files?per_page=100&page=2': [{'filename': 'tooling/bevy-e2e-report.py'}],
         }
-        inputs.bench.api = lambda path, raw=False: pages[path]
+        inputs.api = lambda path: pages[path]
         self.assertEqual(inputs.changes_suite(REPO, 7), True)
         pages[f'repos/{REPO}/pulls/7/files?per_page=100&page=2'] = [{'filename': 'tooling/bevy-ci.py'}]
         self.assertEqual(inputs.changes_suite(REPO, 7), False)
@@ -266,6 +277,20 @@ class ResolveTests(unittest.TestCase):
                 for key in ('GITHUB_EVENT_PATH', 'GH_REPO', 'GITHUB_OUTPUT'):
                     del os.environ[key]
             self.assertEqual(output_path.read_text(encoding='utf-8'), 'changed=true\n')
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_the_scenarios_checkout_holds_the_suite_and_the_web_driver_it_loads(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / '.github/workflows/bevy-explorer-e2e.yml').read_text(encoding='utf-8')
+        scenarios = workflow.split('\n  scenarios:\n', 1)[1].split('\n  comment:\n', 1)[0]
+        sparse = re.search(r'sparse-checkout: \|\n((?: {12}\S.*\n)+)', scenarios).group(1).split()
+        paths = (root / 'apps/bevy-explorer/e2e/driver/paths.ts').read_text(encoding='utf-8')
+        driver = re.search(r'WEB_DRIVER = path\.join\(REPO_ROOT, ([^)]*)\)', paths).group(1)
+        for needed in ('apps/bevy-explorer/e2e', '/'.join(re.findall(r"'([^']+)'", driver)[:-1])):
+            self.assertIn(needed, sparse)
+        for entry in sparse:
+            self.assertTrue((root / entry).is_dir(), entry)
 
 
 if __name__ == '__main__':

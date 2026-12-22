@@ -8,7 +8,6 @@ use super::{
         server_ready_message,
     },
     service_module_definition::{ProcedureContext, ProcedureDefinition, ServiceModuleDefinition},
-    stream_protocol::StreamProtocol,
     transport::{Transport, TransportError, TransportMessage},
 };
 use prost::{Message, alloc::vec::Vec};
@@ -86,9 +85,9 @@ type PortID = u32;
 type TransportEvent<T, M> = (T, M);
 
 enum ServerEvents<T: Transport + ?Sized> {
-    AttachTransport(Arc<T>),
-    NewTransport(TransportID, Arc<T>),
-    CloseTransport(TransportID),
+    Attach(Arc<T>),
+    New(TransportID, Arc<T>),
+    Close(TransportID),
 }
 
 enum TransportNotification<T: Transport + ?Sized> {
@@ -104,11 +103,7 @@ impl<T: Transport + ?Sized> ServerEventsSender<T> {
     /// `RpcServer::attach_transport` from another thread or background task, e.g. a listener
     /// accepting external connections.
     pub fn send_attach_transport(&self, transport: Arc<T>) -> ServerResult<()> {
-        if self
-            .0
-            .send(ServerEvents::AttachTransport(transport))
-            .is_err()
-        {
+        if self.0.send(ServerEvents::Attach(transport)).is_err() {
             return Err(ServerResultError::Internal(
                 ServerInternalError::UnableToNofifyServer,
             ));
@@ -117,11 +112,7 @@ impl<T: Transport + ?Sized> ServerEventsSender<T> {
     }
 
     fn send_new_transport(&self, id: TransportID, transport: Arc<T>) -> ServerResult<()> {
-        if self
-            .0
-            .send(ServerEvents::NewTransport(id, transport))
-            .is_err()
-        {
+        if self.0.send(ServerEvents::New(id, transport)).is_err() {
             error!("> RpcServer > Error on notifying the new transport {id}");
             return Err(ServerResultError::Internal(
                 ServerInternalError::TransportNotAttached,
@@ -140,14 +131,14 @@ impl<T: Transport + ?Sized> Clone for ServerEventsSender<T> {
 /// A new server needs a transport attached and a port-creation handler set before it can
 /// serve anything.
 pub struct RpcServer<Context, T: Transport + ?Sized> {
-    transports: HashMap<TransportID, Arc<T>>,
+    // Stream numbers are chosen independently by each client.
+    transports: HashMap<TransportID, (Arc<T>, Arc<ServerMessagesHandler>)>,
     port_creation_handler: Option<Box<PortHandlerFn<Context>>>,
     on_transport_closes_handler: Option<Box<OnTransportClosesHandler<T>>>,
     on_transport_connected_handler: Option<Box<OnTransportConnected<T>>>,
     ports: HashMap<PortID, RpcServerPort<Context>>,
     ports_by_transport_id: HashMap<TransportID, Vec<PortID>>,
     context: Arc<Context>,
-    messages_handler: Arc<ServerMessagesHandler>,
     server_events_sender: ServerEventsSender<T>,
     /// An `Option` so it can be taken and moved into the background task.
     server_events_receiver: Option<UnboundedReceiver<ServerEvents<T>>>,
@@ -165,7 +156,6 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
             ports: HashMap::new(),
             ports_by_transport_id: HashMap::new(),
             context: Arc::new(ctx),
-            messages_handler: Arc::new(ServerMessagesHandler::new()),
             next_transport_id: 1,
             next_port_id: 1,
             server_events_sender: ServerEventsSender(channel.0),
@@ -198,7 +188,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
             error!(
                 "> RpcServer > new_transport_attached > Error while sending server ready message: {error:?}"
             );
-            let _ = events.0.send(ServerEvents::CloseTransport(id));
+            let _ = events.0.send(ServerEvents::Close(id));
             if !matches!(error, TransportError::Closed) {
                 transport.close().await;
             }
@@ -213,7 +203,8 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
         if let Some(handler) = &self.on_transport_connected_handler {
             handler(transport.clone(), id);
         }
-        self.transports.insert(id, transport);
+        self.transports
+            .insert(id, (transport, Arc::new(ServerMessagesHandler::new())));
     }
 
     /// The server loop never awaits a send: one client whose socket stops admitting bytes
@@ -223,7 +214,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
         self.next_transport_id += 1;
         self.register_transport(id, transport.clone());
         let events = self.server_events_sender.clone();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             if let Err(error) = Self::announce_transport(events, id, transport).await {
                 error!(
                     "> RpcServer > Error on attaching transport to the server in order to receive message from it: {error:?}"
@@ -242,22 +233,19 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                     TransportNotification::NewMessage(((transport, transport_id), event)) => {
                         match parse_header(&event) {
                             Some((message_type, message_number)) => {
-                                match self
-                                    .handle_message(
-                                        transport_id,
-                                        event,
-                                        message_type,
-                                        message_number,
-                                    )
-                                    .await
-                                {
+                                match self.handle_message(
+                                    transport_id,
+                                    event,
+                                    message_type,
+                                    message_number,
+                                ) {
                                     Ok(_) => debug!("> RpcServer > Transport message handled!"),
                                     Err(server_error) => match server_error {
                                         ServerResultError::External(server_external_error) => {
                                             error!(
                                                 "> RpcServer > Server External Error {server_external_error:?}"
                                             );
-                                            tokio::spawn(async move {
+                                            crate::task::spawn(async move {
                                                 let mut remote_error: RemoteError =
                                                     server_external_error.into();
                                                 fill_remote_error(
@@ -295,7 +283,8 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                         self.new_transport_attached(transport);
                     }
                     TransportNotification::CloseTransport(id) => {
-                        if let Some(transport) = self.transports.remove(&id) {
+                        if let Some((transport, messages)) = self.transports.remove(&id) {
+                            messages.disconnect();
                             if let Some(on_close_handler) = &self.on_transport_closes_handler {
                                 on_close_handler(transport, id);
                             }
@@ -330,12 +319,12 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
             )
         };
 
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             while let Some(event) = events_receiver.recv().await {
                 match event {
-                    ServerEvents::NewTransport(id, transport) => {
+                    ServerEvents::New(id, transport) => {
                         let tx_cloned = transports_notifier.clone();
-                        tokio::spawn(async move {
+                        crate::task::spawn(async move {
                             loop {
                                 match transport.receive().await {
                                     Ok(event) => {
@@ -354,18 +343,10 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                                     }
                                     Err(error) => {
                                         if matches!(error, TransportError::Closed) {
-                                            error!(
-                                                "> From a Transport > Transport is already closed. Breaking..."
-                                            );
-                                            if tx_cloned
-                                                .send(TransportNotification::CloseTransport(id))
-                                                .is_err()
-                                            {
-                                                error!(
-                                                    "> From a Transport > Error while sending new message from transport to server via notifier"
-                                                );
-                                                break;
-                                            }
+                                            debug!(transport_id = id, "RPC transport closed");
+                                            // The server loop may have already stopped at shutdown.
+                                            let _ = tx_cloned
+                                                .send(TransportNotification::CloseTransport(id));
                                             break;
                                         }
                                         error!("> From a Transport > Error on receiving {error:?}");
@@ -374,10 +355,10 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                             }
                         });
                     }
-                    ServerEvents::CloseTransport(id) => {
+                    ServerEvents::Close(id) => {
                         let _ = transports_notifier.send(TransportNotification::CloseTransport(id));
                     }
-                    ServerEvents::AttachTransport(transport) => {
+                    ServerEvents::Attach(transport) => {
                         if transports_notifier
                             .send(TransportNotification::MustAttachTransport(transport))
                             .is_err()
@@ -416,9 +397,10 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
         self.on_transport_connected_handler = Some(Box::new(handler));
     }
 
-    async fn handle_request(
+    fn handle_request(
         &self,
         transport: Arc<T>,
+        messages: Arc<ServerMessagesHandler>,
         transport_id: TransportID,
         message_number: u32,
         payload: Vec<u8>,
@@ -428,7 +410,6 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
 
         match self.ports.get(&request.port_id) {
             Some(port) => {
-                let transport_cloned = transport.clone();
                 let procedure_handler = port.get_procedure(request.procedure_id)?;
                 let procedure_ctx = ProcedureContext {
                     server_context: self.context.clone(),
@@ -437,88 +418,35 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
 
                 match procedure_handler {
                     ProcedureDefinition::Unary(procedure_handler) => {
-                        self.messages_handler.process_unary_request(
-                            transport_cloned,
+                        messages.process_unary_request(
+                            transport,
                             message_number,
                             procedure_handler(request.payload, procedure_ctx),
                         );
                     }
-                    ProcedureDefinition::ServerStreams(procedure_handler) => self
-                        .messages_handler
-                        .clone()
+                    ProcedureDefinition::ServerStreams(procedure_handler) => messages
                         .process_server_streams_request(
-                            transport_cloned,
+                            transport,
                             message_number,
                             request.port_id,
                             procedure_handler(request.payload, procedure_ctx),
                         ),
-                    ProcedureDefinition::ClientStreams(procedure_handler) => {
-                        let client_stream_id = request.client_stream;
-                        let stream_protocol = StreamProtocol::new(
-                            transport.clone(),
+                    ProcedureDefinition::ClientStreams(procedure_handler) => messages
+                        .process_client_streams_request(
+                            transport,
+                            message_number,
                             request.port_id,
                             request.client_stream,
-                        );
-                        let msg_handler = self.messages_handler.clone();
-                        // The open acknowledgement is a send, so it leaves the server loop.
-                        tokio::spawn(async move {
-                            let unregister = msg_handler.clone();
-                            match stream_protocol
-                                .start_processing(move || async move {
-                                    unregister.unregister_listener(client_stream_id).await
-                                })
-                                .await
-                            {
-                                Ok(listener) => msg_handler.process_client_streams_request(
-                                    transport_cloned,
-                                    message_number,
-                                    client_stream_id,
-                                    procedure_handler(
-                                        stream_protocol.to_generator(Some),
-                                        procedure_ctx,
-                                    ),
-                                    listener,
-                                ),
-                                Err(error) => error!(
-                                    "> RpcServer > Error on acknowledging a client stream: {error:?}"
-                                ),
-                            }
-                        });
-                    }
-                    ProcedureDefinition::BiStreams(procedure_handler) => {
-                        let client_stream_id = request.client_stream;
-                        let port_id = request.port_id;
-                        let stream_protocol = StreamProtocol::new(
-                            transport.clone(),
+                            move |input| procedure_handler(input, procedure_ctx),
+                        ),
+                    ProcedureDefinition::BiStreams(procedure_handler) => messages
+                        .process_bidir_streams_request(
+                            transport,
+                            message_number,
                             request.port_id,
                             request.client_stream,
-                        );
-                        let msg_handler = self.messages_handler.clone();
-                        tokio::spawn(async move {
-                            let unregister = msg_handler.clone();
-                            match stream_protocol
-                                .start_processing(move || async move {
-                                    unregister.unregister_listener(client_stream_id).await
-                                })
-                                .await
-                            {
-                                Ok(listener) => msg_handler.process_bidir_streams_request(
-                                    transport_cloned,
-                                    message_number,
-                                    port_id,
-                                    client_stream_id,
-                                    listener,
-                                    procedure_handler(
-                                        stream_protocol.to_generator(Some),
-                                        procedure_ctx,
-                                    ),
-                                ),
-                                Err(error) => error!(
-                                    "> RpcServer > Error on acknowledging a bidirectional stream: {error:?}"
-                                ),
-                            }
-                        });
-                    }
+                            move |input| procedure_handler(input, procedure_ctx),
+                        ),
                 }
 
                 Ok(())
@@ -616,14 +544,14 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
         Ok(())
     }
 
-    async fn handle_message(
+    fn handle_message(
         &mut self,
         transport_id: TransportID,
         payload: Vec<u8>,
         message_type: RpcMessageTypes,
         message_number: u32,
     ) -> ServerResult<()> {
-        let transport = self
+        let (transport, messages) = self
             .transports
             .get(&transport_id)
             .ok_or(ServerResultError::Internal(
@@ -632,8 +560,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
             .clone();
         match message_type {
             RpcMessageTypes::Request => {
-                self.handle_request(transport, transport_id, message_number, payload)
-                    .await?
+                self.handle_request(transport, messages, transport_id, message_number, payload)?
             }
             RpcMessageTypes::RequestModule => {
                 self.handle_request_module(transport, message_number, payload)?
@@ -642,15 +569,12 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                 self.handle_create_port(transport, transport_id, message_number, payload)?
             }
             RpcMessageTypes::DestroyPort => self.handle_destroy_port(payload)?,
-            RpcMessageTypes::StreamAck => self
-                .messages_handler
+            RpcMessageTypes::StreamAck => messages
                 .streams_handler
-                .clone()
                 .message_acknowledged_by_peer(message_number, payload),
-            RpcMessageTypes::StreamMessage => self
-                .messages_handler
-                .clone()
-                .notify_new_client_stream(message_number, payload),
+            RpcMessageTypes::StreamMessage => {
+                messages.notify_new_client_stream(transport, message_number, payload)
+            }
             _ => {
                 debug!("Unknown message");
             }
@@ -663,7 +587,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
 /// Sends a reply off the server loop, like a unary response: a socket that stops admitting
 /// bytes stalls only its own replies.
 fn spawn_reply<T: Transport + ?Sized + 'static>(transport: Arc<T>, reply: Vec<u8>) {
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         if let Err(error) = transport.send(reply).await {
             error!("> RpcServer > Error on sending a port or module reply: {error:?}");
         }

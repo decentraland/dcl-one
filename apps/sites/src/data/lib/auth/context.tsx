@@ -7,10 +7,12 @@ import {
   getIdentity,
   getServerSnapshot,
   hostOwnsSession,
+  setBrowserWalletIdentity,
   setIdentity,
   subscribe,
 } from "./session";
 import type { SignedRequest } from "./signer";
+import { forgetSignIn, recordSignIn } from "./signin-kind";
 import {
   clearThirdwebSession,
   setThirdwebSession,
@@ -19,7 +21,8 @@ import { hasThirdwebClientId } from "./thirdweb/config";
 import type { ThirdwebAuthResult } from "./thirdweb/api";
 import type { WalletConnectSession } from "./walletconnect";
 import type { AuthIdentity, SignedFetchMetadata } from "./types";
-import { detectWallets, hasWallet, selectWallet, type DetectedWallet } from "./wallet";
+import { detectWallets, hasWallet, selectedWalletRdns, selectWallet, type DetectedWallet } from "./wallet";
+import { beginSignOut, postAuthCallback } from "./session-change";
 
 async function identityFromInApp(
   auth: Pick<ThirdwebAuthResult, "token" | "walletAddress">,
@@ -32,6 +35,7 @@ async function identityFromInApp(
   const signer = makeInAppSigner(auth);
   const next = await createIdentityWith(signer.address, signer.personalSign, opts);
   setThirdwebSession({ token: signer.token, address: signer.address });
+  recordSignIn(next.signer, "managed");
   return next;
 }
 
@@ -103,8 +107,9 @@ export function useAuth(): UseAuth {
       try {
         if (opts?.walletRdns) selectWallet(opts.walletRdns);
         const { createIdentity } = await import("./identity");
+        const walletRdns = selectedWalletRdns();
         const next = await createIdentity(opts);
-        setIdentity(next);
+        setBrowserWalletIdentity(next, walletRdns);
         return next;
       } catch (err) {
         setError((err as Error)?.message ?? "Failed to connect wallet.");
@@ -211,12 +216,11 @@ export function useAuth(): UseAuth {
     // Magic keeps its own session for the account; sign-out ends it too (magic-session.ts).
     const magicEnded = import("./magic-session").then(({ endMagicSession }) => endMagicSession()).catch(() => {});
     clearStored();
-    void fetch("/auth/callback", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ signout: true }),
-      keepalive: true,
-    }).catch(() => {});
+    forgetSignIn();
+    // Page views leave the account out at once; the post clears the verified-wallet cookie and then
+    // reloads root's data, without the visitor waiting on it.
+    beginSignOut();
+    void postAuthCallback({ signout: true }, { keepalive: true, revalidate: true });
     // A caller about to leave the page (switching accounts) waits for Magic, but never long.
     await Promise.race([magicEnded, new Promise<void>((resolve) => setTimeout(resolve, MAGIC_LOGOUT_WAIT_MS))]);
   }, []);

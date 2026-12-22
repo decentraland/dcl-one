@@ -1,6 +1,6 @@
 //! Html media on the web: the page owns the `<video>` elements (the engine runs on a worker,
 //! which has no DOM) and plays the engine's av sources in them ([`host`]). The engine drives
-//! them with the [`AVCommand`]s and [`VideoData`] native's uuav player takes and reports
+//! them with the [`AVCommand`]s and [`VideoData`] native's ffmpeg thread takes and reports
 //! ([`spawn_av`]); commands go engine → page and state comes back over `futures_channel`
 //! (lock-free: the page must never block). Decoded frames never touch the engine: the page
 //! transfers each `VideoFrame` straight to the render worker, tagged with the media id, and the
@@ -10,19 +10,21 @@
 pub mod host;
 pub mod plugin;
 
+pub use host::on_page_gesture;
+
+use common::sync::MutexExt;
 use std::sync::{
     Mutex,
     atomic::{AtomicU32, Ordering},
 };
 
 use bevy::prelude::*;
+use common::util::watch_send_if_modified;
 use dcl_component::proto_components::sdk::components::VideoState;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use once_cell::sync::OnceCell;
 
-use crate::{AVCommand, VideoData, VideoInfo};
-
-pub type MediaId = u32;
+use crate::{AVCommand, MediaId, MediaRetryStatus, VideoData, VideoInfo};
 
 /// Engine → page.
 #[derive(Debug)]
@@ -45,6 +47,11 @@ pub enum MediaEvent {
         id: MediaId,
         state: VideoState,
         duration: f64,
+    },
+    /// The source's reopen state changed.
+    Retry {
+        id: MediaId,
+        status: MediaRetryStatus,
     },
     /// A frame was transferred to the render worker.
     Frame {
@@ -95,6 +102,8 @@ struct AvSource {
     id: MediaId,
     commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
     video: tokio::sync::mpsc::Sender<VideoData>,
+    state_sender: tokio::sync::watch::Sender<VideoState>,
+    retry_sender: tokio::sync::watch::Sender<MediaRetryStatus>,
     size: Option<(u32, u32)>,
     duration: f64,
 }
@@ -103,14 +112,18 @@ impl AvSource {
     fn new(
         commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
         video: tokio::sync::mpsc::Sender<VideoData>,
-        image: &Handle<Image>,
+        state_sender: tokio::sync::watch::Sender<VideoState>,
+        retry_sender: tokio::sync::watch::Sender<MediaRetryStatus>,
+        image: Option<&Handle<Image>>,
     ) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        send_target(id, Some(image.id()));
+        send_target(id, image.map(|image| image.id()));
         Self {
             id,
             commands,
             video,
+            state_sender,
+            retry_sender,
             size: None,
             duration: 0.0,
         }
@@ -120,6 +133,10 @@ impl AvSource {
         if self.video.try_send(data).is_err() {
             trace!("media {}: video channel full or closed", self.id);
         }
+    }
+
+    fn send_state(&self, video_state: VideoState) {
+        watch_send_if_modified(&self.state_sender, video_state);
     }
 
     fn send_info(&self) {
@@ -135,22 +152,26 @@ impl AvSource {
 }
 
 /// Plays `url` in a page element whose frames are copied into `image`: the web counterpart of
-/// native's uuav player, driven by `commands` and reporting on `video`. `None` opens a
+/// native's ffmpeg thread, driven by `commands` and reporting on `video`. `None` opens a
 /// placeholder that never plays. Without `has_video` (an audio stream) no frames are read.
+/// Returns the source's reopen state.
 pub fn spawn_av(
     commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
     video: tokio::sync::mpsc::Sender<VideoData>,
+    state_sender: tokio::sync::watch::Sender<VideoState>,
     url: Option<String>,
     has_video: bool,
-    image: &Handle<Image>,
-) {
-    let source = AvSource::new(commands, video, image);
+    image: Option<&Handle<Image>>,
+) -> tokio::sync::watch::Receiver<MediaRetryStatus> {
+    let (retry_sender, retry_receiver) = tokio::sync::watch::channel(MediaRetryStatus::default());
+    let source = AvSource::new(commands, video, state_sender, retry_sender, image);
     send_host(HostCommand::Create {
         id: source.id,
         url,
         has_video,
     });
-    NEW_SOURCES.lock().unwrap().push(source);
+    NEW_SOURCES.lock_ignore_poison().push(source);
+    retry_receiver
 }
 
 /// A page `<video>` element the page registers itself (a livekit track's) under the returned
@@ -159,10 +180,12 @@ pub fn spawn_av(
 pub fn adopt_video(
     commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
     video: tokio::sync::mpsc::Sender<VideoData>,
+    state_sender: tokio::sync::watch::Sender<VideoState>,
     image: &Handle<Image>,
 ) -> MediaId {
-    let source = AvSource::new(commands, video, image);
+    let (retry_sender, _) = tokio::sync::watch::channel(MediaRetryStatus::default());
+    let source = AvSource::new(commands, video, state_sender, retry_sender, Some(image));
     let id = source.id;
-    NEW_SOURCES.lock().unwrap().push(source);
+    NEW_SOURCES.lock_ignore_poison().push(source);
     id
 }

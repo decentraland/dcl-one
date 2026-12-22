@@ -4,11 +4,14 @@
 //! Series carry the `pulse_` prefix, not upstream's `dcl_`; keep every new one on it so a single
 //! exposition never needs two prefixes on one dashboard.
 
-use std::net::SocketAddr;
+mod declarations;
+pub use declarations::FAMILIES;
+
+use std::{net::SocketAddr, time::Duration};
 
 #[cfg(test)]
 use crate::metrics::prometheus_builder;
-use metrics::{counter, gauge, histogram};
+use dcl_metrics::{counter, gauge, histogram};
 
 pub const DEFAULT_METRICS_BIND: &str = "127.0.0.1:5005";
 
@@ -20,7 +23,7 @@ pub(crate) fn render_recorded<T>(f: impl FnOnce() -> T) -> String {
         .expect("prometheus builder")
         .build_recorder();
     let handle = recorder.handle();
-    metrics::with_local_recorder(&recorder, f);
+    dcl_metrics::with_local_recorder(&recorder, f);
     handle.render()
 }
 
@@ -35,8 +38,17 @@ const CONNECTED: &str = "pulse_scene_listener_connected";
 const FORBIDDEN_DROPPED: &str = "pulse_scene_listener_forbidden_messages_dropped_total";
 const VISIBLE_SUBJECTS: &str = "pulse_scene_listener_visible_subjects";
 const PARCELS: &str = "pulse_scene_listener_parcels";
+const AOI_CLIPPED: &str = "pulse_scene_listener_aoi_clipped_total";
 const RESYNC_SEQ_GAP: &str = "pulse_resync_seq_gap";
 const HANDSHAKES: &str = "pulse_handshakes_total";
+const AVATAR_ADMISSIONS: &str = "pulse_avatar_admissions_total";
+pub(crate) const ENET_SOCKET_ERRORS: &str = "pulse_enet_socket_errors_total";
+
+pub(crate) const SIMULATION_TICK_DURATION: &str = "pulse_simulation_tick_duration_seconds";
+pub(crate) const SIMULATION_TICK_DELAY: &str = "pulse_simulation_tick_delay_seconds";
+pub(crate) const SIMULATION_TICK_TIMING_BUCKETS: [f64; 13] = [
+    0.001, 0.0025, 0.005, 0.01, 0.02, 0.04, 0.05, 0.075, 0.1, 0.2, 0.5, 1.0, 5.0,
+];
 
 const CLUSTER_COUNT: &str = "pulse_clusters";
 const CLUSTER_PASSES: &str = "pulse_cluster_passes_total";
@@ -53,13 +65,32 @@ pub fn handshake(protocol: &'static str, outcome: &'static str) {
     counter!(HANDSHAKES, "protocol" => protocol, "outcome" => outcome).increment(1);
 }
 
+pub(crate) fn avatar_admission(outcome: &'static str) {
+    counter!(AVATAR_ADMISSIONS, "outcome" => outcome).increment(1);
+}
+
+/// A send or receive on the ENet UDP socket failed and cost one datagram; the server kept serving.
+/// `operation` is `send` or `receive`; `kind` is the error's `std::io::ErrorKind`, a closed set.
+pub fn enet_socket_error(operation: &'static str, kind: std::io::ErrorKind) {
+    counter!(ENET_SOCKET_ERRORS, "operation" => operation, "kind" => format!("{kind:?}"))
+        .increment(1);
+}
+
 /// Admission refusals count wallet/pass attempts; safety state is never evicted
 /// to make this gauge fall. There are no wallet labels.
 pub fn recovery_capacity(retained: usize, refused: u64) {
-    gauge!("pulse_recovery_wallets").set(retained as f64);
+    gauge!("pulse_recovery_wallets").set(crate::casts::usize_f64(retained));
     if refused > 0 {
         counter!("pulse_recovery_refused_total").increment(refused);
     }
+}
+
+/// Record the delay from the tick's scheduled start and the work done in that tick.
+pub(crate) fn simulation_tick(delay: Duration, duration: Duration, admitted: usize, pending: i64) {
+    histogram!(SIMULATION_TICK_DELAY).record(delay.as_secs_f64());
+    histogram!(SIMULATION_TICK_DURATION).record(duration.as_secs_f64());
+    gauge!("pulse_admitted_connections").set(crate::casts::usize_f64(admitted));
+    gauge!("pulse_pending_auth_connections").set(crate::casts::i64_f64(pending));
 }
 
 pub fn cluster_lookup_requested() {
@@ -68,6 +99,57 @@ pub fn cluster_lookup_requested() {
 
 pub fn cluster_lookup_submitted() {
     counter!(CLUSTER_LOOKUP_REPLIES).increment(1);
+}
+
+/// Expose the statistics member and recovery series before any member.
+pub fn register_statistics_series() {
+    statistics_members(0);
+    for reason in [RECOVERY_BACKLOG, RECOVERY_TRANSFER] {
+        let _ = counter!(STATISTICS_FORCED_RECOVERIES, "reason" => reason);
+    }
+}
+
+const STATISTICS_MEMBERS: &str = "pulse_statistics_members";
+const STATISTICS_MEMBERS_CHANGE_BYTES: &str = "pulse_statistics_members_change_bytes";
+const STATISTICS_CHECKPOINT_BYTES: &str = "pulse_statistics_checkpoint_bytes";
+const STATISTICS_FORCED_RECOVERIES: &str = "pulse_statistics_forced_recoveries_total";
+/// The change backlog passed its bounds, so queued changes were dropped for a snapshot.
+pub(crate) const RECOVERY_BACKLOG: &str = "backlog";
+/// A transfer was interrupted, oversized or sent while the broker link was down, so the next
+/// update is a snapshot.
+pub(crate) const RECOVERY_TRANSFER: &str = "transfer";
+/// Sizes of one encoded statistics update, 256 B to 64 MiB (the transfer cap).
+pub(crate) const STATISTICS_BYTES_BUCKETS: [f64; 10] = [
+    256.0,
+    1024.0,
+    4096.0,
+    16_384.0,
+    65_536.0,
+    262_144.0,
+    1_048_576.0,
+    4_194_304.0,
+    16_777_216.0,
+    67_108_864.0,
+];
+
+/// Native members listed by the latest member pass: wallets online, whatever their realm.
+pub fn statistics_members(members: usize) {
+    gauge!(STATISTICS_MEMBERS).set(crate::casts::usize_f64(members));
+}
+
+/// Encoded size of one `Members` change, per change published.
+pub fn statistics_members_change_bytes(bytes: usize) {
+    histogram!(STATISTICS_MEMBERS_CHANGE_BYTES).record(crate::casts::usize_f64(bytes));
+}
+
+/// Encoded size of one snapshot (the 5 s checkpoint or a recovery), per snapshot published.
+pub fn statistics_checkpoint_bytes(bytes: usize) {
+    histogram!(STATISTICS_CHECKPOINT_BYTES).record(crate::casts::usize_f64(bytes));
+}
+
+/// A complete snapshot was forced out of turn, by `reason` (`backlog` or `transfer`).
+pub fn statistics_forced_recovery(reason: &'static str) {
+    counter!(STATISTICS_FORCED_RECOVERIES, "reason" => reason).increment(1);
 }
 
 const NATS_PUBLISHED: &str = "pulse_nats_published_total";
@@ -87,7 +169,7 @@ pub const CLUSTER_SIZE_BUCKETS: [f64; 13] = [
 
 /// One sample per cluster per pass, so quantiles are computed at query time.
 pub fn cluster_size(size: usize) {
-    histogram!(CLUSTER_SIZE).record(size as f64);
+    histogram!(CLUSTER_SIZE).record(crate::casts::usize_f64(size));
 }
 
 /// The per-pass totals. `pass_duration_us` is a sum paired with `passes` rather than a
@@ -106,9 +188,9 @@ pub fn cluster_pass(
     if reassignments > 0 {
         counter!(CLUSTER_REASSIGNMENTS).increment(reassignments);
     }
-    gauge!(CLUSTER_COUNT).set(count as f64);
-    gauge!(CLUSTER_PEERS).set(peers as f64);
-    gauge!(CLUSTER_SIZE_MAX).set(size_max as f64);
+    gauge!(CLUSTER_COUNT).set(crate::casts::usize_f64(count));
+    gauge!(CLUSTER_PEERS).set(crate::casts::usize_f64(peers));
+    gauge!(CLUSTER_SIZE_MAX).set(crate::casts::usize_f64(size_max));
 }
 
 /// One per publish whose session differs from the one the wallet's retained assignment was
@@ -165,11 +247,15 @@ pub fn scene_listener_forbidden_dropped() {
 }
 
 pub fn scene_listener_visible_subjects(n: usize) {
-    histogram!(VISIBLE_SUBJECTS).record(n as f64);
+    histogram!(VISIBLE_SUBJECTS).record(crate::casts::usize_f64(n));
 }
 
 pub fn scene_listener_parcels(n: usize) {
-    histogram!(PARCELS).record(n as f64);
+    histogram!(PARCELS).record(crate::casts::usize_f64(n));
+}
+
+pub fn scene_listener_aoi_clipped() {
+    counter!(AOI_CLIPPED).increment(1);
 }
 
 /// Tracks upstream Pulse `PulseMetrics.Simulation.RESYNC_SEQ_GAP_BUCKETS`; move it only in
@@ -211,6 +297,19 @@ mod tests {
             rendered.contains("pulse_nats_connected 0"),
             "the alert must arm from process start: `{rendered}`"
         );
+    }
+
+    #[test]
+    fn simulation_tick_observations_export_timing_histograms_and_connection_gauges() {
+        let rendered = render_recorded(|| {
+            simulation_tick(Duration::from_millis(10), Duration::from_millis(20), 3, 2)
+        });
+        assert!(rendered.contains("# TYPE pulse_simulation_tick_delay_seconds histogram"));
+        assert!(rendered.contains("pulse_simulation_tick_delay_seconds_sum 0.01"));
+        assert!(rendered.contains("# TYPE pulse_simulation_tick_duration_seconds histogram"));
+        assert!(rendered.contains("pulse_simulation_tick_duration_seconds_sum 0.02"));
+        assert!(rendered.contains("pulse_admitted_connections 3"));
+        assert!(rendered.contains("pulse_pending_auth_connections 2"));
     }
 
     #[test]

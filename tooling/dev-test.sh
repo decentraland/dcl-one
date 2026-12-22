@@ -5,6 +5,8 @@
 # end-to-end suite seeds the development database and reads through the API.
 set -euo pipefail
 export FOUNDATION_DEV_PROFILE=offline
+# The nix shell's prebuilt V8 for catalyst's pin (flake.nix).
+[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"
 suites=("$@")
 [ $# -eq 0 ] && suites=(rust e2e)
 for suite in "${suites[@]}"; do
@@ -18,7 +20,7 @@ foundation-dev wait ${startup[@]+"${startup[@]}"} --timeout "${FOUNDATION_DEV_ST
 eval "$(foundation-dev env)"
 for suite in "${suites[@]}"; do
   case "$suite" in
-    # Each test holds a scratch database with its own pools; the cluster allows 40 connections.
+    # Each test holds a scratch database with its own pools; the cluster allows 400 connections.
     rust)
       test_database_url="${FOUNDATION_DEV_TEST_DATABASE_URL:-}"
       if [ -z "${test_database_url//[[:space:]]/}" ]; then
@@ -32,13 +34,23 @@ for suite in "${suites[@]}"; do
       export CATALYST_TEST_DATABASE_URL="$test_database_url"
       export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
       cd "$FOUNDATION_DEV_ROOT"
+      python3 -m unittest discover -s tooling/tests -p 'test_catalyst_test_resources.py'
       python3 -m unittest discover -s tooling/tests -p 'test_dev_regressions.py'
+      python3 -m unittest discover -s tooling/tests -p 'test_archipelago_fixtures.py'
+      python3 tooling/archipelago-fixtures.py check
       python3 -m unittest discover -s tooling/tests -p 'test_enet_provenance.py'
       python3 library/vendor/rusty_enet/verify.py
       python3 tooling/dev-regressions.py
       cargo check --locked --manifest-path library/vendor/rusty_enet/Cargo.toml --all-features --all-targets
       cargo test --locked --manifest-path library/vendor/rusty_enet/Cargo.toml --lib
-      make -C "$FOUNDATION_DEV_ROOT" catalyst-test ;;
+      broad=0
+      make -C "$FOUNDATION_DEV_ROOT" catalyst-test || broad=$?
+      external=0
+      python3 tooling/dev-regressions.py --archipelago-external || external=$?
+      [ "$external" -eq 0 ] || echo "dev-test: the provisioned Archipelago tests failed with status $external"
+      [ "$external" -eq 0 ] || [ "${GITHUB_ACTIONS:-}" != true ] || echo "::error title=Provisioned Archipelago tests failed::status $external"
+      [ "$broad" -eq 0 ] || exit "$broad"
+      [ "$external" -eq 0 ] || exit "$external" ;;
     e2e) SITES_E2E_NODE_URL="$FOUNDATION_DEV_API_URL" SITES_E2E_PG_URL="$FOUNDATION_DEV_DATABASE_URL" \
          pnpm --dir "$FOUNDATION_DEV_ROOT/apps/sites" test:e2e ;;
     *) echo "unknown suite: $suite (rust|e2e)" >&2; exit 2 ;;

@@ -1,0 +1,94 @@
+.VideosPage .Container {
+  flex-direction: column;
+}
+
+.VideosPage .playlists {
+  display: flex;
+  flex-direction: column;
+  gap: 48px;
+  margin-top: 48px;
+}
+
+.VideosPage .playlist {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.VideosPage .playlist .header {
+  flex: none;
+}
+
+.VideosPage .playlist .header .title {
+  color: var(--dcl-silver);
+  text-transform: uppercase;
+  flex: none;
+}
+
+.VideosPage .playlist .header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+}
+
+.VideosPage .playlist .header .icon {
+  width: 24px;
+  height: 24px;
+  background: no-repeat center/contain url(./images/video-icon.svg);
+}
+
+.VideosPage .playlist .content {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+}
+
+/* Figma learn-video-card: the thumbnail above the title. These videos have no description. */
+.VideosPage .playlist .content .video {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 280px;
+  border-radius: 16px;
+  overflow: hidden;
+  background-color: var(--palette-whiteTransparent-faint);
+  cursor: pointer;
+}
+
+/* Figma's inside stroke: drawn over the content so the thumbnail keeps its full size. */
+.VideosPage .playlist .content .video::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--palette-whiteTransparent-subtle);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.VideosPage .playlist .content .video:hover {
+  background-color: var(--palette-whiteTransparent-soft);
+}
+
+.VideosPage .playlist .content .video:hover::after {
+  border-color: transparent;
+}
+
+.VideosPage .playlist .content .video .thumbnail {
+  display: block;
+  width: 100%;
+  aspect-ratio: 416 / 273;
+  object-fit: cover;
+  border-radius: 16px;
+}
+
+.VideosPage .playlist .content .video .title {
+  padding: 20px;
+  overflow: hidden;
+  color: var(--palette-neutral-softWhite);
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

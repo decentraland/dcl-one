@@ -4,14 +4,18 @@
 
 use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
-use common::structs::{CurrentRealm, NoRenderApp, OutOfWorld, PreviewMode, PrimaryUser, WorldHold};
+use common::structs::{
+    Arrivals, CurrentRealm, NoRenderApp, OutOfWorld, PreviewMode, PrimaryUser, WorldHold,
+};
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
+use input_manager::InputPriorities;
 use ipfs::IpfsResource;
 use wallet::Wallet;
 
 /// `/world_state` and the [`Arrivals`] counter it and the autopilot read. It needs no window, HUD
 /// or input, so the client and the headless client add it alike (the autopilot expects it in the
-/// client). It adds [`ArrivalsPlugin`] itself.
+/// client). The scene runner counts the arrivals
+/// ([`ArrivalsPlugin`](scene_runner::load_timing::ArrivalsPlugin)).
 pub struct WorldStatePlugin;
 
 impl Plugin for WorldStatePlugin {
@@ -37,8 +41,7 @@ impl Plugin for WorldStatePlugin {
                 kind: DebugInputKind::Text,
             });
         }
-        app.add_plugins(ArrivalsPlugin)
-            .add_console_command::<WorldStateCommand, _>(world_state_cmd)
+        app.add_console_command::<WorldStateCommand, _>(world_state_cmd)
             .add_debug_section(DebugSection {
                 title: "World",
                 inputs: &inputs,
@@ -56,36 +59,6 @@ impl Plugin for WorldStatePlugin {
                 actions: &[],
             });
     }
-}
-
-/// The [`Arrivals`] counter alone, for an app without the console (a test of the autopilot).
-pub struct ArrivalsPlugin;
-
-impl Plugin for ArrivalsPlugin {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<Arrivals>()
-            // before `Update`, where `/world_state` and the autopilot read the count
-            .add_systems(PreUpdate, count_arrivals);
-    }
-}
-
-/// How many times the player has come into the world (its `OutOfWorld` removed). Every realm
-/// change and parcel teleport takes it out of world first, so a driver reads this before one and
-/// waits for it to grow: `inWorld` alone is still true for a frame or two after the request. It
-/// also catches a period out of world that began and ended between two samples, which leaves no
-/// trace in a query.
-#[derive(Resource, Default)]
-pub struct Arrivals(pub u64);
-
-fn count_arrivals(
-    mut arrivals: ResMut<Arrivals>,
-    mut released: RemovedComponents<OutOfWorld>,
-    player: Query<(), With<PrimaryUser>>,
-) {
-    arrivals.0 += released
-        .read()
-        .filter(|entity| player.contains(*entity))
-        .count() as u64;
 }
 
 /// What the player's being in the world is judged from.
@@ -119,7 +92,9 @@ fn http_origin(value: &str) -> Option<String> {
 
 /// Report, as JSON, whether the player is in world as the benchmark autopilot judges it: signed
 /// in, no world hold, the realm connected and the player not out of world. `arrivals` counts the
-/// player's returns to the world: read it before a teleport or realm change and wait for it to grow
+/// player's returns to the world: read it before a teleport or realm change and wait for it to grow.
+/// `keyboardClaimed` is whether a text field (the HUD's or the engine's) holds the keyboard, so keys
+/// are typed and resolve no action: a key sent while it is true never reaches a binding
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/world_state")]
 struct WorldStateCommand;
@@ -131,6 +106,7 @@ fn world_state_cmd(
     wallet: Res<Wallet>,
     world_hold: Option<Res<WorldHold>>,
     realm: Res<CurrentRealm>,
+    priorities: Option<Res<InputPriorities>>,
     player: Query<(&Transform, Has<OutOfWorld>), With<PrimaryUser>>,
 ) {
     if let Some(Ok(_)) = input.take() {
@@ -157,6 +133,8 @@ fn world_state_cmd(
                 "lambdasOrigin": ipfs.as_ref().and_then(|io| io.lambda_endpoint()).as_deref().and_then(http_origin),
                 "worldHeld": state.world_held,
                 "outOfWorld": state.out_of_world,
+                // none where the app takes no input (the headless client)
+                "keyboardClaimed": priorities.map(|p| p.keyboard_claimed()),
                 // the same axes as /player_position
                 "position": player.map(|(t, _)| [t.translation.x, t.translation.y, -t.translation.z]),
             })
@@ -167,10 +145,12 @@ fn world_state_cmd(
 
 #[cfg(test)]
 mod tests {
+    use common::sync::MutexExt;
     use std::sync::{Arc, Mutex};
 
     use bevy_console::{ConsoleCommandEntered, ConsoleResponder};
     use console::ConsolePlugin;
+    use scene_runner::load_timing::ArrivalsPlugin;
 
     use super::*;
 
@@ -220,13 +200,14 @@ mod tests {
                 add_bevy_console: false,
             },
             WorldStatePlugin,
+            ArrivalsPlugin,
         ))
         .init_resource::<Wallet>()
         .init_resource::<CurrentRealm>();
         app.world_mut().spawn((
             PrimaryUser::default(),
             Transform::from_xyz(8.0, 0.0, -24.0),
-            OutOfWorld,
+            OutOfWorld::default(),
         ));
         // Startup registers the command with the console
         app.update();
@@ -234,7 +215,7 @@ mod tests {
         let answer = Arc::new(Mutex::new(None));
         let responder: ConsoleResponder = {
             let answer = answer.clone();
-            Arc::new(move |result| *answer.lock().unwrap() = Some(result))
+            Arc::new(move |result| *answer.lock_ignore_poison() = Some(result))
         };
         app.world_mut().send_event(ConsoleCommandEntered {
             command_name: "/world_state".to_owned(),
@@ -243,13 +224,66 @@ mod tests {
         });
         app.update();
 
-        let reply = answer.lock().unwrap().take().expect("no reply");
+        let reply = answer.lock_ignore_poison().take().expect("no reply");
         let state: serde_json::Value = serde_json::from_str(&reply.unwrap()).unwrap();
         assert_eq!(state["inWorld"], false);
         assert_eq!(state["signedIn"], false);
         assert_eq!(state["outOfWorld"], true);
         assert_eq!(state["arrivals"], 0);
         assert_eq!(state["position"], serde_json::json!([8.0, 0.0, 24.0]));
+        // no input in this app
+        assert_eq!(state["keyboardClaimed"], serde_json::Value::Null);
+    }
+
+    /// `keyboardClaimed` follows the keyboard's reservation by a text field, not a panel's.
+    #[test]
+    fn world_state_reports_a_text_field_holding_the_keyboard() {
+        use input_manager::{InputPriority, InputType};
+
+        let mut app = App::new();
+        app.add_plugins((
+            ConsolePlugin {
+                add_bevy_console: false,
+            },
+            WorldStatePlugin,
+            ArrivalsPlugin,
+        ))
+        .init_resource::<Wallet>()
+        .init_resource::<CurrentRealm>()
+        .init_resource::<InputPriorities>();
+        app.update();
+
+        let ask = |app: &mut App| -> serde_json::Value {
+            let answer = Arc::new(Mutex::new(None));
+            let responder: ConsoleResponder = {
+                let answer = answer.clone();
+                Arc::new(move |result| *answer.lock_ignore_poison() = Some(result))
+            };
+            app.world_mut().send_event(ConsoleCommandEntered {
+                command_name: "/world_state".to_owned(),
+                args: Vec::new(),
+                responder: Some(responder),
+            });
+            app.update();
+            let reply = answer.lock_ignore_poison().take().expect("no reply");
+            serde_json::from_str(&reply.unwrap()).unwrap()
+        };
+
+        assert_eq!(ask(&mut app)["keyboardClaimed"], false);
+        // a HUD panel takes the world's input, not the keyboard
+        app.world_mut()
+            .resource_mut::<InputPriorities>()
+            .reserve(InputType::All, InputPriority::Ui);
+        assert_eq!(ask(&mut app)["keyboardClaimed"], false);
+        // a HUD text field takes the keyboard
+        app.world_mut()
+            .resource_mut::<InputPriorities>()
+            .reserve(InputType::Keyboard, InputPriority::UiText);
+        assert_eq!(ask(&mut app)["keyboardClaimed"], true);
+        app.world_mut()
+            .resource_mut::<InputPriorities>()
+            .release(InputType::Keyboard, InputPriority::UiText);
+        assert_eq!(ask(&mut app)["keyboardClaimed"], false);
     }
 
     #[test]
@@ -258,9 +292,9 @@ mod tests {
         app.add_plugins(ArrivalsPlugin);
         let player = app
             .world_mut()
-            .spawn((PrimaryUser::default(), OutOfWorld))
+            .spawn((PrimaryUser::default(), OutOfWorld::default()))
             .id();
-        let other = app.world_mut().spawn(OutOfWorld).id();
+        let other = app.world_mut().spawn(OutOfWorld::default()).id();
         app.update();
 
         app.world_mut().entity_mut(other).remove::<OutOfWorld>();
@@ -269,7 +303,9 @@ mod tests {
 
         // out of world and back between two frames: only the removal is left
         app.world_mut().entity_mut(player).remove::<OutOfWorld>();
-        app.world_mut().entity_mut(player).insert(OutOfWorld);
+        app.world_mut()
+            .entity_mut(player)
+            .insert(OutOfWorld::default());
         app.world_mut().entity_mut(player).remove::<OutOfWorld>();
         app.update();
         assert_eq!(app.world().resource::<Arrivals>().0, 2);

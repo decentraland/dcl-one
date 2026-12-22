@@ -1,22 +1,71 @@
 import { reactRouter } from "@react-router/dev/vite";
-import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin, type ProxyOptions } from "vite";
-import { validateAliasObject } from "../ui3/vite.validate.js";
+import { validateAliasObject } from "../../library/web-core/validate/vite.mjs";
+import { NODE_PREFIXES, PLAY_WEB_ENTRIES, sitesApiRoutes } from "./scripts/node-routes.ts";
 
-const ui = fileURLToPath(new URL("../ui3/src", import.meta.url));
 const src = fileURLToPath(new URL("./src", import.meta.url));
 const catalystApi = fileURLToPath(new URL("../../library/catalyst-api", import.meta.url));
+const shopCore = fileURLToPath(new URL("../../library/shop", import.meta.url));
+// The browser logic shared with the /play web host (validation seam, auth signing, profile and notification views).
+const webCore = fileURLToPath(new URL("../../library/web-core", import.meta.url));
+// Decentraland's content hashes, which the creators code computes for the files and entities it publishes.
+const hashing = fileURLToPath(new URL("../../library/hashing/src/index.ts", import.meta.url));
+// Part of every cached item validation's key (data/lib/creators/validation/cache.ts). A digest of the installed
+// rule book's source: the in-tree package's version does not move when its rules do.
+const validatorVersion = (() => {
+  const root = fileURLToPath(new URL("./node_modules/@dcl-regenesislabs/wearable-validator/src", import.meta.url));
+  const digest = createHash("sha256");
+  for (const file of readdirSync(root, { recursive: true, encoding: "utf8" }).sort()) {
+    const path = join(root, file);
+    if (!file.endsWith(".test.ts") && statSync(path).isFile()) digest.update(file).update(readFileSync(path));
+  }
+  return digest.digest("hex").slice(0, 16);
+})();
+// The Explorer HUD UI /play compiles, and the behaviours /play supplies to it (hostContract.ts there).
+const hud = fileURLToPath(new URL("../../library/ui/apps/hud", import.meta.url));
+const explorerCore = fileURLToPath(new URL("../../library/explorer-core", import.meta.url));
+// The /play web host, which this app compiles: its shell, app document and host modules.
+const play = fileURLToPath(new URL("../bevy-explorer/src/play", import.meta.url));
+const hudHost = join(play, "host.ts");
+// What /play supplies to the in-world Shop UI (library/ui/apps/shop).
+const shopHost = join(play, "shopHost.ts");
+// library/ui/apps/hud has no node_modules of its own: the @noble modules it imports resolve to this app's
+// copies. Only these specifiers, and only for code outside node_modules: a dependency of this app keeps the
+// @noble release it asks for. Keep this list to the @noble modules library/explorer-core imports;
+// tsconfig.json maps all of @noble/* for the type check.
+const libraryNobleModules: Record<string, string> = Object.fromEntries(
+  ["curves/secp256k1.js", "hashes/sha2.js", "hashes/sha3.js", "hashes/webcrypto.js", "hashes/utils.js"].map((path) => [
+    `@noble/${path}`,
+    fileURLToPath(new URL(`./node_modules/@noble/${path}`, import.meta.url)),
+  ]),
+);
+const oneUi = fileURLToPath(new URL("../../library/ui", import.meta.url));
 
-function watchUi3(ui3Src: string): Plugin {
+function libraryNoble(): Plugin {
   return {
-    name: "watch-ui3",
+    name: "library-noble",
+    enforce: "pre",
+    resolveId(source, importer) {
+      const target = libraryNobleModules[source];
+      return target && importer && !importer.includes("/node_modules/") ? target : null;
+    },
+  };
+}
+
+// Reloads the modules of source folders outside this app (the /play web host) when they change.
+function watchOutside(...sources: string[]): Plugin {
+  return {
+    name: "watch-outside-sources",
     apply: "serve",
     configureServer(server) {
-      server.watcher.add(ui3Src);
+      server.watcher.add(sources);
       server.watcher.on("change", (file) => {
-        if (!file.startsWith(ui3Src)) return;
+        if (!sources.some((source) => file.startsWith(source + "/"))) return;
         const mods = server.moduleGraph.getModulesByFile(file);
         if (!mods || mods.size === 0) return;
         for (const mod of mods) void server.reloadModule(mod).catch(() => {});
@@ -24,27 +73,17 @@ function watchUi3(ui3Src: string): Plugin {
     },
   };
 }
-const monaco = fileURLToPath(new URL("./node_modules/monaco-editor", import.meta.url));
 const three = fileURLToPath(new URL("./node_modules/three", import.meta.url));
 const qrcode = fileURLToPath(new URL("./node_modules/qrcode-generator", import.meta.url));
 const reactQuery = fileURLToPath(new URL("./node_modules/@tanstack/react-query", import.meta.url));
+// `ws` is not installed (pnpm-workspace.yaml removes it): the packages that import it get the platform WebSocket.
+const platformWebSocket = fileURLToPath(new URL("./src/core/lib/platform-websocket.ts", import.meta.url));
 
 // The ONE base: the v2 node the SSR process reads. The dev proxy forwards the
 // prefixes browsers call directly to the same node (nginx does this on a host).
 const CATALYST_PROXY_TARGET =
   process.env.DCL_CATALYST_PROXY_TARGET || process.env.CATALYST_URL || "http://127.0.0.1:5210";
 
-// Sites resource routes that share the /api prefix with the node's explore API,
-// read from the route files (`api.<segment>.*` -> /api/<segment>) the way
-// deploy/nix/sites.nix derives the nginx table, so dev and the host agree.
-export function sitesApiRoutes(routesDir = fileURLToPath(new URL("./src/routes/routes", import.meta.url))): string[] {
-  const segments = new Set<string>();
-  for (const name of readdirSync(routesDir)) {
-    const m = /^api\.([^.$_]+)/.exec(name);
-    if (m && /\.(tsx?|ts)$/.test(name) && !/\.(test|spec)\.tsx?$/.test(name)) segments.add(m[1]);
-  }
-  return [...segments].sort().map((s) => `/api/${s}`);
-}
 const SITES_API_ROUTES = sitesApiRoutes();
 
 function nodeProxy(): Record<string, ProxyOptions> {
@@ -53,66 +92,27 @@ function nodeProxy(): Record<string, ProxyOptions> {
     changeOrigin: true,
     ...extra,
   });
-  return {
-    "/about": to(),
-    "/content/": to(),
-    // A world's /about names its scene files at the node's root /contents/ (as the
-    // single-domain gateway serves them), so a world /play loads reads them there.
-    "/contents/": to(),
-    "/lambdas": to(),
+  const special: Record<string, ProxyOptions> = {
     "/api/": to({
       bypass: (req) =>
         SITES_API_ROUTES.some((p) => req.url?.startsWith(p)) ? req.url : undefined,
     }),
-    "/places/api/": to(),
-    "/events/api/": to(),
-    "/shop-api": to(),
-    "/marketplace-api": to(),
-    "/social-api": to(),
-    "/notifications/": to(),
-    "/v1/": to(),
-    "/presence": to(),
-    "/world-storage": to(),
-    "/worlds-content-server": to(),
-    "/builder-api": to(),
-    "/camera-reel-service": to(),
-    "/transactions-api": to(),
-    "/price/": to(),
-    "/_play": to(),
-    "/auth-api": to(),
-    // The NAME banned list (shop/names/api.ts) and the image derivatives
-    // (`/media/convert`) the cards request.
-    "/dcl-lists": to(),
-    "/media/": to(),
-    // The operator plane (src/main.rs): the telemetry sink and flag reads the
-    // production bundle addresses as /telemetry, credits, the relay and the
-    // imposter store.
-    "/telemetry": to(),
-    "/credits": to(),
     "/rpc": to({ ws: true }),
-    "/bvimposters": to(),
-    // The web Explorer (/play) reaches the rest of the gateway's prefix table
-    // (services/catalyst/tests/conformance/routes.tsv) from this origin: the realm
-    // provider, comms, asset bundles, feature flags, badges and the social relay.
-    "/realm-provider-ea": to(),
-    "/archipelago-ea-stats": to(),
-    "/asset-bundle-registry": to(),
-    "/ab-cdn": to(),
-    "/assets-cdn": to(),
-    "/config": to(),
-    "/feature-flags": to(),
-    "/events-assets-099ac00": to(),
-    "/opensea": to(),
-    "/comms-gatekeeper": to(),
-    "/badges": to(),
-    "/profile-images": to(),
-    "/signatures-api": to(),
     "/social-rpc": to({ ws: true }),
-    "/metamorph-api": to(),
-    "/autotranslate-server": to(),
-    "/world-manifest.json": to(),
-    "/WorldManifest.json": to(),
+    // As the gateway, it forwards the path the browser signed (`x-original-path`): the node takes
+    // a signature over it, as the watcher token's signed fetch over `/cast/watcher-token` is.
+    "^/cast/(?!s/|w/)": to({
+      rewrite: (path) => `/comms-gatekeeper${path}`,
+      configure: (proxy) => {
+        proxy.on("proxyReq", (proxyReq, req) => {
+          // `req.url` is already rewritten here; connect keeps the browser's in `originalUrl`.
+          const original = (req as { originalUrl?: string }).originalUrl ?? req.url;
+          if (original) proxyReq.setHeader("x-original-path", original);
+        });
+      },
+    }),
   };
+  return Object.fromEntries(NODE_PREFIXES.map((key) => [key, special[key] ?? to()]));
 }
 
 // Our verified web Explorer build, imported by tooling/fetch-play.py. Development
@@ -128,13 +128,15 @@ const PLAY_MIME: Record<string, string> = {
   ".png": "image/png",
   ".svg": "image/svg+xml",
   ".css": "text/css; charset=utf-8",
+  ".glb": "model/gltf-binary",
+  ".otf": "font/otf",
 };
 export function playWebDir(root = fileURLToPath(new URL("../..", import.meta.url))): string {
   if (process.env.PLAY_WEB_DIR) return process.env.PLAY_WEB_DIR;
   return join(root, ".cache/play/current");
 }
 function servePlayWeb(): Plugin {
-  const served = new Set(["engine", "bridge-scene", "service_worker.js", "preview_realm.js", "sites-play.json"]);
+  const served = new Set(PLAY_WEB_ENTRIES);
   return {
     name: "serve-play-web",
     apply: "serve",
@@ -142,10 +144,18 @@ function servePlayWeb(): Plugin {
       const dir = playWebDir();
       server.middlewares.use((req, res, next) => {
         const url = new URL(req.url ?? "/", "http://localhost");
-        if (!url.pathname.startsWith("/play/")) return next();
-        const rel = decodeURIComponent(url.pathname.slice("/play/".length));
-        const [head] = rel.split("/");
-        if (!head || !served.has(head)) return next();
+        let rel: string;
+        if (url.pathname === "/avatar-preview" || url.pathname === "/avatar-preview/") {
+          // The avatar preview from the same build, where the Sites image serves it (infra/packages/sites.nix).
+          rel = "avatar-preview/index.html";
+        } else if (url.pathname.startsWith("/assets/avatar-preview/")) {
+          rel = "avatar-preview/assets/" + decodeURIComponent(url.pathname.slice("/assets/avatar-preview/".length));
+        } else {
+          if (!url.pathname.startsWith("/play/")) return next();
+          rel = decodeURIComponent(url.pathname.slice("/play/".length));
+          const [head] = rel.split("/");
+          if (!head || !served.has(head)) return next();
+        }
         const file = normalize(join(dir, rel));
         if (!file.startsWith(normalize(dir) + "/") || !existsSync(file) || !statSync(file).isFile()) {
           if (!existsSync(dir)) {
@@ -223,8 +233,17 @@ function icoTypeLikeServe(): Plugin {
   };
 }
 
+// The short commit /play is built from, "" without a git checkout: the sign-in screens show it.
+function playBuild(): string {
+  const out = spawnSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" });
+  return out.status === 0 ? out.stdout.trim() : "";
+}
+
 export default defineConfig({
-  plugins: [icoTypeLikeServe(), separateDevCaches(), servePlayWeb(), reactRouter(), watchUi3(ui), warmServerBuild()],
+  define: { __PLAY_BUILD__: JSON.stringify(playBuild()), __VALIDATOR_VERSION__: JSON.stringify(validatorVersion) },
+  // ES workers can code-split, so the item validation worker loads its rule book as its own chunk.
+  worker: { format: "es", plugins: () => [libraryNoble()] },
+  plugins: [libraryNoble(), icoTypeLikeServe(), separateDevCaches(), servePlayWeb(), reactRouter(), watchOutside(play), warmServerBuild()],
   server: {
     // A save is often truncate-then-write, and over the NFS home the two reach the
     // server's inotify as two events. Transforming on the first one served an EMPTY
@@ -239,35 +258,42 @@ export default defineConfig({
     ],
     // HMR protocol and port come from the page: direct loopback loads and the TLS
     // front (which routes vite-hmr upgrades on / here) both connect.
-    // PORT and HOST are the one listener contract (react-router-serve reads the
-    // same names); the default is loopback v4, what the proxies and tours dial.
+    // PORT and HOST are the one listener contract (the built server,
+    // scripts/serve/main.mts, reads the same names); the default is loopback v4, what the proxies and tours dial.
     host: process.env.HOST || "127.0.0.1",
     port: Number(process.env.PORT) || 5212,
     strictPort: true,
-    fs: { allow: [".", "../ui3", "../../library/catalyst-api"] },
+    fs: { allow: [".", "../bevy-explorer/src/play", "../../library/catalyst-api", "../../library/shop", "../../library/ui", "../../library/explorer-core", "../../library/hashing", "../../library/web-core"] },
     proxy: nodeProxy(),
   },
   resolve: {
-    alias: {
-      ...validateAliasObject(),
-      "@ui": ui,
-      "@catalyst-api": catalystApi,
-      "@": src,
-      "monaco-editor": monaco,
-      three,
-      "qrcode-generator": qrcode,
-      "@tanstack/react-query": reactQuery,
-    },
-    dedupe: ["viem", "react", "react-dom", "zod"],
+    alias: [
+      ...Object.entries({
+        ...validateAliasObject(),
+        "@play": play,
+        "@catalyst-api": catalystApi,
+        "@shop": shopCore,
+        "@web-core": webCore,
+        "@dcl/hashing": hashing,
+        "@hud-host": hudHost,
+        "@shop-host": shopHost,
+        "@hud": hud,
+        "@explorer-core": explorerCore,
+        "@": src,
+        three,
+        "qrcode-generator": qrcode,
+        "@tanstack/react-query": reactQuery,
+        ws: platformWebSocket,
+      }).map(([find, replacement]) => ({ find, replacement })),
+      { find: /^@dcl\/one-ui$/, replacement: join(oneUi, "index.ts") },
+      { find: /^@dcl\/one-ui\/text-styles\.module\.css$/, replacement: join(oneUi, "foundations", "typography", "text-styles.module.css") },
+      { find: /^@dcl\/one-ui\//, replacement: `${oneUi}/` },
+    ],
+    // The /play web host has its own node_modules for its tests: what it imports resolves to this app's copies.
+    dedupe: ["viem", "react", "react-dom", "zod", "@walletconnect/sign-client", "@fontsource-variable/inter"],
   },
   optimizeDeps: {
-    include: ["monaco-editor", "@xstate/react", "xstate", "zod", "viem/accounts"],
-    // The shared dev sandbox is also a public browsing surface. Compact vendor
-    // code while keeping development React, named stacks and application HMR.
+    include: ["@xstate/react", "xstate", "zod", "viem/accounts"],
     rolldownOptions: { output: { minify: true, keepNames: true } },
-    exclude: [
-      "monaco-editor/esm/vs/editor/editor.worker?worker&url",
-      "monaco-editor/esm/vs/language/typescript/ts.worker?worker&url",
-    ],
   },
 });

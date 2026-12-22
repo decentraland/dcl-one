@@ -1,0 +1,644 @@
+/* Communities, on the menu's 1920x1080 canvas: the 68px title bar the menu pages share,
+   a 400px left column, and a five-column grid of 280px cards. */
+.page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-family);
+  pointer-events: auto;
+}
+.head {
+  position: relative;
+  flex: none;
+  background: var(--scrim-head);
+}
+
+.layout {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 400px 1fr;
+}
+
+/* Left column: Create, Invites & Requests, then My Communities, whose rows alone scroll. */
+.side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-top: 1px solid var(--wash-3);
+  background: var(--scrim-25);
+}
+.createSlot {
+  flex: none;
+  display: flex;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--wash-3);
+}
+.createBtn.createBtn {
+  flex: 1;
+  min-width: 0;
+}
+.invitesSlot {
+  flex: none;
+  display: flex;
+  padding: 4px 16px;
+  border-bottom: 1px solid var(--wash-3);
+}
+.myHead {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 60px;
+  padding: 0 20px;
+}
+.chevron {
+  flex: none;
+  color: var(--brand);
+}
+.sideHead {
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-xs);
+  background: none;
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
+  line-height: 24px;
+}
+button.sideHead {
+  cursor: pointer;
+}
+/* The 4px over the first row keeps its focus ring inside the scroller. */
+.sideScroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.sideList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+  height: 100%;
+  margin-top: -4px;
+  padding: 4px 20px 6px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.sideList::-webkit-scrollbar {
+  display: none;
+}
+/* Once scrolled, the rows fade out under the title. */
+.sideListScrolled {
+  mask-image: linear-gradient(transparent, var(--black) 24px);
+}
+.sideThumbBar {
+  --scroll-thumb-w: 12px;
+  right: 6px;
+  bottom: 6px;
+}
+.sideRow {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 100px;
+  padding-right: 16px;
+  border-radius: var(--r-md);
+  cursor: pointer;
+}
+.sideRow:hover {
+  background: var(--wash-5);
+}
+.sideRow:active {
+  background: var(--wash-3);
+}
+.sideTexts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.sideName {
+  overflow: hidden;
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
+  line-height: 24px;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sideMeta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+/* "N Requests Received" in half white, a 6px ruby dot after it. */
+.requests {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--white-50);
+  font-size: var(--type-14);
+  font-weight: var(--fw-regular);
+  line-height: 20px;
+  white-space: nowrap;
+}
+.requestsDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--brand);
+}
+.sideThumbBox {
+  position: relative;
+  flex: none;
+}
+/* The stream's mark as text, for the row's description. */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.streamTag {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+}
+.sideLoading {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 20px 6px;
+  overflow: hidden;
+}
+.sideLoadingRow {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 100px;
+}
+.sideLoadingThumb {
+  flex: none;
+  width: 100px;
+  height: 100px;
+  border-radius: var(--r-md);
+}
+.sideLoadingTexts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sideLoadingName {
+  width: 160px;
+  height: 16px;
+  border-radius: var(--r-pill);
+}
+.sideLoadingLine {
+  width: 100px;
+  height: 12px;
+  border-radius: var(--r-pill);
+}
+/* No communities: the "Discover Communities" panel in place of the section. */
+.discover {
+  position: relative;
+  isolation: isolate;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 48px;
+  padding-top: 96px;
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+  text-align: center;
+}
+.discover::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: 125px;
+  left: 50%;
+  width: 267px;
+  height: 281px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--dcl-brand-violet) 80%, transparent);
+  filter: blur(100px);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.discoverHead {
+  display: flex;
+  flex-direction: column;
+}
+.discoverTitle {
+  font-size: var(--type-24);
+  line-height: 30px;
+}
+.discoverSubtitle {
+  font-size: var(--type-16);
+  line-height: 24px;
+}
+.discoverArt {
+  width: 314px;
+  height: 218px;
+}
+.discoverTips {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.discoverTip {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 333px;
+  height: 40px;
+  padding: 8px 16px;
+  border-radius: 0 var(--r-xs) var(--r-xs) 0;
+  background: var(--communities-tip-rim) left / 4px 100% no-repeat, var(--wash-3);
+  font-size: var(--type-16);
+  font-weight: var(--fw-regular);
+  line-height: 24px;
+  text-align: left;
+  white-space: nowrap;
+}
+/* A community's picture, or its initial on its colour, in a 12px-round square. */
+.thumb {
+  flex: none;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--r-md);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.sideThumb {
+  width: 100px;
+  height: 100px;
+  font-size: var(--type-32);
+}
+
+/* Browse grid. */
+.main {
+  min-width: 0;
+  min-height: 0;
+  padding: 0 28px 0 32px;
+  overflow-y: auto;
+  /* No platform scrollbar: a classic one (Windows, Linux) takes 15px off the grid, an overlay one
+     (macOS) none, so the cards would differ in width per OS. */
+  scrollbar-width: none;
+}
+.main::-webkit-scrollbar {
+  display: none;
+}
+.browseHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 80px;
+  font-size: var(--type-18);
+  font-weight: var(--fw-semibold);
+  color: var(--white);
+}
+.count {
+  color: var(--text);
+}
+/* Nothing streams: the area under the title, which the large empty state centres itself in. */
+.streamingEmpty {
+  height: calc(100% - 80px);
+}
+/* A 40px dark plate with the back arrow. */
+.back {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-md);
+  background: var(--scrim-40);
+  color: var(--text);
+  cursor: pointer;
+}
+.back:hover {
+  background: var(--wash-3);
+}
+.back:active {
+  background: var(--scrim-70);
+}
+.invitesBtn:focus-visible,
+button.sideHead:focus-visible,
+.sideRow:focus-visible,
+.back:focus-visible,
+.requestsGroupHead:focus-visible,
+.requestCardMain:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 16px 15px;
+  padding-bottom: 24px;
+}
+
+/* Cover fallback retains the destination's identity colour. */
+.coverInitial {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  font-size: var(--dcl-font-size-heading-1);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+.friends {
+  display: flex;
+  flex: none;
+  position: relative;
+  z-index: 1;
+}
+.friend + .friend {
+  margin-left: -6px;
+}
+.cardBtn.cardBtn {
+  flex: 1;
+  min-width: 0;
+  padding-inline: var(--dcl-space-8);
+}
+
+.loading {
+  display: flex;
+  justify-content: center;
+  padding: 60px;
+}
+.loadingMore {
+  display: flex;
+  justify-content: center;
+  padding: 0 0 24px;
+}
+
+/* The sidebar's Invites & Requests: opens the section, with the count of what waits on the user. */
+.invitesBtn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 40px;
+  padding: 0 4px;
+  border: none;
+  border-radius: var(--r-md);
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+}
+.invitesBtn:hover {
+  background: var(--wash-5);
+}
+.invitesBtn:active {
+  background: var(--wash-3);
+}
+.invitesLabel {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
+  line-height: 24px;
+}
+
+/* A sent request: under the pointer or keyboard focus its ring turns red and it reads Cancel Request. */
+.cardBtn.requestSent {
+  --button-background: var(--black-40);
+  --button-hover: var(--black-40);
+  --button-pressed: var(--black-40);
+  box-shadow: inset 0 0 0 2px var(--ink-6);
+}
+.cardBtn.requestSent:hover,
+.cardBtn.requestSent:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--dcl-system-red);
+}
+.requestSent [data-button-label] {
+  color: var(--dcl-neutrals-white);
+  font-weight: var(--fw-semibold);
+  line-height: 1;
+  letter-spacing: 0;
+}
+.requestSentCancel,
+.requestSent:hover .requestSentIdle,
+.requestSent:focus-visible .requestSentIdle {
+  display: none;
+}
+.requestSent:hover .requestSentCancel,
+.requestSent:focus-visible .requestSentCancel {
+  display: inline;
+}
+
+/* An invited card's Reject and Accept: equal columns, whatever border each button draws. */
+.cardBtns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+  gap: var(--dcl-space-8);
+}
+
+/* The section: Invites, Requests Received, Requests Sent, 40px apart, each title 20px over its list. */
+.invitesSection {
+  padding: 20px 0 24px;
+}
+.invitesHead {
+  margin: 40px 0 20px;
+  font-size: var(--type-18);
+  font-weight: var(--fw-semibold);
+  line-height: 22px;
+  color: var(--white);
+}
+.invitesHead:first-child {
+  margin-top: 0;
+}
+
+/* One community's requests received: its header (opens the card), then its members, 15px apart. */
+.requestsGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  margin-bottom: 40px;
+}
+/* A clear 50px row: the community's picture, its name over its count. */
+.requestsGroupHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  align-self: flex-start;
+  height: 50px;
+  padding: 0 10px 0 0;
+  background: none;
+  border: none;
+  border-radius: var(--r-md);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.requestsGroupHead:hover {
+  background: var(--wash-5);
+}
+.requestsGroupHead:active {
+  background: var(--wash-3);
+}
+.requestsGroupThumb {
+  width: 50px;
+  height: 50px;
+  font-size: var(--type-20);
+}
+.requestsGroupTexts {
+  display: flex;
+  flex-direction: column;
+}
+.requestsGroupName {
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
+  line-height: 20px;
+}
+.requestsGroupCount {
+  color: var(--white-50);
+  font-size: var(--type-14);
+  font-weight: var(--fw-regular);
+  line-height: 17px;
+}
+/* The requests, on the community cards' five tracks, 15px apart. */
+.requestsGrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 15px;
+}
+.requestCard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 14px 12px;
+  border-radius: var(--r-md);
+  background: var(--black-40);
+}
+.requestCard:hover,
+.requestCard:focus-within,
+.requestCardActive {
+  background: var(--black-60);
+}
+/* The design rings this picture at 3px, thicker than ProfilePic's 48px default. */
+.requestCardPic {
+  --profile-pic-ring: 3px;
+}
+/* The profile button's hit area covers the whole card. */
+.requestCardMain::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r-md);
+}
+.requestCardMain {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.requestCardName {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
+  line-height: 19px;
+}
+.requestCardBase {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.requestCardTag {
+  flex: none;
+  margin-left: 2px;
+  color: var(--text-dim);
+}
+/* The buttons and the menu sit above the card-wide hit area of the picture and name. */
+.requestCardActions {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+}
+.requestCardBtn.requestCardBtn {
+  min-width: 0;
+  padding-inline: var(--dcl-space-16);
+}
+/* Hidden until the card is hovered, focused within or its menu is open. */
+.requestCardMenu.requestCardMenu {
+  position: absolute;
+  z-index: 1;
+  top: 10px;
+  right: 10px;
+  opacity: 0;
+}
+.requestCard:hover .requestCardMenu,
+.requestCard:focus-within .requestCardMenu,
+.requestCardActive .requestCardMenu {
+  opacity: 1;
+}
+.requestCardMenu:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+/* Clear of the section modal's close button, on its 68 px header line. */
+.compact .head {
+  padding-inline-end: 82px;
+}
+.compact .grid,
+.compact .requestsGrid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}

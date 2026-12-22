@@ -38,8 +38,9 @@ impl ChainId {
         self == Self::POLYGON || self == Self::AMOY
     }
 
-    /// Ethereum purchases pay native gas from the buyer's wallet; Polygon
-    /// purchases go through the meta-transaction relay.
+    /// Whether a purchase on this chain pays native gas even through the relay:
+    /// Ethereum's do; on Polygon a relayed purchase does not (a route the relay
+    /// doesn't take, the buyer's own transaction, still does).
     pub fn native_gas_required(self) -> bool {
         !self.is_polygon()
     }
@@ -51,6 +52,31 @@ impl fmt::Display for ChainId {
     }
 }
 
+/// 2^63 as an f64: `i64::MAX as f64` without the cast. `-TWO_POW_63` is `i64::MIN`.
+pub const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
+
+/// A chain id that does not fit the integer column it is stored in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("chain id {0} does not fit its column")]
+pub struct ChainIdOverflow(pub u64);
+
+/// `id` as the `bigint` (`i64`) or `integer` (`i32`) column that stores it.
+pub fn chain_id_column<T: TryFrom<u64>>(id: u64) -> Result<T, ChainIdOverflow> {
+    T::try_from(id).map_err(|_| ChainIdOverflow(id))
+}
+
+impl From<ChainIdOverflow> for sqlx::Error {
+    fn from(e: ChainIdOverflow) -> Self {
+        sqlx::Error::Encode(Box::new(e))
+    }
+}
+
+impl From<ChainIdOverflow> for crate::evm::errors::ApiError {
+    fn from(e: ChainIdOverflow) -> Self {
+        Self::Internal(e.to_string())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ParseError {
     #[error("an address is 0x followed by 40 hex digits")]
@@ -59,6 +85,21 @@ pub enum ParseError {
     Decimal,
     #[error("a NAME is 2-15 ASCII letters or digits")]
     Name,
+}
+
+/// Whether `text` is `0x` followed by exactly 40 hex digits (either case).
+/// `0X` is refused; callers trim or lowercase before asking.
+pub fn is_hex_address(text: &str) -> bool {
+    text.strip_prefix("0x")
+        .is_some_and(|hex| hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A transaction hash as stored: `raw` trimmed, then `0x` plus 64 hex digits,
+/// lowercased; `None` for anything else.
+pub fn normalize_tx_hash(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    let hex = text.strip_prefix("0x")?;
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| text.to_lowercase())
 }
 
 /// An EVM address, compared by its bytes and always printed lowercase.
@@ -391,9 +432,30 @@ const USD_WEI_PER_CENT: u64 = 10_000_000_000_000_000;
 const BPS: u64 = 10_000;
 const PPM: u64 = 1_000_000;
 
-/// The MANA/USD reference rate: the answer of the marketplace's
-/// `manaUsdAggregator` (USD per MANA scaled by `10^decimals`), read from the
-/// chain by the pricing entry, never from a client.
+/// `answer / 10^decimals` as exact decimal text, trailing zeros dropped.
+pub fn decimal_text(answer: U256, decimals: u8) -> String {
+    let digits = answer.to_string();
+    let scale = usize::from(decimals);
+    if scale == 0 {
+        return digits;
+    }
+    let padded = format!("{digits:0>width$}", width = scale + 1);
+    let (whole, fraction) = padded.split_at(padded.len() - scale);
+    let fraction = fraction.trim_end_matches('0');
+    if fraction.is_empty() {
+        whole.to_string()
+    } else {
+        format!("{whole}.{fraction}")
+    }
+}
+
+/// The MANA/USD reference rate, USD per MANA scaled by `10^decimals`, never
+/// taken from a client. The credits authorize path prices quotes in cents
+/// from the price module's polled snapshot ([`Self::parse_usd_per_mana`]);
+/// for a group with a USD-pegged trade it also reads the answer of that
+/// marketplace's own `manaUsdAggregator` (`credits::feed`), which sizes
+/// those lines, since the two can differ. Settlement rebuilds the rate a
+/// credit recorded from its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ManaUsdRate {
     rate: U256,
@@ -413,6 +475,11 @@ impl ManaUsdRate {
 
     pub fn decimals(self) -> u8 {
         self.decimals
+    }
+
+    /// USD per MANA as exact decimal text ("0.26960836"), for a NUMERIC bind.
+    pub fn decimal_text(self) -> String {
+        decimal_text(self.rate, self.decimals)
     }
 
     /// The price module's USD-per-MANA decimal text (`"0.25"`) as an
@@ -485,7 +552,8 @@ impl ManaWei {
         if cents.get() <= 0 || rate.is_zero() {
             return None;
         }
-        let usd_wei = U256::from(cents.get() as u64).checked_mul(U256::from(WEI_PER_MANA))?
+        let usd_wei = U256::from(u64::try_from(cents.get()).ok()?)
+            .checked_mul(U256::from(WEI_PER_MANA))?
             / U256::from(100u64);
         let scale = U256::from(10u64).checked_pow(U256::from(decimals))?;
         let base = usd_wei.checked_mul(scale)? / rate;
@@ -513,6 +581,16 @@ impl ManaWei {
         Some(Self(self.0.checked_mul(kept)?.div_ceil(U256::from(PPM))))
     }
 
+    /// The amount plus `buffer_bps`, flooring (the buffer step of
+    /// [`Self::from_usd_cents`], for a need already in MANA).
+    pub fn buffered(self, buffer_bps: u32) -> Option<Self> {
+        Some(Self(
+            self.0
+                .checked_mul(U256::from(BPS + u64::from(buffer_bps)))?
+                / U256::from(BPS),
+        ))
+    }
+
     /// Upstream `applyCapHeadroom`: the signed spend cap is `quoted * pct / 100`,
     /// flooring (the operator percentage is already a whole number here).
     pub fn with_cap_headroom(self, headroom_pct: u32) -> Option<Self> {
@@ -533,8 +611,8 @@ impl ManaWei {
         }
         let numerator = price_wei
             .0
-            .checked_mul(U256::from(remainder.get() as u64))?;
-        let denominator = U256::from(price.get() as u64);
+            .checked_mul(U256::from(u64::try_from(remainder.get()).ok()?))?;
+        let denominator = U256::from(u64::try_from(price.get()).ok()?);
         Some(Self(numerator.div_ceil(denominator)))
     }
 
@@ -608,6 +686,20 @@ impl Session {
     pub fn has_wallet(self) -> bool {
         matches!(self, Self::Web3 { .. })
     }
+
+    /// Whether this session may pay MANA settling on `chain`: a web3 wallet
+    /// anywhere; a web2 (managed) account only where the payment is a relayed
+    /// meta-transaction (no native gas), since its in-app signer signs EIP-712
+    /// data and holds no gas. For a MANA-only line the route must also be one
+    /// the relay takes (`policy`'s `relayed`). The chain refuses a payment
+    /// without the MANA; clients offer it only while the account holds some.
+    pub fn pays_mana_on(self, chain: ChainId) -> bool {
+        match self {
+            Self::Web3 { .. } => true,
+            Self::Web2 { .. } => !chain.native_gas_required(),
+            Self::SignedOut => false,
+        }
+    }
 }
 
 /// An answer from an index or mirror. `Absent` is a complete source saying
@@ -656,6 +748,13 @@ pub struct TokenRecord {
     pub item_id: Option<U256>,
     pub owner: EvmAddress,
 }
+
+/// The off-chain marketplace asset type codes as stored (`shop.trade_assets`)
+/// and signed; [`TradeAssetType::from_code`] reads them.
+pub const ASSET_TYPE_ERC20: i32 = 1;
+pub const ASSET_TYPE_USD_PEGGED_MANA: i32 = 2;
+pub const ASSET_TYPE_ERC721: i32 = 3;
+pub const ASSET_TYPE_COLLECTION_ITEM: i32 = 4;
 
 /// The off-chain marketplace asset types (`CreditsManagerPolygon`,
 /// `DecentralandMarketplacePolygonAssetTypes`).
@@ -838,6 +937,18 @@ pub enum CustomEffect {
     /// drawing its own fixed amount) is not bound to the decoded inner call.
     /// The policy refuses it rather than judging the inner call.
     Call(Box<ExternalCall>),
+    /// The collection manager's `createCollection` naming `creator`: the
+    /// publication of a collection, whose fee a credit issued for it pays.
+    /// It settles no asset line, so the asset rule refuses it; the relay
+    /// accepts it only for the authorization this node issued for the same
+    /// call (`credits::publication::guard_relayed`).
+    CollectionPublication { creator: EvmAddress },
+    /// `execute` on dcl-one's own NAME executor (the contract registry's
+    /// `RegisterNameCrossChainExecutor_DCL_ONE`): a cross-chain NAME route.
+    /// Its forwarded route is not decoded here; the asset rule refuses it and
+    /// the relay accepts it only for a route this node checked and co-signed
+    /// for the same sender and call (`credits::name_route::guard_relayed`).
+    NameRoute,
     /// Arguments nobody decoded: never spendable with credits.
     Opaque,
 }
@@ -847,9 +958,16 @@ pub enum CustomEffect {
 /// headroom (upstream credits-server `oracle.usdCentsToManaWei` and
 /// `applyCapHeadroom`). Every point of headroom is value the buyer can still
 /// spend in a direct `useCredits` after the purchase (docs/shop/CONTRACTS.md).
+///
+/// Two rates can take part. `rate` prices the quote in cents (the polled
+/// snapshot) and sizes every MANA-priced line. `settlement_rate`, when set,
+/// is the answer of the feed the group's marketplace converts a USD-pegged
+/// trade with when it settles, and sizes those lines alone
+/// (`policy::credit_cap`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreditSizing {
     rate: ManaUsdRate,
+    settlement_rate: Option<ManaUsdRate>,
     buffer_bps: u32,
     headroom_pct: u32,
 }
@@ -865,9 +983,18 @@ impl CreditSizing {
             && (100..=Self::MAX_HEADROOM_PCT).contains(&headroom_pct);
         ok.then_some(Self {
             rate,
+            settlement_rate: None,
             buffer_bps,
             headroom_pct,
         })
+    }
+
+    /// The same sizing with the rate a USD-pegged line settles at.
+    pub fn with_settlement_rate(self, settlement_rate: ManaUsdRate) -> Self {
+        Self {
+            settlement_rate: Some(settlement_rate),
+            ..self
+        }
     }
 
     /// The largest value a credit for `quoted` may sign: the MANA the quote
@@ -882,8 +1009,26 @@ impl CreditSizing {
         .with_cap_headroom(self.headroom_pct)
     }
 
+    /// The largest value a credit for a need already in MANA may sign: the
+    /// need plus the buffer, times the headroom, each step flooring as
+    /// [`Self::cap`] does.
+    pub fn cap_for_need(self, need: ManaWei) -> Option<ManaWei> {
+        need.buffered(self.buffer_bps)?
+            .with_cap_headroom(self.headroom_pct)
+    }
+
     pub fn rate(self) -> ManaUsdRate {
         self.rate
+    }
+
+    pub fn settlement_rate(self) -> Option<ManaUsdRate> {
+        self.settlement_rate
+    }
+
+    /// The rate a credit records for pricing a later remainder: the one its
+    /// USD-pegged lines were sized at, else the quote's.
+    pub fn recorded_rate(self) -> ManaUsdRate {
+        self.settlement_rate.unwrap_or(self.rate)
     }
 }
 
@@ -894,11 +1039,15 @@ pub enum SettlementOperation {
     /// or batch `/credits/authorize`); the group's lines are the plan. The
     /// contract lets the buyer spend whatever part of `value` a call leaves in
     /// later `useCredits` calls until it expires, so the rule bounds it by the
-    /// group's own quoted need (`sizing`).
+    /// group's own quoted need (`sizing`). `leg` is the Credits part in cents
+    /// of a one-line purchase whose rest the buyer pays in MANA: the bound is
+    /// then that part's share of the line's MANA price, with no buffer
+    /// (`policy::partial_credit_cap`).
     AuthorizeCredit {
         chain_id: ChainId,
         value: ManaWei,
         sizing: CreditSizing,
+        leg: Option<UsdCents>,
     },
     /// `CreditsManager.useCredits`, submitted directly or relayed as a
     /// meta-transaction. `max_uncredited` above zero is a mixed payment.
@@ -913,4 +1062,71 @@ pub enum SettlementOperation {
     CreditListing { trade: SignedTrade },
     /// The buyer pays MANA directly; no credit is touched.
     Mana { call: ExternalCall },
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chain_id_past_its_column_is_refused() {
+        assert_eq!(chain_id_column::<i32>(137), Ok(137));
+        assert_eq!(
+            chain_id_column::<i32>(1 << 31),
+            Err(ChainIdOverflow(1 << 31))
+        );
+        assert_eq!(
+            chain_id_column::<i64>(u64::MAX),
+            Err(ChainIdOverflow(u64::MAX))
+        );
+    }
+
+    #[test]
+    fn the_asset_type_codes_are_the_ones_from_code_reads() {
+        for (code, kind) in [
+            (ASSET_TYPE_ERC20, TradeAssetType::Erc20),
+            (ASSET_TYPE_USD_PEGGED_MANA, TradeAssetType::UsdPeggedMana),
+            (ASSET_TYPE_ERC721, TradeAssetType::Erc721),
+            (ASSET_TYPE_COLLECTION_ITEM, TradeAssetType::CollectionItem),
+        ] {
+            assert_eq!(TradeAssetType::from_code(code as u64), kind);
+        }
+    }
+
+    #[test]
+    fn tx_hashes_are_trimmed_checked_and_lowercased() {
+        let hash = format!("0x{}", "Ab".repeat(32));
+        assert_eq!(
+            normalize_tx_hash(&format!(" {hash}\n")),
+            Some(hash.to_lowercase())
+        );
+        assert_eq!(normalize_tx_hash(&hash.replacen("0x", "0X", 1)), None);
+        assert_eq!(normalize_tx_hash(&hash[..65]), None);
+        assert_eq!(normalize_tx_hash(&format!("{hash}0")), None);
+        assert_eq!(normalize_tx_hash(&format!("0x{}g", "a".repeat(63))), None);
+        assert_eq!(normalize_tx_hash(&"a".repeat(66)), None);
+        assert_eq!(normalize_tx_hash(""), None);
+    }
+
+    #[test]
+    fn hex_address_shape_is_0x_and_forty_hex_digits() {
+        let lower = format!("0x{}", "ab".repeat(20));
+        assert!(is_hex_address(&lower));
+        assert!(is_hex_address(
+            &lower.to_ascii_uppercase().replacen("0X", "0x", 1)
+        ));
+        assert!(!is_hex_address(&lower.replacen("0x", "0X", 1)));
+        assert!(!is_hex_address(&lower[..41]));
+        assert!(!is_hex_address(&format!("{lower}0")));
+        assert!(!is_hex_address(&format!(" {lower}")));
+        assert!(!is_hex_address(&format!("0x{}g", "a".repeat(39))));
+        assert!(!is_hex_address(""));
+    }
 }

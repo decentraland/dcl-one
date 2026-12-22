@@ -1,0 +1,10 @@
+/* The minimap's menu opens as unity-explorer opens its context menus: its top-left corner 11px
+   right of the button's centre and 18px above it. The surface and its rows are the shared
+   ContextMenu's. */
+
+.menu {
+  position: absolute;
+  top: calc(50% - 18px);
+  left: calc(50% + 11px);
+  z-index: 1;
+}

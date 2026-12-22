@@ -271,32 +271,90 @@ async fn social_api_methods_match_the_executed_source_server() {
     rig.finish();
 }
 
-#[tokio::test]
-async fn the_probes_answer_under_the_gateway_prefix_only() {
-    let probes = Router::new().nest("/social-api", super::super::health_router());
-    for name in ["health-live", "health-ready", "health-startup"] {
-        let notes = replayed(&probes, "/social-api", name).await;
-        assert!(notes.is_empty(), "{name}: {notes:#?}");
+/// Every state [`crate::router`] reads, over the rig's pool and blob store.
+async fn social_states(rig: &Rig) -> crate::States {
+    use crate::comms::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
+    let pool = &rig.pool;
+    let http = crate::http::Outbound::for_tests();
+    let storage = Arc::new(
+        crate::storage::Storage::from_config(&rig.storage_dir)
+            .await
+            .unwrap(),
+    );
+    let comms = Arc::new(crate::comms::gatekeeper::CommsState::new(
+        pool.clone(),
+        http.clone(),
+        crate::comms::gatekeeper::Settings::for_tests(),
+        None,
+        None,
+        Arc::new(StubPolicy::default()),
+        Arc::new(StubScenes::default()),
+        Arc::new(crate::comms::presence::Presence::new()),
+        Arc::new(StubDirectory::default()),
+    ));
+    let rpc = Arc::new(crate::rpc::State::new(
+        pool.clone(),
+        crate::rpc::Settings::default(),
+        None,
+        Arc::new(crate::rpc::voice::fake::FakeVoiceRooms::new(pool.clone())),
+    ));
+    crate::States {
+        communities: rig.state.clone(),
+        comms,
+        messaging: Arc::new(crate::messaging::MessagingState::new(
+            pool.clone(),
+            storage.clone(),
+            None,
+            crate::messaging::Settings::default(),
+        )),
+        notifications: Arc::new(crate::notifications::State::new(
+            pool.clone(),
+            crate::notifications::Settings::default(),
+            http.clone(),
+            None,
+        )),
+        badges: Arc::new(crate::badges::State::new(
+            pool.clone(),
+            crate::badges::Settings::default(),
+        )),
+        media: Arc::new(crate::media::MediaState::new(
+            pool.clone(),
+            http.clone(),
+            crate::media::Settings::for_tests(crate::media::BackendKind::Disabled),
+        )),
+        profile_images: Arc::new(crate::profile_images::ProfileImagesState::new(
+            pool.clone(),
+            storage,
+            http,
+            crate::profile_images::Settings::for_tests(rig.storage_dir.join("profile-images")),
+        )),
+        rpc,
+        segment_webhooks: Arc::new(crate::segment_webhooks::State::new(
+            pool.clone(),
+            crate::segment_webhooks::Settings::default(),
+        )),
     }
-    let (_, headers, body) = send(&probes, Method::GET, "/social-api/health/ready", &[]).await;
-    assert_eq!(
-        String::from_utf8(body).unwrap(),
-        r#"{"details":{"httpServer":{"status":"pass"}},"status":"pass"}"#
-    );
-    assert_eq!(
-        headers["content-type"],
-        "application/health+json; charset=utf-8"
-    );
-    let (_, _, body) = send(&probes, Method::GET, "/social-api/health/live", &[]).await;
-    assert_eq!(body, b"alive");
+}
 
-    // the communities router, merged at the node's root, has none
+/// The service's own status-check probes are not carried: the node's root
+/// `/health` reports the social RPC's readiness (`social-rpc`), and these
+/// paths answer as an unknown path does, at the root and under `/social-api`
+/// of the router `serve` mounts.
+#[tokio::test]
+async fn the_social_api_serves_no_probes_of_its_own() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
-    for path in ["/health/live", "/health/ready", "/social-api/health/live"] {
-        let (status, _, _) = send(&rig.app, Method::GET, path, &[]).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    let app = crate::router(&social_states(&rig).await, true);
+    for prefix in ["", "/social-api"] {
+        let unknown = format!("{prefix}/no-such-path");
+        let (_, _, unknown_body) = send(&app, Method::GET, &unknown, &[]).await;
+        for probe in ["/health/live", "/health/ready", "/health/startup"] {
+            let path = format!("{prefix}{probe}");
+            let (status, _, body) = send(&app, Method::GET, &path, &[]).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(body, unknown_body, "{path} answers as an unknown path");
+        }
     }
     rig.finish();
 }
@@ -535,15 +593,21 @@ struct Places {
     seeded: Uuid,
     missing: Uuid,
     disabled: Uuid,
-    world: Uuid,
+    /// A world scene: a places-table row with `world = true` and its own
+    /// UUID, naming `world_name` (`Place/model.ts:149` keeps it out of the
+    /// destinations union).
+    world_scene: Uuid,
+    /// The catalogue world, keyed by its lowercased name
+    /// (`World/model.ts:466-469`).
     world_name: String,
     upper: Uuid,
 }
 
 impl Places {
     /// A public community whose places are, newest first: a seeded place,
-    /// one with no destination, a disabled one, a world name, a seeded place
-    /// stored in uppercase and an id that is neither a UUID nor a name.
+    /// one with no destination, a disabled one, a world name, a world
+    /// scene's UUID, a seeded place sent in uppercase (stored lowercased) and
+    /// an id that is neither a UUID nor a name.
     async fn seed(rig: &Rig) -> Self {
         let owner = wallet();
         let community = rig.community(&owner, false).await;
@@ -553,7 +617,7 @@ impl Places {
             seeded: Uuid::new_v4(),
             missing: Uuid::new_v4(),
             disabled: Uuid::new_v4(),
-            world: Uuid::new_v4(),
+            world_scene: Uuid::new_v4(),
             world_name: format!("w{}.dcl.eth", &tag[..12]),
             upper: Uuid::new_v4(),
         };
@@ -575,8 +639,16 @@ impl Places {
         .await;
         seed_destination(
             &rig.pool,
-            &p.world.to_string(),
+            &p.world_name,
             "a world",
+            false,
+            Some(&p.world_name),
+        )
+        .await;
+        seed_destination(
+            &rig.pool,
+            &p.world_scene.to_string(),
+            "a world scene",
             false,
             Some(&p.world_name),
         )
@@ -604,7 +676,8 @@ impl Places {
             self.missing.to_string(),
             self.disabled.to_string(),
             self.world_name.clone(),
-            self.upper.to_string().to_uppercase(),
+            self.world_scene.to_string(),
+            self.upper.to_string(),
             "not-a-place".to_string(),
         ]
     }
@@ -616,7 +689,7 @@ impl Places {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{v}");
-        assert_eq!(v["data"]["total"], 6, "{v}");
+        assert_eq!(v["data"]["total"], 7, "{v}");
         let rows = v["data"]["results"].as_array().unwrap().clone();
         let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(ids, self.stored(), "added_at DESC");
@@ -624,7 +697,10 @@ impl Places {
     }
 
     async fn clear(&self, rig: &Rig) {
-        let ids = [self.seeded, self.disabled, self.world, self.upper].map(|u| u.to_string());
+        let mut ids: Vec<String> = [self.seeded, self.disabled, self.world_scene, self.upper]
+            .map(|u| u.to_string())
+            .to_vec();
+        ids.push(self.world_name.clone());
         sqlx::query("DELETE FROM explore.place WHERE id = ANY($1)")
             .bind(&ids[..])
             .execute(&rig.pool)
@@ -684,31 +760,47 @@ async fn a_community_place_is_its_destination_when_the_id_names_one_exactly() {
     expected.sort();
     assert_eq!(keys(seeded), expected);
 
-    // no destination, a disabled place, a world name, an uppercase id, neither: bare
-    for row in &rows[1..] {
+    // the world name: the catalogue world keyed by that name
+    // (`World/model.ts:132-135,466-469`), with upstream's world-row constants
+    // (`Destination/model.ts:39-49`)
+    let world = &rows[3];
+    assert_eq!(world["id"], places.world_name, "{world}");
+    assert_eq!(world["title"], "a world");
+    assert_eq!(world["world"], true);
+    assert_eq!(world["world_name"], places.world_name);
+    assert_eq!(world["positions"], json!([]));
+    assert_eq!(world["base_position"], "0,0");
+    assert_eq!(keys(world), expected);
+
+    // the place sent in uppercase is stored lowercased, so it is its destination
+    assert_eq!(rows[5]["title"], "upper place", "{}", rows[5]);
+
+    // no destination, a disabled place, a world scene's UUID, neither: bare
+    for row in rows[1..3].iter().chain([&rows[4], &rows[6]]) {
         assert_eq!(keys(row), BARE, "{row}");
     }
 
-    // the world and the uppercase place exist: only the exact-id merge leaves them bare
+    // the world scene and the uppercase place exist: the destinations union
+    // reads `world is false` places and catalogue worlds (`Place/model.ts:149`,
+    // `Destination/model.ts:282-304`), so the scene's UUID is no destination;
+    // a lookup lowercases an uppercase id
     let explore = &rig.state.explore;
-    let found = crate::explore::places::destinations::destinations_by_ids(
+    let scene = crate::explore::places::destinations::destinations_by_ids(
         explore,
-        vec![places.world.to_string()],
+        vec![places.world_scene.to_string()],
     )
     .await
     .unwrap();
-    assert_eq!(found.len(), 1);
-    assert_eq!(
-        found[0].world_name.as_deref(),
-        Some(places.world_name.as_str())
-    );
+    assert!(scene.is_empty(), "{scene:?}");
     let by_name = crate::explore::places::destinations::destinations_by_ids(
         explore,
         vec![places.world_name.clone()],
     )
     .await
     .unwrap();
-    assert!(by_name.is_empty(), "array semantics match ids only");
+    assert_eq!(by_name.len(), 1, "{by_name:?}");
+    assert_eq!(by_name[0].id, places.world_name);
+    assert!(by_name[0].world);
     let found = crate::explore::places::destinations::destinations_by_ids(
         explore,
         vec![places.upper.to_string().to_uppercase()],

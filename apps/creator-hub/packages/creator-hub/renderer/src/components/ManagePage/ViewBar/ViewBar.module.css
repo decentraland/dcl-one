@@ -1,0 +1,17 @@
+/* Two classes: over the rules of FiltersBar. The WORLDS | LANDS pills sit 8px in, as the search
+   pill does at the other end. */
+.bar.bar {
+  margin: 0;
+  padding: 8px;
+}
+
+.bar.bar > :global(.left) {
+  flex: 1 0 auto;
+  gap: 10px;
+}
+
+.bar.bar > :global(.right) {
+  flex: 0 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+}

@@ -1,0 +1,62 @@
+.Toolbar {
+  display: flex;
+  background-color: var(--tree-bg-color);
+  padding: 8px;
+  width: 100%;
+}
+
+.Toolbar .undo svg,
+.Toolbar .redo svg,
+.Toolbar .save svg {
+  transform: translateY(2px);
+}
+
+.Toolbar .undo {
+  margin: 0px;
+  border-top-right-radius: 0px;
+  border-bottom-right-radius: 0px;
+}
+
+.Toolbar .redo {
+  margin-left: 1px;
+  border-top-left-radius: 0px;
+  border-bottom-left-radius: 0px;
+}
+
+.Toolbar .edit-scene {
+  margin: 0px;
+}
+
+.Toolbar .edit-scene svg,
+.Toolbar .scene-info svg {
+  width: 18px;
+  height: 18px;
+  transform: translateY(2px);
+}
+
+.Toolbar .edit-scene:not(:last-child) {
+  margin-right: 0px;
+  border-top-right-radius: 0px;
+  border-bottom-right-radius: 0px;
+}
+
+.Toolbar .scene-info:not(:first-child) {
+  margin-left: 1px;
+  border-top-left-radius: 0px;
+  border-bottom-left-radius: 0px;
+}
+
+.Toolbar .scene-info.active {
+  background-color: var(--selected-item) !important;
+}
+
+.Toolbar .RightContent {
+  display: flex;
+  flex-grow: 1;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+/* (Mode switcher moved out — it is now the tab band at the top of the LEFT
+   panel, see `components/ModeSwitcher`. It used to live here as `.mode-switch`,
+   then briefly as a centred strip above this toolbar.) */

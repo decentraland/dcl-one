@@ -11,23 +11,37 @@ import type { Ctx } from '../bridge'
 import { catalystBase } from '../http'
 import { resolveDefsByUrn } from './collections'
 import { itemUrn } from './urns'
-import { lookDeploy, sameLook, type AvatarLook } from '../../../src/engine/avatarEquip'
-import { bodyShapesOf, isCompatible } from '../../../src/engine/bodyShape'
+import { lookDeploy, sameLook, type AvatarLook } from '@explorer-core/engine/avatarEquip'
+import { bodyShapesOf, isCompatible } from '@explorer-core/engine/bodyShape'
 import { identity } from '../identity'
 
 let draft: AvatarLook | null = null
 // The look last known to be on the server: the draft's seed, then each successful deploy. A failed
-// deploy leaves it behind so the next close retries — the engine keeps the change locally but won't
-// redeploy it by itself.
+// deploy keeps the draft, so the next close (or Retry) deploys it again; the engine has already put
+// the deployed look back on the player.
 let deployed: AvatarLook | null = null
-// The look the stage wears before there is a player: the guest start page's pick, which the
-// sign-in then carries, so the player arrives already wearing it.
+// The look the stage wears before there is a player: a new account's pick, which the sign-in then
+// carries, so the player arrives already wearing it.
 let standIn: AvatarLook | null = null
-identity.onChange(() => {
+// Compare a close against the latest look sent to the engine, including an in-flight close
+// that the player is undoing. Finish replies can arrive in either order.
+const submitted = new Map<number, AvatarLook>()
+let latestClose = 0
+let committedClose = 0
+let latestSubmission = 0
+let draftAccount: (() => boolean) | undefined
+function clearAccountLook(): void {
   draft = null
   deployed = null
   standIn = null
-})
+  submitted.clear()
+  draftAccount = undefined
+}
+identity.onChange(clearAccountLook)
+
+function checkDraftAccount(): void {
+  if (draftAccount && !draftAccount()) clearAccountLook()
+}
 
 function playerLook(): AvatarLook | null {
   const p = getPlayer()
@@ -45,6 +59,7 @@ function playerLook(): AvatarLook | null {
 
 /** What the stage shows: the draft, else the live player, else the stand-in. */
 export function currentLook(): AvatarLook | null {
+  checkDraftAccount()
   return draft ?? playerLook() ?? standIn
 }
 
@@ -52,33 +67,37 @@ export function currentLook(): AvatarLook | null {
  *  (its deploy failed, or sign-out beat it) is not this one's: without it the stage would keep
  *  showing it, and never take up the pick. */
 export function setStandInLook(look: AvatarLook): void {
+  clearAccountLook()
   standIn = look
-  draft = null
-  deployed = null
 }
 
 /** Change the draft (seeded from the live player on the first edit). Nothing deploys until commit. */
 export function editLook(change: Partial<AvatarLook>): void {
   const from = currentLook()
   if (from == null) return
-  if (draft == null) deployed = from
+  if (draft == null) {
+    // An in-flight close may already be visible on the live player when Revert drops the draft.
+    if (submitted.size === 0) deployed = from
+    draftAccount = identity.session(() => getPlayer()?.userId ?? null)
+  }
   draft = { ...from, ...change }
 }
 
 /** Whether the look has unsaved edits. */
 export function hasDraft(): boolean {
+  checkDraftAccount()
   return draft != null
 }
 
-/** The welcome page's accept: the look (the draft, else the live one) under `name`, in one setAvatar
- *  that resolves once the deploy lands. Rejects with the engine's error. */
-export async function deployLookAs(name: string): Promise<void> {
+/** Deploy the Welcome look and apply a name only when Welcome supplies one. A stale session
+ *  drops its result. A failure in the current session rejects so Welcome can offer a retry. */
+export async function deployLookAs(name: string | undefined, isCurrent: () => boolean): Promise<void> {
   const look = currentLook()
   if (look == null) throw new Error('no player')
   const edited = draft
   await BevyApi.setAvatar({
     base: {
-      name,
+      name: name ?? '',
       bodyShapeUrn: look.bodyShape,
       eyesColor: look.eyes,
       hairColor: look.hair,
@@ -87,6 +106,7 @@ export async function deployLookAs(name: string): Promise<void> {
     },
     equip: { wearableUrns: look.wearables, emoteUrns: look.emotes, forceRender: look.forceRender }
   })
+  if (!isCurrent()) return
   deployed = look
   if (draft === edited) draft = null
 }
@@ -106,52 +126,51 @@ async function fittingLook(look: AvatarLook): Promise<AvatarLook> {
 
 // sendEquipped (./wearables) is passed in: it reads this module, so importing it here would be a cycle.
 export function registerAvatarDraft(ctx: Ctx, sendEquipped: () => Promise<void>): void {
-  ctx.on('commitAvatar', async () => {
+  ctx.on('commitAvatar', async (msg) => {
+    checkDraftAccount()
     const edited = draft
-    const from = deployed
-    const me = getPlayer()
-    if (edited == null || from == null || me == null) return
-    // the account can change while this waits; the look must not land on the next one
-    const signedOut = (): boolean => getPlayer()?.userId !== me.userId
-    const look = await fittingLook(edited)
-    if (signedOut()) return
-    // The page keeps its own copy of the equipped set, which still has the dropped wearables.
-    const dropped = look.wearables.length !== edited.wearables.length
-    if (sameLook(look, from)) {
-      if (draft === edited) draft = null
-      if (dropped) await sendEquipped()
-      return
-    }
+    if (edited == null || deployed == null || getPlayer() == null) return
+    const isCurrent = identity.session(() => getPlayer()?.userId ?? null)
+    const close = ++latestClose
     try {
-      await BevyApi.setAvatar(lookDeploy(look, from, me.name))
-    } catch (e) {
-      if (signedOut()) return
-      // "cancelled" isn't a failure: a later setAvatar (another close, a profile save) replaced this
-      // one before it deployed, and the engine's copy that one deploys already carries this look.
-      if (!String(e).includes('cancelled')) {
-        console.error('[avatar] deploy failed', e)
-        ctx.send({ kind: 'avatarSaveFailed', message: String(e) })
-        return
+      const from = Array.from(submitted.values()).pop() ?? deployed
+      const changedWearables = edited.bodyShape !== from.bodyShape ||
+        JSON.stringify(edited.wearables) !== JSON.stringify(from.wearables)
+      const look = changedWearables ? await fittingLook(edited) : edited
+      // A newer close can finish fitting before this one. Only submit the latest intent.
+      if (!isCurrent() || close !== latestClose) return
+      const pending = Array.from(submitted.values())
+      const last = pending[pending.length - 1]
+      if (last && sameLook(look, last)) return // Its engine reply owns this same draft.
+      const patch = lookDeploy(look, deployed, ...pending)
+      if (patch.base || patch.equip) {
+        latestSubmission = close
+        submitted.set(close, look)
+        await BevyApi.setAvatar(patch)
+        if (!isCurrent() || close < committedClose) return
+        committedClose = close
+        deployed = look
+        for (const id of submitted.keys()) if (id <= close) submitted.delete(id)
+        if (msg.source != null) ctx.send({ kind: 'avatarSaved', source: msg.source })
       }
+      if (draft && sameLook(draft, edited)) draft = null
+      if (look.wearables.length !== edited.wearables.length) {
+        await sendEquipped().catch((e: unknown) => console.error('[avatar] refresh equipped wearables', e))
+      }
+    } catch (e) {
+      if (!isCurrent() || close < latestSubmission) return
+      console.error('[avatar] deploy failed', e)
+      ctx.send({ kind: 'avatarSaveFailed', message: String(e) })
+    } finally {
+      submitted.delete(close)
     }
-    if (signedOut()) return
-    deployed = look
-    if (draft === edited) draft = null
-    if (dropped) await sendEquipped()
   })
 
-  // Give up on a look the server keeps rejecting (a bad item, say) and put the last deployed one back.
-  // The server still has that one; redeploying it resets the engine's copy, which holds the rejected
-  // look and would carry it into every later save. It shows straight away, before the deploy lands.
-  ctx.on('revertAvatar', async () => {
-    const rejected = draft
-    const from = deployed
-    const me = getPlayer()
-    if (rejected == null || from == null || me == null) return
-    draft = from
-    await BevyApi.setAvatar(lookDeploy(from, rejected, me.name)).catch((e: unknown) => {
-      console.error('[avatar] revert failed', e)
-    })
-    if (draft === from) draft = null
+  // Give up on a look the server keeps rejecting (a bad item, say): drop the draft, so the stage shows
+  // the player again. The engine put the deployed look back on the player when the deploy failed, so
+  // nothing deploys; the page re-reads the equipped sets straight after sending this.
+  ctx.on('revertAvatar', () => {
+    latestClose++ // A fit still in progress belongs to the discarded draft.
+    draft = null
   })
 }

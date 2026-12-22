@@ -16,7 +16,12 @@ const STREAM: &str = "/social-rpc/v1/stream";
 
 /// A frame (or the same object as upgrade headers) signed by `who` for `get path`.
 async fn signed_frame(who: &PrivateKeySigner, path: &str) -> String {
-    let ts = chrono::Utc::now().timestamp_millis();
+    signed_frame_ahead(who, path, 0).await
+}
+
+/// [`signed_frame`] with a timestamp `ahead_ms` past now.
+async fn signed_frame_ahead(who: &PrivateKeySigner, path: &str, ahead_ms: i64) -> String {
+    let ts = chrono::Utc::now().timestamp_millis() + ahead_ms;
     let payload = crate::shared::signed_fetch::build_payload_v6("get", path, &ts.to_string(), "{}");
     frame_signed(
         who,
@@ -91,31 +96,6 @@ where
     })
     .await
     .expect("the socket never closed")
-}
-
-/// A ready stream socket of `who` whose client receives through a tiny
-/// buffer, so what it does not read soon backs up on the server.
-async fn ready_with_small_buffer(server: &Server, who: &PrivateKeySigner) -> WsStream {
-    let tcp = tokio::net::TcpSocket::new_v4().unwrap();
-    tcp.set_recv_buffer_size(1024).unwrap();
-    let tcp = tcp.connect(server.addr).await.unwrap();
-    let mut request = format!("ws://{}{STREAM}", server.addr)
-        .into_client_request()
-        .unwrap();
-    let frame: serde_json::Map<String, Value> =
-        serde_json::from_str(&signed_frame(who, "/v1/stream").await).unwrap();
-    for (name, value) in frame {
-        request.headers_mut().insert(
-            HeaderName::from_bytes(name.as_bytes()).unwrap(),
-            HeaderValue::from_str(value.as_str().unwrap()).unwrap(),
-        );
-    }
-    let (mut socket, _) =
-        tokio_tungstenite::client_async(request, tokio_tungstenite::MaybeTlsStream::Plain(tcp))
-            .await
-            .unwrap();
-    assert_eq!(next_json(&mut socket).await, json!({ "type": "ready" }));
-    socket
 }
 
 /// Nothing arrives on `socket` for a while.
@@ -302,6 +282,54 @@ async fn both_handshakes_are_over_the_stream_route_only() {
     server.jobs.shutdown(Duration::from_secs(2)).await;
 }
 
+/// Both sockets bound a timestamp ahead of now by the whole signature window,
+/// as the source service does, not by the 60 s cap of other signed routes.
+#[tokio::test]
+async fn the_signature_window_bounds_the_future_side_of_both_sockets() {
+    let settings = Settings {
+        auth_window_secs: 5,
+        ws_auth_signature_expiration_ms: Some(120_000.0),
+        ..Settings::default()
+    };
+    let server = spawn_server_with(None, settings, None).await;
+    let me = PrivateKeySigner::random();
+    for (ahead_ms, accepted) in [(100_000, true), (130_000, false)] {
+        let rpc = signed_frame_ahead(&me, "/", ahead_ms).await;
+        let mut socket = connect(&server, "/social-rpc").await;
+        socket.send(WsMessage::Text(rpc.into())).await.unwrap();
+        let answer = next_message(&mut socket).await;
+        assert_eq!(
+            matches!(answer, WsMessage::Binary(_)),
+            accepted,
+            "rpc {ahead_ms}: {answer:?}"
+        );
+
+        let stream = signed_frame_ahead(&me, "/v1/stream", ahead_ms).await;
+        let mut socket = connect(&server, STREAM).await;
+        socket
+            .send(WsMessage::Text(stream.clone().into()))
+            .await
+            .unwrap();
+        if accepted {
+            assert_eq!(next_json(&mut socket).await, json!({ "type": "ready" }));
+        } else {
+            assert_eq!(close_code(&next_message(&mut socket).await), Some(3003));
+        }
+        match with_headers(&server, &stream).await {
+            Ok(mut socket) => {
+                assert!(accepted, "headers {ahead_ms}");
+                assert_eq!(next_json(&mut socket).await, json!({ "type": "ready" }));
+            }
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                assert!(!accepted, "headers {ahead_ms}");
+                assert_eq!(response.status(), 401);
+            }
+            Err(other) => panic!("{other}"),
+        }
+    }
+    server.jobs.shutdown(Duration::from_secs(2)).await;
+}
+
 #[tokio::test]
 async fn no_chain_within_the_window_closes_3004() {
     let server = spawn_server(None, 1).await;
@@ -383,7 +411,10 @@ async fn concurrent_rpc_sockets_always_end_the_oldest() {
         socket
     };
     let mut oldest = rpc(&server).await;
-    assert!(matches!(next_message(&mut oldest).await, WsMessage::Binary(_)));
+    assert!(matches!(
+        next_message(&mut oldest).await,
+        WsMessage::Binary(_)
+    ));
     assert!(
         crate::shared::test_wait::until(async || admission.sockets_of(&address) == 1).await,
         "the oldest socket holds a slot"
@@ -423,22 +454,31 @@ async fn a_send_past_the_backpressure_limit_closes_slow_consumer() {
     };
     let server = spawn_server_with(None, settings, None).await;
     let me = PrivateKeySigner::random();
-    let address = format!("{:#x}", me.address());
     let socket = ready(&server, &me).await;
+    let closing = server
+        .state
+        .ctx
+        .admission()
+        .newest_socket_close(&format!("{:#x}", me.address()))
+        .expect("the ready socket holds an admission slot");
     let (mut sink, mut stream) = socket.split();
-    // Stop sending once the server retires the session. Writing after the peer
-    // closes can put tungstenite in an error state before its read half exposes
-    // the close frame, which measures a client-side write failure instead.
-    for _ in 0..2_000_000 {
-        if server.state.ctx.admission().sockets_of(&address) == 0 {
-            break;
+    // Stop writing as soon as the real server detects backpressure. Sending
+    // until TCP fails instead races the policy close with unread inbound data
+    // and can reset away the close frame on macOS.
+    tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, async {
+        for _ in 0..2_000_000 {
+            tokio::select! {
+                biased;
+                _ = closing.ended() => break,
+                result = sink.send(WsMessage::Text(r#"{"type":"ping"}"#.into())) => {
+                    result.expect("the server should decide a policy close before transport failure");
+                }
+            }
         }
-        let ping = sink.send(WsMessage::Text(r#"{"type":"ping"}"#.into()));
-        match tokio::time::timeout(Duration::from_millis(200), ping).await {
-            Ok(Ok(())) => continue,
-            _ => break,
-        }
-    }
+    })
+    .await
+    .expect("the non-reading client never triggered backpressure");
+    assert_eq!(closing.frame(), Some((1008, "Slow consumer")));
     let close = closing_frame(&mut stream).await;
     assert_eq!(
         (u16::from(close.code), close.reason.as_str()),
@@ -447,17 +487,73 @@ async fn a_send_past_the_backpressure_limit_closes_slow_consumer() {
     server.jobs.shutdown(Duration::from_secs(2)).await;
 }
 
-/// Upstream's per-subscription queue (`src/utils/emitterToGenerator.ts:4`,
-/// `:37-45`, `stream-sessions/component.ts:303-304`): a subscription whose
-/// client stops reading waits for the socket to drain, and once 1,000 of
-/// its events wait the socket closes 1008 "Subscription overflow; reconnect
-/// and resync". Events of streams it does not listen to never fill it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_full_subscription_queue_closes_subscription_overflow() {
+#[tokio::test]
+async fn a_policy_close_releases_admission_and_finishes_after_the_peer_acknowledges() {
     let server = spawn_server(None, 5).await;
     let me = PrivateKeySigner::random();
     let address = format!("{:#x}", me.address());
-    let mut socket = ready_with_small_buffer(&server, &me).await;
+    let mut socket = ready(&server, &me).await;
+    let closing = server
+        .state
+        .ctx
+        .admission()
+        .newest_socket_close(&address)
+        .unwrap();
+    closing.end(1008, "Slow consumer");
+    // Exercise the transport with application data still in flight as the
+    // close starts; the closing drain does not resume the business loop.
+    send_json(&mut socket, json!({ "type": "ping" })).await;
+    let frame = closing_frame(&mut socket).await;
+    assert_eq!(
+        (u16::from(frame.code), frame.reason.as_str()),
+        (1008, "Slow consumer")
+    );
+    assert_eq!(server.state.ctx.admission().sockets_of(&address), 0);
+    // Tungstenite queued the acknowledgement when it read the server's close.
+    socket.flush().await.unwrap();
+    assert!(
+        crate::shared::test_wait::until(async || server.state.ctx.live_connections() == 0).await,
+        "the acknowledged close must release its global socket slot"
+    );
+    server.jobs.shutdown(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn an_unacknowledged_policy_close_cannot_keep_its_global_socket_slot_forever() {
+    let server = spawn_server(None, 5).await;
+    let me = PrivateKeySigner::random();
+    let address = format!("{:#x}", me.address());
+    let mut socket = ready(&server, &me).await;
+    let closing = server
+        .state
+        .ctx
+        .admission()
+        .newest_socket_close(&address)
+        .unwrap();
+    closing.end(1008, "Slow consumer");
+    // Keep the peer open without reading or acknowledging its close. The
+    // server's close budget, rather than peer cooperation, must release it.
+    assert!(
+        crate::shared::test_wait::until(async || server.state.ctx.live_connections() == 0).await,
+        "the close budget must release a non-cooperating peer's socket slot"
+    );
+    assert_eq!(server.state.ctx.admission().sockets_of(&address), 0);
+    let frame = closing_frame(&mut socket).await;
+    assert_eq!(
+        (u16::from(frame.code), frame.reason.as_str()),
+        (1008, "Slow consumer")
+    );
+    server.jobs.shutdown(Duration::from_secs(2)).await;
+}
+
+/// Only matching events count toward the 1,000-event subscription limit.
+#[tokio::test]
+async fn a_full_subscription_queue_closes_subscription_overflow() {
+    const LIMIT: usize = 1_000;
+    let server = spawn_server(None, 5).await;
+    let me = PrivateKeySigner::random();
+    let address = format!("{:#x}", me.address());
+    let mut socket = ready(&server, &me).await;
     send_json(
         &mut socket,
         json!({ "type": "subscribe", "id": "b", "stream": "block_updates" }),
@@ -467,40 +563,41 @@ async fn a_full_subscription_queue_closes_subscription_overflow() {
         next_json(&mut socket).await,
         json!({ "type": "subscribed", "id": "b" })
     );
-    let pubsub = server.state.ctx.pubsub().clone();
-    let community = || {
-        SocialEvent::CommunityVoice(CommunityVoiceChatUpdate {
-            community_id: "c".into(),
-            ..Default::default()
-        })
-    };
-    for _ in 0..20 {
-        for _ in 0..100 {
-            pubsub.publish(&address, community());
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    let ctx = &server.state.ctx;
+    let closing = ctx.admission().newest_socket_close(&address).unwrap();
+    let pubsub = ctx.pubsub();
+    let unrelated = SocialEvent::CommunityVoice(CommunityVoiceChatUpdate {
+        community_id: "c".into(),
+        ..Default::default()
+    });
+    let block = SocialEvent::Block(BlockUpdate {
+        address: addr("blocker"),
+        is_blocked: true,
+        ..Default::default()
+    });
+
+    for _ in 0..=LIMIT {
+        pubsub.publish(&address, unrelated.clone());
     }
+    assert!(!closing.is_ended(), "unrelated events filled the queue");
     assert!(
         silent(&mut socket).await,
-        "another stream's events reach nothing"
+        "unrelated events reached the socket"
     );
-    let (_sink, mut stream) = socket.split();
-    let mut published = 0;
-    while !server.state.ctx.admission().sockets_of(&address).eq(&0) && published < 1_000_000 {
-        pubsub.publish(
-            &address,
-            SocialEvent::Block(BlockUpdate {
-                address: addr("blocker"),
-                is_blocked: true,
-                ..Default::default()
-            }),
-        );
-        published += 1;
-        if published % 64 == 0 {
-            tokio::task::yield_now().await;
-        }
+
+    // On the current-thread runtime the receiver cannot drain the queue
+    // until we await again. Local publication signals overflow synchronously.
+    for _ in 0..LIMIT {
+        pubsub.publish(&address, block.clone());
     }
-    let close = closing_frame(&mut stream).await;
+    assert!(!closing.is_ended(), "a full queue still fits the limit");
+    pubsub.publish(&address, block);
+    assert!(
+        closing.is_ended(),
+        "the next matching event must close the socket"
+    );
+
+    let close = closing_frame(&mut socket).await;
     assert_eq!(
         (u16::from(close.code), close.reason.as_str()),
         (1008, "Subscription overflow; reconnect and resync")

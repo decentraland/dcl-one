@@ -1,55 +1,37 @@
 use super::*;
 use crate::archipelago::control_v4::{AssignmentPayload, LaneKey, V4Error, V4Owner};
+use crate::protocol::archipelago::archipelago::IslandChangedMessage;
 
-pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 pub(super) struct LegacyFence {
-    pub owner: V4Owner,
-    last_revision: u64,
-    delivered: bool,
+    pub(super) timer: tokio::time::Interval,
+    last_fence: Option<crate::gatekeeper::admission::cluster::fence::TokenFence>,
+}
+
+impl Drop for LegacyFence {
+    fn drop(&mut self) {
+        crate::archipelago::metrics::LEGACY_FENCED_SOCKETS
+            .handle([])
+            .decrement(1.0);
+    }
 }
 
 fn realm() -> LaneKey {
     LaneKey::parse("realm").expect("static realm lane")
 }
 
-pub(super) async fn reserve(state: &AppState) -> Result<Option<u64>, V4Error> {
-    if state.control_v4.is_available() || state.gatekeeper.cluster.control_v4_audience.is_some() {
-        state.control_v4.next_connection_epoch().await.map(Some)
-    } else {
-        Ok(None)
-    }
-}
-
 impl LegacyFence {
-    pub async fn claim(
-        state: &AppState,
-        address: &str,
-        session: &str,
-        epoch: u64,
-    ) -> Result<(Self, PeerLink, SocketEvents), V4Error> {
-        let owner = V4Owner {
-            address: address.to_owned(),
-            session: session.to_owned(),
-            epoch,
-        };
-        state.control_v4.claim_lanes(&owner, &[realm()]).await?;
-        let (link, events) = state.registry.on_v4_peer_connected_with_realm_epoch(
-            address,
-            session,
-            &uuid::Uuid::new_v4().to_string(),
-            true,
-            epoch,
-        );
-        Ok((
-            Self {
-                owner,
-                last_revision: 0,
-                delivered: false,
-            },
-            link,
-            events,
-        ))
+    pub fn new() -> Self {
+        let mut timer = tokio::time::interval(POLL_INTERVAL);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        crate::archipelago::metrics::LEGACY_FENCED_SOCKETS
+            .handle([])
+            .increment(1.0);
+        Self {
+            timer,
+            last_fence: None,
+        }
     }
 
     pub async fn poll(
@@ -57,72 +39,96 @@ impl LegacyFence {
         state: &AppState,
         socket: &mut WebSocket,
         link: &PeerLink,
+        address: &str,
+        session: &str,
     ) -> bool {
-        let snapshot = match state.control_v4.snapshot(&self.owner, &realm()).await {
-            Ok(snapshot) => snapshot,
-            Err(V4Error::AuthorityConflict) => {
-                let _ = send_packet(socket, kicked_packet(), Some(link), &state.feed).await;
-                return false;
-            }
-            Err(_) => {
-                state
-                    .gatekeeper
-                    .announce_session(&self.owner.address, &self.owner.session);
-                return false;
-            }
-        };
-        if snapshot.assignment_revision <= self.last_revision && !link.needs_assignment() {
+        use sqlx::Row;
+        let Some(audience) = state.gatekeeper.cluster.control_v4_audience.as_ref() else {
             return true;
+        };
+        crate::archipelago::metrics::LEGACY_ASSIGNMENT_ATTEMPTS
+            .handle([])
+            .increment(1);
+        let row = sqlx::query(
+            "SELECT owner_epoch, assignment_revision, fencing_token, assignment_json
+            FROM social.archipelago_v4_assignments
+            WHERE deployment_audience=$1 AND owner_address=$2 AND lane_key='realm'
+              AND owner_session=$3 AND updated_at>=timezone('UTC',clock_timestamp())-interval '90 seconds'",
+        )
+        .bind(audience)
+        .bind(address)
+        .bind(session)
+        .fetch_optional(&state.gatekeeper.pool)
+        .await;
+        if row.is_ok() {
+            crate::archipelago::metrics::LEGACY_ASSIGNMENT_READS
+                .handle([])
+                .increment(1);
         }
-        let Some(assignment) = snapshot.assignment else {
-            link.assignment_cleared();
-            return !self.delivered;
-        };
-        let Some(stamp) = assignment.pulse_admission.as_ref() else {
-            link.assignment_cleared();
-            state
-                .gatekeeper
-                .announce_session(&self.owner.address, &self.owner.session);
+        let assignment = row.ok().flatten().and_then(|row| {
+            let owner_epoch: i64 = row.try_get("owner_epoch").ok()?;
+            let revision: i64 = row.try_get("assignment_revision").ok()?;
+            let token: i64 = row.try_get("fencing_token").ok()?;
+            if owner_epoch <= 0 || revision <= 0 || token <= 0 {
+                return None;
+            }
+            let value: Option<serde_json::Value> = row.try_get("assignment_json").ok()?;
+            let assignment = serde_json::from_value::<AssignmentPayload>(value?).ok()?;
+            let fence = crate::gatekeeper::admission::cluster::fence::TokenFence {
+                audience: audience.clone(),
+                lane: "realm".into(),
+                owner_session: session.into(),
+                owner_epoch: crate::casts::non_negative(owner_epoch),
+                assignment_revision: crate::casts::non_negative(revision),
+                fencing_token: crate::casts::non_negative(token),
+            };
+            Some((assignment, fence))
+        });
+        let Some((assignment, token_fence)) = assignment else {
+            state.registry.detach_selected_realm(link);
+            self.last_fence = None;
             return true;
         };
-        let valid = state.gatekeeper.verify_island_stamp(stamp).await;
-        if !valid
-            || stamp.wallet != self.owner.address
-            || stamp.session != self.owner.session
+        let Some(stamp) = assignment.pulse_admission.clone() else {
+            state.registry.detach_selected_realm(link);
+            return true;
+        };
+        if !state.gatekeeper.verify_island_stamp(&stamp).await
+            || stamp.wallet != address
+            || stamp.session != session
             || crate::rooms::island_room_name(&stamp.cluster_id) != assignment.island_id
         {
-            link.assignment_cleared();
-            state
-                .gatekeeper
-                .announce_session(&self.owner.address, &self.owner.session);
+            state.registry.detach_selected_realm(link);
             return true;
         }
-        let Some(audience) = state.gatekeeper.cluster.control_v4_audience.clone() else {
-            return false;
+        let Some(permit) =
+            state
+                .registry
+                .bind_selected_realm(address, link, token_fence.clone(), stamp.clone())
+        else {
+            state.registry.detach_selected_realm(link);
+            return true;
         };
-        let token_fence = crate::gatekeeper::admission::cluster::fence::TokenFence {
-            audience,
-            lane: "realm".into(),
-            owner_session: snapshot.owner_session.clone(),
-            owner_epoch: snapshot.owner_epoch,
-            assignment_revision: snapshot.assignment_revision,
-            fencing_token: snapshot.fencing_token,
-        };
-        socket.bind_pulse(Some(stamp.clone()));
-        socket.bind_island_token_fence(token_fence);
-        socket.bind_fence(Some(&self.owner));
-        if !send_packet(
+        if self.last_fence.as_ref() == Some(&token_fence) && !link.needs_assignment() {
+            return true;
+        }
+        if !super::io::send_outgoing(
             socket,
-            server_packet::Message::IslandChanged(project(assignment)),
+            super::io::Outgoing::ConfiguredAssignment {
+                message: axum::extract::ws::Message::Binary(
+                    super::craft(server_packet::Message::IslandChanged(project(assignment))).into(),
+                ),
+                stamp,
+                token_fence: token_fence.clone(),
+                permit: Box::new(permit),
+            },
             Some(link),
-            &state.feed,
         )
         .await
         {
             return false;
         }
-        self.last_revision = snapshot.assignment_revision;
-        self.delivered = true;
+        self.last_fence = Some(token_fence);
         true
     }
 }
@@ -155,6 +161,10 @@ pub(super) async fn owns_realm(state: &AppState, owner: &V4Owner) -> Result<bool
     }
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "positions are metres across the map; f32 is the protocol type"
+)]
 pub(super) fn position_from_value(
     value: serde_json::Value,
 ) -> Option<crate::protocol::archipelago::Position> {
@@ -172,4 +182,31 @@ pub(super) fn position_from_value(
         y: value.get("y")?.as_f64()? as f32,
         z: value.get("z")?.as_f64()? as f32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn legacy_polling_lives_only_as_long_as_the_fence() {
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        let mut fence = LegacyFence::new();
+        assert!(
+            recorder
+                .handle()
+                .render()
+                .contains("dcl_connector_legacy_fenced_sockets 1")
+        );
+        fence.timer.tick().await;
+        let completed = tokio::time::Instant::now();
+        fence.timer.reset();
+        fence.timer.tick().await;
+        assert!(completed.elapsed() >= POLL_INTERVAL);
+        drop(fence);
+        let rendered = recorder.handle().render();
+        assert!(rendered.contains("dcl_connector_legacy_fenced_sockets 0"));
+        assert!(!rendered.contains("dcl_connector_legacy_assignment_attempts_total"));
+    }
 }

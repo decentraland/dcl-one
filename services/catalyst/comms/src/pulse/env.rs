@@ -14,15 +14,20 @@ use super::cluster::nats::{
 use super::cluster::{
     ClusterOptions, ClusterTracker, DEFAULT_CLUSTERS_ENABLED, DEFAULT_DWELL_PASSES,
     DEFAULT_ID_PREFIX, DEFAULT_PASS_INTERVAL_MS, DEFAULT_SESSION_RETENTION_PASSES,
+    format_cluster_id,
 };
 use super::handshake::MAX_TIMESTAMP_SKEW_MS;
 use super::hardening::{
     DEFAULT_DISCRETE_BURST, DEFAULT_DISCRETE_RATE_PER_SEC, DEFAULT_INPUT_BURST,
-    DEFAULT_INPUT_MAX_HZ, DisconnectReason, GameplayRateLimiter, HandshakeReplayPolicy,
-    IpWhitelist,
+    DEFAULT_INPUT_MAX_HZ, DEFAULT_REPLAY_ENTRIES_PER_SOURCE, DEFAULT_REPLAY_ENTRIES_PER_WALLET,
+    DEFAULT_REPLAY_ENTRIES_WHITELISTED, DisconnectReason, GameplayRateLimiter,
+    HandshakeReplayPolicy, IpWhitelist,
 };
 use super::interest::{SpatialAreaOfInterest, SpatialAreaOfInterestOptions};
-use super::server::{ENET_CAPACITY, WT_CAPACITY};
+use super::server::{
+    DEFAULT_MAX_PEERS, DEFAULT_RING_CAPACITY, DEFAULT_SIMULATION_STEPS, ENET_CAPACITY,
+    ENET_CAPACITY_U32, PEER_SLOT_CAPACITY, WT_CAPACITY,
+};
 use super::transport::webtransport::WtConfig;
 use super::transport::webtransport::config::{
     DEFAULT_MAX_DATAGRAM_BYTES, DEFAULT_MAX_MESSAGE_BYTES, DEFAULT_SERVICE_TIMEOUT_MS,
@@ -32,6 +37,10 @@ const DEFAULT_BIND: &str = "0.0.0.0:9000";
 const DEFAULT_WT_BIND: &str = "0.0.0.0:7743";
 pub const DEFAULT_LOG_FILTER: &str = "catalyst=info";
 const DEFAULT_REPLAY_STATE_PATH: &str = "data/pulse-replay.tsv";
+// Every transport slot has a preallocated snapshot ring.
+const MAX_SNAPSHOT_HISTORY_CAPACITY: usize = 256;
+// The simulation ticker also polls pending connection timeouts.
+const MAX_SIMULATION_BASE_TICK_MS: u32 = 1_000;
 
 const BOOL_TRUE: &[&str] = &["1", "true", "yes", "on"];
 const BOOL_FALSE: &[&str] = &["0", "false", "no", "off"];
@@ -53,14 +62,42 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
         "required moderator bearer for the Pulse ban poll",
     ),
     (
+        "AUTHORITATIVE_SERVER_ADDRESS",
+        "authoritative scene host wallet (catalyst secrets init writes one); Pulse alone accepts a comma-separated list here. Each listed wallet can exceed the parcel budget on authenticated listener handshakes and updates for encoded AoIs up to 4096 bytes. The same wallets are the only signers of scene-listener grants; a malformed value fails startup",
+    ),
+    (
         "PULSE_BANS_URL",
         "required HTTPS moderator GET /bans endpoint (loopback HTTP permitted)",
+    ),
+    (
+        "PULSE_AVATAR_ADMISSION_URL",
+        "optional HTTPS Gatekeeper avatar admission endpoint; uses COMMS_MODERATOR_TOKEN (loopback HTTP permitted)",
+    ),
+    (
+        "REALM_NAME",
+        "additional public Genesis realm when avatar admission is enabled; use the same value as Gatekeeper",
     ),
     (
         "PULSE_BANS_POLL_INTERVAL_SECONDS",
         "positive ban poll interval (default 30)",
     ),
     ("PULSE_BIND", "ENet/UDP bind address (default 0.0.0.0:9000)"),
+    (
+        "PULSE_MAX_PEERS",
+        "admitted connections across ENet and WebTransport, including pending authentication and closing connections, in 1..=4095 (default 4095)",
+    ),
+    (
+        "PULSE_SIMULATION_STEPS_MS",
+        "three comma-separated tier intervals in milliseconds, positive and nondecreasing whole multiples of the first interval, which drives the simulation ticker and can be at most 1000 ms (default 50,100,200)",
+    ),
+    (
+        "PULSE_SNAPSHOT_HISTORY_CAPACITY",
+        "retained snapshots per peer slot in 1..=256 (default 20)",
+    ),
+    (
+        "PULSE_RESYNC_WITH_DELTA",
+        "try a targeted delta on resync when the requested baseline is retained; otherwise send full state, with 1/true/yes/on or 0/false/no/off, case-insensitive (default false)",
+    ),
     (
         "PULSE_METRICS_BIND",
         "prometheus /metrics bind address (default 127.0.0.1:5005)",
@@ -83,7 +120,11 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "PULSE_SCENE_LISTENER_MAX_PARCELS",
-        "scene-listener AoI budget in parcels: sum of rect areas over every announced realm plus 4 per realm (default 4096)",
+        "scene-listener AoI budget in parcels, except for a listener admitted by a grant: that listener is bounded by its grant's area, which only the multiplayer controller's MULTIPLAYER_MAX_SCENE_PARCELS limits below the map, and like the authoritative host it is priced only past a 4096-byte encoded AoI. A priced AoI counts the sum of rect areas over every announced realm plus 4 per realm (default 4096)",
+    ),
+    (
+        "PULSE_SCENE_LISTENER_WALLETS",
+        "comma-separated wallets allowed to open a scene listener, in addition to AUTHORITATIVE_SERVER_ADDRESS; any other listener needs a grant signed by AUTHORITATIVE_SERVER_ADDRESS, and with neither set every listener handshake is refused",
     ),
     (
         "PULSE_IP_LIMITER_ENABLED",
@@ -103,7 +144,7 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "PULSE_IP_LIMITER_WHITELIST",
-        "comma-separated exact source IPs of trusted infrastructure, IPv4 or IPv6 (a dotted entry also matches the v4-mapped peer), no CIDR; exempts connection caps and PULSE_SCENE_LISTENER_MAX_PARCELS on handshake or update; still counted, auth/bans/pre-auth/global transport bounds and other AoI rules apply; an entry that is not an IP fails startup (default unset)",
+        "comma-separated exact source IPs of trusted infrastructure, IPv4 or IPv6 (a dotted entry also matches the v4-mapped peer), no CIDR; exempts connection caps, PULSE_REPLAY_ENTRIES_PER_SOURCE (they share PULSE_REPLAY_ENTRIES_WHITELISTED instead) and PULSE_SCENE_LISTENER_MAX_PARCELS on handshake or update; still counted, auth/bans/pre-auth/global transport bounds and other AoI rules apply; an entry that is not an IP fails startup (default unset)",
     ),
     (
         "PULSE_AOI_TIER0_RADIUS",
@@ -115,7 +156,7 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "PULSE_AOI_MAX_RADIUS",
-        "player AoI cutoff in world units: peers between tier-1 and this get position-only updates, beyond it they are invisible; at most 800 (default 200)",
+        "player AoI cutoff in world units: peers between tier-1 and this get the tier-1 fields at the tier-2 interval, beyond it they are invisible; at most 800 (default 200)",
     ),
     (
         "PULSE_WT_ENABLED",
@@ -160,7 +201,7 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "PULSE_CLUSTERS_ID_PREFIX",
-        "prefix of every minted cluster id, so two Pulse instances on one broker never mint the same one (default C)",
+        "prefix of every boot-scoped cluster ID, up to 75 ASCII letters, digits, hyphens, or underscores (default C)",
     ),
     (
         "PULSE_CLUSTERS_SESSION_RETENTION_PASSES",
@@ -168,7 +209,7 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "PULSE_NATS_URL",
-        "broker URL for the cluster feed; blank or unset leaves the tracker in stats-only mode, deriving clusters and reporting metrics while publishing nothing (default unset)",
+        "broker URL for the cluster feed and the statistics stream, which carries the native members even with clustering off; blank or unset leaves the tracker in stats-only mode, deriving clusters and reporting metrics while publishing nothing (default unset)",
     ),
     (
         "NATS_URL",
@@ -192,7 +233,27 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "PULSE_REPLAY_STATE_PATH",
-        "durable consumed-handshake journal; startup fails closed if it cannot be opened or parsed (default data/pulse-replay.tsv)",
+        "standalone durable consumed-handshake journal, created with its directory on first start; startup fails closed if it cannot be opened or parsed; excludes PULSE_REPLAY_STATE_DIR (default data/pulse-replay.tsv)",
+    ),
+    (
+        "PULSE_REPLAY_STATE_DIR",
+        "absolute path of the retained replay-state directory, which holds the journal (journal.tsv) and its lock and compaction siblings; replaces PULSE_REPLAY_STATE_PATH, which must then be unset; the directory and a journal with its floor record must already exist, otherwise startup fails and nothing is admitted (default unset)",
+    ),
+    (
+        "PULSE_REPLAY_STATE_INITIALIZE",
+        "true creates a missing journal in PULSE_REPLAY_STATE_DIR with a floor two freshness windows past the wall clock, refusing every handshake until the clock passes it; an existing journal is opened unchanged; only with the previous writer stopped; set it for one start only (default false)",
+    ),
+    (
+        "PULSE_REPLAY_ENTRIES_PER_SOURCE",
+        "consumed-handshake entries one source may hold while they are fresh, where a source is an IPv4 address, an IPv6 /64 and, separately, an IPv6 /48, so every subscriber of an IPv6 provider that shares one /48 shares one quota, as clients behind one IPv4 NAT address do; raise it before binding IPv6 for such networks; a handshake over it is refused with the pre-auth IP limit code; PULSE_IP_LIMITER_WHITELIST sources are exempt; 0 means unlimited (default 256)",
+    ),
+    (
+        "PULSE_REPLAY_ENTRIES_WHITELISTED",
+        "consumed-handshake entries all PULSE_IP_LIMITER_WHITELIST sources may hold together while they are fresh, in one shared bucket in place of PULSE_REPLAY_ENTRIES_PER_SOURCE; a handshake over it is refused with the pre-auth budget code and may be retried once older entries leave the freshness window; the default is about half the table; 0 means unlimited (default 4096)",
+    ),
+    (
+        "PULSE_REPLAY_ENTRIES_PER_WALLET",
+        "consumed-handshake entries one wallet may hold while they are fresh, including handshakes signed ahead of the server clock; a client signs one per connection attempt, so the default sits above the reconnect cadence of one client; defense in depth beside the per-source and whitelisted quotas, which bound the table; a handshake over it is refused with the pre-auth budget code and may be retried once older entries leave the freshness window; applies to every source; 0 means unlimited (default 32)",
     ),
     (
         "ARCHIPELAGO_CONTROL_V4_AUDIENCE",
@@ -215,10 +276,11 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
 ];
 
 /// The URLs `NODE_POSTURE` holds to loopback and this node's own host.
-const POSTURE_CHECKED: [&str; 5] = [
+const POSTURE_CHECKED: [&str; 6] = [
     "PUBLIC_URL",
     "PULSE_ROOM_AUTHORITY_URL",
     "PULSE_BANS_URL",
+    "PULSE_AVATAR_ADMISSION_URL",
     "PULSE_NATS_URL",
     "NATS_URL",
 ];
@@ -240,7 +302,7 @@ fn refuse_outside_hosts(env: &catalyst_config::posture::Lookup) -> anyhow::Resul
 
 /// Reject historical requests for an authentication mode this process cannot serve.
 /// These values validate the shipped posture; they never configure server capabilities.
-fn validate_auth_requests(
+pub fn validate_auth_requests(
     legacy: Result<String, VarError>,
     v4: Result<String, VarError>,
 ) -> anyhow::Result<()> {
@@ -268,10 +330,18 @@ fn validate_auth_requests(
 /// `catalyst pulse`: tracing, the Prometheus exporter, and the server assembled from the
 /// environment; returns when the loop ends.
 pub async fn run_from_env() -> anyhow::Result<()> {
+    run_from_env_with_generation_until(None, std::future::pending()).await
+}
+
+pub async fn run_from_env_with_generation_until(
+    generation: Option<Arc<dyn crate::interfaces::PulseGeneration>>,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> anyhow::Result<()> {
     validate_auth_requests(
         std::env::var("PULSE_LEGACY_HANDSHAKE"),
         std::env::var("PULSE_V4_ENABLED"),
     )?;
+    let options = StartupOptions::from_lookup(&|key| std::env::var(key))?;
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER));
     tracing_subscriber::fmt()
@@ -297,18 +367,54 @@ pub async fn run_from_env() -> anyhow::Result<()> {
         max = aoi.max_radius,
         "player AoI radii"
     );
-    let mut server = PulseServer::new();
+    let mut server = PulseServer::with_config(
+        PEER_SLOT_CAPACITY,
+        options.snapshot_history_capacity,
+        &options.simulation_steps_ms,
+        options.resync_with_delta,
+    );
+    if let Some(url) = env_value(
+        "PULSE_AVATAR_ADMISSION_URL",
+        std::env::var("PULSE_AVATAR_ADMISSION_URL"),
+    )? {
+        let token = std::env::var("COMMS_MODERATOR_TOKEN")
+            .map_err(|_| anyhow::anyhow!("avatar admission requires COMMS_MODERATOR_TOKEN"))?;
+        let genesis = env_value("REALM_NAME", std::env::var("REALM_NAME"))?;
+        server = server.with_avatar_authority(Arc::new(super::server::HttpAvatarAuthority::new(
+            &url, &token, genesis,
+        )?));
+    }
+    server.max_admitted_connections = options.max_peers;
+    let tick_ms = u64::from(server.simulation.base_tick_ms);
     server.ban_snapshots = Some(ban_poller.spawn());
-    let replay_state_path = std::env::var("PULSE_REPLAY_STATE_PATH")
-        .unwrap_or_else(|_| DEFAULT_REPLAY_STATE_PATH.to_string());
-    server.replay_policy = HandshakeReplayPolicy::durable(
-        true,
-        MAX_TIMESTAMP_SKEW_MS,
-        ENET_CAPACITY + WT_CAPACITY,
-        &replay_state_path,
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .map_err(|_| anyhow::anyhow!("cannot open the Pulse replay journal"))?;
+    let replay_state = replay_state_from(
+        env_value(
+            "PULSE_REPLAY_STATE_PATH",
+            std::env::var("PULSE_REPLAY_STATE_PATH"),
+        )?,
+        env_value(
+            "PULSE_REPLAY_STATE_DIR",
+            std::env::var("PULSE_REPLAY_STATE_DIR"),
+        )?,
+        env_value(
+            "PULSE_REPLAY_STATE_INITIALIZE",
+            std::env::var("PULSE_REPLAY_STATE_INITIALIZE"),
+        )?,
+    )?;
+    server.replay_policy =
+        open_replay_policy(&replay_state, chrono::Utc::now().timestamp_millis())?;
+    server.replay_policy.set_max_entries_per_source(env_or(
+        "PULSE_REPLAY_ENTRIES_PER_SOURCE",
+        DEFAULT_REPLAY_ENTRIES_PER_SOURCE,
+    )?);
+    server.replay_policy.set_max_entries_per_wallet(env_or(
+        "PULSE_REPLAY_ENTRIES_PER_WALLET",
+        DEFAULT_REPLAY_ENTRIES_PER_WALLET,
+    )?);
+    server.replay_policy.set_max_entries_whitelisted(env_or(
+        "PULSE_REPLAY_ENTRIES_WHITELISTED",
+        DEFAULT_REPLAY_ENTRIES_WHITELISTED,
+    )?);
     tracing::info!("durable Pulse handshake replay protection enabled");
     server.gameplay_limiter = GameplayRateLimiter::new(
         env_or("PULSE_INPUT_MAX_HZ", DEFAULT_INPUT_MAX_HZ)?,
@@ -317,6 +423,7 @@ pub async fn run_from_env() -> anyhow::Result<()> {
         env_or("PULSE_DISCRETE_BURST", DEFAULT_DISCRETE_BURST)?,
     );
     server.aoi = SpatialAreaOfInterest::new(aoi);
+    apply_scene_listener_env(&mut server, &|key| std::env::var(key).ok())?;
     let fallback = limiter_options_from_lookup(&|key| std::env::var(key).ok())?;
     server.apply_ip_limiter_options(fallback.clone());
     if let Some(url) = env_value("PULSE_FLAGS_URL", std::env::var("PULSE_FLAGS_URL"))? {
@@ -333,8 +440,198 @@ pub async fn run_from_env() -> anyhow::Result<()> {
         )?,
         env_value("PULSE_V4_AUDIENCE", std::env::var("PULSE_V4_AUDIENCE"))?,
     )?;
-    server.clusters = clusters_from_env(control_audience.as_deref())?;
-    server.run_with_webtransport(bind, 50, wt).await
+    if let Some(audience) = control_audience.as_deref() {
+        anyhow::ensure!(
+            generation
+                .as_ref()
+                .is_some_and(|authority| authority.binding().valid()
+                    && authority.binding().audience == audience
+                    && !authority.lost().is_cancelled()),
+            "configured Pulse requires the root's current deployment generation"
+        );
+    }
+    server.clusters =
+        clusters_from_env_with_generation(control_audience.as_deref(), generation.clone())?;
+    if let Some(clusters) = &server.clusters {
+        clusters.bind_identity(&mut server.identity);
+    }
+    let cluster_publisher = server
+        .clusters
+        .as_ref()
+        .map(|clusters| clusters.publisher());
+    server.population = population_publisher(
+        cluster_publisher.clone(),
+        nats_url_from_env()?.is_some(),
+        || population_feed_from_env_with_generation(generation.clone()),
+    )?;
+    let publisher = cluster_publisher.or_else(|| server.population.clone());
+    let run = server.run_with_webtransport_until(bind, tick_ms, wt, shutdown);
+    let result = if let Some(authority) = &generation {
+        tokio::select! {
+            biased;
+            _ = authority.lost().cancelled() => Err(anyhow::anyhow!("Pulse deployment generation was revoked")),
+            result = run => result,
+        }
+    } else {
+        run.await
+    };
+    if let Some(authority) = &generation {
+        authority.lost().cancel();
+    }
+    if let Some(publisher) = publisher {
+        publisher.shutdown().await;
+    }
+    result
+}
+
+/// Where the consumed-handshake journal lives.
+#[derive(Debug, PartialEq, Eq)]
+enum ReplayState {
+    /// `PULSE_REPLAY_STATE_PATH`, or its default: a file created with its directory on first start.
+    Standalone(std::path::PathBuf),
+    /// `PULSE_REPLAY_STATE_DIR`: an existing retained directory whose journal must already exist,
+    /// unless `initialize` (`PULSE_REPLAY_STATE_INITIALIZE`) asks to create a missing one.
+    Retained {
+        dir: std::path::PathBuf,
+        initialize: bool,
+    },
+}
+
+/// Unset and blank mean unset. The two placements exclude each other, so an operator moving to
+/// the retained directory cannot leave the journal silently on the old path, and initialization
+/// applies to the retained directory only.
+fn replay_state_from(
+    path: Option<String>,
+    dir: Option<String>,
+    initialize: Option<String>,
+) -> anyhow::Result<ReplayState> {
+    let path = path.filter(|value| !value.trim().is_empty());
+    let dir = dir.filter(|value| !value.trim().is_empty());
+    let initialize = parse_bool("PULSE_REPLAY_STATE_INITIALIZE", initialize)?;
+    match (path, dir) {
+        (Some(_), Some(_)) => anyhow::bail!(
+            "PULSE_REPLAY_STATE_PATH and PULSE_REPLAY_STATE_DIR are both set; set only one"
+        ),
+        (None, Some(dir)) => {
+            let dir = std::path::PathBuf::from(dir);
+            anyhow::ensure!(
+                dir.is_absolute(),
+                "PULSE_REPLAY_STATE_DIR `{}`: must be an absolute path",
+                dir.display()
+            );
+            Ok(ReplayState::Retained { dir, initialize })
+        }
+        (path, None) => {
+            anyhow::ensure!(
+                !initialize,
+                "PULSE_REPLAY_STATE_INITIALIZE applies only to PULSE_REPLAY_STATE_DIR"
+            );
+            Ok(ReplayState::Standalone(
+                path.unwrap_or_else(|| DEFAULT_REPLAY_STATE_PATH.to_string())
+                    .into(),
+            ))
+        }
+    }
+}
+
+/// The durable replay policy over `state`; any failure, including unverified continuity of a
+/// retained journal, refuses startup, so nothing is admitted.
+fn open_replay_policy(state: &ReplayState, now_ms: i64) -> anyhow::Result<HandshakeReplayPolicy> {
+    let capacity = ENET_CAPACITY + WT_CAPACITY;
+    match state {
+        ReplayState::Standalone(path) => {
+            HandshakeReplayPolicy::durable(true, MAX_TIMESTAMP_SKEW_MS, capacity, path, now_ms)
+                .map_err(|error| anyhow::anyhow!("cannot open the Pulse replay journal: {error}"))
+        }
+        ReplayState::Retained { dir, initialize } => HandshakeReplayPolicy::retained(
+            true,
+            MAX_TIMESTAMP_SKEW_MS,
+            capacity,
+            dir,
+            *initialize,
+            now_ms,
+        )
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "cannot open the retained Pulse replay journal in `{}`: {error}; admission stays closed until the journal is restored or initialized",
+                dir.display()
+            )
+        }),
+    }
+}
+
+struct StartupOptions {
+    max_peers: usize,
+    snapshot_history_capacity: usize,
+    simulation_steps_ms: [u32; 3],
+    resync_with_delta: bool,
+}
+
+impl StartupOptions {
+    fn from_lookup(lookup: &impl Fn(&str) -> Result<String, VarError>) -> anyhow::Result<Self> {
+        let read = |key| env_value(key, lookup(key));
+        let max_peers = parse_or(
+            "PULSE_MAX_PEERS",
+            read("PULSE_MAX_PEERS")?,
+            DEFAULT_MAX_PEERS,
+        )?;
+        anyhow::ensure!(
+            (1..=ENET_CAPACITY).contains(&max_peers),
+            "PULSE_MAX_PEERS must be in 1..={ENET_CAPACITY}"
+        );
+
+        let history_key = "PULSE_SNAPSHOT_HISTORY_CAPACITY";
+        let snapshot_history_capacity =
+            parse_or(history_key, read(history_key)?, DEFAULT_RING_CAPACITY)?;
+        anyhow::ensure!(
+            (1..=MAX_SNAPSHOT_HISTORY_CAPACITY).contains(&snapshot_history_capacity),
+            "{history_key} must be in 1..={MAX_SNAPSHOT_HISTORY_CAPACITY}"
+        );
+
+        let resync_key = "PULSE_RESYNC_WITH_DELTA";
+        Ok(Self {
+            max_peers,
+            snapshot_history_capacity,
+            simulation_steps_ms: simulation_steps_from(read("PULSE_SIMULATION_STEPS_MS")?)?,
+            resync_with_delta: parse_bool(resync_key, read(resync_key)?)?,
+        })
+    }
+}
+
+fn simulation_steps_from(raw: Option<String>) -> anyhow::Result<[u32; 3]> {
+    let Some(value) = raw
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(DEFAULT_SIMULATION_STEPS);
+    };
+    let parse_error = || {
+        anyhow::anyhow!(
+            "PULSE_SIMULATION_STEPS_MS: expected three positive, nondecreasing, comma-separated whole multiples of tier 0"
+        )
+    };
+    let intervals = value
+        .splitn(4, ',')
+        .map(|part| part.trim().parse::<u32>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| parse_error())?;
+    let [tier0, tier1, tier2] = intervals.as_slice() else {
+        return Err(parse_error());
+    };
+    if *tier0 == 0
+        || tier1 < tier0
+        || tier2 < tier1
+        || !tier1.is_multiple_of(*tier0)
+        || !tier2.is_multiple_of(*tier0)
+    {
+        return Err(parse_error());
+    }
+    anyhow::ensure!(
+        *tier0 <= MAX_SIMULATION_BASE_TICK_MS,
+        "PULSE_SIMULATION_STEPS_MS: tier 0 must be at most {MAX_SIMULATION_BASE_TICK_MS} ms"
+    );
+    Ok([*tier0, *tier1, *tier2])
 }
 
 fn limiter_options_from_lookup(
@@ -347,8 +644,7 @@ fn limiter_options_from_lookup(
         raw.trim()
             .parse::<i32>()
             .ok()
-            .filter(|n| *n >= 0)
-            .map(|n| n as usize)
+            .and_then(|n| usize::try_from(n).ok())
             .ok_or_else(|| anyhow::anyhow!("{key} must be an integer from 0 to 2147483647"))
     };
     Ok(super::ip_limiter::IpLimiterOptions {
@@ -361,6 +657,44 @@ fn limiter_options_from_lookup(
         scene_listener_max_concurrency: cap("PULSE_IP_LIMITER_SCENE_LISTENER_MAX_CONCURRENCY", 2)?,
         whitelist: ip_whitelist_from(env("PULSE_IP_LIMITER_WHITELIST"))?,
     })
+}
+
+fn listener_wallets_from(
+    env: &dyn Fn(&str) -> Option<String>,
+    key: &str,
+) -> anyhow::Result<std::collections::HashSet<String>> {
+    let mut wallets = std::collections::HashSet::new();
+    for wallet in env(key)
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let address = crate::Address::parse(wallet)
+            .map_err(|e| anyhow::anyhow!("{key} must list wallet addresses: {e}"))?;
+        wallets.insert(address.as_str().to_owned());
+    }
+    Ok(wallets)
+}
+
+/// The scene-listener allow-list, exempt hosts and grant signers `run_from_env` gives the server.
+pub(crate) fn apply_scene_listener_env(
+    server: &mut PulseServer,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> anyhow::Result<()> {
+    let hosts = listener_wallets_from(env, "AUTHORITATIVE_SERVER_ADDRESS")?;
+    let mut listeners = listener_wallets_from(env, "PULSE_SCENE_LISTENER_WALLETS")?;
+    listeners.extend(hosts.iter().cloned());
+    if listeners.is_empty() {
+        tracing::warn!(
+            "PULSE_SCENE_LISTENER_WALLETS and AUTHORITATIVE_SERVER_ADDRESS are unset; scene listeners are refused"
+        );
+    }
+    server.scene_listener_wallets = Some(listeners);
+    // the host key also signs scene-listener grants
+    server.scene_listener_grant_signers.clone_from(&hosts);
+    server.authoritative_listener_wallets = hosts;
+    Ok(())
 }
 
 fn ip_whitelist_from(raw: Option<String>) -> anyhow::Result<IpWhitelist> {
@@ -423,7 +757,7 @@ fn webtransport_config_from_env() -> anyhow::Result<Option<WtConfig>> {
         bind_addr,
         cert_pem,
         key_pem,
-        slot_base: ENET_CAPACITY as u32,
+        slot_base: ENET_CAPACITY_U32,
         slot_capacity: WT_CAPACITY,
         max_datagram_bytes: env_or("PULSE_WT_MAX_DATAGRAM_BYTES", DEFAULT_MAX_DATAGRAM_BYTES)?,
         max_message_bytes: env_or("PULSE_WT_MAX_MESSAGE_BYTES", DEFAULT_MAX_MESSAGE_BYTES)?,
@@ -432,10 +766,29 @@ fn webtransport_config_from_env() -> anyhow::Result<Option<WtConfig>> {
     }))
 }
 
+fn cluster_id_prefix_from(raw: Result<String, VarError>) -> anyhow::Result<String> {
+    const KEY: &str = "PULSE_CLUSTERS_ID_PREFIX";
+    let prefix = parse_or(KEY, env_value(KEY, raw)?, DEFAULT_ID_PREFIX.to_string())?;
+    // Reserve room for the longest cluster number the tracker can mint.
+    let cluster = format_cluster_id(&prefix, uuid::Uuid::nil(), u64::MAX);
+    let room = crate::rooms::island_room_name(&cluster);
+    anyhow::ensure!(
+        matches!(
+            crate::rooms::room_scope(&room),
+            Some(crate::rooms::RoomScope::Island(_))
+        ),
+        "{KEY} must be at most 75 bytes and contain only ASCII letters, digits, hyphens, or underscores"
+    );
+    Ok(prefix)
+}
+
 /// The cluster tracker, or `None` when clustering is off entirely -- which leaves every cluster
 /// path out of the server loop rather than running a tracker that publishes nothing. Publishing
 /// nothing is the separate, and far more common, stats-only mode: clustering on with no broker URL.
-fn clusters_from_env(control_audience: Option<&str>) -> anyhow::Result<Option<ClusterTracker>> {
+fn clusters_from_env_with_generation(
+    control_audience: Option<&str>,
+    generation: Option<Arc<dyn crate::interfaces::PulseGeneration>>,
+) -> anyhow::Result<Option<ClusterTracker>> {
     if !env_bool_or("PULSE_CLUSTERS_ENABLED", DEFAULT_CLUSTERS_ENABLED)? {
         tracing::info!("peer clustering disabled");
         return Ok(None);
@@ -449,7 +802,7 @@ fn clusters_from_env(control_audience: Option<&str>) -> anyhow::Result<Option<Cl
         enabled: true,
         pass_interval_ms,
         dwell_passes: env_or("PULSE_CLUSTERS_DWELL_PASSES", DEFAULT_DWELL_PASSES)?,
-        id_prefix: env_or("PULSE_CLUSTERS_ID_PREFIX", DEFAULT_ID_PREFIX.to_string())?,
+        id_prefix: cluster_id_prefix_from(std::env::var("PULSE_CLUSTERS_ID_PREFIX"))?,
         session_retention_passes: env_or(
             "PULSE_CLUSTERS_SESSION_RETENTION_PASSES",
             DEFAULT_SESSION_RETENTION_PASSES,
@@ -464,7 +817,7 @@ fn clusters_from_env(control_audience: Option<&str>) -> anyhow::Result<Option<Cl
     Ok(Some(ClusterTracker::new(
         options,
         ENET_CAPACITY + WT_CAPACITY,
-        cluster_feed_from_env(control_audience)?,
+        cluster_feed_from_env_with_generation(control_audience, generation)?,
     )))
 }
 
@@ -491,14 +844,13 @@ fn nats_url_from_env() -> anyhow::Result<Option<String>> {
     Ok(None)
 }
 
-fn cluster_feed_from_env(
-    control_audience: Option<&str>,
-) -> anyhow::Result<Arc<dyn ClusterFeedPublisher>> {
-    let Some(url) = nats_url_from_env()? else {
-        tracing::info!("cluster feed in stats-only mode: no broker URL set");
-        return Ok(Arc::new(NoopClusterFeedPublisher));
-    };
-    let options = NatsFeedOptions {
+/// The feed options both Pulse feeds read from the environment: the cluster feed and the
+/// statistics-only feed differ only in `statistics_only`.
+fn nats_feed_options_from_env(
+    url: String,
+    statistics_only: bool,
+) -> anyhow::Result<NatsFeedOptions> {
+    Ok(NatsFeedOptions {
         url,
         server_name: env_or("PULSE_NATS_SERVER_NAME", DEFAULT_SERVER_NAME.to_string())?,
         commit_hash: commit_hash_from_env(),
@@ -507,7 +859,19 @@ fn cluster_feed_from_env(
             DEFAULT_DISCOVERY_INTERVAL_MS,
         )?,
         capacity: env_or("PULSE_NATS_CHANNEL_CAPACITY", DEFAULT_CHANNEL_CAPACITY)?,
+        statistics_only,
+    })
+}
+
+fn cluster_feed_from_env_with_generation(
+    control_audience: Option<&str>,
+    generation: Option<Arc<dyn crate::interfaces::PulseGeneration>>,
+) -> anyhow::Result<Arc<dyn ClusterFeedPublisher>> {
+    let Some(url) = nats_url_from_env()? else {
+        tracing::info!("cluster feed in stats-only mode: no broker URL set");
+        return Ok(Arc::new(NoopClusterFeedPublisher));
     };
+    let options = nats_feed_options_from_env(url, false)?;
     if options.capacity == 0 {
         tracing::warn!(
             "PULSE_NATS_CHANNEL_CAPACITY is not positive: each assignment evicts the previous one, \
@@ -521,13 +885,45 @@ fn cluster_feed_from_env(
         );
     }
     tracing::info!(server_name = %options.server_name, "cluster feed publishing");
-    let feed = NatsClusterFeed::spawn(options);
+    let feed = NatsClusterFeed::spawn_with_generation(options, generation);
     if let Some(audience) = control_audience {
         feed.enable_control_positions(audience)
             .map_err(anyhow::Error::msg)?;
         tracing::info!(%audience, "control position clustering enabled");
     }
     Ok(Arc::new(feed))
+}
+
+/// Where the member pass publishes: the cluster feed when clustering runs, else a feed of its
+/// own (`statistics_only`), and nothing without a broker.
+fn population_publisher(
+    clusters: Option<Arc<dyn ClusterFeedPublisher>>,
+    broker_configured: bool,
+    statistics_only: impl FnOnce() -> anyhow::Result<Option<Arc<dyn ClusterFeedPublisher>>>,
+) -> anyhow::Result<Option<Arc<dyn ClusterFeedPublisher>>> {
+    if !broker_configured {
+        return Ok(None);
+    }
+    match clusters {
+        Some(clusters) => Ok(Some(clusters)),
+        None => statistics_only(),
+    }
+}
+
+/// The feed of a Pulse with a broker but no clustering: the statistics stream and nothing else,
+/// so clustering off silences no count. Assignments, lookups, topology and discovery stay what
+/// they are with clustering off: not served.
+fn population_feed_from_env_with_generation(
+    generation: Option<Arc<dyn crate::interfaces::PulseGeneration>>,
+) -> anyhow::Result<Option<Arc<dyn ClusterFeedPublisher>>> {
+    let Some(url) = nats_url_from_env()? else {
+        return Ok(None);
+    };
+    let options = nats_feed_options_from_env(url, true)?;
+    tracing::info!(server_name = %options.server_name, "statistics stream publishing without clustering");
+    Ok(Some(Arc::new(NatsClusterFeed::spawn_with_generation(
+        options, generation,
+    ))))
 }
 
 fn env_bool(key: &str) -> anyhow::Result<bool> {
@@ -624,6 +1020,56 @@ fn read_pem(inline_key: &str, path_key: &str) -> anyhow::Result<Option<String>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_member_pass_publishes_whenever_a_broker_is_configured_with_or_without_clustering() {
+        use crate::pulse::cluster::feed::RecordingClusterFeed;
+        let own: Arc<dyn ClusterFeedPublisher> = Arc::new(RecordingClusterFeed::default());
+        let clustering: Arc<dyn ClusterFeedPublisher> = Arc::new(RecordingClusterFeed::default());
+        // Clustering off, broker set: a feed of its own, built only now.
+        let chosen = population_publisher(None, true, || Ok(Some(own.clone())))
+            .unwrap()
+            .expect("clustering off still publishes the members");
+        assert!(Arc::ptr_eq(&chosen, &own));
+        // Clustering on, broker set: the cluster feed carries them, and no second feed is built.
+        let chosen = population_publisher(Some(clustering.clone()), true, || {
+            panic!("a second feed would open a second connection")
+        })
+        .unwrap()
+        .unwrap();
+        assert!(Arc::ptr_eq(&chosen, &clustering));
+        // No broker: no member pass, whatever clustering does.
+        for clusters in [None, Some(clustering.clone())] {
+            assert!(
+                population_publisher(clusters, false, || panic!("no broker, no feed"))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(
+            population_publisher(None, true, || Ok(None))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn cluster_id_prefix_keeps_worst_case_island_rooms_valid() {
+        for raw in [Err(VarError::NotPresent), Ok(" \t ".to_string())] {
+            assert_eq!(cluster_id_prefix_from(raw).unwrap(), DEFAULT_ID_PREFIX);
+        }
+
+        let longest = format!("{}0_-", "a".repeat(72));
+        assert_eq!(
+            cluster_id_prefix_from(Ok(longest.clone())).unwrap(),
+            longest
+        );
+
+        for invalid in ["a".repeat(76), "a.b".into(), "a b".into(), "é".into()] {
+            let error = cluster_id_prefix_from(Ok(invalid)).unwrap_err().to_string();
+            assert!(error.starts_with("PULSE_CLUSTERS_ID_PREFIX"), "{error}");
+        }
+    }
 
     fn auth_raw(raw: Option<&str>) -> Result<String, VarError> {
         raw.map(str::to_owned).ok_or(VarError::NotPresent)
@@ -885,6 +1331,18 @@ mod tests {
             ),
             ("PULSE_DISCRETE_BURST", DEFAULT_DISCRETE_BURST.to_string()),
             (
+                "PULSE_REPLAY_ENTRIES_PER_SOURCE",
+                DEFAULT_REPLAY_ENTRIES_PER_SOURCE.to_string(),
+            ),
+            (
+                "PULSE_REPLAY_ENTRIES_PER_WALLET",
+                DEFAULT_REPLAY_ENTRIES_PER_WALLET.to_string(),
+            ),
+            (
+                "PULSE_REPLAY_ENTRIES_WHITELISTED",
+                DEFAULT_REPLAY_ENTRIES_WHITELISTED.to_string(),
+            ),
+            (
                 "PULSE_SCENE_LISTENER_MAX_PARCELS",
                 DEFAULT_SCENE_LISTENER_MAX_PARCELS.to_string(),
             ),
@@ -897,6 +1355,18 @@ mod tests {
                 DEFAULT_AOI_TIER1_RADIUS.to_string(),
             ),
             ("PULSE_AOI_MAX_RADIUS", DEFAULT_AOI_MAX_RADIUS.to_string()),
+            ("PULSE_MAX_PEERS", DEFAULT_MAX_PEERS.to_string()),
+            (
+                "PULSE_SIMULATION_STEPS_MS",
+                DEFAULT_SIMULATION_STEPS
+                    .map(|value| value.to_string())
+                    .join(","),
+            ),
+            (
+                "PULSE_SNAPSHOT_HISTORY_CAPACITY",
+                DEFAULT_RING_CAPACITY.to_string(),
+            ),
+            ("PULSE_RESYNC_WITH_DELTA", false.to_string()),
             ("PULSE_WT_BIND", DEFAULT_WT_BIND.to_string()),
             (
                 "PULSE_CLUSTERS_ENABLED",
@@ -917,6 +1387,12 @@ mod tests {
             ),
             ("PULSE_NATS_URL", "unset".to_string()),
             ("NATS_URL", "unset".to_string()),
+            (
+                "PULSE_REPLAY_STATE_PATH",
+                DEFAULT_REPLAY_STATE_PATH.to_string(),
+            ),
+            ("PULSE_REPLAY_STATE_DIR", "unset".to_string()),
+            ("PULSE_REPLAY_STATE_INITIALIZE", false.to_string()),
             (
                 "PULSE_WT_MAX_DATAGRAM_BYTES",
                 DEFAULT_MAX_DATAGRAM_BYTES.to_string(),
@@ -968,6 +1444,71 @@ mod tests {
         assert!(
             wt.contains(&BOOL_TRUE.join("/")) && wt.contains(&BOOL_FALSE.join("/")),
             "the accepted boolean spellings are documented: `{wt}`"
+        );
+    }
+
+    #[test]
+    fn scene_listener_wallets_join_the_authoritative_server_and_fail_closed() {
+        let host = "0xAbCdEf0123456789abcdef0123456789ABCDEF01";
+        let extra = "0x1111111111111111111111111111111111111111";
+        let lookup = |pairs: Vec<(&'static str, &'static str)>| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let allowed = |pairs| -> anyhow::Result<_> {
+            let mut srv = PulseServer::new();
+            apply_scene_listener_env(&mut srv, &lookup(pairs))?;
+            Ok(srv.scene_listener_wallets.unwrap())
+        };
+        let none = allowed(vec![]).unwrap();
+        assert!(
+            none.is_empty(),
+            "no configured wallet refuses every listener"
+        );
+        let host_only = allowed(vec![("AUTHORITATIVE_SERVER_ADDRESS", host)]).unwrap();
+        assert_eq!(host_only.len(), 1);
+        assert!(host_only.contains(&host.to_ascii_lowercase()));
+        let both = allowed(vec![
+            ("PULSE_SCENE_LISTENER_WALLETS", extra),
+            ("AUTHORITATIVE_SERVER_ADDRESS", host),
+        ])
+        .unwrap();
+        assert_eq!(both.len(), 2, "an extra listener never drops the host");
+        assert!(both.contains(extra) && both.contains(&host.to_ascii_lowercase()));
+        for bad in ["nope", "0x123"] {
+            assert!(
+                allowed(vec![("PULSE_SCENE_LISTENER_WALLETS", bad)]).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_authoritative_server_signs_listener_grants() {
+        let host = "0xAbCdEf0123456789abcdef0123456789ABCDEF01";
+        let extra = "0x1111111111111111111111111111111111111111";
+        let signers = |pairs: Vec<(&'static str, &'static str)>| {
+            let mut srv = PulseServer::new();
+            apply_scene_listener_env(&mut srv, &|key| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.to_string())
+            })
+            .unwrap();
+            srv.scene_listener_grant_signers
+        };
+        assert!(signers(vec![]).is_empty(), "no host, no grant");
+        assert_eq!(
+            signers(vec![
+                ("PULSE_SCENE_LISTENER_WALLETS", extra),
+                ("AUTHORITATIVE_SERVER_ADDRESS", host),
+            ]),
+            std::collections::HashSet::from([host.to_ascii_lowercase()])
         );
     }
 
@@ -1066,6 +1607,54 @@ mod tests {
     }
 
     #[test]
+    fn pulse_startup_options_use_documented_defaults_and_explicit_overrides() {
+        let defaults = StartupOptions::from_lookup(&|_| Err(VarError::NotPresent)).unwrap();
+        assert_eq!(defaults.max_peers, DEFAULT_MAX_PEERS);
+        assert_eq!(defaults.snapshot_history_capacity, DEFAULT_RING_CAPACITY);
+        assert_eq!(defaults.simulation_steps_ms, DEFAULT_SIMULATION_STEPS);
+        assert!(!defaults.resync_with_delta);
+
+        let settings = lookup(&[
+            ("PULSE_MAX_PEERS", " 128 "),
+            ("PULSE_SNAPSHOT_HISTORY_CAPACITY", "50"),
+            ("PULSE_SIMULATION_STEPS_MS", " 25, 75, 150 "),
+            ("PULSE_RESYNC_WITH_DELTA", "YeS"),
+        ]);
+        let overrides =
+            StartupOptions::from_lookup(&|key| settings(key).ok_or(VarError::NotPresent)).unwrap();
+        assert_eq!(overrides.max_peers, 128);
+        assert_eq!(overrides.snapshot_history_capacity, 50);
+        assert_eq!(overrides.simulation_steps_ms, [25, 75, 150]);
+        assert!(overrides.resync_with_delta);
+    }
+
+    #[test]
+    fn pulse_startup_options_reject_invalid_operator_settings() {
+        for (key, value) in [
+            ("PULSE_MAX_PEERS", "0"),
+            ("PULSE_MAX_PEERS", "4096"),
+            ("PULSE_SNAPSHOT_HISTORY_CAPACITY", "0"),
+            ("PULSE_SNAPSHOT_HISTORY_CAPACITY", "257"),
+            ("PULSE_SIMULATION_STEPS_MS", "0,100,200"),
+            ("PULSE_SIMULATION_STEPS_MS", "1001,2002,4004"),
+            ("PULSE_SIMULATION_STEPS_MS", "50,100"),
+            ("PULSE_SIMULATION_STEPS_MS", "50,100,200,400"),
+            ("PULSE_SIMULATION_STEPS_MS", "50,75,200"),
+            ("PULSE_SIMULATION_STEPS_MS", "50,200,100"),
+            ("PULSE_SIMULATION_STEPS_MS", "50,100,fast"),
+            ("PULSE_RESYNC_WITH_DELTA", "sometimes"),
+        ] {
+            let options = StartupOptions::from_lookup(&|candidate| {
+                (candidate == key)
+                    .then(|| value.to_owned())
+                    .ok_or(VarError::NotPresent)
+            });
+            let err = options.err().expect("invalid Pulse startup option");
+            assert!(err.to_string().starts_with(key), "{err}");
+        }
+    }
+
+    #[test]
     fn parse_bool_is_strict_case_insensitive_and_off_when_unset() {
         let key = "PULSE_WT_ENABLED";
         assert!(!parse_bool(key, None).unwrap());
@@ -1086,6 +1675,118 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn replay_state_keeps_the_standalone_path_and_binds_the_retained_directory_explicitly() {
+        use crate::pulse::hardening::{RETAINED_INITIAL_FLOOR_WINDOWS, RETAINED_REPLAY_JOURNAL};
+
+        let standalone = |path: &str| ReplayState::Standalone(path.into());
+        assert_eq!(
+            replay_state_from(None, None, None).unwrap(),
+            standalone(DEFAULT_REPLAY_STATE_PATH)
+        );
+        assert_eq!(
+            replay_state_from(Some(" ".into()), Some("".into()), Some("".into())).unwrap(),
+            standalone(DEFAULT_REPLAY_STATE_PATH)
+        );
+        assert_eq!(
+            replay_state_from(Some("/tmp/pulse-replay.tsv".into()), None, None).unwrap(),
+            standalone("/tmp/pulse-replay.tsv")
+        );
+        assert_eq!(
+            replay_state_from(None, Some("/local/state/pulse-replay".into()), None).unwrap(),
+            ReplayState::Retained {
+                dir: "/local/state/pulse-replay".into(),
+                initialize: false,
+            }
+        );
+        assert_eq!(
+            replay_state_from(
+                None,
+                Some("/local/state/pulse-replay".into()),
+                Some("true".into())
+            )
+            .unwrap(),
+            ReplayState::Retained {
+                dir: "/local/state/pulse-replay".into(),
+                initialize: true,
+            }
+        );
+        for (path, dir, initialize, expected) in [
+            (
+                Some("/tmp/pulse-replay.tsv"),
+                Some("/local/state/pulse-replay"),
+                None,
+                "both set",
+            ),
+            (None, Some("local/state"), None, "must be an absolute path"),
+            (
+                None,
+                None,
+                Some("true"),
+                "applies only to PULSE_REPLAY_STATE_DIR",
+            ),
+            (
+                Some("/tmp/pulse-replay.tsv"),
+                None,
+                Some("true"),
+                "applies only to PULSE_REPLAY_STATE_DIR",
+            ),
+            (
+                None,
+                Some("/local/state/pulse-replay"),
+                Some("maybe"),
+                "PULSE_REPLAY_STATE_INITIALIZE `maybe`",
+            ),
+        ] {
+            let error = replay_state_from(
+                path.map(String::from),
+                dir.map(String::from),
+                initialize.map(String::from),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+        assert_eq!(RETAINED_INITIAL_FLOOR_WINDOWS, 2);
+        assert!(doc_for("PULSE_REPLAY_STATE_INITIALIZE").contains("two freshness windows"));
+        assert!(doc_for("PULSE_REPLAY_STATE_DIR").contains(RETAINED_REPLAY_JOURNAL));
+    }
+
+    #[test]
+    fn a_missing_retained_journal_refuses_startup() {
+        let dir = std::env::temp_dir().join(format!(
+            "catalyrst-pulse-env-retained-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let retained = ReplayState::Retained {
+            dir: dir.clone(),
+            initialize: false,
+        };
+        let error = open_replay_policy(&retained, 1_700_000_000_000)
+            .err()
+            .expect("a missing journal refuses startup")
+            .to_string();
+        assert!(error.contains("journal is missing"), "{error}");
+        assert!(error.contains("admission stays closed"), "{error}");
+        assert!(
+            !dir.join(crate::pulse::hardening::RETAINED_REPLAY_JOURNAL)
+                .exists(),
+            "a refused start creates no journal"
+        );
+        let missing = ReplayState::Retained {
+            dir: dir.join("not-mounted"),
+            initialize: true,
+        };
+        let error = open_replay_policy(&missing, 1_700_000_000_000)
+            .err()
+            .expect("a missing directory refuses startup even when initializing")
+            .to_string();
+        assert!(error.contains("directory is missing"), "{error}");
+        assert!(!dir.join("not-mounted").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

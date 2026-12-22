@@ -17,10 +17,10 @@
 use std::sync::Arc;
 
 use crate::communities::http::DeferredBody;
+use crate::shared::routing::{delete, erase, get, patch, post};
 use axum::extract::{OriginalUri, Path, Query, State as AxumState};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use serde_json::{Map, Value, json};
 
@@ -206,7 +206,7 @@ pub(crate) async fn instrument_metrics(
         } else {
             handler.unwrap_or("")
         };
-        metrics::histogram!("http_request_size_bytes", "method" => super::metrics::http_method_label(&method), "handler" => handler, "code" => code.as_u16().to_string()).record(size);
+        dcl_metrics::histogram!("http_request_size_bytes", "method" => super::metrics::http_method_label(&method), "handler" => handler, "code" => code.as_u16().to_string()).record(size);
         super::metrics::http_finished(method, handler, code.as_u16(), started);
     }
     response
@@ -226,6 +226,7 @@ pub fn router(state: Shared) -> Router {
             "/v1/users/{address}/friendship-status",
             get(get_friendship_status),
         )
+        .route("/v1/users/{address}/friend-count", get(get_friend_count))
         .route("/v2/friendship-requests", get(get_friendship_requests))
         .route("/v1/friendship-requests", post(create_friendship_request))
         .route(
@@ -238,7 +239,7 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/blocking-status", get(get_blocking_status))
         .route(
             "/v1/social-settings",
-            get(get_social_settings).patch(update_social_settings),
+            get(get_social_settings).patch(erase(update_social_settings)),
         )
         .route(
             "/v1/private-messages-settings",
@@ -251,7 +252,7 @@ pub fn router(state: Shared) -> Router {
         )
         .route(
             "/v1/private-voice-chats/{callId}",
-            patch(update_private_voice_chat).delete(end_private_voice_chat),
+            patch(update_private_voice_chat).delete(erase(end_private_voice_chat)),
         )
         .route(
             "/v1/community-voice-chats",
@@ -271,9 +272,9 @@ pub fn router(state: Shared) -> Router {
         )
         .route(
             "/v1/community-voice-chats/{communityId}/speakers/{address}",
-            axum::routing::put(promote_speaker)
-                .patch(mute_speaker)
-                .delete(demote_speaker),
+            crate::shared::routing::put(promote_speaker)
+                .patch(erase(mute_speaker))
+                .delete(erase(demote_speaker)),
         )
         .route(
             "/v1/community-voice-chats/{communityId}/speak-requests",
@@ -296,7 +297,7 @@ async fn signer(
 ) -> Result<String, CommError> {
     let path = signed_path(original, local);
     Ok(
-        auth::require_signer(headers, method, &path, state.eip1654.as_deref())
+        auth::require_signer(headers, method, &path, state.eip1654.as_ref())
             .await?
             .into_string(),
     )
@@ -762,6 +763,22 @@ async fn get_friendship_status(
     data(StatusCode::OK, json!({ "status": status as i32 }))
 }
 
+/// How many friends `address` has, for any signed-in player: the total that player's own
+/// `/v2/friends` reports. A local route with no upstream counterpart, so it is absent from
+/// [`SOURCE_HTTP_ROUTES`]; it tells the number and never who the friends are.
+async fn get_friend_count(
+    AxumState(state): AxumState<Shared>,
+    headers: HeaderMap,
+    original: OriginalUri,
+    Path(address): Path<String>,
+) -> Answer {
+    let local = format!("/v1/users/{address}/friend-count");
+    signer(&state, &headers, &original, "get", local).await?;
+    let other = path_address(&address)?;
+    let total = state.ctx.db().count_friends(&other).await.map_err(failed)?;
+    data(StatusCode::OK, json!({ "total": total }))
+}
+
 async fn get_friendship_requests(
     AxumState(state): AxumState<Shared>,
     headers: HeaderMap,
@@ -1051,17 +1068,15 @@ async fn update_social_settings(
         &[],
         1,
     )?;
-    let row = state
-        .ctx
-        .db()
-        .upsert_social_settings(
-            &me,
-            text(&object, "privateMessagesPrivacy"),
-            text(&object, "blockedUsersMessagesVisibility"),
-            text(&object, "showSituationReactions"),
-        )
-        .await
-        .map_err(failed)?;
+    let row = ops::update_social_settings(
+        &state.ctx,
+        &me,
+        text(&object, "privateMessagesPrivacy"),
+        text(&object, "blockedUsersMessagesVisibility"),
+        text(&object, "showSituationReactions"),
+    )
+    .await
+    .map_err(failed)?;
     data(StatusCode::OK, settings(&row))
 }
 
@@ -1139,7 +1154,10 @@ async fn get_incoming_private_voice_chat(
     let chat = state
         .ctx
         .db()
-        .incoming_private_voice_chat(&me)
+        .incoming_private_voice_chat(
+            &me,
+            state.ctx.voice_settings().private_voice_chat_expiration_ms,
+        )
         .await
         .map_err(failed)?
         .ok_or_else(|| CommError::not_found(ops::incoming_not_found(&me)))?;
@@ -1593,5 +1611,7 @@ mod tests {
         ] {
             assert!(doc["paths"][path][method].is_object(), "{method} {path}");
         }
+        // The local route beside them.
+        assert!(doc["paths"]["/v1/users/{address}/friend-count"]["get"].is_object());
     }
 }

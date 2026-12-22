@@ -8,26 +8,31 @@
 
 use std::sync::Arc;
 
-use alloy_primitives::{Address, U256};
+use alloy_primitives::{Address, B256, U256};
 use chrono::NaiveDateTime;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
 use super::abi;
-use super::admin::{RuntimeConfig, SignerPreference};
+use super::admin::{RelayerControl, SignerPreference};
 use super::chain::{ChainComponent, ChainError};
 use super::contracts::ContractsComponent;
+use super::creator_gas;
 use super::errors::ApiError;
 use super::meta_tx::{
     MetaTxStruct, audited_domain_for, build_domain_separator, meta_tx_digest,
     recover_meta_tx_signer,
 };
+use super::recovery::Checkpoint;
 use super::relayer::Relayer;
+use super::replay::SignedCall;
 use super::signer::DirectSigner;
 use super::transfer_shortfall;
 use super::upstream::UpstreamForwarder;
 use super::{QUOTA_WINDOW_SECS, Settings};
+use crate::shared::auth_relays::recovery::{Pending, Providers};
+use crate::types::is_hex_address;
 
 #[derive(Debug, Clone)]
 pub struct TransactionData {
@@ -235,6 +240,10 @@ impl MetaTxSender {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn address(&self) -> Address {
+        self.0.parse().expect("built from an Address")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,22 +252,23 @@ pub enum ReservationDisposition {
     Keep,
 }
 
+/// Whether a failed send leaves the buyer's quota slot consumed. Only an error that proves
+/// nothing went out releases it, and only those are answered with `"not_sent": true`, the
+/// evidence a client takes to sign again: `RelayReverted` (gas estimation reverted),
+/// `RelayerRefused` (the relayer signed nothing), `RelayerFailed` (a failure before the send, or
+/// a send the node refused while holding neither the transaction nor a receipt for it, as
+/// `signer::send_failure` reads it), `HighCongestion`, `RelayerUnavailable`, and validation.
+/// Indeterminate sends and terminal failures with a hash keep the slot and omit `not_sent`.
+///
+/// A refusal describes this attempt. Before reporting one to an unnamed
+/// caller the handler also checks for the same signed execution on another
+/// replica. A durable reservation prevents a second send for one day.
 pub fn reservation_disposition(err: &ApiError) -> ReservationDisposition {
-    if is_post_broadcast(err) {
-        return ReservationDisposition::Keep;
-    }
     if is_pre_broadcast(err) {
         ReservationDisposition::Release
     } else {
         ReservationDisposition::Keep
     }
-}
-
-fn is_post_broadcast(err: &ApiError) -> bool {
-    matches!(
-        err,
-        ApiError::RelayReverted(_) | ApiError::RelayerTimeout(_)
-    )
 }
 
 fn is_pre_broadcast(err: &ApiError) -> bool {
@@ -268,6 +278,8 @@ fn is_pre_broadcast(err: &ApiError) -> bool {
             | ApiError::InvalidSalePrice(_)
             | ApiError::InvalidContractAddress(_)
             | ApiError::InvalidTransaction(_)
+            | ApiError::RelayReverted(_)
+            | ApiError::RelayerRefused(_)
             | ApiError::HighCongestion(_)
             | ApiError::RelayerFailed(_)
             | ApiError::RelayerUnavailable(_)
@@ -331,7 +343,8 @@ pub struct TransactionComponent {
     signer: Option<Arc<DirectSigner>>,
     upstream: Option<UpstreamForwarder>,
     chain: Option<Arc<ChainComponent>>,
-    runtime: Arc<RuntimeConfig>,
+    relayer_control: Arc<RelayerControl>,
+    flags: Option<Arc<crate::market::features::DappsFlags>>,
 }
 
 impl TransactionComponent {
@@ -341,7 +354,7 @@ impl TransactionComponent {
         signer: Option<Arc<DirectSigner>>,
         upstream: Option<UpstreamForwarder>,
         chain: Option<Arc<ChainComponent>>,
-        runtime: Arc<RuntimeConfig>,
+        relayer_control: Arc<RelayerControl>,
     ) -> Self {
         Self {
             pool,
@@ -349,8 +362,14 @@ impl TransactionComponent {
             signer,
             upstream,
             chain,
-            runtime,
+            relayer_control,
+            flags: None,
         }
+    }
+
+    pub fn with_flags(mut self, flags: Arc<crate::market::features::DappsFlags>) -> Self {
+        self.flags = Some(flags);
+        self
     }
 
     pub fn has_oz_relayer(&self) -> bool {
@@ -369,23 +388,84 @@ impl TransactionComponent {
         self.chain.is_some()
     }
 
-    pub fn broadcast_route(&self) -> BroadcastRoute {
-        select_broadcast_route(
-            self.runtime.relayer_enabled(),
-            self.runtime.signer_preference(),
+    pub async fn broadcast_route(&self) -> Result<BroadcastRoute, ApiError> {
+        let control = self.relayer_control.read().await?;
+        Ok(select_broadcast_route(
+            control.enabled,
+            control.signer,
             self.relayer.is_some(),
             self.signer.is_some(),
             self.upstream.is_some(),
-        )
+        ))
     }
 
-    /// Some only when the current selection resolves to the upstream forward;
-    /// the handler branches on this before calling `send_meta_transaction`.
-    pub fn upstream_route(&self) -> Option<&UpstreamForwarder> {
-        match self.broadcast_route() {
-            BroadcastRoute::Upstream => self.upstream.as_ref(),
-            _ => None,
+    /// Captures one successful authority read. Only this method can construct
+    /// an authorized provider; dispatch consumes it without a second read.
+    pub(crate) async fn authorize_relay(&self) -> Result<AuthorizedRelay<'_>, ApiError> {
+        let provider = match self.broadcast_route().await? {
+            BroadcastRoute::Disabled => return Err(ApiError::RelayerUnavailable(
+                "Broadcasting is currently disabled by the operator (relayer toggle is OFF). The \
+                 meta-transaction was not broadcast.".into(),
+            )),
+            BroadcastRoute::Oz => Provider::Oz(self.relayer.as_ref().expect("provisioned OZ relayer")),
+            BroadcastRoute::Direct => Provider::Direct(self.signer.as_ref().expect("provisioned direct signer")),
+            BroadcastRoute::Upstream => Provider::Upstream(self.upstream.as_ref().expect("provisioned upstream")),
+            BroadcastRoute::None => return Err(ApiError::RelayerUnavailable(
+                "No relayer is provisioned for the selected signer preference. Broadcast is \
+                 unavailable. Set OZ_RELAYER_URL/OZ_RELAYER_ID/OZ_RELAYER_API_KEY, META_TX_BROADCAST_ENABLED=true with \
+                 RELAYER_PRIVATE_KEY_FILE (+ RPC_ENDPOINT_POLYGON), or on a testnet relay TRANSACTIONS_UPSTREAM_URL, \
+                 to enable broadcasting.".into(),
+            )),
+        };
+        Ok(AuthorizedRelay { provider })
+    }
+
+    pub(super) fn recovery_providers(&self, chain_id: u64) -> Providers {
+        Providers {
+            direct_chain: self
+                .chain
+                .as_ref()
+                .and_then(|_| i64::try_from(chain_id).ok()),
+            hosted: self.relayer.as_ref().map(Relayer::recovery_provider),
         }
+    }
+
+    /// Never equate local signing, a successful HTTP status or a missing
+    /// transaction with a broadcast. Only the original provider or the
+    /// configured chain can confirm a pending lookup.
+    pub(super) async fn recovery_hash(&self, pending: &Pending) -> Option<String> {
+        if let Some(hash) = &pending.accepted_hash {
+            return crate::shared::auth_relays::tx_hash(hash);
+        }
+        if let Some(id) = &pending.oz_id {
+            return self
+                .relayer
+                .as_ref()?
+                .recover_hash(pending.oz_provider.as_deref()?, id)
+                .await;
+        }
+        let hash = pending.signed_hash.as_deref()?;
+        let rpc = self.chain.as_ref()?.rpc();
+        let chain = rpc.call("eth_chainId", json!([])).await.ok()?;
+        if super::rpc::parse_quantity_u64(chain.as_str()?).ok()?
+            != u64::try_from(pending.chain_id?).ok()?
+        {
+            return None;
+        }
+        let tx = rpc
+            .call("eth_getTransactionByHash", json!([hash]))
+            .await
+            .ok()?;
+        if !tx["hash"].as_str()?.eq_ignore_ascii_case(hash)
+            || !tx["from"]
+                .as_str()?
+                .eq_ignore_ascii_case(pending.signer.as_deref()?)
+            || super::rpc::parse_quantity_u64(tx["nonce"].as_str()?).ok()?
+                != u64::try_from(pending.nonce?).ok()?
+        {
+            return None;
+        }
+        crate::shared::auth_relays::tx_hash(hash)
     }
 
     pub fn direct_signer(&self) -> Option<&Arc<DirectSigner>> {
@@ -397,6 +477,7 @@ impl TransactionComponent {
     /// `now()`) and the reservation insert when under the cap; the lock
     /// stays its own statement so the count runs on a snapshot taken after
     /// it is held.
+    #[cfg(test)]
     pub async fn reserve_quota(
         &self,
         max_transactions_per_day: i64,
@@ -405,6 +486,88 @@ impl TransactionComponent {
         chain_id: u64,
         contract_address: &str,
         now: NaiveDateTime,
+    ) -> Result<(), ApiError> {
+        self.reserve(
+            max_transactions_per_day,
+            None,
+            sender,
+            session_id,
+            chain_id,
+            contract_address,
+            now,
+            None,
+        )
+        .await
+    }
+
+    /// A cheap refusal for an authenticated wallet already at its cap. This is
+    /// advisory: the locked reservation still decides admission under concurrency.
+    async fn check_user_quota(&self, cap: i64, sender: &MetaTxSender) -> Result<(), ApiError> {
+        let window_start = super::now() - chrono::Duration::seconds(QUOTA_WINDOW_SECS);
+        let used: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM (SELECT 1 FROM economy.transactions \
+             WHERE user_address = $1 AND created_at >= $2 LIMIT $3) used",
+        )
+        .bind(sender.as_str())
+        .bind(window_start)
+        .bind(cap.max(0))
+        .fetch_one(&self.pool)
+        .await?;
+        if used >= cap {
+            return Err(ApiError::QuotaReached {
+                message: format!("Max amount of transactions reached for address. Quota: {used}"),
+                quota: cap,
+                retry_at: retry_at(&self.pool, Some(sender.as_str()), window_start, cap).await,
+            });
+        }
+        Ok(())
+    }
+
+    /// [`Self::reserve_quota`] for a call that is no sale or credits spend: it
+    /// also counts toward the relayer's daily budget across every address
+    /// (`free_budget`, 0 is no limit), checked and taken under one global lock.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per budget and call field"
+    )]
+    #[cfg(test)]
+    pub async fn reserve_free_call(
+        &self,
+        max_transactions_per_day: i64,
+        free_budget: i64,
+        sender: &MetaTxSender,
+        session_id: &str,
+        chain_id: u64,
+        contract_address: &str,
+        now: NaiveDateTime,
+    ) -> Result<(), ApiError> {
+        self.reserve(
+            max_transactions_per_day,
+            Some(free_budget),
+            sender,
+            session_id,
+            chain_id,
+            contract_address,
+            now,
+            None,
+        )
+        .await
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per budget and call field"
+    )]
+    pub(super) async fn reserve(
+        &self,
+        max_transactions_per_day: i64,
+        free_budget: Option<i64>,
+        sender: &MetaTxSender,
+        session_id: &str,
+        chain_id: u64,
+        contract_address: &str,
+        now: NaiveDateTime,
+        replay: Option<&SignedCall>,
     ) -> Result<(), ApiError> {
         let user_address = sender.as_str();
         if !is_hex_address(user_address) || !is_session_id(session_id) {
@@ -415,6 +578,31 @@ impl TransactionComponent {
         let contract = contract_address.to_lowercase();
         let window_start = now - chrono::Duration::seconds(QUOTA_WINDOW_SECS);
         let mut tx = self.pool.begin().await?;
+        if let Some(budget) = free_budget.filter(|b| *b > 0) {
+            // Global lock first, then the user's: one order, no deadlock.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext('relay-free-budget'))")
+                .execute(&mut *tx)
+                .await?;
+            let used: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM (SELECT 1 FROM economy.transactions \
+                 WHERE free_call AND created_at >= $1 LIMIT $2) used",
+            )
+            .bind(window_start)
+            .bind(budget)
+            .fetch_one(&mut *tx)
+            .await?;
+            if used >= budget {
+                tracing::warn!(budget, "relay budget for free calls is spent for the day");
+                // Read on the reservation's own connection: the global lock is held, and another
+                // connection from the pool may be waiting for it.
+                let retry_at = retry_at(&mut *tx, None, window_start, budget).await;
+                return Err(ApiError::RelayBudgetSpent {
+                    message: "The relayer's daily budget for non-sale transactions is spent; try again later"
+                        .into(),
+                    retry_at,
+                });
+            }
+        }
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
             .bind(user_address)
             .execute(&mut *tx)
@@ -424,30 +612,48 @@ impl TransactionComponent {
                SELECT COUNT(*) AS n FROM economy.transactions \
                WHERE user_address = $1 AND created_at >= $5\
              ), ins AS (\
-               INSERT INTO economy.transactions (user_address, session_id, chain_id, contract_address, created_at) \
-               SELECT $1, $2, $3, $4, $6 FROM used \
+               INSERT INTO economy.transactions (user_address, session_id, chain_id, contract_address, created_at, free_call) \
+               SELECT $1, $2, $3, $4, $6, $8 FROM used \
                WHERE used.n < $7 \
                RETURNING id\
              ) \
-             SELECT used.n AS n, EXISTS (SELECT 1 FROM ins) AS reserved FROM used",
+             SELECT used.n AS n, (SELECT id FROM ins) AS reservation_id FROM used",
         )
         .bind(user_address)
         .bind(session_id)
-        .bind(chain_id as i32)
+        .bind(crate::types::chain_id_column::<i32>(chain_id)?)
         .bind(&contract)
         .bind(window_start)
         .bind(now)
         .bind(max_transactions_per_day)
+        .bind(free_budget.is_some())
         .fetch_one(&mut *tx)
         .await?;
-        tx.commit().await?;
         let count: i64 = row.try_get("n")?;
-        let reserved: bool = row.try_get("reserved")?;
-        if !reserved {
-            return Err(ApiError::QuotaReached(format!(
-                "Max amount of transactions reached for address. Quota: {count}"
-            )));
+        let Some(id): Option<i64> = row.try_get("reservation_id")? else {
+            tx.rollback().await?;
+            let retry_at = retry_at(
+                &self.pool,
+                Some(user_address),
+                window_start,
+                max_transactions_per_day,
+            )
+            .await;
+            return Err(ApiError::QuotaReached {
+                message: format!("Max amount of transactions reached for address. Quota: {count}"),
+                quota: max_transactions_per_day,
+                retry_at,
+            });
+        };
+        if let Some(call) = replay
+            && !call.reserve(&mut tx, id).await?
+        {
+            tx.rollback().await?;
+            return Err(ApiError::RelayUnknown(
+                "A matching signed call was already reserved.".into(),
+            ));
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -455,23 +661,27 @@ impl TransactionComponent {
         &self,
         session_id: &str,
         tx_hash: &str,
+        accepted: bool,
     ) -> Result<(), ApiError> {
-        sqlx::query(
-            "UPDATE economy.transactions SET tx_hash = $1, session_id = NULL WHERE session_id = $2",
-        )
-        .bind(tx_hash)
-        .bind(session_id)
-        .execute(&self.pool)
-        .await?;
+        confirm_reservation_with(&self.pool, session_id, tx_hash, accepted).await?;
         Ok(())
     }
 
-    pub async fn release_reservation(&self, session_id: &str) -> Result<(), ApiError> {
-        sqlx::query("DELETE FROM economy.transactions WHERE session_id = $1")
-            .bind(session_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+    /// Only a first attempt still within its hold proves nothing went out.
+    /// A retry can be refunded without erasing a previous ambiguous send.
+    pub async fn release_reservation(&self, session_id: &str) -> Result<bool, ApiError> {
+        Ok(sqlx::query_scalar(
+            "WITH released AS (
+                DELETE FROM economy.transactions WHERE session_id=$1 RETURNING id
+             )
+             SELECT EXISTS (
+                SELECT FROM economy.relay_requests r JOIN released ON r.transaction_id=released.id
+                WHERE NOT r.retry AND COALESCE(r.retry_after,r.expires_at) > timezone('UTC',clock_timestamp())
+             )",
+        )
+        .bind(session_id)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     pub async fn get_by_user_address(
@@ -488,44 +698,80 @@ impl TransactionComponent {
         Ok(rows)
     }
 
-    pub async fn check_data(
+    /// Reject invalid envelopes before looking up an earlier signed call.
+    pub(super) fn check_envelope(&self, tx: &TransactionData) -> Result<MetaTxSender, ApiError> {
+        self.check_function_selector(tx)
+            .inspect_err(|_| super::metrics::validation("selector"))?;
+        check_nested_meta_tx(tx).inspect_err(|_| super::metrics::validation("nested"))?;
+        MetaTxSender::from_meta_tx_calldata(&tx.from, &tx.params[1])
+    }
+
+    /// Verifies the call against current state after the replay check. A
+    /// forwarding relay without a chain delegates signature verification.
+    pub(super) async fn check_data(
         &self,
         settings: &Settings,
         contracts: &ContractsComponent,
         tx: &TransactionData,
-    ) -> Result<MetaTxSender, ApiError> {
-        self.check_function_selector(tx)?;
-        check_nested_meta_tx(tx)?;
-        let sender = MetaTxSender::from_meta_tx_calldata(&tx.from, &tx.params[1])?;
-        self.check_self_relay(&sender)?;
+        sender: &MetaTxSender,
+    ) -> Result<Option<VerifiedSignature>, ApiError> {
+        // A trial's relayer pays gas for the trial's buyers only (unless it relays for every
+        // wallet, CREDITS_TRIAL_RELAY_ALL_WALLETS), judged on the userAddress the meta-transaction
+        // is signed for (its signature is checked below): any other wallet is refused before the
+        // daily quota or a broadcast.
+        if let Some(buyers) = settings.relay_only_for()
+            && !buyers.admits(sender.as_str())
+        {
+            return Err(ApiError::Forbidden(
+                "this relay serves only the test's buyers (CREDITS_TRIAL_MODE)".into(),
+            ));
+        }
+        check_refused_method(settings, tx)
+            .inspect_err(|_| super::metrics::validation("refused_method"))?;
+        self.check_self_relay(sender)
+            .await
+            .inspect_err(|_| super::metrics::validation("self_relay"))?;
         self.check_contract_address(contracts, tx).await?;
         check_sale_price(settings, tx)?;
-        if self.chain.is_some() {
-            tokio::try_join!(
-                self.check_meta_tx_signature(tx),
-                self.check_gas_price(settings),
-                self.check_transaction(tx)
-            )?;
-        } else {
-            self.check_meta_tx_signature(tx).await?;
+        let verified = self.check_meta_tx_signature(tx).await?;
+        self.check_user_quota(settings.max_transactions_per_day, sender)
+            .await?;
+        if self.chain.is_some() && !is_creator_setup(settings, contracts, tx).await {
+            self.check_gas_price(settings).await?;
         }
-        Ok(sender)
+        Ok(verified)
     }
 
-    /// Refuses a meta-transaction whose `userAddress` is one of this node's
-    /// own relayer EOAs: relaying it would let a caller spend a signature
-    /// this service holds the key for. Only the direct signer's address is
-    /// known locally (the OZ relayer's EOAs live behind its API).
-    fn check_self_relay(&self, sender: &MetaTxSender) -> Result<(), ApiError> {
-        if let Some(signer) = self.signer.as_ref() {
-            let relayer = format!("{:#x}", signer.relayer_address());
-            if sender.as_str().eq_ignore_ascii_case(&relayer) {
-                return Err(ApiError::InvalidTransaction(
-                    "Invalid transaction data.".into(),
-                ));
+    /// Refuses a meta-transaction whose `userAddress` is one of this node's relayer accounts,
+    /// whichever route broadcasts: the direct signer's and every account the OZ relayer's API
+    /// key lists ([`Relayer::accounts`]).
+    async fn check_self_relay(&self, sender: &MetaTxSender) -> Result<(), ApiError> {
+        let user = sender.address();
+        let refused = || ApiError::InvalidTransaction("Invalid transaction data.".into());
+        if self
+            .signer
+            .as_ref()
+            .is_some_and(|s| s.relayer_address() == user)
+        {
+            return Err(refused());
+        }
+        if let Some(relayer) = self.relayer.as_ref() {
+            let accounts = relayer.accounts().await.ok_or_else(|| {
+                ApiError::RelayerUnavailable("The relayer accounts are not read yet.".into())
+            })?;
+            if accounts.contains(&user) {
+                return Err(refused());
             }
         }
         Ok(())
+    }
+
+    /// Refresh the OZ account list and return the delay until the next pass.
+    pub async fn refresh_relayer_accounts(&self) -> Result<std::time::Duration, String> {
+        match self.relayer.as_ref() {
+            Some(relayer) => relayer.refresh_accounts().await,
+            None => Ok(super::relayer::ACCOUNTS_RETRY),
+        }
     }
 
     /// Recovers the EIP-712 signature carried in the executeMetaTransaction
@@ -535,15 +781,21 @@ impl TransactionComponent {
     /// sign. Without a chain a route that makes this node the relayer
     /// (Oz/Direct) fails closed; the upstream forward defers to the
     /// upstream, which verifies before it broadcasts.
-    async fn check_meta_tx_signature(&self, tx: &TransactionData) -> Result<(), ApiError> {
+    async fn check_meta_tx_signature(
+        &self,
+        tx: &TransactionData,
+    ) -> Result<Option<VerifiedSignature>, ApiError> {
         let Some(chain) = self.chain.as_ref() else {
-            return match self.broadcast_route() {
-                BroadcastRoute::Oz | BroadcastRoute::Direct => Err(ApiError::RelayerUnavailable(
+            // Provisioning is immutable. Do not let a disabled toggle or an
+            // unavailable preference skip verification before a concurrent edit.
+            return if self.relayer.is_some() || self.signer.is_some() {
+                Err(ApiError::RelayerUnavailable(
                     "Meta-transaction signatures cannot be verified without an RPC endpoint. Set RPC_ENDPOINT_POLYGON so \
                      the relayer can rebuild the EIP-712 digest before broadcasting."
                         .into(),
-                )),
-                _ => Ok(()),
+                ))
+            } else {
+                Ok(None)
             };
         };
         let contract = tx.params[0].trim().parse::<Address>().map_err(|_| {
@@ -576,6 +828,7 @@ impl TransactionComponent {
             },
         )?;
         let nonce = nonce.ok_or_else(|| {
+            super::metrics::validation("unsupported_target");
             ApiError::InvalidContractAddress(format!(
                 "The target does not implement meta-transactions. Contract address: {contract:#x}"
             ))
@@ -585,11 +838,13 @@ impl TransactionComponent {
             None => {
                 let chain_id = chain.get_chain_id().await.map_err(chain_unavailable)?;
                 let audited = audited_domain_for(chain_id, contract).ok_or_else(|| {
+                    super::metrics::validation("unverifiable_target");
                     ApiError::InvalidContractAddress(format!(
                         "The target reports no EIP-712 domain separator and none is recorded for it, so the signature \
                          cannot be verified. Contract address: {contract:#x}"
                     ))
                 })?;
+                super::metrics::validation("audited_domain");
                 (
                     build_domain_separator(audited.name, audited.version, contract, chain_id),
                     audited.struct_kind,
@@ -603,19 +858,46 @@ impl TransactionComponent {
             &decoded.function_signature,
             struct_kind,
         );
-        let recovered = recover_meta_tx_signer(digest, &decoded.signature).map_err(|_| {
-            ApiError::InvalidTransaction(
-                "The meta-transaction signature was not produced by the userAddress it carries."
-                    .into(),
-            )
-        })?;
-        if recovered != decoded.user_address {
+        let recovered = recover_meta_tx_signer(digest, &decoded.signature).ok();
+        if recovered != Some(decoded.user_address) {
+            // Diagnosis only: neither neighboring nonce can authorize a relay.
+            // Checked arithmetic handles zero and the largest contract nonce.
+            for signed_nonce in [nonce.checked_sub(U256::ONE), nonce.checked_add(U256::ONE)]
+                .into_iter()
+                .flatten()
+            {
+                let candidate = meta_tx_digest(
+                    domain_separator,
+                    signed_nonce,
+                    decoded.user_address,
+                    &decoded.function_signature,
+                    struct_kind,
+                );
+                if recover_meta_tx_signer(candidate, &decoded.signature).ok()
+                    == Some(decoded.user_address)
+                {
+                    super::metrics::validation(if signed_nonce < nonce {
+                        "stale_nonce"
+                    } else {
+                        "future_nonce"
+                    });
+                    return Err(ApiError::NonceMismatch {
+                        expected_nonce: nonce,
+                        signed_nonce,
+                    });
+                }
+            }
+            super::metrics::validation("invalid_signature");
             return Err(ApiError::InvalidTransaction(format!(
                 "The meta-transaction signature was not produced by the userAddress it carries, checking it against that \
                  account's nonce {nonce} on the target."
             )));
         }
-        Ok(())
+        Ok(Some(VerifiedSignature {
+            nonce,
+            domain_separator,
+            struct_kind,
+        }))
     }
 
     fn check_function_selector(&self, tx: &TransactionData) -> Result<(), ApiError> {
@@ -647,9 +929,21 @@ impl TransactionComponent {
         Ok(())
     }
 
-    async fn check_transaction(&self, tx: &TransactionData) -> Result<(), ApiError> {
-        let chain = self.chain.as_ref().expect("chain gated");
-        let from = tx.from.trim().parse::<Address>().ok();
+    pub(crate) async fn check_transaction(
+        &self,
+        tx: &TransactionData,
+        authorized: &AuthorizedRelay<'_>,
+    ) -> Result<(), ApiError> {
+        // An upstream relay owns the broadcaster and its simulation. Local routes must
+        // simulate the same provider captured for dispatch, never the meta-tx user.
+        let from = match authorized.provider {
+            Provider::Direct(signer) => signer.relayer_address(),
+            Provider::Oz(relayer) => relayer.broadcast_address().await?,
+            Provider::Upstream(_) => return Ok(()),
+        };
+        let chain = self.chain.as_ref().ok_or_else(|| {
+            ApiError::RelayerUnavailable("The relay's chain is not configured.".into())
+        })?;
         let to = tx.params[0].trim().parse::<Address>().map_err(|_| {
             ApiError::InvalidContractAddress(format!(
                 "Invalid contract address. Contract address: {}",
@@ -657,7 +951,7 @@ impl TransactionComponent {
             ))
         })?;
         let data = hex_to_bytes(&tx.params[1]).unwrap_or_default();
-        match chain.estimate_gas(from, to, &data).await {
+        match chain.estimate_gas(Some(from), to, &data).await {
             Ok(_) => Ok(()),
             Err(ChainError::Revert(message)) => {
                 let detail = self
@@ -688,7 +982,7 @@ impl TransactionComponent {
     }
 
     async fn check_gas_price(&self, settings: &Settings) -> Result<(), ApiError> {
-        let Some(max_allowed) = settings.max_gas_price_allowed_in_wei else {
+        let Some(max_allowed) = self.gas_price_ceiling(settings)? else {
             return Ok(());
         };
         let chain = self.chain.as_ref().expect("chain gated");
@@ -704,29 +998,127 @@ impl TransactionComponent {
         Ok(())
     }
 
-    pub async fn send_meta_transaction(&self, tx: &TransactionData) -> Result<String, ApiError> {
-        match self.broadcast_route() {
-            BroadcastRoute::Disabled => Err(ApiError::RelayerUnavailable(
-                "Broadcasting is currently disabled by the operator (relayer toggle is OFF). Validation passed; the \
-                 meta-transaction was not broadcast."
-                    .into(),
-            )),
-            BroadcastRoute::Oz => {
-                self.relayer.as_ref().expect("route Oz implies a provisioned relayer").send_meta_transaction(tx).await
+    /// The network gas-price ceiling: the enabled `dapps-max-gas-price-allowed`
+    /// variant's wei payload, else `MAX_GAS_PRICE_ALLOWED_IN_WEI`. A flag or
+    /// variant that is off, or a variant without a payload value, falls back to
+    /// configuration; a payload value that is not a decimal wei amount refuses.
+    fn gas_price_ceiling(&self, settings: &Settings) -> Result<Option<u128>, ApiError> {
+        let variant = self
+            .flags
+            .as_ref()
+            .and_then(|flags| flags.variant(MAX_GAS_PRICE_FLAG));
+        let value = match &variant {
+            Some(variant) if variant["enabled"].as_bool() == Some(true) => {
+                &variant["payload"]["value"]
             }
-            BroadcastRoute::Direct => {
-                self.signer.as_ref().expect("route Direct implies a provisioned signer").send_meta_transaction(tx).await
-            }
-            BroadcastRoute::Upstream => Err(ApiError::RelayerUnavailable(
-                "Upstream forwarding is handled at the HTTP layer; no local broadcast provider is provisioned.".into(),
-            )),
-            BroadcastRoute::None => Err(ApiError::RelayerUnavailable(
-                "No relayer is provisioned for the selected signer preference. Validation passed; broadcast is \
-                 unavailable. Set OZ_RELAYER_URL/OZ_RELAYER_ID/OZ_RELAYER_API_KEY, META_TX_BROADCAST_ENABLED=true with \
-                 RELAYER_PRIVATE_KEY_FILE (+ RPC_ENDPOINT_POLYGON), or TRANSACTIONS_UPSTREAM_URL, to enable broadcasting."
-                    .into(),
-            )),
+            _ => &Value::Null,
+        };
+        if value.is_null() {
+            return Ok(settings.max_gas_price_allowed_in_wei);
         }
+        decimal_wei(value).map(Some).ok_or_else(|| {
+            ApiError::RelayerUnavailable(
+                "The max-gas-price-allowed feature flag must contain a decimal wei value.".into(),
+            )
+        })
+    }
+}
+
+/// The `dapps` flag whose variant payload is the network gas-price ceiling in wei.
+const MAX_GAS_PRICE_FLAG: &str = "max-gas-price-allowed";
+
+/// A ceiling payload: a non-negative integer encoded as decimal digits.
+fn decimal_wei(value: &Value) -> Option<u128> {
+    match value {
+        Value::String(digits)
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            digits.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+/// Whether the network gas-price ceiling lets `tx` through as a creator setup
+/// call ([`creator_gas`]). A store-minter call counts only on a proven
+/// collection; a failed or unavailable proof keeps the ceiling.
+async fn is_creator_setup(
+    settings: &Settings,
+    contracts: &ContractsComponent,
+    tx: &TransactionData,
+) -> bool {
+    let Ok(contract) = tx.params[0].trim().parse::<Address>() else {
+        return false;
+    };
+    let Some(inner) = hex_to_bytes(&tx.params[1]).and_then(|data| abi::decode_meta_tx(&data))
+    else {
+        return false;
+    };
+    match creator_gas::setup_call(settings.collections_chain_id, contract, &inner) {
+        None => false,
+        Some(setup) if setup.needs_collection() => {
+            matches!(contracts.is_collection(&tx.params[0]).await, Ok(true))
+        }
+        Some(_) => true,
+    }
+}
+
+/// A provider authorized from durable control state, tied to its component.
+/// Its private field prevents callers from manufacturing an authorization.
+pub(crate) struct AuthorizedRelay<'a> {
+    provider: Provider<'a>,
+}
+
+enum Provider<'a> {
+    Oz(&'a Relayer),
+    Direct(&'a DirectSigner),
+    Upstream(&'a UpstreamForwarder),
+}
+
+impl AuthorizedRelay<'_> {
+    pub(crate) fn upstream(&self) -> Option<&UpstreamForwarder> {
+        match self.provider {
+            Provider::Upstream(upstream) => Some(upstream),
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn send(
+        self,
+        tx: &TransactionData,
+        claim: Option<Checkpoint<'_>>,
+    ) -> Result<String, ApiError> {
+        let provider = match self.provider {
+            Provider::Oz(_) => "oz",
+            Provider::Direct(_) => "direct",
+            Provider::Upstream(_) => "upstream",
+        };
+        super::metrics::dispatch(provider, "started");
+        let started = std::time::Instant::now();
+        let result = match self.provider {
+            Provider::Oz(relayer) => relayer.send_with_claim(tx, claim).await,
+            Provider::Direct(signer) => signer.send_with_claim(tx, claim).await,
+            Provider::Upstream(_) => Err(ApiError::RelayerUnavailable(
+                "Upstream forwarding requires the original HTTP request.".into(),
+            )),
+        };
+        let outcome = match &result {
+            Ok(_) => "hash_observed",
+            Err(ApiError::RelayerRefused(_) | ApiError::RelayReverted(_)) => "refused",
+            Err(ApiError::BroadcastFailed { .. }) => "failed_with_hash",
+            Err(ApiError::RelayerTimeout(_)) => "timeout",
+            Err(_) => "error",
+        };
+        if result.as_ref().err().is_some_and(|error| {
+            error
+                .to_string()
+                .to_ascii_lowercase()
+                .contains("insufficient funds")
+        }) {
+            super::metrics::provider_event(provider, "no_balance");
+        }
+        super::metrics::dispatch_finished(provider, outcome, started.elapsed());
+        result
     }
 }
 
@@ -751,16 +1143,42 @@ fn check_nested_meta_tx(tx: &TransactionData) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// The registered sale target a meta-transaction is aimed at and its calldata
+/// (empty when not hex); `None` for any other target.
+fn sale_target_call(settings: &Settings, tx: &TransactionData) -> Option<(abi::SaleKind, Vec<u8>)> {
+    let contract = tx.params[0].trim().parse::<Address>().ok()?;
+    let kind = abi::sale_target(settings.collections_chain_id, contract)?;
+    Some((kind, hex_to_bytes(&tx.params[1]).unwrap_or_default()))
+}
+
+/// Refuses a method a registered sale target never relays
+/// (`abi::refused_method`), before any simulation or quota.
+fn check_refused_method(settings: &Settings, tx: &TransactionData) -> Result<(), ApiError> {
+    let Some((kind, full_data)) = sale_target_call(settings, tx) else {
+        return Ok(());
+    };
+    match abi::refused_method(&full_data, kind) {
+        Some(method) => Err(ApiError::InvalidTransaction(format!(
+            "The meta-transaction method {method} is not allowed for contract {}.",
+            tx.params[0]
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// The minimum sale price, on every registered sale target of the relay's
 /// chain (`abi::sale_target`); a target outside them has nothing to price.
+/// Accepted trades of a shape it cannot price are refused first, whatever the
+/// floor (`abi::unpriced_trades`).
 fn check_sale_price(settings: &Settings, tx: &TransactionData) -> Result<(), ApiError> {
-    let Ok(contract_address) = tx.params[0].trim().parse::<Address>() else {
+    let Some((kind, full_data)) = sale_target_call(settings, tx) else {
         return Ok(());
     };
-    let Some(kind) = abi::sale_target(settings.collections_chain_id, contract_address) else {
-        return Ok(());
-    };
-    let full_data = hex_to_bytes(&tx.params[1]).unwrap_or_default();
+    if let Some(reason) = abi::unpriced_trades(&full_data, settings.collections_chain_id, kind) {
+        return Err(ApiError::InvalidTransaction(format!(
+            "The meta-transaction accepts trades this service cannot price: {reason}."
+        )));
+    }
     let Some(sale_price) = abi::get_sale_price(&full_data, settings.collections_chain_id, kind)
     else {
         return Ok(());
@@ -776,11 +1194,29 @@ fn check_sale_price(settings: &Settings, tx: &TransactionData) -> Result<(), Api
     Ok(())
 }
 
-pub fn is_hex_address(s: &str) -> bool {
-    match s.strip_prefix("0x") {
-        Some(rest) => rest.len() == 40 && rest.bytes().all(|b| b.is_ascii_hexdigit()),
-        None => false,
+/// A sale that passes the floor, or a credits manager's `useCredits`: never
+/// held back by the relayer's budget for free calls. A sale at the floor
+/// between two wallets of one owner counts as paid too: the floor is its cost.
+pub fn is_paid_call(settings: &Settings, tx: &TransactionData) -> bool {
+    let Ok(contract) = tx.params[0].trim().parse::<Address>() else {
+        return false;
+    };
+    let full_data = hex_to_bytes(&tx.params[1]).unwrap_or_default();
+    let credits_manager = super::meta_tx::audited_domains_for(settings.collections_chain_id)
+        .iter()
+        .any(|(a, d)| *a == contract && d.label.starts_with("CreditsManager"));
+    if credits_manager {
+        // Only a credits spend; the manager's other functions are free calls.
+        // Both executeMetaTransaction forms (split and combined signature).
+        return abi::decode_meta_tx_full(&full_data).is_some_and(|m| {
+            m.function_signature.get(..4) == Some(&crate::policy_entry::USE_CREDITS_SELECTOR[..])
+        });
     }
+    let Some(kind) = abi::sale_target(settings.collections_chain_id, contract) else {
+        return false;
+    };
+    abi::unpriced_trades(&full_data, settings.collections_chain_id, kind).is_none()
+        && abi::get_sale_price(&full_data, settings.collections_chain_id, kind).is_some()
 }
 
 fn is_hex_data(s: &str) -> bool {
@@ -796,6 +1232,165 @@ fn is_session_id(s: &str) -> bool {
 
 fn hex_to_bytes(s: &str) -> Option<Vec<u8>> {
     crate::auth::decode_hex_0x(s).ok()
+}
+
+/// Records `tx_hash` on the quota reservation `session_id` took, on `executor`: the pool, or a
+/// transaction it must commit with (an approval request's settlement).
+pub(crate) async fn confirm_reservation_with<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    session_id: &str,
+    tx_hash: &str,
+    accepted: bool,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "WITH settled AS (
+            UPDATE economy.transactions SET tx_hash=$1, session_id=NULL
+            WHERE session_id=$2 RETURNING id
+        ), cleared AS (
+            DELETE FROM economy.relay_recovery WHERE transaction_id IN (SELECT id FROM settled)
+        ), acknowledged AS (
+            UPDATE economy.relay_requests SET accepted=$3
+            WHERE transaction_id IN (SELECT id FROM settled)
+        ) SELECT EXISTS (SELECT FROM settled)",
+    )
+    .bind(tx_hash)
+    .bind(session_id)
+    .bind(accepted)
+    .fetch_one(executor)
+    .await
+}
+
+/// What a meta-transaction's signature was verified against: the account's nonce on the target
+/// and the target's EIP-712 domain, as read when it was checked. A later post of the same
+/// signed call, or of another signature over the same nonce, is authenticated against them
+/// without reading the chain again ([`VerifiedSignature::authenticates`]), once the chain has
+/// moved on (the nonce consumed by the call it sent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifiedSignature {
+    nonce: U256,
+    domain_separator: B256,
+    struct_kind: MetaTxStruct,
+}
+
+impl VerifiedSignature {
+    /// `<nonce>:<domain separator>:<s|d>`, the struct being `functionSignature` or `functionData`.
+    pub fn encode(&self) -> String {
+        let kind = match self.struct_kind {
+            MetaTxStruct::FunctionSignature => "s",
+            MetaTxStruct::FunctionData => "d",
+        };
+        format!("{}:{:#x}:{kind}", self.nonce, self.domain_separator)
+    }
+
+    pub fn decode(encoded: &str) -> Option<Self> {
+        let mut parts = encoded.split(':');
+        let nonce = parts.next()?.parse::<U256>().ok()?;
+        let domain_separator = parts.next()?.parse::<B256>().ok()?;
+        let struct_kind = match parts.next()? {
+            "s" => MetaTxStruct::FunctionSignature,
+            "d" => MetaTxStruct::FunctionData,
+            _ => return None,
+        };
+        parts.next().is_none().then_some(Self {
+            nonce,
+            domain_separator,
+            struct_kind,
+        })
+    }
+
+    /// Whether `calldata`'s signature, rebuilt over this nonce and domain, was produced by
+    /// `sender`, the account it acts for.
+    pub fn authenticates(&self, calldata: &str, sender: &str) -> bool {
+        let Some(decoded) = hex_to_bytes(calldata).and_then(|d| abi::decode_meta_tx_full(&d))
+        else {
+            return false;
+        };
+        if !format!("{:#x}", decoded.user_address).eq_ignore_ascii_case(sender) {
+            return false;
+        }
+        let digest = meta_tx_digest(
+            self.domain_separator,
+            self.nonce,
+            decoded.user_address,
+            &decoded.function_signature,
+            self.struct_kind,
+        );
+        recover_meta_tx_signer(digest, &decoded.signature)
+            .is_ok_and(|signer| signer == decoded.user_address)
+    }
+}
+
+/// The call an `executeMetaTransaction` calldata executes (its `functionSignature` or
+/// `functionData`), either overload; `None` when it is not one.
+pub(crate) fn meta_tx_inner_call(calldata: &str) -> Option<Vec<u8>> {
+    abi::decode_meta_tx_full(&hex_to_bytes(calldata)?).map(|call| call.function_signature)
+}
+
+/// [`next_slot_at`] for a refusal already decided: a failed read is logged and leaves the 429
+/// without `retryAt` rather than turning it into a 500.
+pub(super) async fn retry_at<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    user_address: Option<&str>,
+    window_start: NaiveDateTime,
+    cap: i64,
+) -> Option<i64> {
+    next_slot_at(executor, user_address, window_start, cap)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "economy: could not read when a refused relay is next admitted");
+            None
+        })
+}
+
+/// When the set that refused a relay admits the next one: the address's relays
+/// (`Some(address)`) or every free call (`None`), whose `cap`-th newest counted row has to leave
+/// the window for the count to drop under `cap` (the oldest at the cap, a later one when the cap
+/// is under the count), plus the window, as the first whole unix second past it (a row exactly a
+/// window old still counts). `None` with no cap above 0, or when fewer than `cap` rows are left
+/// by the time it is read (a released reservation). Run on the caller's connection, so a caller
+/// holding a lock reads without waiting for another. Only `created_at` is read, so rows tied on it
+/// give the same answer in any order, and the order needs no tiebreak (an index-only scan over
+/// `transactions_user_created_idx` or `transactions_free_created_idx`).
+pub(super) async fn next_slot_at<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    user_address: Option<&str>,
+    window_start: NaiveDateTime,
+    cap: i64,
+) -> Result<Option<i64>, ApiError> {
+    if cap <= 0 {
+        return Ok(None);
+    }
+    let leaving: Option<NaiveDateTime> = match user_address {
+        Some(address) => {
+            sqlx::query_scalar(
+                "SELECT created_at FROM economy.transactions \
+                 WHERE user_address = $1 AND created_at >= $2 \
+                 ORDER BY created_at DESC OFFSET $3 LIMIT 1",
+            )
+            .bind(address)
+            .bind(window_start)
+            .bind(cap - 1)
+            .fetch_optional(executor)
+            .await?
+        }
+        None => {
+            sqlx::query_scalar(
+                "SELECT created_at FROM economy.transactions \
+                 WHERE free_call AND created_at >= $1 \
+                 ORDER BY created_at DESC OFFSET $2 LIMIT 1",
+            )
+            .bind(window_start)
+            .bind(cap - 1)
+            .fetch_optional(executor)
+            .await?
+        }
+    };
+    Ok(leaving.map(|at| {
+        (at + chrono::Duration::seconds(QUOTA_WINDOW_SECS))
+            .and_utc()
+            .timestamp()
+            + 1
+    }))
 }
 
 #[cfg(test)]
@@ -998,6 +1593,7 @@ mod tests {
             ApiError::InvalidSchema("bad".into()),
             ApiError::InvalidContractAddress("bad".into()),
             ApiError::InvalidSalePrice("bad".into()),
+            ApiError::RelayReverted("gas estimation reverted".into()),
             ApiError::HighCongestion("busy".into()),
             ApiError::RelayerFailed("network".into()),
             ApiError::RelayerUnavailable("off".into()),
@@ -1012,16 +1608,40 @@ mod tests {
 
     #[test]
     fn post_broadcast_errors_keep_the_slot() {
+        let err = ApiError::RelayerTimeout("too slow".into());
+        assert_eq!(
+            reservation_disposition(&err),
+            ReservationDisposition::Keep,
+            "{err:?} is post-broadcast/indeterminate and must keep the slot consumed"
+        );
+    }
+
+    /// The send errors that prove nothing went out release the slot, and are the ones the relay
+    /// answers as `not_sent`: a client may sign again. An error that can follow a send keeps the
+    /// slot and is answered without it.
+    #[test]
+    fn only_a_send_error_that_proves_nothing_went_out_frees_the_slot() {
         for err in [
-            ApiError::RelayReverted("reverted".into()),
-            ApiError::RelayerTimeout("too slow".into()),
+            ApiError::InvalidTransaction("bad".into()),
+            ApiError::InvalidSchema("bad".into()),
+            ApiError::InvalidContractAddress("bad".into()),
+            ApiError::InvalidSalePrice("bad".into()),
+            ApiError::RelayReverted("gas estimation reverted".into()),
+            ApiError::RelayerFailed("eth_getTransactionCount failed".into()),
+            ApiError::HighCongestion("fee above the cap".into()),
+            ApiError::RelayerUnavailable("paused".into()),
         ] {
             assert_eq!(
                 reservation_disposition(&err),
-                ReservationDisposition::Keep,
-                "{err:?} is post-broadcast/indeterminate and must keep the slot consumed"
+                ReservationDisposition::Release,
+                "{err:?}"
             );
         }
+        let after_a_send = ApiError::RelayerTimeout("may have been broadcast".into());
+        assert_eq!(
+            reservation_disposition(&after_a_send),
+            ReservationDisposition::Keep
+        );
     }
 
     #[test]
@@ -1125,6 +1745,117 @@ mod tests {
         match check_nested_meta_tx(&nested) {
             Err(ApiError::InvalidTransaction(m)) => assert!(m.contains("0x0c53c51c"), "{m}"),
             other => panic!("expected InvalidTransaction, got {other:?}"),
+        }
+    }
+
+    /// Polygon's off-chain marketplace.
+    const POLYGON_OFF_CHAIN_MARKETPLACE: &str = "0x540fb08edb56aae562864b390542c97f562825ba";
+
+    fn bid_accept_tx(calldata: String) -> TransactionData {
+        TransactionData {
+            from: FROM.into(),
+            params: vec![POLYGON_OFF_CHAIN_MARKETPLACE.into(), calldata],
+        }
+    }
+
+    #[test]
+    fn an_acceptance_the_relay_cannot_price_is_refused_whatever_the_floor() {
+        use abi::offchain;
+        let asset = |asset_type: u64, contract: Address, value: u64| offchain::Asset {
+            assetType: U256::from(asset_type),
+            contractAddress: contract,
+            value: U256::from(value),
+            beneficiary: Address::ZERO,
+            extra: Default::default(),
+        };
+        let trade = |sent, received| offchain::Trade {
+            signer: Address::repeat_byte(0x33),
+            signature: Default::default(),
+            checks: offchain::Checks {
+                uses: U256::ONE,
+                expiration: U256::from(u64::MAX),
+                effective: U256::ZERO,
+                salt: Default::default(),
+                contractSignatureIndex: U256::ZERO,
+                signerSignatureIndex: U256::ZERO,
+                allowedRoot: Default::default(),
+                allowedProof: vec![],
+                externalChecks: vec![],
+            },
+            sent,
+            received,
+        };
+        let other = Address::repeat_byte(0x77);
+        let token = Address::repeat_byte(0xd1);
+        let five_mana = 5_000_000_000_000_000_000;
+        // Each amount clears any floor, read as MANA: a bid paying another ERC-20 for a token whose id
+        // does too, and a token listed for another ERC-20.
+        let bid = trade(
+            vec![asset(1, other, five_mana)],
+            vec![asset(3, token, u64::MAX)],
+        );
+        let listing = trade(vec![asset(3, token, 1)], vec![asset(1, other, five_mana)]);
+        let wrap = |inner: Vec<u8>| {
+            format!(
+                "0x{}",
+                hex::encode(alloy_sol_types::SolCall::abi_encode(
+                    &abi::executeMetaTransactionCall {
+                        userAddress: Address::ZERO,
+                        functionSignature: inner.into(),
+                        sigR: Default::default(),
+                        sigS: Default::default(),
+                        sigV: 27,
+                    }
+                ))
+            )
+        };
+        let accept = |trades| {
+            wrap(alloy_sol_types::SolCall::abi_encode(
+                &offchain::acceptCall { _trades: trades },
+            ))
+        };
+        let coupon_accept = |trades: Vec<offchain::Trade>| {
+            wrap(alloy_sol_types::SolCall::abi_encode(
+                &offchain::acceptWithCouponCall {
+                    _coupons: trades
+                        .iter()
+                        .map(|_| offchain::Coupon {
+                            signature: Default::default(),
+                            checks: trades[0].checks.clone(),
+                            couponAddress: Address::ZERO,
+                            data: Default::default(),
+                            callerData: Default::default(),
+                        })
+                        .collect(),
+                    _trades: trades,
+                },
+            ))
+        };
+        for (what, calldata) in [
+            ("a bid paying another ERC-20", accept(vec![bid.clone()])),
+            (
+                "a token listed for another ERC-20",
+                accept(vec![listing.clone()]),
+            ),
+            ("both in one batch", accept(vec![listing.clone(), bid])),
+            (
+                "a listing for another ERC-20 under a coupon",
+                coupon_accept(vec![listing]),
+            ),
+        ] {
+            let tx = bid_accept_tx(calldata);
+            for floor in ["1000000000000000000", "0"] {
+                let mut settings = Settings::for_tests();
+                settings.min_sale_value_in_wei = floor.into();
+                assert!(
+                    matches!(
+                        check_sale_price(&settings, &tx),
+                        Err(ApiError::InvalidTransaction(_))
+                    ),
+                    "{what}, floor {floor}"
+                );
+                assert!(!is_paid_call(&settings, &tx), "{what}, floor {floor}");
+            }
         }
     }
 

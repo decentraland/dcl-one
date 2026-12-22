@@ -55,7 +55,12 @@ pub const TOPIC_NAME_REGISTERED: &str = crate::market::nft_index::TOPIC_NAME_REG
 /// The next check: 5 s, 10 s, 20 s ... capped at a minute; the same
 /// schedule for an unmined hash and a settlement waiting for its index.
 pub fn backoff(attempts: i32) -> Duration {
-    Duration::from_secs((5u64 << attempts.clamp(0, 4) as u64).min(60))
+    Duration::from_secs((5u64 << attempts.clamp(0, 4).unsigned_abs()).min(60))
+}
+
+/// A receipt's block as the `bigint` column.
+fn receipt_block(n: u64) -> anyhow::Result<i64> {
+    i64::try_from(n).map_err(|_| anyhow::anyhow!("receipt block {n} is past i64"))
 }
 
 /// The address an indexed `address` topic carries (its low 20 bytes).
@@ -71,6 +76,63 @@ fn topic_hex(topic: &B256) -> String {
 /// One 32-byte ABI word as an integer; `None` when the data is not one word.
 fn word_u256(word: &[u8]) -> Option<U256> {
     (word.len() == 32).then(|| U256::from_be_slice(word))
+}
+
+/// The settlement key marking a row whose transaction another wallet sent;
+/// the sender's own report may claim the row again.
+pub const SENDER_MISMATCH: &str = "senderMismatch";
+
+/// Whether `actor` sent the transaction: directly, or as the signer of the
+/// meta-transaction it carries.
+pub fn sent_by(actor: Address, from: Address, input: &[u8]) -> bool {
+    from == actor
+        || crate::evm::abi::decode_meta_tx_full(input).is_some_and(|m| m.user_address == actor)
+}
+
+/// `Approval(address,address,uint256)`.
+const TOPIC_APPROVAL: &str = "0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925";
+
+/// Whether the receipt carries an event from the row's own MANA token or
+/// token contract that names `actor`: MANA sent by it, a MANA approval it
+/// owns (`approve_mana`), or the row's token moving from or to it. Logs from
+/// any other contract never count.
+pub fn names_actor(row: &ExecutionRow, receipt: &Receipt, actor: Address) -> bool {
+    // A cancellation emits no event naming the canceller's wallet.
+    if matches!(
+        row.kind.as_str(),
+        "cancel_trade" | "cancel_order" | "cancel_rental"
+    ) {
+        return false;
+    }
+    let proof = proof_of(row, receipt, actor);
+    if !proof.mana_out.is_zero()
+        || proof
+            .token_moves
+            .iter()
+            .any(|(f, t)| *f == actor || *t == actor)
+    {
+        return true;
+    }
+    let mana: Option<Address> = row.mana_token.as_deref().and_then(|m| m.parse().ok());
+    row.kind == "approve_mana"
+        && mana.is_some()
+        && receipt.logs.iter().any(|log| {
+            Some(log.address) == mana
+                && log.topics.len() == 3
+                && log.topics.first().map(topic_hex).as_deref() == Some(TOPIC_APPROVAL)
+                && topic_address(&log.topics[1]) == actor
+        })
+}
+
+/// A transaction another key sent counts for `actor` only when `actor` is a
+/// contract (an EOA cannot delegate) and a trusted event names it.
+pub fn contract_wallet_settles(
+    actor_has_code: bool,
+    row: &ExecutionRow,
+    receipt: &Receipt,
+    actor: Address,
+) -> bool {
+    actor_has_code && names_actor(row, receipt, actor)
 }
 
 /// What a receipt's logs prove about a settlement.
@@ -170,8 +232,10 @@ pub async fn index_confirms(
         return Ok(None);
     };
     let now = Utc::now();
+    // Every index this book reads is published on the book's own chain.
+    let chain_id = crate::types::chain_id_column(chain.chain_id.0)?;
     let ready = |indexer: &'static str| async move {
-        chain_walk::ready_cursor(pool, indexer, net, now)
+        chain_walk::ready_cursor_on(pool, indexer, net, chain_id, now)
             .await
             .filter(|c| c.folded_block.is_some_and(|f| f >= block))
     };
@@ -222,10 +286,13 @@ pub async fn index_confirms(
                 "claim_rental" => "claimed",
                 _ => "asset_index_updated",
             };
-            sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM shop.rental_event WHERE network = $1 AND tx_hash = $2 AND kind = $3)")
+            // The receipt block bounds this lookup to the (network, block_number)
+            // prefix of the event primary key.
+            sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM shop.rental_event WHERE network = $1 AND tx_hash = $2 AND kind = $3 AND block_number = $4)")
                 .bind(net.db_name())
                 .bind(&row.tx_hash)
                 .bind(kind)
+                .bind(block)
                 .fetch_one(pool)
                 .await?
         }
@@ -245,15 +312,19 @@ pub async fn index_confirms(
                     .unwrap_or(Address::ZERO),
             );
             if land {
-                if !crate::market::nft_reads::land_ready(pool).await {
+                let Some(net) = chain.land_network() else {
                     return Ok(Some(false));
-                }
+                };
+                let Some(mut land) = crate::market::nft_reads::land_snapshot(pool, net).await
+                else {
+                    return Ok(Some(false));
+                };
                 sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM land_authz.token_right WHERE token_address = $1 AND token_id = $2::numeric AND owner = $3 AND updated_block >= $4)")
                     .bind(row.contract_address.as_deref().unwrap_or_default())
                     .bind(row.token_id.as_deref().unwrap_or("0"))
                     .bind(row.expected_owner.as_deref().unwrap_or_default())
                     .bind(block)
-                    .fetch_one(pool)
+                    .fetch_one(&mut *land.tx)
                     .await?
             } else {
                 sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM shop.nft WHERE network = $1 AND contract_address = $2 AND token_id = $3::numeric AND owner = $4 AND transferred_block >= $5)")
@@ -271,9 +342,156 @@ pub async fn index_confirms(
     Ok(Some(confirmed))
 }
 
+/// The coupon an `accept_trade` transaction applied to the trade the row
+/// names, read from the calldata it was mined with rather than from the
+/// coupons live now: `None` for a plain `accept`, the coupon's address and
+/// `data` for `acceptWithCoupon` (coupon `i` discounts trade `i`). The
+/// transaction must have called the row's venue, carry the trade the row
+/// references, and name a coupon implementation whose `data` the Shop can
+/// price; anything else is refused, so no price is guessed.
+pub fn applied_coupon(
+    chain_id: u64,
+    venue: Address,
+    reference: &str,
+    to: Option<Address>,
+    input: &[u8],
+) -> Result<Option<(Address, Vec<u8>)>, String> {
+    use crate::evm::abi::{decode_meta_tx_full, modelled_coupons, offchain};
+    use alloy_sol_types::SolCall;
+    if to != Some(venue) {
+        return Err(format!(
+            "the transaction called {}, not the venue {venue:#x}",
+            to.map(|t| format!("{t:#x}"))
+                .unwrap_or_else(|| "no contract".into())
+        ));
+    }
+    let inner = decode_meta_tx_full(input)
+        .map(|m| m.function_signature)
+        .unwrap_or_else(|| input.to_vec());
+    let names = |t: &offchain::Trade| {
+        format!("{:#x}", alloy_primitives::keccak256(&t.signature)).eq_ignore_ascii_case(reference)
+    };
+    if let Ok(call) = offchain::acceptCall::abi_decode(&inner) {
+        return if call._trades.iter().any(names) {
+            Ok(None)
+        } else {
+            Err("the transaction does not carry the trade the row names".into())
+        };
+    }
+    let call = offchain::acceptWithCouponCall::abi_decode(&inner)
+        .map_err(|_| "the transaction is neither accept nor acceptWithCoupon".to_string())?;
+    let index = call
+        ._trades
+        .iter()
+        .position(names)
+        .ok_or_else(|| "the transaction does not carry the trade the row names".to_string())?;
+    let coupon = call
+        ._coupons
+        .get(index)
+        .ok_or_else(|| "the transaction carries no coupon for the trade".to_string())?;
+    if !modelled_coupons(chain_id).contains(&coupon.couponAddress) {
+        return Err(format!(
+            "the coupon {:#x} is not an implementation the Shop prices",
+            coupon.couponAddress
+        ));
+    }
+    Ok(Some((coupon.couponAddress, coupon.data.to_vec())))
+}
+
+/// The price of a trade whose transaction did not call the venue itself:
+/// the signed one, unless a coupon manager paired with the venue emitted an
+/// event in it, in which case a coupon was applied that the calldata does not
+/// show, and no price is guessed.
+pub fn routed_price(
+    chain_id: u64,
+    venue: Address,
+    logs: &[ReceiptLog],
+    signed: U256,
+) -> Result<U256, String> {
+    let managers = crate::mana::facts::paired_managers(crate::types::ChainId(chain_id), venue);
+    match logs
+        .iter()
+        .find(|l| managers.contains(&format!("{:#x}", l.address)))
+    {
+        Some(l) => Err(format!(
+            "the transaction reached the venue through another contract and the coupon manager {:#x} acted in it",
+            l.address
+        )),
+        None => Ok(signed),
+    }
+}
+
+/// The MANA an `accept_trade` must take from the buyer: the row's signed
+/// price, less the coupon its own transaction carried. Other kinds keep the
+/// row's price.
+pub async fn expected_price(
+    reader: &Reader,
+    row: &ExecutionRow,
+    receipt: &Receipt,
+) -> Result<(Option<U256>, Option<Value>), ExpectedPriceError> {
+    let price = row
+        .expected_price
+        .as_deref()
+        .and_then(|p| U256::from_str_radix(p, 10).ok());
+    let Some(signed) = price.filter(|_| row.kind == "accept_trade") else {
+        return Ok((price, None));
+    };
+    let venue: Address = row
+        .venue
+        .parse()
+        .map_err(|_| ExpectedPriceError::Refused("the row's venue is not an address".into()))?;
+    let chain_id = u64::try_from(row.chain_id).unwrap_or(0);
+    // A transaction that called another contract (a router, a wallet's
+    // execute, a manager) has no top-level calldata to read the coupon from.
+    // It pays the signed price unless a coupon manager paired with the venue
+    // acted in it, which the tracker cannot price, so it refuses.
+    if receipt.to != Some(venue) {
+        return routed_price(chain_id, venue, &receipt.logs, signed)
+            .map(|price| (Some(price), None))
+            .map_err(ExpectedPriceError::Refused);
+    }
+    let input = reader
+        .transaction_input(&row.tx_hash)
+        .await
+        .map_err(|e| ExpectedPriceError::Unreadable(e.to_string()))?
+        .ok_or_else(|| {
+            ExpectedPriceError::Unreadable("the node does not know the transaction".into())
+        })?;
+    let reference = row.reference.as_deref().unwrap_or_default();
+    match applied_coupon(chain_id, venue, reference, receipt.to, &input)
+        .map_err(ExpectedPriceError::Refused)?
+    {
+        None => Ok((Some(signed), None)),
+        Some((address, data)) => {
+            let charged = crate::evm::abi::discounted_amount(&data, signed).ok_or_else(|| {
+                ExpectedPriceError::Refused("the coupon cannot discount the signed price".into())
+            })?;
+            Ok((
+                Some(charged),
+                Some(
+                    json!({ "address": format!("{address:#x}"), "data": format!("0x{}", hex::encode(&data)), "price": charged.to_string() }),
+                ),
+            ))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExpectedPriceError {
+    /// The transaction could not be read now; the row waits.
+    Unreadable(String),
+    /// The transaction does not settle the row as the Shop prices it.
+    Refused(String),
+}
+
 /// The final comparison: the token's owner now and the MANA the payer
 /// spent against the expectation; the mismatches, empty when it settled.
-pub async fn verdict(reader: &Reader, row: &ExecutionRow, proof: &Proof) -> Vec<String> {
+pub async fn verdict(
+    reader: &Reader,
+    row: &ExecutionRow,
+    proof: &Proof,
+    price: Option<U256>,
+) -> Vec<String> {
     let mut mismatches = Vec::new();
     let contract: Option<Address> = row.contract_address.as_deref().and_then(|c| c.parse().ok());
     let token_id: Option<U256> = row
@@ -294,11 +512,7 @@ pub async fn verdict(reader: &Reader, row: &ExecutionRow, proof: &Proof) -> Vec<
             Err(e) => mismatches.push(format!("ownership could not be read: {e}")),
         }
     }
-    if let Some(price) = row
-        .expected_price
-        .as_deref()
-        .and_then(|p| U256::from_str_radix(p, 10).ok())
-    {
+    if let Some(price) = price {
         if proof.mana_out != price {
             mismatches.push(format!(
                 "{} wei left the payer, the price was {price}",
@@ -344,7 +558,7 @@ pub async fn step(
     row: &ExecutionRow,
     now: NaiveDateTime,
 ) -> anyhow::Result<&'static str> {
-    let chain_id = crate::types::ChainId(row.chain_id.max(0) as u64);
+    let chain_id = crate::types::ChainId(u64::try_from(row.chain_id).unwrap_or(0));
     let stay = |error: Option<String>, status: &'static str| Advance {
         status,
         block_number: None,
@@ -372,13 +586,18 @@ pub async fn step(
         .await?;
         return Ok("unknown-chain");
     };
-    let Some(reader) = state.reader(chain_id) else {
+    let (reader, why) = match state.reader(chain_id).await {
+        Ok(Some(reader)) => (Some(reader), String::new()),
+        Ok(None) => (None, "no JSON-RPC endpoint for the chain".to_string()),
+        Err(refusal) => (None, refusal.to_string()),
+    };
+    let Some(reader) = reader else {
         advance(
             &state.pool,
             row.id,
             &row.status,
             &stay(
-                Some("no JSON-RPC endpoint for the chain".into()),
+                Some(why),
                 if row.status == "mined" {
                     "mined"
                 } else {
@@ -427,6 +646,7 @@ pub async fn step(
         .await?;
         return Ok(status);
     };
+    let block = receipt_block(receipt.block_number)?;
     if receipt.status == Some(false) {
         advance(
             &state.pool,
@@ -434,7 +654,7 @@ pub async fn step(
             &row.status,
             &Advance {
                 status: "reverted",
-                block_number: Some(receipt.block_number as i64),
+                block_number: Some(block),
                 confirmed_by: Some("receipt"),
                 settlement: Some(json!({ "reverted": true })),
                 error: None,
@@ -445,9 +665,65 @@ pub async fn step(
         .await?;
         return Ok("reverted");
     }
-    let payer: Address = row.actor.parse().unwrap_or(receipt.from);
+    let actor: Address = row.actor.parse().unwrap_or(receipt.from);
+    if receipt.from != actor {
+        let input = match reader.transaction_input(&row.tx_hash).await {
+            Ok(Some(input)) => input,
+            Ok(None) | Err(_) => {
+                advance(
+                    &state.pool,
+                    row.id,
+                    &row.status,
+                    &stay(Some("the transaction could not be read".into()), "mined"),
+                    now,
+                )
+                .await?;
+                return Ok("rpc-error");
+            }
+        };
+        let accepted = if sent_by(actor, receipt.from, &input) {
+            true
+        } else {
+            // A contract wallet's owner sends for it; only trusted events naming it count.
+            match reader.has_code(actor).await {
+                Ok(has_code) => contract_wallet_settles(has_code, row, &receipt, actor),
+                Err(_) => {
+                    advance(
+                        &state.pool,
+                        row.id,
+                        &row.status,
+                        &stay(Some("the actor's code could not be read".into()), "mined"),
+                        now,
+                    )
+                    .await?;
+                    return Ok("rpc-error");
+                }
+            }
+        };
+        if !accepted {
+            advance(
+                &state.pool,
+                row.id,
+                &row.status,
+                &Advance {
+                    status: "mismatch",
+                    block_number: Some(block),
+                    confirmed_by: Some("receipt"),
+                    settlement: Some(json!({
+                        (SENDER_MISMATCH): true,
+                        "mismatches": ["the transaction was not sent by the reporting wallet"],
+                    })),
+                    error: None,
+                    next_check_at: now,
+                },
+                now,
+            )
+            .await?;
+            return Ok("mismatch");
+        }
+    }
+    let payer = actor;
     let proof = proof_of(row, &receipt, payer);
-    let block = receipt.block_number as i64;
     let (confirmed, by) = match index_confirms(&state.pool, &chain, row, block).await? {
         Some(true) => (true, "index"),
         Some(false) => (false, "index"),
@@ -491,7 +767,32 @@ pub async fn step(
             return Ok("mined");
         }
     }
-    let mismatches = verdict(&reader, row, &proof).await;
+    let (price, coupon, refused) = match expected_price(&reader, row, &receipt).await {
+        Ok((price, coupon)) => (price, coupon, None),
+        Err(ExpectedPriceError::Refused(why)) => (None, None, Some(why)),
+        Err(ExpectedPriceError::Unreadable(why)) => {
+            advance(
+                &state.pool,
+                row.id,
+                &row.status,
+                &Advance {
+                    status: "mined",
+                    block_number: Some(block),
+                    confirmed_by: None,
+                    settlement: Some(proof_json(&proof)),
+                    error: Some(why),
+                    next_check_at: now
+                        + ChronoDuration::from_std(backoff(row.attempts))
+                            .unwrap_or(ChronoDuration::minutes(1)),
+                },
+                now,
+            )
+            .await?;
+            return Ok("rpc-error");
+        }
+    };
+    let mut mismatches = verdict(&reader, row, &proof, price).await;
+    mismatches.extend(refused);
     let status = if mismatches.is_empty() {
         "settled"
     } else {
@@ -500,6 +801,9 @@ pub async fn step(
     let mut settlement = proof_json(&proof);
     settlement["mismatches"] = json!(mismatches);
     settlement["confirmedBy"] = json!(by);
+    if let Some(coupon) = coupon {
+        settlement["coupon"] = coupon;
+    }
     advance(
         &state.pool,
         row.id,
@@ -518,10 +822,33 @@ pub async fn step(
     Ok(status)
 }
 
-/// One pass over the due rows.
-pub async fn run_pass(state: &State, ctx: &JobContext) -> anyhow::Result<()> {
+pub(super) const WAKE: &str = "shop.executions";
+
+fn idle_delay(next: Option<NaiveDateTime>, now: NaiveDateTime, idle: Duration) -> Duration {
+    next.map_or(idle, |at| {
+        (at - now)
+            .to_std()
+            .unwrap_or_default()
+            .max(Duration::from_millis(100))
+            .min(idle)
+    })
+}
+
+/// An earlier submission can always wake this sleep. Keep the normal
+/// cadence after work and never extend past the next known receipt check.
+async fn run_pass(state: &State, ctx: &JobContext) -> anyhow::Result<Duration> {
     let now = Utc::now().naive_utc();
-    let rows = due(&state.pool, now, DUE_BATCH).await?;
+    let interval = state.settings.track_interval;
+    let idle = state.settings.idle_interval;
+    let rows = if idle > interval {
+        let (rows, next) = super::executions::due_or_next(&state.pool, now, DUE_BATCH).await?;
+        if rows.is_empty() {
+            return Ok(idle_delay(next, Utc::now().naive_utc(), idle));
+        }
+        rows
+    } else {
+        due(&state.pool, now, DUE_BATCH).await?
+    };
     let mut moved = BTreeMap::new();
     for row in &rows {
         if ctx.is_cancelled() {
@@ -533,12 +860,28 @@ pub async fn run_pass(state: &State, ctx: &JobContext) -> anyhow::Result<()> {
     if !rows.is_empty() {
         ctx.progress(format!("executions: {} due, {:?}", rows.len(), moved));
     }
-    Ok(())
+    Ok(interval)
 }
 
 /// Attaches `executions-track` when at least one chain of the book has a
 /// JSON-RPC endpoint to read receipts from.
 pub fn spawn(state: &Arc<State>, jobs: &Jobs) {
+    if !state.settings.idle_interval.is_zero()
+        && state.settings.idle_interval <= state.settings.track_interval
+    {
+        tracing::warn!(
+            "MARKETPLACE_EXECUTIONS_IDLE_SECS must exceed MARKETPLACE_EXECUTIONS_TRACK_INTERVAL_SECS to enable idle delays"
+        );
+    }
+    // A writer can lack RPC access and still need to wake another replica.
+    if state.settings.idle_interval > state.settings.track_interval {
+        jobs.forward_wakes(
+            state.execution_hint.clone(),
+            state.pool.clone(),
+            WAKE,
+            state.settings.track_interval,
+        );
+    }
     if !state.venues.chains().any(|c| c.rpc_url.is_some()) {
         tracing::info!(
             "executions tracker not started: no chain has a JSON-RPC endpoint (TRADE_RPC_URLS / ETH_RPC_URL)"
@@ -546,16 +889,16 @@ pub fn spawn(state: &Arc<State>, jobs: &Jobs) {
         return;
     }
     let state = state.clone();
-    jobs.spawn_periodic_leased(
-        "executions-track",
-        PeriodicCfg::every(state.settings.track_interval)
-            .with_jitter(Duration::from_secs(2))
-            .with_error_backoff(Duration::from_secs(300)),
-        move |ctx| {
-            let state = state.clone();
-            async move { run_pass(&state, &ctx).await }
-        },
-    );
+    let mut cfg = PeriodicCfg::every(state.settings.track_interval)
+        .with_jitter(Duration::from_secs(2))
+        .with_error_backoff(Duration::from_secs(300));
+    if state.settings.idle_interval > state.settings.track_interval {
+        cfg = cfg.with_idle_wake(WAKE);
+    }
+    jobs.spawn_periodic_leased_with_delay("executions-track", cfg, move |ctx| {
+        let state = state.clone();
+        async move { run_pass(&state, &ctx).await }
+    });
 }
 
 /// The topic constants this module matches receipts with (the tests pin them).
@@ -598,6 +941,115 @@ pub type Shared = SharedState;
 mod tests {
     use super::*;
 
+    #[test]
+    fn idle_delay_respects_receipt_deadlines_and_the_recovery_timer() {
+        let now = Utc::now().naive_utc();
+        let idle = Duration::from_secs(60);
+        assert_eq!(idle_delay(None, now, idle), idle);
+        assert_eq!(
+            idle_delay(Some(now + ChronoDuration::minutes(5)), now, idle),
+            idle
+        );
+        assert_eq!(
+            idle_delay(Some(now + ChronoDuration::seconds(3)), now, idle),
+            Duration::from_secs(3)
+        );
+        assert_eq!(idle_delay(Some(now), now, idle), Duration::from_millis(100));
+    }
+
+    #[tokio::test]
+    async fn execution_pass_uses_idle_delay_until_a_new_claim_then_resumes_the_active_interval() {
+        use crate::mana::Settings;
+        use crate::mana::executions::{Expectation, record};
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let market = Arc::new(crate::market::MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::market::Settings::for_tests(),
+        ));
+        let rentals = Arc::new(crate::rentals::State::new(
+            pool.clone(),
+            None,
+            crate::rentals::Settings {
+                writes_enabled: false,
+            },
+            None,
+        ));
+        let state = State::with_venues(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            market,
+            rentals,
+            Settings {
+                idle_interval: Duration::from_secs(60),
+                ..Settings::default()
+            },
+            crate::mana::venues::Book::production(|_| None),
+        );
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let jobs = Jobs::new();
+        jobs.spawn("check-execution-cadence", move |ctx| async move {
+            assert_eq!(run_pass(&state, &ctx).await?, state.settings.idle_interval);
+            let hash = format!("0x{}", "a".repeat(64));
+            for expected in [true, false] {
+                let (claimed, _) = record(
+                    &pool,
+                    137,
+                    &hash,
+                    "approve_mana",
+                    alloy_primitives::Address::repeat_byte(1),
+                    &Expectation::default(),
+                    Utc::now().naive_utc(),
+                    false,
+                )
+                .await?;
+                assert_eq!(expected, claimed);
+                crate::mana::executions::signal_claim(&state, claimed);
+                assert_eq!(
+                    futures::FutureExt::now_or_never(state.execution_hint.notified()).is_some(),
+                    expected
+                );
+            }
+            assert_eq!(run_pass(&state, &ctx).await?, state.settings.track_interval);
+            tx.send(()).unwrap();
+            Ok(())
+        });
+        tokio::time::timeout(Duration::from_secs(10), rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
+    }
+
+    #[test]
+    fn a_receipt_block_past_i64_is_refused() {
+        assert_eq!(receipt_block(7).unwrap(), 7);
+        let err = receipt_block(1 << 63).unwrap_err();
+        assert!(err.to_string().contains("past i64"), "{err}");
+    }
+
+    #[test]
+    fn only_the_sender_or_its_meta_transaction_signer_reported_the_hash() {
+        use alloy_sol_types::SolCall;
+        let (actor, relayer) = (Address::repeat_byte(0xa1), Address::repeat_byte(0xee));
+        assert!(sent_by(actor, actor, &[]));
+        assert!(!sent_by(actor, relayer, &[]));
+        let meta = |user: Address| {
+            crate::evm::abi::executeMetaTransactionCall {
+                userAddress: user,
+                functionSignature: vec![0u8; 4].into(),
+                sigR: Default::default(),
+                sigS: Default::default(),
+                sigV: 27,
+            }
+            .abi_encode()
+        };
+        assert!(sent_by(actor, relayer, &meta(actor)));
+        assert!(!sent_by(actor, relayer, &meta(relayer)));
+    }
+
     fn row(kind: &str, price: Option<&str>) -> ExecutionRow {
         let now = Utc::now().naive_utc();
         ExecutionRow {
@@ -626,12 +1078,217 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn rental_confirmation_uses_receipt_block_hash_kind_and_published_chain() {
+        let Some(db) = crate::test_db::OwnDatabase::create("rental_receipt").await else {
+            return;
+        };
+        let book = super::super::venues::Book::production(|_| None);
+        let chain = book.chain(crate::types::ChainId(1)).unwrap();
+        let mut execution = row("claim_rental", None);
+        execution.chain_id = 1;
+        let receipt_block = 100_i64;
+        sqlx::query("INSERT INTO shop.rental_event (network, block_number, log_index, block_time, rentals_address, kind, contract_address, token_id, tx_hash) VALUES ('ethereum', $1, 0, 1, $2, 'claimed', $3, 7, $4)")
+            .bind(receipt_block).bind(&execution.venue).bind(&execution.contract_address).bind(&execution.tx_hash)
+            .execute(&db.pool).await.unwrap();
+        assert_eq!(
+            index_confirms(&db.pool, chain, &execution, receipt_block)
+                .await
+                .unwrap(),
+            Some(false)
+        );
+        sqlx::query("INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, folded_at, full_history, chain_id) VALUES ('rentals', 'ethereum', 0, 200, 200, timezone('UTC', now()), true, 1)")
+            .execute(&db.pool).await.unwrap();
+        assert_eq!(
+            index_confirms(&db.pool, chain, &execution, receipt_block)
+                .await
+                .unwrap(),
+            Some(true)
+        );
+        // A receipt re-mined at another height cannot use the old indexed logs.
+        assert_eq!(
+            index_confirms(&db.pool, chain, &execution, receipt_block + 1)
+                .await
+                .unwrap(),
+            Some(false)
+        );
+        let wrong_hash = ExecutionRow {
+            tx_hash: "0xmissing".into(),
+            ..execution.clone()
+        };
+        assert_eq!(
+            index_confirms(&db.pool, chain, &wrong_hash, receipt_block)
+                .await
+                .unwrap(),
+            Some(false)
+        );
+        for (action, event_kind) in [
+            ("accept_rental", "rented"),
+            ("cancel_rental", "asset_index_updated"),
+        ] {
+            execution.kind = action.into();
+            assert_eq!(
+                index_confirms(&db.pool, chain, &execution, receipt_block)
+                    .await
+                    .unwrap(),
+                Some(false)
+            );
+            sqlx::query("UPDATE shop.rental_event SET kind = $1, signature = CASE WHEN $1 = 'rented' THEN '0xsignature' END, tenant = CASE WHEN $1 = 'rented' THEN rentals_address END, rental_days = CASE WHEN $1 = 'rented' THEN 1 END, price_per_day = CASE WHEN $1 = 'rented' THEN 1 END, new_index = CASE WHEN $1 = 'asset_index_updated' THEN 1 END WHERE network = 'ethereum' AND block_number = $2 AND log_index = 0")
+                .bind(event_kind).bind(receipt_block).execute(&db.pool).await.unwrap();
+            assert_eq!(
+                index_confirms(&db.pool, chain, &execution, receipt_block)
+                    .await
+                    .unwrap(),
+                Some(true)
+            );
+        }
+        for (chain_id, folded_block, stale, quarantine) in [
+            (137_i64, 200_i64, false, false),
+            (1, 99, false, false),
+            (1, 200, true, false),
+            (1, 200, false, true),
+        ] {
+            sqlx::query("UPDATE shop.chain_cursor SET chain_id = $1, last_block = $2, folded_block = $2, folded_at = timezone('UTC', now()) - CASE WHEN $3 THEN interval '1 hour' ELSE interval '0' END, quarantined_at = CASE WHEN $4 THEN timezone('UTC', now()) END, quarantine_reason = CASE WHEN $4 THEN 'test' END WHERE indexer = 'rentals'")
+                .bind(chain_id).bind(folded_block).bind(stale).bind(quarantine).execute(&db.pool).await.unwrap();
+            assert_eq!(
+                index_confirms(&db.pool, chain, &execution, receipt_block)
+                    .await
+                    .unwrap(),
+                Some(false)
+            );
+        }
+        sqlx::query("INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, folded_at, full_history, chain_id) VALUES ('rentals', 'matic', 0, 200, 200, timezone('UTC', now()), true, 1)")
+            .execute(&db.pool).await.unwrap();
+        let mut other_network = chain.clone();
+        other_network.net = Some(ChainNet::Matic);
+        assert_eq!(
+            index_confirms(&db.pool, &other_network, &execution, receipt_block)
+                .await
+                .unwrap(),
+            Some(false)
+        );
+        db.drop().await;
+    }
+
+    #[test]
+    fn a_routed_trade_pays_its_signed_price_unless_a_paired_coupon_manager_acted() {
+        let venue: Address = "0xe38ef22abe871513555cba89adfe45ab4f548ada"
+            .parse()
+            .unwrap();
+        let manager: Address = "0x655fdfa91d69ea49f4ce1a8f7f7e2622c8630813"
+            .parse()
+            .unwrap();
+        let signed = U256::from(2_000u32);
+        let transfer = log(
+            Address::repeat_byte(0xaa),
+            vec![TOPIC_TRANSFER.to_string()],
+            vec![0u8; 32],
+        );
+        assert_eq!(
+            routed_price(137, venue, std::slice::from_ref(&transfer), signed),
+            Ok(signed)
+        );
+        assert!(
+            routed_price(
+                137,
+                venue,
+                &[transfer, log(manager, vec![topic_of(manager)], vec![])],
+                signed
+            )
+            .is_err(),
+            "a coupon applied through another contract is not guessed"
+        );
+        assert_eq!(
+            routed_price(
+                137,
+                Address::repeat_byte(0x01),
+                &[log(manager, vec![topic_of(manager)], vec![])],
+                signed
+            ),
+            Ok(signed),
+            "only a manager paired with the row's venue counts"
+        );
+    }
+
     #[test]
     fn the_backoff_climbs_to_a_minute() {
         assert_eq!(backoff(0), Duration::from_secs(5));
         assert_eq!(backoff(1), Duration::from_secs(10));
         assert_eq!(backoff(3), Duration::from_secs(40));
         assert_eq!(backoff(9), Duration::from_secs(60));
+    }
+
+    fn receipt_from(sender: Address, logs: Vec<ReceiptLog>) -> Receipt {
+        Receipt {
+            tx_hash: format!("0x{}", "11".repeat(32)),
+            status: Some(true),
+            block_number: 100,
+            from: sender,
+            to: Some(Address::repeat_byte(0xee)),
+            gas_used: None,
+            logs,
+        }
+    }
+
+    #[test]
+    fn a_contract_wallet_settles_only_on_a_trusted_event_naming_it() {
+        let r = row("accept_trade", Some("1000"));
+        let wallet = Address::repeat_byte(0xb0);
+        let owner = Address::repeat_byte(0x01);
+        let seller = Address::repeat_byte(0x5e);
+        let mana_from = |emitter: Address| {
+            log(
+                emitter,
+                vec![TOPIC_TRANSFER.into(), topic_of(wallet), topic_of(seller)],
+                U256::from(1000u32).to_be_bytes_vec(),
+            )
+        };
+        // A Safe-like wallet: its owner sends, the MANA token moves the wallet's MANA.
+        let paid = receipt_from(owner, vec![mana_from(Address::repeat_byte(0xaa))]);
+        assert!(contract_wallet_settles(true, &r, &paid, wallet));
+        // The same event from any other contract proves nothing.
+        let forged = receipt_from(owner, vec![mana_from(Address::repeat_byte(0x99))]);
+        assert!(!contract_wallet_settles(true, &r, &forged, wallet));
+        // An EOA actor never delegates to another sender.
+        assert!(!contract_wallet_settles(false, &r, &paid, wallet));
+        // A contract actor the receipt never names stays a mismatch.
+        let silent = receipt_from(owner, vec![]);
+        assert!(!contract_wallet_settles(true, &r, &silent, wallet));
+        assert!(
+            !contract_wallet_settles(true, &row("cancel_trade", None), &paid, wallet),
+            "a kind with no event naming the actor fails closed"
+        );
+
+        let approve = row("approve_mana", None);
+        let approval = |emitter: Address| {
+            receipt_from(
+                owner,
+                vec![log(
+                    emitter,
+                    vec![TOPIC_APPROVAL.into(), topic_of(wallet), topic_of(seller)],
+                    U256::from(5u32).to_be_bytes_vec(),
+                )],
+            )
+        };
+        assert!(contract_wallet_settles(
+            true,
+            &approve,
+            &approval(Address::repeat_byte(0xaa)),
+            wallet
+        ));
+        assert!(!contract_wallet_settles(
+            true,
+            &approve,
+            &approval(Address::repeat_byte(0x99)),
+            wallet
+        ));
+        assert_eq!(
+            TOPIC_APPROVAL,
+            format!(
+                "{:#x}",
+                alloy_primitives::keccak256("Approval(address,address,uint256)")
+            )
+        );
     }
 
     #[test]

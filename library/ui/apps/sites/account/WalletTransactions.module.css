@@ -1,0 +1,196 @@
+/* A wallet's transfers (Figma accordion-item over transaction-header and transaction-row): a header
+ * row with its chevron first, then one dark card per transfer. From 1024px the cards share the
+ * columns of the header above them, once the panel is wide enough to hold them; narrower, each card
+ * stacks. */
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-32);
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+/* On a phone, Figma's bold/menu-item: 44px, the label then its chevron at the end, no rule under it. */
+.toggle {
+  composes: text626f64792f736d2d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcl-space-8);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--dcl-space-12);
+  border: 0;
+  border-radius: var(--dcl-radius-sm);
+  background: transparent;
+  color: var(--dcl-text-primary);
+  text-align: start;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .toggle:hover {
+    background: var(--dcl-bg-hover);
+  }
+}
+
+.toggle:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.chevron {
+  flex: none;
+  color: var(--dcl-text-secondary);
+  transition: transform 150ms ease;
+}
+
+.toggle[aria-expanded='true'] .chevron {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron {
+    transition: none;
+  }
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-8);
+}
+
+.panel[hidden] {
+  display: none;
+}
+
+/* The cards' text: body/sm-strong, as Figma's transaction-row. */
+.table {
+  composes: text626f64792f736d2d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
+}
+
+.kind {
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-4);
+  min-width: 0;
+}
+
+.time {
+  min-width: 0;
+  color: var(--dcl-text-secondary);
+}
+
+.hash {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+a.hash {
+  color: var(--dcl-text-link);
+  text-decoration: underline;
+}
+
+a.hash:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.status {
+  justify-self: start;
+}
+
+/* The transfer's other address, on the explorer: the kind's own word is its link. */
+.counterparty {
+  color: inherit;
+  text-decoration: none;
+}
+
+@media (hover: hover) {
+  .counterparty:hover {
+    text-decoration: underline;
+  }
+}
+
+.counterparty:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.amount {
+  justify-content: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+
+.manaAccent {
+  color: var(--dcl-action-primary);
+}
+
+.srOnly {
+  composes: visuallyHidden from '../shared/a11y.module.css';
+}
+
+.note,
+.error {
+  composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
+  margin: 0;
+}
+
+.note {
+  color: var(--dcl-text-secondary);
+}
+
+.error {
+  color: var(--dcl-feedback-error);
+}
+
+.unavailable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dcl-space-12);
+}
+
+.loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-8);
+}
+
+.skeleton {
+  display: block;
+  height: 45px;
+  border-radius: var(--dcl-radius-md);
+}
+
+/* From 1024px, Figma's accordion-item: the chevron first, body/md-strong, over a rule. */
+@media (min-width: 1024px) {
+  .toggle {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: calc(var(--dcl-space-16) + var(--dcl-space-4));
+    min-height: 50px;
+    padding: 0 calc(var(--dcl-space-16) + var(--dcl-space-4));
+    border-bottom: 1px solid var(--dcl-transparencies-white-10);
+    border-radius: 0;
+    font-size: var(--dcl-font-size-body-md-strong);
+  }
+}
+
+/* In columns (640px of the table and more): the date in the primary text, the hash on one line. */
+@container (min-width: 640px) {
+  .time {
+    color: var(--dcl-text-primary);
+  }
+
+  .hash {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

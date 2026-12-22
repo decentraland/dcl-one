@@ -1,0 +1,100 @@
+/* The host owns the backdrop so it can shade on scroll without filtering the drawer. */
+.root {
+  --sites-top-bar-bg: var(--dcl-bg-navbar-mobile);
+  /* The server cannot know the local session. Keep the same height through hydration. */
+  --dcl-navbar-block-size: var(--dcl-space-64);
+  --dcl-navbar-padding-inline: var(--dcl-space-16);
+  --dcl-navbar-signed-out-logo-size: 40px;
+  --dcl-navbar-background: transparent;
+  --dcl-navbar-backdrop-filter: none;
+  --dcl-navbar-avatar-background: var(--dcl-rarities-mythic);
+  position: relative;
+  isolation: isolate;
+}
+.root::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--sites-top-bar-bg);
+  box-shadow:
+    0 1.333px 24px rgba(0, 0, 0, 0.12),
+    0 8px 13.333px rgba(0, 0, 0, 0.14),
+    0 4px 6.667px var(--dcl-transparencies-black-20);
+  -webkit-backdrop-filter: saturate(1.8) blur(20px);
+  backdrop-filter: saturate(1.8) blur(20px);
+  pointer-events: none;
+}
+/* The top bar over a page or section backdrop keeps its light scrim at rest and deepens once the page scrolls. */
+.root[data-shade-on-scroll],
+:global([data-site-layout]:has([data-section-subnav])) .root {
+  --sites-top-bar-bg: var(--dcl-bg-navbar);
+}
+.root[data-shade-on-scroll][data-scrolled],
+:global(body[data-page-scrolled] [data-site-layout]:has([data-section-subnav])) .root {
+  --sites-top-bar-bg: rgba(22, 21, 24, 0.8);
+}
+.root[data-shade-on-scroll]::before,
+:global([data-site-layout]:has([data-section-subnav])) .root::before {
+  transition: background 0.25s ease;
+}
+.root[data-transparent]::before {
+  background: var(--dcl-transparencies-black-20);
+  box-shadow: none;
+}
+.menuIcon {
+  color: var(--dcl-neutrals-white);
+}
+@media (min-width: 992px) {
+  .root {
+    --sites-top-bar-bg: var(--dcl-bg-navbar);
+    --dcl-navbar-block-size: 92px;
+    --dcl-navbar-padding-inline: var(--site-nav-pad, 54px);
+  }
+}
+
+.balances,
+.mana {
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-16);
+}
+.mana {
+  gap: var(--dcl-space-4);
+}
+@media (min-width: 1024px) {
+  .balances,
+  .mana {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+  .mana {
+    row-gap: var(--dcl-space-16);
+  }
+}
+.balances:empty {
+  display: none;
+}
+.balances > * + * {
+  padding-left: var(--dcl-space-16);
+  border-left: 1px solid var(--dcl-border-strong);
+}
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .balances {
+    column-gap: var(--dcl-space-8);
+  }
+  .balances > * + * {
+    padding-left: var(--dcl-space-8);
+  }
+}
+@media (max-width: 767px) {
+  .balances,
+  .mana {
+    flex-wrap: wrap;
+    gap: calc(var(--dcl-space-8) + var(--dcl-space-4) / 2);
+  }
+  .balances > * + * {
+    padding-left: 0;
+    border-left: 0;
+  }
+}

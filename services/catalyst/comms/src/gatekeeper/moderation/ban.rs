@@ -1,16 +1,25 @@
 //! Offered ban answer: comms owns platform/device/scene bans, worlds owns operator blocks.
 use crate::access::Ban;
+use crate::access::SceneBanKey;
 use crate::interfaces::AccessPolicy;
-use crate::world_identity::SceneId;
 use crate::{Address, AuthorityNotEstablished};
 use chrono::NaiveDateTime;
 
 #[async_trait::async_trait]
 pub trait BanStatus: Send + Sync {
+    /// A superset of connected wallets to recheck. Without a bulk lookup
+    /// every wallet needs an individual admission decision.
+    async fn ban_candidates(
+        &self,
+        wallets: &[String],
+    ) -> Result<Vec<String>, AuthorityNotEstablished> {
+        Ok(wallets.to_vec())
+    }
+
     async fn ban(
         &self,
         actor: &Address,
-        scene: Option<&SceneId>,
+        scene: Option<&SceneBanKey>,
         device: Option<&str>,
         now: NaiveDateTime,
     ) -> Result<Option<Ban>, AuthorityNotEstablished>;
@@ -21,7 +30,7 @@ pub async fn admission_ban(
     policy: &dyn AccessPolicy,
     bans: &dyn BanStatus,
     actor: &Address,
-    scene: Option<&SceneId>,
+    scene: Option<&SceneBanKey>,
     device: Option<&str>,
     now: NaiveDateTime,
 ) -> Result<Option<Ban>, AuthorityNotEstablished> {
@@ -32,6 +41,7 @@ pub async fn admission_ban(
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, reason = "test support")]
 pub mod test_support {
     use super::*;
     pub fn state(
@@ -63,7 +73,7 @@ pub mod test_support {
         async fn ban(
             &self,
             _: &Address,
-            _: Option<&SceneId>,
+            _: Option<&SceneBanKey>,
             _: Option<&str>,
             _: NaiveDateTime,
         ) -> Result<Option<Ban>, AuthorityNotEstablished> {
@@ -80,7 +90,7 @@ mod tests {
     use super::test_support::StubBanStatus;
     use super::*;
     use crate::interfaces::test_support::StubPolicy;
-    use std::sync::Mutex;
+    use parking_lot::Mutex;
 
     fn wallet() -> Address {
         Address::parse("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap()
@@ -155,17 +165,18 @@ mod tests {
         );
     }
 
-    struct Probe(Mutex<Vec<(Address, Option<SceneId>, Option<String>, NaiveDateTime)>>);
+    type ProbeCalls = Vec<(Address, Option<SceneBanKey>, Option<String>, NaiveDateTime)>;
+    struct Probe(Mutex<ProbeCalls>);
     #[async_trait::async_trait]
     impl BanStatus for Probe {
         async fn ban(
             &self,
             actor: &Address,
-            scene: Option<&SceneId>,
+            scene: Option<&SceneBanKey>,
             device: Option<&str>,
             now: NaiveDateTime,
         ) -> Result<Option<Ban>, AuthorityNotEstablished> {
-            self.0.lock().unwrap().push((
+            self.0.lock().push((
                 actor.clone(),
                 scene.cloned(),
                 device.map(str::to_owned),
@@ -178,7 +189,8 @@ mod tests {
     async fn full_answer_forwards_scope_device_and_clock_exactly_once() {
         let probe = Probe(Mutex::new(vec![]));
         let actor = wallet();
-        let scene = SceneId::parse("scene-under-test").unwrap();
+        let scene =
+            SceneBanKey::scene(&crate::world_identity::SceneId::parse("scene-under-test").unwrap());
         let now = chrono::Utc::now().naive_utc();
         assert_eq!(
             admission_ban(
@@ -194,7 +206,7 @@ mod tests {
             None
         );
         assert_eq!(
-            *probe.0.lock().unwrap(),
+            *probe.0.lock(),
             vec![(actor, Some(scene), Some("device".into()), now)]
         );
     }
@@ -220,7 +232,13 @@ mod tests {
             Address::parse(&format!("0x00000000{}", uuid::Uuid::new_v4().simple())).unwrap();
         let other =
             Address::parse(&format!("0x00000000{}", uuid::Uuid::new_v4().simple())).unwrap();
-        let scene = SceneId::parse(&format!("scene-{}", uuid::Uuid::new_v4().simple())).unwrap();
+        let scene = SceneBanKey::scene(
+            &crate::world_identity::SceneId::parse(&format!(
+                "scene-{}",
+                uuid::Uuid::new_v4().simple()
+            ))
+            .unwrap(),
+        );
         let device = uuid::Uuid::new_v4().to_string();
         let now = chrono::Utc::now().naive_utc();
         let bans = super::super::Moderation::new(pool.clone());
@@ -251,11 +269,12 @@ mod tests {
             bans.ban(&actor, Some(&scene), None, now).await.unwrap(),
             Some(Ban::Platform)
         );
+        // A sent device id never hides the recorded one.
         assert_eq!(
             bans.ban(&actor, Some(&scene), Some("different-device"), now)
                 .await
                 .unwrap(),
-            Some(Ban::Scene)
+            Some(Ban::Platform)
         );
         assert_eq!(
             bans.ban(&other, None, None, now).await.unwrap(),

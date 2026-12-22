@@ -1,0 +1,18 @@
+name       = "boimp"
+upstream   = "https://github.com/robtfm/boimp"
+commit     = "dd1953bf0ccb1cbf692b75b000b940fbfeb34f72"
+ref        = "feat/composite-bake-via-storage-texture"
+origin     = "https://github.com/robtfm/boimp"
+origin_rev = "dd1953bf0ccb1cbf692b75b000b940fbfeb34f72"
+license    = "MIT OR Apache-2.0"
+paths      = [
+    "Cargo.toml",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "src",
+]
+exclude    = []
+base_tree  = "9e1708c6f6217d92ecf8356d2f19582fb278b5bb"
+tree       = "e9bd63f14e0250e07963c73c6b67878cacaaae5b"
+rev        = "bb5f22c848ccbb10d87c02dacaf586f447da9586"
+nix_hash   = "sha256-Sa+LZQ2wxt4jsCrvUU4Cln5Gr0iqBuC3JDe5EcAluRQ="

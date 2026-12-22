@@ -1,7 +1,7 @@
 // from: catalyrst/crates/catalyrst-testgate/src/nats.rs
 //! A test-owned loopback broker (`nats-server` at `*_NATS_SERVER_BIN`), isolated by an
 //! OS-selected port and reaped on drop.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test binary uses a subset of these helpers")]
 
 use std::{
     io::{BufRead, BufReader},
@@ -11,6 +11,32 @@ use std::{
     thread::JoinHandle,
     time::Duration,
 };
+
+/// Select the broker before allocating a scratch database. Keep the returned
+/// owner alive for the test. An externally supplied broker is never stopped.
+pub fn isolated() -> Option<(Option<Broker>, String)> {
+    let setting = |key| {
+        std::env::var(key)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    };
+    if let Some(binary) = setting("PULSE_NATS_SERVER_BIN") {
+        let broker = Broker::start(&binary, None);
+        let url = broker.url();
+        return Some((Some(broker), url));
+    }
+    if let Some(url) = setting("PULSE_NATS_TEST_URL") {
+        return Some((None, url));
+    }
+    let reason = "provide PULSE_NATS_SERVER_BIN or an isolated PULSE_NATS_TEST_URL";
+    assert_ne!(
+        std::env::var("GITHUB_ACTIONS").as_deref(),
+        Ok("true"),
+        "{reason}"
+    );
+    eprintln!("SKIP: {reason}");
+    None
+}
 
 pub struct Broker {
     child: Child,

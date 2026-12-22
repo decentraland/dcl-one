@@ -7,19 +7,84 @@ permissions:
   contents: read
 jobs:
   structure:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Install ripgrep
-        run: sudo apt-get update && sudo apt-get install -y ripgrep
+        run: |
+          set -euo pipefail
+          ripgrep_version=15.1.0
+          ripgrep_archive="ripgrep-${ripgrep_version}-x86_64-unknown-linux-musl"
+          ripgrep_dir="$RUNNER_TEMP/ripgrep-${ripgrep_version}"
+          mkdir -p "$ripgrep_dir"
+          curl --fail --location --retry 2 --connect-timeout 15 --max-time 60 \
+            --output "$ripgrep_dir/ripgrep.tar.gz" \
+            "https://github.com/BurntSushi/ripgrep/releases/download/${ripgrep_version}/${ripgrep_archive}.tar.gz"
+          printf '%s  %s\n' \
+            '1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599' \
+            "$ripgrep_dir/ripgrep.tar.gz" | sha256sum --check --strict
+          tar --extract --gzip --file "$ripgrep_dir/ripgrep.tar.gz" \
+            --directory "$ripgrep_dir" --strip-components=1 "$ripgrep_archive/rg"
+          "$ripgrep_dir/rg" --version
+          printf '%s\n' "$ripgrep_dir" >> "$GITHUB_PATH"
       - name: Validate the ownership catalogue
         run: python3 tooling/owners.py --check
       - name: Validate the single proto source
         run: python3 tooling/proto-source-check.py
+      - name: Validate that JavaScript projects install with pnpm
+        run: python3 tooling/package-manager-check.py
       - name: Validate backend module layers
         run: bash services/catalyst/scripts/check-module-dag.sh
+      - name: Validate the tables modules reach in other areas' schemas
+        if: success() || failure()
+        run: |
+          python3 -m unittest discover -s tooling/tests -p test_table_edge_check.py
+          python3 tooling/table-edge-check.py
+      # development.yml runs every tooling test, but on main only: this runs the tool's tests on each PR.
+      - name: Test the public-surface proof tool
+        if: success() || failure()
+        run: python3 -m unittest discover -s tooling/tests -p test_public_surface_diff.py -v
+      # Needs the base commit and the history down to the merge base: this job's checkout has fetch-depth 0.
+      - name: Validate that migration steps the base has are unchanged
+        if: success() || failure()
+        env:
+          MIGRATION_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 -m unittest discover -s tooling/tests -p test_migration_immutable_check.py
+          python3 -m unittest discover -s tooling/tests -p test_schema_rollout.py
+          python3 tooling/migration-immutable-check.py
+      - name: Check and test the Prometheus rules
+        if: success() || failure()
+        timeout-minutes: 5
+        env:
+          MONITORING_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet "$MONITORING_BASE" HEAD -- .github/workflows/structure.yml \
+            'infra/monitoring/*.rules.yml' 'infra/monitoring/*.test.yml'; then
+            echo 'No monitoring rules or tests changed.'
+            exit 0
+          fi
+          cd infra/monitoring
+          shopt -s failglob
+          for rule in *.rules.yml; do
+            test_file="${rule%.rules.yml}.test.yml"
+            if [[ ! -f "$test_file" ]]; then
+              echo "Missing $test_file for $rule" >&2
+              exit 1
+            fi
+          done
+          # Prometheus v3.5.0
+          promtool() {
+            docker run --rm --read-only --network none --tmpfs /tmp:size=128m --entrypoint /bin/promtool \
+              --volume "$PWD:/rules:ro" --workdir /rules \
+              quay.io/prometheus/prometheus@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 "$@"
+          }
+          promtool check rules ./*.rules.yml
+          promtool test rules ./*.test.yml
       - name: Check UI standards
         if: success() || failure()
         env:
@@ -27,18 +92,47 @@ jobs:
         run: |
           python3 -m unittest discover -s tooling/tests -p test_ui_standards.py
           python3 tooling/ui_standards.py --base "$UI_STANDARDS_BASE"
+          python3 tooling/ui_standards.py --token-floor
+          python3 tooling/ui_standards.py --shared-imports
+          python3 tooling/ui_standards.py --kit-ceiling --base "$UI_STANDARDS_BASE"
+          python3 tooling/ui_standards.py --control-ceiling --base "$UI_STANDARDS_BASE"
+      # ui-gallery-publish.yml runs from main only, so its script and workflow shape are tested on every pull request.
+      - name: Test the UI gallery publisher
+        if: success() || failure()
+        run: python3 -m unittest discover -s tooling/tests -p test_ui_gallery_publish.py -v
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: success() || failure()
         with:
           node-version: 24
-      # No install: the tests import nothing outside Node, this tool and apps/ui3's endpoint map.
+      - name: Test shared asynchronous utilities
+        if: success() || failure()
+        run: node --test library/async/*.test.mts
+      - name: Test the hashing package
+        if: success() || failure()
+        working-directory: library/hashing
+        run: |
+          corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts
+          node --test test/*.test.ts
       - name: Test the shop parity harness
         if: success() || failure()
         working-directory: tooling/shop-parity
         run: node --test lib/*.test.mts
+      - name: Test shop parity readiness and wallet fixtures
+        if: success() || failure()
+        working-directory: tooling/shop-parity
+        run: |
+          corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts
+          corepack pnpm@12.21.0 typecheck
+          node --test test/*.test.mts
+      - name: Test shop trade journey helpers
+        if: success() || failure()
+        working-directory: tooling/shop-trade-journey
+        run: |
+          corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts
+          node --test lib/*.test.mts
   # Advisory until its default-branch run history supports required-check promotion.
   social-service-contracts:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

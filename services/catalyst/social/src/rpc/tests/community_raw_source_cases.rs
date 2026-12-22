@@ -133,7 +133,9 @@ async fn raw_alias_lifecycles_match_source_rpc_json_audiences_and_restart_reads(
     let upper = raw.to_uppercase();
     let cid: Uuid = raw.parse().unwrap();
     for case in fixture["cases"].as_array().unwrap() {
-        let Some(database) = OwnedDatabase::new().await else {
+        let Some(database) =
+            OwnedDatabase::new("fanout", crate::db::scratch::Schema::Full, 8).await
+        else {
             return;
         };
         let pool = database.pool.clone();
@@ -166,7 +168,7 @@ async fn raw_alias_lifecycles_match_source_rpc_json_audiences_and_restart_reads(
             (restarted.generation, restarted.expires_at),
             "rebuild preserves exact stored facts"
         );
-        ctx.poll_community_voice_notifications().await;
+        ctx.poll_community_voice_notifications().await.unwrap();
         collect(&ctx, &mut watchers, "active-poll", &mut trace).await;
         let refreshed = ctx.db().voice_notification(&upper).await.unwrap().unwrap();
         assert_eq!(refreshed.generation, original.generation);
@@ -209,7 +211,7 @@ async fn raw_alias_lifecycles_match_source_rpc_json_audiences_and_restart_reads(
             let lower = ctx.db().voice_notification(raw).await.unwrap().unwrap();
             assert_ne!(lower.generation, original.generation);
             if scenario != "aliases-own-scope-and-expiry" {
-                ctx.poll_community_voice_notifications().await;
+                ctx.poll_community_voice_notifications().await.unwrap();
                 collect(&ctx, &mut watchers, "active-sibling-poll", &mut trace).await;
                 check_read(&ctx, case, "after-active-sibling-poll").await;
                 assert_eq!(
@@ -271,16 +273,14 @@ async fn raw_alias_lifecycles_match_source_rpc_json_audiences_and_restart_reads(
             if scenario == "explicit-end-restart-keeps-other-alias" {
                 use crate::comms::interfaces::SocialDirectory;
                 let directory = crate::comms_directory::Directory::new(pool.clone());
-                directory
-                    .community_voice_room_closed(crate::CommunityId::from_uuid(cid))
-                    .await;
+                directory.community_voice_rooms_closed().await;
                 check_read(&ctx, case, "media-closed-before-poll").await;
                 let before = trace.len();
                 collect(&ctx, &mut watchers, "media-closed-before-poll", &mut trace).await;
                 assert_eq!(trace.len(), before, "no eager UUID close event");
             }
         }
-        ctx.poll_community_voice_notifications().await;
+        ctx.poll_community_voice_notifications().await.unwrap();
         collect(&ctx, &mut watchers, "inactive-poll", &mut trace).await;
         check_read(&ctx, case, "after-inactive-poll").await;
         assert!(
@@ -290,7 +290,7 @@ async fn raw_alias_lifecycles_match_source_rpc_json_audiences_and_restart_reads(
                 .unwrap()
                 .is_empty()
         );
-        ctx.poll_community_voice_notifications().await;
+        ctx.poll_community_voice_notifications().await.unwrap();
         collect(&ctx, &mut watchers, "second-inactive-poll", &mut trace).await;
         let expected = case["wire"].as_array().unwrap();
         assert_eq!(
@@ -333,13 +333,14 @@ async fn raw_alias_lifecycles_match_source_rpc_json_audiences_and_restart_reads(
             assert_eq!(actual, source["json"], "{scenario}: {} JSON", event.phase);
         }
         drop(watchers);
-        database.close().await;
+        database.drop().await;
     }
 }
 
 #[tokio::test]
 async fn exact_key_cas_restore_and_pages_preserve_sibling_generations_and_ttls() {
-    let Some(database) = OwnedDatabase::new().await else {
+    let Some(database) = OwnedDatabase::new("fanout", crate::db::scratch::Schema::Full, 8).await
+    else {
         return;
     };
     let pool = &database.pool;
@@ -459,12 +460,13 @@ async fn exact_key_cas_restore_and_pages_preserve_sibling_generations_and_ttls()
     }
     assert_eq!(lengths, vec![64, 64, 2]);
     assert_eq!(keys.len(), 130);
-    database.close().await;
+    database.drop().await;
 }
 
 #[tokio::test]
-async fn raw_start_broadcast_key_and_metadata_match_source_inbox_and_local_sns() {
-    let Some(database) = OwnedDatabase::new().await else {
+async fn raw_start_preserves_source_metadata_and_online_audience_in_native_inbox() {
+    let Some(database) = OwnedDatabase::new("fanout", crate::db::scratch::Schema::Full, 8).await
+    else {
         return;
     };
     let pool = &database.pool;
@@ -486,23 +488,6 @@ async fn raw_start_broadcast_key_and_metadata_match_source_inbox_and_local_sns()
     for (address, role) in [(caller, "owner"), (member, "member"), (offline, "member")] {
         sqlx::query("INSERT INTO social.community_members(community_id,member_address,role) VALUES($1,$2,$3)").bind(cid).bind(address).bind(role).execute(pool).await.unwrap();
     }
-    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
-    let app = axum::Router::new().fallback(move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
-        let sent = sent.clone();
-        async move {
-            assert!(headers["authorization"].to_str().unwrap().starts_with("AWS4-HMAC-SHA256 "));
-            let fields: std::collections::HashMap<_,_> = url::form_urlencoded::parse(&body).into_owned().collect();
-            assert_eq!(fields["Action"], "PublishBatch");
-            assert!(!fields.contains_key("PublishBatchRequestEntries.member.2.Message"));
-            let prefix = "PublishBatchRequestEntries.member.1.";
-            sent.send(serde_json::from_str::<Value>(&fields[&format!("{prefix}Message")]).unwrap()).unwrap();
-            let id = &fields[&format!("{prefix}Id")];
-            ([("content-type","text/xml")], format!("<PublishBatchResponse xmlns=\"http://sns.amazonaws.com/doc/2010-03-31/\"><PublishBatchResult><Successful><member><Id>{id}</Id><MessageId>fixture</MessageId></member></Successful><Failed></Failed></PublishBatchResult><ResponseMetadata><RequestId>fixture</RequestId></ResponseMetadata></PublishBatchResponse>"))
-        }
-    });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let directory =
         std::env::temp_dir().join(format!("raw-community-broadcast-{}", Uuid::new_v4()));
     let http = crate::http::Outbound::for_tests();
@@ -518,52 +503,23 @@ async fn raw_start_broadcast_key_and_metadata_match_source_inbox_and_local_sns()
         &http,
         crate::communities::State::explore_for_tests(pool),
     ));
-    state
-        .referral
-        .set_publisher(crate::legacy_events::LegacyEvents::test_publisher(
-            &endpoint,
-        ));
     let ctx = test_ctx(
         Db::new(pool.clone()),
         Arc::new(FakeVoiceRooms::new(pool.clone())),
     );
     ctx.set_communities(state.clone());
-    ctx.topology()
-        .receive(&pulse_frame(vec![
+    ctx.topology().set_members_for_tests(
+        pulse_members(vec![
             caller.into(),
             member.into(),
             "0x5555555555555555555555555555555555555555".into(),
-        ]))
-        .unwrap();
+        ])
+        .iter()
+        .map(String::as_str),
+    );
     ops::start_community_voice_chat(&ctx, caller, raw, false)
         .await
         .unwrap();
-    let mut actual = tokio::time::timeout(Duration::from_secs(5), received.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    let expected = &source["sns"][0];
-    assert!(
-        actual["key"]
-            .as_str()
-            .unwrap()
-            .starts_with(&format!("{raw}-"))
-    );
-    let unique = actual["key"]
-        .as_str()
-        .unwrap()
-        .strip_prefix(&format!("{raw}-"))
-        .unwrap()
-        .strip_suffix("-batch-1")
-        .unwrap();
-    assert!(unique.parse::<i64>().unwrap() > 0);
-    assert!(actual["timestamp"].as_i64().unwrap() > 0);
-    actual["key"] = expected["key"].clone();
-    actual["timestamp"] = expected["timestamp"].clone();
-    assert_eq!(
-        actual, *expected,
-        "full source SNS event with raw key, metadata and online audience"
-    );
     let rows: Vec<(String,Value)> = sqlx::query_as("SELECT address,metadata FROM social.notifications WHERE type='community_voice_chat_started'").fetch_all(pool).await.unwrap();
     assert_eq!(
         rows,
@@ -573,10 +529,10 @@ async fn raw_start_broadcast_key_and_metadata_match_source_inbox_and_local_sns()
         )],
         "inbox retains raw metadata and excludes opener/offline member"
     );
-    assert!(received.try_recv().is_err());
-    server.abort();
+    let deliveries: Vec<(String,String,i32)> = sqlx::query_as("SELECT n.address,d.state,d.attempts FROM social.notifications n JOIN social.notification_deliveries d ON d.notification_id=n.id WHERE n.type='community_voice_chat_started'").fetch_all(pool).await.unwrap();
+    assert_eq!(deliveries, vec![(member.into(), "skipped".into(), 0)]);
     let _ = std::fs::remove_dir_all(directory);
-    database.close().await;
+    database.drop().await;
 }
 
 #[tokio::test]
@@ -584,7 +540,8 @@ async fn active_raw_aliases_refresh_through_real_comms_presence_and_end_after_mo
     use crate::comms::gatekeeper::voice::rooms::VoiceRooms;
     use crate::comms::gatekeeper::{CommsState, Settings as CommsSettings};
     use crate::comms::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
-    let Some(database) = OwnedDatabase::new().await else {
+    let Some(database) = OwnedDatabase::new("fanout", crate::db::scratch::Schema::Full, 8).await
+    else {
         return;
     };
     let pool = &database.pool;
@@ -623,7 +580,10 @@ async fn active_raw_aliases_refresh_through_real_comms_presence_and_end_after_mo
     let restarted = test_ctx(Db::new(pool.clone()), runtime.clone());
     let mut to_member = restarted.pubsub().subscribe(&member);
     let mut to_guest = restarted.pubsub().subscribe(&guest);
-    restarted.poll_community_voice_notifications().await;
+    restarted
+        .poll_community_voice_notifications()
+        .await
+        .unwrap();
     for original in [&old_upper, &old_lower] {
         let current = restarted
             .db()
@@ -643,7 +603,10 @@ async fn active_raw_aliases_refresh_through_real_comms_presence_and_end_after_mo
     // only moderator's interrupted presence expires. This is Comms' real predicate.
     sqlx::query("UPDATE social.community_voice_chat_users SET status='connection_interrupted',status_updated_at=timezone('UTC',now())-interval '1 year' WHERE community_id=$1 AND is_moderator").bind(cid).execute(pool).await.unwrap();
     assert!(!runtime.community_voice_chat_active(cid).await.unwrap());
-    restarted.poll_community_voice_notifications().await;
+    restarted
+        .poll_community_voice_notifications()
+        .await
+        .unwrap();
     let mut member_keys = Vec::new();
     while let Ok(event) = to_member.try_recv() {
         let SocialEvent::CommunityVoice(value) = event.as_ref() else {
@@ -668,5 +631,5 @@ async fn active_raw_aliases_refresh_through_real_comms_presence_and_end_after_mo
             .unwrap()
             .is_empty()
     );
-    database.close().await;
+    database.drop().await;
 }

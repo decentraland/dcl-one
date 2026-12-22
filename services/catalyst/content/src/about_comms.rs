@@ -2,10 +2,11 @@
 //! services for it (`COMMS_WS_CONNECTOR_URL`/status, `COMMS_STATS_URL`/core-status),
 //! both archipelago; archipelago is a module of this process now, so the
 //! probe is a module call ([`CommsCore`]): the ws-connector answers because
-//! this process answers, and the core status is the clustering engine's last
-//! `engine.discovery` heartbeat (`catalyst pulse`, over NATS). The block is
+//! this process answers, and the core status is the population view's: the
+//! wallets with a native Pulse session (`catalyst pulse`, over NATS). The block is
 //! advertised when `COMMS_FIXED_ADAPTER` is set (the old deployment set it
-//! beside the two probe URLs on every node).
+//! beside the two probe URLs on every node), in lamb2's archipelago form when
+//! that adapter is archipelago ([`build_comms_config`]).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -36,11 +37,25 @@ pub struct AboutComms {
     pub v4: Option<Discovery>,
 }
 
-/// What the clustering engine last reported: archipelago's `/core-status`.
+/// `(userCount, peers per parcel)`.
+pub type RealmView = (u64, Vec<((i32, i32), u32)>);
+
+/// What the population view reports for this node: archipelago's `/core-status` answer.
 pub trait CommsCore: Send + Sync {
-    /// `(healthy, userCount)`.
+    /// `(healthy, userCount)`: healthy while the view has been updated within 90 s;
+    /// `userCount` the wallets with a native Pulse session, 0 while the count is unknown.
     fn core_status(&self) -> (bool, u64);
-    /// Peers per parcel, for `/lambdas/explore/realms`.
+    /// `(healthy, userCount, count known)` from one read. Implementations whose count can
+    /// be unknown override it; the default knows its count.
+    fn core_probe(&self) -> (bool, u64, bool) {
+        let (healthy, user_count) = self.core_status();
+        (healthy, user_count, true)
+    }
+    /// One coherent realm view. Implementations with asynchronous feeds override this read.
+    fn realm_view(&self) -> RealmView {
+        (self.core_status().1, self.parcel_counts())
+    }
+    /// Members per Genesis parcel, for `/lambdas/explore/realms`.
     fn parcel_counts(&self) -> Vec<((i32, i32), u32)> {
         Vec::new()
     }
@@ -50,6 +65,9 @@ pub trait CommsCore: Send + Sync {
 pub struct CommsProbe {
     pub healthy: bool,
     pub user_count: u64,
+    /// `false` while the population is unavailable: `user_count` is then 0 for want of an
+    /// answer, and the capacity gate does not act on it.
+    pub count_known: bool,
 }
 
 /// The `COMMS_*` settings of the block.
@@ -141,15 +159,17 @@ impl AboutCommsState {
     pub fn probe(&self) -> CommsProbe {
         match self.core.get() {
             Some(core) => {
-                let (healthy, user_count) = core.core_status();
+                let (healthy, user_count, count_known) = core.core_probe();
                 CommsProbe {
                     healthy,
                     user_count,
+                    count_known,
                 }
             }
             None => CommsProbe {
                 healthy: false,
                 user_count: 0,
+                count_known: true,
             },
         }
     }
@@ -161,9 +181,17 @@ impl AboutCommsState {
             .unwrap_or_default()
     }
 
+    pub fn realm_view(&self) -> RealmView {
+        self.core
+            .get()
+            .map(|core| core.realm_view())
+            .unwrap_or_default()
+    }
+
     pub fn under_capacity(&self, probe: CommsProbe) -> bool {
         match self.settings.max_users {
-            Some(max) => probe.user_count < max,
+            // An unknown count is no reason to refuse.
+            Some(max) => !probe.count_known || probe.user_count < max,
             None => true,
         }
     }
@@ -199,11 +227,24 @@ impl AboutCommsState {
     }
 }
 
+/// The block for `probe` and `settings`. An archipelago adapter is
+/// advertised as lamb2 advertises its archipelago
+/// (`adapter: "archipelago:archipelago:<ws url>"`, no `fixedAdapter`); any
+/// other adapter, and `offline:offline` while the SFU is unreachable, as
+/// `adapter: "fixed-adapter:<x>"` plus `fixedAdapter: "<x>"`, which lamb2
+/// has no form for.
 pub fn build_comms_config(probe: CommsProbe, settings: &Settings, online: bool) -> AboutComms {
     let adapter = if online {
         settings.fixed_adapter.clone()
     } else {
         OFFLINE_ADAPTER.to_string()
+    };
+    let (adapter, fixed_adapter) = if adapter.is_empty() {
+        (None, None)
+    } else if adapter.starts_with(ARCHIPELAGO_PREFIX) {
+        (Some(format!("archipelago:{adapter}")), None)
+    } else {
+        (Some(format!("fixed-adapter:{adapter}")), Some(adapter))
     };
     AboutComms {
         healthy: probe.healthy,
@@ -211,20 +252,15 @@ pub fn build_comms_config(probe: CommsProbe, settings: &Settings, online: bool) 
         version: settings.version.clone(),
         commit_hash: settings.commit_hash.clone(),
         users_count: Some(probe.user_count),
-        adapter: if adapter.is_empty() {
-            None
-        } else {
-            Some(format!("fixed-adapter:{adapter}"))
-        },
-        fixed_adapter: if adapter.is_empty() {
-            None
-        } else {
-            Some(adapter)
-        },
+        adapter,
+        fixed_adapter,
         // Also suppress explicitly constructed settings at the response boundary.
         v4: None,
     }
 }
+
+/// The scheme of an archipelago adapter (`archipelago:<ws url>`).
+const ARCHIPELAGO_PREFIX: &str = "archipelago:";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -520,6 +556,7 @@ mod tests {
                 CommsProbe {
                     healthy: true,
                     user_count: 0,
+                    count_known: true,
                 },
                 &settings(configured),
                 online,
@@ -529,7 +566,11 @@ mod tests {
                 .as_deref()
                 .and_then(|adapter| adapter.split_once(':').map(|(_, transport)| transport));
             assert_eq!(selected, expected);
-            assert_eq!(response.fixed_adapter.as_deref(), expected);
+            let archipelago = expected.is_some_and(|a| a.starts_with(ARCHIPELAGO_PREFIX));
+            assert_eq!(
+                response.fixed_adapter.as_deref(),
+                expected.filter(|_| !archipelago)
+            );
         }
     }
 
@@ -547,10 +588,15 @@ mod tests {
         let probe = CommsProbe {
             healthy: true,
             user_count: 0,
+            count_known: true,
         };
         let online = serde_json::to_value(build_comms_config(probe, &s, true)).unwrap();
         assert_eq!(online["protocol"], "v3");
-        assert_eq!(online["fixedAdapter"], "archipelago:wss://realm.example/ws");
+        assert_eq!(
+            online["adapter"],
+            "archipelago:archipelago:wss://realm.example/ws"
+        );
+        assert!(online.get("fixedAdapter").is_none());
         assert!(online.get("v4").is_none());
         let offline = serde_json::to_value(build_comms_config(probe, &s, false)).unwrap();
         assert!(offline.get("v4").is_none());
@@ -589,6 +635,7 @@ mod tests {
             CommsProbe {
                 healthy: true,
                 user_count: 17,
+                count_known: true,
             },
             &s,
             true,
@@ -598,12 +645,37 @@ mod tests {
         assert_eq!(response["healthy"], true);
         assert_eq!(response["usersCount"], 17);
         assert_eq!(
-            response["adapter"],
-            "fixed-adapter:archipelago:wss://realm.example/ws"
+            response
+                .as_object()
+                .map(|o| o.keys().cloned().collect::<Vec<_>>()),
+            Some(
+                ["adapter", "healthy", "protocol", "usersCount"]
+                    .map(String::from)
+                    .to_vec()
+            ),
+            "lamb2's archipelago block: no fixedAdapter"
         );
         assert_eq!(
-            response["fixedAdapter"],
-            "archipelago:wss://realm.example/ws"
+            response["adapter"],
+            "archipelago:archipelago:wss://realm.example/ws"
+        );
+        let livekit = serde_json::to_value(build_comms_config(
+            CommsProbe {
+                healthy: true,
+                user_count: 0,
+                count_known: true,
+            },
+            &settings("livekit:wss://realm.example?token=test"),
+            true,
+        ))
+        .unwrap();
+        assert_eq!(
+            livekit["adapter"],
+            "fixed-adapter:livekit:wss://realm.example?token=test"
+        );
+        assert_eq!(
+            livekit["fixedAdapter"],
+            "livekit:wss://realm.example?token=test"
         );
     }
 
@@ -623,7 +695,8 @@ mod tests {
             state.probe(),
             CommsProbe {
                 healthy: false,
-                user_count: 0
+                user_count: 0,
+                count_known: true
             },
             "no core attached: unhealthy"
         );
@@ -634,17 +707,27 @@ mod tests {
             probe,
             CommsProbe {
                 healthy: true,
-                user_count: 10
+                user_count: 10,
+                count_known: true
             }
         );
         assert!(!state.under_capacity(probe));
         assert!(state.under_capacity(CommsProbe {
             healthy: true,
-            user_count: 9
+            user_count: 9,
+            count_known: true
         }));
         assert!(
             state.sfu.is_alive(),
             "an archipelago adapter has nothing to probe"
+        );
+        assert!(
+            state.under_capacity(CommsProbe {
+                healthy: true,
+                user_count: 0,
+                count_known: false
+            }),
+            "an unknown count does not refuse"
         );
     }
 

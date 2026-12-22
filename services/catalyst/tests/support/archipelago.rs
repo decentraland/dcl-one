@@ -6,7 +6,7 @@
 //! state over a pool that never connects (nothing but `/hot-scenes` and the
 //! v4 fence reach the database), and one bound listener serving the
 //! primary's stats mount (`comms::archipelago::mounts`).
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test binary uses a subset of these fixtures")]
 
 use std::sync::Arc;
 
@@ -48,7 +48,7 @@ pub fn gatekeeper_with_livekit(bus: Option<Arc<dyn NatsBus>>, livekit: LiveKit) 
     let state = comms_state(livekit);
     Arc::new(match bus {
         Some(bus) => state.with_bus(bus),
-        None => state,
+        None => state.with_bus(in_process_bus()),
     })
 }
 
@@ -112,9 +112,14 @@ pub fn allow_policy() -> Arc<dyn AccessPolicy> {
 
 /// The connector takes its dependencies from this gatekeeper, as production does.
 pub async fn build(settings: Settings, gatekeeper: SharedState) -> AppState {
-    archipelago::build_state(settings, gatekeeper, &catalyst::jobs::Jobs::new())
-        .await
-        .expect("state")
+    archipelago::build_state(
+        settings,
+        gatekeeper,
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
+        &catalyst::jobs::Jobs::new(),
+    )
+    .await
+    .expect("state")
 }
 
 pub async fn state_with(settings: Settings, pool: PgPool, mut gatekeeper: SharedState) -> AppState {
@@ -135,9 +140,79 @@ pub async fn serve(state: AppState) -> u16 {
         .await
         .expect("bind");
     let port = listener.local_addr().unwrap().port();
-    let app = archipelago::mounts(state, true).stats;
+    state
+        .started
+        .store(true, std::sync::atomic::Ordering::Release);
+    let mounts = archipelago::mounts(
+        state,
+        true,
+        Default::default(),
+        std::sync::Arc::new(catalyst::content::Denylist::default()),
+    );
+    let app = catalyst::comms::stats::http::merge_root(mounts.stats, mounts.statistics);
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
     port
+}
+
+fn statistics_sequence() -> u64 {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+/// Fixture writes still cross the typed complete-snapshot transport, never the reader's state.
+pub async fn snapshot(
+    state: &AppState,
+    change: impl FnOnce(&mut catalyst::comms::protocol::bus::statistics::Snapshot),
+) {
+    use catalyst::comms::protocol::bus::statistics::*;
+    let mut snapshot = (*state.statistics.snapshot()).clone();
+    change(&mut snapshot);
+    for frame in frames(&snapshot, uuid::Uuid::nil(), statistics_sequence(), 65536).unwrap() {
+        assert_eq!(
+            state.gatekeeper.bus.publish(SNAPSHOTS_SUBJECT, frame).await,
+            catalyst::comms::gatekeeper::bus::PublishOutcome::Submitted
+        );
+    }
+}
+/// One native Pulse member, as Pulse's statistics stream carries it: what the statistics routes
+/// list. `wallet` is a lower-case wallet; the parcel follows from `position`.
+#[allow(clippy::cast_possible_truncation, reason = "test positions are small")]
+pub async fn member(state: &AppState, wallet: &str, realm: &str, position: [f32; 3]) {
+    snapshot(state, |snapshot| {
+        let member = catalyst::comms::protocol::bus::statistics::Member {
+            wallet: wallet.into(),
+            realm: Some(realm.into()),
+            position: position.map(f64::from),
+            parcel: Some((
+                (f64::from(position[0]) / 16.).floor() as i32,
+                (f64::from(position[2]) / 16.).floor() as i32,
+            )),
+            updated_ms: chrono::Utc::now().timestamp_millis(),
+        };
+        if let Some(held) = snapshot.members.iter_mut().find(|m| &*m.wallet == wallet) {
+            *held = member;
+        } else {
+            snapshot.members.push(member);
+        }
+    })
+    .await;
+}
+/// The member's session ended: Pulse drops it from the next snapshot.
+pub async fn member_leaves(state: &AppState, wallet: &str) {
+    snapshot(state, |snapshot| {
+        snapshot.members.retain(|member| &*member.wallet != wallet)
+    })
+    .await;
+}
+pub async fn topology(state: &AppState, bytes: Vec<u8>) {
+    snapshot(state, |snapshot| snapshot.islands = bytes).await;
+}
+pub async fn discovery(state: &AppState, bytes: Vec<u8>) {
+    snapshot(state, |snapshot| snapshot.discovery = bytes).await;
+}
+
+/// The in-process NATS link the fixtures default to.
+pub fn in_process_bus() -> Arc<dyn NatsBus> {
+    Arc::new(catalyst::comms::gatekeeper::bus::InProcessBus::new())
 }

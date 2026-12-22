@@ -16,6 +16,12 @@ use super::OutfitRequest;
 pub struct OutfitItemRef {
     pub contract_address: String,
     pub item_id: String,
+    /// The item's network (`ETHEREUM` or `MATIC`) when the outfit names it.
+    /// Ethereum and Polygon contracts can share an address, so a contract
+    /// and an item ID alone can name two items. Outfits saved before this
+    /// field name none, and stay as they were stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -197,11 +203,21 @@ impl Outfits {
     }
 
     /// Content-addressed: a hash collision is the same bytes, so a conflict is a no-op.
+    /// Verify copies before checking out a connection and hold the shared
+    /// GC lock through the thumbnail row commit.
     pub async fn put_thumbnail(
         &self,
+        storage: &crate::storage::Storage,
+        bytes: bytes::Bytes,
         thumbnail: &OutfitThumbnail,
         author: &str,
-    ) -> sqlx::Result<()> {
+    ) -> Result<(), crate::storage::gc::GcError> {
+        let (mut tx, _) = crate::storage::gc::begin_for_rows(
+            &self.pool,
+            storage,
+            &[(&thumbnail.blob_cid, bytes)],
+        )
+        .await?;
         sqlx::query(
             "INSERT INTO shop.outfit_thumbnails (hash, blob_cid, content_type, size, author_address, created_at) \
              VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (hash) DO NOTHING",
@@ -212,8 +228,9 @@ impl Outfits {
         .bind(thumbnail.size)
         .bind(author.to_ascii_lowercase())
         .bind(now_ms())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 

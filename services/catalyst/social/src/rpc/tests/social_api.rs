@@ -23,9 +23,21 @@ struct Rig {
 
 impl Rig {
     async fn new() -> Option<Self> {
+        Self::with_expiration_ms(EXPIRATION_MS).await
+    }
+
+    async fn with_expiration_ms(expiration_ms: i64) -> Option<Self> {
         let pool = scratch_pool().await?;
         let voice = Arc::new(FakeVoiceRooms::new(pool.clone()));
-        let ctx = test_ctx(Db::new(pool.clone()), voice.clone());
+        let ctx = Context::new(
+            VoiceSettings {
+                private_voice_chat_expiration_ms: expiration_ms,
+                ..VoiceSettings::default()
+            },
+            Db::new(pool.clone()),
+            Profiles::new(Some(pool.clone())),
+            voice.clone(),
+        );
         let state = Arc::new(State::with_context(Settings::default(), ctx.clone(), None));
         // Mounted as `social::router` mounts it: at the root and under the gateway prefix.
         let app = Router::new()
@@ -283,6 +295,96 @@ async fn a_friendship_runs_through_the_http_routes() {
         )
         .await;
     assert_eq!(body["data"]["status"], FriendshipStatus::Deleted as i32);
+    cleanup_pair(rig.ctx.db(), &a, &b).await;
+}
+
+/// The friend count is a local route: any signed-in player reads how many
+/// friends another has, and nothing about who they are.
+#[tokio::test]
+async fn the_friend_count_route_tells_any_signer_a_players_total() {
+    let Some(rig) = Rig::new().await else {
+        return;
+    };
+    let (a_key, a) = wallet();
+    let (b_key, b) = wallet();
+    let (stranger, _) = wallet();
+    let path = format!("/v1/users/{b}/friend-count");
+
+    let (status, body) = rig.call("GET", &path, None, None).await;
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::BAD_REQUEST, &json!("Invalid Auth Chain"))
+    );
+    let (status, body) = rig
+        .call(
+            "GET",
+            "/v1/users/not-an-address/friend-count",
+            Some(&stranger),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            error("Bad request", "Invalid address")
+        )
+    );
+    let (status, body) = rig.call("GET", &path, Some(&stranger), None).await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({ "data": { "total": 0 } }))
+    );
+
+    let (status, body) = rig
+        .call(
+            "POST",
+            "/v1/friendship-requests",
+            Some(&a_key),
+            Some(json!({ "address": b })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // A request that is not accepted is not a friend.
+    let (_, body) = rig.call("GET", &path, Some(&stranger), None).await;
+    assert_eq!(body["data"]["total"], 0);
+    let (status, body) = rig
+        .call(
+            "PATCH",
+            &format!("/v1/friendship-requests/{a}"),
+            Some(&b_key),
+            Some(json!({ "intention": "accepted" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The same total for a stranger, a friend and the player, at the root and under the prefix,
+    // and whatever the case of the address.
+    for (who, path) in [
+        (&stranger, path.clone()),
+        (&a_key, path.clone()),
+        (&b_key, path.clone()),
+        (&stranger, format!("/social-api{path}")),
+        (
+            &stranger,
+            format!("/v1/users/0x{}/friend-count", b[2..].to_uppercase()),
+        ),
+        (&stranger, format!("/v1/users/{a}/friend-count")),
+    ] {
+        let (status, body) = rig.call("GET", &path, Some(who), None).await;
+        assert_eq!(
+            (status, body),
+            (StatusCode::OK, json!({ "data": { "total": 1 } })),
+            "{path}"
+        );
+    }
+
+    let (status, _) = rig
+        .call("DELETE", &format!("/v1/friends/{b}"), Some(&a_key), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = rig.call("GET", &path, Some(&stranger), None).await;
+    assert_eq!(body["data"]["total"], 0);
     cleanup_pair(rig.ctx.db(), &a, &b).await;
 }
 
@@ -835,6 +937,32 @@ async fn a_private_call_runs_through_the_http_routes() {
         body,
         json!({ "data": { "callId": call_id, "callerAddress": a } })
     );
+    for (blocker, blocked) in [(&a, &b), (&b, &a)] {
+        rig.ctx.db().block_user(blocker, blocked).await.unwrap();
+        let (status, body) = rig
+            .call(
+                "GET",
+                "/v1/private-voice-chats/incoming",
+                Some(&b_key),
+                None,
+            )
+            .await;
+        let message = format!("The incoming voice chat for the address {b} was not found");
+        assert_eq!(
+            (status, body),
+            (StatusCode::NOT_FOUND, error("Not Found", &message))
+        );
+        let reply = SocialServiceImpl
+            .get_incoming_private_voice_chat_request(procedure_ctx(&rig.ctx, &b, 55))
+            .await
+            .unwrap();
+        assert!(matches!(
+            reply.response,
+            Some(get_incoming_private_voice_chat_request_response::Response::NotFound(err))
+                if err.message.as_deref() == Some(message.as_str())
+        ));
+        rig.ctx.db().unblock_user(blocker, blocked).await.unwrap();
+    }
     let (status, body) = rig
         .call(
             "GET",
@@ -939,6 +1067,45 @@ async fn a_private_call_runs_through_the_http_routes() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn both_incoming_handlers_hide_a_call_past_its_configured_lifetime_before_the_sweep() {
+    let Some(rig) = Rig::with_expiration_ms(5_000).await else {
+        return;
+    };
+    let _turn = VOICE_TABLE.lock().await;
+    let (_, caller) = wallet();
+    let (key, callee) = wallet();
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO social.private_voice_chats (id, caller_address, callee_address, created_at) VALUES ($1, $2, $3, (statement_timestamp() AT TIME ZONE 'UTC') - interval '10 seconds')")
+        .bind(id)
+        .bind(&caller)
+        .bind(&callee)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    let (status, body) = rig
+        .call("GET", "/v1/private-voice-chats/incoming", Some(&key), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let reply = SocialServiceImpl
+        .get_incoming_private_voice_chat_request(procedure_ctx(&rig.ctx, &callee, 55))
+        .await
+        .unwrap();
+    assert!(matches!(
+        reply.response,
+        Some(get_incoming_private_voice_chat_request_response::Response::NotFound(_))
+    ));
+    assert!(
+        call_exists(rig.ctx.db(), id).await,
+        "expiry sweep has not run"
+    );
+    sqlx::query("DELETE FROM social.private_voice_chats WHERE id=$1")
+        .bind(id)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1149,4 +1316,70 @@ async fn a_community_room_runs_through_the_http_routes() {
         )
     );
     drop_community(&rig.pool, community).await;
+}
+
+/// A private-messages privacy change reaches the live room on the HTTP
+/// route: a tightening the room refuses stores nothing and answers 500; a
+/// loosening the room refuses is stored and answers 200.
+#[tokio::test]
+async fn the_settings_route_shows_privacy_changes_in_the_room() {
+    let Some(rig) = Rig::new().await else {
+        return;
+    };
+    let (key, me) = wallet();
+    let patch = |body: Value| rig.call("PATCH", "/v1/social-settings", Some(&key), Some(body));
+    let stored = || async {
+        rig.call("GET", "/v1/social-settings", Some(&key), None)
+            .await
+            .1["data"]
+            .clone()
+    };
+    let published = |privacy: &str| {
+        rig.voice
+            .calls
+            .lock()
+            .contains(&format!("private-messages-privacy {me} {privacy}"))
+    };
+
+    let (status, _) = patch(json!({ "privateMessagesPrivacy": "all" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(published("all"));
+
+    rig.voice
+        .fail_actions
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, _) = patch(json!({
+        "privateMessagesPrivacy": "only_friends",
+        "showSituationReactions": "hide"
+    }))
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(published("only_friends"));
+    let data = stored().await;
+    assert_eq!(
+        (
+            &data["privateMessagesPrivacy"],
+            &data["showSituationReactions"]
+        ),
+        (&json!("all"), &json!("show"))
+    );
+
+    rig.voice
+        .fail_actions
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let (status, _) = patch(json!({ "privateMessagesPrivacy": "only_friends" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stored().await["privateMessagesPrivacy"], "only_friends");
+
+    rig.voice
+        .fail_actions
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, _) = patch(json!({ "privateMessagesPrivacy": "all" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stored().await["privateMessagesPrivacy"], "all");
+    sqlx::query("DELETE FROM social.user_settings WHERE address = $1")
+        .bind(&me)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
 }

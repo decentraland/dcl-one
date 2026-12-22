@@ -1,0 +1,80 @@
+.AppSettingsModal .AboutTabContainer {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.AppSettingsModal .AboutHeader {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 16px;
+}
+
+.AppSettingsModal .AboutLogo {
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+}
+
+.AppSettingsModal .AboutInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.AppSettingsModal .AboutTitle[data-variant] {
+  color: var(--palette-neutral-softWhite);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.AppSettingsModal .AboutVersionRow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+}
+
+.AppSettingsModal .AboutVersion[data-variant] {
+  color: var(--gray);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.AppSettingsModal .AboutUpdateSection {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.AppSettingsModal .AboutUpdateSettings {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.AppSettingsModal .AboutUpdateSettings .update-settings__status-area {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* The button and the download progress sit at the bottom of the tab. */
+.AppSettingsModal .AboutUpdateSettings .update-settings__button-area,
+.AppSettingsModal .AboutUpdateSettings .update-settings__download {
+  margin-top: auto;
+}
+
+.AppSettingsModal .AboutUpdateSettings .update-settings__button-area button {
+  width: 100%;
+}

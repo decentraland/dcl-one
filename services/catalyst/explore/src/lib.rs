@@ -1,15 +1,21 @@
 //! The explore domain: places, the worlds catalogue, events, the map and the
 //! explorer-facing `/api/destinations` feed, over the `explore.*` schema.
 //!
-//! Reads are served from the mirrored catalogues (`explore.place`,
-//! `explore.event`) plus the local overlays; the mirrors run as periodic jobs
-//! ([`ExploreState::spawn_jobs`]) against explicit upstream endpoints
-//! ([`MirrorSource`], which refuses a source that is this node or a private
-//! address), each persisting its cursor and pass markers so a restart resumes
-//! and `GET /api/status` reports how fresh each catalogue is. Writes (favorites,
-//! likes, RSVPs, event/schedule creation, reports) arrive with stage 5.
+//! Reads use stored catalogues and local overlays. Local scene derivation
+//! continues independently of historical imports.
+
+// Production routes go through `shared::routing` (explore/clippy.toml); test routers may use axum's.
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "test routers may use axum's routing"
+    )
+)]
 
 // The crates this one builds on, under their module names (AGENTS.md).
+pub(crate) use catalyst_chain_index as chain_index;
 pub(crate) use catalyst_config::config;
 pub(crate) use catalyst_content as content;
 #[cfg(test)]
@@ -22,33 +28,44 @@ pub(crate) use dcl_auth as auth;
 pub(crate) use dcl_http as http;
 
 pub mod api;
+pub(crate) mod casts;
 pub mod copies;
+pub mod cors;
 pub mod events;
 pub mod fed;
 pub mod filecache;
 pub mod imposters;
+pub(crate) mod json_date;
+mod keyed_locks;
 pub mod mirror_state;
+pub mod moderation_hooks;
+pub mod node_assets;
 pub mod opensea;
 pub mod places;
+pub mod publication;
 pub mod sanitize;
+pub mod schema_functions;
+pub mod validate;
 
 use std::sync::Arc;
 
 use crate::shared::signed_fetch;
 use std::time::Duration;
 
+use crate::shared::routing::{any, erase, get, patch, post, put};
 use anyhow::{Context, bail};
 use axum::Json;
 use axum::Router;
-use axum::extract::State;
-use axum::http::HeaderMap;
-use axum::routing::{get, patch, post, put};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::Response;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Jobs;
 use crate::shared::errors::ApiError;
 use crate::shared::openapi;
 use events::EventsComponent;
@@ -87,7 +104,8 @@ impl MirrorSource {
                 && local.port_or_known_default() == parsed.port_or_known_default()
             {
                 bail!(
-                    "mirror source {trimmed:?} is this node itself ({local}); refusing a self-referential mirror"
+                    "mirror source {}://{host} is this node itself; refusing a self-referential mirror",
+                    parsed.scheme()
                 );
             }
         }
@@ -108,29 +126,32 @@ impl MirrorSource {
     }
 }
 
-/// The subset of the process configuration the explore domain reads. The old
-/// env names: PLACES_MIRROR_UPSTREAM/PLACES_UPSTREAM_URL/PLACES_MIRROR_INTERVAL_SECS,
-/// WORLDS_MIRROR_UPSTREAM/WORLDS_UPSTREAM_URL/WORLDS_MIRROR_INTERVAL_SECS,
-/// EVENTS_MIRROR_UPSTREAM/EVENTS_UPSTREAM_URL/EVENTS_MIRROR_INTERVAL_SECS,
-/// CATALYRST_EVENTS_ADMIN_TOKEN, CONTENT_PUBLIC_URL and HTTP_BASE_URL (the
-/// asset rewrite domain, derived from PUBLIC_URL here).
+/// Local discovery settings and optional source metadata for catalogue readers.
 #[derive(Clone)]
 pub struct Settings {
     /// The node's content base URL; thumbnails from it pass the image filter.
     pub content_public_url: String,
-    /// The deployment's own domain, swapped into mirrored upstream poster
-    /// URLs; `None` (a decentraland.org node, or no PUBLIC_URL) keeps them.
-    pub asset_rewrite_domain: Option<String>,
+    /// The deployment's public base used for node-local asset paths in API records.
+    /// When unset, records retain their upstream asset URLs.
+    pub asset_rewrite_base: Option<String>,
+    /// The validated public base for local posters and Events avatars. Without it links stay relative.
+    pub configured_public_base: Option<String>,
     /// Bearer for the events moderation routes; unset refuses them.
     pub events_admin_token: Option<String>,
     /// Optional moderation webhook, dispatched only with operator writes enabled.
     pub events_slack_webhook: Option<String>,
+    /// Opt-in for the one Slack notice per upcoming occurrence, queued with
+    /// its reminders; off by default.
+    pub events_upcoming_summaries_enabled: bool,
     pub places_upstream: Option<MirrorSource>,
     pub places_interval: Duration,
     pub worlds_upstream: Option<MirrorSource>,
     pub worlds_interval: Duration,
     pub events_upstream: Option<MirrorSource>,
     pub events_interval: Duration,
+    /// `EVENTS_MIRROR_ADOPT`: adopt the rows the events mirror wrote as this
+    /// node's own, once per database (`events::mirror::adopt_upstream`).
+    pub events_adopt: bool,
     /// Which scenes the `places-derive` job turns into place rows
     /// (`places::derive`); `None` attaches no job (tests).
     pub places_derive: Option<places::derive::DeriveScope>,
@@ -148,10 +169,34 @@ pub struct Settings {
     pub data_team_token: Option<String>,
     /// `PLACES_ADMIN_ADDRESSES`: wallets whose signed fetch may moderate.
     pub places_admin_addresses: Vec<String>,
-    /// `EVENTS_BASE_URL`: the events site the sitemaps point at.
+    /// `PLACES_BASE_URL`: the places site the social cards' canonical URLs
+    /// and the moderation notices point at (`places::social`,
+    /// `places::moderation`).
+    pub places_base_url: String,
+    /// `PLACES_MODERATION_WEBHOOK`: the places moderation notices' webhook,
+    /// captured and dispatched only with operator writes enabled.
+    pub places_moderation_webhook: Option<String>,
+    /// `PLACES_INGESTION_WEBHOOK`: the place ingestion notices' webhook
+    /// (`places::ingestion_notices`); unset, the derive job queues none and
+    /// the outbox posts none on that channel. Set, it runs the
+    /// `moderation-hook` handler on its own, without operator writes.
+    pub places_ingestion_webhook: Option<String>,
+    /// `SNAPSHOT_SCORE_URL`: the Snapshot score API the favorite and like
+    /// writes ask for the signer's voting power (`places::voting_power`);
+    /// `None` asks none (every voter scores 0).
+    pub snapshot_score_url: Option<String>,
+    /// `EVENTS_BASE_URL`: website base for sitemaps and Slack links.
+    /// A custom base also supplies the World-event default poster.
     pub events_base_url: String,
+    /// Effective Jump base for newly authored event targets and notifications.
+    pub jump_in_site_url: String,
     /// Backend asset mount derived from the node public URL, never the events website.
     pub events_asset_base_url: String,
+    /// `PUBLIC_URL`: this node's own origin; issued URLs (report uploads)
+    /// are built on it, never on request headers.
+    pub public_url: String,
+    /// `HTTP_TRUSTED_PROXY_CIDRS`: peers whose `X-Real-IP` names the client.
+    pub trusted_proxy_cidrs: Vec<ipnet::IpNet>,
     /// This node's realm name, the `serverName` a place's `realms_detail`
     /// carries.
     pub realm_name: String,
@@ -167,24 +212,47 @@ impl std::fmt::Debug for Settings {
                 "events_slack_webhook",
                 &self.events_slack_webhook.as_ref().map(|_| "[REDACTED]"),
             )
+            .field(
+                "places_moderation_webhook",
+                &self
+                    .places_moderation_webhook
+                    .as_ref()
+                    .map(|_| "[REDACTED]"),
+            )
+            .field(
+                "places_ingestion_webhook",
+                &self.places_ingestion_webhook.as_ref().map(|_| "[REDACTED]"),
+            )
             .finish_non_exhaustive()
     }
 }
 
 impl Settings {
-    /// The old `asset_rewrite_domain` rule: the public host unless it is
-    /// decentraland.org or a subdomain. Only a domain can carry the
-    /// `events-assets-*` subdomain, so an IP address, `localhost` or another
-    /// single-label host (a local development stack) keeps the upstream URLs.
-    pub fn asset_rewrite_domain_for(public_url: Option<&str>) -> Option<String> {
-        public_url
-            .and_then(|u| url::Url::parse(u).ok())
-            .and_then(|u| match u.host() {
-                Some(url::Host::Domain(h)) => Some(h.to_string()),
-                _ => None,
-            })
-            .filter(|h| h.contains('.'))
-            .filter(|h| h != "decentraland.org" && !h.ends_with(".decentraland.org"))
+    /// Use the complete public base for node-local paths when the node has
+    /// a public domain outside decentraland.org.
+    pub fn asset_rewrite_base_for(public_url: Option<&str>) -> Option<String> {
+        let url = Self::parse_public_base(public_url?)?;
+        let url::Host::Domain(host) = url.host()? else {
+            return None;
+        };
+        (host.contains('.') && host != "decentraland.org" && !host.ends_with(".decentraland.org"))
+            .then(|| url.as_str().trim_end_matches('/').to_owned())
+    }
+
+    pub fn configured_public_base_for(public_url: Option<&str>) -> Option<String> {
+        let url = Self::parse_public_base(public_url?)?;
+        Some(url.as_str().trim_end_matches('/').to_owned())
+    }
+
+    fn parse_public_base(value: &str) -> Option<url::Url> {
+        let url = url::Url::parse(value).ok()?;
+        (matches!(url.scheme(), "http" | "https")
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none())
+        .then_some(url)
     }
 
     pub fn events_asset_base_for(public_url: &str) -> String {
@@ -194,15 +262,18 @@ impl Settings {
     pub fn for_tests() -> Self {
         Self {
             content_public_url: "http://localhost/content/".to_string(),
-            asset_rewrite_domain: None,
+            asset_rewrite_base: None,
+            configured_public_base: None,
             events_admin_token: None,
             events_slack_webhook: None,
+            events_upcoming_summaries_enabled: false,
             places_upstream: None,
             places_interval: Duration::from_secs(3600),
             worlds_upstream: None,
             worlds_interval: Duration::from_secs(3600),
             events_upstream: None,
             events_interval: Duration::from_secs(3600),
+            events_adopt: false,
             places_derive: None,
             places_derive_interval: places::derive::DEFAULT_INTERVAL,
             user_writes_enabled: false,
@@ -210,18 +281,27 @@ impl Settings {
             places_admin_token: None,
             data_team_token: None,
             places_admin_addresses: Vec::new(),
+            places_base_url: "https://decentraland.org/places".to_string(),
+            places_moderation_webhook: None,
+            places_ingestion_webhook: None,
+            snapshot_score_url: None,
             events_base_url: "https://events.decentraland.org".to_string(),
+            jump_in_site_url: "https://decentraland.org/jump".to_string(),
             events_asset_base_url: Self::events_asset_base_for("http://localhost"),
+            public_url: "http://localhost".to_string(),
+            trusted_proxy_cidrs: Vec::new(),
             realm_name: "main".to_string(),
         }
     }
 }
 
 /// The 503 message of an operator write while `OPS_WRITES_ENABLED` is off.
-pub const OPERATOR_WRITES_DISABLED: &str = "operator writes are disabled on this node (OPS_WRITES_ENABLED=false): a backup restore has to be demonstrated before this node accepts operator writes";
+pub const OPERATOR_WRITES_DISABLED: &str =
+    "operator writes are disabled on this node (OPS_WRITES_ENABLED=false)";
 
 /// The 503 message of a user write while `DATA_WRITES_ENABLED` is off.
-pub const USER_WRITES_DISABLED: &str = "explore writes are disabled on this node (DATA_WRITES_ENABLED=false): a backup restore has to be demonstrated before this node accepts user writes";
+pub const USER_WRITES_DISABLED: &str =
+    "explore writes are disabled on this node (DATA_WRITES_ENABLED=false)";
 
 pub struct ExploreState {
     pub pool: PgPool,
@@ -241,9 +321,28 @@ pub struct ExploreState {
     pub pass_markers: copies::Markers,
     /// Whether each catalogue holds rows of this node's own (`copies`).
     pub local_rows: copies::LocalRows,
+    /// The `/api` CORS allow-lists (`cors`); upstream's by default.
+    pub cors: Arc<cors::Policy>,
+    /// The Snapshot voting-power client the favorite and like writes score
+    /// their signer with (`places::voting_power`).
+    pub voting_power: places::voting_power::Client,
+    /// The content read-through event profiles fall back to; `None` reads this node's alone.
+    pub read_through: Option<Arc<content::read_through::ReadThrough>>,
 }
 
 pub type SharedState = Arc<ExploreState>;
+
+/// The prefixes `serve` nests this router under, besides the root mount.
+pub const NESTS: [&str; 2] = ["/places", "/events"];
+
+/// The nest-stripped route, so a proxy's `x-original-path` can match it.
+fn signed_path(path: &str) -> signed_fetch::SignedPath {
+    let local = NESTS
+        .into_iter()
+        .find_map(|nest| path.strip_prefix(nest).filter(|rest| rest.starts_with('/')))
+        .unwrap_or(path);
+    signed_fetch::SignedPath::new(path, local)
+}
 
 impl ExploreState {
     pub fn new(
@@ -252,11 +351,17 @@ impl ExploreState {
         eip1654: Option<Arc<dyn Eip1654Validator>>,
     ) -> Self {
         Self {
-            places: PlacesComponent::new(pool.clone(), &settings.content_public_url)
-                .with_worlds_mirror(settings.worlds_upstream.is_some()),
+            voting_power: places::voting_power::Client::new(settings.snapshot_score_url.clone()),
+            places: PlacesComponent::new(
+                pool.clone(),
+                &settings.content_public_url,
+                settings.asset_rewrite_base.clone(),
+            )
+            .with_worlds_mirror(settings.worlds_upstream.is_some()),
             events: EventsComponent::new(
                 pool.clone(),
-                settings.asset_rewrite_domain.clone(),
+                settings.asset_rewrite_base.clone(),
+                settings.configured_public_base.clone(),
                 settings.events_asset_base_url.clone(),
             ),
             schedules: SchedulesComponent::new(pool.clone()),
@@ -267,6 +372,8 @@ impl ExploreState {
             settings,
             eip1654,
             storage: None,
+            cors: Arc::new(cors::Policy::upstream()),
+            read_through: None,
         }
     }
 
@@ -276,59 +383,136 @@ impl ExploreState {
         self
     }
 
-    /// A user write may proceed: `DATA_WRITES_ENABLED` is on and the
-    /// restore stamps vouch for this node.
+    /// The content read-through event profiles fall back to.
+    pub fn with_read_through(
+        mut self,
+        read_through: Option<Arc<content::read_through::ReadThrough>>,
+    ) -> Self {
+        self.read_through = read_through;
+        self
+    }
+
+    /// A node's own CORS allow-lists in place of upstream's.
+    pub fn with_cors(mut self, policy: cors::Policy) -> Self {
+        self.cors = Arc::new(policy);
+        self
+    }
+
+    /// The outbound HTTP client the voting-power lookups leave through (the
+    /// process's shared guarded client in `serve`; a loopback-admitting one
+    /// in tests with a stub score API).
+    pub fn with_outbound(mut self, client: crate::http::Outbound) -> Self {
+        self.voting_power = self.voting_power.with_http(client);
+        self
+    }
+
+    /// A user write may proceed: `DATA_WRITES_ENABLED` is on.
     pub fn user_writes(&self) -> Result<(), ApiError> {
-        match crate::shared::writes::refusal(self.settings.user_writes_enabled) {
-            None => Ok(()),
-            Some(r) => Err(ApiError::WritesDisabled(
-                r.message("explore", USER_WRITES_DISABLED),
-            )),
+        if self.settings.user_writes_enabled {
+            Ok(())
+        } else {
+            Err(ApiError::WritesDisabled(USER_WRITES_DISABLED.into()))
         }
     }
 
-    /// An operator write may proceed: `OPS_WRITES_ENABLED` is on and the
-    /// restore stamps vouch for this node.
+    /// An operator write may proceed: `OPS_WRITES_ENABLED` is on.
     pub fn operator_writes(&self) -> Result<(), ApiError> {
-        match crate::shared::writes::ops_refusal(self.settings.operator_writes_enabled) {
-            None => Ok(()),
-            Some(r) => Err(ApiError::WritesDisabled(
-                r.message("operator", OPERATOR_WRITES_DISABLED),
-            )),
+        if self.settings.operator_writes_enabled {
+            Ok(())
+        } else {
+            Err(ApiError::WritesDisabled(OPERATOR_WRITES_DISABLED.into()))
         }
     }
 
     /// The lowercased signer a write is attributed to: a verified signed
     /// fetch over `path` (or the `x-original-path` a prefix-stripping proxy
-    /// forwards), else the old routes' 401 "Invalid authentication".
+    /// forwards), else the events service's 401 "Unauthorized" (gatsby
+    /// `auth()`, `Auth/middleware.js:35-39`, which hides the reason).
     pub async fn signer(
         &self,
         headers: &HeaderMap,
         method: &str,
         path: &str,
     ) -> Result<String, ApiError> {
-        signed_fetch::require_signer(
+        self.verify_signer(headers, method, path)
+            .await
+            .map_err(|e| {
+                tracing::debug!(error = %e, "signed-fetch verification failed");
+                ApiError::unauthorized("Unauthorized")
+            })
+    }
+
+    /// [`Self::signer`] for the places service's wkc routes (`withAuth`,
+    /// gatsby `Auth/routes/withDecentralandAuth.js:12-49`), which answer the
+    /// `@dcl/crypto-middleware` refusal itself: no or short chain → 400
+    /// "Invalid Auth Chain" (`internal-verification.js:93-95`), a malformed
+    /// link → 400 "Invalid chain format: …" (`:82-91`), a bad timestamp →
+    /// 400 "Invalid chain timestamp: …" (`:201`), an old one → 401 "Expired
+    /// signature: …" (`:229-234`), a bad signature → 401 "Invalid signature:
+    /// …" (`:109`, `:183`). Capture `places.patch_favorites.no_auth`.
+    pub async fn wkc_signer(
+        &self,
+        headers: &HeaderMap,
+        method: &str,
+        path: &str,
+    ) -> Result<String, ApiError> {
+        use signed_fetch::SignedFetchError as E;
+        self.verify_signer(headers, method, path).await.map_err(|e| {
+            tracing::debug!(error = %e, "signed-fetch verification failed");
+            match e {
+                E::InsufficientLinks => ApiError::bad_request("Invalid Auth Chain"),
+                E::MalformedChain { detail } => {
+                    ApiError::bad_request(format!("Invalid chain format: {detail}"))
+                }
+                E::InvalidTimestamp(raw) => {
+                    ApiError::bad_request(format!("Invalid chain timestamp: {raw}"))
+                }
+                E::Expired {
+                    signed_at,
+                    now,
+                    window_secs,
+                } => ApiError::unauthorized(format!(
+                    "Expired signature: signature timestamp: {}, timestamp expiration: {}, local timestamp: {}",
+                    signed_at.saturating_mul(1000),
+                    signed_at.saturating_add(window_secs).saturating_mul(1000),
+                    now.saturating_mul(1000)
+                )),
+                E::InvalidSignature(detail) => {
+                    ApiError::unauthorized(format!("Invalid signature: {detail}"))
+                }
+                E::EipNotImplemented => ApiError::unauthorized(format!("Invalid signature: {e}")),
+                E::CatalystUnavailable(_) => {
+                    ApiError::service_unavailable("Signature verification unavailable")
+                }
+                E::RateLimited => ApiError::http(429, e.to_string()),
+            }
+        })
+    }
+
+    async fn verify_signer(
+        &self,
+        headers: &HeaderMap,
+        method: &str,
+        path: &str,
+    ) -> Result<String, signed_fetch::SignedFetchError> {
+        signed_fetch::require_signer_at(
             headers,
             method,
-            path,
+            &signed_path(path),
             signed_fetch::PayloadPolicy::V6ThenLegacy,
             self.eip1654.as_deref(),
         )
         .await
         .map(|s| s.into_string())
-        .map_err(|e| {
-            tracing::debug!(error = %e, "signed-fetch verification failed");
-            ApiError::unauthorized("Invalid authentication")
-        })
     }
 
     /// The lowercased signer of a signed-fetch request, or `None` for an
     /// anonymous or unverifiable one.
     pub async fn viewer(&self, headers: &HeaderMap, method: &str, path: &str) -> Option<String> {
-        signed_fetch::optional_signer(
+        signed_fetch::optional_signer_at(
             headers,
             method,
-            path,
+            &signed_path(path),
             signed_fetch::PayloadPolicy::V6ThenLegacy,
             self.eip1654.as_deref(),
         )
@@ -336,38 +520,50 @@ impl ExploreState {
         .map(|s| s.into_string())
     }
 
-    /// Attaches the configured mirrors as periodic jobs: the first pass right
-    /// away (jittered), then every interval, doubling the wait after a failed
-    /// pass up to an hour.
+    /// Attach local maintenance and moderation work.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs, client: crate::http::Outbound) {
-        if self.settings.operator_writes_enabled {
-            events::hooks::spawn(
-                self.pool.clone(),
-                client.clone(),
-                self.settings.events_slack_webhook.clone(),
-                self.settings.events_base_url.clone(),
-                jobs,
-            );
-        }
-        let cfg = |interval: Duration| {
-            PeriodicCfg::every(interval)
-                .with_jitter(Duration::from_secs(30))
-                .with_error_backoff(Duration::from_secs(3600))
-        };
-        {
+        // Explicit, one-time ownership transfer. Share the old lease so
+        // rolling deployments can wait for a last importer without blocking serve.
+        if self.settings.events_adopt {
             let pool = self.pool.clone();
-            let cfg = PeriodicCfg::every(Duration::from_secs(300))
-                .with_jitter(Duration::from_secs(30))
-                .with_error_backoff(Duration::from_secs(900));
-            jobs.spawn_periodic_leased("explore-nonce-sweep", cfg, move |_ctx| {
+            jobs.spawn_leased("events-mirror", move |ctx| {
                 let pool = pool.clone();
                 async move {
-                    catalyst_fed::sweep_nonces(&pool, fed::NONCES, chrono::Utc::now().timestamp())
-                        .await?;
+                    match events::mirror::adopt_upstream(&pool).await? {
+                        Some(rows) => ctx.progress(format!("adopted {rows} mirrored events")),
+                        None => ctx.progress("mirrored events already adopted"),
+                    }
                     Ok(())
                 }
             });
         }
+        // The moderation channels post only with operator writes; the
+        // ingestion channel posts whenever its webhook is set.
+        let ops = self.settings.operator_writes_enabled;
+        let endpoints = moderation_hooks::Endpoints {
+            events: self.settings.events_slack_webhook.clone().filter(|_| ops),
+            places: self
+                .settings
+                .places_moderation_webhook
+                .clone()
+                .filter(|_| ops),
+            places_ingestion: self.settings.places_ingestion_webhook.clone(),
+        };
+        if ops || endpoints.any() {
+            moderation_hooks::spawn(
+                self.pool.clone(),
+                client.clone(),
+                endpoints,
+                events::hooks::Links {
+                    base: self.settings.events_base_url.clone(),
+                    asset_base: self.settings.events_asset_base_url.clone(),
+                    public_base: self.settings.configured_public_base.clone(),
+                },
+                jobs,
+            );
+        }
+        fed::register_nonce_cleanup(jobs, &self.pool);
+        events::recurrence::spawn(self.pool.clone(), jobs);
         if let Some(scope) = self.settings.places_derive {
             places::derive::spawn_job(
                 jobs,
@@ -376,137 +572,8 @@ impl ExploreState {
                 self.settings.places_derive_interval,
                 self.settings.content_public_url.clone(),
                 self.storage.clone(),
+                places::ingestion_notices::Notices::configured(&self.settings),
             );
-        }
-        if let Some(source) = self.settings.places_upstream.clone() {
-            let (client, pool, interval) = (
-                client.clone(),
-                self.pool.clone(),
-                self.settings.places_interval,
-            );
-            tracing::info!(
-                upstream = source.base(),
-                interval_secs = interval.as_secs(),
-                "place catalogue: mirroring from upstream"
-            );
-            jobs.spawn_periodic_leased("places-mirror", cfg(interval), move |ctx| {
-                let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
-                async move {
-                    let out = places::mirror::run_places_pass(
-                        &client,
-                        &pool,
-                        &source,
-                        interval,
-                        &ctx.cancel,
-                    )
-                    .await?;
-                    ctx.progress(format!(
-                        "upserted {} retired {} swept {} complete {} resumed_from {:?}",
-                        out.upserted, out.retired, out.swept, out.complete, out.resumed_from
-                    ));
-                    tracing::info!(
-                        upserted = out.upserted,
-                        retired = out.retired,
-                        swept = out.swept,
-                        complete = out.complete,
-                        cancelled = out.cancelled,
-                        "place catalogue mirrored from upstream"
-                    );
-                    Ok(())
-                }
-            });
-        }
-        if let Some(source) = self.settings.worlds_upstream.clone() {
-            let (client, pool, interval) = (
-                client.clone(),
-                self.pool.clone(),
-                self.settings.worlds_interval,
-            );
-            tracing::info!(
-                upstream = source.base(),
-                interval_secs = interval.as_secs(),
-                "world catalogue: mirroring from upstream"
-            );
-            jobs.spawn_periodic_leased("worlds-mirror", cfg(interval), move |ctx| {
-                let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
-                async move {
-                    let out = places::mirror::run_worlds_pass(
-                        &client,
-                        &pool,
-                        &source,
-                        interval,
-                        &ctx.cancel,
-                    )
-                    .await?;
-                    ctx.progress(format!(
-                        "upserted {} skipped {} failed_pages {} swept {} complete {}",
-                        out.upserted, out.skipped_rows, out.failed_pages, out.swept, out.complete
-                    ));
-                    tracing::info!(
-                        upserted = out.upserted,
-                        skipped_rows = out.skipped_rows,
-                        failed_rows = out.failed_rows,
-                        failed_pages = out.failed_pages,
-                        swept = out.swept,
-                        complete = out.complete,
-                        cancelled = out.cancelled,
-                        "world catalogue mirrored from upstream"
-                    );
-                    if !out.complete && !out.cancelled {
-                        anyhow::bail!(
-                            "worlds pass incomplete: {} failed pages, {} failed rows",
-                            out.failed_pages,
-                            out.failed_rows
-                        );
-                    }
-                    Ok(())
-                }
-            });
-        }
-        if let Some(source) = self.settings.events_upstream.clone() {
-            let (client, pool, interval) = (
-                client.clone(),
-                self.pool.clone(),
-                self.settings.events_interval,
-            );
-            tracing::info!(
-                upstream = source.base(),
-                interval_secs = interval.as_secs(),
-                "event catalogue: mirroring from upstream"
-            );
-            jobs.spawn_periodic_leased("events-mirror", cfg(interval), move |ctx| {
-                let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
-                async move {
-                    let out =
-                        events::mirror::run_pass(&client, &pool, &source, interval, &ctx.cancel)
-                            .await?;
-                    ctx.progress(format!(
-                        "upserted {} failed_pages {} swept {} unlisted gone {} complete {}",
-                        out.upserted, out.failed_pages, out.swept, out.unlisted_gone, out.complete
-                    ));
-                    tracing::info!(
-                        upserted = out.upserted,
-                        skipped_rows = out.skipped_rows,
-                        failed_rows = out.failed_rows,
-                        failed_pages = out.failed_pages,
-                        swept = out.swept,
-                        unlisted_refreshed = out.unlisted_refreshed,
-                        unlisted_gone = out.unlisted_gone,
-                        unlisted_unconfirmed = out.unlisted_unconfirmed,
-                        complete = out.complete,
-                        cancelled = out.cancelled,
-                        "event catalogue mirrored from upstream"
-                    );
-                    if !out.complete && !out.cancelled {
-                        anyhow::bail!(
-                            "events pass incomplete: {} failed pages, {} failed rows",
-                            out.failed_pages,
-                            out.failed_rows
-                        );
-                    }
-                    Ok(())
-                }
-            });
         }
     }
 }
@@ -590,8 +657,59 @@ async fn status(State(state): State<SharedState>) -> Result<Json<Value>, ApiErro
     })))
 }
 
-/// The explore routes, with the content server's CORS/security headers. Mount
-/// beside the content router: `content::build_router(content).merge(explore::router(explore))`.
+/// Whether a successful `method` on the explore path `path` answered 201
+/// upstream: the places wkc router turned every PUT and POST into `Created`
+/// (gatsby `Route/wkc/routes/utils.js:13-24`), the events `handle` every
+/// POST, PUT and PATCH (`Route/handle/utils.js:4-15`). Only upstream's `/api`
+/// paths map; the dcl-one-only ones keep their 200.
+pub fn answers_created(method: &Method, path: &str) -> bool {
+    let path = path.trim_end_matches('/');
+    if !path.starts_with("/api/") {
+        return false;
+    }
+    let dcl_one_only = path.starts_with("/api/report/upload/")
+        || path.starts_with("/api/pois")
+        || path.starts_with("/api/reports")
+        || path == "/api/events/moderation";
+    if dcl_one_only {
+        return false;
+    }
+    let events_side = path.starts_with("/api/events")
+        || path.starts_with("/api/schedules")
+        || path.starts_with("/api/profiles")
+        || path.starts_with("/api/poster");
+    if events_side {
+        matches!(*method, Method::POST | Method::PUT | Method::PATCH)
+    } else {
+        matches!(*method, Method::POST | Method::PUT)
+    }
+}
+
+/// The router layer behind [`answers_created`]: a handler's 200 becomes the
+/// framework's 201 where upstream's did; every other status (4xx, 5xx, 410,
+/// the copies gate's 503) stays. Fixtures `places.post_places.ids`,
+/// `events.post_search.*`, the writes fixtures' success entries.
+pub async fn created_status(request: Request, next: Next) -> Response {
+    let created = answers_created(request.method(), request.uri().path());
+    let mut response = next.run(request).await;
+    if created && response.status() == StatusCode::OK {
+        *response.status_mut() = StatusCode::CREATED;
+    }
+    response
+}
+
+/// The `/api` catch-all both services ended their routers with
+/// (`places/src/server.ts:84-86`, `events/src/server.ts:70-72`):
+/// `{"ok":false,"error":"NotFound","code":"not_found"}`. Fixtures
+/// `places.get_unknown_route`, `events.get_unknown_route`. A route, not the
+/// router's fallback: this router is merged into one that has its own.
+pub async fn api_not_found() -> ApiError {
+    ApiError::not_found("NotFound")
+}
+
+/// The explore routes with the old services' envelopes, status codes and
+/// CORS. Mount beside the content router:
+/// `content::build_router(content).merge(explore::router(explore))`.
 pub fn router(state: SharedState) -> Router {
     use events::handlers as ev;
     use events::profiles as evp;
@@ -605,7 +723,7 @@ pub fn router(state: SharedState) -> Router {
     Router::new()
         .route(
             "/api/places",
-            get(pl::get_place_list).post(pl::post_place_list_by_id),
+            get(pl::get_place_list).post(erase(pl::post_place_list_by_id)),
         )
         .route("/api/places/status", post(pl::post_place_status_list_by_id))
         .route("/api/places/{place_id}", get(pl::get_place))
@@ -622,7 +740,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/places/{place_id}/ranking", put(pa::put_place_ranking))
         .route(
             "/api/places/{place_id}/ranking-exclusion",
-            put(pa::put_place_ranking_exclusion).delete(pa::delete_place_ranking_exclusion),
+            put(pa::put_place_ranking_exclusion).delete(erase(pa::delete_place_ranking_exclusion)),
         )
         .route(
             "/api/places/{place_id}/highlight",
@@ -630,11 +748,11 @@ pub fn router(state: SharedState) -> Router {
         )
         .route(
             "/api/places/{place_id}/disable",
-            put(pa::put_place_disable).patch(pa::patch_place_disable),
+            put(pa::put_place_disable).patch(erase(pa::patch_place_disable)),
         )
         .route(
             "/api/places/{place_id}/featured",
-            put(pa::put_place_featured).delete(pa::delete_place_featured),
+            put(pa::put_place_featured).delete(erase(pa::delete_place_featured)),
         )
         .route("/api/categories", get(pl::get_categories))
         .route("/api/map", get(pl::get_map_places))
@@ -642,7 +760,7 @@ pub fn router(state: SharedState) -> Router {
         .route(
             "/api/destinations",
             get(destinations::get_destinations_list)
-                .post(destinations::post_destinations_list_by_id),
+                .post(erase(destinations::post_destinations_list_by_id)),
         )
         .route("/api/worlds", get(pl::get_world_list))
         .route("/api/worlds/{world_id}", get(pl::get_world))
@@ -659,7 +777,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/worlds/{world_id}/ranking", put(pa::put_world_ranking))
         .route(
             "/api/worlds/{world_id}/ranking-exclusion",
-            put(pa::put_world_ranking_exclusion).delete(pa::delete_world_ranking_exclusion),
+            put(pa::put_world_ranking_exclusion).delete(erase(pa::delete_world_ranking_exclusion)),
         )
         .route(
             "/api/worlds/{world_id}/highlight",
@@ -667,7 +785,7 @@ pub fn router(state: SharedState) -> Router {
         )
         .route(
             "/api/worlds/{world_id}/featured",
-            put(pa::put_world_featured).delete(pa::delete_world_featured),
+            put(pa::put_world_featured).delete(erase(pa::delete_world_featured)),
         )
         .route(
             "/api/destinations/ranking",
@@ -675,30 +793,42 @@ pub fn router(state: SharedState) -> Router {
         )
         .route("/places/place", get(places::social::inject_place_metadata))
         .route("/places/world", get(places::social::inject_world_metadata))
-        .route("/api/pois", get(pa::get_pois).post(pa::post_poi))
+        .route("/api/pois", get(pa::get_pois).post(erase(pa::post_poi)))
         .route(
             "/api/pois/{position}",
-            patch(pa::patch_poi).delete(pa::delete_poi),
+            patch(pa::patch_poi).delete(erase(pa::delete_poi)),
         )
         .route("/api/reports", get(pr::get_reports))
         .route("/api/reports/{id}", patch(pr::patch_report))
-        .route("/api/report", post(pr::post_report))
-        .route("/api/report/upload/{filename}", put(pr::put_report_upload))
-        .route("/v1/destinations", get(pv1::get_v1_destinations_list))
+        .route(
+            "/api/report",
+            post(pr::post_report)
+                .layer(axum::extract::DefaultBodyLimit::max(pr::REPORT_BODY_LIMIT)),
+        )
+        .route(
+            "/api/report/upload/{filename}",
+            put(pr::put_report_upload)
+                .layer(axum::extract::DefaultBodyLimit::max(pr::UPLOAD_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/destinations",
+            get(pv1::get_v1_destinations_list).post(erase(destinations::post_v1_destinations_list)),
+        )
         .route("/v1/destinations/{id}", get(pv1::get_v1_destination))
         .route(
             "/v1/destinations/{id}/favorites",
-            put(pi::put_v1_destination_favorites).delete(pi::delete_v1_destination_favorites),
+            put(pi::put_v1_destination_favorites)
+                .delete(erase(pi::delete_v1_destination_favorites)),
         )
         .route(
             "/v1/destinations/{id}/likes",
-            put(pi::put_v1_destination_likes).delete(pi::delete_v1_destination_likes),
+            put(pi::put_v1_destination_likes).delete(erase(pi::delete_v1_destination_likes)),
         )
         .route("/v1/categories", get(pv1::get_v1_categories))
         .route("/api/world_names", get(pl::get_world_names_list))
         .route(
             "/api/events",
-            get(ev::get_event_list).post(evw::create_event),
+            get(ev::get_event_list).post(erase(evw::create_event)),
         )
         .route("/api/events/search", post(ev::post_event_search))
         .route("/api/events/attending", get(ev::get_attending_event_list))
@@ -707,37 +837,37 @@ pub fn router(state: SharedState) -> Router {
         .route(
             "/api/events/{event_id}",
             get(ev::get_event)
-                .patch(evw::patch_event)
-                .delete(evw::delete_event),
+                .patch(erase(evw::patch_event))
+                .delete(erase(evw::delete_event)),
         )
         .route(
             "/api/events/{event_id}/attendees",
             get(ev::get_event_attendees)
-                .post(evw::create_event_attendee)
-                .delete(evw::delete_event_attendee),
+                .post(erase(evw::create_event_attendee))
+                .delete(erase(evw::delete_event_attendee)),
         )
         .route(
             "/api/schedules",
-            get(ev::get_schedule_list).post(evp::create_schedule),
+            get(ev::get_schedule_list).post(erase(evp::create_schedule)),
         )
         .route(
             "/api/schedules/{schedule_id}",
-            get(ev::get_schedule_by_id).patch(evp::patch_schedule),
+            get(ev::get_schedule_by_id).patch(erase(evp::patch_schedule)),
         )
         .route("/api/profiles/settings", get(evp::list_profile_settings))
         .route(
             "/api/profiles/me/settings",
-            get(evp::get_my_profile_settings).patch(evp::update_my_profile_settings),
+            get(evp::get_my_profile_settings).patch(erase(evp::update_my_profile_settings)),
         )
         .route(
             "/api/profiles/{profile_id}/settings",
-            get(evp::get_profile_settings).patch(evp::update_profile_settings),
+            get(evp::get_profile_settings).patch(erase(evp::update_profile_settings)),
         )
         .route(
             "/api/profiles/subscriptions",
-            get(evp::profile_subscriptions)
-                .post(evp::profile_subscriptions)
-                .delete(evp::profile_subscriptions),
+            get(evp::get_profile_subscriptions)
+                .post(erase(evp::create_profile_subscription))
+                .delete(erase(evp::delete_profile_subscription)),
         )
         .route("/api/poster", post(events::posters::upload_poster))
         .route(
@@ -748,7 +878,7 @@ pub fn router(state: SharedState) -> Router {
             "/api/poster-vertical",
             post(events::posters::upload_poster_vertical),
         )
-        .route("/v1/events", get(ev::get_event_list))
+        .route("/v1/events", get(ev::get_v1_event_list))
         .route("/v1/events/{event_id}", get(events::v1::get_v1_event))
         .route(
             "/v1/destinations/{id}/events",
@@ -767,6 +897,8 @@ pub fn router(state: SharedState) -> Router {
             "/events/sitemap.schedules.xml",
             get(events::sitemap::sitemap_schedules),
         )
+        .route("/api/profile/{user}/face.png", get(evp::avatar_face))
+        .route("/api/profile/{user}/body.png", get(evp::avatar_body))
         .route("/federation/places/snapshot", get(fed::places_snapshot))
         .route("/federation/places/changes", get(fed::places_changes))
         .route("/federation/v1/events/feed", get(fed::events_feed))
@@ -776,12 +908,25 @@ pub fn router(state: SharedState) -> Router {
         )
         .route("/api/status", get(status))
         .route("/openapi.json", get(openapi_json))
+        .route("/api", any(api_not_found))
+        .route("/api/{*rest}", any(api_not_found))
+        // express fell through to the catch-all on a known path with another
+        // method; axum's 405 answers the same JSON 404 (a per-route default).
+        .method_not_allowed_fallback(erase(api_not_found))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             copies::gate,
         ))
         .layer(axum::middleware::from_fn(
-            crate::shared::cors::cors_middleware,
+            places::live::population_state_header,
+        ))
+        .layer(axum::middleware::from_fn(created_status))
+        .layer(axum::middleware::from_fn(
+            crate::shared::errors::strict_envelope,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            cors::explore_cors,
         ))
         .with_state(state)
 }
@@ -817,6 +962,82 @@ mod tests {
 
     use super::*;
 
+    /// A signature over the host-rewritten path verifies only as the proxy reports it.
+    #[tokio::test]
+    async fn a_signature_over_the_rewritten_host_path_verifies_under_the_nest() {
+        use signed_fetch::test_support::{address, signed_headers};
+        let state = offline_state();
+        let forwarded = |mut headers: HeaderMap, original: &str| {
+            headers.insert(
+                signed_fetch::ORIGINAL_PATH_HEADER,
+                original.parse().unwrap(),
+            );
+            headers
+        };
+        let signed = signed_headers("post", "/api/events", "{}", true).await;
+        let ok = state
+            .signer(
+                &forwarded(signed.clone(), "/api/events?x=1"),
+                "post",
+                "/events/api/events",
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok, address());
+        let rating = "/api/places/7b5c2f8e-6b0a-4c55-9a43-1f1d3c0e8a10/rating";
+        let signed_rating = signed_headers("put", rating, "{}", true).await;
+        let ok = state
+            .wkc_signer(
+                &forwarded(signed_rating, rating),
+                "put",
+                &format!("/places{rating}"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok, address());
+        assert!(
+            state
+                .viewer(
+                    &forwarded(signed.clone(), "/api/events"),
+                    "post",
+                    "/events/api/events"
+                )
+                .await
+                .is_some()
+        );
+
+        // The root mount verifies with or without the forwarded path.
+        for headers in [signed.clone(), forwarded(signed.clone(), "/api/events")] {
+            let ok = state.signer(&headers, "post", "/api/events").await.unwrap();
+            assert_eq!(ok, address());
+        }
+
+        // Missing or mismatched forwarded path, or another signed path: refused.
+        for (headers, path) in [
+            (signed.clone(), "/events/api/events"),
+            (
+                forwarded(signed.clone(), "/api/events"),
+                "/events/api/schedules",
+            ),
+            (
+                forwarded(
+                    signed_headers("post", "/api/schedules", "{}", true).await,
+                    "/api/events",
+                ),
+                "/events/api/events",
+            ),
+            (
+                forwarded(signed.clone(), "/api/events"),
+                "/places/api/events/x",
+            ),
+        ] {
+            assert!(
+                state.signer(&headers, "post", path).await.is_err(),
+                "{path}"
+            );
+        }
+    }
+
     #[test]
     fn a_mirror_source_must_be_a_public_upstream_that_is_not_this_node() {
         let ok = MirrorSource::checked(
@@ -846,6 +1067,25 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("self-referential"), "{err}");
+        // A refusal names the scheme and host, never the rest of the value.
+        for (bad, local) in [
+            (
+                "https://user-example:pw-example@peer.example.org/path-token?key=query-token",
+                "https://peer.example.org",
+            ),
+            (
+                "https://user-example:pw-example@10.0.0.1/path-token?key=query-token",
+                "",
+            ),
+            ("user-example:pw-example@/path-token?key=query-token x", ""),
+        ] {
+            let err = MirrorSource::checked(bad, &[local]).unwrap_err();
+            for text in [format!("{err:#}"), format!("{err:?}")] {
+                for secret in ["user-example", "pw-example", "path-token", "query-token"] {
+                    assert!(!text.contains(secret), "{secret} in {text}");
+                }
+            }
+        }
         assert!(
             MirrorSource::checked(
                 "https://peer.example.org:8443/",
@@ -860,20 +1100,24 @@ mod tests {
     }
 
     #[test]
-    fn the_asset_rewrite_domain_is_the_public_host_unless_it_is_decentraland() {
+    fn the_asset_rewrite_base_preserves_the_public_mount_unless_it_is_decentraland() {
         assert_eq!(
-            Settings::asset_rewrite_domain_for(Some("https://interconnected.online/")).as_deref(),
-            Some("interconnected.online")
+            Settings::asset_rewrite_base_for(Some("https://node.example:8443/prefix/")).as_deref(),
+            Some("https://node.example:8443/prefix")
         );
         assert_eq!(
-            Settings::asset_rewrite_domain_for(Some("https://events.decentraland.org")),
+            Settings::asset_rewrite_base_for(Some("https://interconnected.online/")).as_deref(),
+            Some("https://interconnected.online")
+        );
+        assert_eq!(
+            Settings::asset_rewrite_base_for(Some("https://events.decentraland.org")),
             None
         );
         assert_eq!(
-            Settings::asset_rewrite_domain_for(Some("https://decentraland.org")),
+            Settings::asset_rewrite_base_for(Some("https://decentraland.org")),
             None
         );
-        assert_eq!(Settings::asset_rewrite_domain_for(None), None);
+        assert_eq!(Settings::asset_rewrite_base_for(None), None);
         for local in [
             "http://127.0.0.1:5212",
             "http://localhost:5212/",
@@ -881,55 +1125,793 @@ mod tests {
             "http://devbox:5212",
         ] {
             assert_eq!(
-                Settings::asset_rewrite_domain_for(Some(local)),
+                Settings::asset_rewrite_base_for(Some(local)),
                 None,
                 "{local}"
             );
         }
-        assert_eq!(Settings::asset_rewrite_domain_for(Some("garbage")), None);
+        assert_eq!(Settings::asset_rewrite_base_for(Some("garbage")), None);
     }
 
-    /// The explore writes' two switches wait on the restore stamps too: a
-    /// stale drill stamp answers the 503 naming the stamp and its age.
-    #[tokio::test]
-    async fn a_stale_restore_stamp_holds_explore_writes_and_names_it() {
-        use crate::shared::writes::restore::{
-            Stamp,
-            lab::{DAY, StampLab},
-            scoped,
-        };
-        let pool = sqlx::postgres::PgPoolOptions::new()
+    #[test]
+    fn created_follows_the_two_upstream_frameworks_on_upstream_paths_only() {
+        let (get, post, put, patch, delete) = (
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        );
+        // wkc (places): PUT and POST
+        for path in [
+            "/api/places",
+            "/api/places/status",
+            "/api/destinations",
+            "/api/places/x/rating",
+            "/api/places/x/featured",
+            "/api/destinations/ranking",
+            "/api/report",
+        ] {
+            assert!(
+                answers_created(&post, path) || answers_created(&put, path),
+                "{path}"
+            );
+            assert!(!answers_created(&get, path), "{path}");
+            assert!(!answers_created(&delete, path), "{path}");
+        }
+        assert!(answers_created(&put, "/api/places/x/featured"));
+        assert!(
+            !answers_created(&patch, "/api/places/x/favorites"),
+            "wkc PATCH stays 200"
+        );
+        assert!(!answers_created(&patch, "/api/places/x/disable"));
+        // gatsby handle (events): POST, PUT and PATCH
+        for path in [
+            "/api/events",
+            "/api/events/search",
+            "/api/events/x",
+            "/api/events/x/attendees",
+            "/api/poster",
+            "/api/poster-vertical",
+            "/api/schedules",
+            "/api/schedules/x",
+            "/api/profiles/me/settings",
+            "/api/profiles/x/settings",
+        ] {
+            assert!(answers_created(&post, path), "{path}");
+            assert!(answers_created(&patch, path), "{path}");
+            assert!(!answers_created(&get, path), "{path}");
+            assert!(!answers_created(&delete, path), "{path}");
+        }
+        // dcl-one-only paths keep their 200
+        for path in [
+            "/api/report/upload/abc.json",
+            "/api/pois",
+            "/api/pois/1,1",
+            "/api/reports",
+            "/api/reports/7",
+            "/api/events/moderation",
+            "/v1/destinations/x/favorites",
+            "/federation/places/snapshot",
+        ] {
+            assert!(!answers_created(&post, path), "{path}");
+            assert!(!answers_created(&put, path), "{path}");
+            assert!(!answers_created(&patch, path), "{path}");
+        }
+    }
+
+    /// A pool nothing answers: the routes under test refuse before any
+    /// query, and the copies gate serves on a marker read failure.
+    fn offline_pool() -> PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
             .connect_lazy("postgres://nobody@127.0.0.1:1/nowhere")
+            .unwrap()
+    }
+
+    fn offline_state() -> SharedState {
+        Arc::new(ExploreState::new(
+            offline_pool(),
+            Settings::for_tests(),
+            None,
+        ))
+    }
+
+    async fn send(
+        app: &Router,
+        method: Method,
+        uri: &str,
+        headers: &[(&str, &str)],
+    ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+        use axum::body::Body;
+        use tower::ServiceExt;
+        let mut req = axum::http::Request::builder().method(method).uri(uri);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let resp = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
             .unwrap();
-        let state = ExploreState::new(
-            pool,
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (
+            status,
+            headers,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    /// Captures `places.get_unknown_route`, `events.get_unknown_route`: the
+    /// JSON 404 under `/api` on every mount, for an unknown method too.
+    #[tokio::test]
+    async fn unknown_api_routes_answer_the_upstream_json_404() {
+        let app = router(offline_state());
+        let nested = NESTS.into_iter().fold(Router::new(), |nested, nest| {
+            nested.nest(nest, router(offline_state()))
+        });
+        let expected = json!({"ok": false, "error": "NotFound", "code": "not_found"});
+        let root =
+            ["/api/nope", "/api/places/x/nope/deeper", "/api"].map(|uri| (&app, uri.to_string()));
+        let mounts = NESTS.map(|nest| (&nested, format!("{nest}/api/nope")));
+        for (app, uri) in root.into_iter().chain(mounts) {
+            let (status, headers, body) = send(app, Method::GET, &uri, &[]).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+            assert_eq!(body, expected, "{uri}");
+            assert_eq!(headers["content-type"], "application/json", "{uri}");
+        }
+        let (status, _, body) = send(&app, Method::DELETE, "/api/places", &[]).await;
+        assert_eq!((status, body), (StatusCode::NOT_FOUND, expected));
+        let (status, _, _) = send(&app, Method::GET, "/nope", &[]).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "outside /api axum's plain 404 stands"
+        );
+    }
+
+    /// Captures `places.get_worlds.invalid_limit`, `places.get_place.invalid_uuid`,
+    /// `events.get_events.unknown_param`, `events.get_event.invalid_uuid`: the
+    /// validators answer before any lookup, in upstream's envelope (no
+    /// `message`, no `stack`), and the public events reads carry `*`.
+    #[tokio::test]
+    async fn validation_400s_render_upstream_envelopes_before_any_lookup() {
+        let app = router(offline_state());
+        let (status, _, body) = send(&app, Method::GET, "/api/worlds?limit=abc", &[]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body["error"],
+            "Error validating input:\n- limit must match format \"uint\" {\"format\":\"uint\"}"
+        );
+        assert_eq!(body["code"], "bad_request");
+        assert_eq!(
+            body["data"]["messages"][0],
+            "limit must match format \"uint\" {\"format\":\"uint\"}"
+        );
+        assert_eq!(body["data"]["body"]["limit"], "abc");
+        assert!(body.get("message").is_none() && body.get("stack").is_none());
+
+        let (status, _, body) = send(&app, Method::GET, "/api/places/not-a-uuid", &[]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["data"]["errors"][0]["instancePath"], "/place_id");
+        let (status, _, _) =
+            send(&app, Method::GET, "/api/places/not-a-uuid/categories", &[]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _, body) = send(&app, Method::GET, "/api/destinations?pointer=abc", &[]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["data"]["errors"][0]["instancePath"], "/pointer/0");
+        let (status, _, body) = send(&app, Method::GET, "/api/worlds?owner=bad", &[]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["data"]["errors"][0]["keyword"], "pattern");
+        let (status, _, body) = send(
+            &app,
+            Method::GET,
+            "/api/map/places?creator_address=nope",
+            &[],
+        )
+        .await;
+        assert_eq!(
+            (status, body["data"]["errors"][0]["instancePath"].clone()),
+            (StatusCode::BAD_REQUEST, json!("/creator_address"))
+        );
+
+        let (status, headers, body) =
+            send(&app, Method::GET, "/api/events?foo=bar&limit=1", &[]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "Invalid data was sent to the server");
+        assert_eq!(
+            body["data"],
+            json!({
+                "errors": [{
+                    "instancePath": "",
+                    "schemaPath": "#/additionalProperties",
+                    "keyword": "additionalProperties",
+                    "params": {"additionalProperty": "foo"},
+                    "message": "must NOT have additional properties"
+                }],
+                "messages": ["must NOT have additional properties {\"additionalProperty\":\"foo\"}"],
+                "body": {"foo": "bar", "limit": "1", "places_ids": []}
+            })
+        );
+        assert_eq!(headers["access-control-allow-origin"], "*");
+        let (status, _, body) = send(&app, Method::GET, "/api/events/not-a-uuid", &[]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["data"]["body"], json!({"event_id": "not-a-uuid"}));
+        let (status, _, body) = send(&app, Method::GET, "/api/events?only_attendee=", &[]).await;
+        assert_eq!(
+            (status, body["data"]["errors"][0]["keyword"].clone()),
+            (StatusCode::BAD_REQUEST, json!("enum"))
+        );
+        let (status, _, body) =
+            send(&app, Method::GET, "/api/events?only_attendee=true", &[]).await;
+        assert_eq!(
+            (status, body["error"].clone()),
+            (
+                StatusCode::UNAUTHORIZED,
+                json!("only_attendee filter requieres autentication")
+            )
+        );
+        let (status, _, body) =
+            send(&app, Method::GET, "/api/events?positions=0,0&limit=2", &[]).await;
+        assert_eq!(
+            (status, body["data"]["messages"][0].clone()),
+            (
+                StatusCode::BAD_REQUEST,
+                json!("positions must be array {\"type\":\"array\"}")
+            )
+        );
+    }
+
+    /// The events `adminBearer` middleware (`adminBearer.ts:18-64`): fixtures
+    /// `events.get_events.bearer_wrong`, `.bearer_unconfigured`,
+    /// `events.get_event.bearer_non_bearer_scheme_is_anonymous`; the places
+    /// bearer routes: `places.put_featured.no_bearer`, `.wrong_bearer`,
+    /// `.invalid_uuid_wrong_bearer`, `places.put_destinations_ranking.*`; the
+    /// wkc wallet routes: `places.put_rating.no_auth`, `.admin_bearer_refused`.
+    #[tokio::test]
+    async fn auth_refusals_follow_upstream_statuses_and_messages() {
+        let app = router(offline_state());
+        let (status, _, body) = send(
+            &app,
+            Method::GET,
+            "/api/events",
+            &[("authorization", "Bearer wrong")],
+        )
+        .await;
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"ok": false, "error": events::handlers::ADMIN_TOKEN_UNCONFIGURED, "code": "service_unavailable"})
+            )
+        );
+        let configured = Arc::new(ExploreState::new(
+            offline_pool(),
             Settings {
-                user_writes_enabled: true,
+                events_admin_token: Some("events-admin".into()),
+                places_admin_token: Some("places-admin".into()),
+                data_team_token: Some("data-team".into()),
+                // the write switches answer before the credentials; open them
                 operator_writes_enabled: true,
+                user_writes_enabled: true,
                 ..Settings::for_tests()
             },
             None,
-        );
-        let lab = StampLab::fresh();
-        scoped(lab.stamps.clone(), async {
-            assert!(state.user_writes().is_ok());
-            assert!(state.operator_writes().is_ok());
-            lab.write_aged(Stamp::Drill, 8 * DAY + DAY / 2);
-            let held = |r: Result<(), ApiError>| match r {
-                Err(ApiError::WritesDisabled(m)) => m.into_owned(),
-                other => panic!("{other:?}"),
-            };
+        ));
+        let app = router(configured);
+        for uri in [
+            "/api/events",
+            "/api/events/3ca25728-5b41-48f6-8e24-5cb0e3f2bb5d",
+        ] {
+            let (status, _, body) =
+                send(&app, Method::GET, uri, &[("authorization", "Bearer wrong")]).await;
             assert_eq!(
-                held(state.user_writes()),
-                "explore writes are held on this node: the last passing restore drill (drill.json) is 8 d 12 h old, past WRITES_DRILL_MAX_AGE_DAYS=8"
+                (status, body),
+                (
+                    StatusCode::UNAUTHORIZED,
+                    json!({"ok": false, "error": "Unauthorized", "code": "unauthorized"})
+                ),
+                "{uri}"
             );
-            assert!(
-                held(state.operator_writes()).starts_with("operator writes are held on this node: ")
-            );
-            let res = axum::response::IntoResponse::into_response(state.user_writes().unwrap_err());
-            assert_eq!(res.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(res.headers()[axum::http::header::RETRY_AFTER], "3600");
-        })
+        }
+        let (status, _, _) = send(
+            &app,
+            Method::GET,
+            "/api/events/not-a-uuid",
+            &[("authorization", "Bearer wrong")],
+        )
         .await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "the bearer middleware runs before the params"
+        );
+        let (status, _, body) = send(
+            &app,
+            Method::GET,
+            "/api/events/not-a-uuid",
+            &[("authorization", "Token abc")],
+        )
+        .await;
+        assert_eq!(
+            (status, body["code"].clone()),
+            (StatusCode::BAD_REQUEST, json!("bad_request")),
+            "another scheme is anonymous"
+        );
+
+        let place = "/api/places/3ca25728-5b41-48f6-8e24-5cb0e3f2bb5d";
+        let world = "/api/worlds/metadynelabs.dcl.eth";
+        let (ranking, rating, highlight, disable, entries) = (
+            Some(json!({"ranking": 1})),
+            Some(json!({"content_rating": "E"})),
+            Some(json!({"highlighted": true})),
+            Some(json!({"disabled": true})),
+            Some(json!({"entries": []})),
+        );
+        let refusals = [
+            (
+                format!("{place}/featured"),
+                Method::PUT,
+                None,
+                None,
+                401,
+                "Missing Authorization",
+            ),
+            (
+                format!("{place}/featured"),
+                Method::DELETE,
+                None,
+                None,
+                401,
+                "Missing Authorization",
+            ),
+            (
+                format!("{place}/featured"),
+                Method::PUT,
+                Some("Bearer wrong"),
+                None,
+                403,
+                "Invalid Bearer Token",
+            ),
+            (
+                "/api/places/not-a-uuid/featured".to_string(),
+                Method::PUT,
+                Some("Bearer wrong"),
+                None,
+                403,
+                "Invalid Bearer Token",
+            ),
+            (
+                format!("{place}/featured"),
+                Method::PUT,
+                Some("Bearer data-team"),
+                None,
+                403,
+                "Invalid Bearer Token",
+            ),
+            (
+                format!("{place}/featured"),
+                Method::PUT,
+                Some("Basic abc"),
+                None,
+                400,
+                "Invalid Authorization",
+            ),
+            (
+                format!("{place}/ranking-exclusion"),
+                Method::PUT,
+                None,
+                None,
+                401,
+                "Missing Authorization",
+            ),
+            (
+                format!("{world}/featured"),
+                Method::PUT,
+                Some("Bearer wrong"),
+                None,
+                403,
+                "Invalid Bearer Token",
+            ),
+            (
+                format!("{world}/ranking-exclusion"),
+                Method::PUT,
+                None,
+                None,
+                401,
+                "Missing Authorization",
+            ),
+            (
+                format!("{place}/ranking"),
+                Method::PUT,
+                None,
+                ranking.clone(),
+                401,
+                "Missing Authorization",
+            ),
+            (
+                format!("{place}/ranking"),
+                Method::PUT,
+                Some("Bearer wrong"),
+                ranking.clone(),
+                403,
+                "Invalid Bearer Token",
+            ),
+            (
+                format!("{world}/ranking"),
+                Method::PUT,
+                None,
+                ranking.clone(),
+                401,
+                "Missing Authorization",
+            ),
+            (
+                "/api/destinations/ranking".to_string(),
+                Method::PUT,
+                None,
+                entries.clone(),
+                401,
+                "Missing Authorization",
+            ),
+            (
+                "/api/destinations/ranking".to_string(),
+                Method::PUT,
+                Some("Bearer wrong"),
+                entries.clone(),
+                403,
+                "Invalid Bearer Token",
+            ),
+            (
+                format!("{place}/rating"),
+                Method::PUT,
+                None,
+                rating.clone(),
+                400,
+                "Invalid Auth Chain",
+            ),
+            (
+                format!("{place}/rating"),
+                Method::PUT,
+                Some("Bearer places-admin"),
+                rating.clone(),
+                400,
+                "Invalid Auth Chain",
+            ),
+            (
+                format!("{place}/highlight"),
+                Method::PUT,
+                None,
+                highlight.clone(),
+                400,
+                "Invalid Auth Chain",
+            ),
+            (
+                format!("{place}/highlight"),
+                Method::PUT,
+                Some("Bearer places-admin"),
+                highlight.clone(),
+                400,
+                "Invalid Auth Chain",
+            ),
+            (
+                format!("{place}/disable"),
+                Method::PUT,
+                None,
+                disable.clone(),
+                400,
+                "Invalid Auth Chain",
+            ),
+            (
+                format!("{world}/rating"),
+                Method::PUT,
+                None,
+                rating.clone(),
+                400,
+                "Invalid Auth Chain",
+            ),
+            (
+                format!("{world}/highlight"),
+                Method::PUT,
+                None,
+                highlight.clone(),
+                400,
+                "Invalid Auth Chain",
+            ),
+            (
+                "/api/events/attending".to_string(),
+                Method::GET,
+                None,
+                None,
+                401,
+                "Unauthorized",
+            ),
+            (
+                "/api/events/attending".to_string(),
+                Method::GET,
+                Some("Bearer events-admin"),
+                None,
+                401,
+                "Unauthorized",
+            ),
+        ];
+        for (uri, method, auth, body, status, message) in refusals {
+            use axum::body::Body;
+            use tower::ServiceExt;
+            let mut req = axum::http::Request::builder()
+                .method(method.clone())
+                .uri(&uri);
+            if let Some(auth) = auth {
+                req = req.header("authorization", auth);
+            }
+            let req = match &body {
+                Some(b) => req
+                    .header("content-type", "application/json")
+                    .body(Body::from(b.to_string()))
+                    .unwrap(),
+                None => req.body(Body::empty()).unwrap(),
+            };
+            let resp = app.clone().oneshot(req).await.unwrap();
+            let got = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: serde_json::Value =
+                serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+            assert_eq!(
+                (got.as_u16(), body["error"].clone(), body["code"].clone()),
+                (
+                    status,
+                    json!(message),
+                    json!(crate::shared::errors::code_for_status(status))
+                ),
+                "{method} {uri} {auth:?}: {body}"
+            );
+        }
     }
+
+    /// A batch read without a JSON body (no
+    /// content-type, malformed JSON) answers upstream's "not an array" 400
+    /// envelope, not the framework's text rejection; an undecodable social
+    /// card query answers the fallback card.
+    #[tokio::test]
+    async fn extractor_rejections_keep_the_upstream_envelope() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+        let app = router(offline_state());
+        for uri in ["/api/places", "/api/places/status"] {
+            for (content_type, body) in [
+                (None, ""),
+                (Some("text/plain"), "[\"a\"]"),
+                (Some("application/json"), "{not json"),
+                (Some("application/json"), "{\"ids\": []}"),
+            ] {
+                let mut req = axum::http::Request::builder().method(Method::POST).uri(uri);
+                if let Some(ct) = content_type {
+                    req = req.header("content-type", ct);
+                }
+                let resp = app
+                    .clone()
+                    .oneshot(req.body(Body::from(body)).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::BAD_REQUEST,
+                    "{uri} {content_type:?} {body}"
+                );
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    json["error"], "Invalid request body. Expected an array of place IDs.",
+                    "{uri} {content_type:?} {body}: {json}"
+                );
+            }
+        }
+        let (status, headers, _) =
+            send(&app, Method::GET, "/places/place?position=%zz&id=%", &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            headers["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/html"),
+            "{headers:?}"
+        );
+    }
+
+    /// Captures `places.cors.allowed_origin`, `.other_origin`, `.get_other_origin`,
+    /// `.social_origin`, `events.cors.*`.
+    #[tokio::test]
+    async fn cors_follows_the_upstream_allow_lists() {
+        let app = router(offline_state());
+        let preflight = [
+            ("origin", "https://decentraland.org"),
+            ("access-control-request-method", "GET"),
+            ("access-control-request-headers", "x-identity-auth-chain-0"),
+        ];
+        for uri in ["/api/places", "/api/events"] {
+            let (status, h, _) = send(&app, Method::OPTIONS, uri, &preflight).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{uri}");
+            assert_eq!(h["access-control-allow-origin"], "https://decentraland.org");
+            assert_eq!(
+                h["access-control-allow-methods"],
+                "GET,HEAD,PUT,PATCH,POST,DELETE"
+            );
+            assert_eq!(h["access-control-allow-headers"], "*");
+            assert_eq!(h["vary"], "Origin");
+            assert!(h.get("access-control-allow-credentials").is_none());
+            let (status, h, _) = send(
+                &app,
+                Method::OPTIONS,
+                uri,
+                &[
+                    ("origin", "https://example.com"),
+                    ("access-control-request-method", "GET"),
+                ],
+            )
+            .await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+            assert!(
+                h.get("access-control-allow-origin").is_none(),
+                "{uri}: {h:?}"
+            );
+            assert_eq!(
+                h["access-control-allow-methods"],
+                "GET,HEAD,PUT,PATCH,POST,DELETE"
+            );
+        }
+        let (_, h, _) = send(
+            &app,
+            Method::GET,
+            "/api/events/categories",
+            &[("origin", "https://example.com")],
+        )
+        .await;
+        assert_eq!(h["access-control-allow-origin"], "*");
+        assert_eq!(h["vary"], "Origin");
+        let (_, h, _) = send(&app, Method::GET, "/api/events/categories", &[]).await;
+        assert_eq!(
+            h["access-control-allow-origin"], "*",
+            "the public reads carry * without an Origin"
+        );
+        let (_, h, _) = send(
+            &app,
+            Method::GET,
+            "/api/events?limit=1",
+            &[("origin", "https://decentraland.org")],
+        )
+        .await;
+        assert_eq!(h["access-control-allow-origin"], "*");
+        let (_, h, _) = send(
+            &app,
+            Method::GET,
+            "/api/schedules/nope",
+            &[("origin", "https://example.com")],
+        )
+        .await;
+        assert!(h.get("access-control-allow-origin").is_none());
+        let (_, h, _) = send(
+            &app,
+            Method::GET,
+            "/api/schedules/nope",
+            &[("origin", "https://mvfw.org")],
+        )
+        .await;
+        assert_eq!(h["access-control-allow-origin"], "https://mvfw.org");
+        // the places reads echo listed origins only (the lookup fails offline; the headers are set anyway)
+        let (_, h, _) = send(
+            &app,
+            Method::GET,
+            "/api/places/not-a-uuid",
+            &[("origin", "https://example.com")],
+        )
+        .await;
+        assert!(h.get("access-control-allow-origin").is_none());
+        assert_eq!(h["vary"], "Origin");
+        let (_, h, _) = send(
+            &app,
+            Method::GET,
+            "/api/places/not-a-uuid",
+            &[("origin", "https://play.decentraland.zone")],
+        )
+        .await;
+        assert_eq!(
+            h["access-control-allow-origin"],
+            "https://play.decentraland.zone"
+        );
+        assert_eq!(
+            h["access-control-expose-headers"],
+            "ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma,X-Population-State"
+        );
+        let (_, h, _) = send(
+            &app,
+            Method::GET,
+            "/api/places/not-a-uuid",
+            &[("origin", "https://foo.pages.dev")],
+        )
+        .await;
+        assert_eq!(
+            h["access-control-allow-origin"], "https://foo.pages.dev",
+            "the place router's broader list"
+        );
+        let (_, h, _) = send(
+            &app,
+            Method::GET,
+            "/api/categories",
+            &[("origin", "https://foo.pages.dev")],
+        )
+        .await;
+        assert!(
+            h.get("access-control-allow-origin").is_none(),
+            "categories meet the app list only"
+        );
+        // the social cards: no CORS; the dcl-one-only paths: the shared reflecting CORS
+        let (_, h, _) = send(
+            &app,
+            Method::GET,
+            "/places/place?position=0,0",
+            &[("origin", "https://decentraland.org")],
+        )
+        .await;
+        assert!(h.get("access-control-allow-origin").is_none() && h.get("vary").is_none());
+        let (_, h, _) = send(
+            &app,
+            Method::GET,
+            "/v1/categories",
+            &[("origin", "https://example.com")],
+        )
+        .await;
+        assert_eq!(h["access-control-allow-origin"], "https://example.com");
+    }
+
+    /// Each explore switch alone decides its writes; off answers the 503
+    /// with the switch's message and a `Retry-After`.
+    #[tokio::test]
+    async fn the_explore_switches_alone_decide_their_writes() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nowhere")
+            .unwrap();
+        let state = |on: bool| {
+            ExploreState::new(
+                pool.clone(),
+                Settings {
+                    user_writes_enabled: on,
+                    operator_writes_enabled: on,
+                    ..Settings::for_tests()
+                },
+                None,
+            )
+        };
+        let on = state(true);
+        assert!(on.user_writes().is_ok());
+        assert!(on.operator_writes().is_ok());
+        let off = state(false);
+        let refused = |r: Result<(), ApiError>| match r {
+            Err(ApiError::WritesDisabled(m)) => m.into_owned(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(refused(off.user_writes()), USER_WRITES_DISABLED);
+        assert_eq!(refused(off.operator_writes()), OPERATOR_WRITES_DISABLED);
+        let res = axum::response::IntoResponse::into_response(off.user_writes().unwrap_err());
+        assert_eq!(res.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(res.headers()[axum::http::header::RETRY_AFTER], "3600");
+    }
+}
+
+/// Production routes stay on `shared::routing` (see `shared::routing::guard`).
+#[cfg(test)]
+#[test]
+fn production_routes_use_shared_routing() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let found = crate::shared::routing::guard::direct_axum_routes(&src);
+    assert!(
+        found.is_empty(),
+        "use crate::shared::routing instead of axum's method routers at {found:?}"
+    );
 }

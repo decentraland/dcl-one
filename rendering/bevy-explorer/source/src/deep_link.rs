@@ -3,13 +3,22 @@
 //! launcher does (docs/guidelines/running.md, "Test commands").
 //!
 //! No running client receives a place link today. A link reaches a client as its `--deep-link`
-//! at launch (main.rs), where `realm`, `position` and `dclenv` become launch options. The only
-//! link a running client reads is the sign-in one, from the launcher's bridge file
+//! at launch (main.rs), where `realm`, `position`, `dclenv`, `gateway` and `referrer` become launch
+//! options.
+//! The only link a running client reads is the sign-in one, from the launcher's bridge file
 //! (`platform::deeplink::await_signin`, which leaves any other link there); where the client is
 //! the scheme handler, the OS starts a new client for a place link. So there is no hand-over to
 //! exercise: the command parses the link as the launch does
 //! (`platform::deeplink::parse_place_link`) and sends the player where its launch options would
 //! have, through the same teleport the HUD and scenes use. Sign-in links are not handled.
+//!
+//! One thing a launch does that the command cannot: ask. A launch whose realm is not
+//! Decentraland's or the deployment's own stops on the HUD's launch gate before the engine enters
+//! it (`DecentralandArguments::realm_awaits_consent`). A running client has no such question for a
+//! link yet (the permission prompt belongs to a scene), so the command refuses that realm rather
+//! than enter it unasked. The rule is the launch's static one (`common::trusted_realm`): a
+//! catalyst other than the deployment's own, which a launch finds in the server list, is refused
+//! here too.
 //!
 //! The web has no `decentraland://` links: a page's entry url carries `realm` and `position`
 //! itself, so there the command does not exist (`/teleport x y realm` goes the same way).
@@ -62,10 +71,32 @@ mod place {
     /// A place link's destination, checked as the launch checks it: the link must be a
     /// `decentraland://` one, its `dclenv` known, its `position` a parcel. The base domain is
     /// fixed once the client starts (`common::base_domain`), so a `dclenv` other than the running
-    /// one cannot be applied and is refused rather than dropped. A link that names neither realm
-    /// nor position has nowhere to send the player, which a test that mistyped a key should hear.
+    /// one cannot be applied and is refused rather than dropped; so is a `gateway` other than the
+    /// running one. A link that names neither realm nor position has nowhere to send the player,
+    /// which a test that mistyped a key should hear.
     pub fn destination(link: &str, base_domain: &str) -> Result<Destination, String> {
+        destination_on(link, base_domain, common::base_domain::gateway())
+    }
+
+    fn destination_on(
+        link: &str,
+        base_domain: &str,
+        gateway: Option<&str>,
+    ) -> Result<Destination, String> {
         let place = platform::deeplink::parse_place_link(link).map_err(|e| e.to_string())?;
+        if let Some(raw) = &place.gateway {
+            // a link may name only the latched gateway
+            let link_gateway = common::gateway::Gateway::parse(raw)
+                .map_err(|e| format!("the link's gateway `{raw}`: {e}"))?;
+            if Some(link_gateway.prefix()) != gateway {
+                return Err(format!(
+                    "the link is for gateway {}, but this client runs {} (fixed when the client \
+                     starts)",
+                    link_gateway.prefix(),
+                    gateway.map_or("without one".to_owned(), |g| format!("through {g}"))
+                ));
+            }
+        }
         if let Some(link_domain) = &place.base_domain {
             if link_domain != base_domain {
                 return Err(format!(
@@ -90,6 +121,21 @@ mod place {
         Ok(Destination { realm, parcel })
     }
 
+    /// A link's realm a running client may enter: one the launch would have entered without
+    /// asking (`trusted`). Any other is refused, by name, since nothing here can ask.
+    fn refuse_unasked_realm(
+        destination: &Destination,
+        trusted: impl Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        match destination.realm.as_deref() {
+            Some(realm) if !trusted(realm) => Err(format!(
+                "the realm {realm} is not Decentraland's or this deployment's own: a launch asks \
+                 before entering it, and a link cannot ask in a running client"
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Apply a `decentraland://` place link to this client as a launch with it would: `realm`
     /// changes realm, `position` is the parcel to land on (in that realm when both are given),
     /// and `dclenv` must be the base domain this client runs against. Answers once the realm is
@@ -109,19 +155,24 @@ mod place {
         let Some(Ok(command)) = input.take() else {
             return;
         };
-        let destination = match destination(&command.url, common::base_domain::get()) {
-            Ok(destination) => destination,
-            Err(e) => {
-                input.reply_failed(e);
-                return;
-            }
-        };
-        // the teleport the HUD and scenes use: with a realm it is a realm change (a full
-        // reconnect) landing on the parcel, or on the realm's own spawn without one
+        let destination =
+            match destination(&command.url, common::base_domain::get()).and_then(|destination| {
+                refuse_unasked_realm(&destination, common::trusted_realm::is_trusted_for_session)
+                    .map(|()| destination)
+            }) {
+                Ok(destination) => destination,
+                Err(e) => {
+                    input.reply_failed(e);
+                    return;
+                }
+            };
+        // the teleport scenes use, sent by the engine itself: with a realm it is a realm change (a
+        // full reconnect) landing on the parcel, or on the realm's own spawn without one
         let (response, rx) = RpcResultSender::channel();
         commands.send_event(RpcCallEvent::engine(RpcCall::TeleportPlayer {
             to: destination.parcel,
             realm: destination.realm.clone(),
+            spawn_point: None,
             response,
         }));
         let applied = destination.applied().to_string();
@@ -207,6 +258,39 @@ mod place {
             // the parse's own refusal passes through
             let unknown = destination("decentraland://open?dclenv=prod", ORG).unwrap_err();
             assert!(unknown.contains("prod"), "{unknown}");
+        }
+
+        #[test]
+        fn the_gateway_must_be_the_one_running() {
+            let link = "decentraland://open?position=1,2&gateway=https://gateway.decentraland.org/";
+            let running = Some("https://gateway.decentraland.org");
+            assert!(destination_on(link, ORG, running).is_ok());
+            let without = destination_on(link, ORG, None).unwrap_err();
+            assert!(without.contains("without one"), "{without}");
+            let other =
+                destination_on(link, ORG, Some("https://gateway.decentraland.zone")).unwrap_err();
+            assert!(other.contains("gateway.decentraland.zone"), "{other}");
+            // a client launched with --gateway accepts a link naming that same gateway
+            assert!(destination_on(
+                "decentraland://open?position=1,2&gateway=https://gateway.example.test",
+                ORG,
+                Some("https://gateway.example.test"),
+            )
+            .is_ok());
+        }
+
+        #[test]
+        fn a_realm_the_launch_would_ask_about_is_refused() {
+            let trusted = |realm: &str| realm != "https://realm.example";
+            let link = |query: &str| destination(&format!("decentraland://open?{query}"), ORG);
+            let refused =
+                refuse_unasked_realm(&link("realm=https%3A%2F%2Frealm.example").unwrap(), trusted)
+                    .unwrap_err();
+            assert!(refused.contains("https://realm.example"), "{refused}");
+            assert!(refused.contains("cannot ask"), "{refused}");
+            // a realm the launch enters unasked, and a link with no realm at all
+            assert!(refuse_unasked_realm(&link("realm=boedo.dcl.eth").unwrap(), trusted).is_ok());
+            assert!(refuse_unasked_realm(&link("position=1,2").unwrap(), trusted).is_ok());
         }
 
         #[test]

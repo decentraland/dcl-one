@@ -1,45 +1,72 @@
-//! Empty-parcel terrain. Step targets are resolved in `ScenePointers`; this eases them, feeds the
-//! eased values to the ground and grass vertex shader, and builds the player's ground collider from
-//! the same values so what you see is what you stand on.
+//! Empty-parcel terrain. Step targets are resolved in `ScenePointers`; this feeds them to the
+//! shaders that stand on the terrain (the ground and the grass), and builds the player's ground
+//! collider from the same values so what you see is what you stand on. Heights take their value in
+//! the frame they resolve, also for the pointer batches that keep arriving after the loading
+//! screen lifts.
 
+use crate::landscape_textures::{ground_shader_defs, rebind_on_replace, LandscapeTextures};
 use bevy::{
     asset::{embedded_asset, embedded_path, weak_handle, RenderAssetUsages},
-    pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin},
+    pbr::{
+        ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+        MaterialPlugin,
+    },
     prelude::*,
     render::{
         extract_resource::{ExtractResource, ExtractResourcePlugin},
-        mesh::{Indices, PrimitiveTopology},
+        mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology},
+        primitives::Aabb,
         render_asset::RenderAssets,
         render_resource::{
-            AsBindGroup, Extent3d, Origin3d, ShaderRef, TexelCopyBufferLayout,
-            TexelCopyTextureInfo, TextureAspect, TextureDimension, TextureFormat,
+            AsBindGroup, Extent3d, Origin3d, RenderPipelineDescriptor, ShaderRef,
+            SpecializedMeshPipelineError, TexelCopyBufferLayout, TexelCopyTextureInfo,
+            TextureAspect, TextureDimension, TextureFormat,
         },
         renderer::RenderQueue,
         texture::GpuImage,
         Render, RenderApp, RenderSet,
     },
+    transform::TransformSystem,
 };
 use common::{
-    sets::PostUpdateSets,
-    structs::{CurrentRealm, EngineMovementControl, PrimaryUser},
+    sets::{PostUpdateSets, SetupSets},
+    structs::{
+        CurrentRealm, EngineMovementControl, LandscapeDistance, PrimaryUser, GROUND_RENDERLAYER,
+    },
     terrain::{
-        height, texel_value, uv_size, PlayerTerrainHeight, TerrainChange, TerrainTargets,
-        MAX_STEPS, ZERO,
+        height, texel_value, uv_size, Occupancy, TerrainChange, TerrainTargets, MAX_STEPS, ZERO,
     },
 };
 use dcl_component::SceneEntityId;
-use ipfs::{ipfs_path::IpfsPath, EntityDefinition};
+use ipfs::EntityDefinition;
 use scene_runner::{
-    initialize_scene::{PointerResult, ScenePointers},
+    initialize_scene::ScenePointers,
     update_world::mesh_collider::{ColliderId, GlobalGroundCollider, SceneColliderData},
     vec3_to_parcel,
 };
 
+/// How the ground takes the light: matte and unfogged. The grass is lit with the same values,
+/// so it reads as the ground it grows on.
+pub(crate) fn ground_surface() -> StandardMaterial {
+    StandardMaterial {
+        perceptual_roughness: 1.0,
+        metallic: 0.0,
+        fog_enabled: false,
+        ..Default::default()
+    }
+}
+
 pub(crate) const TERRAIN_TEXTURE: Handle<Image> =
     weak_handle!("540a82e9-5602-4123-9dc7-3d76e0aec0e5");
 
-/// Eased change of a parcel's step value per second. One step is 1.8 m of height.
-const EASE_STEPS_PER_SECOND: f32 = 1.0;
+pub(crate) const GROUND_MESH: Handle<Mesh> = weak_handle!("e2002cd1-4a0b-4944-ad26-97d64d72e5f9");
+pub(crate) const GROUND_MATERIAL_FLAT_COLOR: Handle<TerrainFlatMaterial> =
+    weak_handle!("3e91f222-a374-4f7f-ba1a-4a239c9734ae");
+/// The ground's visual offset below the terrain height.
+pub(crate) const GROUND_Y: f32 = -0.05;
+// terrain rises at most 8 steps of 1.8 m plus ~4.4 m of noise
+pub(crate) const GROUND_MIN_Y: f32 = -5.0;
+pub(crate) const GROUND_MAX_Y: f32 = 25.0;
 /// Side of the player's collider patch in metres, at 1 m spacing.
 const COLLIDER_SIZE: i32 = 64;
 /// The collider patch recentres on this grid (metres).
@@ -52,30 +79,29 @@ pub(crate) struct TerrainPlugin;
 
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "terrain_vertex.wgsl");
-        embedded_asset!(app, "terrain_params.wgsl");
-        embedded_asset!(app, "terrain_flat.wgsl");
-        embedded_asset!(app, "coast_profile.wgsl");
+        embed_shaders(app);
+        add_surface_systems(app);
 
-        app.init_resource::<TerrainSurface>()
-            .init_resource::<PlayerTerrainHeight>()
-            .init_resource::<TerrainTextureWrites>()
+        app.init_resource::<TerrainTextureWrites>()
             .add_plugins(ExtractResourcePlugin::<TerrainTextureWrites>::default())
             .add_plugins(MaterialPlugin::<TerrainFlatMaterial>::default())
-            .add_systems(Startup, setup)
+            .add_systems(Startup, (setup, add_ground_assets.in_set(SetupSets::Main)))
             .add_systems(
                 PostUpdate,
                 (
-                    (sync, ease, (update_texture, player_height))
-                        .chain()
+                    update_texture
+                        .after(sync)
                         .in_set(TerrainSet)
                         .before(PostUpdateSets::ColliderUpdate),
+                    update_ground_params.after(TerrainSet),
                     update_collider.in_set(PostUpdateSets::ColliderUpdate),
-                    floor_player
-                        .after(PostUpdateSets::PlayerUpdate)
-                        .before(PostUpdateSets::CameraUpdate),
+                    show_ground.after(TerrainSet).before(follow_player),
+                    follow_player.before(TransformSystem::TransformPropagate),
                 ),
             );
+        add_player_floor(app);
+        // the flat ground binds the landscape textures
+        rebind_on_replace::<TerrainFlatMaterial>(app);
 
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(
@@ -86,6 +112,27 @@ impl Plugin for TerrainPlugin {
             );
         }
     }
+}
+
+/// The surface following `ScenePointers`, which the plugin builds on. Registered on its own so
+/// tests elsewhere can run it without the ground, its material or the collider.
+pub(crate) fn add_surface_systems(app: &mut App) {
+    app.init_resource::<TerrainSurface>()
+        .init_resource::<LandscapeDistance>()
+        .add_systems(
+            PostUpdate,
+            sync.in_set(TerrainSet)
+                .before(PostUpdateSets::ColliderUpdate),
+        );
+}
+
+pub(crate) fn embed_shaders(app: &mut App) {
+    embedded_asset!(app, "terrain_vertex.wgsl");
+    embedded_asset!(app, "terrain_params.wgsl");
+    embedded_asset!(app, "terrain_height.wgsl");
+    embedded_asset!(app, "terrain_flat.wgsl");
+    embedded_asset!(app, "coast_profile.wgsl");
+    embedded_asset!(app, "landscape_ground.wgsl");
 }
 
 pub(crate) fn terrain_vertex_shader() -> ShaderRef {
@@ -99,8 +146,10 @@ pub(crate) fn terrain_vertex_shader() -> ShaderRef {
 }
 
 mod decl {
-    // temporary for ShaderType macro, remove in future
-    #![allow(dead_code)]
+    #![expect(
+        dead_code,
+        reason = "the ShaderType derive emits a never-called check fn per field"
+    )]
 
     use bevy::{
         math::{IVec2, Vec2, Vec4},
@@ -113,35 +162,38 @@ mod decl {
         pub size: IVec2,
         pub max_steps: f32,
         pub uv_size: f32,
-        /// ground and grass resolution follows parcel grass lod around this parcel (x, unity z)
+        /// the ground's grids are finer around this parcel (x, unity z)
         pub player_parcel: IVec2,
         /// the player's position within that parcel, 0 to 1 (x, unity z)
         pub player_offset: Vec2,
         /// coast bounds in unity x/z metres (min x, min z, max x, max z); the ground ends at the
         /// cliffs
         pub coast: Vec4,
-    }
-
-    /// Coast bounds that no point is beyond.
-    pub const NO_COAST: Vec4 = Vec4::new(-1.0e7, -1.0e7, 1.0e7, 1.0e7);
-
-    impl Default for TerrainParams {
-        fn default() -> Self {
-            Self {
-                min: IVec2::ZERO,
-                size: IVec2::ZERO,
-                max_steps: 0.0,
-                uv_size: 0.0,
-                player_parcel: IVec2::ZERO,
-                player_offset: Vec2::ZERO,
-                coast: NO_COAST,
-            }
-        }
+        /// hills are displaced out to this many metres from the player (`hill_reach`)
+        pub hill_reach: f32,
     }
 }
 pub use decl::*;
 
-/// Flat ground colour (used when parcel grass is off), displaced like the grass.
+/// Coast bounds that no point is beyond.
+pub const NO_COAST: Vec4 = Vec4::new(-1.0e7, -1.0e7, 1.0e7, 1.0e7);
+
+impl Default for TerrainParams {
+    fn default() -> Self {
+        Self {
+            min: IVec2::ZERO,
+            size: IVec2::ZERO,
+            max_steps: 0.0,
+            uv_size: 0.0,
+            player_parcel: IVec2::ZERO,
+            player_offset: Vec2::ZERO,
+            coast: NO_COAST,
+            hill_reach: hill_reach(LandscapeDistance::default().0),
+        }
+    }
+}
+
+/// The ground, textured from the splat and displaced by the terrain.
 pub type TerrainFlatMaterial = ExtendedMaterial<TerrainExtension>;
 
 #[derive(Asset, AsBindGroup, TypePath, Clone)]
@@ -150,13 +202,17 @@ pub struct TerrainExtension {
     pub terrain_steps: Handle<Image>,
     #[uniform(101)]
     pub terrain: TerrainParams,
+    #[texture(102, dimension = "2d_array")]
+    #[sampler(103)]
+    pub ground_textures: Handle<Image>,
 }
 
-impl Default for TerrainExtension {
-    fn default() -> Self {
+impl TerrainExtension {
+    pub(crate) fn new(textures: &LandscapeTextures) -> Self {
         Self {
             terrain_steps: TERRAIN_TEXTURE,
             terrain: TerrainParams::default(),
+            ground_textures: textures.ground.clone(),
         }
     }
 }
@@ -185,6 +241,18 @@ impl MaterialExtension for TerrainExtension {
     fn prepass_fragment_shader() -> ShaderRef {
         Self::fragment_shader()
     }
+
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.extend(ground_shader_defs());
+        }
+        Ok(())
+    }
 }
 
 /// What changed in the surface this frame.
@@ -194,30 +262,27 @@ pub struct SurfaceChanges {
     pub relayout: bool,
     /// Shader parameters (bounds, step count) changed.
     pub params: bool,
+    /// The step count changed, which scales every height.
+    pub max_steps: bool,
     /// Only the player's position within its parcel changed, which the shader's detail morph uses.
     pub player: bool,
-    /// Parcels whose eased value changed.
-    pub eased: Option<(IVec2, IVec2)>,
-    /// Parcels whose target changed.
+    /// Parcels whose step value changed.
     pub targets: Option<(IVec2, IVec2)>,
 }
 
-/// Eased per-parcel step values over the terrain bounds.
+/// Per-parcel step values over the terrain bounds.
 #[derive(Resource)]
 pub struct TerrainSurface {
     epoch: Option<u64>,
     enabled: bool,
     bounds: Option<(IVec2, IVec2)>,
     target: Vec<i8>,
-    eased: Vec<f32>,
-    active: Vec<usize>,
-    is_active: Vec<bool>,
-    max_steps_target: f32,
     max_steps: f32,
     uv_size: f32,
     player_parcel: IVec2,
     player_offset: Vec2,
     coast: Vec4,
+    hill_reach: f32,
     changes: SurfaceChanges,
 }
 
@@ -228,15 +293,12 @@ impl Default for TerrainSurface {
             enabled: true,
             bounds: None,
             target: Vec::new(),
-            eased: Vec::new(),
-            active: Vec::new(),
-            is_active: Vec::new(),
-            max_steps_target: f32::from(MAX_STEPS),
             max_steps: f32::from(MAX_STEPS),
             uv_size: 1.0,
             player_parcel: IVec2::ZERO,
             player_offset: Vec2::ZERO,
             coast: NO_COAST,
+            hill_reach: TerrainParams::default().hill_reach,
             changes: SurfaceChanges::default(),
         }
     }
@@ -252,6 +314,15 @@ fn union(rect: Option<(IVec2, IVec2)>, min: IVec2, max: IVec2) -> Option<(IVec2,
 impl TerrainSurface {
     pub fn changes(&self) -> &SurfaceChanges {
         &self.changes
+    }
+
+    /// Displace the hills out to `hill_reach(distance)`.
+    pub fn set_landscape_distance(&mut self, distance: f32) {
+        let reach = hill_reach(distance);
+        if reach != self.hill_reach {
+            self.hill_reach = reach;
+            self.changes.params = true;
+        }
     }
 
     /// Coast bounds in unity x/z metres (min x, min z, max x, max z), if there is a coast.
@@ -282,6 +353,7 @@ impl TerrainSurface {
                 player_parcel: self.player_parcel,
                 player_offset: self.player_offset,
                 coast: self.coast,
+                hill_reach: self.hill_reach,
             },
             None => TerrainParams {
                 min: IVec2::ZERO,
@@ -291,25 +363,22 @@ impl TerrainSurface {
                 player_parcel: self.player_parcel,
                 player_offset: self.player_offset,
                 coast: self.coast,
+                hill_reach: self.hill_reach,
             },
         }
     }
 
     fn texel(&self, parcel: IVec2) -> f32 {
-        self.index(parcel)
-            .map_or(0.0, |index| texel_value(self.eased[index], self.max_steps))
+        self.index(parcel).map_or(0.0, |index| {
+            texel_value(f32::from(self.target[index]), self.max_steps)
+        })
     }
 
-    /// Current (eased) height at Unity x/z.
+    /// Height at parcel-space x/z, where z is the negated world z.
     pub fn height(&self, x: f32, unity_z: f32) -> f32 {
         height(x, unity_z, self.max_steps, self.uv_size, |parcel| {
             self.texel(parcel)
         })
-    }
-
-    /// Current (eased) height below a Bevy position.
-    pub fn height_at(&self, position: Vec3) -> f32 {
-        self.height(position.x, -position.z)
     }
 
     /// Height of the 1 m triangulated surface the collider and nearby ground use: the height
@@ -335,7 +404,7 @@ impl TerrainSurface {
         self.enabled && self.index(parcel).is_some()
     }
 
-    /// True if the parcel will be flat at height 0 once eased: no neighbouring target rises.
+    /// True if the parcel is flat at height 0: no neighbouring step rises.
     pub fn is_flat(&self, parcel: IVec2) -> bool {
         (-1..=1).all(|y| {
             (-1..=1).all(|x| {
@@ -345,15 +414,8 @@ impl TerrainSurface {
         })
     }
 
-    fn activate(&mut self, index: usize) {
-        if !self.is_active[index] && self.eased[index] != f32::from(self.target[index]) {
-            self.is_active[index] = true;
-            self.active.push(index);
-        }
-    }
-
     fn apply(&mut self, targets: &TerrainTargets, change: Option<TerrainChange>, enabled: bool) {
-        let snap = self.epoch != Some(targets.epoch()) || self.enabled != enabled;
+        let reset = self.epoch != Some(targets.epoch()) || self.enabled != enabled;
         let target = |parcel| {
             if enabled {
                 targets.steps(parcel)
@@ -361,44 +423,20 @@ impl TerrainSurface {
                 ZERO
             }
         };
-        if snap || self.bounds != targets.bounds() || change == Some(TerrainChange::Full) {
-            let old_bounds = self.bounds;
-            let old_width = self.width();
-            let old_eased = std::mem::take(&mut self.eased);
-            let old_index = |parcel: IVec2| {
-                let (min, max) = old_bounds?;
-                if parcel.cmplt(min).any() || parcel.cmpgt(max).any() {
-                    return None;
-                }
-                let offset = parcel - min;
-                Some((offset.y * old_width + offset.x) as usize)
-            };
+        if reset || self.bounds != targets.bounds() || change == Some(TerrainChange::Full) {
             self.bounds = targets.bounds();
             self.uv_size = self.bounds.map_or(1.0, uv_size);
-            self.active.clear();
             self.target.clear();
             if let Some((min, max)) = self.bounds {
                 for y in min.y..=max.y {
                     for x in min.x..=max.x {
-                        let parcel = IVec2::new(x, y);
-                        let steps = target(parcel);
-                        self.target.push(steps);
-                        self.eased.push(if snap {
-                            f32::from(steps)
-                        } else {
-                            old_index(parcel).map_or(f32::from(ZERO), |index| old_eased[index])
-                        });
+                        self.target.push(target(IVec2::new(x, y)));
                     }
                 }
-            }
-            self.is_active = vec![false; self.target.len()];
-            for index in 0..self.target.len() {
-                self.activate(index);
             }
             self.changes.relayout = true;
             self.changes.params = true;
             self.changes.targets = self.bounds;
-            self.changes.eased = self.bounds;
         } else if let Some(TerrainChange::Rect(min, max)) = change {
             for y in min.y..=max.y {
                 for x in min.x..=max.x {
@@ -407,74 +445,19 @@ impl TerrainSurface {
                     let steps = target(parcel);
                     if self.target[index] != steps {
                         self.target[index] = steps;
-                        self.activate(index);
                         self.changes.targets = union(self.changes.targets, parcel, parcel);
                     }
                 }
             }
         }
-        self.max_steps_target = f32::from(targets.max_steps());
-        if snap {
-            self.max_steps = self.max_steps_target;
+        let max_steps = f32::from(targets.max_steps());
+        if self.max_steps != max_steps {
+            self.max_steps = max_steps;
+            self.changes.params = true;
+            self.changes.max_steps = true;
         }
         self.epoch = Some(targets.epoch());
         self.enabled = enabled;
-    }
-
-    /// Move eased values toward their targets. Occupied (`ZERO`) texels lie far below the floor,
-    /// so leaving `ZERO` jumps straight to step 0: every neighbour of an occupied parcel is at
-    /// step 0 or below, so no height changes at the jump.
-    fn ease(&mut self, dt: f32) {
-        let step = dt * EASE_STEPS_PER_SECOND;
-        let mut changed = self.changes.eased;
-        let Self {
-            bounds,
-            target,
-            eased,
-            active,
-            is_active,
-            ..
-        } = self;
-        let width = bounds.map_or(0, |(min, max)| max.x - min.x + 1);
-        active.retain(|&index| {
-            let goal = f32::from(target[index]);
-            let value = &mut eased[index];
-            let before = *value;
-            if target[index] == ZERO {
-                *value = if *value - step <= 0.0 {
-                    goal
-                } else {
-                    *value - step
-                };
-            } else {
-                let from = value.max(0.0);
-                *value = if from < goal {
-                    (from + step).min(goal)
-                } else {
-                    (from - step).max(goal)
-                };
-            }
-            if *value != before {
-                let parcel =
-                    bounds.unwrap().0 + IVec2::new(index as i32 % width, index as i32 / width);
-                changed = union(changed, parcel, parcel);
-            }
-            let settled = *value == goal;
-            if settled {
-                is_active[index] = false;
-            }
-            !settled
-        });
-        self.changes.eased = changed;
-
-        if self.max_steps != self.max_steps_target {
-            self.max_steps = if self.max_steps < self.max_steps_target {
-                (self.max_steps + step).min(self.max_steps_target)
-            } else {
-                (self.max_steps - step).max(self.max_steps_target)
-            };
-            self.changes.params = true;
-        }
     }
 
     fn rect_bytes(&self, min: IVec2, max: IVec2) -> Vec<u8> {
@@ -482,13 +465,13 @@ impl TerrainSurface {
         for y in min.y..=max.y {
             for x in min.x..=max.x {
                 let index = self.index(IVec2::new(x, y)).unwrap();
-                bytes.extend_from_slice(&self.eased[index].to_le_bytes());
+                bytes.extend_from_slice(&f32::from(self.target[index]).to_le_bytes());
             }
         }
         bytes
     }
 
-    fn image(&self) -> Image {
+    pub(crate) fn image(&self) -> Image {
         let (size, bytes) = match self.bounds {
             Some((min, max)) => (max - min + 1, self.rect_bytes(min, max)),
             None => (IVec2::ONE, f32::from(ZERO).to_le_bytes().to_vec()),
@@ -507,6 +490,18 @@ impl TerrainSurface {
     }
 }
 
+#[cfg(test)]
+impl TerrainSurface {
+    /// A surface already at `targets`, with nothing left to report as changed, for other
+    /// modules' tests.
+    pub(crate) fn settled(targets: &TerrainTargets) -> Self {
+        let mut surface = Self::default();
+        surface.apply(targets, None, true);
+        surface.changes = SurfaceChanges::default();
+        surface
+    }
+}
+
 fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, surface: Res<TerrainSurface>) {
     images.insert(TERRAIN_TEXTURE.id(), surface.image());
     commands.spawn((
@@ -518,42 +513,16 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, surface: Res
     ));
 }
 
-/// unity-explorer skips the landscape for a single-scene realm whose scene opts out. None until
-/// that scene's definition has loaded.
-fn terrain_enabled(realm: &CurrentRealm, definitions: &Assets<EntityDefinition>) -> Option<bool> {
-    let Some([urn]) = realm.config.scenes_urn.as_deref() else {
-        return Some(true);
-    };
-    let Some(hash) = IpfsPath::new_from_urn::<EntityDefinition>(&urn.replace('?', "?=&"))
-        .ok()
-        .and_then(|path| path.context_free_hash().ok().flatten())
-    else {
-        return Some(true);
-    };
-    let (_, definition) = definitions
-        .iter()
-        .find(|(_, definition)| definition.id == hash)?;
-    Some(
-        definition
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get("landscapeTerrain"))
-            .and_then(|value| value.as_bool())
-            != Some(false),
-    )
-}
-
 fn sync(
     mut pointers: ResMut<ScenePointers>,
     realm: Option<Res<CurrentRealm>>,
     definitions: Option<Res<Assets<EntityDefinition>>>,
-    // the realm's answer, kept once its scene's definition is found: the definition is dropped
-    // when the scene unloads
-    mut enabled: Local<Option<bool>>,
     mut surface: ResMut<TerrainSurface>,
+    distance: Res<LandscapeDistance>,
     player: Query<&GlobalTransform, With<PrimaryUser>>,
 ) {
     surface.changes = SurfaceChanges::default();
+    surface.set_landscape_distance(distance.0);
     if let Ok(player) = player.single() {
         let translation = player.translation();
         let parcel = vec3_to_parcel(translation);
@@ -567,15 +536,17 @@ fn sync(
             surface.changes.player = true;
         }
     }
+    // the pointers may still be the previous realm's in the frame the realm changes: the realm
+    // lifecycle resets them then, before or after this system
     let realm_changed = realm.as_ref().is_some_and(|realm| realm.is_changed());
-    if realm_changed {
-        *enabled = None;
-    }
-    if enabled.is_none()
-        && (realm_changed || definitions.as_ref().is_some_and(|defs| defs.is_changed()))
+    if !realm_changed
+        && pointers.landscape().is_none()
+        && (pointers.is_changed() || definitions.as_ref().is_some_and(|defs| defs.is_changed()))
     {
         if let (Some(realm), Some(definitions)) = (realm, definitions) {
-            *enabled = terrain_enabled(&realm, &definitions);
+            if let Some(enabled) = pointers.find_landscape(&realm, &definitions) {
+                pointers.set_landscape(enabled);
+            }
         }
     }
     // only take the pointers mutably when there is work, so scene-layout change detection on
@@ -585,7 +556,7 @@ fn sync(
     } else {
         None
     };
-    let enabled = enabled.unwrap_or(true);
+    let enabled = realm_changed || pointers.landscape().unwrap_or(true);
     surface.apply(pointers.terrain(), change, enabled);
     let coast = pointers
         .coast_bounds()
@@ -597,24 +568,6 @@ fn sync(
     if coast != surface.coast {
         surface.coast = coast;
         surface.changes.params = true;
-    }
-}
-
-fn ease(time: Res<Time>, mut surface: ResMut<TerrainSurface>) {
-    surface.ease(time.delta_secs());
-}
-
-fn player_height(
-    surface: Res<TerrainSurface>,
-    player: Query<&GlobalTransform, With<PrimaryUser>>,
-    mut height: ResMut<PlayerTerrainHeight>,
-) {
-    let Ok(player) = player.single() else {
-        return;
-    };
-    let position = player.translation();
-    if position.is_finite() {
-        height.0 = surface.height_at(position);
     }
 }
 
@@ -636,7 +589,7 @@ fn update_texture(
         if !writes.writes.is_empty() {
             writes.writes.clear();
         }
-    } else if let Some((min, max)) = changes.eased {
+    } else if let Some((min, max)) = changes.targets {
         let (bounds_min, bounds_max) = surface.bounds.unwrap();
         *writes = TerrainTextureWrites {
             size: bounds_max - bounds_min + 1,
@@ -762,7 +715,7 @@ pub(crate) fn update_collider(
     let affected = changes.relayout
         || changes.params
         || changes
-            .eased
+            .targets
             .is_some_and(|(min, max)| min.cmple(covered.1).all() && max.cmpge(covered.0).all());
     if state.centre == Some(centre) && !affected {
         return;
@@ -779,8 +732,27 @@ pub(crate) fn update_collider(
     );
 }
 
-/// Keep the player on or above the terrain of an empty parcel after movement each tick, as
-/// movement already floors at zero. The avatar then rides rising ground up instead of fighting
+/// Floor the player twice a tick. Before movement, against the heights the collider was just
+/// rebuilt from: collision resolution would push the player out of a rise instead, and the
+/// movement scene reads that push as a launch velocity. After movement and a bounded run's hold
+/// (`PlayerHold`), so it ends on the ground wherever those left it.
+pub(crate) fn add_player_floor(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        (
+            floor_player
+                .after(PostUpdateSets::ColliderUpdate)
+                .before(PostUpdateSets::PlayerUpdate),
+            floor_player
+                .after(PostUpdateSets::PlayerHold)
+                .before(PostUpdateSets::CameraUpdate),
+        ),
+    );
+}
+
+/// Keep the player on or above the terrain of an empty parcel (by the same occupancy the terrain
+/// is built from), as movement already floors at
+/// zero. The avatar then rides rising ground up instead of fighting
 /// it through collision; the heightfield collider stays for scene raycasts.
 fn floor_player(
     surface: Res<TerrainSurface>,
@@ -788,19 +760,14 @@ fn floor_player(
     control: Res<EngineMovementControl>,
     mut player: Query<&mut Transform, With<PrimaryUser>>,
 ) {
-    if !control.suppress_avatar_physics.is_empty() || !control.suppress_clipping.is_empty() {
+    if control.avatar_physics_suppressed() || !control.suppress_clipping.is_empty() {
         return;
     }
     let Ok(mut transform) = player.single_mut() else {
         return;
     };
     let position = transform.translation;
-    if !position.is_finite()
-        || !matches!(
-            pointers.get(vec3_to_parcel(position)),
-            Some(PointerResult::Nothing)
-        )
-    {
+    if !position.is_finite() || pointers.occupancy(vec3_to_parcel(position)) != Occupancy::Empty {
         return;
     }
     let height = surface.cell_height_at(position);
@@ -872,31 +839,27 @@ impl MeshBuilder {
     }
 }
 
-/// Parcel-sized grid centred on the origin.
-pub(crate) fn parcel_mesh(segments: u32) -> Mesh {
-    let mut builder = MeshBuilder::new();
-    builder.grid(
-        Vec2::splat(-8.0),
-        16.0 / segments as f32,
-        segments,
-        |_, _| Vec2::ZERO,
-    );
-    builder.build()
-}
-
-/// Parcel offsets from the player's parcel that the ground covers with per-parcel grids at the
-/// parcel grass resolution: every parcel that can hold grass (it is dropped beyond 150 parcels²).
+/// Parcel offsets from the player's parcel that the ground covers with per-parcel grids, finer
+/// near the player (`ground_segments`).
 pub(crate) const GROUND_NEAR_MIN: i32 = -13;
 pub(crate) const GROUND_NEAR_MAX: i32 = 12;
 /// Cell size of the first rings around the per-parcel grids; each further ring doubles it.
 const RING_CELL: f32 = 16.0;
-/// Rings at `RING_CELL`, which follow the terrain: their cells move with the player in whole cells,
-/// so they sit on the same points. Coarser rings beyond would slide over it, so the ground there is
-/// flat (terrain_vertex.wgsl FLAT_REACH).
+/// Rings at `RING_CELL`. The ground moves with the player in whole parcels, so their cells sit on
+/// the same terrain points; terrain_vertex.wgsl snaps each coarser ring to its own cell size
+/// (`ring_origin`) so that its cells do too.
 const TERRAIN_RINGS: u32 = 2;
+/// Rings beyond the per-parcel grids, out to 13 km: past where the hills flatten at the longest
+/// Landscape Distance.
+pub(crate) const GROUND_RINGS: u32 = 6;
+
+/// How far the hills are displaced for a Landscape Distance: never short of the `RING_CELL` rings.
+pub(crate) fn hill_reach(distance_m: f32) -> f32 {
+    distance_m.max(ground_extent(TERRAIN_RINGS))
+}
 
 /// Flat ground relative to the player's parcel corner (Unity x/z). Parcels near the player get
-/// `segments(offset)` cells a side, matching the parcel grass over them, so both share vertices.
+/// `segments(offset)` cells a side.
 /// Beyond, `rings` square rings each double the extent, with cells doubling after the first
 /// `TERRAIN_RINGS`.
 pub(crate) fn ground_mesh(segments: impl Fn(IVec2) -> u32, rings: u32) -> Mesh {
@@ -966,6 +929,106 @@ pub(crate) fn ground_extent(rings: u32) -> f32 {
 pub(crate) fn ground_origin(player: Vec3) -> Vec3 {
     let parcel = vec3_to_parcel(player);
     Vec3::new(parcel.x as f32 * 16.0, 0.0, -(parcel.y as f32) * 16.0)
+}
+
+/// Cells per side of the ground grid of the parcel `offset` from the player's parcel: finer near
+/// the player. Mirrored by `lod_cell` in terrain_vertex.wgsl, which stitches the grids.
+pub(crate) fn ground_segments(offset: IVec2) -> u32 {
+    match offset.length_squared() {
+        ..8 => 16,
+        8..16 => 8,
+        16.. => 4,
+    }
+}
+
+/// Huge plane that covers a huge area
+#[derive(Component)]
+pub(crate) struct Ground;
+
+pub(crate) fn ground_aabb() -> Aabb {
+    let extent = ground_extent(GROUND_RINGS);
+    Aabb::from_min_max(
+        Vec3::new(-extent, GROUND_MIN_Y, -extent),
+        Vec3::new(extent, GROUND_MAX_Y, extent),
+    )
+}
+
+fn add_ground_assets(
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<TerrainFlatMaterial>>,
+    textures: Res<LandscapeTextures>,
+) {
+    meshes.insert(GROUND_MESH.id(), ground_mesh(ground_segments, GROUND_RINGS));
+    materials.insert(
+        GROUND_MATERIAL_FLAT_COLOR.id(),
+        TerrainFlatMaterial {
+            base: StandardMaterial {
+                depth_bias: -100.0,
+                // the shader discards beyond the coast in both passes: a mask material keeps its
+                // fragment stage in a depth prepass without a normal prepass (the avatar outline
+                // off). The colour is opaque, so the cutoff discards nothing
+                alpha_mode: AlphaMode::Mask(0.5),
+                ..ground_surface()
+            },
+            extension: TerrainExtension::new(&textures),
+        },
+    );
+}
+
+/// The ground exists while the landscape is shown.
+fn show_ground(
+    mut commands: Commands,
+    surface: Res<TerrainSurface>,
+    ground: Query<Entity, With<Ground>>,
+) {
+    if !surface.enabled {
+        for entity in &ground {
+            commands.entity(entity).despawn();
+        }
+    } else if ground.is_empty() {
+        commands.spawn((
+            Name::new("Ground"),
+            // follows the player's parcel, see `follow_player`
+            Transform::from_translation(Vec3::new(0., GROUND_Y, 0.)),
+            Visibility::Inherited,
+            ground_aabb(),
+            Ground,
+            Mesh3d(GROUND_MESH.clone()),
+            MeshMaterial3d(GROUND_MATERIAL_FLAT_COLOR),
+            GROUND_RENDERLAYER.clone(),
+        ));
+    }
+}
+
+fn follow_player(
+    player: Query<&GlobalTransform, With<PrimaryUser>>,
+    mut ground: Query<&mut Transform, With<Ground>>,
+) {
+    let (Ok(player), Ok(mut ground)) = (player.single(), ground.single_mut()) else {
+        return;
+    };
+    let translation = player.translation();
+    if !translation.is_finite() {
+        return;
+    }
+    let origin = ground_origin(translation).with_y(ground.translation.y);
+    if ground.translation != origin {
+        ground.translation = origin;
+    }
+}
+
+fn update_ground_params(
+    surface: Res<TerrainSurface>,
+    mut flat: ResMut<Assets<TerrainFlatMaterial>>,
+) {
+    let changes = surface.changes();
+    if !changes.params && !changes.relayout && !changes.player {
+        return;
+    }
+    // touching the material also rebinds the step texture after a relayout
+    if let Some(material) = flat.get_mut(&GROUND_MATERIAL_FLAT_COLOR) {
+        material.extension.terrain = surface.params();
+    }
 }
 
 #[cfg(test)]

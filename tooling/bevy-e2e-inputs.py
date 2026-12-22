@@ -6,7 +6,7 @@
 
 Outputs (stdout as JSON, and GITHUB_OUTPUT when set): `run` (true or false), `reason`, `sha` (the
 commit whose suite runs, checked out by the job), `web_artifact` and `web_run_id` (the web app to
-download, from tooling/benchmark-inputs.py's artifact search), and `pr` (the pull request number,
+download from Bevy Explorer / CI), and `pr` (the pull request number,
 or empty). `suite-changed` writes `changed` (true or false) instead.
 
 - `pull_request`: the `labeled` event of the RUN_LABEL label on a pull request of this repository
@@ -19,12 +19,10 @@ or empty). `suite-changed` writes `changed` (true or false) instead.
   is skipped, saying so; a pull request whose CI built none, or that started no CI run, takes
   main's newest when it changes the suite, its workflow or its tooling, so its specs still run;
   one that changes neither is skipped.
-- `workflow_run` of Bevy Explorer / CI: a successful push to main, with the web app that run
-  built. A pull request's CI run is skipped here: its scenarios run from its own event.
 - `schedule`: main's newest web app and the commit that built it.
-- `workflow_dispatch`: `inputs.sha`'s CI run and web app, else main's newest.
+- `workflow_dispatch`: `inputs.sha`'s suite, with the web app its CI run built, or main's newest
+  when that run built none (a commit that changes the suite alone); else main's newest.
 """
-import importlib.util
 import json
 import os
 import re
@@ -34,9 +32,10 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-_spec = importlib.util.spec_from_file_location('benchmark_inputs', Path(__file__).resolve().parent / 'benchmark-inputs.py')
-bench = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(bench)
+WORKFLOW = '.github/workflows/bevy-explorer-ci.yml'
+RUNS_PATH = 'actions/workflows/bevy-explorer-ci.yml/runs'
+SHA = re.compile(r'[0-9a-f]{40}')
+WEB_ARTIFACT = re.compile(r'bevy-explorer-web-[0-9a-f]{40}')
 
 # What the workflow's `pull_request` trigger lists for the suite's own checks: the suite, the
 # workflow and its tooling.
@@ -49,6 +48,11 @@ DEFAULT_WAIT_SECONDS = 5400
 DEFAULT_POLL_SECONDS = 30
 # How long a CI run may take to appear after the push: past it, the commit started none.
 START_SECONDS = 180
+
+
+def api(path):
+    """Read JSON from the GitHub REST API through gh."""
+    return json.loads(subprocess.check_output(['gh', 'api', '--method', 'GET', path], timeout=60))
 
 
 def api_delete(path):
@@ -65,11 +69,17 @@ def unlabel(repo, pr):
     api_delete(f'repos/{repo}/issues/{pr}/labels/{quote(RUN_LABEL, safe="")}')
 
 
+def web_artifacts(repo, run_id, require_complete=False):
+    data = api(f'repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100')
+    if require_complete and data['total_count'] != len(data['artifacts']):
+        raise ValueError(f'run {run_id} has more artifacts than one page lists')
+    return [row for row in data['artifacts'] if WEB_ARTIFACT.fullmatch(row['name'])]
+
+
 def web_app_of(repo, run_id):
     """The run's web app artifact: (name, 'kept'), (name, 'expired') or (None, 'none'). Expired
     artifacts are told apart from a run that built none: a pull request's web app is kept 7 days."""
-    data = bench.api(f'repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100')
-    rows = [row for row in data['artifacts'] if re.fullmatch(re.escape(bench.WEB) + '-[0-9a-f]{40}', row['name'])]
+    rows = web_artifacts(repo, run_id)
     kept = [row for row in rows if not row['expired']]
     if kept:
         return kept[0]['name'], 'kept'
@@ -86,7 +96,7 @@ def changes_suite(repo, pr):
     """Whether the pull request changes a file under SUITE_PATHS (its files, a page at a time)."""
     page = 1
     while True:
-        files = bench.api(f'repos/{repo}/pulls/{pr}/files?per_page=100&page={page}')
+        files = api(f'repos/{repo}/pulls/{pr}/files?per_page=100&page={page}')
         if any(entry['filename'].startswith(SUITE_PATHS) for entry in files):
             return True
         if len(files) < 100:
@@ -94,27 +104,34 @@ def changes_suite(repo, pr):
         page += 1
 
 
+def ci_runs(repo, query, events):
+    runs = api(f'repos/{repo}/{RUNS_PATH}?{query}&per_page=100')['workflow_runs']
+    return [run for run in runs if run['path'] == WORKFLOW and run['event'] in events
+            and (run.get('head_repository') or {}).get('full_name') == repo]
+
+
+def successful_ci(run):
+    return run['status'] == 'completed' and run['conclusion'] == 'success' and SHA.fullmatch(run['head_sha'])
+
+
 def newest_main(repo):
     """Main's newest successful push run that still has its web app: (artifact name, run), or None."""
-    found = bench.search(repo, bench.base_runs(repo, ''), (bench.WEB,))
-    if bench.WEB not in found:
-        return None
-    name, run, _ = found[bench.WEB]
-    return name, run
+    for run in ci_runs(repo, 'branch=main&event=push&status=success', ('push',)):
+        if run['head_branch'] == 'main' and successful_ci(run):
+            names = {row['name'] for row in web_artifacts(repo, run['id'], require_complete=True) if not row['expired']}
+            if len(names) == 1:
+                return names.pop(), run
+    return None
 
 
 def run_of(repo, sha):
-    runs = bench.api(f'repos/{repo}/{bench.RUNS_PATH}?head_sha={sha}&status=success&per_page=100')['workflow_runs']
-    runs = [run for run in runs if bench.ci_run(run, repo, ('push', 'pull_request', 'workflow_dispatch'))
-            and run['head_sha'] == sha]
-    return runs[0] if runs else None
+    runs = ci_runs(repo, f'head_sha={sha}&status=success', ('push', 'pull_request', 'workflow_dispatch'))
+    return next((run for run in runs if run['head_sha'] == sha and successful_ci(run)), None)
 
 
 def ci_runs_of(repo, sha, events):
     """The commit's Bevy Explorer / CI runs from this repository, newest first, whatever their state."""
-    runs = bench.api(f'repos/{repo}/{bench.RUNS_PATH}?head_sha={sha}&per_page=100')['workflow_runs']
-    return [run for run in runs if run['path'] == bench.WORKFLOW and run['event'] in events and run['head_sha'] == sha
-            and (run.get('head_repository') or {}).get('full_name') == repo]
+    return [run for run in ci_runs(repo, f'head_sha={sha}', events) if run['head_sha'] == sha]
 
 
 class StillRunning(Exception):
@@ -125,6 +142,7 @@ def wait_for_ci(repo, sha, wait_seconds, poll_seconds=DEFAULT_POLL_SECONDS, slee
     """The commit's newest Bevy Explorer / CI pull request run once it has completed (any conclusion).
     None when the commit started no run within START_SECONDS; StillRunning past `wait_seconds`."""
     started = clock()
+    delay = min(2, poll_seconds)
     while True:
         runs = ci_runs_of(repo, sha, ('pull_request',))
         if runs and runs[0]['status'] == 'completed':
@@ -134,7 +152,9 @@ def wait_for_ci(repo, sha, wait_seconds, poll_seconds=DEFAULT_POLL_SECONDS, slee
             return None
         if now - started >= wait_seconds:
             raise StillRunning(runs[0]['id'] if runs else None)
-        sleep(poll_seconds)
+        remaining = min(wait_seconds, START_SECONDS if not runs else wait_seconds) - (now - started)
+        sleep(min(delay, remaining))
+        delay = min(delay * 2, poll_seconds)
 
 
 def against_main(repo, sha, pr, why):
@@ -186,27 +206,10 @@ def resolve_pull_request(event, repo, wait):
 def resolve(event_name, event, repo, wait=None):
     if event_name == 'pull_request':
         return resolve_pull_request(event, repo, wait or (lambda repo_, sha: wait_for_ci(repo_, sha, DEFAULT_WAIT_SECONDS)))
-    if event_name == 'workflow_run':
-        trigger = event['workflow_run']
-        if (trigger.get('head_repository') or {}).get('full_name') != repo:
-            return skip('the CI run is not from this repository')
-        if trigger['event'] == 'pull_request':
-            return skip(f"CI run {trigger['id']} is a pull request's: its scenarios run from its own event once it is labelled `{RUN_LABEL}`")
-        if trigger['conclusion'] != 'success':
-            return skip(f"CI run {trigger['id']} did not succeed")
-        if trigger['event'] != 'push':
-            return skip(f"CI run {trigger['id']} was started by {trigger['event']}, not a push")
-        if trigger.get('head_branch') != 'main':
-            return skip(f"CI run {trigger['id']} is a push to {trigger.get('head_branch')}, not main")
-        sha = trigger['head_sha']
-        web = bench.named(bench.artifacts(repo, trigger['id']), bench.WEB)
-        if not web:
-            return skip(f"main's CI run {trigger['id']} built no web app")
-        return chosen(sha, web, trigger['id'], '', f"main at {sha}: the web app CI run {trigger['id']} built")
     if event_name in ('schedule', 'workflow_dispatch'):
         sha = ((event.get('inputs') or {}).get('sha') or '').strip()
         if sha:
-            if not bench.SHA.fullmatch(sha):
+            if not SHA.fullmatch(sha):
                 raise ValueError('sha must be a full 40-character commit hash')
             run = run_of(repo, sha)
             if not run:
@@ -215,7 +218,11 @@ def resolve(event_name, event, repo, wait=None):
             if state == 'expired':
                 return skip(f"CI run {run['id']} of {sha} built a web app that has expired: re-run that CI run")
             if state == 'none':
-                return skip(f"CI run {run['id']} of {sha} built no web app")
+                main = newest_main(repo)
+                if not main:
+                    return skip(f"CI run {run['id']} of {sha} built no web app and no main run still has one")
+                name, newest = main
+                return chosen(sha, name, newest['id'], '', f"{sha} (CI run {run['id']} built no web app) against main's web app from {newest['head_sha']}")
             return chosen(sha, web, run['id'], '', f"{sha}: the web app CI run {run['id']} built")
         main = newest_main(repo)
         if not main:
