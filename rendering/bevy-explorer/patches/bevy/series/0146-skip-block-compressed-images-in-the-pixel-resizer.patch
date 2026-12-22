@@ -1,0 +1,482 @@
+From 0000000000000000000000000000000000000000
+Subject: Skip block-compressed images in the pixel resizer
+Date: 2026-12-22T01:34:54+00:00
+
+---
+diff --git a/crates/bevy_gltf/Cargo.toml b/crates/bevy_gltf/Cargo.toml
+index ff987385673a505b123a487493bfcf42fde18282..af1e765f35ebf9b85755ba124b9a34e6b87e32b2 100644
+--- a/crates/bevy_gltf/Cargo.toml
++++ b/crates/bevy_gltf/Cargo.toml
+@@ -17,7 +17,7 @@ pbr_multi_layer_material_textures = [
+ pbr_anisotropy_texture = ["bevy_pbr/pbr_anisotropy_texture"]
+ pbr_specular_textures = ["bevy_pbr/pbr_specular_textures"]
+ 
+-reduce_image_sizes = []
++reduce_image_sizes = ["bevy_image/reduce_image_sizes"]
+ 
+ [dependencies]
+ # bevy
+@@ -72,9 +72,9 @@ serde = { version = "1.0", features = ["derive"] }
+ serde_json = "1.0.140"
+ smallvec = "1.11"
+ tracing = { version = "0.1", default-features = false, features = ["std"] }
+-image = { version = "0.25.2", default-features = false }
+ 
+ [dev-dependencies]
++ddsfile = "0.5.2"
+ bevy_log = { path = "../bevy_log", version = "0.16.1" }
+ 
+ [lints]
+diff --git a/crates/bevy_gltf/src/loader/mod.rs b/crates/bevy_gltf/src/loader/mod.rs
+index ba1d64963f1280adb208b929e057e822cdaa915d..ca193128af5d358215b1e80065f2e6710b14ff5d 100644
+--- a/crates/bevy_gltf/src/loader/mod.rs
++++ b/crates/bevy_gltf/src/loader/mod.rs
+@@ -1340,6 +1340,20 @@ fn prefer_extension_sources(gltf: gltf::Gltf) -> gltf::Gltf {
+     }
+ }
+ 
++#[cfg(feature = "reduce_image_sizes")]
++fn resize_embedded_image(image: Image) -> Result<Image, GltfError> {
++    image.check_compressed_dimensions()?;
++    if image
++        .data
++        .as_ref()
++        .is_some_and(|data| data.len() > 4 * 1024 * 1024)
++    {
++        Ok(image.resize_for_load(1024))
++    } else {
++        Ok(image)
++    }
++}
++
+ /// Loads a glTF texture as a bevy [`Image`] and returns it together with its label. An image
+ /// embedded in the file (buffer view or `data:` URI) is decoded at its labelled path
+ /// (`model.glb#Texture0`), so a KTX2 among them reaches the host's transcoder as glTF content:
+@@ -1470,49 +1484,7 @@ fn load_image<'a, 'b>(
+             };
+ 
+             #[cfg(feature = "reduce_image_sizes")]
+-            let image = if image.data.as_ref().unwrap().len() > 1024 * 1024 * 4 {
+-                use bevy_image::TextureFormatPixelInfo;
+-
+-                let is_srgb = image.texture_descriptor.format.is_srgb();
+-                let asset_usage = image.asset_usage;
+-                let pixel_size = image.texture_descriptor.format.pixel_size() as u32;
+-
+-                let empty_image = Image {
+-                    data: None,
+-                    texture_descriptor: image.texture_descriptor.clone(),
+-                    sampler: image.sampler.clone(),
+-                    texture_view_descriptor: image.texture_view_descriptor.clone(),
+-                    asset_usage: image.asset_usage,
+-                    transfer_priority: image.transfer_priority,
+-                };
+-
+-                match image.try_into_dynamic() {
+-                    Ok(dyn_image) => {
+-                        let dyn_image = dyn_image.resize(
+-                            1024 * 4 / pixel_size,
+-                            1024 * 4 / pixel_size,
+-                            image::imageops::FilterType::CatmullRom,
+-                        );
+-                        let resized_image = Image::from_dynamic(dyn_image, is_srgb, asset_usage);
+-                        let mut texture_descriptor = resized_image.texture_descriptor;
+-                        texture_descriptor.usage = empty_image.texture_descriptor.usage;
+-                        texture_descriptor.view_formats =
+-                            empty_image.texture_descriptor.view_formats;
+-                        Image {
+-                            data: resized_image.data,
+-                            texture_descriptor,
+-                            ..empty_image
+-                        }
+-                    }
+-                    Err(e) => {
+-                        let image = e.image();
+-                        warn!("failed to resize {:?}", image.texture_descriptor.format);
+-                        image
+-                    }
+-                }
+-            } else {
+-                image
+-            };
++            let image = resize_embedded_image(image)?;
+ 
+             let image = Image {
+                 transfer_priority,
+@@ -1587,50 +1559,7 @@ fn load_image<'a, 'b>(
+                 };
+ 
+                 #[cfg(feature = "reduce_image_sizes")]
+-                let image = if image.data.as_ref().unwrap().len() > 1024 * 1024 * 4 {
+-                    use bevy_image::TextureFormatPixelInfo;
+-
+-                    let is_srgb = image.texture_descriptor.format.is_srgb();
+-                    let asset_usage = image.asset_usage;
+-                    let pixel_size = image.texture_descriptor.format.pixel_size() as u32;
+-
+-                    let empty_image = Image {
+-                        data: None,
+-                        texture_descriptor: image.texture_descriptor.clone(),
+-                        sampler: image.sampler.clone(),
+-                        texture_view_descriptor: image.texture_view_descriptor.clone(),
+-                        asset_usage: image.asset_usage,
+-                        transfer_priority: image.transfer_priority,
+-                    };
+-
+-                    match image.try_into_dynamic() {
+-                        Ok(dyn_image) => {
+-                            let dyn_image = dyn_image.resize(
+-                                1024 * 4 / pixel_size,
+-                                1024 * 4 / pixel_size,
+-                                image::imageops::FilterType::CatmullRom,
+-                            );
+-                            let resized_image =
+-                                Image::from_dynamic(dyn_image, is_srgb, asset_usage);
+-                            let mut texture_descriptor = resized_image.texture_descriptor;
+-                            texture_descriptor.usage = empty_image.texture_descriptor.usage;
+-                            texture_descriptor.view_formats =
+-                                empty_image.texture_descriptor.view_formats;
+-                            Image {
+-                                data: resized_image.data,
+-                                texture_descriptor,
+-                                ..empty_image
+-                            }
+-                        }
+-                        Err(e) => {
+-                            let image = e.image();
+-                            warn!("failed to resize {:?}", image.texture_descriptor.format);
+-                            image
+-                        }
+-                    }
+-                } else {
+-                    image
+-                };
++                let image = resize_embedded_image(image)?;
+ 
+                 let image = Image {
+                     transfer_priority,
+@@ -3360,6 +3289,148 @@ mod test {
+         }
+     }
+ 
++    #[cfg(all(feature = "dds", feature = "reduce_image_sizes"))]
++    mod compressed_images {
++        use super::*;
++        use crate::loader::{load_image, GltfError, GltfUris, ImageOrPath};
++        use bevy_asset::{AssetLoadError, AssetPath, RenderAssetUsages};
++        use bevy_image::{CompressedImageFormats, Image, ImageLoader};
++        use bevy_render::render_resource::TextureFormat;
++        use ddsfile::{D3DFormat, Dds, NewD3dParams};
++
++        fn bc1(width: u32, height: u32) -> Vec<u8> {
++            let dds = Dds::new_d3d(NewD3dParams {
++                width,
++                height,
++                depth: None,
++                format: D3DFormat::DXT1,
++                mipmap_levels: None,
++                caps2: None,
++            })
++            .unwrap();
++            let mut bytes = Vec::new();
++            dds.write(&mut bytes).unwrap();
++            bytes
++        }
++
++        fn check_image(image: &Image, width: u32, height: u32) {
++            assert_eq!(
++                image.texture_descriptor.format,
++                TextureFormat::Bc1RgbaUnormSrgb
++            );
++            assert_eq!((image.width(), image.height()), (width, height));
++            assert_eq!(
++                image.data.as_ref().unwrap().len(),
++                (width * height / 2) as usize
++            );
++        }
++
++        #[test]
++        fn standalone_dds_checks_the_dimension_limit_before_upload() {
++            let dir = Dir::default();
++            dir.insert_asset(Path::new("limit.dds"), bc1(8192, 4));
++            dir.insert_asset(Path::new("over.dds"), bc1(8196, 4));
++            let mut app = test_app(dir);
++            app.init_asset::<Image>()
++                .register_asset_loader(ImageLoader::new(CompressedImageFormats::BC));
++            let server = app.world().resource::<AssetServer>().clone();
++            let valid: Handle<Image> = server.load("limit.dds");
++            let over: Handle<Image> = server.load("over.dds");
++            run_app_until(&mut app, |world| {
++                let image = world.resource::<Assets<Image>>().get(&valid)?;
++                check_image(image, 8192, 4);
++                match server.get_load_state(over.id())? {
++                    LoadState::Failed(err) => {
++                        assert!(
++                            matches!(&*err, AssetLoadError::AssetLoaderError(_)),
++                            "{err}"
++                        );
++                        assert!(
++                            err.to_string().contains("8192 pixel dimension limit"),
++                            "{err}"
++                        );
++                        Some(())
++                    }
++                    LoadState::Loaded => panic!("accepted an oversized compressed image"),
++                    _ => None,
++                }
++            });
++        }
++
++        fn embedded(data_uri: bool, width: u32, height: u32) -> Result<Image, GltfError> {
++            let bytes = bc1(width, height);
++            let len = bytes.len();
++            let source = if data_uri {
++                let encoded =
++                    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
++                format!(r#""uri":"data:image/vnd-ms.dds;base64,{encoded}""#)
++            } else {
++                r#""bufferView":0,"mimeType":"image/vnd-ms.dds""#.to_owned()
++            };
++            let json = format!(
++                r#"{{
++                "asset":{{"version":"2.0"}},
++                "buffers":[{{"byteLength":{len}}}],
++                "bufferViews":[{{"buffer":0,"byteLength":{len}}}],
++                "images":[{{{source}}}],
++                "textures":[{{"source":0}}]
++            }}"#
++            );
++            let gltf = crate::loader::parse_gltf(json.as_bytes()).unwrap();
++            let uris = GltfUris {
++                resolver: None,
++                image_path: None,
++                linear_textures: &Default::default(),
++                asset_usage: RenderAssetUsages::default(),
++            };
++            let result = load_image(
++                gltf.textures().next().unwrap(),
++                &[bytes],
++                uris.linear_textures,
++                &AssetPath::from("model.glb"),
++                Path::new(""),
++                uris,
++                CompressedImageFormats::BC,
++                uris.asset_usage,
++                Default::default(),
++            )?;
++            let ImageOrPath::Image { image, .. } = result else {
++                panic!("expected an embedded image");
++            };
++            Ok(image)
++        }
++
++        #[test]
++        fn web_resize_keeps_the_skybox_blocks() {
++            // Exactly 4 MiB, so the embedded loader leaves this fixture unmodified.
++            let image = embedded(false, 4096, 2048).unwrap();
++            let bytes = image.data.clone();
++            let resized = image.resize_for_load(1024);
++            check_image(&resized, 4096, 2048);
++            assert!(resized.data == bytes);
++        }
++
++        #[test]
++        fn embedded_dds_above_the_byte_limit_keeps_its_blocks() {
++            // One block row over the embedded image threshold of 4 MiB.
++            for data_uri in [false, true] {
++                check_image(&embedded(data_uri, 4096, 2052).unwrap(), 4096, 2052);
++            }
++        }
++
++        #[test]
++        fn embedded_dds_checks_dimensions_even_below_the_byte_limit() {
++            for data_uri in [false, true] {
++                assert!(matches!(
++                    embedded(data_uri, 4, 8196),
++                    Err(GltfError::ImageError(
++                        bevy_image::TextureError::InvalidData(message)
++                    )) if message.contains("8192 pixel dimension limit")
++                ));
++            }
++        }
++    }
++
+     #[test]
+     fn an_image_by_uri_is_named_from_its_textures_settings() {
+         use super::{GltfImagePath, GltfImageSettings, GltfUris};
+diff --git a/crates/bevy_image/src/image.rs b/crates/bevy_image/src/image.rs
+index fd17064a7073c336290d61e317e3ff7003725cf0..12f11027ac74785ea3bc080feb01013abbdb440b 100644
+--- a/crates/bevy_image/src/image.rs
++++ b/crates/bevy_image/src/image.rs
+@@ -707,6 +707,26 @@ impl Default for Image {
+ }
+ 
+ impl Image {
++    /// Keep 2D uploads within wgpu's default per-device texture dimension limit.
++    /// Explorer checks this limit in its BC KTX2 variant reader before unpacking levels.
++    pub const MAX_LOAD_DIMENSION: u32 = 8192;
++
++    /// Checks compressed assets before either loader applies its resize threshold.
++    /// A narrow image can exceed the upload limit even below the glTF byte threshold.
++    #[cfg(feature = "reduce_image_sizes")]
++    #[doc(hidden)]
++    pub fn check_compressed_dimensions(&self) -> Result<(), TextureError> {
++        if self.is_compressed() && self.width().max(self.height()) > Self::MAX_LOAD_DIMENSION {
++            return Err(TextureError::InvalidData(format!(
++                "compressed texture {}x{} exceeds the {} pixel dimension limit",
++                self.width(),
++                self.height(),
++                Self::MAX_LOAD_DIMENSION,
++            )));
++        }
++        Ok(())
++    }
++
+     /// Creates a new image from raw binary data and the corresponding metadata.
+     ///
+     /// # Panics
+diff --git a/crates/bevy_image/src/image_loader.rs b/crates/bevy_image/src/image_loader.rs
+index d32f9dc2075341fccb09b230fac7a6aefb6d5fe0..faa9a7c7219e84f31d6d1408bfaa745465686252 100644
+--- a/crates/bevy_image/src/image_loader.rs
++++ b/crates/bevy_image/src/image_loader.rs
+@@ -221,54 +221,21 @@ impl AssetLoader for ImageLoader {
+ 
+         #[cfg(feature = "reduce_image_sizes")]
+         let image = {
+-            // wasm shrinks aggressively for memory; native shrinks only to
+-            // dodge wgpu's per-device texture-dim cap (downstream BC7
+-            // reprocess replaces with <=1024 anyway).
++            image
++                .check_compressed_dimensions()
++                .map_err(|error| FileTextureError {
++                    error,
++                    path: load_context.path().display().to_string(),
++                })?;
++
++            // Web resizes ordinary pixels more aggressively for memory.
+             #[cfg(target_arch = "wasm32")]
+             const MAX_BASE_SIZE: u32 = 1024;
+             #[cfg(not(target_arch = "wasm32"))]
+-            const MAX_BASE_SIZE: u32 = 8192;
++            const MAX_BASE_SIZE: u32 = Image::MAX_LOAD_DIMENSION;
+             let size = image.texture_descriptor.size;
+             if size.width > MAX_BASE_SIZE || size.height > MAX_BASE_SIZE {
+-                use crate::image::TextureFormatPixelInfo;
+-
+-                let is_srgb = image.texture_descriptor.format.is_srgb();
+-                let asset_usage = image.asset_usage;
+-                let pixel_size = image.texture_descriptor.format.pixel_size() as u32;
+-
+-                let empty_image = Image {
+-                    data: None,
+-                    texture_descriptor: image.texture_descriptor.clone(),
+-                    sampler: image.sampler.clone(),
+-                    texture_view_descriptor: image.texture_view_descriptor.clone(),
+-                    asset_usage: image.asset_usage,
+-                    transfer_priority: image.transfer_priority,
+-                };
+-
+-                match image.try_into_dynamic() {
+-                    Ok(dyn_image) => {
+-                        let dyn_image = dyn_image.resize(
+-                            MAX_BASE_SIZE * 4 / pixel_size,
+-                            MAX_BASE_SIZE * 4 / pixel_size,
+-                            image::imageops::FilterType::CatmullRom,
+-                        );
+-                        let resized_image = Image::from_dynamic(dyn_image, is_srgb, asset_usage);
+-                        let mut texture_descriptor = resized_image.texture_descriptor;
+-                        texture_descriptor.usage = empty_image.texture_descriptor.usage;
+-                        texture_descriptor.view_formats =
+-                            empty_image.texture_descriptor.view_formats;
+-                        Image {
+-                            data: resized_image.data,
+-                            texture_descriptor,
+-                            ..empty_image
+-                        }
+-                    }
+-                    Err(e) => {
+-                        let image = e.image();
+-                        tracing::warn!("failed to resize {:?}", image.texture_descriptor.format);
+-                        image
+-                    }
+-                }
++                image.resize_for_load(MAX_BASE_SIZE)
+             } else {
+                 image
+             }
+diff --git a/crates/bevy_image/src/image_texture_conversion.rs b/crates/bevy_image/src/image_texture_conversion.rs
+index eb9754243dcb08a66d21a02c282f1b51973b4839..1dd5a768119051eb354bb0b7e377cda1df05d061 100644
+--- a/crates/bevy_image/src/image_texture_conversion.rs
++++ b/crates/bevy_image/src/image_texture_conversion.rs
+@@ -5,6 +5,47 @@ use thiserror::Error;
+ use wgpu_types::{Extent3d, TextureDimension, TextureFormat};
+ 
+ impl Image {
++    /// Fits an oversized image within `base_size * 4 / bytes_per_pixel` on each axis.
++    /// Block-compressed textures are already GPU-ready and have no per-pixel stride.
++    #[cfg(feature = "reduce_image_sizes")]
++    #[doc(hidden)]
++    pub fn resize_for_load(self, base_size: u32) -> Self {
++        if self.is_compressed() {
++            return self;
++        }
++
++        let original = Self {
++            data: None,
++            texture_descriptor: self.texture_descriptor.clone(),
++            sampler: self.sampler.clone(),
++            texture_view_descriptor: self.texture_view_descriptor.clone(),
++            asset_usage: self.asset_usage,
++            transfer_priority: self.transfer_priority,
++        };
++        let dynamic = match self.try_into_dynamic() {
++            Ok(image) => image,
++            Err(err) => {
++                let image = err.image();
++                tracing::warn!("failed to resize {:?}", image.texture_descriptor.format);
++                return image;
++            }
++        };
++        let limit = base_size.saturating_mul(4) / u32::from(dynamic.color().bytes_per_pixel());
++        let resized = dynamic.resize(limit, limit, image::imageops::FilterType::CatmullRom);
++        let mut image = Self::from_dynamic(
++            resized,
++            original.texture_descriptor.format.is_srgb(),
++            original.asset_usage,
++        );
++        image.texture_descriptor.usage = original.texture_descriptor.usage;
++        image.texture_descriptor.view_formats = original.texture_descriptor.view_formats;
++        Self {
++            data: image.data,
++            texture_descriptor: image.texture_descriptor,
++            ..original
++        }
++    }
++
+     /// Converts a [`DynamicImage`] to an [`Image`].
+     pub fn from_dynamic(
+         dyn_img: DynamicImage,
+@@ -244,6 +285,23 @@ mod test {
+ 
+     use super::*;
+ 
++    #[cfg(feature = "reduce_image_sizes")]
++    #[test]
++    fn resizing_pixels_keeps_aspect_ratio_and_asset_usage() {
++        let image = Image::from_dynamic(
++            DynamicImage::new_rgba8(8, 4),
++            true,
++            RenderAssetUsages::RENDER_WORLD,
++        );
++        let resized = image.resize_for_load(4);
++        assert_eq!((resized.width(), resized.height()), (4, 2));
++        assert_eq!(resized.asset_usage, RenderAssetUsages::RENDER_WORLD);
++        assert_eq!(
++            resized.texture_descriptor.format,
++            TextureFormat::Rgba8UnormSrgb
++        );
++    }
++
+     #[test]
+     fn two_way_conversion() {
+         // Check to see if color is preserved through an rgba8 conversion and back.
