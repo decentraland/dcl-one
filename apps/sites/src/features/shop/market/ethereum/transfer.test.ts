@@ -1028,6 +1028,77 @@ describe("a transfer on Ethereum", () => {
       });
     });
 
+    describe("when the NAME's own step needs a new fee once its record went", () => {
+      /** Once its record went, `then` runs; the NAME's own step then needs a new fee, read by the store or refused by the sender. */
+      const afterRecord = (by: "store" | "sender", then: () => void) => {
+        let went = false;
+        const broadcast = chain.broadcast;
+        chain.broadcast = (raw) => {
+          const hash = broadcast(raw);
+          if (isRecord(raw)) {
+            went = true;
+            if (by === "store") {
+              then();
+              chain.baseFee = 60_000_000_000n;
+            }
+          }
+          return hash;
+        };
+        const estimate = chain.estimate;
+        // The sender's own estimate, after it read the NAME was still there: past what was confirmed, and dearer by then.
+        chain.estimate = (call) => {
+          if (!went || by !== "sender" || isRecordCall(call.data)) return estimate(call);
+          then();
+          chain.baseFee = 60_000_000_000n;
+          return 400_000n;
+        };
+      };
+      const isRecordCall = (data: Hex) => data.startsWith(toFunctionSelector("reclaim(uint256,address)"));
+
+      it.each(["store", "sender"] as const)("should say that the NAME left, with no new fee to confirm, when the %s finds the fee moved", async (by) => {
+        const s = store(name());
+        await s.refresh();
+        afterRecord(by, () => void (owner = SOMEBODY));
+        expect(await s.confirm()).toBe(false);
+        expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "moved", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] }, stillHeld: false, stillGiven: true, wentTo: null });
+        expect(await s.confirmFee()).toBe(false);
+        expect(signer.signed).toHaveLength(1);
+        expect(raws.map(isRecord)).toEqual([true]);
+      });
+
+      it.each(["store", "sender"] as const)("should say that control of it changed, with no new fee to confirm, when the %s finds the fee moved", async (by) => {
+        const s = store(name());
+        await s.refresh();
+        afterRecord(by, () => void (controller = SOMEBODY));
+        expect(await s.confirm()).toBe(false);
+        expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "record-moved" }, stillHeld: true, stillGiven: false });
+        expect(await s.confirmFee()).toBe(false);
+        expect(signer.signed).toHaveLength(1);
+      });
+
+      it.each(["store", "sender"] as const)("should be done when the %s finds the fee moved and the NAME already with its recipient", async (by) => {
+        const s = store(name());
+        await s.refresh();
+        // An earlier try of its own step, which the network lost, arrives meanwhile.
+        afterRecord(by, () => void (owner = ANA));
+        expect(await s.confirm()).toBe(true);
+        expect(s.snapshot()).toMatchObject({ send: null, done: { kind: "transferred" }, wentTo: ANA });
+        expect(await s.confirmFee()).toBe(false);
+        expect(signer.signed).toHaveLength(1);
+      });
+
+      it("should say that the NAME left before that its control changed", async () => {
+        const s = store(name());
+        await s.refresh();
+        afterRecord("store", () => {
+          owner = SOMEBODY;
+          controller = SOMEBODY;
+        });
+        expect(await s.confirm()).toBe(false);
+        expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "moved" }, stillHeld: false, stillGiven: false });
+      });
+    });
+
     it("should open on nothing once a NAME's transfer sent after its record was dismissed", async () => {
       await leaveHalfway();
       fate = "lost";

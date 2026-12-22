@@ -663,10 +663,13 @@ export class EthereumPurchaseStore {
     });
   }
 
-  /** A step wasn't sent. A transfer says where the token went, when that is this account's doing: to its own recipient, it is done. */
-  private async refused(cause: ShopEthereumRefusal | null): Promise<void> {
+  /**
+   * A step wasn't sent. A transfer says where the token went, when that is this account's doing: to its own recipient, it is
+   * done. `known`: what `halfway` just read, so it isn't read again.
+   */
+  private async refused(cause: ShopEthereumRefusal | null, known?: Pick<PurchaseView, "stillHeld" | "stillGiven">): Promise<void> {
     const wentTo = await this.whereItWent();
-    const halfway = await this.halfway();
+    const halfway = known ?? (await this.halfway());
     this.set({ wentTo, ...halfway });
     if (wentTo !== null && wentTo === this.recipient()) return this.set({ send: null, done: { kind: "transferred", steps: [] }, mustStayOpen: false, busy: false });
     this.fail("rejected", halfway.stillHeld === false ? "moved" : cause);
@@ -696,11 +699,7 @@ export class EthereumPurchaseStore {
       const current = this.steps.find((s) => s.step === step)!;
       if (current.state === "confirmed") continue;
       const tx = await this.stepTransaction(intent, plan, step);
-      if (tx.kind === "moved") {
-        const halfway = await this.halfway();
-        this.set(halfway);
-        return controlLeft(halfway) ? this.fail("rejected", "record-moved") : this.feeMoved(intent, tx.plan);
-      }
+      if (tx.kind === "moved") return this.moved(intent, tx.plan);
       if (tx.kind === "failed") return this.refused(tx.cause);
       let hash: Hex;
       try {
@@ -708,13 +707,7 @@ export class EthereumPurchaseStore {
       } catch (e) {
         // A step of this purchase is on its way from before, or from another tab. This one sent nothing.
         if (e instanceof SendRefusedError && e.reason === "pending") return this.leaveToRecords(mine, () => this.fail("rejected", null));
-        if (e instanceof SendRefusedError && e.reason === "fee") {
-          const moved = await this.replan(intent, plan, step);
-          const halfway = await this.halfway();
-          this.set(halfway);
-          if (controlLeft(halfway)) return this.fail("rejected", "record-moved");
-          return moved ? this.feeMoved(intent, moved) : this.fail("rejected", null);
-        }
+        if (e instanceof SendRefusedError && e.reason === "fee") return this.moved(intent, await this.replan(intent, plan, step));
         if (e instanceof SendRefusedError && e.reason === "storage") this.set({ historyBlocked: true });
         if (e instanceof SendRefusedError && e.reason === "behind") this.set({ waitsForAnother: { hash: e.another, earlierTransfer: e.earlierTransfer } });
         return this.refused(e instanceof SendRefusedError ? e.cause : null);
@@ -814,6 +807,19 @@ export class EthereumPurchaseStore {
   private async replan(intent: EthereumPurchaseIntent, plan: Plan, step: SendStep): Promise<Plan | null> {
     const next = await this.stepTransaction(intent, plan, step);
     return next.kind === "moved" ? next.plan : null;
+  }
+
+  /**
+   * The fee moved for what is left (`next`; null when it didn't, and the step can't go for a reason not known). A NAME left
+   * halfway that can't go whatever fee is confirmed says why instead, with no new fee to confirm: it left the account, as
+   * `refused` says it, or its record left the recipient.
+   */
+  private async moved(intent: EthereumPurchaseIntent, next: Plan | null): Promise<void> {
+    const halfway = await this.halfway();
+    if (halfway.stillHeld === false) return this.refused("moved", halfway);
+    this.set(halfway);
+    if (controlLeft(halfway)) return this.fail("rejected", "record-moved");
+    return next ? this.feeMoved(intent, next) : this.fail("rejected", null);
   }
 
   private feeMoved(intent: EthereumPurchaseIntent, next: Plan): void {
