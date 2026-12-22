@@ -70,7 +70,8 @@ def lean():
             raise ValueError("Review sales guard " + term)
     scheduling()
     adaptive()
-    return translated + generation(fold)
+    progress()
+    return translated + generation(fold) + idle()
 
 
 def generation(fold):
@@ -162,3 +163,45 @@ def adaptive():
              'walker::read_window(', 'w.expected.0 = w.out.indexed_to;', 'survivors.push(w);',
              'if survivors.len() != readers { width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);',
              'else if window.portal_sends == 0', 'width.observe(range, window.reached, window.shortening);')
+
+
+def progress():
+    sequence(rust(MARKET / 'committee_index.rs'),
+             'const IDLE_DELAY_CAP: Option<std::time::Duration> = Some(std::time::Duration::from_secs(15));')
+    sequence(rust(MARKET / 'chain_jobs.rs'),
+             'let shared = matches!(done, Done::SharedMember(..));',
+             'network_config.settings.idle_backoff && !shared && !alone && idle_publication(&o)',
+             'slot.due = now + slot.cadence.next_delay(cfg.interval, idle);')
+    sequence(rust(RUNTIME / 'schedule.rs'),
+             'let Some((head, cap)) = idle else { *self = Self::default(); return base; };',
+             'if self.head.replace(head) != Some(head) { self.repeats = 0; } else { self.repeats = self.repeats.saturating_add(1); }',
+             '0 | 1 => 1, 2 => 2, _ => 4,', 'base.saturating_mul(factor).min(cap.max(base))')
+    sequence(rust(RUNTIME.parent / 'observe.rs'), 'fn enqueue(',
+             '.try_send((seq.fetch_add(1, Ordering::Relaxed), event))',
+             '.is_err() { DROPS.handle(["queue"]).increment(1); }')
+    sequence(rust(RUNTIME.parent / 'rpc.rs'), 'self.get_logs_with_cause(from, to, address, topics, budget)',
+             '.map(|(logs, end, sends, _)| (logs, end, sends))', 'let mut cause = Shortening::Unknown;',
+             'crate::observe::begin(self, address, topics)',
+             'if requests >= budget', 'requests += 1;', 'o.attempt(from, upper, requests)',
+             'attempt.success(logs.len());', 'return Ok((logs, upper, requests, cause));',
+             'return Ok((logs, from, requests, Shortening::Unknown));',
+             'Some(logs) => Ok((logs, from, requests, Shortening::Unknown))')
+    sequence(rust(RUNTIME.parent / 'logs.rs'), 'crate::observe::accepted(&self.rpc, read);')
+
+
+def idle():
+    source = rust(MARKET / 'collections_index.rs')
+    sequence(source, 'CASE WHEN c.full_history THEN c.last_block END, w.checked_through',
+             'let token = generation.map(|g| (g, epoch.unwrap_or(0)));', 'walk_row: epoch.is_some()',
+             'async fn apply_revalidation(', 'pg_advisory_xact_lock',
+             'let current = revalidation_state(&mut *tx, net).await?;', 'if current.token != token',
+             'return Ok(0);', 'DECIDE_FACTORY_HINTS', 'let mut undone', 'for (block, hash) in left',
+             'if current.walk_row', 'tx.commit().await?; return Ok(0);',
+             'INSERT INTO shop.collection_walk', 'epoch = shop.collection_walk.epoch + $2',
+             'WHERE EXCLUDED.epoch <> 0', 'OR shop.collection_walk.checked_through IS DISTINCT FROM EXCLUDED.checked_through',
+             '.bind(i64::from(undone > 0)) .bind(next_through)')
+    guard, = re.findall(r'if (current\.walk_row[^{]+)\{', source)
+    atoms = {'current.walk_row': 'present', 'undone == 0': 'clean',
+             'current.checked_through == next_through': 'same'}
+    terms = [atoms[' '.join(x.split())] for x in guard.split('&&')]
+    return 'def skipWalk (present clean same : Bool) := ' + ' && '.join(terms) + '\n'

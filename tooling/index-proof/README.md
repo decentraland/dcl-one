@@ -615,7 +615,54 @@ may finish first, and the closing header must follow both. Sequence checks in
 assumptions. The model does not establish that an RPC server tells the truth.
 
 The selector compares the clap declarations and runtime assignments for
-adaptive windows and shared timestamps, so unrelated settings edits alone
-do not trigger a proof run. Each file must declare each switch exactly once
+idle backoff, adaptive windows and shared timestamps, so unrelated settings
+edits alone do not trigger a proof run. Each file must declare each switch exactly once
 in the supported form, outside comments. CI exercises the default-off test and the
 Collections test suite in addition to the chain-index tests.
+
+### Progress, observations and rolling upgrades
+
+`Progress.converge` quantifies over reachable states of one projection after
+the chain stabilizes. From every point behind the tip, some later successful
+pass must extend the prefix. At the tip a fold and acknowledgement must
+eventually complete there. The remaining block count decreases between such
+passes, even with unbounded retries. The result is eventual equality with
+clean replay. It supplies neither a wall-clock bound nor a guarantee that an
+unavailable provider or an unfair scheduler will recover.
+
+Committee idle delay returns to base on shared completion, a solo hint,
+ineligibility or a new head. The repeat counter saturates at 255. The bound
+uses the larger of the base and the configured cap, with a maximum factor of
+four. Durations are modeled in integer ticks within the representable range.
+
+For a fixed input stream including RPC failures, timeouts and budget decisions,
+erasing observer events preserves the application result. The queue may drop
+events. The theorem abstracts sequence numbers as naturals and does not
+predict the effect of logging overhead on the timing of RPC responses.
+
+The rolling upgrade checks assume all writer versions use the installed
+triggers. They cover a required marker missing before first publication,
+a same-height renewal, an unchanged cursor, and arbitrary writes and
+acknowledgements while the legacy rebuild gate is active. The SQL replay
+installs production trigger bodies on production cursor and marker tables
+with minimal order and rebuild fixtures. It checks network isolation and
+release at cleanup. Acknowledgement relies on the writer completing its
+fold and readers using a consistent snapshot, as in `Reader.safeRead`.
+
+### Idle Collections checkpoints
+
+`Idle.lean` compares the optimized write to the logical result of an
+unconditional checkpoint upsert after a matching token. The skip predicate
+is translated from `apply_revalidation`. An absent row still needs its first
+insert. A change of pivot alone preserves the token. Undoing one or more
+rows increments the epoch once and invalidates an existing owner's token.
+A stale token leaves the checkpoint unchanged. The model assumes the
+under-lock state, an accurate undo count and representable epoch arithmetic.
+It does not use the pivot as a generation fence.
+
+`pages.py` also runs the extracted upsert with a RETURNING count against the
+production walk table. It compares 36 cases to the Lean reference result
+and skip decision. The Collections Rust suite separately checks the physical
+row and the advisory lock path. RPC observations preserve the shortening
+cause as part of the application result. The compatibility wrapper drops only
+that field.
