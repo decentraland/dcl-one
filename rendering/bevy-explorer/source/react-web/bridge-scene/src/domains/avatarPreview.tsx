@@ -185,8 +185,11 @@ let pendingFit: (() => void) | undefined
 
 function cancelFit(): void {
   const reply = pendingFit
+  if (!reply) return
   pendingFit = undefined
-  reply?.()
+  // The category transition may have advanced while Fit owned the camera.
+  if (!showLoad?.holdReset) applyFraming(framing)
+  reply()
 }
 
 let measuredTurn: Awaited<ReturnType<NonNullable<typeof BevyApi.getAvatarTurnBounds>>> = null
@@ -624,11 +627,11 @@ function fitCamera(): void {
 }
 
 function clearPreview(): void {
+  cameraEntity = null
   cancelFit()
   measuredTurn = null
   avatarEntity = null
   standbyEntity = null
-  cameraEntity = null
   podiumEntities = []
   shownKey = ''
   standbyKey = ''
@@ -687,7 +690,7 @@ function prepareReplacement(current: Entity, key: string, shape: ShapeData): voi
     avatarEntity = next
     CameraLayers.create(next, { layers: [BACKPACK_LAYER, CAPTURE_LAYER] })
   }
-  showLoad = { ...watchLoad(next), holdReset: showLoad?.holdReset }
+  showLoad = { ...watchLoad(next), holdReset: showLoad?.holdReset || pendingFit != null }
 }
 
 function finishPreviewLoad(): void {
@@ -728,13 +731,14 @@ export function syncShape(): void {
   const shape = shapeOf(current, previewUrns)
   const key = shapeKey(shape)
   if (key === lastShapeKey) return
-  cancelFit()
   measuredTurn = null
   lastShapeKey = key
   if (region === 'avatarPreview' && stage === 'backpack' && AvatarShape.has(avatarEntity)) {
     prepareReplacement(avatarEntity, key, shape)
+    cancelFit()
     return
   }
+  cancelFit()
   if (key === shownKey && stage === 'lobby' && AvatarShape.has(avatarEntity)) {
     // the look on show again (a change taken back before its swap): it turns back to the front
     wanted = null
@@ -1027,11 +1031,11 @@ export function registerAvatarPreview(ctx: Ctx): void {
   ctx.on('previewFocus', (msg) => {
     if (stage !== 'backpack' || region === 'signin' || shopStage != null) return
     const to = FRAMING[msg.focus] ?? FRAMING.body
-    cancelFit()
     if (msg.outfitChanged) {
       syncShape()
-      if ((userView || to !== framingTo) && shownLoaded && showLoad != null && !showLoad.done) showLoad.holdReset = true
+      if ((userView || to !== framingTo || pendingFit) && shownLoaded && showLoad != null && !showLoad.done) showLoad.holdReset = true
     } else if (showLoad?.holdReset && to !== framingTo) showLoad.holdReset = false
+    cancelFit()
     if (to === framingTo && !userView) return
     scrollTarget = null
     userView = false
@@ -1126,10 +1130,10 @@ export function registerAvatarPreview(ctx: Ctx): void {
       void fitAvatar(ctx, msg.fit, next)
       return
     }
-    cancelFit()
-    if (next === 1 && zoom !== 1) {
+    if (next === 1 && (zoom !== 1 || pendingFit || showLoad?.holdReset)) {
       syncShape()
       if (shownLoaded && showLoad != null && !showLoad.done) showLoad.holdReset = true
+      cancelFit()
     } else cancelReplacement()
     const anchor = Number.isFinite(msg.anchor) ? Math.min(1, Math.max(0, msg.anchor)) : 0.5
     // The height under the anchor stays where it is: the same share of the view above the framing's centre, before and after.

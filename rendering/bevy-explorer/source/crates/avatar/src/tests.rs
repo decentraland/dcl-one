@@ -1721,25 +1721,7 @@ fn exercise_gltf_fallback(
     if scene_owned {
         use dcl_types::SceneId;
         let scene = app.world_mut().spawn_empty().id();
-        let context = RendererSceneContext::new(
-            SceneId(scene),
-            "fake-scene".to_owned(),
-            String::new(),
-            false,
-            0,
-            String::new(),
-            IVec2::ZERO,
-            default(),
-            Vec::new(),
-            default(),
-            Vec::new(),
-            scene,
-            0.0,
-            false,
-            "",
-            false,
-            false,
-        );
+        let context = test_scene_context(scene);
         app.world_mut().entity_mut(scene).insert(context);
         app.world_mut().entity_mut(owner).insert(SceneEntity {
             root: scene,
@@ -3227,4 +3209,81 @@ fn a_switch_to_another_prop_while_a_prop_waits_keeps_the_prop_shown_before() {
 #[test]
 fn a_switch_to_a_clip_without_a_prop_while_a_prop_waits_keeps_the_prop_shown_before() {
     switch_while_a_prop_waits(false);
+}
+
+#[cfg(feature = "explorer")]
+fn test_scene_context(scene: Entity) -> RendererSceneContext {
+    RendererSceneContext::new(
+        dcl_types::SceneId(scene),
+        "fake-scene".to_owned(),
+        String::new(),
+        false,
+        0,
+        String::new(),
+        IVec2::ZERO,
+        default(),
+        Vec::new(),
+        default(),
+        Vec::new(),
+        scene,
+        0.0,
+        false,
+        "",
+        false,
+        false,
+    )
+}
+
+#[cfg(feature = "explorer")]
+#[test]
+fn turn_bounds_answer_only_for_the_system_scenes_current_avatar() {
+    use bevy::render::{mesh::skinning::SkinnedMeshInverseBindposes, primitives::Aabb};
+    use scene_runner::initialize_scene::SuperUserScene;
+    use system_bridge::SystemApi;
+
+    let mut app = App::new();
+    app.add_event::<SystemApi>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
+        .add_systems(Update, surfaces::answer_turn_bounds);
+    let world = app.world_mut();
+    let scene = world.spawn_empty().id();
+    let id = SceneEntityId::new(600, 0);
+    let avatar = world
+        .spawn((AvatarShape(default()), GlobalTransform::IDENTITY))
+        .id();
+    let build = world.spawn(AvatarProcessed).id();
+    let mesh = world
+        .spawn((
+            Mesh3d::default(),
+            GlobalTransform::IDENTITY,
+            InheritedVisibility::VISIBLE,
+            Aabb::from_min_max(Vec3::splat(-1.), Vec3::ONE),
+        ))
+        .id();
+    world.entity_mut(avatar).add_child(build);
+    world.entity_mut(build).add_child(mesh);
+    let mut context = test_scene_context(scene);
+    context.associate_bevy_entity(id, avatar);
+    world.entity_mut(scene).insert(context);
+
+    let measure = |app: &mut App| {
+        let (reply, mut answer) = common::rpc::RpcResultSender::channel();
+        app.world_mut().send_event(SystemApi::GetAvatarTurnBounds {
+            entity: id.as_proto_u32().unwrap(),
+            pitch_degrees: 0.,
+            reply,
+        });
+        app.update();
+        answer
+            .try_recv()
+            .expect("every bounds request gets a reply")
+    };
+    assert!(measure(&mut app).is_none());
+    app.world_mut().entity_mut(scene).insert(SuperUserScene);
+    assert_eq!(measure(&mut app).unwrap().top, 1.);
+    app.world_mut()
+        .entity_mut(avatar)
+        .insert(PreviousAvatar(build));
+    assert!(measure(&mut app).is_none());
 }

@@ -468,6 +468,38 @@ describe('camera timing when a wearable changes', () => {
     }
   })
 
+  it.each(['deadline', 'emote', 'equip', 'reset first'])('keeps the camera in sync when a Fit from Hat is cancelled by %s', async (cause) => {
+    const page = await dressed(null)
+    api.getAvatarTurnBounds = vi.fn().mockResolvedValue(wide)
+    try {
+      page.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
+      page.frame(1)
+      page.wear('urn:slow')
+      page.emit({ kind: 'previewFocus', focus: 'body' } as PageToScene)
+      requestFit(page)
+      page.frame(1)
+      expect(page.camera()).toBeCloseTo(HEAD)
+      if (cause === 'equip' || cause === 'reset first') {
+        if (cause === 'reset first') page.zoom(1)
+        page.wear('urn:second')
+        if (cause === 'equip') page.zoom(1)
+        page.emit({ kind: 'previewFocus', focus: 'head', outfitChanged: true } as PageToScene)
+        page.frame(1)
+        expect(page.camera()).toBeCloseTo(HEAD)
+        page.report(2, 4)
+        expect(page.camera()).toBeCloseTo(HEAD)
+      } else {
+        if (cause === 'emote') page.emit({ kind: 'previewEmote', urn: 'urn:wave' } as PageToScene)
+        else for (let i = 1; i < 600; i++) page.frame(1 / 60)
+        expect(page.camera()).toBeCloseTo(BODY)
+      }
+      await tick()
+      expect(page.send).toHaveBeenCalledWith(expect.objectContaining({ kind: 'previewFitted', cancelled: true }))
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
   it('keeps a normal-size whole-body fit until the new hat appears', async () => {
     const page = await dressed(null)
     page.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
