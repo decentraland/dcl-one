@@ -6,8 +6,7 @@
 //! every remote avatar on the next frame, without starting any of them over. A new delay moves
 //! each playhead to its new goal as any moved goal does, easing to it; a change of
 //! how the path is drawn (its segments, its extrapolation) is a correction under the drawn avatar,
-//! which closes as any correction does: on the springs, by velocity under `accel-limit`, or at
-//! once with `spring off`.
+//! which closes on the springs, or at once with `spring off`.
 
 use std::ops::RangeInclusive;
 
@@ -18,7 +17,7 @@ use serde_json::{json, Value};
 
 use super::RemoteTimeline;
 use crate::remote_timeline::{
-    curve::{EdgeMode, RunOnMode, Shaping},
+    curve::{EdgeMode, Shaping},
     delay::{DelayRule, Pace},
 };
 
@@ -36,8 +35,6 @@ const SNAP_M: RangeInclusive<f64> = 1.0..=1000.0;
 const CLOSING_SHARE: RangeInclusive<f64> = 0.1..=3.0;
 const CLOSING_FLOOR: RangeInclusive<f64> = 0.5..=50.0;
 const CATCH_UP: RangeInclusive<f64> = 1.0..=3.0;
-/// m/s²; zero leaves corrections on the springs.
-const ACCEL_LIMIT: RangeInclusive<f64> = 0.0..=500.0;
 
 /// The settings' keys.
 const KEYS: &[&str] = &[
@@ -60,8 +57,6 @@ const KEYS: &[&str] = &[
     "closing-share",
     "closing-floor",
     "catch-up",
-    "accel-limit",
-    "run-on",
 ];
 
 /// The refusal of a key that is no setting's: it names them all.
@@ -103,8 +98,6 @@ impl RemotePlayback {
             "closingShare": shaping.closing_share,
             "closingFloor": shaping.closing_floor,
             "catchUp": shaping.catch_up,
-            "accelLimit": shaping.accel_limit,
-            "runOn": run_on_name(shaping.run_on),
         })
     }
 
@@ -187,14 +180,6 @@ impl RemotePlayback {
                 shaping.catch_up = number(key, value, CATCH_UP)?;
                 return Ok(());
             }
-            "accel-limit" => {
-                shaping.accel_limit = number(key, value, ACCEL_LIMIT)?;
-                return Ok(());
-            }
-            "run-on" => {
-                shaping.run_on = run_on_named(value)?;
-                return Ok(());
-            }
             "measured-delay" => &mut delay.measured,
             "dilation" => &mut pace.dilation,
             "spring" => &mut shaping.spring,
@@ -231,21 +216,6 @@ fn edges_named(name: &str) -> Result<EdgeMode, String> {
         other => Err(format!(
             "edges `{other}`: use shared, old or linear, or two-piece"
         )),
-    }
-}
-
-fn run_on_name(mode: RunOnMode) -> &'static str {
-    match mode {
-        RunOnMode::Decay => "decay",
-        RunOnMode::Constant => "constant",
-    }
-}
-
-fn run_on_named(name: &str) -> Result<RunOnMode, String> {
-    match name.to_ascii_lowercase().as_str() {
-        "decay" => Ok(RunOnMode::Decay),
-        "constant" => Ok(RunOnMode::Constant),
-        other => Err(format!("run-on `{other}`: use decay or constant")),
     }
 }
 
@@ -292,16 +262,10 @@ fn number(key: &str, value: &str, range: RangeInclusive<f64>) -> Result<f64, Str
 /// 1000, 200: how long past the newest state the path runs on), `snap-m` (1 to 1000, 100: a
 /// correction past it snaps in view), `offscreen-snap` (off: a correction past 4 m out of view
 /// closes as one in view), `closing-share` (0.1 to 3, 0.7: a correction closes at most this share
-/// of the sender's speed), `closing-floor` (0.5 to 50, 5: m/s, for a sender that stands),
+/// of the sender's speed), `closing-floor` (0.5 to 50, 5: m/s, for a sender that stands) and
 /// `catch-up` (1 to 3, 1.3: the avatar is drawn across the ground no faster than this many times
-/// the sender's speed; it alone sets that cap, so `closing-share` past `catch-up` − 1 no longer
-/// raises it), `accel-limit` (0 to 500, 0: m/s², the most a correction's velocity
-/// across the ground changes in a second; above 0, with the spring on, a correction closes by
-/// velocity on top of the path's and never draws the avatar back along a path that moves forward)
-/// and `run-on` (`decay`, the
-/// default: past the newest state the path keeps its velocity for half `extrapolation-ms` and
-/// fades over the other half; `constant`: keeps it for the whole of `extrapolation-ms`, then
-/// fades). Switches take `on` or `off`
+/// the sender's speed; it alone sets that cap, whatever `closing-share` is). Switches take `on` or
+/// `off`
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/remote_playback")]
 struct RemotePlaybackCommand {
@@ -536,25 +500,6 @@ const INPUTS: &[DebugInput<'static>] = &[
             step: 0.05,
         },
     },
-    DebugInput {
-        label: "Acceleration limit of a correction's velocity (m/s², needs the spring on; 0: off)",
-        field: "accelLimit",
-        command: "/remote_playback accel-limit {value}",
-        kind: DebugInputKind::Number {
-            min: *ACCEL_LIMIT.start(),
-            max: *ACCEL_LIMIT.end(),
-            step: 1.0,
-        },
-    },
-    DebugInput {
-        label: "Run-on past the newest state",
-        field: "runOn",
-        command: "/remote_playback run-on {value}",
-        kind: DebugInputKind::Select(&[
-            ("Decay: half extrapolation-ms, then fade", "decay"),
-            ("Constant: all of extrapolation-ms, then fade", "constant"),
-        ]),
-    },
 ];
 
 /// The `/remote_playback` command and its debug panel section.
@@ -627,7 +572,7 @@ mod tests {
                 "landing": 2.0, "jumpAheadMs": 700.0, "edges": "two-piece", "spring": true,
                 "extrapolation": true, "extrapolationMs": 200.0, "snapM": 100.0,
                 "offscreenSnap": true, "closingShare": 0.7, "closingFloor": 5.0,
-                "catchUp": 1.3, "accelLimit": 0.0, "runOn": "decay",
+                "catchUp": 1.3,
             })
         );
     }
@@ -663,8 +608,6 @@ mod tests {
             ("closing-share", "1.2", "closingShare", json!(1.2)),
             ("closing-floor", "3", "closingFloor", json!(3.0)),
             ("catch-up", "1.7", "catchUp", json!(1.7)),
-            ("accel-limit", "40", "accelLimit", json!(40.0)),
-            ("run-on", "constant", "runOn", json!("constant")),
         ] {
             let reply = console(&mut app, "/remote_playback", &[key, value]).unwrap();
             let reply: Value = serde_json::from_str(&reply).unwrap();
@@ -687,8 +630,6 @@ mod tests {
         assert_eq!(set.pace.landing, 4.0);
         assert_eq!(set.shaping.edge, EdgeMode::Straight);
         assert_eq!(set.shaping.catch_up, 1.7);
-        assert_eq!(set.shaping.accel_limit, 40.0);
-        assert_eq!(set.shaping.run_on, RunOnMode::Constant);
 
         for (args, refusal) in [
             (&["delay-ms", "5000"][..], "between"),
@@ -700,10 +641,8 @@ mod tests {
             (&["spring", "maybe"], "on or off"),
             (&["edges", "round"], "shared, old or linear"),
             (&["catch-up", "0.5"], "between"),
-            (&["accel-limit", "600"], "between"),
-            (&["run-on", "forever"], "decay or constant"),
-            (&["warp", "on"], "run-on"),
-            (&["warp"], "run-on"),
+            (&["warp", "on"], "catch-up"),
+            (&["warp"], "catch-up"),
             (&["spring"], "give its value"),
         ] {
             let e = console(&mut app, "/remote_playback", args).unwrap_err();
