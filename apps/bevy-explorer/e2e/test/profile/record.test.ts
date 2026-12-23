@@ -71,6 +71,16 @@ describe('when a record is told in text', () => {
     assert.match(row!, /at plaza +1\.0 s +430 +430 +- +- /)
   })
 
+  it('should tell what was held on the GPU once it was counted', () => {
+    const lines = summary(record([phase('at plaza', { gpuBuffers: 3994, gpuBufferMiB: 101.3, gpuTextures: 1952, gpuTextureMiB: null, gpuBindGroups: 2664, gpuPipelines: 210 })]))
+    const row = lines[lines.indexOf('Held on the GPU as each phase ended:') + 2]
+    assert.match(row!, /at plaza +3,994 +101 +1,952 +- +2,664 +210$/)
+  })
+
+  it('should say nothing of the GPU when it was not counted', () => {
+    assert.ok(!summary(record([phase('at plaza', { engineMiB: 430 })])).some((line) => line.startsWith('Held on the GPU')))
+  })
+
   it('should say why there are no frame times', () => {
     assert.ok(summary(record([phase('at plaza', { frameP50Ms: null })])).some((line) => line.startsWith('No frame times')))
   })

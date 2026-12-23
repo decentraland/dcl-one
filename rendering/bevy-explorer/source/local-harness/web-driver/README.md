@@ -76,6 +76,10 @@ second as it starts. `mark(name)` on what it returns puts a moment in it, on the
 recording ends by itself when its room (`roomMiB`, 512) is nearly used (`endsAt`, 0.9), and a later
 mark is not in it.
 It is not redacted: a trace holds addresses and can hold credentials.
+`liveObjects({ GPUBuffer: '(buffer) => buffer.size' })` reads every live object of those classes in
+the page's workers and resolves to `{ values, silent }`: what the functions returned, by class, and
+how many workers were too blocked to answer. Chrome collects each worker's garbage first, so it is no
+reading for the middle of a measurement.
 `resizeView([width, height])` lays the page out at that size in CSS px inside the same window,
 as a resized window would, and `resizeView(null)` returns it to the window's size. It resolves once
 the app frame has drawn two frames at the new size (an app frame that filled the page fills it

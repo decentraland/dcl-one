@@ -55,6 +55,12 @@ export interface TraceRecording {
   end(file: string): Promise<{ lost: boolean }>
 }
 
+/** What was read of every live object, by class, and how many workers did not answer. */
+export interface LiveObjects<Class extends string> {
+  values: Record<Class, unknown[]>
+  silent: number
+}
+
 /** What the suite uses of `local-harness/web-driver/driver.mjs`. */
 interface WebDriver {
   ready(options?: { timeout?: number; startScreen?: boolean }): Promise<void>
@@ -65,6 +71,7 @@ interface WebDriver {
   processes(): Promise<BrowserProcess[]>
   display(): Promise<Display>
   trace(categories: readonly string[]): Promise<TraceRecording>
+  liveObjects<Class extends string>(reads: Record<Class, string>): Promise<LiveObjects<Class>>
   resizeView(size: [number, number] | null, options?: { timeout?: number }): Promise<void>
   close(): Promise<void> | void
   readonly product?: string
@@ -154,6 +161,12 @@ export class WebConsole implements Console {
   /** Records a Chrome trace. Its start holds the page still for about a second. */
   trace(categories: readonly string[]): Promise<TraceRecording> {
     return this.#driver.trace(categories)
+  }
+
+  /** Reads every live object of some classes in the page's workers, with a function's source for
+   *  each. Chrome collects their garbage first. */
+  liveObjects<Class extends string>(reads: Record<Class, string>): Promise<LiveObjects<Class>> {
+    return this.#driver.liveObjects(reads)
   }
 
   display(): Promise<Display> {

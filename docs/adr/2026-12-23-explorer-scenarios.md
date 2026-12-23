@@ -40,6 +40,11 @@ Measuring keeps to the same rule:
 - **A probe reads, it never patches.** Readings come from the engine's console commands, once a second,
   and from the system's own count of each browser process. Chrome's memory report is not used: it
   leaves the page's main process out.
+- **GPU objects are counted on request only.** `--gpu-objects` asks Chrome's debugger for the live
+  WebGPU objects of the client's workers, which adds nothing to the page but collects its garbage. So
+  it runs last in a phase, is off by default, and `perf compare` never uses it. Wrapping WebGPU in the
+  page would also count what was made and dropped, but patches the client that is measured. The engine
+  has no count of its meshes and materials yet (#3091).
 - **What was not read is null,** never 0, and the run's record says why two runs can't be compared.
 - **One launch is one sample.** A run reports how memory grew from visit to visit and does not judge
   it: two runs of one build differ too.

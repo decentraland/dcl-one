@@ -112,6 +112,20 @@ phase. `--hold <seconds>` changes how long every phase holds.
 | `filesDownloaded`, `filesCached`, `filesFailed`, `downloadedMiB` | The content the phase asked for |
 | `sceneFiles`, `sceneFilesConverted` | The scene files it loaded, and how many came as converted assets |
 
+`--gpu-objects` also counts what the client holds on the GPU as each phase ends, in a table of
+its own:
+
+| Reading | What it is |
+| --- | --- |
+| `gpuBuffers`, `gpuBufferMiB` | The buffers and their size. The engine puts many meshes in one buffer, so this is no count of meshes |
+| `gpuTextures`, `gpuTextureMiB` | The textures and the size of their texels, render targets and shadow maps included. `textureMiB` above is the scenes' images alone |
+| `gpuBindGroups`, `gpuPipelines` | The bind groups, and the render and compute pipelines |
+
+These are the WebGPU objects something in the client still refers to, one it has destroyed but kept
+included, and not what the driver takes for them. The browser collects its garbage for the count,
+which takes about four seconds a phase and changes what later phases read: set such a run beside
+others of its kind only.
+
 A reading's `value` is the median over the second half of the hold, and its `peak` the most it read in
 the phase. What could not be read is `null`, and `-` in the table, never 0. Frame times need a hold of
 30 s or more. The window may be covered or minimised meanwhile, but keep the display on.

@@ -96,6 +96,7 @@ export function differences(records: readonly RunRecord[]): string[] {
     GPU: ({ settings }) => settings.gpu,
     browser: ({ client }) => client.browser,
     system: ({ machine }) => `${machine.os} ${machine.cpu}`,
+    'GPU objects counted': ({ phases }) => (phases.some(({ readings }) => readings && 'gpuBuffers' in readings) ? 'yes' : 'no'),
     'first visit': (record) => (isCold(record) ? 'yes' : 'no')
   }
   return Object.entries(read).flatMap(([name, of]) => {
