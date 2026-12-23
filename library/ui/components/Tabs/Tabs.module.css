@@ -270,7 +270,8 @@
     --tab-underline: transparent;
     --tab-underline-offset: 0px;
     background-image:
-      linear-gradient(var(--tab-bar), var(--tab-bar)), linear-gradient(var(--tab-underline), var(--tab-underline));
+      linear-gradient(var(--tab-bar), var(--tab-bar)),
+      linear-gradient(var(--tab-underline), var(--tab-underline));
     background-repeat: no-repeat;
     background-size:
       calc(max(var(--tab-scale), -1 * var(--tab-scale)) * 100%) 4px,
@@ -334,7 +335,6 @@
   @media (width < 768px) {
     .routeRoot {
       min-height: 44px;
-      --tab-underline-offset: 9px;
       align-items: flex-start;
       padding-top: var(--dcl-space-8);
       font-size: var(--dcl-font-size-label-xs-caps);

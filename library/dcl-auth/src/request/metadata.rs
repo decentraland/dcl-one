@@ -114,6 +114,13 @@ pub fn reject_if_signer(signers: &[&str]) -> Result<MetadataPredicate, OptionsEr
     }))
 }
 
+/// Refuses a request signed as a comms handshake
+/// ([`crate::signed_fetch::COMMS_HANDSHAKE_INTENT`]), under any spelling of the `intent` key or
+/// its value: the validator of every route that is not a handshake.
+pub fn reject_handshake_intent() -> MetadataPredicate {
+    Arc::new(|metadata| !crate::signed_fetch::object_names_handshake_intent(metadata))
+}
+
 /// Requires `signer` to be one of `signers`.
 pub fn require_signer(signers: &[&str]) -> Result<MetadataPredicate, OptionsError> {
     require_field("requireSigner", SIGNER, signers)
@@ -227,6 +234,16 @@ mod tests {
         )));
         assert!(!intent(&meta(
             r#"{"intent":" dcl:explorer:comms-handshake"}"#
+        )));
+
+        let not_a_handshake = reject_handshake_intent();
+        assert!(not_a_handshake(&meta("{}")));
+        assert!(not_a_handshake(&meta(r#"{"intent":"other"}"#)));
+        assert!(!not_a_handshake(&meta(
+            r#"{"intent":"dcl:explorer:comms-handshake"}"#
+        )));
+        assert!(!not_a_handshake(&meta(
+            r#"{"Intent":" DCL:explorer:comms-handshake"}"#
         )));
 
         assert!(canonical_field("signer")(&meta("{}")));

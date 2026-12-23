@@ -153,6 +153,7 @@ export async function cancelLegacyOrder(opts: {
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   order: Pick<Order, "owner" | "contractAddress" | "tokenId" | "chainId" | "marketplaceAddress">;
+  onSubmitted?: (hash: string) => void;
   wait?: WaitOptions;
 }): Promise<string> {
   const chainId = opts.order.chainId as ChainId;
@@ -166,5 +167,6 @@ export async function cancelLegacyOrder(opts: {
     functionName: "cancelOrder",
     args: [opts.order.contractAddress, BigInt(opts.order.tokenId)],
   });
+  opts.onSubmitted?.(hash);
   return waitForReceipt(chainId, hash, "The cancellation", opts.wait);
 }

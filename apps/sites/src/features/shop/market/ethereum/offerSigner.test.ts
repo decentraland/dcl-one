@@ -155,9 +155,10 @@ describe("an email account's offer on Ethereum", () => {
     expect(sign).not.toHaveBeenCalled();
   });
 
-  it("should leave a listing on Ethereum to the everyday check, which refuses it", async () => {
+  it("should leave a listing on Ethereum to the everyday check, which refuses it even on the web Shop's word", async () => {
     const signOffer = vi.fn();
-    const provider = managedShopProvider(account, asked, everyday, undefined, signOffer);
+    // A resale step: a wallet no host handed its word refuses it first; one that agrees to every step leaves it to the check.
+    const provider = managedShopProvider(account, asked, everyday, undefined, signOffer, async () => () => true);
     const { createManaListing } = await import("../lib/trades");
     const listing = confirmIntent({ kind: "listing" as const, account, chainId: CHAIN.ETHEREUM, asset: { kind: "token" as const, contract: land, tokenId: 7n }, price: { kind: "mana" as const, wei: PRICE }, beneficiary: account, uses: 1, expiresAtMs });
     const deps = { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) };
