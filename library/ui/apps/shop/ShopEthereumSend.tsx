@@ -142,7 +142,10 @@ export type ShopEthereumSendProps = {
    * review it again. Without it the failed screen offers only Done.
    */
   onRetry?: () => void
-  /** `unconfirmed` only, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. */
+  /**
+   * `unconfirmed`, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. `failed`, with no
+   * `onRetry`, while the store waits for another send (`waits`): read it all again.
+   */
   onCheckAgain?: () => void
   /**
    * `unconfirmed` only, once Ethereum no longer knows the transaction and there is nothing to try again with: stop showing
@@ -570,6 +573,10 @@ function Body({
           {onRetry ? (
             <Button size="lg" className={dialog.wide} onClick={onRetry}>
               Try again
+            </Button>
+          ) : onCheckAgain ? (
+            <Button size="lg" className={dialog.wide} onClick={onCheckAgain}>
+              Check again
             </Button>
           ) : null}
           {done}

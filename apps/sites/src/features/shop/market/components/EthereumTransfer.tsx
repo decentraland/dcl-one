@@ -168,7 +168,9 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   if (funding.dialog) return funding.dialog;
   // A failed transfer that a new try can send: it reads the transfer again and lands on its review, as opening the dialog again does.
   const failed = view.send?.kind === "failed" ? view.send : null;
-  const retryable = failed !== null && !(failed.reason === "rejected" && failed.cause && NO_NEW_TRY.has(failed.cause)) && view.stillHeld !== false && view.wentTo === null;
+  // Not while it waits for another send, which a new try would meet too: it is read again instead (Check again).
+  const waiting = view.waitsForAnother !== null;
+  const retryable = failed !== null && !waiting && !(failed.reason === "rejected" && failed.cause && NO_NEW_TRY.has(failed.cause)) && view.stillHeld !== false && view.wentTo === null;
   if (view.send)
     return (
       <ShopEthereumSend
@@ -182,13 +184,13 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         stillHeld={view.stillHeld}
         stillGiven={view.stillGiven}
         halfway={view.halfway}
-        waits={view.waitsForAnother !== null}
+        waits={waiting}
         onConfirmFee={() => void view.confirmFee()}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
         onRetry={retryable ? () => void view.refresh() : undefined}
-        onCheckAgain={view.send.kind === "unconfirmed" && !view.tryAgain ? () => void view.refresh() : undefined}
+        onCheckAgain={(view.send.kind === "unconfirmed" && !view.tryAgain) || (failed !== null && waiting) ? () => void view.refresh() : undefined}
         onClose={close}
       />
     );

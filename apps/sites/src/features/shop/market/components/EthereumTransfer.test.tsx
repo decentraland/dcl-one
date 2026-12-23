@@ -379,6 +379,10 @@ describe("an email account's transfer on Ethereum", () => {
       const status = await screen.findByRole("status");
       expect(status).toHaveTextContent(/The NAME is still yours, but the other account already decides where it points\.$/);
       expect(status).not.toHaveTextContent(/Nothing was sent|Trying again/);
+      // No new try while it waits: it is read again instead.
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalled();
     });
   });
 

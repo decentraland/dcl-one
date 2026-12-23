@@ -417,6 +417,25 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
     })
 
+    it('should offer to check again, not to try again, while the store waits for another send', () => {
+      const checkAgain = vi.fn()
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld
+          stillGiven
+          halfway
+          waits
+          state={{ kind: 'failed', reason: 'rejected', steps: [given, { step: 'transfer', state: 'waiting' }] }}
+          onCheckAgain={checkAgain}
+          onClose={noop}
+        />
+      )
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+      expect(checkAgain).toHaveBeenCalledOnce()
+    })
+
     it('should still say that a new try hands control over again when who controls it couldn\'t be read since', () => {
       halfway({ cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, true, null)
       expect(screen.getByRole('status')).toHaveTextContent(
