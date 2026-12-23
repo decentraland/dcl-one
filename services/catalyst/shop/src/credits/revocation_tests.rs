@@ -683,7 +683,7 @@ async fn an_unsent_revocation_is_retried_until_its_credit_expires() {
     let (live, expired) = (credit_hash(0xf1), credit_hash(0xf2));
     for (id, hash, ttl) in [("live", &live, 300.0), ("expired", &expired, -1.0)] {
         enqueue(&db.pool, hash).await;
-        sqlx::query("UPDATE credits.revocations SET authorization_id = $2 WHERE credit_hash = $1")
+        sqlx::query("UPDATE credits.revocations SET authorization_id = $2, created_at = created_at - interval '1 minute' WHERE credit_hash = $1")
             .bind(hash)
             .bind(id)
             .execute(&db.pool)
@@ -741,6 +741,61 @@ async fn an_unsent_revocation_is_retried_until_its_credit_expires() {
         .insert(tx_hash.unwrap(), "0x1");
     let out = up.run_pass(None).await.unwrap();
     assert_eq!((out.confirmed, out.errors), (1, 0));
+    db.drop().await;
+}
+
+/// `expired` counts the sends that were missed: not a row queued after its credit expired, and
+/// also when the pass fails later, since no other pass sees the closed rows.
+#[tokio::test]
+async fn only_revocations_queued_in_time_count_as_expired() {
+    let Some(db) = OwnDatabase::create("revoke_expired_count").await else {
+        return;
+    };
+    let (recorder, handle) = super::metrics_tests::recorder();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    let counted =
+        || super::metrics_tests::value(&handle, "credits_revocations_total{status=\"expired\"}");
+    sqlx::query(
+        "INSERT INTO credits.authorizations (id, address, usd_cents, amount_wei, status, expires_at) \
+         VALUES ('expired', $1, 500, 1, 'consumed', timezone('UTC', now()) - interval '1 minute')",
+    )
+    .bind(MANAGER)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let (in_time, late, live) = (credit_hash(0xe1), credit_hash(0xe2), credit_hash(0xe3));
+    for hash in [&in_time, &late, &live] {
+        enqueue(&db.pool, hash).await;
+    }
+    sqlx::query(
+        "UPDATE credits.revocations SET authorization_id = 'expired', created_at = CASE \
+             WHEN credit_hash = $1 THEN created_at - interval '2 minutes' ELSE created_at END \
+         WHERE credit_hash IN ($1, $2)",
+    )
+    .bind(&in_time)
+    .bind(&late)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE shop.worker_progress RENAME TO hidden")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (url, _chain) = fake_chain().await;
+    let revoker = revoker(&db.pool, &url, &random_key());
+    assert!(revoker.run_pass(None).await.is_err());
+    for hash in [&in_time, &late] {
+        assert_eq!(state(&db.pool, hash).await.0, "failed");
+    }
+    assert_eq!(counted(), 1.0);
+
+    sqlx::query("ALTER TABLE shop.hidden RENAME TO worker_progress")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let out = revoker.run_pass(None).await.unwrap();
+    assert_eq!((out.sent, out.expired), (1, 0));
+    assert_eq!(counted(), 1.0);
     db.drop().await;
 }
 

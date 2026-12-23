@@ -1275,7 +1275,7 @@ pub struct RevocationOutcome {
     pub released: usize,
     /// Rows with nothing to do yet: a send waiting for its receipt.
     pub waiting: usize,
-    /// `pending` rows closed because their credit expired.
+    /// `pending` rows closed because their credit expired after they were queued.
     pub expired: usize,
 }
 
@@ -1366,7 +1366,11 @@ impl Revoker {
         let mut outcome = RevocationOutcome::default();
         // Upkeep: its failure must not hold back the revocations that still count.
         match close_expired(&self.credits.pool, self.chain_id).await {
-            Ok(closed) => outcome.expired = closed,
+            Ok(closed) => {
+                outcome.expired = closed;
+                // Counted now: the pass can still fail, and these rows are not closed again.
+                metrics::revocations_expired(closed);
+            }
             Err(e) => tracing::warn!(error = %e, "closing expired credit revocations failed"),
         }
         let rows = revocation_batch(&self.credits.pool, self.chain_id).await?;
@@ -1645,20 +1649,21 @@ impl Revoker {
     }
 }
 
-/// Closes as `failed` every `pending` row whose credit has expired: nothing of
-/// it is on chain, and nothing is left to revoke.
+/// Closes as `failed` every `pending` row whose credit has expired: nothing is left to revoke.
+/// Answers how many were queued while their credit could still be spent.
 async fn close_expired(pool: &sqlx::PgPool, chain: i64) -> sqlx::Result<usize> {
-    let res = sqlx::query(
+    let in_time: Vec<bool> = sqlx::query_scalar(
         "UPDATE credits.revocations r SET status = 'failed', updated_at = timezone('UTC', now()), \
              last_error = concat_ws(': ', 'the credit expired before it was revoked', r.last_error) \
          FROM credits.authorizations a \
          WHERE r.status = 'pending' AND r.chain_id = $1 AND a.id = r.authorization_id \
-           AND a.expires_at <= timezone('UTC', now())",
+           AND a.expires_at <= timezone('UTC', now()) \
+         RETURNING r.created_at < a.expires_at",
     )
     .bind(chain)
-    .execute(pool)
+    .fetch_all(pool)
     .await?;
-    Ok(usize::try_from(res.rows_affected()).unwrap_or(usize::MAX))
+    Ok(in_time.into_iter().filter(|in_time| *in_time).count())
 }
 
 /// The record step of a revocation's broadcast: `pending` to `sent` with the

@@ -294,13 +294,19 @@ pub fn settlement(kind: &str, recovered: bool) {
     SETTLEMENTS.handle([kind, flag(recovered)]).increment(1);
 }
 
-/// One revocation pass's outcomes.
+/// Revocations whose credit expired before they were sent.
+pub fn revocations_expired(rows: usize) {
+    if rows > 0 {
+        REVOCATIONS.handle(["expired"]).increment(rows as u64);
+    }
+}
+
+/// One revocation pass's outcomes, past the [`revocations_expired`] it counted itself.
 pub fn revocations(outcome: &super::settlement::RevocationOutcome) {
     for (status, n) in [
         ("sent", outcome.sent),
         ("confirmed", outcome.confirmed),
         ("failed", outcome.failed),
-        ("expired", outcome.expired),
     ] {
         if n > 0 {
             REVOCATIONS.handle([status]).increment(n as u64);

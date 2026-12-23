@@ -7273,7 +7273,7 @@ database for sandbox. Production requires Polygon and the positive numeric
 limits are separate. A closed trial excludes IAP. Verify that the authorized
 revoker is draining `credits.revocations` before enabling issuance and
 alert on stalled rows and on `credits_revocations_total{status="expired"}`,
-the revocations whose credit expired before they were sent.
+the revocations queued in time whose credit expired before they were sent.
 
 Mount only independently checked Apple roots as read-only DER files. Stage
 the old and new anchors together before a rotation, reload all replicas,
@@ -16028,7 +16028,7 @@ Invariants:
   (`credits.authorizations.expires_at`, joined by `authorization_id`) as
   `failed`: an expired credit cannot be spent. A failure to close them is
   logged and does not stop the pass. `credits_revocations_total{status="expired"}`
-  counts the closed ones.
+  counts the ones queued before that expiry, as soon as they are closed.
 - A pass in which every row failed reports an error and is retried within a
   minute.
 - Every later write is fenced on `status = 'sent' AND tx_hash` as the pass

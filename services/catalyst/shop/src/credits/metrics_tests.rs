@@ -578,9 +578,9 @@ fn the_families_register_and_render() {
         sent: 1,
         confirmed: 2,
         failed: 3,
-        expired: 4,
         ..Default::default()
     });
+    metrics::revocations_expired(4);
     metrics::usage_index(true, Some(12.5));
     metrics::settlement("remainder", false);
     metrics::settlement(crate::credits::settlement::SPENT_ELSEWHERE, false);
