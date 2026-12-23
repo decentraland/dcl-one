@@ -3,10 +3,10 @@ import { describe, expect, it } from "vitest";
 
 import { CHAIN } from "../../model/chain";
 import { landNetwork } from "../../land/contracts";
-import { deployedOffChainMarketplaces, manaToken, MARKETPLACE_ABI } from "./contracts";
+import { deployedOffChainMarketplaces, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { actionCall, actionGasCeiling, ETHEREUM_ACTIONS, type EthereumAction, type EthereumActionArgs, type EthereumActionName } from "./ethereumActions";
 import { IntentMismatchError, type MismatchReason } from "./intentParts";
-import { checkEthereumPurchaseIntent, checkSendIntent, stepsOf, type EthereumPurchaseIntent, type OnChainTrade, type SendRequest, type SendStep } from "./sendIntent";
+import { checkEthereumPurchaseIntent, checkSendIntent, stepsOf, type EthereumPurchaseIntent, isRefusedContract, type OnChainTrade, type SendRequest, type SendStep } from "./sendIntent";
 
 const CHAIN_ID = CHAIN.ETHEREUM;
 const ACCOUNT = `0x${"a1".repeat(20)}` as Hex;
@@ -27,6 +27,20 @@ const listing = (over: Partial<OnChainTrade> = {}): OnChainTrade => ({
 const removal = (over: Partial<EthereumActionArgs["unlist"]> = {}): EthereumAction => ({ name: "unlist", args: { marketplace: MARKETS[0]!, token: { contract: LAND, tokenId: 7n }, trade: listing(), ...over } });
 const removing = (trade: Partial<OnChainTrade>) => removal({ trade: listing(trade) });
 
+const NET = landNetwork(CHAIN_ID);
+const permission = (over: Partial<EthereumActionArgs["allowSales"]> = {}): EthereumAction => ({ name: "allowSales", args: { owner: ACCOUNT, collection: LAND, marketplace: MARKETS[0]!, ...over } });
+const offer = (over: Partial<OnChainTrade> = {}): OnChainTrade => ({
+  ...listing(),
+  signer: OTHER,
+  sent: [{ assetType: 1n, contractAddress: MANA, value: 5n * 10n ** 18n, beneficiary: ACCOUNT, extra: "0x" }],
+  received: [{ assetType: 3n, contractAddress: LAND, value: 7n, beneficiary: OTHER, extra: "0x" }],
+  ...over,
+});
+const acceptance = (over: Partial<EthereumActionArgs["acceptOffer"]> = {}): EthereumAction => ({ name: "acceptOffer", args: { marketplace: MARKETS[0]!, token: { contract: LAND, tokenId: 7n }, price: 5n * 10n ** 18n, trade: offer(), ...over } });
+const accepting = (trade: Partial<OnChainTrade>) => acceptance({ trade: offer(trade) });
+const pays = offer().sent[0]!;
+const takes = offer().received[0]!;
+
 /** One row set per action: this doesn't compile while an entry of the table has none. */
 const ROWS: { [N in EthereumActionName]: { good: EthereumAction; call: Hex; elsewhere: EthereumAction; refused: readonly (readonly [string, EthereumAction, MismatchReason])[] } } = {
   unlist: {
@@ -45,6 +59,41 @@ const ROWS: { [N in EthereumActionName]: { good: EthereumAction; call: Hex; else
       ["one priced in another token", removing({ received: [{ ...listing().received[0]!, contractAddress: OTHER }] }), "received"],
       ["a swap for another NFT", removing({ received: [listing().sent[0]!] }), "received"],
       ["one with two prices", removing({ received: [listing().received[0]!, listing().received[0]!] }), "received"],
+    ],
+  },
+  allowSales: {
+    good: permission(),
+    call: encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [MARKETS[0] as Hex, true] }),
+    elsewhere: permission({ collection: OTHER }),
+    refused: [
+      ["somebody else's tokens", permission({ owner: OTHER }), "from"],
+      ["an operator that is no marketplace", permission({ marketplace: OTHER }), "approve"],
+      ["the Rentals contract", permission({ marketplace: NET.rentals }), "approve"],
+      ["a marketplace of another chain", permission({ marketplace: deployedOffChainMarketplaces(CHAIN.POLYGON)[0]!.address }), "approve"],
+      ["NAMEs", permission({ collection: NET.nameRegistrar }), "venue"],
+      ["MANA", permission({ collection: MANA }), "venue"],
+    ],
+  },
+  acceptOffer: {
+    good: acceptance(),
+    call: encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[offer()]] } as never),
+    elsewhere: acceptance({ marketplace: OTHER }),
+    refused: [
+      ["the account's own offer", accepting({ signer: ACCOUNT }), "from"],
+      ["one with no signature", accepting({ signature: "0x" }), "message"],
+      ["one with a condition of its own", accepting({ checks: { ...offer().checks, externalChecks: [{ contractAddress: OTHER, selector: "0x00000000", value: "0x", required: true }] } }), "externalChecks"],
+      ["one for named accounts", accepting({ checks: { ...offer().checks, allowedRoot: `0x${"01".repeat(32)}` } }), "allowedRoot"],
+      ["a NAME", acceptance({ token: { contract: NET.nameRegistrar, tokenId: 7n }, trade: offer({ received: [{ ...takes, contractAddress: NET.nameRegistrar as Hex }] }) }), "contract"],
+      ["another price than the reviewed one", accepting({ sent: [{ ...pays, value: 4n * 10n ** 18n }] }), "sent"],
+      ["one that pays nothing", acceptance({ price: 0n, trade: offer({ sent: [{ ...pays, value: 0n }] }) }), "sent"],
+      ["one that pays somebody else", accepting({ sent: [{ ...pays, beneficiary: OTHER }] }), "sent"],
+      ["one that pays in another token", accepting({ sent: [{ ...pays, contractAddress: OTHER }] }), "sent"],
+      ["one priced in USD", accepting({ sent: [{ ...pays, assetType: 2n }] }), "sent"],
+      ["one with a second payment", accepting({ sent: [pays, pays] }), "sent"],
+      ["another token of the collection", accepting({ received: [{ ...takes, value: 8n }] }), "received"],
+      ["one that takes two tokens", accepting({ received: [takes, { ...takes, value: 8n }] }), "received"],
+      ["one that takes MANA too", accepting({ received: [takes, { ...pays, beneficiary: OTHER }] }), "received"],
+      ["one that gives the token to a third account", accepting({ received: [{ ...takes, beneficiary: `0x${"d4".repeat(20)}` }] }), "received"],
     ],
   },
 };
@@ -71,6 +120,7 @@ describe.each(Object.keys(ETHEREUM_ACTIONS) as EthereumActionName[])("the action
 
   it("should go to a contract of the book alone", () => {
     expect(entry.contracts(CHAIN_ID).length).toBeGreaterThan(0);
+    for (const contract of entry.contracts(CHAIN_ID)) expect(isRefusedContract(contract)).toBe(true);
     expect(reason(() => actionCall(rows.elsewhere, CHAIN_ID, ACCOUNT))).toBe("venue");
   });
 

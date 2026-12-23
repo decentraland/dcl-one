@@ -7,15 +7,22 @@
 
 import { encodeFunctionData, toFunctionSelector, type Hex } from "viem";
 
-import { deployedOffChainMarketplaces, manaToken, MARKETPLACE_ABI } from "./contracts";
-import { ADDRESS, ASSET_TYPE, HEX, mismatch } from "./intentParts";
+import { deployedOffChainMarketplaces, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
+import { ADDRESS, ASSET_TYPE, HEX, mismatch, ZERO_ADDRESS } from "./intentParts";
+import { soldCollections } from "./sendable";
 import type { EthereumChainId, OnChainTrade } from "./sendIntent";
 
 /** What each action is given. */
 export type EthereumActionArgs = {
   /** A listing of the account's own `token`, taken down on the marketplace it was signed for. `trade`: as reviewed. */
   unlist: { marketplace: string; token: { contract: string; tokenId: bigint }; trade: OnChainTrade };
+  /** `marketplace` let move every token `owner` has in `collection`, until it is revoked: what a sale there needs first. */
+  allowSales: SalesPermission;
+  /** The account's `token` given for an offer signed on `marketplace`, for `price`. `trade`: as reviewed, paid to the account. */
+  acceptOffer: { marketplace: string; token: { contract: string; tokenId: bigint }; price: bigint; trade: OnChainTrade };
 };
+
+export type SalesPermission = { owner: string; collection: string; marketplace: string };
 
 export type EthereumActionName = keyof EthereumActionArgs;
 
@@ -66,12 +73,60 @@ const unlist: EthereumActionEntry<EthereumActionArgs["unlist"]> = {
   call: ({ trade }) => encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[trade]] } as never),
 };
 
+const marketplaces = (chainId: EthereumChainId): readonly string[] => deployedOffChainMarketplaces(chainId).map(({ address }) => address.toLowerCase());
+
+/** It goes to the collection, so the marketplace it lets in is held to the book here. */
+const allowSales: EthereumActionEntry<EthereumActionArgs["allowSales"]> = {
+  contracts: soldCollections,
+  contract: ({ collection }) => collection.toLowerCase(),
+  selector: toFunctionSelector("setApprovalForAll(address,bool)"),
+  value: 0n,
+  // At most 54,294 over the 43 collections there.
+  gasCeiling: 120_000n,
+  clock: "none",
+  check({ owner, marketplace }, chainId, account) {
+    if (!same(owner, account)) mismatch("from");
+    if (!marketplaces(chainId).includes(marketplace.toLowerCase())) mismatch("approve");
+  },
+  call: ({ marketplace }) => encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [marketplace as Hex, true] }),
+};
+
+/**
+ * Exactly the reviewed token for exactly the reviewed MANA, paid to the account. The offer's signature and its dates aren't
+ * read here: the page recovers its signer, and the store holds its dates against the block.
+ */
+const acceptOffer: EthereumActionEntry<EthereumActionArgs["acceptOffer"]> = {
+  contracts: marketplaces,
+  contract: ({ marketplace }) => marketplace.toLowerCase(),
+  selector: toFunctionSelector(MARKETPLACE_ABI.find((item) => item.type === "function" && item.name === "accept") as never),
+  value: 0n,
+  // On a fork of mainnet it takes 270,281 for a parcel, 255,878 for a wearable and 538,190 for an Estate of 100 parcels, whose
+  // parcels the marketplace checks one by one (`accept.fork.test.ts`): room for the largest ones.
+  gasCeiling: 6_000_000n,
+  clock: "block",
+  check({ token, price, trade }, chainId, account) {
+    if (!ADDRESS.test(trade.signer) || same(trade.signer, account)) mismatch("from");
+    if (!HEX.test(trade.signature) || trade.signature.length < 4) mismatch("message");
+    if (trade.checks.externalChecks.length > 0) mismatch("externalChecks");
+    if (BigInt(trade.checks.allowedRoot) !== 0n) mismatch("allowedRoot");
+    if (!soldCollections(chainId).includes(token.contract.toLowerCase())) mismatch("contract");
+    const [pays, ...more] = trade.sent;
+    if (!pays || more.length > 0 || pays.assetType !== ASSET_TYPE.ERC20 || !same(pays.contractAddress, manaToken(chainId).address) || pays.value <= 0n || pays.value !== price || !same(pays.beneficiary, account)) mismatch("sent");
+    const [takes, ...others] = trade.received;
+    if (!takes || others.length > 0 || takes.assetType !== ASSET_TYPE.ERC721 || !same(takes.contractAddress, token.contract) || takes.value !== token.tokenId) mismatch("received");
+    // With nobody named, the marketplace gives it to who signed.
+    if (!same(takes.beneficiary, trade.signer) && !same(takes.beneficiary, ZERO_ADDRESS)) mismatch("received");
+  },
+  call: ({ trade }) => encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[trade]] } as never),
+};
+
 /** Every action, by name. */
-export const ETHEREUM_ACTIONS: { readonly [N in EthereumActionName]: EthereumActionEntry<EthereumActionArgs[N]> } = Object.freeze({ unlist });
+export const ETHEREUM_ACTIONS: { readonly [N in EthereumActionName]: EthereumActionEntry<EthereumActionArgs[N]> } = Object.freeze({ unlist, allowSales, acceptOffer });
 
 function entryOf(action: EthereumAction): EthereumActionEntry<EthereumActionArgs[EthereumActionName]> {
   if (!Object.hasOwn(ETHEREUM_ACTIONS, action.name)) mismatch("venue");
-  return ETHEREUM_ACTIONS[action.name];
+  // The name picks both the entry and its args; the union of entries can't say so.
+  return ETHEREUM_ACTIONS[action.name] as EthereumActionEntry<EthereumActionArgs[EthereumActionName]>;
 }
 
 /** The contract `action` names, lowercase. Only `actionCall` says whether it may go there. */

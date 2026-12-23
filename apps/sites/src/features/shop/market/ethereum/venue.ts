@@ -9,7 +9,7 @@ import type { ShopEthereumItem, ShopEthereumRefusal, ShopEthereumStep } from "@d
 import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
 import { ASSET_TYPE } from "@shop/market/lib/intentParts";
-import { ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
+import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { ensRegistryAbi, nameRecordOf, registrarAbi } from "@shop/names/name";
 import { actionCall, type EthereumAction } from "@shop/market/lib/ethereumActions";
 import { OFFERS_CEILING, type EthereumChainId, type EthereumPurchaseIntent, type EthereumVenue, type OnChainTrade } from "@shop/market/lib/sendIntent";
@@ -453,7 +453,24 @@ export async function venueState(venue: EthereumVenue, account: string, chainId:
         return same ? { kind: "live" } : { kind: "ended", cause: "estate-changed" };
       }
       case "action":
-        return await actionState(venue.action, { signed: (marketplace, trade) => venueState({ kind: "cancel", marketplace, trade }, account, chainId, block, sleep) });
+        return await actionState(venue.action, {
+          signed: (marketplace, trade) => venueState({ kind: "cancel", marketplace, trade }, account, chainId, block, sleep),
+          allowed: ({ owner, collection, marketplace }) => at({ address: collection, abi: ERC721_ABI, functionName: "isApprovedForAll", args: [owner, marketplace] }) as Promise<boolean>,
+          offer: async ({ marketplace, token, price, trade }) => {
+            const mana = (functionName: "balanceOf" | "allowance", args: readonly unknown[]) => at({ address: ethereumMana(chainId), abi: ERC20_ABI, functionName, args }) as Promise<bigint>;
+            const held = trade.received[0]!.extra;
+            const [paused, owner, allowed, balance, allowance, parcels, time] = await Promise.all([
+              at({ address: marketplace, abi: TRADES_STATE_ABI, functionName: "paused" }) as Promise<boolean>,
+              at({ address: token.contract, abi: ERC721_ABI, functionName: "ownerOf", args: [token.tokenId] }) as Promise<string>,
+              at({ address: token.contract, abi: ERC721_ABI, functionName: "isApprovedForAll", args: [account, marketplace] }) as Promise<boolean>,
+              mana("balanceOf", [trade.signer]),
+              mana("allowance", [trade.signer, marketplace]),
+              token.contract === landNetwork(chainId).estate.toLowerCase() ? (at({ address: token.contract, abi: ESTATE_REGISTRY_ABI, functionName: "verifyFingerprint", args: [token.tokenId, held] }) as Promise<boolean>) : true,
+              timeOf(),
+            ]);
+            return { open: !paused, owner: owner.toLowerCase(), allowed, paid: balance >= price && allowance >= price, parcels, time };
+          },
+        });
     }
   } catch {
     return { kind: "unknown" };

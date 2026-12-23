@@ -34,7 +34,7 @@ import { isContractOnOtherChain } from "../purchase/recipient";
 import { SendLockUnavailableError, TurnTakenError, type SendLock, type Turn } from "./lock";
 import { dismissRecords, feeFloor, minedFloor, notePrice, onChain, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
 import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, standingOf } from "./resolve";
-import { actionDone, type ActionDone } from "./actions";
+import { actionAgain, actionDone, type ActionDone } from "./actions";
 import { ethereumWalletNow, holdWallet, type EthereumWallet } from "./capability";
 import { SendRefusedError } from "./sender";
 import { ethereumMana, isUsdPegged, pairedCause, purchaseKey, recordIsWith, screenStep, spenderLabel, transfersOf, venueOf, venueState, waitsForNobody, whyItFailed, type EthereumPurchase } from "./venue";
@@ -832,9 +832,15 @@ export class EthereumPurchaseStore {
         const block = await this.head();
         if (block === null) return { kind: "failed", cause: null };
         const estimate = await onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to, data }, block), this.deps.sleep);
-        const fits = intent.venue.kind === "transfer" && step === "buy" ? transferGas(estimate) : withMargin(estimate);
-        if (fits === null) return { kind: "failed", cause: "cannot-receive" };
-        gas = fits;
+        if (step === "buy" && intent.venue.kind === "action") {
+          const cap = actionGasCeiling(intent.venue.action);
+          if (estimate > cap) return { kind: "failed", cause: null };
+          gas = minOf(withMargin(estimate), cap);
+        } else {
+          const fits = intent.venue.kind === "transfer" && step === "buy" ? transferGas(estimate) : withMargin(estimate);
+          if (fits === null) return { kind: "failed", cause: "cannot-receive" };
+          gas = fits;
+        }
       } else gas = ceiling;
     } catch (e) {
       const block = await this.head().catch(() => null);
@@ -972,7 +978,7 @@ export class EthereumPurchaseStore {
     if (open.length === 0 && recent.length === 0) return false;
     const newest = open[open.length - 1];
     // How an approval ended shows on the chain, and the next offer may not be the one it was for.
-    if (this.purchase.kind === "offer" && !newest) return false;
+    if ((this.purchase.kind === "offer" || (this.purchase.kind === "action" && actionAgain(this.purchase.action))) && !newest) return false;
     // A transfer that went through is no answer once the token is back: it can be given again.
     const arrived = !newest && shown.some((r) => r.step === "buy" && r.outcome === "success");
     if (this.purchase.kind === "transfer" && arrived && (await this.ownerNow()) === account.toLowerCase()) return false;
