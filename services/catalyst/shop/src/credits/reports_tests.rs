@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::tests::{app, scratch_wallet, send, signed_headers};
 use super::{RawSettings, Settings, SharedState, State};
 use crate::credits::store::now;
-use crate::credits::tests::{FakeMarket, MockPayments};
+use crate::credits::tests::FakeMarket;
 use crate::credits::usage::CHAIN_POLYGON;
 use crate::http::Outbound;
 
@@ -40,7 +40,6 @@ fn reports_state(pool: sqlx::PgPool, read_admin: &str) -> SharedState {
         Outbound::for_tests(),
         settings,
         Arc::new(FakeMarket::default()),
-        Arc::new(MockPayments::default()),
         None,
     ))
 }
