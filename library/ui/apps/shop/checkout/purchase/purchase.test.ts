@@ -33,6 +33,7 @@ import {
 import {
   batchAuthorization,
   createFakeChain,
+  createFakeEvidence,
   createFakeLocks,
   createFakeRelay,
   createFakeShop,
@@ -537,6 +538,64 @@ describe("running a credits group through the state machine", () => {
     }
   });
 
+  describe("with its cart open in another tab", () => {
+    /** The harness's cart in another tab, and what the wallet's next signature lets that tab do first. */
+    async function twoTabs(meanwhile: (other: CartStore, h: Harness) => void) {
+      const h = await harness();
+      const deps: CheckoutDeps = { ...h.deps, manaEvidence: createFakeEvidence(h.chain) };
+      const other = openTab(h.storage);
+      const asked = h.wallet.request.bind(h.wallet);
+      h.wallet.request = async (args) => {
+        if (args.method === "eth_signTypedData_v4") meanwhile(other, h);
+        return asked(args);
+      };
+      return { h, deps, other };
+    }
+    /** What a tab opened now finds. */
+    const openTab = (storage: CartStorage) => {
+      const store = createCartStore({ storage: () => storage });
+      store.scopeTo(BOOK.buyer);
+      return store;
+    };
+    const pay = (other: CartStore, h: Harness) => {
+      other.dispatch(h.group.keyId, { type: "authorize" });
+      other.dispatch(h.group.keyId, { type: "submit" });
+    };
+
+    it.each<[string, (other: CartStore, h: Harness) => void]>([
+      ["pays for it", pay],
+      ["takes the item out", (other, h) => other.remove(h.line.id)],
+    ])("sends nothing and gives the credit back when that tab %s while this one signs", async (_what, meanwhile) => {
+      const { h, deps } = await twoTabs(meanwhile);
+      expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: expect.stringContaining("Another tab changed this cart") }, released: [`0x${"a1".repeat(32)}`] });
+      expect(h.relay.posts).toEqual([]);
+      expect(h.wallet.sent).toEqual([]);
+    });
+
+    it("doesn't go from the wallet once the relay refused it either, and can be started again", async () => {
+      const h = await harness({ relay: "refuse" });
+      const other = openTab(h.storage);
+      const relayed = h.relay.fetchImpl;
+      const fetchImpl = (async (...args: Parameters<typeof fetch>) => {
+        other.remove(h.line.id);
+        return relayed(...args);
+      }) as typeof fetch;
+      const deps: CheckoutDeps = { ...h.deps, ctx: { ...h.deps.ctx, fetchImpl }, manaEvidence: createFakeEvidence(h.chain) };
+      expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: expect.stringContaining("Another tab changed this cart") }, released: [`0x${"a1".repeat(32)}`] });
+      expect(h.relay.posts).toHaveLength(1);
+      expect(h.wallet.sent).toEqual([]);
+      expect(openTab(h.storage).getSnapshot().checkout!.groups).toMatchObject([{ status: "failed", failure: { kind: "refused" } }]);
+    });
+
+    it("asks for no credit once that tab has paid, and shows its purchase", async () => {
+      const { h, deps, other } = await twoTabs(() => {});
+      pay(other, h);
+      expect(await runGroup(deps, h.group, h.resolved)).toEqual({ status: "skipped", reason: AFTER_PENDING });
+      expect(statusOf(h)).toEqual(other.getSnapshot().checkout!.groups[0]);
+      expect(h.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
+    });
+  });
+
   it("sends nothing and gives the credit back when the caller couldn't keep the group's call", async () => {
     for (const gasless of [true, false]) {
       const h = await harness();
@@ -649,7 +708,17 @@ describe("running a credits group through the state machine", () => {
     expect(result).toMatchObject({ status: "pending", txHash: null });
     expect(statusOf(h).status).toBe("submitted");
     expect(h.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(false);
-    expect(await watchGroup(h.deps, statusOf(h))).toMatchObject({ status: "confirmed", txHash: `0x${"b".repeat(64)}` });
+    const sent = statusOf(h);
+    expect(await watchGroup(h.deps, sent)).toMatchObject({ status: "confirmed", txHash: `0x${"b".repeat(64)}` });
+
+    // A check of it that ends late says nothing of the same item's next purchase.
+    h.store.replaceCheckout(null);
+    h.store.startCheckout([h.group]);
+    await runGroup(h.deps, h.group, h.resolved);
+    const next = statusOf(h);
+    expect(await watchGroup(h.deps, sent)).toMatchObject({ status: "skipped" });
+    expect(statusOf(h)).toEqual(next);
+    expect(next.status).toBe("submitted");
   });
 
   it.each([
