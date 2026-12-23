@@ -267,7 +267,7 @@ export async function runCell(driver, o, cell) {
   fs.mkdirSync(path.dirname(cell.out), { recursive: true })
   fs.writeFileSync(cell.out, '')
   const meta = { cell: { profile: cell.profile, scenario: cell.scenario }, impair: o.impair, seed: o.seed, offset: o.offset,
-    fps: o.fps, startedAt: new Date().toISOString(), marks: [], replies: {}, errors: [] }
+    fps: o.fps, modelGap: caseOf(cell.profile)?.model_gap, startedAt: new Date().toISOString(), marks: [], replies: {}, errors: [] }
   const con = (line, timeout = 60_000) => driver.console(line, { timeout })
   const json = async (line, timeout) => JSON.parse(await con(line, timeout))
   const still = () => waitFor('the player standing still', 30_000, async () => {
