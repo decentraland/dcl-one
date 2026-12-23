@@ -629,7 +629,11 @@ for (const isolated of [true, false]) {
     test('fails the command that was running and every later one at once, with PAGE_CRASHED', { timeout: 120_000 }, async () => {
       const server = await serve({ isolated });
       const profile = mkdtempSync(path.join(tmpdir(), 'dcl-web-driver-crash-'));
-      const driver = await launch({ url: `${server.url}/?mode=protocol`, chrome, profile });
+      const askedOnNews = [];
+      const onMessage = ({ kind }) => {
+        if (kind === 'crash') askedOnNews.push(driver.console('/fixture_state', { timeout: 60_000 }).then(() => 'it answered', (error) => error.message));
+      };
+      const driver = await launch({ url: `${server.url}/?mode=protocol`, chrome, profile, onMessage });
       try {
         await driver.ready({ timeout: 60_000 });
         const started = Date.now();
@@ -643,6 +647,9 @@ for (const isolated of [true, false]) {
         await assert.rejects(driver.screenshot(), { message: PAGE_CRASHED });
         assert.ok(Date.now() - started < 15_000, `it waited ${Date.now() - started} ms`);
         assert.ok(driver.consoleMessages().some((message) => message.kind === 'crash'));
+        // whoever asks as the news comes is told the same
+        assert.ok(askedOnNews.length > 0);
+        for (const said of await Promise.all(askedOnNews)) assert.equal(said, PAGE_CRASHED);
         assert.ok(isClientGone(PAGE_CRASHED) && !isClientGone(APP_GONE));
       } finally {
         await driver.close();
