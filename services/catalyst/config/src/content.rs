@@ -573,9 +573,8 @@ pub struct ValidatorConfig {
 /// The /about comms block (`content::about_comms`) and the v4 discovery it advertises.
 #[derive(Args, Clone, Debug)]
 pub struct AboutCommsConfig {
-    // content::about_comms: the /about comms block, advertised when
-    // COMMS_FIXED_ADAPTER (above) is set; healthy while archipelago's core
-    // status is (the clustering engine's engine.discovery heartbeat).
+    // The content /about block uses the effective fixed adapter and
+    // the local Pulse population probe.
     #[arg(long, env = "COMMS_PROTOCOL", default_value = "v3")]
     pub comms_protocol: String,
 

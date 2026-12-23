@@ -778,12 +778,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         grid.upgrade().is_some_and(|api| api.map.is_ready())
     }));
 
-    // The /about comms block (the old COMMS_WS_CONNECTOR_URL/COMMS_STATS_URL
-    // probes): archipelago's core status as a module call, advertised when
-    // COMMS_FIXED_ADAPTER is set.
+    // Only an effective fixed adapter attaches the local Comms probe.
+    let (_, fixed_adapter) = config.explore.realm_adapters();
     let about_comms = content::about_comms::Settings::resolve(content::about_comms::RawSettings {
         protocol: &config.about_comms.comms_protocol,
-        fixed_adapter: config.explore.comms_fixed_adapter.as_deref(),
+        fixed_adapter,
         version: config.about_comms.comms_version.as_deref(),
         commit_hash: config.about_comms.comms_commit_hash.as_deref(),
         max_users: config.about_comms.max_users,
@@ -1460,7 +1459,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             tracing::info!(adapter = %about.settings.fixed_adapter, sfu_probe = %about.sfu.target(), "/about advertises comms");
             content.attach_about_comms(about);
         }
-        None => tracing::info!("COMMS_FIXED_ADAPTER unset: /about carries no comms block"),
+        None => tracing::info!("no active fixed adapter: /about carries no comms block"),
     }
 
     let outfits = shop::outfits::State::new(

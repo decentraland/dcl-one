@@ -547,8 +547,23 @@ describes the serving deployment. Its `/main/about`, `/main` and `/about` handle
 return the same document. Both `healthy` and `acceptingUsers` require content in
 the `Syncing` state and a healthy Comms probe when attached. A healthy document
 returns HTTP 200. An unhealthy one returns HTTP 503 with the diagnostic fields intact.
+The accepting-users switch on the root content document is independent of
+these provider checks.
+
 Set `COMMS_ADAPTER` or `COMMS_FIXED_ADAPTER` to advertise a connection address.
-Without either, the provider advertises `offline:offline`.
+The local probe supplies health and population counts to both documents only
+when the fixed setting is active. Without that probe the provider checks
+content health and reports zero users regardless of Pulse activity.
+
+| `COMMS_ADAPTER` | `COMMS_FIXED_ADAPTER` | Realm provider | Root content `/about` |
+|---|---|---|---|
+| Unset or blank | Unset or blank | Offline | No Comms block |
+| Unset or blank | Connection address | Derive the adapter from the fixed address and include `fixedAdapter` | Comms block and local probe |
+| Connection address | Unset or blank | Advertise the primary address alone | No Comms block |
+| `offline:offline` | Connection address | Offline, omit `fixedAdapter` | No Comms block or local probe |
+
+To restore a fixed connection after disabling multiplayer, remove the explicit
+offline setting. Keep any explicitly configured online addresses consistent.
 
 Stats and connector requests use the shared HTTP metrics on the serve process's private `/metrics` endpoint. Readiness reports the `server` check from the listener lifecycle. Serve samples connector diagnostics on scrape at most once every five seconds. Pulse registers simulation and cluster metrics in its own process. See the [scrape addresses and recording conventions](../../../../docs/adr/2026-11-24-shared-service-metrics.md).
 

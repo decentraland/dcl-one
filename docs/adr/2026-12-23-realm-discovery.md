@@ -27,14 +27,23 @@ one entry. A `?catalyst=` query cannot select a different deployment.
   when its last update is more than 90 seconds old. An unknown count within
   that window, a known zero and an intentionally absent Comms attachment
   each allow entry when content is healthy.
+  The operator's accepting-users switch affects the root content `/about`
+  document. The realm provider uses the health checks above independently
+  of that switch.
 - **Connection.** An operator must supply a multiplayer address through
   `COMMS_ADAPTER` or `COMMS_FIXED_ADAPTER`. Without an address the provider
   advertises `offline:offline`. A public content URL alone gives no assurance
   that a connector is reachable.
+  An omitted or blank primary setting allows a fixed address to supply
+  the connection. Setting `COMMS_ADAPTER=offline:offline` explicitly
+  disables it. The provider omits `fixedAdapter` and the root content
+  document omits its Comms block so neither can restore the connection.
+  Only an active fixed setting attaches the local Comms probe. Without
+  it, entry depends on content health and the provider reports zero users.
 - **Hot scenes.** Both the provider's `/hot-scenes` and the root Stats route
   read Genesis parcel activity from the serving deployment's Pulse population.
-  World members and activity from other deployments are excluded. The total
-  user count in discovery still covers all realms in the deployment.
+  World members and activity from other deployments are excluded. When the
+  provider has a count, it covers all realms in the deployment.
 
 ## Alternatives
 

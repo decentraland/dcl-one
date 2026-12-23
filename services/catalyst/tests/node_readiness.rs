@@ -125,8 +125,10 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
             .env("FLEET_API_PROCESSES", "3")
             .env("COMMIT_HASH", "a".repeat(40))
             .env("SERVE_UNSYNCED", unsynced.to_string());
-        if !unsynced {
-            cmd.env("COMMS_FIXED_ADAPTER", "archipelago:ws://127.0.0.1/ws");
+        let fixed = "archipelago:ws://127.0.0.1/ws";
+        cmd.env("COMMS_FIXED_ADAPTER", fixed);
+        if unsynced {
+            cmd.env("COMMS_ADAPTER", "offline:offline");
         }
         let role = if unsynced { "unsynced" } else { "synced" };
         let (mut child, base) =
@@ -171,6 +173,31 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
         let rollout = client.get(format!("{url}/rollout")).send().await.unwrap();
         assert_eq!(rollout.status(), reqwest::StatusCode::OK);
         assert_eq!(rollout.headers()["x-catalyst-revision"], "a".repeat(40));
+        // A stale fixed address must not reconnect clients through either document.
+        for path in ["/about", "/realm-provider-ea/main/about"] {
+            let doc: Value = client
+                .get(format!("{base}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if unsynced {
+                if path == "/about" {
+                    assert!(doc.get("comms").is_none(), "{path}");
+                } else {
+                    assert_eq!(doc["comms"]["adapter"], "offline:offline");
+                    assert!(doc["comms"].get("fixedAdapter").is_none());
+                }
+            } else {
+                assert_eq!(
+                    doc["comms"]["adapter"],
+                    format!("archipelago:{fixed}"),
+                    "{path}"
+                );
+            }
+        }
         child.kill().await.unwrap();
     }
     db.drop().await;
