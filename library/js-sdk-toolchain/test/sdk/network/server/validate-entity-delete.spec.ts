@@ -98,6 +98,17 @@ describe('when a peer asks the server to delete a synced entity', () => {
     })
   })
 
+  describe('and a check of the scene throws', () => {
+    it('should refuse it and say so in the log', async () => {
+      const error = jest.spyOn(console, 'error').mockImplementation(() => {})
+      Transform.validateBeforeChange(({ newValue }) => (newValue as { position: { x: number } }).position.x > 0)
+      await feed(deletion(), OWNER)
+      expect(Transform.has(localEntity)).toBe(true)
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('core::Transform'), expect.any(Error))
+      error.mockRestore()
+    })
+  })
+
   describe('and the scene refuses deletes from anyone but the creator', () => {
     beforeEach(() => {
       Transform.validateBeforeChange(

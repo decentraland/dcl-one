@@ -40,6 +40,8 @@ describe('when a client requests deletion through its synchronization transport'
   let deliverToServer: boolean
   let dropServerResponse: boolean
   let serverMessages: Uint8Array[]
+  let serverRecipients: string[][]
+  let removalRequests: number
 
   // The transport reads RealmInfo from the SDK's own engine, so one change tells every peer. A client
   // then asks the server for the state, and is in sync once it has it.
@@ -73,7 +75,12 @@ describe('when a client requests deletion through its synchronization transport'
       async (message) => {
         for (const packet of message.peerData ?? []) {
           for (const data of packet.data ?? []) {
-            if (peer === server) serverMessages.push(data)
+            if (peer === server) {
+              serverMessages.push(data)
+              serverRecipients.push(packet.address)
+            } else if (packet.address.includes(AUTH_SERVER_PEER_ID) && data[0] === CommsMessage.CRDT) {
+              removalRequests++
+            }
             const sender = encodeString(address)
             const framed = new Uint8Array(1 + sender.length + data.length)
             framed[0] = sender.length
@@ -113,6 +120,8 @@ describe('when a client requests deletion through its synchronization transport'
   beforeEach(async () => {
     peers = []
     serverMessages = []
+    serverRecipients = []
+    removalRequests = 0
     allowDeletion = false
     deliverToServer = true
     dropServerResponse = false
@@ -199,7 +208,7 @@ describe('when a client requests deletion through its synchronization transport'
       beforeEach(async () => {
         allowDeletion = true
         requester.engine.removeEntity(requesterEntity)
-        await tick()
+        await tick(15)
       })
 
       it('should remove the entity from all participants', () => {
@@ -309,7 +318,7 @@ describe('when a client requests deletion through its synchronization transport'
       beforeEach(async () => {
         allowDeletion = true
         requester.engine.removeEntityWithChildren(requesterEntity)
-        await tick()
+        await tick(15)
       })
 
       it('should remove both entities after the server accepts them', () => {
@@ -432,7 +441,7 @@ describe('when a client requests deletion through its synchronization transport'
       beforeEach(async () => {
         dropServerResponse = false
         requester.engine.removeEntity(requesterEntity)
-        await tick()
+        await tick(15)
       })
 
       it('should accept the retry without recreating the deleted entity', () => {
@@ -561,6 +570,111 @@ describe('when a client requests deletion through its synchronization transport'
     })
   })
 
+  describe('and the id of a removed entity is used again', () => {
+    function sync(peer: Peer, networkId: number, entityId: number, x: number): Entity {
+      const entity = peer.engine.addEntity()
+      peer.Transform.create(entity, { position: { x, y: 0, z: 0 } })
+      peer.NetworkEntity.create(entity, { networkId, entityId: entityId as Entity })
+      peer.SyncComponents.create(entity, { componentIds: [peer.Transform.componentId] })
+      return entity
+    }
+
+    beforeEach(() => {
+      allowDeletion = true
+    })
+
+    it('should sync the new entity of a player who came back', async () => {
+      const first = sync(requester, 55, 520, 1)
+      await tick()
+      requester.engine.removeEntity(first)
+      await tick()
+      expect(requester.Transform.has(first)).toBe(false)
+      peers = peers.filter((peer) => peer !== requester)
+      const rejoined = createPeer('requester')
+      await tick(2)
+      await joinRoom()
+      const second = sync(rejoined, 55, 520, 2)
+      await tick()
+      expect(server.Transform.get(findEntity(server, 520, 55)).position.x).toBe(2)
+      expect(observer.Transform.get(findEntity(observer, 520, 55)).position.x).toBe(2)
+      rejoined.Transform.getMutable(second).position.x = 3
+      await tick()
+      expect(observer.Transform.get(findEntity(observer, 520, 55)).position.x).toBe(3)
+    })
+
+    it('should sync an enum entity that the server creates again', async () => {
+      sync(server, 0, 5, 1)
+      await tick()
+      requester.engine.removeEntity(findEntity(requester, 5, 0))
+      await tick()
+      sync(server, 0, 5, 2)
+      await tick()
+      expect(requester.Transform.get(findEntity(requester, 5, 0)).position.x).toBe(2)
+      expect(observer.Transform.get(findEntity(observer, 5, 0)).position.x).toBe(2)
+    })
+
+    it('should sync an enum entity that another client creates again', async () => {
+      sync(server, 0, 5, 1)
+      await tick()
+      requester.engine.removeEntity(findEntity(requester, 5, 0))
+      await tick()
+      sync(observer, 0, 5, 2)
+      await tick()
+      expect(server.Transform.get(findEntity(server, 5, 0)).position.x).toBe(2)
+      expect(requester.Transform.get(findEntity(requester, 5, 0)).position.x).toBe(2)
+    })
+
+    it('should sync an entity whose id another peer used and removed first', async () => {
+      const decoy = sync(observer, 55, 900, 1)
+      await tick()
+      observer.engine.removeEntity(decoy)
+      await tick()
+      sync(requester, 55, 900, 2)
+      await tick()
+      expect(server.Transform.get(findEntity(server, 900, 55)).position.x).toBe(2)
+      expect(observer.Transform.get(findEntity(observer, 900, 55)).position.x).toBe(2)
+    })
+
+    it('should take any update again once no late one can be on its way', async () => {
+      const first = sync(requester, 55, 520, 1)
+      await tick()
+      dropServerResponse = true
+      server.engine.removeEntity(findEntity(server, 520, 55))
+      await tick()
+      const now = Date.now()
+      jest.spyOn(Date, 'now').mockImplementation(() => now + 6000)
+      requester.Transform.getMutable(first).position.x = 9
+      await tick()
+      expect(server.Transform.get(findEntity(server, 520, 55)).position.x).toBe(9)
+    })
+  })
+
+  describe('and the server was replaced by one that does not know the entity', () => {
+    it('should remove the entity on the client that asks', async () => {
+      await tick()
+      peers = peers.filter((peer) => peer !== server)
+      server = createPeer(AUTH_SERVER_PEER_ID)
+      await tick(2)
+      requester.engine.removeEntity(requesterEntity)
+      await tick()
+      expect(requester.Transform.has(requesterEntity)).toBe(false)
+      expect(observer.Transform.has(observerEntity)).toBe(true)
+    })
+  })
+
+  describe('and the scene asks for the removal on every frame', () => {
+    it('should ask the server once per second', async () => {
+      requester.engine.addSystem(() => {
+        requester.engine.removeEntity(requesterEntity)
+      })
+      await tick(25)
+      expect(removalRequests).toBe(3)
+      allowDeletion = true
+      await tick(15)
+      expect(requester.Transform.has(requesterEntity)).toBe(false)
+    })
+  })
+
   describe('and a peer requests deletion of an unknown network entity', () => {
     let deletion: ReadWriteByteBuffer
     let encodedSender: Uint8Array
@@ -569,6 +683,7 @@ describe('when a client requests deletion through its synchronization transport'
     beforeEach(async () => {
       await tick()
       serverMessages = []
+      serverRecipients = []
       deletion = new ReadWriteByteBuffer()
       DeleteEntityNetwork.write(777 as Entity, 7, deletion)
       encodedSender = encodeString(requester.address)
@@ -581,8 +696,9 @@ describe('when a client requests deletion through its synchronization transport'
       await tick()
     })
 
-    it('should not acknowledge a deletion the server has never accepted', () => {
-      expect(serverMessages).toEqual([])
+    it('should tell only the peer that asked', () => {
+      expect(serverMessages).toHaveLength(1)
+      expect(serverRecipients).toEqual([[requester.address]])
     })
   })
 })

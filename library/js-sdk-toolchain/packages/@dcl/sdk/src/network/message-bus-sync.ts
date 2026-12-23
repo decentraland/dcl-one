@@ -57,6 +57,11 @@ export function addSyncTransport(
   const NetworkEntity = components.NetworkEntity(engine)
   // A client's removals that wait to be asked of the server
   const pendingEntityRemovals = new Set<Entity>()
+  // When the server was last asked for each removal, in scene time. A scene may call `removeEntity` on
+  // every frame until the entity goes, and is not to send a request on each.
+  const removalAskedAt = new Map<Entity, number>()
+  const REMOVAL_REQUEST_INTERVAL = 1 // seconds
+  let sceneTime = 0
   // The peers' removals that the server has yet to judge
   const pendingServerRemovals: { data: Uint8Array; sender: string }[] = []
 
@@ -123,15 +128,24 @@ export function addSyncTransport(
           }
         }
       }
+      for (const entity of removalAskedAt.keys()) {
+        if (engine.getEntityState(entity) !== EntityState.UsedEntity) removalAskedAt.delete(entity)
+      }
       for (const entity of pendingEntityRemovals) {
         const network = NetworkEntity.getOrNull(entity)
         // The server may have removed it since
-        if (!network || engine.getEntityState(entity) !== EntityState.UsedEntity) continue
+        if (!network || engine.getEntityState(entity) !== EntityState.UsedEntity) {
+          pendingEntityRemovals.delete(entity)
+          continue
+        }
+        const askedAt = removalAskedAt.get(entity)
+        if (askedAt !== undefined && sceneTime - askedAt < REMOVAL_REQUEST_INTERVAL) continue
+        removalAskedAt.set(entity, sceneTime)
+        pendingEntityRemovals.delete(entity)
         const buffer = new ReadWriteByteBuffer()
         DeleteEntityNetwork.write(network.entityId, network.networkId, buffer)
         binaryMessageBus.emit(CommsMessage.CRDT, buffer.toBinary(), [AUTH_SERVER_PEER_ID])
       }
-      pendingEntityRemovals.clear()
       for (const { data, sender } of pendingServerRemovals.splice(0)) {
         transport.onmessage!(serverValidator.processServerMessages(data, sender))
       }
@@ -305,6 +319,7 @@ export function addSyncTransport(
 
   // System to retry state request if no response is received within the retry interval
   engine.addSystem((dt: number) => {
+    sceneTime += dt
     if (requestingState && !stateIsSyncronized) {
       elapsedTimeSinceRequest += dt
       if (elapsedTimeSinceRequest >= STATE_REQUEST_RETRY_INTERVAL) {
