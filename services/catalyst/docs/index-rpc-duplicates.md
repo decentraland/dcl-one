@@ -20,7 +20,8 @@ not trigger chain reads, store payloads, change cursors or serve responses.
    and monitor collector volume, CPU and publication lag. Disable both
    settings and restart if resource use is unacceptable.
 3. Export lines containing `index_rpc_observation ` from both processes.
-   Unwrap any collector envelope first. Check for increases in
+   Unwrap any collector envelope first and remove any suffix it adds.
+   Text after a record's JSON rejects the whole capture. Check for increases in
    `catalyst_index_rpc_observation_drops_total{reason="queue"}` and
    the other reasons (`oversized`, `unsupported` and `filtered`). A full or closed
    channel drops records. If info logs are disabled at startup, the observer
