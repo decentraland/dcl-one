@@ -312,10 +312,16 @@ impl Loopback {
     /// and sends the observer what changed.
     pub fn tick(&mut self, now_ms: f64) {
         for (at, (sent_ms, input)) in self.inputs.deliver(now_ms) {
-            let published = match input {
-                Input::State(state, sample_ms) => self.server.input(at, state, sample_ms),
-                Input::Teleport(request) => self.server.teleport(at, request),
-                Input::Registration(registration) => self.server.register(at, registration),
+            let (published, sent_ms) = match input {
+                Input::State(state, sample_ms) => {
+                    (self.server.input(at, state, sample_ms), sent_ms)
+                }
+                Input::Teleport(request) => (self.server.teleport(at, request), sent_ms),
+                // publishes the newest state again, which the sender sent when it sent that one
+                Input::Registration(registration) => (
+                    self.server.register(at, registration),
+                    self.published.back().map_or(sent_ms, |(_, sent)| *sent),
+                ),
             };
             if let Some(server_secs) = published {
                 if self.published.len() == PUBLISHED_KEPT {
@@ -649,6 +655,46 @@ mod tests {
                 (PulseSampleKind::Delta, 95.0, 0.4, None),
             ]
         );
+    }
+
+    /// A registration that arrives after later inputs publishes the newest of them again: the
+    /// state keeps the time that input was sent, so the send times never run backwards.
+    #[test]
+    fn a_late_registration_keeps_the_send_time_of_the_state_it_publishes_again() {
+        let mut loopback = Loopback::new(&Net::N0, Tier::Near, 1, WALLET, Instant::now());
+        let playing = |x: f32, clip: u32| pulse::PlayerState {
+            scene_animation: Some(pulse::SceneAnimation {
+                clip: Some(clip),
+                ..Default::default()
+            }),
+            ..state(x)
+        };
+        loopback.send(0.0, Some(playing(0.0, 1)), None);
+        // the registration is held up its hop past the inputs sent after it
+        loopback.set_net(&Net::both("held", LinkSpec::delay(320.0)));
+        loopback.register(
+            50.0,
+            pulse::SceneContentRegistration {
+                index: 1,
+                scene_hash: "scene".into(),
+                content_hash: "Walk".into(),
+            },
+        );
+        loopback.set_net(&Net::N0);
+        for sent in 1..=5 {
+            let t = f64::from(sent) * 100.0;
+            loopback.send(t, Some(playing(sent as f32 * 0.2, 1)), None);
+        }
+        for tick in 1..=11 {
+            loopback.tick(f64::from(tick) * 50.0);
+        }
+        let sent: Vec<f64> = loopback.published.iter().map(|(_, sent)| *sent).collect();
+        assert_eq!(sent, [0.0, 100.0, 200.0, 300.0, 300.0, 400.0, 500.0]);
+        let first = loopback.published[0].0;
+        let read: Vec<f64> = (0..=500)
+            .filter_map(|ms| loopback.sent_ms_at(first + f64::from(ms) / 1000.0))
+            .collect();
+        assert!(read.windows(2).all(|w| w[0] <= w[1]), "{read:?}");
     }
 
     /// what the player sends comes back as another player's movement and animation, the first

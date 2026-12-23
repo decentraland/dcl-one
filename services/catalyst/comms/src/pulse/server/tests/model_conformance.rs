@@ -6,7 +6,9 @@
 //! with `PULSE_MODEL_CONFORMANCE_WRITE=1` and change the model to match.
 //!
 //! No case plays a scene animation, a scene file's registration, a pointing target, an emote or a
-//! second subject, so a change to what the server sends of those does not fail here.
+//! second subject, so a change to what the server sends of those does not fail here. The observer
+//! stands at 16, 48, 128 and 272 m, so a tier's radius that moves between two of these does not
+//! fail either, and no input is late enough to start the sender's clock afresh.
 //!
 //! The subject's first input stands for its handshake's initial state, and a refused subject is
 //! cleaned up as its disconnection cleans it up; what that cleanup sends the observer is listed
