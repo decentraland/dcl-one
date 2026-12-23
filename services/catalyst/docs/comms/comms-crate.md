@@ -238,7 +238,12 @@ handshake. Each client source, counted like the per-source socket cap, holds at 
 a socket must send its challenge request within `CHALLENGE_REQUEST_TIMEOUT` (default 10 s) of opening and its signed challenge
 within `HANDSHAKE_TIMEOUT` (default 60 s, as the pinned upstream ws-connector) of the challenge;
 the challenge names the host of the archipelago socket the node advertises (`COMMS_FIXED_ADAPTER`, `COMMS_ADAPTER`) as
-`dcl-archipelago:<host>:<nonce>`, and is `dcl-<nonce>` when neither advertises one or the two name different hosts;
+`dcl-archipelago:<host>:<nonce>`, and is `dcl-<nonce>` when neither advertises one, the two name different hosts, or
+one of them cannot be read (a socket with no scheme is read as `wss://`); the choice is logged at startup. A client
+that dialed another host (an alias, or the previously advertised one) does not sign the named challenge: it reads the
+realm's `/about` again, dials the socket advertised there, and otherwise retries every 30 s. So advertise the
+host clients dial, not an alias of it, and to move the advertised host keep the old one routed to the primary until
+connected clients have moved;
 `WS_MAX_SOCKETS_PER_IP` (default 64, 0 unlimited) limits sockets per attributable client
 source (IPv4 address or IPv6 /64), with 429 beyond the limit. Catalyst uses a valid `X-Real-IP`
 from a proxy in `HTTP_TRUSTED_PROXY_CIDRS` or the address of an unlisted public TCP peer.

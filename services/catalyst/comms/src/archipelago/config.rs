@@ -86,31 +86,52 @@ pub struct AuthConfig {
 
 /// The host a challenge names for a node advertising `adapters` (`COMMS_FIXED_ADAPTER`,
 /// `COMMS_ADAPTER`): the host of their archipelago socket URL. `None` when no adapter is an
-/// archipelago one, or when two of them name different hosts, since a client that dialed the
-/// other one would refuse the challenge.
+/// archipelago one, when two of them name different hosts, or when the socket of one cannot be
+/// read, since a client that dialed the other one would refuse the challenge.
 pub fn advertised_challenge_host<'a>(
     adapters: impl IntoIterator<Item = &'a str>,
 ) -> Option<String> {
-    let mut hosts = adapters.into_iter().filter_map(archipelago_adapter_host);
-    let host = hosts.next()?;
-    hosts.all(|other| other == host).then_some(host)
+    let mut named: Option<String> = None;
+    for adapter in adapters {
+        let Some(host) = archipelago_adapter_host(adapter).ok()? else {
+            continue;
+        };
+        if named.as_ref().is_some_and(|named| *named != host) {
+            return None;
+        }
+        named = Some(host);
+    }
+    named
 }
 
 /// `host[:port]` of the socket URL in an archipelago adapter (`archipelago:<ws url>`, with
 /// any `fixed-adapter:` or repeated `archipelago:` prefix), the port only when it is not the
-/// scheme's default.
-fn archipelago_adapter_host(adapter: &str) -> Option<String> {
-    let adapter = adapter.trim();
-    let at = adapter.find("wss://").or_else(|| adapter.find("ws://"))?;
-    if !adapter[..at].split(':').any(|part| part == "archipelago") {
-        return None;
+/// scheme's default. As clients read it, a socket with no scheme is a `wss://` one. `Ok(None)`
+/// for any other adapter, `Err` for an archipelago adapter whose socket URL cannot be read.
+fn archipelago_adapter_host(adapter: &str) -> Result<Option<String>, ()> {
+    let mut adapter = adapter.trim();
+    let address = loop {
+        match adapter.split_once(':') {
+            Some(("fixed-adapter", rest)) => adapter = rest,
+            Some(("archipelago", rest)) if rest.starts_with("archipelago:") => adapter = rest,
+            Some(("archipelago", address)) => break address,
+            _ => return Ok(None),
+        }
+    };
+    let url = if address.contains("://") {
+        url::Url::parse(address)
+    } else {
+        url::Url::parse(&format!("wss://{address}"))
     }
-    let url = url::Url::parse(&adapter[at..]).ok()?;
-    let host = url.host_str()?;
-    Some(match url.port() {
+    .map_err(|_| ())?;
+    if !matches!(url.scheme(), "ws" | "wss") {
+        return Err(());
+    }
+    let host = url.host_str().filter(|host| !host.is_empty()).ok_or(())?;
+    Ok(Some(match url.port() {
         Some(port) => format!("{host}:{port}"),
         None => host.to_owned(),
-    })
+    }))
 }
 
 impl Default for AuthConfig {
@@ -340,6 +361,25 @@ mod tests {
                 ],
                 None,
             ),
+            // A socket with no scheme is a `wss://` one, as clients read it.
+            (vec!["archipelago:realm.example/ws"], Some("realm.example")),
+            (
+                vec!["archipelago:realm.example:8443/ws"],
+                Some("realm.example:8443"),
+            ),
+            (
+                vec!["archipelago:a.example/ws", "archipelago:wss://b.example/ws"],
+                None,
+            ),
+            // An archipelago socket that cannot be read: no host is named for the others.
+            (
+                vec![
+                    "archipelago:https://a.example/ws",
+                    "archipelago:wss://b.example/ws",
+                ],
+                None,
+            ),
+            (vec!["archipelago:wss://b.example/ws", "archipelago:"], None),
             (vec!["livekit:wss://sfu.example?access_token=t"], None),
             (vec!["ws-room:wss://realm.example/ws"], None),
             (vec!["offline:offline"], None),

@@ -545,8 +545,9 @@ def scrub_text(text, used):
 
 # A listener port after a loopback host name, never a bare number (a JSON count may equal a port).
 LOOPBACK = r"(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])"
-# The `/ws` challenge to sign: `dcl-` and 32 random bytes in hex.
-CHALLENGE = re.compile(r"dcl-[0-9a-f]{64}")
+# The `/ws` challenge to sign: `dcl-`, the issuing host when the node names one, and 32 random
+# bytes in hex.
+CHALLENGE = re.compile(r"dcl-(?:archipelago:[^\s\"]+:)?[0-9a-f]{64}")
 
 
 def replace_ports(text, ports, used):

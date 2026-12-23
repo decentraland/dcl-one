@@ -490,6 +490,12 @@ pub(super) async fn comms_states(
         island_changed_dedup_ms: config.worlds.island_changed_dedup_ms,
         commit_hash: config.node.commit_hash.clone(),
     });
+    match &archipelago_settings.auth.challenge_host {
+        Some(host) => tracing::info!(%host, "the /ws challenge names the advertised host"),
+        None => tracing::info!(
+            "the /ws challenge names no host: no single archipelago socket is advertised"
+        ),
+    }
 
     let social_directory = Arc::new(
         social::comms_directory::Directory::new(pool.clone())
