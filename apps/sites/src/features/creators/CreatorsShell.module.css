@@ -14,48 +14,6 @@
     --sub-nav-h: 64px;
   }
 
-  &[data-glow] {
-    position: relative;
-    isolation: isolate;
-    overflow-x: clip;
-
-    &::before,
-    &::after {
-      content: "";
-      position: absolute;
-      z-index: -1;
-      border-radius: 50%;
-      filter: blur(100px);
-      pointer-events: none;
-    }
-    /* Centred 809px and 1204px down the screen, the top bar included. */
-    &::before {
-      top: calc(590px - var(--nav-h));
-      left: calc(85.68% - 77px);
-      width: 154px;
-      height: 438px;
-      background: #dd56ff;
-    }
-    &::after {
-      top: calc(1144px - var(--nav-h));
-      left: calc(85.68% - 320px);
-      width: 640px;
-      height: 120px;
-      background: #bf56ff;
-    }
-
-    @media (max-width: 768px) {
-      &::before {
-        top: calc(691px - var(--nav-h));
-        left: calc(29.5% - 77px);
-      }
-      &::after {
-        top: calc(1245px - var(--nav-h));
-        left: calc(29.5% - 320px);
-      }
-    }
-  }
-
   /* Fullscreen pages (the item editor) take the whole viewport: no top bar, gutter or page scroll. */
   &[data-fullscreen] {
     --nav-h: 0px;
@@ -68,17 +26,65 @@
   }
 }
 
+/* Its own stacking context keeps the glows behind the page; Toasts stay outside it, above the dialogs. */
+.glow {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  position: relative;
+  isolation: isolate;
+  overflow-x: clip;
+
+  &::before,
+  &::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    border-radius: 50%;
+    filter: blur(100px);
+    pointer-events: none;
+  }
+  /* Centred 809px and 1204px down the screen, the top bar included. */
+  &::before {
+    top: calc(590px - var(--nav-h));
+    left: calc(85.68% - 77px);
+    width: 154px;
+    height: 438px;
+    background: var(--color-glow-orchid);
+  }
+  &::after {
+    top: calc(1144px - var(--nav-h));
+    left: calc(85.68% - 320px);
+    width: 640px;
+    height: 120px;
+    background: var(--color-glow-lilac);
+  }
+
+  @media (max-width: 768px) {
+    &::before {
+      top: calc(691px - var(--nav-h));
+      left: calc(29.5% - 77px);
+    }
+    &::after {
+      top: calc(1245px - var(--nav-h));
+      left: calc(29.5% - 320px);
+    }
+  }
+}
+
 .page {
   flex: 1 0 auto;
   width: 100%;
   max-width: 1920px;
   min-height: calc(100vh - var(--nav-h) - var(--sub-nav-h));
   margin: 0 auto;
-  /* The side gutter of Sites' top bar, so content lines up with it. */
-  padding: 54px;
+  /* The side gutter of Sites' top bar, so content lines up with it. Pages read --page-pad-y to size against it. */
+  --page-pad-y: 54px;
+  padding: var(--page-pad-y) 54px;
 
   @media (max-width: 768px) {
-    padding: 32px 16px;
+    --page-pad-y: var(--dcl-space-32);
+    padding: var(--page-pad-y) var(--dcl-space-16);
   }
 
   [data-fullscreen] > & {

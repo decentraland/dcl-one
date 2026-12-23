@@ -249,6 +249,19 @@
     border-radius: inherit;
   }
 
+  .pillText .main:has(> .icon) {
+    padding-left: var(--dcl-space-8);
+  }
+
+  .icon {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+  }
+
   /* The selected pill's own ink would not show on a dark page. */
   .pillText .main:focus-visible {
     outline-color: var(--dcl-neutrals-snow);

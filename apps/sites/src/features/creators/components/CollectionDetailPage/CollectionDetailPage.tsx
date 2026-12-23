@@ -901,7 +901,7 @@ const CollectionDetailPage = () => {
           </div>
 
           {isEmpty && !canAddItems ? (
-            <section className={shared.panel} data-testid="collection-no-items">
+            <section className={`${shared.panel} ${styles.fill}`} data-testid="collection-no-items">
               <img className={styles.dropArt} src={addItemsArt} alt="" />
               <h2 className={shared.panelTitle}>{t(`collection_detail_page.no_items.${typeFilter}`)}</h2>
               <p className={shared.panelText}>{t('collection_detail_page.no_items.description')}</p>
