@@ -822,16 +822,15 @@ const DRIFTING_SENDER: Net = Net {
     ..Net::N0
 };
 
-/// N6's 150 ± 30 ms on the sender's Pulse hop alone and N0's 5 ms on the observer's: the Pulse
-/// server stamps each state on its arrival, so the uplink's jitter misplaces the states in time
-/// against their velocities.
-const UPLINK_JITTER: Net = Net {
-    name: "N6 uplink: 150±30 ms on the sender's hop, 5 ms on the observer's",
+/// 150 ± 30 ms on the sender's Pulse hop alone: the Pulse server stamps each state on its arrival,
+/// so the uplink's jitter misplaces the states in time against their velocities.
+const U150_UP: Net = Net {
+    name: "N6 uplink: 150±30 ms on the sender's hop alone",
     sender_pulse: Some(LinkSpec {
         jitter_ms: 30.0,
         ..LinkSpec::delay(150.0)
     }),
-    ..Net::N0
+    ..Net::CLEAN
 };
 
 /// N1 with the observer's hop out for 2 s in the middle of a jog, from 1.5 s: what it holds
@@ -949,8 +948,8 @@ cells! {
     turn_n1: Scenario::turn(), Net::N1 => [Latency(160.0), VelocityJumps(1.51), ClipMismatch(3.03), WeightsP95(0.469), ClipOffset(291.7), DvSmooth(1.54), DvEvents(1.52), DvStrictRate(8.12), DvSeenRate(5.85), PerceivedDv(0.881), PairsBroken(33.3), GhostMove(1.0)];
     turn_n2: Scenario::turn(), Net::N2 => [Latency(180.0), VelocityJumps(5.58), WeightsP95(0.583), ClipOffset(316.7), MissedChanges(1.0), DvSmooth(6.07), DvEvents(5.60), DvStart(4.93), DvStrictRate(7.58), DvSeenRate(8.34), PerceivedDv(2.56), PairsBroken(81.8), TempoHigh(1.09)];
 
-    jog_uplink_jitter: Scenario::jog_start_stop(false), UPLINK_JITTER => [VelocityJumps(4.65), WeightsP95(0.434), ClipOffset(283.3), DvSmooth(4.94), DvEvents(4.26), DvStrictRate(4.01), DvSeenRate(7.13), SpeedModulation(96.1), SpeedModulationMax(96.1), PerceivedDv(2.13), PairsBroken(77.3)];
-    walk_uplink_jitter: Scenario::walk(), UPLINK_JITTER => [WeightsP95(0.375), ClipOffset(200.0), DvSmooth(1.10), DvEvents(0.664), DvStrictRate(4.58), DvSeenRate(2.49), SpeedModulation(64.4), SpeedModulationMax(64.4), PerceivedDv(0.479), PairsBroken(29.2), TempoHigh(1.08)];
+    jog_u150_up: Scenario::jog_start_stop(false), U150_UP => [VelocityJumps(4.67), WeightsP95(0.444), ClipOffset(291.7), DvSmooth(4.94), DvEvents(4.31), DvStrictRate(5.78), DvSeenRate(7.56), SpeedModulation(94.2), SpeedModulationMax(96.0), PerceivedDv(2.13), PairsBroken(77.3)];
+    walk_u150_up: Scenario::walk(), U150_UP => [WeightsP95(0.375), ClipOffset(200.0), DvSmooth(1.10), DvEvents(0.657), DvStrictRate(4.58), DvSeenRate(2.49), SpeedModulation(59.6), SpeedModulationMax(76.3), PerceivedDv(0.477), PairsBroken(29.2), TempoHigh(1.08)];
     jog_gap_2s: Scenario::jog_start_stop(false), GAP_2S => [Latency(1420.0), PosP95(1053.7), VelocityJumps(9.44), Extrapolating(62.9), WeightsP95(0.427), ClipOffset(284.7), DvEvents(10.0), DvStrictRate(8.57), PerceivedDv(6.00), Freeze(1.0), TempoHigh(1.07), PosAcross(1063.6)];
 
     zigzag_clean: Scenario::zigzag(), Net::N0 => [Latency(185.0), LagPeak(206.0), Yaw(6.52), WeightsP95(0.500), ClipOffset(333.3), MissedChanges(1.0), DvEvents(0.815), PerceivedDv(0.787), GhostMove(1.0), TempoHigh(1.06)];
@@ -1056,12 +1055,12 @@ macro_rules! shared_cells {
 
 shared_cells! {
     walk_clean_shared: Scenario::walk(), Net::N0 => [Latency(160.0), LagPeak(202.3), WeightsP95(0.333), ClipOffset(183.3), DvEvents(0.626), DvStrictRate(1.25), SpeedModulation(21.1), SpeedModulationMax(21.1), GhostMove(1.0), RestDrift(0.677), TempoHigh(1.08)];
-    walk_uplink_jitter_shared: Scenario::walk(), UPLINK_JITTER => [WeightsP95(0.375), ClipOffset(200.0), DvSmooth(1.13), DvEvents(0.670), DvStrictRate(4.56), DvSeenRate(2.90), SpeedModulation(48.3), SpeedModulationMax(65.6), PerceivedDv(0.476), TempoHigh(1.08)];
+    walk_u150_up_shared: Scenario::walk(), U150_UP => [WeightsP95(0.375), ClipOffset(200.0), DvSmooth(1.13), DvEvents(0.670), DvStrictRate(4.56), DvSeenRate(2.90), SpeedModulation(48.3), SpeedModulationMax(65.6), PerceivedDv(0.476), TempoHigh(1.08)];
     jog_clean_shared: Scenario::jog_start_stop(false), Net::N0 => [Latency(185.0), LagPeak(207.3), WeightsP95(0.434), ClipOffset(333.3), MissedChanges(1.0), DvEvents(1.08), PerceivedDv(0.811), TempoHigh(1.06)];
     jog_n1_shared: Scenario::jog_start_stop(false), Net::N1 => [Latency(160.0), VelocityJumps(1.59), WeightsP95(0.434), ClipOffset(291.7), DvSmooth(1.64), DvEvents(1.66), DvStrictRate(6.71), DvSeenRate(6.67), SpeedModulation(22.1), SpeedModulationMax(27.3), PerceivedDv(0.961)];
     jog_n2_shared: Scenario::jog_start_stop(false), Net::N2 => [VelocityJumps(6.17), WeightsP95(0.542), ClipOffset(316.7), MissedChanges(1.0), DvSmooth(6.61), DvEvents(4.49), DvStart(5.11), DvStrictRate(5.04), DvSeenRate(7.80), SpeedModulation(106.8), SpeedModulationMax(115.3), PerceivedDv(2.64), GhostMove(1.0), RestDrift(0.500), TempoHigh(1.09)];
     jog_n4_shared: Scenario::jog_start_stop(false), Net::N4 => [Latency(205.0), PosP95(164.9), VelocityJumps(8.99), WeightsP95(0.434), ClipOffset(333.3), MissedChanges(1.0), DvSmooth(2.53), DvEvents(9.92), DvStrictRate(7.89), DvSeenRate(5.53), SpeedModulation(69.3), SpeedModulationMax(69.3), PerceivedDv(5.78), TempoHigh(1.06)];
-    jog_uplink_jitter_shared: Scenario::jog_start_stop(false), UPLINK_JITTER => [VelocityJumps(5.09), WeightsP95(0.434), ClipOffset(283.3), DvSmooth(5.36), DvEvents(3.99), DvStrictRate(4.90), DvSeenRate(8.02), SpeedModulation(95.5), SpeedModulationMax(109.0), PerceivedDv(2.10)];
+    jog_u150_up_shared: Scenario::jog_start_stop(false), U150_UP => [VelocityJumps(5.09), WeightsP95(0.434), ClipOffset(283.3), DvSmooth(5.36), DvEvents(3.99), DvStrictRate(4.90), DvSeenRate(8.02), SpeedModulation(95.5), SpeedModulationMax(109.0), PerceivedDv(2.10)];
     jog_gap_2s_shared: Scenario::jog_start_stop(false), GAP_2S => [Latency(1420.0), PosP95(1053.7), VelocityJumps(9.44), Extrapolating(62.9), WeightsP95(0.427), ClipOffset(284.7), DvEvents(10.0), DvStrictRate(8.57), PerceivedDv(6.00), Freeze(1.0), TempoHigh(1.07), PosAcross(1063.6)];
     jog_from_the_start_clean_shared: Scenario::jog_from_the_start(), Net::N0 => [Latency(185.0), LagPeak(204.7), ClipMismatch(5.85), WeightsP95(0.521), ClipOffset(333.3), MissedChanges(1.0), DvEvents(0.968), DvStart(1.09), PerceivedDv(0.512)];
     reverse_clean_shared: Scenario::reverse(), Net::N0 => [Latency(185.0), LagPeak(207.3), ClipMismatch(6.32), WeightsP95(0.500), ClipOffset(333.3), MissedChanges(1.0), DvEvents(1.05), DvStrictRate(2.54), PerceivedDv(0.811), TempoHigh(1.06)];
@@ -1553,7 +1552,7 @@ fn the_perception_measures_are_held() {
         Vec::<Miss>::new()
     );
     assert_eq!(level(&Net::N3), Some(3));
-    assert_eq!(level(&UPLINK_JITTER), Some(6));
+    assert_eq!(level(&U150_UP), Some(6));
     assert_eq!(level(&Net::WEAK_SENDER), None);
 }
 
@@ -1605,31 +1604,35 @@ fn a_clip_offset_one_frame_off_holds() {
     );
 }
 
+/// The networks the rig's cells run under, each with the name of its case in the shared spec
+/// (`local-harness/replication/cases.json`).
+const NETWORKS: [(&str, Net); 17] = [
+    ("clean", Net::CLEAN),
+    ("n0", Net::N0),
+    ("n1", Net::N1),
+    ("n2", Net::N2),
+    ("n3", Net::N3),
+    ("n4", Net::N4),
+    ("n5-livekit-late", Net::N5_LIVEKIT_LATE),
+    ("n5-pulse-late", Net::N5_PULSE_LATE),
+    ("n6", Net::N6),
+    ("n7", Net::N7),
+    ("n8", Net::N8),
+    ("n9", Net::N9),
+    ("n10", Net::N10),
+    ("weak-sender", Net::WEAK_SENDER),
+    ("drifting-sender", DRIFTING_SENDER),
+    ("u150-up", U150_UP),
+    ("gap-2s", GAP_2S),
+];
+
 /// Every network a cell runs under is the case of the shared spec
 /// (`local-harness/replication/cases.json`) that names it, so the rig, the self replica and the
 /// live tools run one set of conditions, and a cell's conditions cannot move away from the spec
 /// without this failing.
 #[test]
 fn every_network_of_the_cells_is_its_case_in_the_spec() {
-    for (case, net) in [
-        ("clean", Net::CLEAN),
-        ("n0", Net::N0),
-        ("n1", Net::N1),
-        ("n2", Net::N2),
-        ("n3", Net::N3),
-        ("n4", Net::N4),
-        ("n5-livekit-late", Net::N5_LIVEKIT_LATE),
-        ("n5-pulse-late", Net::N5_PULSE_LATE),
-        ("n6", Net::N6),
-        ("n7", Net::N7),
-        ("n8", Net::N8),
-        ("n9", Net::N9),
-        ("n10", Net::N10),
-        ("weak-sender", Net::WEAK_SENDER),
-        ("drifting-sender", DRIFTING_SENDER),
-        ("uplink-jitter", UPLINK_JITTER),
-        ("gap-2s", GAP_2S),
-    ] {
+    for (case, net) in NETWORKS {
         let spec = crate::link_cases::find(case)
             .unwrap_or_else(|| panic!("no case `{case}` in the spec"))
             .net()
@@ -1643,5 +1646,79 @@ fn every_network_of_the_cells_is_its_case_in_the_spec() {
             "the cells' `{}` is not the spec's `{case}`",
             net.name
         );
+    }
+}
+
+/// The rig's scenarios, each with the key script of the shared spec that plays its movement on the
+/// layers with a real client, or why the spec has none.
+const MOVEMENTS: [(&str, Result<&str, &str>); 15] = [
+    ("walk", Ok("walk")),
+    ("jog_start_stop", Ok("startstop")),
+    ("start_after_standing", Ok("start-after-standing")),
+    ("reverse", Ok("reverse")),
+    ("turn", Ok("turn90")),
+    ("zigzag", Ok("zigzag")),
+    ("jog_from_the_start", Ok("jog-from-start")),
+    ("walk_from_the_start", Ok("walk-from-start")),
+    ("stand", Ok("stand")),
+    ("jump_standing", Ok("jump-standing")),
+    ("jump_running", Ok("jump-running")),
+    ("double_jump", Ok("double-jump")),
+    ("glide", Ok("glide")),
+    (
+        "platform_ride",
+        Err("keys move no platform: it takes a scene with one"),
+    ),
+    (
+        "platform_walk",
+        Err("keys move no platform: it takes a scene with one"),
+    ),
+];
+
+/// Every network and every scenario of the rig is in the shared spec under one name, or says why
+/// it is not: the lists above are the ones the sources define, so a new one cannot be left out.
+#[test]
+fn every_network_and_scenario_of_the_rig_is_in_the_spec() {
+    use std::collections::BTreeSet;
+    // the names after `before` on the lines of `source` whose rest holds `after`
+    let defined = |source: &'static str, before: &str, after: &str| -> BTreeSet<&'static str> {
+        source
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim_start().strip_prefix(before)?;
+                let end = line.find(|c: char| !c.is_alphanumeric() && c != '_')?;
+                line[end..].contains(after).then_some(&line[..end])
+            })
+            .collect()
+    };
+    let nets = [
+        defined(include_str!("../link_sim.rs"), "pub const ", ": Net = "),
+        defined(include_str!("cells.rs"), "const ", ": Net = "),
+        defined(include_str!("bad_network.rs"), "const ", ": Net = "),
+        defined(include_str!("silence.rs"), "const ", ": Net = "),
+        defined(include_str!("perception.rs"), "const ", ": Net = "),
+    ];
+    let names: usize = nets.iter().map(BTreeSet::len).sum();
+    assert_eq!(
+        names,
+        NETWORKS.len(),
+        "the rig's networks and `NETWORKS` differ: {nets:?}"
+    );
+    let source = include_str!("source.rs");
+    let scenarios: BTreeSet<&str> = defined(source, "pub fn ", ") -> Self {")
+        .difference(&defined(source, "pub fn ", "self"))
+        .copied()
+        .collect();
+    let listed: BTreeSet<&str> = MOVEMENTS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(scenarios, listed);
+    for (name, script) in MOVEMENTS {
+        match script {
+            Ok(script) => {
+                let case = crate::link_cases::find(script)
+                    .unwrap_or_else(|| panic!("no case `{script}` for the scenario `{name}`"));
+                assert_eq!(case.script, script, "{name}");
+            }
+            Err(why) => assert!(!why.is_empty(), "{name}"),
+        }
     }
 }
