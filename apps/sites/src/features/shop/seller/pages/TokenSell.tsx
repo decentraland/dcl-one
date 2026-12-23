@@ -6,6 +6,7 @@
 // Product in the purchase modal, over the token's page, and then the price to check once more. A resale is priced and paid in
 // MANA. The wallet may be asked up to three times: to take the current listing down, to let the Marketplace move the collection's items, and to sign the listing.
 
+import { CancellationBusy, endedCancellation } from "../../market/store/cancellationAttempts";
 import { cancellationFailure, cancellationTarget, removeOnce, useRemovalBlock } from "../components/listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopContractLink, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
@@ -333,6 +334,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   } : null;
   const prior = replaces && sameAddress(account, token.owner) ? cancellationTarget(token, current, active.find((order) => sameListing(orderRef(order), current))?.marketplaceAddress) : null;
   const held = useRemovalBlock(token, prior, manage);
+  if ((phase.kind === "pending" || phase.kind === "unknown") && phase.step === "cancel" && prior && (held?.removed || (phase.kind === "pending" && !held))) {
+    setPhase({ kind: "form" });
+  }
   const block: Block | null = signer ?? emailBlock ?? held ?? bookBlock ?? (estate.empty ? { text: estate.empty } : null);
   const network = manaNetworkOf(chainId);
   const name = tokenName(token);
@@ -434,8 +438,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           const read = old.kind === "trade" ? await matchListing(old.trade, old.order, token, account) : null;
           if (!read || !reviewed || !sameSignedListing(read, reviewed)) throw new ListingChangedError();
         }
-        if (old?.kind === "trade") {
-          const other = await otherOrder(token);
+        if (old) {
+          const other = await otherOrder(token, old.order);
           if (other) throw new OtherListing(other);
           await checkToken();
         }
@@ -540,6 +544,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const stillUp = current !== null && !down;
       // The listing being replaced may reach its own date meanwhile: it is off sale then, with nothing taken down.
       const open = !row?.expiresAt || dateAhead(row.expiresAt, now());
+      if (error instanceof CancellationBusy && prior && endedCancellation(prior.key)) return setPhase({ kind: "form" });
       setPhase(sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, stillUp, stillUp && seen && open));
     }
   }

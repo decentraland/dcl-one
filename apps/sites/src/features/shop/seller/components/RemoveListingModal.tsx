@@ -5,8 +5,8 @@
 // Taking a token off sale, in the purchase modal over the token's page (token/:contractAddress/:tokenId/cancel). A trade on
 // Polygon is cancelled through the relay, with no fee; when the relay sends nothing, the owner may send it and pay the fee.
 
-import { type CancellationAttempt, matchesCancellation } from "../../market/store/cancellationAttempts";
-import { cancellationFailure, cancellationTarget, removeOnce, useRemovalBlock } from "./listingCancellation";
+import { type CancellationAttempt, CancellationBusy, endedCancellation, matchesCancellation } from "../../market/store/cancellationAttempts";
+import { cancellationFailure, cancellationTarget, checkRemoval, removeOnce, useRemovalBlock } from "./listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { GeneralVerified } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -176,6 +176,9 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   } : null;
   const target = listing && sameAddress(account, token.owner) ? cancellationTarget(token, listing, selected?.marketplaceAddress) : null;
   const held = useRemovalBlock(token, target);
+  if ((phase.kind === "pending" || phase.kind === "unknown") && target && (held?.removed || (phase.kind === "pending" && !held))) {
+    setPhase({ kind: "review" });
+  }
   const [reviewAgain, setReviewAgain] = useState<CancellationAttempt>();
   const reviewedAttempt = phase.kind === "pays" ? phase.replacement : reviewAgain;
   const retry = reviewedAttempt && matchesCancellation(held?.retry ?? null, reviewedAttempt) ? reviewedAttempt : undefined;
@@ -227,6 +230,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       const order = verified?.find((row) => selected && sameOrder(row, selected));
       if (verified && !order) throw new ListingGoneError();
 
+      if (retry && await checkRemoval(token, target, retry) !== "waiting") return setPhase({ kind: "review" });
       let txHash: string;
       if (listing.kind === "trade") {
         const trade = await fetchOwnTrade(listing.id, token.owner, token);
@@ -274,6 +278,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       const refused = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;
       const ended = resale !== null && refused && resaleEnded(resale) === "off" ? new EmailTradingOffError() : error;
       setReviewAgain(undefined);
+      if (error instanceof CancellationBusy && endedCancellation(target.key)) return setPhase({ kind: "review" });
       const failure = cancelFailure(ended, token, relaysOnly, retry);
       setPhase(retry && (failure.kind === "error" || failure.kind === "pending") ? { ...failure, repeated: true } : failure);
     }
