@@ -3668,6 +3668,7 @@ dependencies = [
  "social",
  "system_bridge",
  "tokio",
+ "tungstenite 0.21.0",
  "ui_core",
  "unicode-properties",
  "wallet",
@@ -10433,6 +10434,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-fs",
  "web-sys",
+ "web-time",
  "winreg",
  "ws_stream_wasm",
 ]

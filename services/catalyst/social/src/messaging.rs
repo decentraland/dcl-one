@@ -2260,8 +2260,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The MLS caller is the wallet itself: scene metadata and a re-spelled
-    /// `signer` key are refused under either payload shape; wallet metadata
+    /// The MLS caller is the wallet itself: scene metadata, a re-spelled
+    /// `signer` key and a comms handshake are refused under either payload shape; wallet metadata
     /// is served as the wallet, signed over the current payload only.
     #[tokio::test]
     async fn auth_serves_the_wallet_and_refuses_scene_metadata() {
@@ -2290,6 +2290,17 @@ mod tests {
                     address_of(KEY),
                     "{shape:?} {metadata}"
                 );
+            }
+            // A comms handshake is signed for a realm's endpoint, never for this route.
+            for metadata in [
+                r#"{"intent":"dcl:explorer:comms-handshake","signer":"dcl:explorer","isGuest":false,"origin":"https://realm.example"}"#,
+                r#"{"Intent":"dcl:explorer:comms-handshake","signer":"dcl:explorer"}"#,
+                r#"{"intent":" DCL:Explorer:Comms-Handshake","signer":"dcl:explorer"}"#,
+            ] {
+                let headers = signed_as(KEY, shape, "post", PATH, metadata, metadata).await;
+                let err = auth(&state, &headers, "post", &path).await.unwrap_err();
+                assert_eq!(err.code, 400, "{shape:?} {metadata}: {err}");
+                assert!(err.message.starts_with("Invalid metadata content"), "{err}");
             }
         }
         // Mixed-case metadata: the legacy payload lowercases it, so only the current one verifies.

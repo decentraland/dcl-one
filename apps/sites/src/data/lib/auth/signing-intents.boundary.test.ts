@@ -268,6 +268,8 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   // An email account's offer on Ethereum: the token, the MANA and the date of the form it was sent from, which can't change
   // while it goes out, and an Estate's fingerprint as just read for the parcels on the page.
   [`${SHOP}/market/components/EthereumOffer.tsx`]: { binds: `${SHOP}/market/components/EthereumOffer.tsx` },
+  // An email account's listing on Ethereum: the token, the MANA and the date of the review it was pressed on.
+  [`${SHOP}/seller/components/SellOnEthereum.tsx`]: { binds: `${SHOP}/seller/components/SellOnEthereum.tsx` },
   [`${SHOP}/market/components/TransferDialog.tsx`]: { binds: `${SHOP}/market/components/TransferDialog.tsx` },
   // Accepting a signed offer: the marketplace's permission over its collection, for the marketplace the confirmed offer
   // names, once the trade read on the confirming press matches it (TokenSell confirms a listing's own permission).
@@ -291,7 +293,7 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
 // `RailContext` provider their confirmation bound).
 const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[] = [
   { name: "tradeTypedData", definedIn: `${SHOP}/market/lib/trades.ts`, users: [] },
-  { name: "createManaListing", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/seller/pages/TokenSell.tsx`] },
+  { name: "createManaListing", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/seller/components/SellOnEthereum.tsx`, `${SHOP}/seller/pages/TokenSell.tsx`] },
   { name: "createUsdPeggedListing", definedIn: `${SHOP}/market/lib/trades.ts`, users: [] },
   {
     name: "createPrimaryUsdPeggedListing",
@@ -321,8 +323,8 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   { name: "removeListing", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "guardedGiftProvider", definedIn: "apps/bevy-explorer/src/play/shell/gift/guard.ts", users: ["apps/bevy-explorer/src/play/shell/gift/gifting.ts"] },
   // Its `confirm` and `confirmFee` send from an email account with no wallet window: only the dialog that shows what is sent
-  // and its fee may call them. They are a purchase's, an offer's (its approval), an offer's cancel, and the approval of the
-  // open offers again.
+  // and its fee may call them. They are a purchase's, an offer's (its approval), an offer's cancel, the approval of the
+  // open offers again, and an action's, whose screens share one hook.
   {
     name: "useEthereumPurchase",
     definedIn: `${SHOP}/market/ethereum/useEthereumPurchase.ts`,
@@ -331,6 +333,7 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
       `${SHOP}/market/components/CancelEthereumOffer.tsx`,
       `${SHOP}/market/components/EthereumOffer.tsx`,
       `${SHOP}/market/components/OffersApproval.tsx`,
+      `${SHOP}/market/components/useEthereumAction.tsx`,
     ],
   },
   // The calls that buy, and the useCredits around them. `encodeUseCredits` is the cart's (encoding.ts) and the NAME's
@@ -424,7 +427,7 @@ describe("signing intents", () => {
     expect(users("createEthereumSender", `${SHOP}/market/ethereum/sender.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
     // Only the web Shop's host hands the in-app wallet a sender: the in-world Shop, /play and the creators' pages don't.
     expect(users("defaultEthereumSend", `${SHOP}/market/ethereum/defaultSender.ts`)).toEqual([`${SITES}/routes/shop/host.tsx`]);
-    // The same for the one thing that wallet signs on Ethereum, an offer.
+    // The same for what that wallet signs on Ethereum, an offer or a listing.
     expect(users("createOfferSigner", `${SHOP}/market/ethereum/offerSigner.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
     expect(users("defaultEthereumOffer", `${SHOP}/market/ethereum/defaultSender.ts`)).toEqual([`${SITES}/routes/shop/host.tsx`]);
     expect(users("signWithInAppSession", `${SITES}/data/lib/auth/typed-data.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);

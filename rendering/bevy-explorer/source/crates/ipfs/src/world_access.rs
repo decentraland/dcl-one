@@ -36,15 +36,6 @@ pub struct Superseded {
 }
 
 impl Superseded {
-    pub fn is_superseded(&self) -> bool {
-        self.latest.borrow().id != self.id
-    }
-
-    /// What this change answers once superseded.
-    pub fn refusal(&self) -> String {
-        self.latest.borrow().refusal.to_owned()
-    }
-
     /// Resolves once superseded (or once nothing issues changes any more), with the refusal of
     /// the id that superseded it.
     pub async fn wait(&mut self) -> String {

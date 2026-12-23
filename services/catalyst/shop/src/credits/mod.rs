@@ -163,7 +163,7 @@ use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
 use crate::http::Outbound;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Jobs;
 
 pub use errors::ApiError;
 pub use store::Credits;
@@ -1244,8 +1244,8 @@ impl State {
 
     /// The `credits-usage-index` job, when `CREDITS_USAGE_INDEX_ENABLED`, the
     /// RPC and the contract are set: one pass per interval with a 5 s
-    /// first-fire jitter, a failing pass backing off to ten minutes at most
-    /// (the authorize lane closes once the fold is 10 minutes old). The fold
+    /// first-fire jitter, a failing pass retried within a minute ([`usage::job_cfg`]:
+    /// the authorize lane closes once the fold is 10 minutes old). The fold
     /// debits wallets, so with `OPS_WRITES_ENABLED` off the job indexes the
     /// log (regenerable from the chain) and publishes nothing: the lane stays
     /// closed. Private: only [`Self::spawn_jobs`] starts it.
@@ -1265,13 +1265,10 @@ impl State {
         let gate = Arc::new(crate::shared::writes::PassGate::new(usage::JOB_NAME));
         // The pass's gauges are cleared when the lease they were set under ends.
         let gauges = Arc::new(metrics::LeaseGauges::usage_index());
-        let interval = settings.interval;
         tracing::info!(chain_id = settings.chain_id, contract = ?settings.contract, start_block = settings.start_block, "credits usage index started");
         jobs.spawn_periodic_leased(
             usage::JOB_NAME,
-            PeriodicCfg::every(interval)
-                .with_jitter(Duration::from_secs(5))
-                .with_error_backoff(Duration::from_secs(600).max(interval)),
+            usage::job_cfg(settings.interval),
             move |ctx| {
                 let index = index.clone();
                 let gate = gate.clone();
