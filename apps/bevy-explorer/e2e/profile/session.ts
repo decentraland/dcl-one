@@ -44,6 +44,8 @@ export interface SessionTools {
   /** What measures every phase, and with `gpuObjects` counts what the GPU holds too. */
   readings(gpuObjects: boolean): Measure
   trace(): TraceMeasure
+  /** The build's folder, when it is not the live page. */
+  app?: string
   /** Why slow frames can't be explained on this build. */
   untraceable?: string
   /** A line of the page with the engine's functions named, where it only had their numbers. */
@@ -270,7 +272,9 @@ export class Session {
     const scope: Record<string, unknown> = { ...context, artifact: (name: string, content: Uint8Array | string) => this.#keep(safeName(name), content), place, sleep, until, vars: this.#vars }
     const written = code.replace(/;+$/, '')
     const { run, expression } = snippet(written, Object.keys(scope))
-    const gave = await run(...Object.values(scope))
+    const gave = await run(...Object.values(scope)).catch((error: unknown) => {
+      throw withMethods(error, scope)
+    })
     this.#record({ kind: 'code', code: written, expression })
     if (gave instanceof Uint8Array) {
       const file = await this.#keep(`picture-${++this.#pictures}.${kindOf(gave)}`, gave)
@@ -295,7 +299,7 @@ export class Session {
     const title = (await explorer.liveScenes()).find(({ hash }) => hash === sceneHash)?.title
     const [x, y, z] = state.position.map((one) => Math.round(one * 10) / 10) as [number, number, number]
     const parcel = `${Math.floor(x / 16)},${Math.floor(z / 16)}`
-    const scene = title === undefined ? `no scene (${loading})` : `"${title}"${loading === 'running' ? '' : ` (${loading})`}`
+    const scene = title === undefined ? `no scene (${loading})` : `${title ? `"${title}"` : 'a scene without a title'}${loading === 'running' ? '' : ` (${loading})`}`
     return { text: `${scene} in ${state.realmName ?? state.realm}, parcel ${parcel}, position ${x} ${y} ${z}`, value: { inWorld: true, realm: state.realmName ?? state.realm, parcel, position: [x, y, z], scene: title ?? null, sceneHash, sceneState: loading } }
   }
 
@@ -342,9 +346,17 @@ export class Session {
     const all = client.messages.all.map((said) => readable(consoleLine(said))).filter((line) => !wanted || wanted.test(line))
     const lines = all.slice(-last)
     const more = all.length > lines.length ? [`(the last ${lines.length} of ${all.length.toLocaleString('en-US')} lines)`] : []
-    // a panic comes with its stack
-    const shown = lines.map((line) => (PANIC.test(line) ? line : firstLine(line, LONGEST_LINE)))
-    return { text: [...more, ...shown].join('\n') || 'no such line', value: lines }
+    // a panic comes with its stack, once for those that are alike
+    const stacks = new Set<string>()
+    let cut = false
+    const shown = lines.map((line) => {
+      const [first, ...stack] = line.split('\n')
+      const rest = stack.join('\n')
+      if (PANIC.test(line) && !stacks.has(rest)) return stacks.add(rest) && line
+      cut ||= first!.length > LONGEST_LINE
+      return firstLine(line, LONGEST_LINE)
+    })
+    return { text: [...more, ...shown, ...(cut ? ['(long lines are cut: --json has them whole)'] : [])].join('\n') || 'no such line', value: lines }
   }
 
   #news(): string[] {
@@ -354,7 +366,9 @@ export class Session {
     for (const { kind, text } of all.slice(this.#heard)) {
       const panicked = PANIC.test(text)
       if (!panicked && !['error', 'exception', 'crash', 'assert'].includes(kind)) continue
-      const line = scrubCredentials(this.#tools.client.redact(firstLine(text, LONGEST_LINE)))
+      // the page reports a panic once more, after the engine did
+      if (text.startsWith(REPORTED) && all.some((other) => other.text.startsWith(text.slice(REPORTED.length).split('\n')[0]!))) continue
+      const line = scrubCredentials(this.#tools.client.redact(panicked ? panicLine(text) : firstLine(text, LONGEST_LINE)))
       if (before.has(line) && !panicked) continue
       this.#told.add(line)
       told.push(line)
@@ -371,6 +385,7 @@ export class Session {
     const running = this.#running && `${this.#running.what}, for ${Math.round((Date.now() - this.#running.since) / 1000)} s`
     const value = {
       version: facts.version,
+      open: true,
       openMinutes: minutes,
       running: running ?? null,
       last: this.#last ?? null,
@@ -427,14 +442,39 @@ export class Session {
   async #save(file: string): Promise<{ text: string; value: unknown }> {
     if (this.#window) throw new Error(`"${this.#window.name}" is being profiled: end it first with perf profile stop`)
     if (this.steps.length === 0) throw new Error('nothing was done yet that could be saved')
-    await saveScenario(this.steps, file, this.#tools.client.redact)
-    return { text: `${this.steps.length} step${this.steps.length === 1 ? '' : 's'} in ${file}. It waits only for what its steps wait for: see that it passes with\n  pnpm run perf check ${file}`, value: file }
+    const { app, client } = this.#tools
+    await saveScenario(this.steps, file, client.redact)
+    return { text: `${this.steps.length} step${this.steps.length === 1 ? '' : 's'} in ${file}. It waits only for what its steps wait for: see that it passes with\n  pnpm run perf check ${quotedPath(file)}${app ? ` --app ${quotedPath(app)}` : ''}`, value: file }
   }
 }
 
 function firstLine(text: string, most = 100): string {
   const line = text.trim().split('\n')[0]!
   return line.length > most ? `${line.slice(0, most)}…` : line
+}
+
+/** How the page's own report of a panic begins (engine/boot.js). */
+const REPORTED = '[engine error] panic '
+
+/** Where a panic was and what it said, which are two lines. */
+function panicLine(text: string): string {
+  const [where, why] = text.split('\n').map((line) => line.trim()).filter(Boolean)
+  return firstLine(why === undefined || why === 'Stack:' ? where! : `${where} ${why}`, LONGEST_LINE)
+}
+
+const quotedPath = (file: string): string => (/^[\w./\\:-]+$/.test(file) ? file : `"${file}"`)
+
+/** A method that is not there: with those that are. */
+function withMethods(error: unknown, scope: Readonly<Record<string, unknown>>): unknown {
+  const called = error instanceof TypeError && /^(\w+(?:\.\w+)*)\.\w+ is not a function$/.exec(error.message)
+  if (!called) return error
+  let object: unknown = called[1]!.split('.').reduce<unknown>((of, name) => (of as Record<string, unknown> | undefined)?.[name], scope)
+  if (typeof object !== 'object' || object === null || Array.isArray(object)) return error
+  const names = new Set<string>()
+  for (; object && object !== Object.prototype; object = Object.getPrototypeOf(object)) {
+    for (const [name, { value }] of Object.entries(Object.getOwnPropertyDescriptors(object))) if (typeof value === 'function' && name !== 'constructor') names.add(name)
+  }
+  return names.size > 0 ? new TypeError(`${error.message}. It has ${[...names].sort().join(', ')}`) : error
 }
 
 /** Each line once, with how often it came. */

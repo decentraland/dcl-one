@@ -105,6 +105,22 @@ describe('when a session is open', () => {
       assert.match(first.text, /^at "Genesis Plaza" in dcl-one-poc, parcel 0,-1, position 8 0 -8, after 0\.\d s\nenter 0,-1 .*ready 0\.0 s\nengine 100 MiB/)
       assert.match(second.text, /in flagtag\.dcl\.eth, parcel 0,0/)
     })
+
+    it('should say so when the scene there has no title', async () => {
+      engine.replies.live_scenes = '[bafyscene]'
+      assert.match((await ask({ ask: 'go', place: '0,-1' })).text, /^at a scene without a title in /)
+    })
+
+    it('should say how to check what is saved, on the build it was done on', async () => {
+      const file = path.join(out, 'a.ts')
+      assert.match((await ask({ ask: 'save', file })).text, /see that it passes with\n {2}pnpm run perf check \S+a\.ts$/)
+      session.close()
+      await run
+      engine = new FakeEngine()
+      open({ app: '/builds/my web' })
+      await ask({ ask: 'do', code: '1' })
+      assert.match((await ask({ ask: 'save', file: path.join(out, 'b.ts') })).text, /b\.ts --app "\/builds\/my web"$/)
+    })
   })
 
   describe('and the first trip fails', () => {
@@ -192,6 +208,14 @@ describe('when a session is open', () => {
       assert.deepEqual({ ok: reply.ok, text: reply.text }, { ok: false, text: 'mine' })
     })
 
+    it('should name the methods there are when it called one that is not', async () => {
+      assert.match((await ask({ ask: 'do', code: "explorer.hud.waitFor({ role: 'button' })" })).text, /^explorer\.hud\.waitFor is not a function\. It has .*\bwait, .*\bwaitHidden\b/)
+    })
+
+    it('should add nothing where nothing has methods', async () => {
+      assert.match((await ask({ ask: 'do', code: 'vars.friend.wave()' })).text, /^Cannot read properties of undefined \(reading 'wave'\)$/)
+    })
+
     it('should go on with the next step', async () => {
       assert.equal((await ask({ ask: 'do', code: '1 + 1' })).value, 2)
     })
@@ -275,6 +299,19 @@ describe('when a session is open', () => {
       assert.deepEqual((await ask({ ask: 'status' })).news, ['worker panicked at a.rs:1'])
     })
 
+    it('should tell a panic with its reason, and not again for the report the page makes of it', async () => {
+      await ask({ ask: 'status' })
+      engine.say('panicked at b.rs:2:\nno entry found for key\n\nStack:\n\nError')
+      engine.say('[engine error] panic panicked at b.rs:2:\nno entry found for key')
+      assert.deepEqual((await ask({ ask: 'status' })).news, ['panicked at b.rs:2: no entry found for key'])
+    })
+
+    it('should tell a panic that only the page reported', async () => {
+      await ask({ ask: 'status' })
+      engine.say('[engine error] panic panicked at c.rs:3:\nmine')
+      assert.deepEqual((await ask({ ask: 'status' })).news, ['[engine error] panic panicked at c.rs:3: mine'])
+    })
+
     it('should give the last lines that match', async () => {
       const { text, value } = await ask({ ask: 'logs', pattern: 'FILE', last: 1 })
       assert.match(text, /^\(the last 1 of 2 lines\)\n.* iframe error: a file is missing$/)
@@ -288,6 +325,15 @@ describe('when a session is open', () => {
       open({ readable: (text) => text.replace('wasm-function[7]', 'loader::load') })
       engine.say('panicked at a.rs:1\nStack:\n at wasm-function[7]')
       assert.match((await ask({ ask: 'logs', pattern: 'loader::', last: 5 })).text, /panicked at a\.rs:1\nStack:\n at loader::load$/)
+    })
+
+    it('should give a stack once, and say when a line is cut', async () => {
+      engine.say('panicked at b.rs:2:\nmine\n at load')
+      engine.say('panicked at b.rs:2:\nmine\n at load')
+      engine.say('x'.repeat(400), 'log')
+      const { text, value } = await ask({ ask: 'logs', pattern: 'b\\.rs|xxx', last: 5 })
+      assert.match(text, /b\.rs:2:\nmine\n at load\n.*b\.rs:2:\n.*x…\n\(long lines are cut: --json has them whole\)$/)
+      assert.equal((value as string[])[2]!.length > 400, true)
     })
 
     it('should refuse a pattern it cannot read', async () => {

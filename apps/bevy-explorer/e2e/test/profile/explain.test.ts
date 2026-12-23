@@ -324,6 +324,16 @@ describe('when what filled the slow frames is written', () => {
     ])
   })
 
+  it('should say what so few slow frames, or none, do not show', () => {
+    const text = explainedLines(explained, record).join('\n')
+    assert.match(text, /a stall that comes only the first time needs a client that has not done it yet/)
+    assert.match(text, /Fewer than 3 slow frames may not come again/)
+  })
+
+  it('should say neither when there were enough', () => {
+    assert.doesNotMatch(explainedLines({ phases: [{ ...explained.phases[0]!, slow: 3 }], missing: [] }, record).join('\n'), /first time|come again/)
+  })
+
   it('should say that the build is not the one players get, and what was not recorded', () => {
     const text = explainedLines({ ...explained, missing: ['all of "b"'] }, { client: { optimized: false } } as unknown as RunRecord).join('\n')
     assert.match(text, /this one is not: what is small/)

@@ -92,10 +92,10 @@ export interface CompareCommand extends Omit<ScenarioCommand, 'command' | 'app' 
   pairs: number
 }
 
-export type Command = ScenarioCommand | CompareCommand | OpenCommand | AskCommand | (ClientOptions & { command: 'doctor' }) | { command: 'report'; runs: string[]; out?: string }
+export type Command = { command: 'help' } | ScenarioCommand | CompareCommand | OpenCommand | AskCommand | (ClientOptions & { command: 'doctor' }) | { command: 'report'; runs: string[]; out?: string }
 
 /** The options each command takes. */
-const TAKES: Record<Exclude<Command['command'], 'ask'> | SessionCommand, readonly string[]> = {
+const TAKES: Record<Exclude<Command['command'], 'ask' | 'help'> | SessionCommand, readonly string[]> = {
   doctor: ['app', 'fresh', 'headless', 'window'],
   check: ['app', 'param', 'fresh', 'headless', 'window', 'out'],
   run: ['app', 'gpu-objects', 'hold', 'param', 'fresh', 'headless', 'window', 'out'],
@@ -132,7 +132,8 @@ export function parseCommand(argv: string[]): Command {
         last: { type: 'string' },
         trace: { type: 'boolean' },
         json: { type: 'boolean' },
-        out: { type: 'string' }
+        out: { type: 'string' },
+        help: { type: 'boolean', short: 'h' }
       }
     })
   } catch (error) {
@@ -140,6 +141,7 @@ export function parseCommand(argv: string[]): Command {
   }
   const { values, positionals } = parsed
   const [command, ...rest] = positionals
+  if (values.help) return { command: 'help' }
   if (!command) throw new UsageError('say what to do')
   if (!isCommand(command)) throw new UsageError(`there is no command "${command}"`)
   const extra = Object.keys(values).find((name) => !TAKES[command].includes(name))
@@ -321,7 +323,7 @@ async function doctor(options: ClientOptions): Promise<number> {
     }
   }
   const problems = found.filter(({ state }) => state === 'problem').length
-  say(problems === 0 ? 'Ready: pnpm run perf run' : `Not ready: ${problems} problem${problems > 1 ? 's' : ''}`)
+  say(problems === 0 ? 'Ready: pnpm run perf open, to look into something, or pnpm run perf run, to measure' : `Not ready: ${problems} problem${problems > 1 ? 's' : ''}`)
   return problems === 0 ? 0 : 1
 }
 
@@ -394,6 +396,9 @@ async function main(argv: string[]): Promise<number> {
         return await compare(options)
       case 'report':
         return await report(options)
+      case 'help':
+        say(USAGE)
+        return 0
       case 'open':
         return await openSession(options)
       case 'ask':

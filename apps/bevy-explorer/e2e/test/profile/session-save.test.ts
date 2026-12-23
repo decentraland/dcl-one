@@ -49,10 +49,10 @@ export default defineScenario({
     await explorer.emote('wave')
     await (explorer.position() // where
     )
-    await (async () => {
+    {
       const at = await explorer.position()
       vars.at = at
-    })()
+    }
     await phase('away', { holdSeconds: 12 }, async () => {
       await travel(place('x.dcl.eth'))
     })
@@ -61,6 +61,10 @@ export default defineScenario({
 })
 `
     )
+  })
+
+  it('should let a return end only its own step', () => {
+    assert.match(scenarioOf([{ kind: 'code', code: 'if (vars.done) return\nvars.done = true', expression: false }], '/x/a.ts', redact), /\n    await \(async \(\) => \{\n      if \(vars\.done\) return\n      vars\.done = true\n    \}\)\(\)\n/)
   })
 
   it('should leave the lines of text in backquotes as they are', () => {

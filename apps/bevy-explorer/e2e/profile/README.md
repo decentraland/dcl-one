@@ -40,7 +40,8 @@ headers and loads no scene. A run can still be refused later: each of dcl.dev's 
 itself.
 
 A build folder is the CI artifact `bevy-explorer-web-<sha>` unpacked, or `apps/bevy-explorer/dist/web`
-after `make web`. The window may be covered or minimised, but keep the display on.
+after `make web-dev`, or after `make web` for an optimized one. The window may be covered or minimised,
+but keep the display on.
 
 ## Keep a client open
 
@@ -62,13 +63,14 @@ pnpm run perf close
 | `go <place>` | Goes to `genesis`, a world, a parcel such as `-71,-18` or a realm's address (`http://…`), and waits until everything around the player has loaded |
 | `do <line \| snippet \| ->` | A console line starts with `/`. Anything else is JavaScript with `explorer`, `travel`, `open`, `place`, `sleep`, `until`, `artifact` and `vars`, which keeps what you put in it from step to step. What it gives is printed, and a picture is written to a file. `-` reads a long one from the input |
 | `look` | A picture in the page's own pixels, where the player is, who else is there, how the engine does, and every control's role and name, as `explorer.hud.click({ role, name })` takes them |
-| `logs [pattern]` | The last 40 lines of the page and its workers that match; `--last` gives more. A panic comes with its stack, which `--names` makes readable on `main`'s build and the live page |
+| `logs [pattern]` | The last 40 lines of the page and its workers that match; `--last` gives more, and `--json` gives long ones whole. A panic comes with its stack, which `--names` makes readable on `main`'s build and the live page |
 | `profile start [name]`, `profile stop` | Measures what happens between the two. Frame times need 30 s or more. `--trace` records what fills the slow frames instead, for about 40 s in a busy place; `--gpu-objects` counts what the GPU holds |
-| `status` | What it is doing now and did last, and where its results are. It answers while a step runs |
+| `status` | What it is doing now and did last, and where its results are, or that none is open. It answers while a step runs |
 | `save <file>` | The steps that worked, as a scenario. A step with a credential is left out |
 
-A command that fails exits with code 1 and says why, and the client goes on. Lines that begin with `!`
-are errors the page told since the last command, each told once. `--json` gives the whole reply to a
+A command that fails exits with code 1 and says why, and the client goes on. What it did before it failed
+stays done. Lines that begin with `!` are errors the page told since the last command, each told once. They
+don't fail the command, not even a panic: `check` does that. `--json` gives the whole reply to a
 program: `ok`, `text`, `value` and `news`.
 
 - **One thing at a time.** A second command waits for the first. `do` gives up after 300 s, or
@@ -79,7 +81,11 @@ program: `ok`, `text`, `value` and `news`.
 - **It can be told anything by you alone.** Other users of the computer can't reach it. A snippet runs
   with your rights, as a scenario file does, so read one before you run it.
 
-A saved scenario waits only for what its steps wait for. Run `check` on it before you rely on it, and
+A stall that comes only the first time is gone once you have seen it. Open the client again and start
+`profile start --trace` before you do it.
+
+A saved scenario waits only for what its steps wait for, and finds the tool by its own path, so edit it
+where it is. Run `check` on it before you rely on it, and
 add what should be true: `assert` in a phase makes it a check of something.
 
 ## Write one

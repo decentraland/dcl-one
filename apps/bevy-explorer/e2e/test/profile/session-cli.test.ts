@@ -93,9 +93,15 @@ describe('when a command cannot reach a session', () => {
   afterEach(() => rm(home, { recursive: true, force: true }))
 
   it('should say that none is open and how to open one', () => {
-    const { status, output } = perf('status')
+    const { status, output } = perf('look')
     assert.equal(status, 1)
     assert.match(output, /no session is open: pnpm run perf open/)
+  })
+
+  it('should answer whether one is open', () => {
+    const { status, output } = perf('status', '--json')
+    assert.equal(status, 0)
+    assert.deepEqual((JSON.parse(output) as { value: unknown }).value, { open: false })
   })
 
   it('should not open one on a folder that is no build', () => {

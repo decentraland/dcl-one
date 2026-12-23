@@ -78,6 +78,12 @@ describe('when a command line is read', () => {
     })
   }
 
+  it('should give its usage when asked for it', () => {
+    const { status, output } = node(PERF, 'open', '--help')
+    assert.equal(status, 0)
+    assert.match(output, /^usage: pnpm run perf doctor/)
+  })
+
   it('should exit with 2 and say how to use it', () => {
     const { status, output } = node(PERF, 'fly')
     assert.equal(status, 2)

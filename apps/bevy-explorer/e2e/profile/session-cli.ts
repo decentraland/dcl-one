@@ -14,7 +14,7 @@ import { unexplainable } from './explain-run.ts'
 import { type ClientOptions, resultsFolder, say, UsageError } from './launch.ts'
 import type { HostOptions, HostWord } from './session-host.ts'
 import type { Reply, Request } from './session.ts'
-import { askSession, checkName, isOpen, sessionsDir } from './session-wire.ts'
+import { askSession, checkName, isOpen, NoSessionError, sessionsDir } from './session-wire.ts'
 
 const HOST = path.join(PACKAGE_ROOT, 'profile', 'session-host.ts')
 const IDLE_MINUTES = 30
@@ -170,7 +170,11 @@ export function replyLines({ text, news }: Reply): string[] {
 
 export async function ask({ session, json, request }: AskCommand): Promise<number> {
   const asked = request.ask === 'do' && request.code.trim() === '-' ? { ...request, code: await input() } : request
-  const reply = await askSession(sessionsDir(slotsDir()), session, asked)
+  const reply = await askSession(sessionsDir(slotsDir()), session, asked).catch((error: unknown): Reply => {
+    // which answers what was asked
+    if (request.ask === 'status' && error instanceof NoSessionError) return { ok: true, text: error.message, value: { open: false }, news: [] }
+    throw error
+  })
   if (json) say(JSON.stringify(reply))
   else for (const line of replyLines(reply)) say(line)
   return reply.ok ? 0 : 1

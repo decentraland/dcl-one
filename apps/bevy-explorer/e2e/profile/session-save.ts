@@ -29,7 +29,11 @@ function linesOf(step: Step, indent: string, redact: Redact): string[] {
       return [isSecret(step.line) ? `${indent}// left out: a line with a credential` : `${indent}await explorer.run(${quoted(step.line)})`]
     case 'code':
       if (isSecret(step.code)) return [`${indent}// left out: a step with a credential`]
-      if (!step.expression) return [`${indent}await (async () => {`, indented(step.code, `${indent}  `), `${indent}})()`]
+      if (!step.expression) {
+        // its names are its own, and a return ends only it
+        const [begin, end] = /\breturn\b/.test(step.code) ? ['await (async () => {', '})()'] : ['{', '}']
+        return [`${indent}${begin}`, indented(step.code, `${indent}  `), `${indent}${end}`]
+      }
       if (/^await\s/.test(step.code)) return [`${indent}${step.code}`]
       // a comment at its end would take the bracket with it
       return [`${indent}await (${step.code}${step.code.includes('//') ? `\n${indent}` : ''})`]

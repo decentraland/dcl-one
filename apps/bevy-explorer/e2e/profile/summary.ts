@@ -103,6 +103,8 @@ export function summary(record: RunRecord): string[] {
 const percent = (share: number): string => `${Math.round(share * 100)} %`
 /** Where the work ran, for one who has not read the engine. */
 const WHERE: Record<Cause['place'], string> = { engine: 'engine', renderer: 'renderer', 'task pool': 'task pool', scene: 'scene', page: 'page', 'GPU process': 'GPU process', nobody: '-' }
+/** With fewer slow frames than this in a phase, another run may have none. */
+const FEW_SLOW = 3
 /** Causes below this share are added up. */
 const LEAST_SHARE = 0.02
 
@@ -138,6 +140,8 @@ function explainedPhaseLines({ name, frames, slow, slowMs, causes, worst }: Expl
 export function explainedLines({ phases, missing }: Explained, { client }: Pick<RunRecord, 'client'>): string[] {
   const lines = phases.flatMap((phase) => [...explainedPhaseLines(phase), ''])
   lines.push('Shares are of the slow frames together. Recording slows the client down, so its times say nothing about another run.')
+  if (phases.some(({ frames, slow }) => frames > 0 && slow === 0)) lines.push('Where none was slow: a stall that comes only the first time needs a client that has not done it yet.')
+  if (phases.some(({ slow }) => slow > 0 && slow < FEW_SLOW)) lines.push(`Fewer than ${FEW_SLOW} slow frames may not come again: repeat it before you conclude.`)
   if (client.optimized === false) lines.push('Players get an optimized build and this one is not: what is small here can be smaller there.')
   for (const part of missing) lines.push(`NOT RECORDED: ${part}. Hold for less time, or explain a shorter scenario.`)
   return lines

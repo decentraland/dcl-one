@@ -19,6 +19,8 @@ pnpm run perf open               # the live page; --app <folder> for a web build
 - To test a change, open its build: the CI artifact `bevy-explorer-web-<sha>` unpacked, or
   `apps/bevy-explorer/dist/web` after `make web-dev`. The live page doesn't have the change.
 - `open` prints which engine runs. Keep that line: a result without its build proves nothing.
+- Pictures and results go to a folder that `open` names, inside the checkout and ignored by git;
+  `--out <folder>` puts them elsewhere.
 
 Done when the client is in the lobby and its engine is the one the question is about.
 
@@ -32,11 +34,15 @@ pnpm run perf logs '<pattern>'
 ```
 
 - Act as the player does: `explorer.walkTo`, `explorer.hud.click({ role, name })` with a role and name
-  that `look` listed. `driver/explorer.ts` has every method. `/help` lists the console's commands.
+  that `look` listed, then wait for what it brings: `explorer.hud.wait({ role, name })`, or `waitHidden`.
+  A method that isn't there is answered with those that are. `/help` lists the console's commands.
 - Read the lines that begin with `!`. They are errors of the page since the last command. A missing file
   of one scene is common and is seldom the cause.
 - For what takes two players: `do 'vars.friend = await open("friend"); await vars.friend.enter(place("flagtag.dcl.eth"))'`,
   then `vars.friend.explorer`.
+- A step that fails may have done half of its work. `look` before you repeat it.
+- **Does it happen only the first time?** Reproducing it uses it up. For the trace in step 3, `close`,
+  `open`, go there again, and start to record before you do it.
 - A step that hangs doesn't hold you up: `status`, `look` and `logs` answer meanwhile.
 
 Done when the problem was seen, in a picture, a value or a log line, and you can make it happen again.
@@ -55,8 +61,12 @@ If you can't, say so and what you tried.
 | It lost its connection | `do '/pulse_state'`, `do '/connectivity_state'` |
 
 `--trace`, and a panic's stack, need the names of the engine's functions. When `open` says that slow
-frames can't be explained, it also prints how to get them: open it again with `--names`. Shares of slow frames say where to look, never how much a
-fix would win.
+frames can't be explained, it also prints how to get them: open it again with `--names`. If you
+can't get them, repeat it on another build that has names. A panic at the same file, line and revision has
+the same stack.
+
+Shares of slow frames say where to look, never how much a fix would win. One or two slow frames may not
+come again: repeat before you conclude.
 
 Then read the code that the names or the log line point to. A name in a profile is where time went, not
 yet why.
@@ -66,11 +76,12 @@ Done when one cause explains what you saw and you know what would prove it wrong
 ## 4. Make it repeatable and prove it
 
 ```sh
-pnpm run perf save my-case.ts    # outside the repository unless it is meant to stay
+pnpm run perf save my-case.ts    # outside the repository, or in profile/scenarios if it is to stay
 pnpm run perf check my-case.ts --app <build>
 ```
 
-Edit the saved file: remove detours, and assert what should be true. It has to fail on the build
+Edit the saved file where it is (it finds the tool by its own path): remove detours, and assert what
+should be true. `check` also fails on a panic, which `go` and `do` only tell. It has to fail on the build
 with the problem and pass on the one with the fix. Nothing else shows that the fix worked.
 
 - Memory kept: `perf compare --base <build> --change <build>` with at least six pairs. `NO VERDICT` never means equal.

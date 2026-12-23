@@ -93,6 +93,7 @@ async function host(options: HostOptions): Promise<number> {
       const one = new Session({
         client,
         out,
+        app: options.app,
         untraceable,
         readable,
         readings: (gpuObjects) => new PhaseMeasure([...memoryProbes(client, note), ...(gpuObjects ? [gpuObjectsProbe(client, note)] : [])]),
