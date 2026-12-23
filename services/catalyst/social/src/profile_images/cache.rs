@@ -74,7 +74,8 @@ const SWEEP_AFTER_BYTES: u64 = 64 * 1024 * 1024;
 const LOW_WATER: f64 = 0.9;
 
 /// How long a picture outlives its profile: a client may still hold the
-/// replaced entity's address.
+/// replaced entity's address. The history prune deletes the row that dates the
+/// replacement, and then only the picture's own age counts.
 const REPLACED_RETENTION: Duration = Duration::from_secs(30 * 86_400);
 
 /// How often [`ReplacedSweep`] walks the pictures.
@@ -115,7 +116,7 @@ impl ImageCache {
     /// its blob. The TTL ages only a copy of the origin's picture, which the
     /// origin may have drawn again since; a picture drawn here is the
     /// picture of an entity that never changes, and stays until the byte
-    /// budget drops it. A row or blob that cannot be read is a miss: the
+    /// budget or, once its profile is replaced, [`ReplacedSweep`] drops it. A row or blob that cannot be read is a miss: the
     /// image is derived again. One probe on `profile_images_pkey`.
     pub async fn get(&self, entity: &str, kind: ImageKind) -> Option<Bytes> {
         let cid: String = sqlx::query_scalar(

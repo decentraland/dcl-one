@@ -197,7 +197,9 @@ event bus and no separate service for social events.
   kinds: it drops the pictures of entities with no live deployment here first, then the oldest.
   A picture that several profiles share counts once. A replaced profile's pictures also go once
   both they and its replacement are 30 days old, whatever the budget, so the rows stay bounded
-  when profiles are deployed again with the same avatar. A current profile's dropped picture comes
+  when profiles are deployed again with the same avatar. The history prune deletes what dates
+  the replacement: where it runs, as under the `mirror` posture, pictures over 30 days old go
+  within about two days of it. A current profile's dropped picture comes
   back when it is next asked for, from an origin that has it or, with
   `PROFILE_IMAGES_RENDER_ENABLED`, by a new render; with neither, `/profile-images` answers 404
   until the profile is deployed again.

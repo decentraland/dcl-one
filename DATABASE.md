@@ -6679,8 +6679,10 @@ Invariants:
   the same avatar adds two rows and no blob. The handler above therefore also walks the primary
   key once a day, up to 5,000 rows a batch, and deletes the rows stored more than 30 days ago
   whose profile was replaced more than 30 days ago (`local_timestamp` of the deployment its
-  `deleter_deployment` names) or has no `content.deployments` row, whatever the budget. After
-  that `/profile-images` answers 404 for such a profile unless the origin has its picture. The
+  `deleter_deployment` names) or has no `content.deployments` row, whatever the budget. Where
+  the history prune runs, that row goes a day after the replacement, so a picture already 30
+  days old goes a day or two after it. Once a profile's rows are gone, `/profile-images`
+  answers 404 for it unless the origin has its picture. The
   walk's position is in memory: a process that takes the job over starts from the first row.
   On 240,000 generated rows a batch took 20 ms. A sweep under the budget
   reads `social.profile_images` once and no deployment; one over it also reads every live row of

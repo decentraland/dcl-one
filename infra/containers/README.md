@@ -143,7 +143,9 @@ are external. Explorer images: pipeline.
   included (a known gap, in the decision record). The warming of listed faces queues its jobs and does not
   wait. A drawn picture does not
   age out: `PROFILE_IMAGES_CACHE_MAX_BYTES` bounds what is kept (5 GiB under any `NODE_POSTURE`; 0, the
-  default without one, keeps every picture ever drawn). Set it on the worker as well as on `serve`:
+  default without one, sets no bound). Whatever it is, a replaced profile's pictures go once they and
+  the replacement are 30 days old, sooner where the history prune runs. Set it on the worker as well as
+  on `serve`:
   each process evicts only after its own writes, the worker after the
   pictures it draws and `serve` after the origin's pictures it copies. Several workers on
   one database are safe, and each runs one renderer process at a time: capacity is the number of workers,

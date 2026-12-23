@@ -828,6 +828,62 @@ async fn replaced_profiles_lose_their_pictures_after_a_month() {
     db.drop().await;
 }
 
+/// The history prune takes the row that dates the replacement, and then the picture's own age decides.
+#[tokio::test]
+async fn a_pruned_profile_keeps_only_a_recent_picture() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("profile_images_pruned", Schema::Full, 2).await else {
+        return;
+    };
+    let now = jobs::now();
+    let [old, recent] = [fake_cid(), fake_cid()];
+    for (entity, drawn) in [(&old, 31), (&recent, 29)] {
+        sqlx::query(
+            "WITH replacement AS ( \
+                 INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                     entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+                 VALUES ('0x1', 'v3', 'profile', $1 || '-new', now(), '{}', $2, '[]') RETURNING id) \
+             INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
+             SELECT '0x1', 'v3', 'profile', $1, now(), '{}', $3, '[]', id FROM replacement",
+        )
+        .bind(entity)
+        .bind(now - chrono::Duration::days(1))
+        .bind(now - chrono::Duration::days(drawn))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO social.profile_images (entity_id, kind, blob_cid, byte_size, source, stored_at) \
+             VALUES ($1, 'face', 'a picture', 1000, 'render', $2)",
+        )
+        .bind(entity)
+        .bind(now - chrono::Duration::days(drawn))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let walk = async || {
+        ReplacedSweep::default()
+            .step(&db.pool, now, 100)
+            .await
+            .unwrap()
+    };
+    assert_eq!(walk().await, (0, false), "replaced a day ago");
+    sqlx::query("DELETE FROM content.deployments WHERE entity_id = ANY($1)")
+        .bind([&old, &recent].map(String::as_str).as_slice())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(walk().await, (1, false));
+    let left: Vec<String> = sqlx::query_scalar("SELECT entity_id FROM social.profile_images")
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, [recent]);
+    db.drop().await;
+}
+
 /// Over the budget, the sweep keeps the newest rows that fit 90% of it and
 /// drops the rest; under it, it drops nothing.
 #[tokio::test]
