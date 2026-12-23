@@ -75,6 +75,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   restoreChain();
   globalThis.fetch = originalFetch;
   primeRemoteFlags(null);
@@ -95,13 +96,22 @@ async function signedOffer(over: Partial<Trade> = {}, by: FakeWallet = bidder): 
   return { ...trade, id: "bid-trade-b1", contract: MARKET, ...over } as Trade;
 }
 
-type Setup = { row?: Partial<Bid>; reads?: Trade[]; onSale?: boolean; orders?: FakeRoute; owner?: () => string; /** How many reads of the offer answer; the later ones fail. */ readable?: number };
+type Setup = { row?: Partial<Bid>; reads?: Trade[]; onSale?: boolean; orders?: FakeRoute; owner?: () => string; /** How many reads of the offer answer; the later ones fail. */ readable?: number; /** Runs right after the signer's last look at the operation, its signature made: before the page goes on with it. */ onSigned?: () => void };
 
-async function open({ row, reads, onSale = false, orders, owner, readable = Infinity }: Setup = {}) {
+async function open({ row, reads, onSale = false, orders, owner, readable = Infinity, onSigned }: Setup = {}) {
   const wallet = fakeWallet();
   setThirdwebSession({ token: "example-session-1", address: wallet.address });
   const sign = (typed: unknown, from: string) => wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed, (_k, v) => (typeof v === "bigint" ? v.toString() : v))] }) as Promise<string>;
-  const provider = managedShopProvider(wallet.address, sign, async () => undefined, undefined, undefined, webShopResale);
+  const resale: typeof webShopResale = async (...step) => {
+    const holds = await webShopResale(...step);
+    const before = wallet.signed.length;
+    return () => {
+      const held = holds();
+      if (held && wallet.signed.length > before) onSigned?.();
+      return held;
+    };
+  };
+  const provider = managedShopProvider(wallet.address, sign, async () => undefined, undefined, undefined, resale);
   const trades = reads ?? [await signedOffer()];
   let n = 0;
   const jacket = () => nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: owner?.() ?? wallet.address, ...(onSale ? { onSale: { price: MANA(9), tradeId: "own-1" } } : {}) });
@@ -320,6 +330,18 @@ describe("when an email account accepts an offer on its wearable", () => {
       expect(alert).toHaveTextContent(why);
       expect(alert).toHaveTextContent(STAYS);
       expect([relayedCalls(), signatures(page.wallet)]).toEqual([["setApprovalForAll"], 1]);
+    });
+
+    it.each<[string, () => void, string]>([
+      ["the switch goes off", () => act(() => primeRemoteFlags({ [FLAG]: false })), "The offer wasn't accepted. Accepting offers from this account isn't available right now."],
+      ["the offer's date passes", () => void vi.spyOn(Date, "now").mockReturnValue(ENDS + 1000), "It expired or was withdrawn before you confirmed. Nothing was sent."],
+    ])("should hand the relay nothing when %s once the acceptance is signed", async (_, onSigned, why) => {
+      const { wallet } = await open({ onSigned });
+      press(await review());
+      await waitFor(() => expect(signatures(wallet)).toBe(1));
+      await waitFor(() => expect(screen.queryByText("Accepting the offer…")).toBeNull());
+      expect(screen.getByRole("dialog")).toHaveTextContent(why);
+      expect([relayed.length, wallet.sent.length]).toEqual([0, 0]);
     });
   });
 
