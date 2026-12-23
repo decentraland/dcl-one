@@ -274,8 +274,9 @@ pub struct ExploreConfig {
     #[arg(long, env = "OPENSEA_IPFS_GATEWAYS", default_value = "")]
     pub opensea_ipfs_gateways: String,
 
-    /// The realm document's `comms.adapter` (the deploy tree sets
-    /// `fixed-adapter:archipelago:<ws>://<domain>/ws` while Pulse and NATS run).
+    /// The realm document's `comms.adapter`. Supply a connection address here
+    /// or in `COMMS_FIXED_ADAPTER` to enable multiplayer. A public URL alone
+    /// leaves the adapter offline.
     #[arg(long, env = "COMMS_ADAPTER", default_value = "offline:offline")]
     pub comms_adapter: String,
 

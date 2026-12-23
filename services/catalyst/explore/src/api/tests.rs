@@ -2068,10 +2068,12 @@ async fn realm_about_only_advertises_a_configured_fixed_adapter() {
         (Some(adapter), Some(fixed), adapter, Some(fixed)),
         (Some(offline), None, offline, None),
         (None, Some(offline), offline, Some(offline)),
+        (Some(" "), None, offline, None),
         (None, None, offline, None),
     ] {
         let mut vars = vec![
             ("DATABASE_URL", "postgres:///catalyst"),
+            ("PUBLIC_URL", "https://node.example"),
             ("REALM_NAME", "other"),
         ];
         if let Some(value) = configured {
@@ -2100,6 +2102,48 @@ async fn realm_about_only_advertises_a_configured_fixed_adapter() {
 }
 
 #[tokio::test]
+async fn realm_discovery_keeps_the_serving_node_and_its_name() {
+    let origin = "https://node.example";
+    for (configured, expected) in [
+        (None, "main"),
+        (Some("  "), "main"),
+        (Some("main"), "main"),
+        (Some(" other "), "other"),
+    ] {
+        let mut vars = vec![
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("PUBLIC_URL", origin),
+        ];
+        if let Some(name) = configured {
+            vars.push(("REALM_NAME", name));
+        }
+        let config = Config::parse_env_for_tests(vars).unwrap();
+        let node = node_without_db(Settings::from_config(&config, Sources::defaults())).await;
+        node.state.content.sync.set_state(SyncState::Syncing);
+        let app = router(node.state.clone());
+        for path in [
+            "/realm-provider-ea/main/about",
+            "/realm-provider-ea/main/about?catalyst=https%3A%2F%2Fother.example",
+            "/realm-provider-ea/main",
+            "/realm-provider-ea/about",
+        ] {
+            let (status, doc) = call_json(&app, "GET", path, None).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(doc["configurations"]["realmName"], expected, "{path}");
+            assert_eq!(doc["healthy"], true, "{path}");
+            assert_eq!(doc["acceptingUsers"], true, "{path}");
+            assert_eq!(doc["comms"]["usersCount"], 0, "{path}");
+        }
+        let (status, realms) = call_json(&app, "GET", "/realm-provider-ea/realms", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            realms,
+            json!([{"serverName": expected, "url": origin, "usersCount": 0}])
+        );
+    }
+}
+
+#[tokio::test]
 async fn realm_about_keeps_the_upstream_shape_and_reflects_the_sync_state() {
     // The captured document includes an explicit fixed adapter.
     let mut settings = Settings::for_tests(Sources::defaults());
@@ -2123,7 +2167,7 @@ async fn realm_about_keeps_the_upstream_shape_and_reflects_the_sync_state() {
     );
 
     let (status, ours) = call_json(&app, "GET", "/realm-provider-ea/main/about", None).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let theirs: Value = serde_json::from_str(include_str!("about-upstream.json")).unwrap();
     assert_eq!(key_set(&ours), key_set(&theirs));
     assert_eq!(key_set(&ours["content"]), key_set(&theirs["content"]));
@@ -2151,7 +2195,8 @@ async fn realm_about_keeps_the_upstream_shape_and_reflects_the_sync_state() {
 
     node.state.content.sync.set_state(SyncState::Syncing);
     for path in ["/realm-provider-ea/main", "/realm-provider-ea/about"] {
-        let (_, doc) = call_json(&app, "GET", path, None).await;
+        let (status, doc) = call_json(&app, "GET", path, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(doc["healthy"], true, "{path}");
         assert_eq!(doc["content"]["synchronizationStatus"], "Syncing");
     }
@@ -2296,7 +2341,12 @@ async fn realm_discovery_cases(with_core: bool) {
         ] {
             let before = core.probes.load(Ordering::SeqCst);
             let (status, doc) = call_json(&app, "GET", path, None).await;
-            assert_eq!(status, StatusCode::OK);
+            let expected = if syncing && core_healthy {
+                StatusCode::OK
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            assert_eq!(status, expected, "{path} {wire_state} comms={core_healthy}");
             assert_eq!(doc["comms"]["healthy"], core_healthy, "{path}");
             assert_eq!(doc["comms"]["usersCount"], count, "{path}");
             assert_eq!(doc["bff"]["userCount"], count, "{path}");

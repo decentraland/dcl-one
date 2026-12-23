@@ -539,8 +539,16 @@ and `/lambdas/explore/realms` (`usersCount`, `userParcels`). `usersCount` is the
 the Genesis realm's parcel counts. While the view is `Unavailable` the count is unknown and
 these shapes keep their integers: `usersCount` is 0 and `userParcels` is empty. `comms.healthy`
 stays true until the view's last update is older than 90 seconds (false before any update
-and after that age), `acceptingUsers` follows it, and the `MAX_USERS` gate does not
+and after that age), and the `MAX_USERS` gate does not
 refuse on an unknown count. `/realms` lists no realm while `comms.healthy` is false.
+
+The [realm provider](../../../../docs/adr/2026-12-23-realm-discovery.md)
+describes the serving deployment. Its `/main/about`, `/main` and `/about` handlers
+return the same document. Both `healthy` and `acceptingUsers` require content in
+the `Syncing` state and a healthy Comms probe when attached. A healthy document
+returns HTTP 200. An unhealthy one returns HTTP 503 with the diagnostic fields intact.
+Set `COMMS_ADAPTER` or `COMMS_FIXED_ADAPTER` to advertise a connection address.
+Without either, the provider advertises `offline:offline`.
 
 Stats and connector requests use the shared HTTP metrics on the serve process's private `/metrics` endpoint. Readiness reports the `server` check from the listener lifecycle. Serve samples connector diagnostics on scrape at most once every five seconds. Pulse registers simulation and cluster metrics in its own process. See the [scrape addresses and recording conventions](../../../../docs/adr/2026-11-24-shared-service-metrics.md).
 
