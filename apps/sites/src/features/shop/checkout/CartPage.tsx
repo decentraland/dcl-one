@@ -119,6 +119,7 @@ function CartScreen() {
   const [fittingBusy, setFittingBusy] = useState(false);
 
   const co = useCheckout({
+    shopCheckout: "cart",
     autoConfirm: !!nav.resumeCheckout,
     onComplete: (purchased, results, groups) => {
       const txs = groups.flatMap((g) => {

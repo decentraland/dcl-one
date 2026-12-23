@@ -31,6 +31,8 @@ type ParsedMapping = {
     component?: string
     contract?: string
     states: string[]
+    // Enum properties whose value the component cannot do without: a declared name is refused until they are given.
+    required?: string[]
   }
   figma?: { fileKey: string; nodeId: string }
   locals: MappingLocal[]
@@ -49,10 +51,13 @@ function pick(...groups: (string | undefined)[]): string | undefined {
 
 function parseHeader(source: string): ParsedMapping['header'] {
   const header: ParsedMapping['header'] = { states: [] }
-  for (const match of source.matchAll(/^\/\/\s*(url|source|component|contract|states)=(.*)$/gm)) {
+  for (const match of source.matchAll(
+    /^\/\/\s*(url|source|component|contract|states|required)=(.*)$/gm
+  )) {
     const [, key, value] = match
     const trimmed = value!.trim()
-    if (key === 'states') header.states = trimmed.split(',').map((s) => s.trim())
+    if (key === 'states' || key === 'required')
+      header[key] = trimmed.split(',').map((s) => s.trim())
     else header[key as 'url' | 'source' | 'component' | 'contract'] = trimmed
   }
   return header
@@ -211,6 +216,15 @@ function parseMappingSource(raw: string, file: string): ParsedMapping {
   }
 
   const locals = parseLocals(source, file, issues)
+  for (const property of header.required ?? [])
+    if (!locals.some((local) => local.kind === 'enum' && local.figmaProperty === property))
+      issues.push(
+        diagnostic(
+          'unsupported-construct',
+          `${file}: "// required=" names "${property}", which no getEnum reads`,
+          { property }
+        )
+      )
   const substitutions = [...(example ?? '').matchAll(/\$\{([^}]+)\}/g)]
   const template = (example ?? '').replace(/\$\{[^}]+\}/g, (match) => 'X'.repeat(match.length))
   const syntax = ts.createSourceFile(

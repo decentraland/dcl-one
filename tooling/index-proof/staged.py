@@ -51,7 +51,7 @@ def lean():
              'self.timestamp.is_none_or(|value| value == timestamp)', 'pub fn matches(',
              'u64::try_from(height) == Ok(header.number)', 'hash.eq_ignore_ascii_case(&header.hash)',
              'self.timestamp.is_none_or(|time| time == header.timestamp)', 'pub fn check_coverage(',
-             'evidence = BlockEvidence::default();',
+             '!= position.0) { evidence = BlockEvidence::default(); }',
              'evidence.observe(position.0, log.block_hash.as_deref(), timestamp)?;')
     sequence(rust(RUNTIME / 'walker.rs'), 'before.number == to',
              'check_coverage(from, to, window.reached, &window.logs)?',

@@ -86,6 +86,8 @@ pub mod pause_hidden;
 pub mod point_at_ik;
 #[cfg(feature = "explorer")]
 pub mod point_at_marker;
+#[cfg(feature = "explorer")]
+mod pose_lod;
 mod processing_timing;
 #[cfg(feature = "explorer")]
 mod reaction;
@@ -94,6 +96,26 @@ mod remote_ik;
 pub(crate) mod remote_timeline;
 pub mod spring_bones;
 mod two_bone_ik;
+
+/// IK integrates all time since the last sampled pose. A held pose already includes IK.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct PoseClock<'w, 's> {
+    time: Res<'w, Time>,
+    #[cfg(feature = "explorer")]
+    poses: Query<'w, 's, &'static pose_lod::PoseCadence>,
+    #[cfg(not(feature = "explorer"))]
+    _marker: std::marker::PhantomData<&'s ()>,
+}
+
+impl PoseClock<'_, '_> {
+    fn delta(&self, _root: Entity) -> Option<f32> {
+        #[cfg(feature = "explorer")]
+        if let Ok(pose) = self.poses.get(_root) {
+            return pose.delta;
+        }
+        Some(self.time.delta_secs())
+    }
+}
 
 #[cfg(test)]
 mod outline_emission;
@@ -269,6 +291,7 @@ impl Plugin for AvatarPlugin {
         app.add_plugins(PointAtIkPlugin);
         app.add_plugins(PointAtMarkerPlugin);
         app.add_plugins(pause_hidden::PauseHiddenAvatarsPlugin);
+        app.add_plugins(pose_lod::PoseLodPlugin);
         app.add_plugins(self_replica::SelfReplicaPlugin);
         app.add_plugins(max_avatars::MaxAvatarsPlugin);
         app.add_systems(
@@ -1858,12 +1881,13 @@ fn process_avatar(
     mut meshes: ResMut<Assets<Mesh>>,
     gltfs: Res<Assets<Gltf>>,
     attach_points: Query<&AttachPoints>,
-    (config, inverse_bindposes, mut mat_cache, mut mask_cache, mut run): (
+    (config, inverse_bindposes, mut mat_cache, mut mask_cache, mut run, mut images): (
         Res<AppConfig>,
         Res<Assets<SkinnedMeshInverseBindposes>>,
         ResMut<AssetCache<AvatarMatKey, SceneMaterial>>,
         ResMut<AssetCache<AvatarMaskKey, MaskMaterial>>,
         ResMut<processing_timing::AvatarProcessingRun>,
+        ResMut<Assets<Image>>,
     ),
     mut emote_loader: CollectibleManager<Emote>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
@@ -1999,7 +2023,7 @@ fn process_avatar(
                 {
                     drop_vertex_colors(&mut meshes, h_mesh);
                 }
-                upload_cpu_mesh(&mut meshes, h_mesh);
+                upload_cpu_mesh(&mut meshes, &mut images, h_mesh);
 
                 let hidden = def.hides.contains(&WearableCategory::BODY_SHAPE)
                     || (name.contains("head") && def.hides.contains(&WearableCategory::HEAD));
@@ -2387,7 +2411,7 @@ fn process_avatar(
                     if !model.use_vertex_color {
                         drop_vertex_colors(&mut meshes, h_mesh);
                     }
-                    upload_cpu_mesh(&mut meshes, h_mesh);
+                    upload_cpu_mesh(&mut meshes, &mut images, h_mesh);
                     meshes_top = meshes_top.max(top_above_head(
                         scene_ent,
                         h_mesh,
@@ -3061,16 +3085,20 @@ pub(crate) fn generate_joint_bounds(meshes: &mut Assets<Mesh>, id: AssetId<Mesh>
     true
 }
 
-/// Send a mesh loaded cpu-side only (a scene's glb settings) to the GPU as well.
-pub(crate) fn upload_cpu_mesh(meshes: &mut Assets<Mesh>, mesh: impl Into<AssetId<Mesh>>) {
+/// Send a mesh loaded cpu-side only (a scene's glb settings) to the GPU as well, with its
+/// morph targets.
+pub(crate) fn upload_cpu_mesh(
+    meshes: &mut Assets<Mesh>,
+    images: &mut Assets<Image>,
+    mesh: impl Into<AssetId<Mesh>>,
+) {
     let id = mesh.into();
     if meshes
         .get(id)
         .is_some_and(|mesh| mesh.asset_usage == RenderAssetUsages::MAIN_WORLD)
     {
         if let Some(mesh) = meshes.get_mut(id) {
-            mesh.normalize_joint_weights();
-            mesh.asset_usage |= RenderAssetUsages::RENDER_WORLD;
+            common::util::upload_mesh(mesh, images);
         }
     }
 }

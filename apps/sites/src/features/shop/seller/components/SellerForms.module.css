@@ -132,6 +132,16 @@ label.importItem {
   font-size: var(--dcl-font-size-body-xs);
 }
 
+/* A row whose old listing couldn't be checked: its message, then a retry of its own, side by side while they fit. */
+.importRetry {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  gap: var(--dcl-space-8) var(--dcl-space-12);
+  align-items: center;
+  justify-content: space-between;
+}
+
 /* An empty status line stays in the accessibility tree, so its first message is announced, but takes no room. */
 .importStatus:empty {
   position: absolute;
