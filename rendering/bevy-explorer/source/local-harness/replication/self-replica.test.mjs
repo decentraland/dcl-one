@@ -3,9 +3,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_SCENARIOS, PROFILES, SCENARIOS, nominal, parseArgs } from './self-replica.mjs'
+import { DEFAULT_SCENARIOS, PROFILES, SCENARIOS, nominal, parseArgs, runCell } from './self-replica.mjs'
 
 const SCRIPT = fileURLToPath(new URL('./self-replica.mjs', import.meta.url))
 const SPEC = JSON.parse(fs.readFileSync(new URL('./cases.json', import.meta.url), 'utf8'))
@@ -50,4 +52,71 @@ test('a run that names no scenario plays the single manoeuvres, and every case i
   assert.deepEqual(DEFAULT_SCENARIOS, ['startstop', 'reverse', 'turn90', 'zigzag', 'turn-stop', 'cold-start'])
   assert.deepEqual(parseArgs([]).scenarios, DEFAULT_SCENARIOS)
   for (const { name } of SPEC.cases) assert(PROFILES.includes(name), name)
+  assert.equal(new Set(PROFILES).size, PROFILES.length)
+})
+
+test('a case the self replica cannot run is refused before a browser opens', () => {
+  const refusal = (...argv) => { try { parseArgs(argv) } catch (e) { return e.message } }
+  const refused = PROFILES.filter((p) => refusal('--profiles', p, '--scenarios', 'j4p'))
+  assert.deepEqual(refused, ['wifi-spike', 'handover-obs', 'sender-stall-2s', 'aoi-exit', 'real-realm'])
+  // a hold is timed by the script's hold step, so a script without one cannot aim it
+  assert.match(refusal('--profiles', 'pause-1.0'), /hold step.*j4p/)
+  assert.equal(refusal('--profiles', 'n4', '--scenarios', 'j4p'), undefined)
+})
+
+/** The commands a cell sends, from a console that answers as the engine does, on a clock with no waits. */
+async function commandsOf(t, profile, scenario) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'self-replica-'))
+  t.after(() => fs.rmSync(dir, { recursive: true }))
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  // the waits end in the order of their times, each moving the clock to its own
+  const waits = []
+  t.mock.method(globalThis, 'setTimeout', (done, ms = 0) => {
+    waits.push({ at: now + ms, done })
+    setImmediate(() => {
+      const next = waits.reduce((a, b) => (b.at < a.at ? b : a))
+      waits.splice(waits.indexOf(next), 1)
+      now = Math.max(now, next.at)
+      next.done()
+    })
+  })
+  t.mock.method(console, 'log', () => {})
+  const sent = []
+  const lines = ['{"type":"header"}', '{"type":"frame","ghost":{},"player":{"vel":[9,0,0]}}', '{"type":"footer"}']
+  const net = SPEC.cases.find((c) => c.name === profile)
+  const driver = { console: async (line) => {
+    sent.push([now, line])
+    if (line === '/live_scenes') return 'Movement Controller [portable]'
+    if (line.startsWith('/self_replica drain')) return lines.splice(0).join('\n')
+    if (line === '/movement_state') return '{"actual":[0,0,0]}'
+    if (line === '/world_state') return '{"position":[0,0,0]}'
+    if (line.startsWith('/net_impair')) return JSON.stringify({ stall: net.down.stall ? [1, 2] : null })
+    return '{}'
+  } }
+  const o = parseArgs(['--profiles', profile, '--scenarios', scenario, '--out', dir])
+  const meta = await runCell(driver, o, { profile, scenario, out: path.join(dir, 'cell.jsonl') })
+  assert.deepEqual(meta.errors, [])
+  t.mock.restoreAll()
+  return sent
+}
+
+test('the replica is served at the tier of its case', async (t) => {
+  for (const [profile, tier] of [['clean', 'near'], ['clean-mid', 'mid'], ['j30-up-far', 'far']]) {
+    const start = (await commandsOf(t, profile, 'startstop')).find(([, line]) => line.startsWith('/self_replica start'))
+    assert.match(start[1], new RegExp(`--tier ${tier}$`), profile)
+  }
+})
+
+test("a stall is aimed at the first motion and a hold at the script's start, whatever the script", async (t) => {
+  // when the conditions are set again, before (-) or at the first key, milliseconds
+  const aimed = async (profile, scenario) => {
+    const sent = await commandsOf(t, profile, scenario)
+    const set = sent.filter(([, line]) => line.startsWith('/net_impair')).slice(1)
+    return set.map(([at]) => Math.round((at - sent.find(([, line]) => line.startsWith('/press_key'))[0]) / 100) * 100)
+  }
+  assert.deepEqual(await aimed('n4', 'j4p'), [0])
+  assert.deepEqual(await aimed('n4', 'startstop'), [0])
+  assert.deepEqual(await aimed('pause-1.0', 'j4p'), [-2500])
+  assert.deepEqual(await aimed('clean', 'j4p'), [])
 })
