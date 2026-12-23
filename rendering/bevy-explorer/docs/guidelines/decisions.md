@@ -955,9 +955,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   runs its ground and wall checks on continuous `RS_AVATAR` rays, and for it a slower frame is
   better than a late answer. A share of the target frame, not a fixed time, keeps the cap the same
   part of the main thread at any frame rate. See [Interaction](interaction.md#scene-raycasts).
-- **The cursor ray has no length limit.** unity-explorer ends its camera ray at 100 m, so the
-  cursor hovers and presses nothing farther there. Here only an entry's own distances decide its reach: one that
-  sets `maxDistance: 200` or `maxCameraDistance: 150` works that far, as the protocol says, for
+- **The cursor ray has no length limit.** unity-explorer ends its camera ray at 100 m, so the cursor
+  hovers and presses nothing farther there. Here only an entry's own distances decide its reach: one
+  that sets `maxDistance: 200` or `maxCameraDistance: 150` works that far, as the protocol says, for
   example under a scene camera set well back from a large scene. A limit would make such an entry
   stop working with no "too far" hint. It would also save only microseconds a ray, since the ray is
   cast only into the scenes within 16 m of the player. Point-at needs none either: its marker hides
