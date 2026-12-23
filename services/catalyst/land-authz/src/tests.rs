@@ -181,11 +181,12 @@ async fn estate_membership_uses_only_the_configured_fresh_publication_on_the_cal
     );
     for assignment in [
         "folded_at=timezone('UTC',now())-interval '31 minutes'",
-        "last_block=2",
+        "folded_block=NULL",
         "full_replay_started=false",
         "land_registry='other'",
     ] {
-        sqlx::query("UPDATE land_authz.index_cursor SET folded_at=timezone('UTC',now()),last_block=1,full_replay_started=true,land_registry=$1").bind(LAND).execute(&mut *conn).await.unwrap();
+        sqlx::query("UPDATE land_authz.index_cursor SET folded_at=timezone('UTC',now()),folded_block=1,full_replay_started=true,land_registry=$1").bind(LAND).execute(&mut *conn).await.unwrap();
+        assert!(state.estate_at(&mut conn, 2, 2).await.unwrap().is_some());
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE land_authz.index_cursor SET {assignment}"
         )))
@@ -197,6 +198,33 @@ async fn estate_membership_uses_only_the_configured_fresh_publication_on_the_cal
             "{assignment}"
         );
     }
+    // A committed range answers from the last fold until it holds an event.
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block=2,land_registry=$1")
+        .bind(LAND)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(state.estate_at(&mut conn, 2, 2).await.unwrap().is_some());
+    let token = land_token(2, 2);
+    insert(
+        &db.pool,
+        &[ev(
+            2,
+            0,
+            KIND_TRANSFER,
+            Some(&token),
+            Some(ALICE),
+            None,
+            None,
+        )],
+    )
+    .await;
+    assert!(state.estate_at(&mut conn, 2, 2).await.unwrap().is_none());
+    sqlx::query("UPDATE land_authz.index_cursor SET folded_block=2")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(state.estate_at(&mut conn, 2, 2).await.unwrap().is_some());
     drop(conn);
     db.drop().await;
 }

@@ -528,8 +528,9 @@ impl LandAuthzState {
 
     /// One indexed coordinate lookup on the caller's connection, including the
     /// publication check in the same SQL snapshot on the database clock (as
-    /// `ready`). Event edits already hold a connection and must not acquire
-    /// another from a potentially full pool.
+    /// `ready`): a cursor past the fold still answers while no event lies
+    /// between them. Event edits already hold a connection and must not
+    /// acquire another from a potentially full pool.
     pub async fn estate_at(
         &self,
         conn: &mut sqlx::PgConnection,
@@ -541,7 +542,8 @@ impl LandAuthzState {
              LEFT JOIN land_authz.token_right p ON p.token_address=c.land_registry AND p.x=$4 AND p.y=$5 \
              LEFT JOIN land_authz.estate_land el ON el.land_token_id=p.token_id \
              WHERE c.network=$1 AND c.land_registry=$2 AND c.estate_registry=$3 \
-               AND c.full_replay_started AND c.folded_block=c.last_block \
+               AND c.full_replay_started AND c.folded_block IS NOT NULL \
+               AND coalesce((SELECT max(e.block_number) FROM land_authz.authz_event e) <= c.folded_block, true) \
                AND c.folded_at <= timezone('UTC', now()) \
                AND c.folded_at >= timezone('UTC', now()) - make_interval(secs => $6)",
         )
