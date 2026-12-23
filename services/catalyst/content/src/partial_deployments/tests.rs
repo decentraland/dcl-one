@@ -1294,6 +1294,61 @@ async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// An upload left because a request locks it or a sync download holds its entity makes the run
+/// `deferred`, alone or beside one that goes, with files or without.
+#[tokio::test]
+async fn a_run_that_leaves_an_upload_in_use_is_deferred() {
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(4).await);
+    let recorder = crate::series::test_support::recorder();
+    let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
+    let runs = |outcome| {
+        crate::series::test_support::sample(
+            &recorder.handle().render(),
+            crate::series::PARTIAL_CLEANUP_RUNS.descriptor.name,
+            &[("outcome", outcome)],
+        )
+    };
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-partial-in-use-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let storage = Storage::from_config(&tmp).await.unwrap();
+    let limits = Limits::default();
+    let run = || cleanup_expired(&pool, &storage, &limits, CancellationToken::new());
+    let tag = uuid::Uuid::new_v4().simple().to_string();
+    let [locked, buffered, free] =
+        ["locked", "buffered", "free"].map(|name| format!("{name}-{tag}"));
+    let all = [locked.clone(), buffered.clone(), free];
+    insert_expired(&pool, &all).await;
+    insert_written(&pool, &storage, &all).await;
+
+    let lock = EntityLock::try_acquire(&pool, &locked)
+        .await
+        .unwrap()
+        .expect("free");
+    let hold = crate::sync_deployer::hold_buffered(&buffered);
+    assert_eq!(run().await.unwrap(), 1, "the free one");
+    assert_eq!((runs("deferred"), runs("success")), (Some(1.0), None));
+    drop(hold);
+    assert_eq!(run().await.unwrap(), 1, "the one a download held");
+    assert_eq!(run().await.unwrap(), 0);
+    assert_eq!((runs("deferred"), runs("success")), (Some(3.0), None));
+    lock.release().await;
+
+    let hold = crate::sync_deployer::hold_buffered(&locked);
+    assert_eq!(run().await.unwrap(), 0);
+    sqlx::query("DELETE FROM content.pending_deployment_files")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(run().await.unwrap(), 0, "without files too");
+    assert_eq!((runs("deferred"), runs("success")), (Some(5.0), None));
+    drop(hold);
+    assert_eq!(run().await.unwrap(), 1);
+    assert_eq!(runs("success"), Some(1.0));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// Uploads that wrote no blob go without the store lock: deploys holding its
 /// shared side do not delay them.
 #[tokio::test]

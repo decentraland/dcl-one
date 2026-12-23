@@ -1037,6 +1037,45 @@ async fn a_file_that_cannot_be_checked_does_not_hold_back_the_ones_before_it() {
     std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();
 }
 
+/// The uploads before one whose file cannot be checked go, whether they have old files or none.
+#[tokio::test]
+async fn an_upload_that_cannot_be_checked_does_not_keep_back_the_ones_before_it() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let f = fixture_on_pool(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    let keys = store_old_files(&f).await;
+    let (bad, good) = keys[..11].split_last().unwrap();
+    let path = f.storage.file_path(bad).await.unwrap().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&path, &path).unwrap();
+    pending_upload(&f.pool, "unreadable", 2, std::slice::from_ref(bad)).await;
+
+    for before in [good, &[]] {
+        pending_upload(&f.pool, "before", 3, before).await;
+        let report = partial::delete_expired_uploads(&f.state, CancellationToken::new()).await;
+        assert_eq!(
+            (report.outcome, report.removed, report.failed),
+            ("error", 1, 1),
+            "{} files",
+            before.len()
+        );
+        assert_eq!(pending_count(&f.pool, "before").await, 0);
+        assert_eq!(pending_count(&f.pool, "unreadable").await, 1);
+    }
+    for key in good {
+        assert!(!f.storage.exist(key).await.unwrap(), "{key}");
+    }
+    std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();
+}
+
 #[tokio::test]
 async fn cleanup_records_failure_without_advancing_the_last_success() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {

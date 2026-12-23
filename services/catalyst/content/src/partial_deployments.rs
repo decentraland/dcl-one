@@ -1874,11 +1874,13 @@ async fn release_upload(pool: &PgPool, entity_id: &str) {
 }
 
 /// What one [`reclaim_uploads`] did: uploads deleted, uploads kept because a
-/// blob of theirs could not be unlinked, and the uploads another hold finishes.
+/// blob of theirs could not be unlinked, uploads left because a sync download
+/// holds the entity, and the uploads another hold finishes.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Reclaimed {
     removed: usize,
     failed: usize,
+    buffered: usize,
     unsettled: Vec<String>,
 }
 
@@ -1961,9 +1963,12 @@ async fn reclaim_uploads(
             .collect::<Vec<&String>>()
     };
     if keys.is_empty() {
-        let removed = delete(unbuffered()).fetch_all(pool).await?.len();
+        let ids = unbuffered();
+        let buffered = entity_ids.len() - ids.len();
+        let removed = delete(ids).fetch_all(pool).await?.len();
         return Ok(Reclaimed {
             removed,
+            buffered,
             ..Reclaimed::default()
         });
     }
@@ -1974,6 +1979,7 @@ async fn reclaim_uploads(
     let mut lock = gc::lock_store_exclusive_within(pool, wait).await?;
     // Checked once the lock is held: a download that began while it was awaited counts.
     let ids = unbuffered();
+    let buffered = entity_ids.len() - ids.len();
     sqlx::query("SAVEPOINT reclaim").execute(&mut *lock).await?;
     let gone: HashSet<String> = delete(ids)
         .fetch_all(&mut *lock)
@@ -1988,6 +1994,7 @@ async fn reclaim_uploads(
         .collect();
     keys.retain(|k| live.contains(k));
     let unlinked = gc::unlink_orphans_on(&mut lock, batch, &keys, &scan).await?;
+    let unreached: HashSet<&String> = unlinked.unsettled.iter().collect();
     let broken: HashSet<&String> = written
         .iter()
         .filter(|(id, k)| gone.contains(id) && unlinked.failed.contains(k))
@@ -1996,7 +2003,7 @@ async fn reclaim_uploads(
     // A key the hold did not reach keeps its uploads for another one.
     let unsettled: HashSet<&String> = written
         .iter()
-        .filter(|(id, k)| gone.contains(id) && unlinked.unsettled.contains(k))
+        .filter(|(id, k)| gone.contains(id) && unreached.contains(k))
         .map(|(id, _)| id)
         .filter(|id| !broken.contains(id))
         .collect();
@@ -2013,7 +2020,7 @@ async fn reclaim_uploads(
         // The keys this hold settled are done: the next one starts from those it did not reach.
         let settled: Vec<&String> = keys
             .iter()
-            .filter(|k| !unlinked.unsettled.contains(*k) && !unlinked.failed.contains(*k))
+            .filter(|k| !unreached.contains(k) && !unlinked.failed.contains(*k))
             .collect();
         let left: Vec<&String> = broken.iter().chain(&unsettled).copied().collect();
         sqlx::query(
@@ -2029,6 +2036,7 @@ async fn reclaim_uploads(
     Ok(Reclaimed {
         removed: gone.len() - broken.len() - unsettled.len(),
         failed: broken.len(),
+        buffered,
         unsettled: entity_ids
             .iter()
             .filter(|id| unsettled.contains(id))
@@ -2068,7 +2076,7 @@ pub async fn cleanup_expired(
 struct Reclaim {
     removed: usize,
     failed: usize,
-    /// The store lock stayed busy, the job stops or its time ran out: the rest waits for the next run.
+    /// An upload was in use, the store lock stayed busy, the job stops or its time ran out: the rest waits for the next run.
     deferred: bool,
 }
 
@@ -2144,6 +2152,7 @@ async fn reclaim_expired(
                 }
                 // A batch holding an entity's lock may be publishing the upload: the next run retries it.
                 let lock = EntityLock::try_acquire_free(pool, &ids).await?;
+                run.deferred |= lock.entity_ids.len() < ids.len();
                 if lock.entity_ids.is_empty() {
                     break;
                 }
@@ -2162,6 +2171,7 @@ async fn reclaim_expired(
                     Ok(done) => {
                         run.removed += done.removed;
                         run.failed += done.failed;
+                        run.deferred |= done.buffered > 0;
                         if done.failed > 0 {
                             crate::series::partial_cleanup_failures("storage", done.failed);
                         }

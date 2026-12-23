@@ -1787,6 +1787,7 @@ async fn reclaim(
     loop {
         // The next hold's candidates are found before the lock; under it only references, a
         // re-stat and unlinks remain.
+        let mut unread = None;
         while files.candidates.len() < size {
             if cancel.is_cancelled() {
                 return Ok(());
@@ -1794,11 +1795,24 @@ async fn reclaim(
             let Some((entity_id, key)) = files.unchecked.pop_front() else {
                 break;
             };
-            if !fixed.contains(&key) && aged(state, &key, floor, None).await? {
-                files.candidates.push((entity_id, key));
+            if fixed.contains(&key) {
+                continue;
+            }
+            match aged(state, &key, floor, None).await {
+                Ok(true) => files.candidates.push((entity_id, key)),
+                Ok(false) => {}
+                Err(error) => {
+                    files.unchecked.push_front((entity_id, key));
+                    unread = Some(error);
+                    break;
+                }
             }
         }
         let settled = reclaim_hold(state, floor, entity_ids, &mut files, size, report).await?;
+        // The files before the one that cannot be checked are done.
+        if let Some(error) = unread {
+            return Err(error);
+        }
         if entity_ids.is_empty() || !again() {
             return Ok(());
         }
@@ -1863,6 +1877,12 @@ async fn reclaim_hold(
         Err(e) => return Err(failed(&e)),
     };
     let started = Instant::now();
+    // Without candidates only the uploads with no file left to check go.
+    let unchecked: HashSet<&String> = match batch {
+        None => files.unchecked.iter().map(|(id, _)| id).collect(),
+        Some(_) => HashSet::new(),
+    };
+    let ids = entity_ids.iter().filter(|id| !unchecked.contains(id));
     let delete = |ids: Vec<String>| {
         sqlx::query_scalar::<_, String>(
             "DELETE FROM worlds.pending_scenes WHERE entity_id = ANY($1::text[]) \
@@ -1877,13 +1897,13 @@ async fn reclaim_hold(
         .await
         .map_err(|e| failed(&e))?;
     // Deleted first, in the lock's transaction, so the reference check below no longer counts them.
-    let gone: Vec<String> = delete(entity_ids.clone())
+    let gone: Vec<String> = delete(ids.cloned().collect())
         .fetch_all(&mut *lock)
         .await
         .map_err(|e| failed(&e))?;
     let Some(batch) = batch else {
         lock.commit().await.map_err(|e| failed(&e))?;
-        entity_ids.clear();
+        entity_ids.retain(|id| unchecked.contains(id));
         report.reclaimed(gone.len());
         return Ok(0);
     };
