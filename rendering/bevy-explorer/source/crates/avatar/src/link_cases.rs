@@ -3,10 +3,11 @@
 //! read the same file (`local-harness/replication/cases.json`). A case names the conditions of
 //! each hop of the Pulse path on its own (the sender's uplink and the observer's downlink), of
 //! LiveKit, a deterministic hold, the sender's frame rate, the movement script, the observer's tier
-//! and distance, and the layers it has to run in. The sessions a layer compares with, and the path to
-//! their server, are the file's references, apart from every case. [`Case::net`] turns them into the [`Net`] the link model runs,
-//! or names what the model lacks. Under the network of a case the live tools play, the model
-//! also runs the timing of the live rig's own hosts ([`Case::hosts`], [`Net::with_hosts`]).
+//! and distance, and the layers it is meant for. The sessions a layer compares with, and the path to
+//! their server, are the file's references, apart from every case. [`Case::net`] turns a case into
+//! the [`Net`] the link model runs, or names what the model lacks. Under the network of a case the
+//! live tools play, the model also runs the timing of the live rig's own hosts ([`Case::hosts`],
+//! [`Net::with_hosts`]).
 //!
 //! The file's fields are closed: a field this module does not know fails the parse, so a case
 //! cannot ask a layer for conditions it would silently ignore.
@@ -15,7 +16,10 @@ use std::{collections::BTreeMap, sync::LazyLock};
 
 use serde::Deserialize;
 
-use crate::link_sim::{self, Bottleneck, Jitter, LinkSpec, Net, Tail};
+use crate::{
+    link_sim::{self, Bottleneck, Jitter, LinkSpec, Net, Tail},
+    self_replica::server::Tier,
+};
 
 const SOURCE: &str = include_str!(concat!(
     env!("DCL_ONE_ROOT"),
@@ -94,15 +98,7 @@ pub(crate) struct MoveTo {
     pub ms: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Tier {
-    Near,
-    Mid,
-    Far,
-}
-
-/// A layer a case has to run in.
+/// A layer a case is meant for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Layer {
@@ -629,18 +625,28 @@ mod tests {
             assert!(overtaken(uniform, 25.0) > 50);
             assert_eq!(overtaken(fifo, 25.0), 0);
         }
-        let (both, in_order) = (net("j30-both"), net("j30-nr-both"));
-        for (uniform, fifo) in [
-            (both.pulse, in_order.pulse),
-            (both.sender_hop(), in_order.sender_hop()),
-        ] {
-            assert_eq!(
-                (fifo.one_way_ms, fifo.jitter_ms),
-                (uniform.one_way_ms, uniform.jitter_ms)
-            );
-            assert!(overtaken(uniform, 25.0) > 50);
-            assert_eq!(overtaken(fifo, 25.0), 0);
-        }
+        // `j30-nr-both` is `j30-both` in order, on every hop and in all else
+        let in_order = |spec: LinkSpec| LinkSpec {
+            jitter_shape: Jitter::Fifo,
+            ..spec
+        };
+        let (both, ordered) = (net("j30-both"), net("j30-nr-both"));
+        assert_eq!(
+            ordered,
+            Net {
+                name: ordered.name,
+                pulse: in_order(both.pulse),
+                livekit: in_order(both.livekit),
+                ..both
+            }
+        );
+        let (case, twin) = (find("j30-both").unwrap(), find("j30-nr-both").unwrap());
+        assert_eq!(
+            (&case.script, case._tier, case._distance_m),
+            (&twin.script, twin._tier, twin._distance_m)
+        );
+        assert!(overtaken(both.pulse, 25.0) > 50);
+        assert_eq!(overtaken(ordered.pulse, 25.0), 0);
         // the reordered share of the ten sends a second does come behind the next one
         assert!(overtaken(net("dup-reorder").sender_hop(), 100.0) > 100);
         // a rate without a queue, or a queue without a rate, is no bottleneck
@@ -654,8 +660,7 @@ mod tests {
         }
     }
 
-    /// every case names the layers it has to run in, each once; one the rig has to play maps to the
-    /// link model, or names what the models lack
+    /// every case names the layers it is meant for, each once
     #[test]
     fn every_case_names_its_layers() {
         for case in &spec().cases {

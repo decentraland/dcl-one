@@ -6,7 +6,7 @@ web client) and two live sessions through a deployed Pulse server.
 
 | File | What it does |
 | --- | --- |
-| `cases.json` | The one list of cases every layer runs: each hop's network, the movement script, the tier, the layers it runs in, and the references they compare with |
+| `cases.json` | The one list of cases every layer runs: each hop's network, the movement script, the tier, the layers it is meant for, and the references they compare with |
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
 | `self-replica-table.py` | Turns those recordings into the self-replica table |
@@ -42,13 +42,16 @@ player with `move_to`: to `x` metres east and `z` north of where it stood when t
 speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its own begins
 (world metres, `z` north).
 
-`layers` names where a case has to run: `ci` (the rig), `self-replica`, `live` (every live run) and
-`on-request` (a live run that names it). `references` are the recorded sessions the layers compare with:
+`layers` names what a case is meant for: `ci` (the rig), `self-replica`, `live` (every live run) and
+`on-request` (a live run that names it). `ci` is not yet coverage: the rig's cells run the networks `n0` to
+`n10`, `weak-sender`, `drifting-sender`, `u150-up` and `gap-2s`, and their own scenarios of the movements
+below but `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`, `cold-start`, `turn-into-jump`, `teleport-run` and
+`ledge`. Of every other `ci` case, CI checks only that it maps to the link model or names its `model_gap`. `references` are the recorded sessions the layers compare with:
 `local`, our own server on the measuring machine, and `production`, a deployed one. `path_ms` there is the
 one-way delay to that server. It belongs to the reference, so no case has it, and only a comparison with
 that reference adds it.
 
-| Network | Sender's hop | Observer's hop | Runs in |
+| Network | Sender's hop | Observer's hop | Meant for |
 | --- | --- | --- | --- |
 | `clean` | 0 | 0 | CI, self replica, live |
 | `clean-mid` | 0 | 0; middle tier | CI, live on request |
@@ -86,8 +89,8 @@ that reference adds it.
 | `n2` | 80±40 ms, 2 % lost in bursts of 3, 5 % reordered | 80±40 ms, 2 % lost in bursts of 3, 5 % reordered | CI, live on request |
 | `n3` | 30 ms, 10 % lost | 30 ms, 10 % lost | CI, live |
 | `n4` | 40±10 ms | 40±10 ms, out 0.5 s once | CI |
-| `n5-livekit-late` | 40±10 ms | 40±10 ms | CI |
-| `n5-pulse-late` | 115±10 ms | 115±10 ms | CI |
+| `n5-livekit-late` | 40±10 ms; LiveKit 115±10 ms a hop | 40±10 ms | CI |
+| `n5-pulse-late` | 115±10 ms; LiveKit 40±10 ms a hop | 115±10 ms | CI |
 | `n6` | 150±30 ms | 150±30 ms | CI |
 | `n7` | 250±50 σ ms in order, 10 % up to 1000 ms later | 250±50 σ ms in order, 10 % up to 1000 ms later | CI |
 | `n8` | 60±20 ms, 20 % lost in bursts of 4 | 60±20 ms, 20 % lost in bursts of 4 | CI |
@@ -97,7 +100,7 @@ that reference adds it.
 | `drifting-sender` | 5 ms; a sender at 17 fps | 5 ms | CI, live on request |
 | `gap-2s` | 40±10 ms | 40±10 ms, out 2 s once | CI |
 
-| Movement | What the sender does | Runs in |
+| Movement | What the sender does | Meant for |
 | --- | --- | --- |
 | `aoi-exit` | The sender runs out past the server's 200 m area of interest, waits, and comes back | live on request |
 | `shuttle` | The sender sprinting 40 m back and forth at 10 m/s, the sprint held throughout: eight 4 s legs, seven turns with no stop | CI, live |
@@ -118,11 +121,11 @@ that reference adds it.
 | `double-jump` | A jump from standing and an air jump near its top | CI, live |
 | `glide` | On a jog, a jump, an air jump, the glider open for 1.8 s and closed in the air | CI, live |
 | `turn-into-jump` | A jog that turns 90° as it jumps and 90° again near the landing | CI |
-| `teleport-run` | A jog moved 20 m aside at once, and back, with the key held | CI, live |
+| `teleport-run` | A jog, moved at once to 20 m east of where it began, and 2 s later to where it began, with the key held | CI, live |
 | `ledge` | A jog west off the Locomotion Track's 4.7 m ledge and the fall from it | live |
 
 The moving platforms of the rig (`platform_ride`, `platform_walk`) have no case: keys move no platform.
-`cargo test -p avatar --lib -- in_the_spec` fails when a network or a scenario of the rig is missing here.
+A rig cell whose network or scenario is missing here fails.
 
 `hosts` runs the live rig's sending browser and its connection under a case's network in the
 models, as the live tools meet them under every case: a browser client hands each Pulse input to
@@ -157,7 +160,10 @@ Every network a rig cell runs under is the case of the same name (`n0` to `n10`,
 `drifting-sender`, `u150-up`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --
 link_cases every_network_of_the_cells` fails when the two differ (the cells run no hosts) or a
 case the models should run does not map to the link model. `/net_impair <case>` sets a case's
-network in the self replica, so `self-replica.mjs --profiles` takes case names too.
+network in the self replica, so `self-replica.mjs --profiles` takes case names too, and serves the
+ghost at the case's `tier`. It refuses the cases the self replica cannot run (a deployed realm, a
+wait for a distance), and a case with a `hold` under a script without the step (`--scenarios j4p`
+has it).
 
 ## Reproducing the measurements
 
