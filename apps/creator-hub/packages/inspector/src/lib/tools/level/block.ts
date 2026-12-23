@@ -203,7 +203,7 @@ export function bakeBlock(block: Block): Uint8Array {
       },
       { name: 'block_collider', mesh: { positions, normals, indices } },
     ],
-    'Decentraland Creator Hub level editor',
+    'Decentraland Creator Hub Blocks',
     undefined,
     { [EXTRAS_KEY]: { version: SOURCE_VERSION, shapes: block.shapes, materials } },
   );
@@ -285,7 +285,7 @@ export async function textureName(name: string, bytes: Uint8Array, format: 'png'
 /** Whether a model may be a block, here or copied into a custom item's folder. */
 export const isBlockPath = (src: string) => /(^|\/)block-[0-9a-f]{16}\.glb$/.test(src);
 
-/** Whether the level editor wrote the file: a block's model or a texture. */
+/** Whether the Blocks tool wrote the file: a block's model or a texture. */
 export const isLevelFile = (path: string) =>
   path.startsWith(`${LEVEL_DIR}/`) && /-[0-9a-f]{16}\.(glb|png|jpg)$/.test(path);
 

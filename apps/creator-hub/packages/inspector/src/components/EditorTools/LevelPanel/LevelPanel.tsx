@@ -145,7 +145,7 @@ export const LevelPanel: React.FC<Props> = ({ state, perform }) => {
   return (
     <section
       className={overlay.root}
-      aria-label="Level editor"
+      aria-label="Blocks"
       ref={hostRef}
     >
       <CursorLabel
@@ -157,7 +157,7 @@ export const LevelPanel: React.FC<Props> = ({ state, perform }) => {
         <div
           className={overlay.strip}
           role="toolbar"
-          aria-label="Level editor tools"
+          aria-label="Blocks tools"
           aria-orientation="vertical"
         >
           {TOOLS.map(t => (
@@ -180,7 +180,7 @@ export const LevelPanel: React.FC<Props> = ({ state, perform }) => {
           />
           <StripButton
             hint="Close (Esc)"
-            label="Close the level editor"
+            label="Close Blocks"
             onClick={deactivateTool}
           >
             <TbX />

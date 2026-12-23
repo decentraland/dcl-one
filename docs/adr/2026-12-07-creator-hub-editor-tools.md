@@ -6,8 +6,8 @@
 ## Context
 
 Creators want to sculpt the ground of their scenes. Terrain is the first of several advanced
-editing tools the Creator Hub's scene editor (`@dcl/inspector`) will gain; a level editor that
-draws and bevels blocks is the next. Each needs pointer input in the viewport, previews while
+editing tools the Creator Hub's scene editor (`@dcl/inspector`) will gain; Blocks, which draws
+and bevels blocks, is the next. Each needs pointer input in the viewport, previews while
 editing, its own source data and saving with undo. A scene must keep working in every
 Decentraland client (Bevy, Unity and the asset-bundle conversion), and the editor must work on
 the older data-layer host that `@dcl/sdk-commands` bundles for the Bevy viewport.
@@ -77,7 +77,7 @@ terrain is its first tool.
    carries only the copies that moved, came or went. `instancing` says whether the viewport
    draws them; a tool that finds it false keeps its baked models, as before. The copies belong
    to the editor alone: never pickable, never colliding, never saved. Nothing in the capability
-   is about terrain, so a level editor can repeat props the same way.
+   is about terrain, so Blocks can repeat props the same way.
    In Bevy it is the editor-only console command `/editor_instances` (engine crate
    `scene_inspector`, `editor_instances.rs`): `put`, `patch`, `remove`, `clear`, `state` and
    `version`, with a binary payload of 44 bytes per copy whose layout, version number
@@ -116,12 +116,11 @@ terrain is its first tool.
 
 A tool can be marked experimental. The editor then shows it only when the host lists its id in
 the `experimentalTools` config parameter. Creator Hub passes `dcl.terrain` when the creator
-turns on "Terrain tool" in the Experimental tab of its settings, and `dcl.level` for "Level
-editor". Each toggle is in every build,
-production releases included, and is off by default. A change reloads the open editor. The
-host's list is the only gate: a page that loads the published inspector with
-`experimentalTools` in its address gets the tool, as with any other config parameter. Nothing
-it saves needs the tool to open, play or deploy.
+turns on "Terrain tool" in the Experimental tab of its settings, and `dcl.level` for "Blocks
+tool". Each toggle is in every build, production releases included, and is off by default. A
+change reloads the open editor. The host's list is the only gate: a page that loads the published
+inspector with `experimentalTools` in its address gets the tool, as with any other config
+parameter. Nothing it saves needs the tool to open, play or deploy.
 
 The editor fixes this work needed apply with every tool off, since they are fixes of the editor
 itself: the Bevy editor's Stop puts the player back on the spawn point once the scene's models
@@ -365,13 +364,13 @@ The tools' pictures (presets, textures) are files beside the bundle
   When the stroke is saved, the entities show their saved chunks again and the tool deletes the
   preview files that neither the scene nor an undo step uses. Fill has no preview.
 
-### Level editor
+### Blocks
 
-The tool `dcl.level` draws boxes, ramps, stairs, cylinders and arches. A creator reshapes them
-by moving or extruding faces, moving edges and corners, framing a smaller face inside one
-(inset), cutting a line all the way around (loop cut) and cutting edges off (bevel), and
-combines blocks: cut one out of another, join them, or keep their overlap. Railings, trims,
-rows of copies and mirrored copies add blocks along a line or beside one that is there.
+The Blocks tool (`dcl.level`) draws boxes, ramps, stairs, cylinders and arches. A creator reshapes
+them by moving or extruding faces, moving edges and corners, framing a smaller face inside one
+(inset), cutting a line all the way around (loop cut) and cutting edges off (bevel), and combines
+blocks: cut one out of another, join them, or keep their overlap. Railings, trims, rows of copies
+and mirrored copies add blocks along a line or beside one that is there.
 
 - **Controls** are laid out as the terrain tool's. The strip has five tools: Draw, Shape, Copy,
   Paint and Combine. The card shows the ways to work in the chosen one, a line on what to do next

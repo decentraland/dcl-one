@@ -37,7 +37,7 @@ const until = async (check: () => boolean) => {
   }
 };
 
-describe('the level editor session', () => {
+describe('the Blocks session', () => {
   let engine: IEngine;
   let files: Map<string, Uint8Array>;
   let pointer: ((event: ToolPointerEvent) => void) | null;

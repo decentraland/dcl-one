@@ -8,7 +8,7 @@ import { expect, navUrl, test } from './fixtures';
 /** A box's triangles: 12 drawn and 12 in its collider. */
 const BOX = 24;
 
-test.describe('Level editor', () => {
+test.describe('Blocks', () => {
   test.beforeAll(async () => {
     // Specs share one page: start from the scene and camera a fresh load gives. Only this
     // spec turns the experimental tool on; every other spec runs as creators have it today.
@@ -127,7 +127,7 @@ test.describe('Level editor', () => {
   });
 });
 
-test.describe('Level editor on a terrain', () => {
+test.describe('Blocks on a terrain', () => {
   const positionY = async (name: string) => {
     await Hierarchy.select(await Hierarchy.getId(name));
     await Transform.waitUntilVisible();

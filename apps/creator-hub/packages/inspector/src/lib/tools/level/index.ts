@@ -10,7 +10,7 @@ import { GLTF, TRANSFORM, startLevelSession } from './session';
 export const levelTool: EditorTool<LevelState, LevelAction> = {
   manifest: {
     id: 'dcl.level',
-    name: 'Level editor',
+    name: 'Blocks',
     version: '0.6.0',
     apiVersion: EDITOR_TOOL_API_VERSION,
     permissions: {
@@ -22,7 +22,7 @@ export const levelTool: EditorTool<LevelState, LevelAction> = {
       ground: true,
     },
   },
-  label: 'Level editor',
+  label: 'Blocks',
   icon: TbBox,
   experimental: true,
   activate: startLevelSession,

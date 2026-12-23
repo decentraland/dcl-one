@@ -46,6 +46,6 @@ export function createCombiner(): Combiner {
         pending.set(id, { resolve, reject });
         worker.postMessage({ id, request });
       }),
-    dispose: () => stop('The level editor closed'),
+    dispose: () => stop('The Blocks tool closed'),
   };
 }

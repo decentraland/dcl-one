@@ -91,7 +91,7 @@ export type AppSettings = {
   // Experimental: the scene editor's terrain tool. Shown and honored in every build. Not in
   // DEFAULT_CONFIG: absent reads as off.
   experimentalTerrain?: boolean;
-  // Experimental: the scene editor's level editor. Shown, honored and absent like
+  // Experimental: the scene editor's Blocks tool. Shown, honored and absent like
   // `experimentalTerrain`.
   experimentalLevelEditor?: boolean;
   // Dev/QA only: open the Bevy web preview in dcl.dev/play instead of the client sdk-commands

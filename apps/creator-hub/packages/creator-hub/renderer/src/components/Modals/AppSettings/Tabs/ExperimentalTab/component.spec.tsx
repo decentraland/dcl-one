@@ -129,7 +129,7 @@ describe('ExperimentalTab dcl.dev/play setting', () => {
 
 describe.each([
   { tool: 'terrain tool', key: 'experimental_terrain', setting: 'experimentalTerrain' },
-  { tool: 'level editor', key: 'experimental_level_editor', setting: 'experimentalLevelEditor' },
+  { tool: 'Blocks tool', key: 'experimental_level_editor', setting: 'experimentalLevelEditor' },
 ])('ExperimentalTab $tool setting', ({ key, setting }) => {
   afterEach(() => {
     buildMode.IS_NON_PRODUCTION_BUILD = true;

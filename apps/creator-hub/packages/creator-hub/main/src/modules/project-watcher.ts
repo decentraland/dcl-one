@@ -129,7 +129,7 @@ export function startProjectWatcher(projectPath: string): void {
   try {
     deleteUnusedLevelFiles(projectPath);
   } catch (error) {
-    log.warn('[ProjectWatcher] Could not delete the unused level editor files', error);
+    log.warn('[ProjectWatcher] Could not delete the unused Blocks files', error);
   }
 
   const ignored = (candidate: string) => {

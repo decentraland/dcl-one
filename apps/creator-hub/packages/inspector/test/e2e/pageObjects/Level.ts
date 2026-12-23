@@ -6,10 +6,10 @@ declare const page: Page;
 
 type Point = { x: number; y: number };
 
-const TOOL_BUTTON = 'button.editor-tool[title="Level editor"]';
+const TOOL_BUTTON = 'button.editor-tool[title="Blocks"]';
 
-const panel = () => page.getByRole('region', { name: 'Level editor' });
-const toolbar = () => page.getByRole('toolbar', { name: 'Level editor tools', exact: true });
+const panel = () => page.getByRole('region', { name: 'Blocks', exact: true });
+const toolbar = () => page.getByRole('toolbar', { name: 'Blocks tools', exact: true });
 
 /** The strip's tool each way of drawing or editing belongs to. */
 const TOOLS = {
@@ -19,7 +19,7 @@ const TOOLS = {
 };
 
 class LevelPageObject {
-  /** Open the level editor from the toolbar and wait for its controls over the viewport. */
+  /** Open Blocks from the toolbar and wait for its controls over the viewport. */
   async open() {
     await actUntil(
       () => page.locator(TOOL_BUTTON).click(),
@@ -28,7 +28,7 @@ class LevelPageObject {
   }
 
   async close() {
-    await panel().getByRole('button', { name: 'Close the level editor' }).click();
+    await panel().getByRole('button', { name: 'Close Blocks' }).click();
     await toolbar().waitFor({ state: 'detached' });
   }
 

@@ -40,7 +40,7 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe('when a scene has level editor files', () => {
+describe('when a scene has Blocks files', () => {
   it('should find those no composite, code, item or kept block names', () => {
     expect(unusedLevelFiles(dir).sort()).toEqual([block(4), texture(2)]);
   });

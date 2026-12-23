@@ -170,7 +170,7 @@ describe('startProjectWatcher', () => {
     vi.mocked(watch).mockClear();
   });
 
-  describe('when the project has a level editor file that nothing shows', () => {
+  describe('when the project has a Blocks file that nothing shows', () => {
     const old = 'assets/level/block-00000000000000aa.glb';
 
     beforeEach(() => {

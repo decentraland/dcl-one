@@ -90,7 +90,7 @@ async function main() {
     define: getEnvVars(),
   });
 
-  // The level editor's cut-outs (`lib/tools/level/combine-worker.ts`): their WebAssembly library
+  // The Blocks tool's cut-outs (`lib/tools/level/combine-worker.ts`): their WebAssembly library
   // loads with this worker, the first time a creator combines two blocks.
   const levelWorker = await esbuild.context({
     entryPoints: ['src/lib/tools/level/combine-worker.ts'],
