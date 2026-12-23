@@ -344,18 +344,18 @@ export class EthereumPurchaseStore {
     const result = await this.latestPlan();
     this.plan = result.kind === "plan" ? result.plan : null;
     const wentTo = result.kind === "ended" && result.cause === "moved" ? await this.whereItWent() : null;
+    // A failure is on screen after a read that ends it again, waits for another send, or can't tell: what can still go and
+    // what a NAME left halfway leaves are read again for it, so that it keeps saying them.
+    const left = result.kind === "ended" || result.kind === "behind" || result.kind === "unknown" ? { stillOut: this.stillOut(), ...(await this.halfway()) } : null;
+    if (!mine()) return;
     this.set({ wentTo });
     // Its recipient got it, and has passed it on since.
     if (wentTo !== null && wentTo === this.recipient()) this.set({ funds: result.funds, review: null, send: null, done: { kind: "transferred", steps: sent } });
     else if (result.kind === "plan") this.set({ funds: result.funds, review: result.plan.review, send: null });
-    else if (result.kind === "ended") this.set({ funds: result.funds, review: null, stillOut: this.stillOut(), send: { kind: "failed", reason: "rejected", ...(result.cause ? { cause: result.cause } : {}), steps: [] } });
+    else if (result.kind === "ended") this.set({ funds: result.funds, review: null, ...left, send: { kind: "failed", reason: "rejected", ...(result.cause ? { cause: result.cause } : {}), steps: [] } });
     else if (result.kind === "done") this.set({ funds: result.funds, review: null, send: null, done: { kind: doneKindOf(this.purchase) ?? "approved", steps: sent } });
-    else if (result.kind === "behind") {
-      // A NAME left halfway is read again as it waits: what is known of it isn't put away for the wait.
-      const halfway = await this.halfway();
-      if (!mine()) return;
-      this.set({ funds: result.funds, review: null, waitsForAnother: { hash: result.another, earlierTransfer: result.earlierTransfer }, ...halfway });
-    } else this.set({ funds: result.funds, review: null, waitsForAnother: null });
+    else if (result.kind === "behind") this.set({ funds: result.funds, review: null, waitsForAnother: { hash: result.another, earlierTransfer: result.earlierTransfer }, ...left });
+    else this.set({ funds: result.funds, review: null, waitsForAnother: null, ...left });
     this.set({ busy: false });
   }
 
