@@ -665,11 +665,7 @@ pub(crate) async fn batch(pass: &Pass, log: Log) -> Result<(u64, bool), sqlx::Er
     // The publication, the page, its goods' item types and the catalogue's
     // wait from one snapshot; the awards re-read each wallet's progress in
     // `tx`.
-    // Start the same read-only catalogue snapshot in one round trip.
-    let mut snap = pass
-        .pool
-        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .await?;
+    let mut snap = catalogue::read_snapshot(&pass.pool).await?;
     let Some((until, wait)) = publication(&mut snap, log, now).await? else {
         tx.rollback().await?;
         return Ok((0, false));

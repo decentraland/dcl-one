@@ -347,11 +347,8 @@ pub enum Waited {
 /// A `REPEATABLE READ, READ ONLY` transaction: the snapshot a job reads a
 /// catalogue verdict and the rows it decides in.
 pub async fn read_snapshot(pool: &PgPool) -> sqlx::Result<Transaction<'static, Postgres>> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
+    pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .await
 }
 
 /// Fixtures that hand a network to the collections index, for the tests of
