@@ -234,11 +234,6 @@ pub fn max_player_distance(
     }
 }
 
-/// How far the cursor ray reaches from the camera, in metres. Nothing farther is a cursor target,
-/// a scene entity or an avatar alike; an entry's own distances only narrow this. Proximity entries
-/// do not use the ray.
-const CURSOR_RAY_MAX_DISTANCE: f32 = 100.0;
-
 /// Default player distance applied to PROXIMITY entries that set neither
 /// `max_distance` nor `max_player_distance`. Roughly mirrors unity-explorer's
 /// broad-phase cap, but applied here as a per-entry fallback rather than a hard
@@ -505,7 +500,7 @@ fn update_pointer_target(
                 let maybe_nearest = collider_data.cast_ray_nearest_in_scene_flushed(
                     ray.origin,
                     ray.direction.into(),
-                    CURSOR_RAY_MAX_DISTANCE,
+                    f32::MAX,
                     ColliderLayer::ClPointer as u32,
                     true,
                     false,
@@ -539,7 +534,7 @@ fn update_pointer_target(
                 maybe_nearest_hit
                     .as_ref()
                     .map(|(_, hit)| hit.toi)
-                    .unwrap_or(CURSOR_RAY_MAX_DISTANCE),
+                    .unwrap_or(f32::MAX),
                 u32::MAX,
                 true,
                 false,
@@ -2921,59 +2916,5 @@ mod pointer_target_tests {
 
         let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
         assert_eq!(hit.container, behind_the_notch);
-    }
-
-    /// Puts the camera `reach` behind the plane `z`, on the line the notch scene's aim runs along;
-    /// the player stays in the notch.
-    fn camera_back_from(world: &mut World, z: f32, reach: f32) {
-        let mut camera = world.query_filtered::<&mut GlobalTransform, With<PrimaryCamera>>();
-        *camera.single_mut(world).unwrap() = GlobalTransform::from_xyz(24.0, 2.0, z + reach);
-    }
-
-    #[test]
-    fn a_scene_entity_is_a_target_up_to_100_m_from_the_camera() {
-        let (mut world, behind_the_notch) = notch_world();
-        let near_face = -23.5;
-
-        camera_back_from(&mut world, near_face, 99.5);
-        world.run_system_once(update_pointer_target).unwrap();
-        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
-        assert_eq!(hit.container, behind_the_notch);
-        assert!((hit.camera_distance.0 - 99.5).abs() < 1e-3);
-
-        camera_back_from(&mut world, near_face, 100.5);
-        world.run_system_once(update_pointer_target).unwrap();
-        assert!(world.resource::<WorldPointerTarget>().0.is_none());
-        // the ray itself stays, for trigger areas
-        assert!(world.resource::<PointerRay>().0.is_some());
-    }
-
-    #[test]
-    fn an_avatar_is_a_target_up_to_100_m_from_the_camera() {
-        let (mut world, _) = notch_world();
-        // a remote player in front of the post
-        let player = world.spawn_empty().id();
-        let id = ColliderId::new(SceneEntityId::new(600, 0), None, 0);
-        let capsule = ColliderBuilder::capsule_y(0.5, 0.4).build();
-        let shared = world.resource::<CrdtContexts>().shared();
-        let mut avatars = world.get_mut::<AvatarColliderSet>(shared).unwrap();
-        avatars
-            .collider_data
-            .set_collider(&id, capsule, Some(player));
-        avatars
-            .collider_data
-            .update_collider_transform(&id, &GlobalTransform::from_xyz(24.0, 2.0, -12.0));
-        avatars.lookup.insert(id, player);
-        let near_side = -11.6;
-
-        camera_back_from(&mut world, near_side, 99.5);
-        world.run_system_once(update_pointer_target).unwrap();
-        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
-        assert_eq!(hit.container, player);
-        assert_eq!(hit.ty, PointerTargetType::Avatar);
-
-        camera_back_from(&mut world, near_side, 100.5);
-        world.run_system_once(update_pointer_target).unwrap();
-        assert!(world.resource::<WorldPointerTarget>().0.is_none());
     }
 }
