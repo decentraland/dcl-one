@@ -44,6 +44,7 @@ class KeyTest(unittest.TestCase):
                            'rendering/bevy-explorer/source/src/lib.rs': 'fn main() {}\n',
                            'library/explorer-core/features/shop/commerceWire.json': '{}',
                            'library/explorer-core/lib/trustedRealmCases.json': '[]',
+                           'services/catalyst/comms/src/pulse/server/tests/model_conformance.json': '{}',
                            'library/protocol/proto/decentraland/common/vectors.proto': 'syntax = "proto3";\n'}.items():
             self.write(name, text)
         self.commit()
@@ -130,7 +131,8 @@ class KeyTest(unittest.TestCase):
         for name, text in (('rendering/bevy-explorer/source/src/lib.rs', 'fn main() { }\n'),
                            ('library/protocol/proto/decentraland/common/vectors.proto', 'syntax = "proto3";\npackage common;\n'),
                            ('library/explorer-core/features/shop/commerceWire.json', '{"events":{}}'),
-                           ('library/explorer-core/lib/trustedRealmCases.json', '[{}]')):
+                           ('library/explorer-core/lib/trustedRealmCases.json', '[{}]'),
+                           ('services/catalyst/comms/src/pulse/server/tests/model_conformance.json', '{"cases":[]}')):
             with self.subTest(name=name):
                 self.write(name, text)
                 self.commit()

@@ -36,12 +36,11 @@ import { fileURLToPath } from 'node:url'
 import { launch } from '../web-driver/driver.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-// /net_impair's names (crates/avatar/src/self_replica/impair.rs), then the cases of cases.json,
-// which it takes by name too; `custom` takes parameters
+// /net_impair's names: the non-reordering twins (crates/avatar/src/self_replica/impair.rs) and the
+// cases of cases.json, the rig's conditions among them; `custom` takes parameters
 const SPEC = JSON.parse(fs.readFileSync(path.join(HERE, 'cases.json'), 'utf8'))
 const CASES = SPEC.cases.map((c) => c.name)
-export const PROFILES = [...new Set(['clean', 'n0', 'n1', 'n2', 'n3', 'n4', 'n5-livekit-late', 'n5-pulse-late', 'n6', 'n7', 'n8',
-  'n9', 'n10', 'weak-sender', 'n1-nr', 'n2-nr', 'n4-nr', 'n5-livekit-late-nr', 'n5-pulse-late-nr', 'n6-nr', ...CASES])]
+export const PROFILES = [...CASES, 'n1-nr', 'n2-nr', 'n4-nr', 'n5-livekit-late-nr', 'n5-pulse-late-nr', 'n6-nr']
 // the flags of the web client's benchmark runs, muted; no vsync or frame cap (the engine's cap is
 // /session_graphics fps)
 const CHROME_FLAGS = ['--disable-search-engine-choice-screen', '--disable-session-crashed-bubble',
@@ -67,18 +66,31 @@ export const stepsOf = (steps) => steps.flatMap((s) => [s, ...stepsOf(s.during ?
 const unplayed = (steps) => stepsOf(steps).some((s) => s.until_farther_m != null || s.until_closer_m != null)
   ? 'it lasts until the observer is at a distance, and the ghost stands beside the player' : undefined
 
+/** Why the self replica cannot run a case as the profile of its name; undefined when it can. */
+export function unrun(c) {
+  if (c.real_realm) return "its network and server are a deployed realm's, and the ghost's are modelled"
+  if (SPEC.scripts[c.script] && unplayed(SPEC.scripts[c.script])) return unplayed(SPEC.scripts[c.script])
+}
+
+/** Whether a profile blocks a hop once, at a set time: `restall` aims it at the first motion. */
+const stallsOnce = (profile) => {
+  const c = caseOf(profile.replace(/-nr$/, '')) ?? caseOf(profile)
+  return !!c && [c.up, c.down].some((hop) => hop.stall && !hop.stall.every_ms)
+}
+
 const DIRECTIONS = ['KeyW', 'KeyA', 'KeyS', 'KeyD']
 const caseOf = (name) => SPEC.cases.find((c) => c.name === name)
 
 /** Plays a script: a step's mark, its hold, tap and keys, then its move, `during` and `ms`, and the keys
- * go up. A one-off stall of the conditions is set again at the first motion, so it lands in motion
- * (n4, n4-nr: 2.0-2.5 s after they are set), and a hold's at the start of the script, whose clock it is on.
- * A step that waits for the wall clock moves the rest of the script on by as long as it waited, and so does
- * setting the stall again, so that no key is held for less than its step. */
+ * go up. The conditions are set again where their stall is aimed: those with a hold (`k.holds`) at the
+ * start of the script, whose clock the hold is on, any others at the first motion, so a one-off stall
+ * lands in motion (n4, n4-nr: 2.0-2.5 s after they are set). A step that waits for the wall clock moves the
+ * rest of the script on by as long as it waited, and so does setting a stall again at the first motion, so
+ * that no key is held for less than its step. */
 async function play(steps, k) {
   let T = 0
-  let armed = stepsOf(steps).some((s) => s.hold)
-  if (armed) await k.hold()
+  let armed = k.holds
+  if (armed) await k.rearm()
   const run = async (some) => {
     for (const s of some) {
       if (s.mark) k.mark(s.mark)
@@ -86,7 +98,11 @@ async function play(steps, k) {
       if (s.until_clock) T = await k.untilClock(s.until_clock, T)
       if (s.tap) await k.tap(s.tap)
       for (const c of s.keys ?? []) await k.down(c)
-      if (s.move_to) { await k.moveTo(s.move_to); T += s.move_to.ms; await k.until(T) }
+      if (s.move_to) {
+        T += s.move_to.ms
+        await k.moveTo(s.move_to, T)
+        await k.until(T)
+      }
       if (s.during) await run(s.during)
       if (s.ms) { T += s.ms; await k.until(T) }
       for (const c of [...(s.keys ?? [])].reverse()) await k.up(c)
@@ -101,6 +117,8 @@ export const clockWait = (wall, { every_ms, at_ms }) => (((at_ms - wall) % every
 export const SCENARIOS = Object.fromEntries(Object.entries(SPEC.scripts).map(([name, steps]) => [name, {
   what: caseOf(name)?.about ?? `the key script of ${SPEC.cases.filter((c) => c.script === name).map((c) => c.name).join(', ')}`,
   unplayed: unplayed(steps),
+  // whether it has the step a case's hold blocks its hop from
+  holds: stepsOf(steps).some((s) => s.hold),
   // where the player stands before the script, when it needs a place of its own
   start: caseOf(name)?.start,
   // a script that only stands or jumps in place shows no speed across the ground
@@ -126,7 +144,8 @@ export async function nominal(name) {
   const k = {
     down: async (code) => { keys.push([t, code, 'down']) }, up: async (code) => { keys.push([t, code, 'up']) },
     tap: async (code) => { keys.push([t, code, 'tap']) }, moveTo: async (to) => { moves.push([t, to]) },
-    restall: async (T) => T, hold: async () => {}, untilClock: async (clock, T) => { clocks.push([T, clock]); return T },
+    holds: false, restall: async (T) => T, rearm: async () => {},
+    untilClock: async (clock, T) => { clocks.push([T, clock]); return T },
     until: async (T) => { t = Math.max(t, T) }, mark: (label) => marks.push({ label, t: t / 1000 }),
   }
   await SCENARIOS[name].script(k)
@@ -173,6 +192,7 @@ export function parseArgs(argv) {
     }
   }
   for (const p of o.profiles) if (!PROFILES.includes(p)) throw new Error(`profile ${p}: one of ${PROFILES.join(', ')}`)
+  for (const c of o.profiles.map(caseOf).filter(Boolean)) if (unrun(c)) throw new Error(`profile ${c.name}: ${unrun(c)}`)
   o.scenarios ??= defaultScenarios(o.realm)
   for (const s of o.scenarios) {
     if (!SCENARIOS[s]) throw new Error(`scenario ${s}: one of ${Object.keys(SCENARIOS).join(', ')}`)
@@ -180,6 +200,10 @@ export function parseArgs(argv) {
     if (SCENARIOS[s].start && !inLocalRealm(o.realm)) {
       throw new Error(`scenario ${s}: it starts at a place of ${SPEC.references.local.realm}, not of ${o.realm}`)
     }
+    const still = !SCENARIOS[s].moves && o.profiles.find(stallsOnce)
+    if (still) throw new Error(`profile ${still}: its one stall is aimed at the first motion, and ${s} never leaves its place`)
+    const held = o.profiles.find((p) => caseOf(p)?.hold && !SCENARIOS[s].holds)
+    if (held) throw new Error(`profile ${held}: its hold needs a script with a hold step, and ${s} has none (its case plays ${caseOf(held).script})`)
   }
   if (o.position.length !== 2 || !o.position.every(Number.isInteger)) throw new Error('--position takes a parcel x,y')
   if (o.start && (o.start.length !== 2 || !o.start.every(Number.isFinite))) throw new Error('--start takes a world x,z in metres')
@@ -263,7 +287,7 @@ export async function runCell(driver, o, cell) {
   fs.mkdirSync(path.dirname(cell.out), { recursive: true })
   fs.writeFileSync(cell.out, '')
   const meta = { cell: { profile: cell.profile, scenario: cell.scenario }, impair: o.impair, seed: o.seed, offset: o.offset,
-    fps: o.fps, startedAt: new Date().toISOString(), marks: [], replies: {}, errors: [] }
+    fps: o.fps, modelGap: caseOf(cell.profile)?.model_gap, startedAt: new Date().toISOString(), marks: [], replies: {}, errors: [] }
   const con = (line, timeout = 60_000) => driver.console(line, { timeout })
   const json = async (line, timeout) => JSON.parse(await con(line, timeout))
   const still = () => waitFor('the player standing still', 30_000, async () => {
@@ -308,13 +332,14 @@ export async function runCell(driver, o, cell) {
       .catch((e) => { meta.errors.push(e.message); return null })
   }
 
-  // --- the conditions and the playback settings, then the replica
+  // --- the conditions and the playback settings, then the replica, served at the case's tier
+  const tier = caseOf(cell.profile)?.tier ?? 'near'
   meta.replies.netImpair = await json(`/net_impair ${impairArgs(cell, o)}`)
   meta.replies.playback = await json('/remote_playback reset')
   let started
   for (let attempt = 0; ; attempt++) {
     try {
-      started = await con(`/self_replica start --offset ${o.offset} --seed ${o.seed}`)
+      started = await con(`/self_replica start --offset ${o.offset} --seed ${o.seed} --tier ${tier}`)
       break
     } catch (e) {
       if (!/no avatar yet/.test(e.message) || attempt > 60) throw e
@@ -366,7 +391,7 @@ export async function runCell(driver, o, cell) {
   const origin = (await json('/world_state')).position
   const held = new Set()
   const key = (code, state) => con(`/press_key ${code} --state ${state}`)
-  const again = async () => {
+  const rearm = async () => {
     try { meta.replies.netRestall = await json(`/net_impair ${impairArgs(cell, o)}`); k.mark('stall-armed') } catch (e) { meta.errors.push(`restall: ${e.message}`) }
   }
   const t0 = now()
@@ -385,23 +410,28 @@ export async function runCell(driver, o, cell) {
       await k.until(T)
       return T
     },
-    // metres east and north of where the player stood when the script began, at that height
-    moveTo: async ({ x, z, ms }) => {
+    // metres east and north of where the player stood when the script began, at that height. The reply
+    // comes after the move's end, so a timed move takes what is left until `T`, and no lag adds up
+    moveTo: async ({ x, z, ms: planned }, T) => {
       const [x0, y0, z0] = origin
+      const ms = planned && Math.max(1, Math.round(t0 + T - now()))
       await con(`/move_player_to ${x0 + x} ${y0} ${z0 + z}${ms ? ` ${ms / 1000}` : ''}`, ms + 30_000)
     },
+    // the model blocks the hop at the script's hold step, counted from when the conditions are set
+    holds: !!caseOf(cell.profile)?.hold,
+    rearm,
     mark: (label) => meta.marks.push({ label, t: +((now() - tStart) / 1000).toFixed(3) }),
     restall: async (T) => {
       // a stall that comes from a random point of its period needs no aim
       if (!meta.replies.netImpair?.stall || meta.replies.netImpair.stallStartSpreadMs) return T
-      await again()
+      await rearm()
       return Math.max(T, now() - t0)
     },
-    // the model blocks the hop at the script's hold step, counted from when the conditions are set
-    hold: async () => { if (caseOf(cell.profile)?.hold) await again() },
   }
   try {
     await SCENARIOS[cell.scenario].script(k)
+    // a held burst's catch-up outlasts the script
+    if (k.holds) await sleep(SPEC.after_hold_ms)
   } finally {
     for (const code of held) await key(code, 'up').catch(() => {})
     draining = false

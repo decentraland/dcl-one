@@ -3,9 +3,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_SCENARIOS, PROFILES, SCENARIOS, clockWait, nominal, parseArgs } from './self-replica.mjs'
+import { DEFAULT_SCENARIOS, PROFILES, SCENARIOS, clockWait, nominal, parseArgs, runCell } from './self-replica.mjs'
 
 const SCRIPT = fileURLToPath(new URL('./self-replica.mjs', import.meta.url))
 const SPEC = JSON.parse(fs.readFileSync(new URL('./cases.json', import.meta.url), 'utf8'))
@@ -17,7 +19,7 @@ const ENVIRONMENT = ['platform-ride', 'platform-walk', 'platform-lift', 'platfor
 test('--dry-run plays every script but the ones that wait for a distance', () => {
   const played = Object.keys(SPEC.scripts).filter((name) => !SCENARIOS[name].unplayed)
   assert.deepEqual(Object.keys(SPEC.scripts).filter((name) => !played.includes(name)), ['aoi-exit'])
-  const run = spawnSync(process.execPath, [SCRIPT, '--dry-run', '--scenarios', played.join(',')], { encoding: 'utf8' })
+  const run = spawnSync(process.execPath, [SCRIPT, '--dry-run', '--profiles', 'clean', '--scenarios', played.join(',')], { encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr)
   const { timelines } = JSON.parse(run.stdout)
   assert.deepEqual(Object.keys(timelines), played)
@@ -52,6 +54,92 @@ test('a run that names no scenario plays the manoeuvres and the scenery, and eve
   assert.deepEqual(DEFAULT_SCENARIOS, [...MANOEUVRES, ...ENVIRONMENT])
   assert.deepEqual(parseArgs([]).scenarios, DEFAULT_SCENARIOS)
   for (const { name } of SPEC.cases) assert(PROFILES.includes(name), name)
+  assert.equal(new Set(PROFILES).size, PROFILES.length)
+})
+
+test('a case the self replica cannot run is refused before a browser opens', () => {
+  const refusal = (...argv) => { try { parseArgs(argv) } catch (e) { return e.message } }
+  const refused = PROFILES.filter((p) => refusal('--profiles', p, '--scenarios', 'j4p'))
+  assert.deepEqual(refused, ['aoi-exit', 'real-realm'])
+  // a hold is timed by the script's hold step, so a script without one cannot aim it
+  assert.match(refusal('--profiles', 'pause-1.0'), /hold step.*j4p/)
+  assert.equal(refusal('--profiles', 'n4', '--scenarios', 'j4p'), undefined)
+  // one stall is aimed at the first motion, so a script that stays in place cannot aim it
+  for (const profile of ['n4', 'n4-nr', 'gap-2s']) {
+    for (const s of ['jump-standing', 'double-jump', 'stand']) assert.match(refusal('--profiles', profile, '--scenarios', s) ?? '', /first motion/, `${profile} ${s}`)
+    assert.equal(refusal('--profiles', profile, '--scenarios', 'jump-running'), undefined, profile)
+  }
+  assert.equal(refusal('--profiles', 'n9', '--scenarios', 'jump-standing'), undefined)
+})
+
+/** The commands a cell sends, from a console that answers as the engine does, on a clock with no waits. */
+async function commandsOf(t, profile, scenario) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'self-replica-'))
+  t.after(() => fs.rmSync(dir, { recursive: true }))
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  // the waits end in the order of their times, each moving the clock to its own
+  const waits = []
+  t.mock.method(globalThis, 'setTimeout', (done, ms = 0) => {
+    waits.push({ at: now + ms, done })
+    setImmediate(() => {
+      const next = waits.reduce((a, b) => (b.at < a.at ? b : a))
+      waits.splice(waits.indexOf(next), 1)
+      now = Math.max(now, next.at)
+      next.done()
+    })
+  })
+  t.mock.method(console, 'log', () => {})
+  const sent = []
+  const lines = ['{"type":"header"}', '{"type":"frame","ghost":{},"player":{"vel":[9,0,0]}}', '{"type":"footer"}']
+  const net = SPEC.cases.find((c) => c.name === profile)
+  const driver = { console: async (line) => {
+    sent.push([now, line])
+    if (line === '/live_scenes') return 'Movement Controller [portable]'
+    if (line.startsWith('/self_replica drain')) return lines.splice(0).join('\n')
+    if (line === '/movement_state') return '{"actual":[0,0,0]}'
+    if (line === '/world_state') return '{"position":[0,0,0]}'
+    if (line === '/pulse_state') return '{"sceneAnimation":true}'
+    if (line.startsWith('/self_replica start')) return '{"overPulse":true}'
+    if (line.startsWith('/move_player_to')) {
+      // the reply comes 50 ms after the move ends
+      await new Promise((done) => setTimeout(done, Number(line.split(' ')[4] ?? 0) * 1000 + 50))
+    }
+    if (line.startsWith('/net_impair')) return JSON.stringify({ stall: net.down.stall ? [1, 2] : null })
+    return '{}'
+  } }
+  const o = parseArgs(['--profiles', profile, '--scenarios', scenario, '--out', dir])
+  const meta = await runCell(driver, o, { profile, scenario, out: path.join(dir, 'cell.jsonl') })
+  assert.deepEqual(meta.errors, [])
+  t.mock.restoreAll()
+  return sent
+}
+
+test('the replica is served at the tier of its case', async (t) => {
+  for (const [profile, tier] of [['clean', 'near'], ['clean-mid', 'mid'], ['j30-up-far', 'far']]) {
+    const start = (await commandsOf(t, profile, 'startstop')).find(([, line]) => line.startsWith('/self_replica start'))
+    assert.match(start[1], new RegExp(`--tier ${tier}$`), profile)
+  }
+})
+
+test('the legs of a moved shuttle end on the clock, however late the replies come', async (t) => {
+  const legs = (await commandsOf(t, 'shuttle-6', 'shuttle-6')).filter(([, line]) => line.startsWith('/move_player_to'))
+  const ends = legs.map(([at, line]) => at + Number(line.split(' ')[4]) * 1000)
+  assert.equal(ends.length, 8)
+  ends.forEach((end, n) => assert(Math.abs(end - ends[0] - 4000 * n) <= 2, `leg ${n} ends at ${end - ends[0]}`))
+})
+
+test("a stall is aimed at the first motion and a hold at the script's start, whichever has the other's script", async (t) => {
+  // when the conditions are set again, before (-) or at the first key, milliseconds
+  const aimed = async (profile, scenario) => {
+    const sent = await commandsOf(t, profile, scenario)
+    const set = sent.filter(([, line]) => line.startsWith('/net_impair')).slice(1)
+    return set.map(([at]) => Math.round((at - sent.find(([, line]) => line.startsWith('/press_key'))[0]) / 100) * 100)
+  }
+  assert.deepEqual(await aimed('n4', 'j4p'), [0])
+  assert.deepEqual(await aimed('n4', 'startstop'), [0])
+  assert.deepEqual(await aimed('pause-1.0', 'j4p'), [-2500])
+  assert.deepEqual(await aimed('clean', 'j4p'), [])
 })
 
 test('the scripts of the environment start at places of the local scene, and play in no other realm', () => {
@@ -77,7 +165,7 @@ test('a step onto a platform waits for the clock the platform runs on', async ()
   const presses = []
   let t = 0
   const none = async () => {}
-  await SCENARIOS['platform-ride'].script({ mark: () => {}, tap: none, hold: none, restall: async (T) => T + 30,
+  await SCENARIOS['platform-ride'].script({ mark: () => {}, tap: none, holds: false, rearm: none, restall: async (T) => T + 30,
     down: async (code) => { presses.push([t, code, 'down']) }, up: async (code) => { presses.push([t, code, 'up']) },
     until: async (T) => { t = Math.max(t, T) }, untilClock: async (_, T) => { t = T + 5000; return t } })
   // the stall is set just before the first press, which then lasts its whole step

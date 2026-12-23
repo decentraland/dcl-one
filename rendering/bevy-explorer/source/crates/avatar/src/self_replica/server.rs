@@ -55,6 +55,12 @@
 //!   (`HandshakeRequest.protocol_features` in `comms::pulse::plugin`), so it is sent one
 //!   `PlayerStateDeltaTier0` per subject a tick, stamped with the time the state is placed at, as
 //!   here;
+//! - `services/catalyst/comms/src/pulse/server/mod.rs`, `DEFAULT_RING_CAPACITY`, with
+//!   `scan_intermediate_events` and `scene_animation_changes` in
+//!   `services/catalyst/comms/src/pulse/simulation/mod.rs`: the server reads what the subject did
+//!   between two sends from its last [`HISTORY`] states. A teleport older than those goes out as
+//!   the newest state, and an animation change older than those as the oldest state that still
+//!   shows it;
 //! - `services/catalyst/comms/src/pulse/snapshot.rs`, `SceneContentRegistry` and
 //!   `SceneAnimationState::after_input`: the scene files the subject registered and the clip an
 //!   input leaves it playing ([`Server::register`], `after_input` below). The registry here holds
@@ -71,7 +77,7 @@
 //!   every key, and a delta's changes are held to their count ([`MAX_ANIMATION_CHANGES`]) and not
 //!   to their bytes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use alloy_core::primitives::Address;
 use bevy::math::{Vec2, Vec3};
@@ -115,7 +121,10 @@ const INPUT_SUSTAINED_OVERFLOW_MS: u32 = 5_000;
 /// replica serves at the tier `/self_replica start --tier` names, the near one by default, or at
 /// the one its observer's distance picks (`--observer-east`), and the replication rig's cells at
 /// their scenario's. A nearer tier orders first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, clap::ValueEnum)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, clap::ValueEnum, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Tier {
     /// Every tick, with every field.
     #[default]
@@ -239,6 +248,9 @@ impl Bucket {
 #[cfg(test)]
 const STANDING_SPEED: f32 = 0.05;
 
+/// How many of the subject's newest states the server keeps: its `DEFAULT_RING_CAPACITY`.
+const HISTORY: usize = 20;
+
 /// The most scene-animation changes one delta lists; past it the oldest are left out.
 const MAX_ANIMATION_CHANGES: usize = 8;
 
@@ -310,17 +322,16 @@ pub struct Server {
     /// the subject.
     sent: Option<(u32, pulse::PlayerState, Animation)>,
     resync_requested: bool,
-    /// The newest teleport, while the observer has not been sent it.
-    teleported: Option<Snapshot>,
+    /// The sequence of the newest teleport, while the observer has not been sent it.
+    teleported: Option<u32>,
     /// The scene files the subject registered, by its index: each as the id it has here.
     registered: HashMap<u32, u32>,
     /// The scene files with an id, as scene and content hash: a file's id is its place, from 1.
     files: Vec<(String, String)>,
     /// The ids the observer has been sent the key of.
     told: HashSet<u32>,
-    /// The states since the one last sent whose animation differs from the state before, oldest
-    /// first: what the next delta lists.
-    moments: Vec<Snapshot>,
+    /// The newest [`HISTORY`] states, oldest first.
+    history: VecDeque<Snapshot>,
     /// The clip the subject's inputs name by an index it has not registered yet.
     awaited: Option<Awaited>,
 }
@@ -345,7 +356,7 @@ impl Server {
             registered: HashMap::new(),
             files: Vec::new(),
             told: HashSet::new(),
-            moments: Vec::new(),
+            history: VecDeque::with_capacity(HISTORY),
             awaited: None,
         }
     }
@@ -387,7 +398,7 @@ impl Server {
 
     /// The tier the observer is sent the subject at now, or `None` when it is out of its sight:
     /// the subject has no state yet, or stands past the far tier's radius.
-    fn tier_now(&self) -> Option<Tier> {
+    pub fn tier_now(&self) -> Option<Tier> {
         let ground = self.subject_ground()?;
         match self.observer {
             None => Some(self.tier),
@@ -554,7 +565,7 @@ impl Server {
         // a teleport keeps the clip the subject plays
         let animation = self.latest.as_ref().map(|latest| latest.animation.clone());
         let at = self.publish(at_ms, state, animation.unwrap_or_default(), None, true);
-        self.teleported = self.latest.clone();
+        self.teleported = self.latest.as_ref().map(|latest| latest.seq);
         Some(at)
     }
 
@@ -572,25 +583,19 @@ impl Server {
             .as_ref()
             .map_or(0, |latest| latest.seq.wrapping_add(1));
         let tick = self.place(tick_at(at_ms));
-        let held = self.latest.as_ref().map(|latest| &latest.animation);
-        if held.is_some_and(|held| *held != animation) {
-            self.moments.push(Snapshot {
-                seq,
-                tick,
-                state: state.clone(),
-                animation: animation.clone(),
-                made: made.clone(),
-                teleport,
-            });
-        }
-        self.latest = Some(Snapshot {
+        let published = Snapshot {
             seq,
             tick,
             state,
             animation,
             made,
             teleport,
-        });
+        };
+        if self.history.len() == HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back(published.clone());
+        self.latest = Some(published);
         f64::from(tick) / 1000.0
     }
 
@@ -676,8 +681,12 @@ impl Server {
         };
         let promoted = self.sent.is_some() && tier < self.sent_tier;
         self.sent_tier = tier;
-        // a teleport goes out as its own state, and the inputs after it in the next delta
-        let teleport = self.sent.as_ref().and(self.teleported.as_ref());
+        // a teleport goes out as its own state, and the inputs after it in the next delta; one the
+        // history no longer holds goes out as the newest state
+        let teleport = self.sent.as_ref().and(self.teleported).map(|seq| {
+            let kept = self.history.iter().find(|state| state.seq == seq);
+            kept.unwrap_or(latest)
+        });
         let shown = teleport.unwrap_or(latest);
         // a full state carries the clip without a seek or sounds: one a delta has not brought
         // is late
@@ -719,8 +728,20 @@ impl Server {
             }
             Some((seq, ..)) if *seq == latest.seq => return,
             Some((seq, from, from_animation)) => {
-                let listed =
-                    &self.moments[self.moments.len().saturating_sub(MAX_ANIMATION_CHANGES)..];
+                // the states since the one last sent whose animation differs from the one before
+                let mut held = from_animation;
+                let moments: Vec<&Snapshot> = self
+                    .history
+                    .iter()
+                    .filter(|state| {
+                        let changed = state.seq > *seq && state.animation != *held;
+                        if changed {
+                            held = &state.animation;
+                        }
+                        changed
+                    })
+                    .collect();
+                let listed = &moments[moments.len().saturating_sub(MAX_ANIMATION_CHANGES)..];
                 let named = listed
                     .iter()
                     .flat_map(|moment| {
@@ -758,10 +779,7 @@ impl Server {
         if self.sent.is_none() {
             self.seen = tick;
         }
-        let sent = (shown.seq, shown.state.clone(), shown.animation.clone());
-        // the changes after a teleport sent go in the next delta
-        self.moments.retain(|moment| moment.seq > sent.0);
-        self.sent = Some(sent);
+        self.sent = Some((shown.seq, shown.state.clone(), shown.animation.clone()));
         self.teleported = None;
     }
 }
@@ -901,7 +919,7 @@ fn animation_delta(from: &Animation, to: &Animation) -> Option<pulse::SceneAnima
 /// asked for it at.
 fn animation_changes(
     from: &Animation,
-    moments: &[Snapshot],
+    moments: &[&Snapshot],
     to: &Snapshot,
 ) -> Vec<pulse::SceneAnimationChange> {
     let mut held = from;
@@ -1270,25 +1288,17 @@ mod tests {
         "/services/catalyst/comms/src/pulse/server/tests/model_conformance.json"
     ));
 
-    fn from_hex(hex: &str) -> Vec<u8> {
-        (0..hex.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hex"))
-            .collect()
-    }
-
-    fn to_hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
-
     /// the model sends the observer what the Pulse server sends it, message for message and byte
     /// for byte, on the inputs the server's own test plays: moving, repeating itself and
     /// standing, a resync, a teleport with an input behind it, an observer that walks away
     /// through the tiers, the far one while the subject stops, and back, out of sight and back,
-    /// and an uplink that delivers more than the input budget at once, the inputs past it dropped
-    /// and the sender kept; each input late by the uplink and placed at its sample time
+    /// a teleport out of sight that the history has lost by the time the observer is back, an
+    /// uplink that delivers more than the input budget at once, the inputs past it dropped and the
+    /// sender kept, and one that does so until the sender is disconnected; each input late by the
+    /// uplink and placed at its sample time
     #[test]
     fn the_model_sends_what_the_pulse_server_sends() {
+        use alloy_core::primitives::hex;
         use prost::Message as _;
 
         let fixture: serde_json::Value = serde_json::from_str(CONFORMANCE).expect("json");
@@ -1300,13 +1310,14 @@ mod tests {
         let decoded = |sent: &[(bool, String)]| -> Vec<(bool, pulse::ServerMessage)> {
             sent.iter()
                 .map(|(reliable, hex)| {
-                    let message = pulse::ServerMessage::decode(&*from_hex(hex)).expect("a message");
+                    let bytes = hex::decode(hex).expect("hex");
+                    let message = pulse::ServerMessage::decode(&*bytes).expect("a message");
                     (*reliable, message)
                 })
                 .collect()
         };
         let cases = fixture["cases"].as_array().expect("cases");
-        assert!(cases.len() >= 3, "{}", cases.len());
+        assert!(cases.len() >= 5, "{}", cases.len());
         for case in cases {
             let name = case["name"].as_str().expect("a name");
             let first_tick = u32::try_from(case["first_tick"].as_u64().expect("a tick")).unwrap();
@@ -1314,7 +1325,8 @@ mod tests {
             let mut ticks = 0;
             for (at, step) in case["steps"].as_array().expect("steps").iter().enumerate() {
                 let now = || step["now"].as_f64().expect("a time") - CLOCK_START_MS;
-                let message = |field: &str| from_hex(step[field].as_str().expect("hex"));
+                let message =
+                    |field: &str| hex::decode(step[field].as_str().expect("hex")).expect("hex");
                 match step["kind"].as_str().expect("a kind") {
                     "observer" => {
                         let coordinate = |axis: &str| step[axis].as_f64().expect("metres") as f32;
@@ -1339,7 +1351,7 @@ mod tests {
                             .tick()
                             .iter()
                             .map(|(message, reliable)| {
-                                (*reliable, to_hex(&message.encode_to_vec()))
+                                (*reliable, hex::encode(message.encode_to_vec()))
                             })
                             .collect();
                         let expected: Vec<(bool, String)> = step["sent"]
@@ -1418,6 +1430,45 @@ mod tests {
         // in two after it
         let gone_at = gone_at.expect("the sender was disconnected");
         assert!((5750.0..5850.0).contains(&gone_at), "{gone_at}");
+    }
+
+    /// a clip that changed while the observer was away is still listed once the history has lost
+    /// the state that brought it: from the oldest state kept, at that state's age
+    #[test]
+    fn a_change_older_than_the_history_is_listed_from_the_oldest_state_kept() {
+        let playing = |x: u32, speed: u32| pulse::PlayerState {
+            scene_animation: Some(pulse::SceneAnimation {
+                clip: Some(1),
+                speed: Some(speed),
+                ..Default::default()
+            }),
+            ..moving(x)
+        };
+        let mut server = Server::new(WALLET);
+        server.register(
+            0.0,
+            pulse::SceneContentRegistration {
+                index: 1,
+                scene_hash: "scene".into(),
+                content_hash: "Walk".into(),
+            },
+        );
+        server.input(0.0, playing(1, 1), None);
+        let near = server.subject_ground();
+        server.observe_from(near);
+        server.tick();
+        server.observe_from(near.map(|near| near + Vec2::X * 500.0));
+        // the first of them brings the change; the history keeps the last twenty
+        for step in 1..=30u32 {
+            server.input(f64::from(step) * 100.0, playing(1 + step, 2), None);
+            server.tick();
+        }
+        server.observe_from(near);
+        let sent = server.tick();
+        let changes = &delta_of(&sent).expect("a delta").scene_animation_changes;
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        // the oldest state kept came 1.1 s in, 1.9 s before the newest
+        assert_eq!(changes[0].age_ms, 1_900, "{changes:?}");
     }
 
     /// the observer's distance picks the tier as the server's radii do, and nothing past the

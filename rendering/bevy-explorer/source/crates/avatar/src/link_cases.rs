@@ -3,11 +3,12 @@
 //! read the same file (`local-harness/replication/cases.json`). A case names the conditions of
 //! each hop of the Pulse path on its own (the sender's uplink and the observer's downlink), of
 //! LiveKit, a deterministic hold, the sender's frame rate, the movement script, the observer's tier
-//! and distance, and the layers it has to run in. The sessions a layer compares with, and the path to
-//! their server, are the file's references, apart from every case. [`Case::net`] turns them into the [`Net`] the link model runs,
-//! or names what the model lacks. Under the network of a case the live tools play, the model
-//! also runs the timing of the live rig's own hosts ([`Case::hosts`], [`Net::with_hosts`]); compared
-//! with a recorded session, it adds that session's path to every hop ([`Case::net_live`]).
+//! and distance, and the layers it is meant for. The sessions a layer compares with, and the path to
+//! their server, are the file's references, apart from every case. [`Case::net`] turns a case into
+//! the [`Net`] the link model runs, or names what the model lacks. Under the network of a case the
+//! live tools play, the model also runs the timing of the live rig's own hosts ([`Case::hosts`],
+//! [`Net::with_hosts`]); compared with a recorded session, it adds that session's path to every hop
+//! ([`Case::net_live`]).
 //!
 //! The file's fields are closed: a field this module does not know fails the parse, so a case
 //! cannot ask a layer for conditions it would silently ignore.
@@ -16,7 +17,10 @@ use std::{collections::BTreeMap, sync::LazyLock};
 
 use serde::Deserialize;
 
-use crate::link_sim::{self, Bottleneck, Jitter, LinkSpec, Net, Tail};
+use crate::{
+    link_sim::{self, Bottleneck, Jitter, LinkSpec, Net, Tail},
+    self_replica::server::Tier,
+};
 
 const SOURCE: &str = include_str!(concat!(
     env!("DCL_ONE_ROOT"),
@@ -112,15 +116,7 @@ pub(crate) struct MoveTo {
     pub ms: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Tier {
-    Near,
-    Mid,
-    Far,
-}
-
-/// A layer a case has to run in.
+/// A layer a case is meant for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Layer {
@@ -180,8 +176,8 @@ pub(crate) struct Case {
     /// A key of [`Spec::scripts`], or [`SCENARIOS`].
     pub script: String,
     /// Both clients on a deployed realm's own server and network rather than a local one.
-    #[serde(default, rename = "real_realm")]
-    pub _real_realm: bool,
+    #[serde(default)]
+    pub real_realm: bool,
     /// What the rig and the self replica cannot model of the case; absent when they model it all.
     #[serde(rename = "model_gap")]
     pub _model_gap: Option<String>,
@@ -317,6 +313,7 @@ impl Hop {
         Ok(LinkSpec {
             one_way_ms: self.delay_ms,
             path_ms: 0.0,
+            onward_ms: 0.0,
             jitter_ms: self.jitter_ms,
             jitter_shape: self.jitter,
             tail,
@@ -393,12 +390,6 @@ impl Case {
         self.script != SCENARIOS
     }
 
-    /// Whether the models run the live rig's hosts under the case's network ([`Self::hosts`]).
-    #[cfg(test)]
-    pub(crate) fn hosts(&self) -> bool {
-        self.hosts.unwrap_or(self.live())
-    }
-
     /// The case's conditions as the link model runs them, or what the model lacks to: a case the
     /// live tools play as they play it ([`Self::net_live`]) on a server of no path, a case of the
     /// models' own as the rig's cells run it.
@@ -428,11 +419,14 @@ impl Case {
     /// it, over `path` milliseconds to the server.
     fn played(&'static self, live: bool, path: f64) -> Result<Net, String> {
         let fail = |what: String| format!("case `{}`: {what}", self.name);
+        if self.real_realm {
+            return Err(fail("a deployed realm's own network and server".into()));
+        }
         // up, the path comes after the client's own network and any stall of it; down, before
         // it, so a stall of the observer's network holds a send only once it has crossed the path
-        // and releases it after the hop's own delay ([`LinkSpec::path_ms`])
+        // and releases it after the hop's own delay ([`LinkSpec::path_ms`], [`LinkSpec::onward_ms`])
         let up_over_path = |spec: LinkSpec| LinkSpec {
-            one_way_ms: spec.one_way_ms + path,
+            onward_ms: path,
             ..spec
         };
         let down_over_path = |spec: LinkSpec| LinkSpec {
@@ -556,6 +550,7 @@ mod tests {
         let net = find("dl-burst").unwrap().net().unwrap().with_hosts(false);
         assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.05, 3.0));
         assert_eq!(net.sender_hop(), LinkSpec::delay(30.0));
+        assert!(find("real-realm").unwrap().net().is_err());
         assert!(find("N9").is_some());
     }
 
@@ -597,7 +592,6 @@ mod tests {
     #[test]
     fn the_live_cases_run_the_live_hosts() {
         let clean = find("clean").unwrap();
-        assert!(clean.hosts());
         let net = clean.net().unwrap();
         assert_eq!(net.sender_hop().host, Some(link_sim::HostPath::BROWSER));
         assert!(net.sender_hop().webtransport && net.pulse.webtransport);
@@ -619,16 +613,15 @@ mod tests {
             }
         );
         let n1 = find("n1").unwrap();
-        assert!(!n1.hosts());
         assert_eq!(n1.net().unwrap().pulse.host, None);
         assert!(!n1.net().unwrap().pulse.webtransport);
         for case in &spec().cases {
-            assert_eq!(
-                case.hosts(),
-                case.hosts.unwrap_or(case.script != SCENARIOS),
-                "{}",
-                case.name
-            );
+            let Ok(net) = case.net() else {
+                continue;
+            };
+            let hosts = case.hosts.unwrap_or(case.script != SCENARIOS);
+            assert_eq!(net.pulse.webtransport, hosts, "{}", case.name);
+            assert_eq!(net.sender_hop().host.is_some(), hosts, "{}", case.name);
         }
     }
 
@@ -673,6 +666,114 @@ mod tests {
         }
     }
 
+    /// the networks that share their numbers and differ in the order of the sends keep their
+    /// difference: `fifo` holds the order, `uniform` does not
+    #[test]
+    fn the_fifo_cases_keep_the_order_their_uniform_twins_do_not() {
+        use crate::link_sim::{Delivery, Link};
+        let net = |name: &str| find(name).unwrap().net().unwrap().with_hosts(false);
+        // the sender's inputs, ten a second, and how many arrive before one sent earlier
+        let overtaken = |spec: LinkSpec, every_ms: f64| {
+            let mut link = Link::new(spec, 7);
+            for n in 0..5000u32 {
+                link.send(f64::from(n) * every_ms, Delivery::Unreliable, n);
+            }
+            let delivered = link.deliver(f64::INFINITY);
+            delivered.windows(2).filter(|w| w[0].1 > w[1].1).count()
+        };
+        for (uniform, fifo) in [("u100-up", "fifo100-up"), ("u150-up", "fifo150-up")] {
+            let (uniform, fifo) = (net(uniform), net(fifo));
+            assert_eq!(fifo.pulse, uniform.pulse);
+            let (uniform, fifo) = (uniform.sender_hop(), fifo.sender_hop());
+            assert_eq!(
+                LinkSpec {
+                    jitter_shape: Jitter::Fifo,
+                    ..uniform
+                },
+                fifo
+            );
+            assert!(overtaken(uniform, 25.0) > 50);
+            assert_eq!(overtaken(fifo, 25.0), 0);
+        }
+        // `j30-nr-both` is `j30-both` in order, on every hop and in all else
+        let in_order = |spec: LinkSpec| LinkSpec {
+            jitter_shape: Jitter::Fifo,
+            ..spec
+        };
+        let (both, ordered) = (net("j30-both"), net("j30-nr-both"));
+        assert_eq!(
+            ordered,
+            Net {
+                name: ordered.name,
+                pulse: in_order(both.pulse),
+                livekit: in_order(both.livekit),
+                ..both
+            }
+        );
+        let (case, twin) = (find("j30-both").unwrap(), find("j30-nr-both").unwrap());
+        assert_eq!(
+            (&case.script, case._tier, case._distance_m),
+            (&twin.script, twin._tier, twin._distance_m)
+        );
+        assert!(overtaken(both.pulse, 25.0) > 50);
+        assert_eq!(overtaken(ordered.pulse, 25.0), 0);
+        // the reordered share of the ten sends a second does come behind the next one
+        assert!(overtaken(net("dup-reorder").sender_hop(), 100.0) > 100);
+        // a rate without a queue, or a queue without a rate, is no bottleneck
+        for hop in [
+            r#"{"rate_kbps": 64}"#,
+            r#"{"queue_ms": 500}"#,
+            r#"{"rate_kbps": 0, "queue_ms": 5}"#,
+        ] {
+            let hop: Hop = serde_json::from_str(hop).unwrap();
+            assert!(hop.spec().is_err(), "{hop:?}");
+        }
+    }
+
+    /// every case names the layers it is meant for, each once
+    #[test]
+    fn every_case_names_its_layers() {
+        for case in &spec().cases {
+            let layers: std::collections::HashSet<Layer> = case._layers.iter().copied().collect();
+            assert!(!layers.is_empty(), "{}", case.name);
+            assert_eq!(layers.len(), case._layers.len(), "{}", case.name);
+            assert!(
+                !(layers.contains(&Layer::Live) && layers.contains(&Layer::OnRequest)),
+                "{}: in every live run and only on request",
+                case.name
+            );
+            let live = layers.contains(&Layer::Live) || layers.contains(&Layer::OnRequest);
+            assert!(
+                !case.real_realm || live && !layers.contains(&Layer::Ci),
+                "{}: a deployed realm in the rig",
+                case.name
+            );
+        }
+    }
+
+    /// the references hold the path to their server, and no case does: `clean` has no delay at all
+    #[test]
+    fn the_path_belongs_to_the_reference_not_to_the_case() {
+        let paths: Vec<(&str, f64)> = spec()
+            .references
+            .iter()
+            .map(|(name, reference)| (name.as_str(), reference.path_ms))
+            .collect();
+        assert_eq!(paths, [("local", 0.0), ("production", 64.0)]);
+        let clean = find("clean").unwrap().net().unwrap();
+        for hop in [clean.sender_hop(), clean.pulse, clean.livekit] {
+            assert_eq!(hop.one_way_ms, 0.0);
+        }
+        let with_path = SOURCE.replacen(
+            "\"name\": \"clean\",",
+            "\"name\": \"clean\", \"path_ms\": 64,",
+            1,
+        );
+        assert_ne!(with_path, SOURCE);
+        let refused = serde_json::from_str::<Spec>(&with_path).unwrap_err();
+        assert!(refused.to_string().contains("path_ms"), "{refused}");
+    }
+
     /// a case played against the production reference carries that session's path on every hop:
     /// the sender's uplink, the observer's downlink and uplink, and both LiveKit hops, which the
     /// live tools leave otherwise unimpaired; against the local one, as without a reference, none
@@ -704,7 +805,7 @@ mod tests {
             (64.0, 30.0, 0.1)
         );
         let up = live.sender_hop();
-        assert_eq!((up.path_ms, up.one_way_ms, up.loss), (0.0, 94.0, 0.1));
+        assert_eq!((up.onward_ms, up.one_way_ms, up.loss), (64.0, 30.0, 0.1));
         assert_eq!(live.livekit, ahead(64.0));
         assert_eq!(live.observer_up, Some(LinkSpec::delay(64.0)));
         for case in &spec().cases {
@@ -720,8 +821,8 @@ mod tests {
                     case.name
                 );
                 assert_eq!(
-                    (up.path_ms, up.one_way_ms),
-                    (0.0, case.up.delay_ms + path),
+                    (up.onward_ms, up.one_way_ms),
+                    (path, case.up.delay_ms),
                     "{}",
                     case.name
                 );
@@ -860,8 +961,9 @@ mod tests {
         let case = find("shuttle").unwrap();
         assert_eq!(case.script, "shuttle");
         // a case the live tools play: clean but for the live rig's hosts
-        assert!(case.hosts());
-        let net = case.net().unwrap().with_hosts(false);
+        let net = case.net().unwrap();
+        assert_eq!(net.sender_hop().host, Some(link_sim::HostPath::BROWSER));
+        let net = net.with_hosts(false);
         assert_eq!(
             (net.pulse, net.sender_hop()),
             (LinkSpec::delay(0.0), LinkSpec::delay(0.0))

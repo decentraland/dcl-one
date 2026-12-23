@@ -40,9 +40,8 @@ use bevy::math::Vec3;
 
 use super::source::{Held, Key, Moved, Scenario, Track};
 use crate::{
-    link_cases::{self, Case, Reference, Step, Tier as CaseTier, SCENARIOS},
+    link_cases::{self, Case, Reference, Step, SCENARIOS},
     link_sim::Net,
-    self_replica::server::Tier,
 };
 
 /// The key that toggles the walk, as the live drivers tap it.
@@ -242,7 +241,7 @@ pub(super) fn scenario(
         }
         None => case.script.as_str(),
     };
-    if case._real_realm {
+    if case.real_realm {
         return Err("it runs on a deployed realm's own server and network".into());
     }
     if case._start.is_some() {
@@ -251,18 +250,19 @@ pub(super) fn scenario(
     let net = case.net_live(reference)?;
     let mut timeline = timeline(script)?;
     if case.hold.is_some() {
+        if timeline.hold.is_none() {
+            return Err(format!(
+                "its hold is timed by the hold step of `{}`, and `{script}` has none",
+                case.script
+            ));
+        }
         timeline.stand(link_cases::spec()._after_hold_ms);
     }
-    let tier = match case._tier {
-        CaseTier::Near => Tier::Near,
-        CaseTier::Mid => Tier::Mid,
-        CaseTier::Far => Tier::Far,
-    };
     let scenario = match track {
         Some(track) => Scenario::keys(GENESIS, timeline.held).on_track(track),
         None => Scenario::timed(script, timeline.held, timeline.jumps, timeline.moves),
     };
-    Ok((scenario.at_tier(tier), net))
+    Ok((scenario.at_tier(case._tier), net))
 }
 
 #[cfg(test)]
@@ -278,6 +278,7 @@ mod tests {
         rig::{run, Frames, Recording, Sample, SOURCE_WALLET},
         source::SOURCE_FRAME,
     };
+    use crate::self_replica::server::Tier;
 
     fn local() -> &'static Reference {
         link_cases::reference("local").unwrap()
@@ -428,6 +429,10 @@ mod tests {
             assert_eq!(stall.ms, case.hold.as_ref().unwrap().ms);
             assert_eq!(stall.every_ms, None, "{}", case.name);
         }
+        // a script without the step has no place for the hold
+        let pause = link_cases::find("pause-1.0").unwrap();
+        let why = scenario(pause, Some("s62"), local()).err().unwrap();
+        assert!(why.contains("`s62` has none"), "{why}");
         let aoi = link_cases::find("aoi-exit").unwrap();
         let why = scenario(aoi, None, local()).err().unwrap();
         assert!(why.contains("distance"), "{why}");
@@ -593,7 +598,7 @@ mod tests {
         assert_eq!(header["rig"]["scenario"], "j4p");
         assert_eq!(header["rig"]["fps"], 60.0);
         assert_eq!(header["net"]["pulse"]["oneWayMs"], 40.0);
-        assert_eq!(header["net"]["observer"]["oneWayMs"], 40.0);
+        assert_eq!(header["net"]["senderPulse"]["oneWayMs"], 40.0);
         let stall = net.sender_hop().stall.unwrap();
         assert_eq!(
             (stall.at_ms, stall.ms, stall.every_ms),
@@ -938,8 +943,8 @@ mod tests {
 
     /// Without impairment the rig's observer jumps on steady motion as often as the headed
     /// sessions' observers: over its [`seeds`] its jumps a minute stand within the agreement's 8
-    /// (or a fifth, whichever is more) of theirs. With the player's positions kept on the exact
-    /// frames, whatever the time its client rendered them at, they came to twice as many.
+    /// (or a fifth, whichever is more) of theirs. It takes the player's position at the time its
+    /// client rendered each frame, not on the exact frames.
     #[test]
     fn the_rig_on_clean_jumps_as_the_local_sessions_do() {
         let clean = link_cases::find("clean").unwrap();
@@ -968,8 +973,8 @@ mod tests {
     /// Without impairment the rig's observer draws the player as far off its path as the headed
     /// sessions' observers do: over its [`seeds`] the median distance at the one lag (the analyzers'
     /// `pos_p50_cm`) stands within the agreement's 0.6 cm (or a fifth, whichever is more) of
-    /// theirs. Started on a point of the position grid, the player was sent exactly across its way,
-    /// and the median came to 3.6 cm.
+    /// theirs. It takes a start midway between two points of the position grid: on a point, the
+    /// player is sent exactly across its way.
     #[test]
     fn the_rig_on_clean_draws_the_player_as_far_off_as_the_local_sessions_do() {
         let clean = link_cases::find("clean").unwrap();
@@ -1066,9 +1071,8 @@ mod tests {
     }
 
     /// The rig lags as the headed sessions on a local server do, within the agreement's 17 ms, on
-    /// `clean` and on `n3`, with no path to a server on either side and no shift of its own. On
-    /// exact frames its sender sent ten states a second where a live client sends about 9.3, and
-    /// it stood short on `n3`.
+    /// `clean` and on `n3`, with no path to a server on either side and no shift of its own. It
+    /// takes the sender's own frame clock, which sends about 9.3 states a second, not ten.
     #[test]
     fn the_rig_lags_as_the_local_sessions_do() {
         for name in ["clean", "n3"] {
