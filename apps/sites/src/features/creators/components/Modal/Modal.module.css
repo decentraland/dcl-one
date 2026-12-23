@@ -181,6 +181,6 @@
 }
 
 /* An acceptance checkbox takes the free space above the actions, so the footer sits right under it. */
-.dialog [data-testid="checkbox-label"] ~ .footer {
+.dialog [data-checkbox-row] ~ .footer {
   margin-top: 0;
 }
