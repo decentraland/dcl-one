@@ -236,10 +236,12 @@ pub(crate) fn settle_stale_audio_source_writes(
     }
 }
 
-/// A scene that removes its AudioSource is told the clip is gone (`MS_NONE`), and what the
-/// engine kept to report that clip goes with it, so an AudioSource added to the entity later is
-/// reported from the start. A scene that deletes the entity is told nothing: it has dropped
-/// the entity's components, and an event for it would stay in its store.
+/// A scene that removes its AudioSource is told the clip is gone (`MS_NONE`), and its sound
+/// stops: the emitter goes with the AudioSource, and each backend stops the play of an entity
+/// that has no emitter left. What the engine kept to report the clip goes too, so an AudioSource
+/// added to the entity later is reported, and played, from the start. A scene that deletes the
+/// entity is told nothing: it has dropped the entity's components, and an event for it would
+/// stay in its store.
 pub(crate) fn forget_removed_audio_source(
     trigger: Trigger<OnRemove, AudioSource>,
     mut commands: Commands,
@@ -248,9 +250,14 @@ pub(crate) fn forget_removed_audio_source(
     timestamp: Res<MonotonicTimestamp<PbAudioEvent>>,
 ) {
     let ent = trigger.target();
-    commands
-        .entity(ent)
-        .try_remove::<(LastPropagatedAudioState, ActiveClip, ReportedFinish)>();
+    commands.entity(ent).try_remove::<(
+        LastPropagatedAudioState,
+        ActiveClip,
+        ReportedFinish,
+        AudioEmitter,
+        Playing,
+        RetryEmitter,
+    )>();
     let Ok((container, last)) = sources.get(ent) else {
         return;
     };
@@ -837,9 +844,18 @@ mod tests {
         let clip = h.app.world().entity(h.clip);
         assert!(!clip.contains::<LastPropagatedAudioState>());
         assert!(!clip.contains::<ActiveClip>());
+        // nothing is left for a backend to keep sounding
+        assert!(!clip.contains::<AudioEmitter>(), "the sound goes on");
+        assert!(!clip.contains::<Playing>());
 
-        // added again: its play is asked for anew, with no state left to compare with
+        // added again, with the emitter its scene's write gives it: its play is asked for
+        // anew, with no state left to compare with
+        let emitter = AudioEmitter {
+            handle: loaded_clip(&mut h.app),
+            ..Default::default()
+        };
         h.scene_sets(source(true, false));
+        h.app.world_mut().entity_mut(h.clip).insert(emitter);
         h.update();
         let (events, _) = h.take();
         assert_eq!(events.len(), 1, "{events:?}");

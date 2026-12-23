@@ -249,7 +249,7 @@ fn map_scene_audio_sources(
         (
             Entity,
             &SceneEntity,
-            Ref<AudioSource>,
+            &AudioSource,
             Option<&mut AudioEmitter>,
         ),
         Changed<AudioSource>,
@@ -299,10 +299,9 @@ fn map_scene_audio_sources(
             );
         }
         emitter.seek = asks_to_seek(same_clip.as_deref(), &emitter);
-        // an AudioSource added again after its removal asks for its play, whatever the emitter
-        // its entity kept says
-        emitter.continues =
-            !audio_source.is_added() && continues_play(same_clip.as_deref(), &emitter);
+        // an AudioSource added again after its removal finds no emitter (its removal took it), so
+        // it asks for its play
+        emitter.continues = continues_play(same_clip.as_deref(), &emitter);
 
         debug!("emitter: {emitter:?}");
 
