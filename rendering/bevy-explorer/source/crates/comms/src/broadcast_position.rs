@@ -742,6 +742,19 @@ pub(crate) mod tests {
         })
     }
 
+    /// The frames of the landing and of the jump after it in `sent`.
+    fn landing_and_jump(sent: &[(i32, rfc4::Movement)]) -> (i32, i32) {
+        let landing = sent.iter().position(|(_, sent)| sent.is_grounded);
+        let landing = landing.expect("the landing goes out");
+        assert_eq!(sent[landing].1.jump_count, 0);
+        let (jump, jumping) = sent[landing..]
+            .iter()
+            .find(|(_, sent)| sent.jump_count > 0)
+            .expect("the jump goes out");
+        assert!(jumping.is_jumping && !jumping.is_grounded);
+        (sent[landing].0, *jump)
+    }
+
     /// A press just before the landing jumps on it, with no landing clip in between. Receivers
     /// start a jump when the count rises, and the server passes on one state in 50 ms: the
     /// landing goes out before the jump, for that long.
@@ -760,19 +773,38 @@ pub(crate) mod tests {
                 });
                 let case = format!("{scene_hash} at {fps}");
                 assert!(sent.iter().any(|(k, sent)| *k < 0 && sent.jump_count == 1));
-                let landing = sent.iter().position(|(_, sent)| sent.is_grounded);
-                let landing = landing.expect("the landing goes out");
-                assert_eq!(sent[landing].0, 2, "{case}");
-                assert_eq!(sent[landing].1.jump_count, 0, "{case}");
-                let (jump, jumping) = sent[landing..]
-                    .iter()
-                    .find(|(_, sent)| sent.jump_count > 0)
-                    .expect("the jump goes out");
-                assert!(jumping.is_jumping && !jumping.is_grounded, "{case}");
+                let (landing, jump) = landing_and_jump(&sent);
+                assert_eq!(landing, 2, "{case}");
                 let after = f64::from(jump - 2) / f64::from(fps);
                 assert!((0.0499..0.09).contains(&after), "{case}: {after}");
             }
         }
+    }
+
+    /// Abrupt changes of speed just before the touchdown spend the sends that may follow one
+    /// another at once. The landing and the jump then each wait for a new one, in that order.
+    #[test]
+    fn a_landing_and_its_jump_wait_for_a_spent_send_budget() {
+        let mut longest_wait = 0;
+        // the touchdown in every frame of a regular send's spacing
+        for touchdown in 0..6 {
+            let sent = sent_over(60, "bafyscene", |frame| match frame - touchdown {
+                before @ ..0 => {
+                    let slowed = before >= -4 && before % 2 == 0;
+                    let speed = if slowed { -5.0 } else { -12.0 };
+                    (0.2 * -before as f32, speed, "Long_Fall_Loop")
+                }
+                0 | 1 => (0.0, 0.0, "Long_Fall_Loop"),
+                after => (8.9 / 60.0 * (after - 1) as f32, 8.9, "Jump_Start"),
+            });
+            let (landing, jump) = landing_and_jump(&sent);
+            let due = touchdown + 2;
+            assert!(jump - landing >= 3, "{due}: {landing}, {jump}");
+            // 0.2 s
+            assert!(jump - due <= 12, "{due}: {landing}, {jump}");
+            longest_wait = longest_wait.max(landing - due);
+        }
+        assert!(longest_wait > 0, "the budget was never spent");
     }
 
     /// An air jump off a steep face, and a glider that opens over an edge, end the held fall in

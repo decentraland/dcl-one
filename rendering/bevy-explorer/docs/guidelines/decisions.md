@@ -2075,7 +2075,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     mixing the two clips.
   - The Pulse server sends the slide blend only at its nearest tier, within 30 m by default. A
     slide that starts farther away shows as a fall. One that starts nearer and ends farther away
-    shows until the player lands, since its end is not sent.
+    shows until the player lands, since its end is not sent. The landing ends it at every distance:
+    a unity-explorer player who gets stuck in mid-slide is sent on the ground, and the rest of
+    that slide shows as a fall.
   - unity-explorer reads no sliding state from Pulse and resets a remote player's slide blend
     without one, so it shows a slide sent to it as a fall.
   - The long jump is sent for a counted jump that rises faster than 9 m/s, unity-explorer's
@@ -2089,8 +2091,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     after it would not start the hard landing. A jump pressed just before the landing leaves that
     clip without a landing clip. The landing then goes out first, with a jump count of 0, for one
     50 ms tick of the Pulse server, since both clients start a jump when the count rises. The jump
-    shows that much late, and players the server updates less often than every tick can still miss
-    the landing between.
+    shows at least that much late, and up to about 0.2 s late when the sender has just spent its
+    burst of sends (`MovementPacer`). Players the server updates less often than every tick can
+    still miss the landing between.
   - The clips come from the startup portable that has all four, whichever scene moves the player,
     so that remote players keep them where a scene moves the player with its own clips. Only one
     startup portable may carry them.

@@ -78,9 +78,8 @@ pub enum Change {
 impl Change {
     /// The kind of change since the last send. `motion_changed` is whether the clip changed, a stun
     /// started or ended, a held fall landed or the jump count rose. `velocity_change` is the length
-    /// of the difference
-    /// between the velocity now and the velocity last sent, in m/s; `moved` is whether anything the
-    /// regular slot carries changed.
+    /// of the difference between the velocity now and the velocity last sent, in m/s; `moved` is
+    /// whether anything the regular slot carries changed.
     pub fn since_last_send(motion_changed: bool, velocity_change: f32, moved: bool) -> Self {
         if motion_changed || velocity_change > EDGE_VELOCITY_CHANGE {
             Change::Edge
