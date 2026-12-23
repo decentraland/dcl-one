@@ -386,10 +386,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     still the scene's refusal, with its toast. The call mic is unaffected. The choice is the
     engine's `Hear Nearby Voice` audio setting, saved with the rest and also listed in Settings;
     the popover switch writes it. Don't keep a copy in the HUD or mute by zeroing Voice Volume.
-    While it is off, nearby speakers' tracks are unsubscribed and neither their nametags nor the
-    HUD's member lists show them speaking; turning it on subscribes them again without a rejoin. A call's tracks and badges
-    stay. unity-explorer frees its nearby audio sources but leaves the tracks subscribed;
-    unsubscribing here also stops the download.
+    While it is off, nearby speakers' tracks are unsubscribed and their nametags show no voice
+    badge; turning it on subscribes them again without a rejoin. LiveKit reports only the
+    speakers a client is subscribed to, so the HUD's speaking mark follows from the voice stream
+    without a rule of its own. A call's tracks and badges stay. unity-explorer frees its nearby
+    audio sources but leaves the tracks subscribed; unsubscribing here also stops the download.
   - A nearby voice fades on its own curve, not the scene-sound rolloff: full volume to 3 m, half
     at 8 m, silent from 16 m (`Rolloff::NearbyVoice`). Its distance is the speaker's from the
     listening player and its side is read in the camera's frame. Don't measure from the camera:

@@ -13,7 +13,7 @@ vi.mock('../../bridge-scene/src/system-helpers', () => ({
 }))
 vi.mock('../../bridge-scene/src/bevy-api', () => ({ BevyApi: { getVoiceStream: vi.fn() } }))
 
-const { isSpeaking, isSpeakingInCall, registerVoice, setNearbyHearingOff, setNearbyVoiceBlocked } = await import('../../bridge-scene/src/domains/voice')
+const { isSpeaking, isSpeakingInCall, registerVoice, setNearbyVoiceBlocked } = await import('../../bridge-scene/src/domains/voice')
 
 const NEARBY = '0x00000000000000000000000000000000000000aa'
 const CALLER = '0x00000000000000000000000000000000000000bb'
@@ -96,43 +96,6 @@ describe('speaking while the scene blocks nearby voice', () => {
     setNearbyVoiceBlocked(false)
     expect(isSpeaking(NEARBY)).toBe(false)
     expect(sent).toHaveLength(1)
-  })
-})
-
-describe('speaking while Hear others is off', () => {
-  beforeEach(async () => {
-    setNearbyVoiceBlocked(false)
-    setNearbyHearingOff(false)
-    await stream.open()
-    sent.length = 0
-  })
-
-  it('hides nearby speakers while hearing is off, keeps a call speaker, and shows them again once on', () => {
-    say(NEARBY, 'Nearby', true)
-    say(CALLER, 'voice-chat', true)
-    sent.length = 0
-    setNearbyHearingOff(true)
-    expect(isSpeaking(NEARBY)).toBe(false)
-    expect(isSpeaking(CALLER)).toBe(true)
-    expect(sent).toEqual([{ kind: 'voiceActivity', address: NEARBY, active: false }])
-    setNearbyHearingOff(false)
-    expect(isSpeaking(NEARBY)).toBe(true)
-    expect(sent.slice(1)).toEqual([{ kind: 'voiceActivity', address: NEARBY, active: true }])
-  })
-
-  it('keeps nearby speakers hidden until both the scene and the player allow nearby voice', () => {
-    say(NEARBY, 'Nearby', true)
-    setNearbyHearingOff(true)
-    setNearbyVoiceBlocked(true)
-    setNearbyHearingOff(false)
-    expect(isSpeaking(NEARBY)).toBe(false)
-    setNearbyVoiceBlocked(false)
-    expect(isSpeaking(NEARBY)).toBe(true)
-    expect(sent).toEqual([
-      { kind: 'voiceActivity', address: NEARBY, active: true },
-      { kind: 'voiceActivity', address: NEARBY, active: false },
-      { kind: 'voiceActivity', address: NEARBY, active: true }
-    ])
   })
 })
 

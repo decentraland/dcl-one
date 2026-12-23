@@ -10,27 +10,12 @@ const CALL_CHANNEL = 'voice-chat'
 
 const nearby = new Set<string>()
 const call = new Set<string>()
-let sceneBlocked = false
-let hearingOff = false
+let nearbyBlocked = false
 let send: Ctx['send'] | undefined
 
-function nearbyOff(): boolean {
-  return sceneBlocked || hearingOff
-}
-
-/** The rule the engine's nametag badge follows too: a call speaker always shows, a nearby one unless nearby voice is off, by the scene or by the player's Hear others. */
+/** The rule the engine's nametag badge follows too: a call speaker always shows, a nearby one unless the scene blocks nearby voice. */
 function shown(address: string): boolean {
-  return call.has(address) || (!nearbyOff() && nearby.has(address))
-}
-
-function setNearbyOff(change: () => void): void {
-  const was = nearbyOff()
-  change()
-  const off = nearbyOff()
-  if (off === was) return
-  for (const address of nearby) {
-    if (!call.has(address)) send?.({ kind: 'voiceActivity', address, active: !off })
-  }
+  return call.has(address) || (!nearbyBlocked && nearby.has(address))
 }
 
 export function isSpeaking(address: string): boolean {
@@ -39,16 +24,11 @@ export function isSpeaking(address: string): boolean {
 
 /** Nearby speakers stop showing as speaking while the scene blocks nearby voice, and show again after. */
 export function setNearbyVoiceBlocked(blocked: boolean): void {
-  setNearbyOff(() => {
-    sceneBlocked = blocked
-  })
-}
-
-/** Nearby speakers stop showing as speaking while the player's Hear others is off, and show again after. */
-export function setNearbyHearingOff(off: boolean): void {
-  setNearbyOff(() => {
-    hearingOff = off
-  })
+  if (blocked === nearbyBlocked) return
+  nearbyBlocked = blocked
+  for (const address of nearby) {
+    if (!call.has(address)) send?.({ kind: 'voiceActivity', address, active: !blocked })
+  }
 }
 
 export function isSpeakingInCall(address: string): boolean {

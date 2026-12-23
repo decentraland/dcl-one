@@ -12,17 +12,8 @@ import type { Setting } from '@explorer-core/engine/protocol'
 import { relay } from '../system-helpers'
 import type { Ctx } from '../bridge'
 import { PRESET_NAMES, currentPreset, presetTargets } from './graphicsPresets'
-import { setNearbyHearingOff } from './voice'
 
 const PRESET_SETTING = 'Graphics Preset'
-// the engine's `Hear Nearby Voice` setting: Off (0) is nearby voice off by the player's choice
-const HEAR_SETTING = 'Hear Nearby Voice'
-
-/** Sends the list to the page and tells the voice rule whether the player hears nearby voice. */
-function publish(ctx: Ctx, settings: Setting[]): void {
-  setNearbyHearingOff(settings.find((s) => s.name === HEAR_SETTING)?.value === 0)
-  ctx.send({ kind: 'settings', settings: withPreset(settings) })
-}
 
 function withPreset(settings: Setting[]): Setting[] {
   const preset: Setting = {
@@ -48,7 +39,7 @@ export function registerSettings(ctx: Ctx): void {
   const pushSettings = (): void => {
     BevyApi.getSettings()
       .then((settings) => {
-        publish(ctx, settings)
+        ctx.send({ kind: 'settings', settings: withPreset(settings) })
       })
       .catch((e: unknown) => {
         console.error('[settings] getSettings failed', e)
@@ -83,6 +74,6 @@ export function registerSettings(ctx: Ctx): void {
   const open = BevyApi.getSettingsStream
   if (open == null) return
   relay('settings', open, (settings) => {
-    publish(ctx, settings)
+    ctx.send({ kind: 'settings', settings: withPreset(settings) })
   })
 }
