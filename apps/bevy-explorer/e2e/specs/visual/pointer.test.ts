@@ -76,8 +76,6 @@ scenario(
     const report = await explorer.clickEntity(near, { bounds: true })
     t.diagnostic(JSON.stringify(report))
     assert.equal(report.diagnosis, null)
-    // a click that landed carries no warning (the field is absent on a client that predates it)
-    assert.equal(report.warning ?? null, null)
     const down = report.events.find((e) => e.event === 'PetDown')
     const up = report.events.find((e) => e.event === 'PetUp')
     assert.ok(down && up && up.tick > down.tick, `expected a PetDown then a PetUp on a later tick: ${JSON.stringify(report.events)}`)
@@ -99,8 +97,6 @@ scenario(
     t.diagnostic(JSON.stringify(report))
     assert.match(report.diagnosis ?? '', /^blocked by entity \d+$/)
     assert.deepEqual(report.events, [])
-    // nothing was pressed, so there is nothing to warn about
-    assert.equal(report.warning ?? null, null)
   },
   { session: SESSION, timeoutMs: SCENARIO_TIMEOUT_MS }
 )
