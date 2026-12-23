@@ -51,6 +51,11 @@ SCENE_RUNTIME_INPUTS = tuple(path for path in _artifact.SCENE_RUNTIME
 # What the Pulse server sends an observer, recorded by catalyst-comms' tests: the self replica's model
 # server is held to the same bytes (crates/avatar/src/self_replica/server.rs).
 MODEL_CONFORMANCE = 'services/catalyst/comms/src/pulse/server/tests/model_conformance.json'
+# The movement scene's sources whose constants the avatar crate's tests hold the replication rig to
+# (crates/avatar/src/replication_sim/source.rs and walker.rs).
+RIG_SCENE_READS = tuple('rendering/bevy-explorer/source/movement-scene/src/' + name
+                        for name in ('animation-parameters.ts', 'character-animator.ts', 'constants.ts', 'settings.ts',
+                                     'vertical.ts'))
 INPUTS = ('rendering/bevy-explorer/source', PATCHES + '/bevy', 'rendering/bevy-explorer/vendor', 'library/vendor/rusty_enet', 'library/vendor/basisu', 'library/dcl-satellite-tiles', 'tooling/dev-regressions*', 'library/protocol/proto', 'apps/bevy-explorer',
           SCENE_RUNTIME, *SCENE_RUNTIME_INPUTS,
           _artifact.COMMERCE_WIRE, _artifact.TRUSTED_REALM_CASES, MODEL_CONFORMANCE, 'infra/gateway', *GATEWAY_HUD_INPUTS, *TOOLS_INPUTS,
@@ -438,6 +443,9 @@ def select(base, head):
             # These are runtime web assets, not inputs to Cargo's native tests
             # or headless engine. The web producer builds/tests the HUD and bridge.
             affected = ('web',)
+        elif path in RIG_SCENE_READS:
+            # The web app exports the scene, and the avatar crate's tests read these files.
+            affected = ('test', 'web')
         elif path.startswith(SOURCE + 'movement-scene/') or path == SOURCE + 'scripts/scene-export.mjs':
             # The web app exports the movement scene beside the engine, which compiles none of it,
             # with the script that exports the bridge scene; the scene's own checks are the

@@ -12,8 +12,11 @@
 //! Where it differs from a live client:
 //! - the scene answers every frame, in that frame; a live scene misses some, and the engine then
 //!   applies its last answer again, so a climb or a landing can run a frame long;
-//! - the platforms' scene ticks every frame, so the carry a sender adds to its velocity is that of
-//!   the last frame;
+//! - the platforms' scene ticks every frame, for exactly the frame's length, so the carry a sender
+//!   adds to its velocity is the platform's own velocity; a live scene's ticks are uneven while its
+//!   platforms follow the wall clock, so the carry of a tick can be off that velocity;
+//! - in the air the player's own speed changes at the ground's acceleration, not at the scene's
+//!   lower one with its drag;
 //! - there are no jumps, no slide down a face too steep to stand on and no landing stun: no case of
 //!   the environment has one;
 //! - the start-up, the facing's turn and the clips are the rig's own for every key script
@@ -29,7 +32,7 @@ use bevy::{
     prelude::*,
 };
 use common::{
-    dynamics::{PLAYER_COLLIDER_OVERLAP, PLAYER_COLLIDER_RADIUS as R},
+    dynamics::{MAX_GROUND_INCLINE, PLAYER_COLLIDER_OVERLAP, PLAYER_COLLIDER_RADIUS as R},
     structs::{
         AppConfig, AvatarDynamicState, EngineMovementControl, GroundCarry, PlayerTeleported,
         PrimaryPlayerRes, PrimaryUser,
@@ -45,16 +48,16 @@ use scene_runner::{
 };
 use user_input::avatar_movement::{
     init_player_step, player_step, ActivePlayerComponent, AvatarMovement, FromConfig,
-    GroundCollider,
+    GroundCollider, MAX_SCENE_SPEED,
 };
 
-use super::scenery::{self, Placed};
+use super::{
+    scenery::{self, Placed},
+    source::GRAVITY,
+};
 
 // the movement scene's constants (`movement-scene/src/constants.ts`, `vertical.ts`)
-const GRAVITY: f32 = 10.0;
-const MAX_SPEED: f32 = 50.0;
 const GROUNDED_HEIGHT: f32 = 0.05;
-const GROUNDED_ANGLE: f32 = 46.5;
 const SLOPE_SPEED_FACTOR: f32 = 0.35;
 const SLOPE_SPEED_MAX_ANGLE: f32 = 55.0;
 const MAX_STEP_HEIGHT: f32 = 0.45;
@@ -73,7 +76,7 @@ const SNAP_MIN: f32 = 1e-3;
 
 /// The least height of a walkable face's unit normal.
 fn walkable_y() -> f32 {
-    GROUNDED_ANGLE.to_radians().cos()
+    MAX_GROUND_INCLINE.cos()
 }
 
 /// The tangent of a face's angle, by the height of its unit normal.
@@ -338,13 +341,13 @@ impl Walker {
         let ahead = capsule(pos, facing, FWD_CAST_LENGTH);
         let mut ray = |from: Vec3, reach: f32| {
             colliders
-                .cast_ray_nearest(from, Vec3::NEG_Y, reach, mask, false, false, None)
+                .cast_ray_nearest(from, Vec3::NEG_Y, reach, mask, true, false, None)
                 .map(|hit| (hit.toi, hit.normal))
         };
         let below = ray(centre, R + GROUND_CAST_RANGE);
         let tread = ray(
             pos + Vec3::Y * LANDING_CAST_HEIGHT + facing * (R + LANDING_CAST_INSET + tread_from),
-            LANDING_CAST_HEIGHT + FWD_CAST_LENGTH * GROUNDED_ANGLE.to_radians().tan(),
+            LANDING_CAST_HEIGHT + FWD_CAST_LENGTH * MAX_GROUND_INCLINE.tan(),
         );
         Casts {
             capsule: down,
@@ -492,7 +495,7 @@ impl Walker {
             return;
         }
         let out = self.asked.xz().dot(casts.normal.xz()) / h;
-        if out > 0.0 && R * h + out * dt > R * GROUNDED_ANGLE.to_radians().sin() {
+        if out > 0.0 && R * h + out * dt > R * MAX_GROUND_INCLINE.sin() {
             self.grounded = false;
         }
     }
@@ -530,10 +533,13 @@ impl Walker {
         let casts = self.casts.take().expect("a frame senses before it moves");
         let mut ask = self.cut(&casts, velocity, dt);
         let across = ask.xz().length();
+        // the scene's clips follow the fall before the cut that ends it
+        let mut uncut = None;
         if !self.grounded {
             let was = self.fall;
-            self.fall = (was - GRAVITY * dt).max(-MAX_SPEED);
+            self.fall = (was - GRAVITY * dt).max(-MAX_SCENE_SPEED);
             ask.y = (was + self.fall) / 2.0;
+            uncut = Some(ask.y);
             // the fall ends on the ground it reaches within the frame, wherever the move takes it
             if let Some(hit) = casts.capsule.filter(|hit| hit.normal.y >= walkable_y()) {
                 let follow = -(hit.normal.x * ask.x + hit.normal.z * ask.z) / hit.normal.y;
@@ -551,7 +557,7 @@ impl Walker {
                 ask.y -= self.snap / dt;
             }
         }
-        ask.y = ask.y.clamp(-MAX_SPEED, MAX_SPEED);
+        ask.y = ask.y.clamp(-MAX_SCENE_SPEED, MAX_SCENE_SPEED);
         if ask.length() < 0.01 {
             ask = Vec3::ZERO;
         }
@@ -571,7 +577,7 @@ impl Walker {
             .map_or(f32::INFINITY, |(_, normal)| slope_of(normal));
         self.asked = ask;
         self.before = self.pos;
-        let (falling, asked) = (ask.y, across);
+        let (falling, asked) = (uncut.unwrap_or(ask.y), across);
         self.run(ask, yaw, t, dt, asked, falling)
     }
 
@@ -656,9 +662,9 @@ mod tests {
             number.parse().unwrap_or_else(|e| panic!("{name}: {e}"))
         };
         for (name, value) in [
-            ("MAX_SPEED", MAX_SPEED),
+            ("MAX_SPEED", MAX_SCENE_SPEED),
             ("GROUNDED_HEIGHT", GROUNDED_HEIGHT),
-            ("GROUNDED_ANGLE", GROUNDED_ANGLE),
+            ("GROUNDED_ANGLE", MAX_GROUND_INCLINE.to_degrees()),
             ("SLOPE_SPEED_FACTOR", SLOPE_SPEED_FACTOR),
             ("SLOPE_SPEED_MAX_ANGLE", SLOPE_SPEED_MAX_ANGLE),
             ("MAX_STEP_HEIGHT", MAX_STEP_HEIGHT),

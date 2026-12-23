@@ -254,6 +254,16 @@ pub(super) fn scenario(
         }
         None => case.script.as_str(),
     };
+    let on_scenery = link_cases::spec()
+        .cases
+        .iter()
+        .any(|c| c._start.is_some() && c.script == script);
+    if script != case.script && (case._start.is_some() || on_scenery) {
+        return Err(format!(
+            "`{script}` in place of `{}`: a case of the scenery plays its own script, and only it",
+            case.script
+        ));
+    }
     if case._real_realm {
         return Err("it runs on a deployed realm's own server and network".into());
     }
@@ -651,11 +661,8 @@ mod tests {
         let (from, to) = (at("ride", 1.0), at("ride", 4.0));
         let turned = turning.frames[to].yaw - turning.frames[from].yaw;
         let turned = turned.to_degrees().rem_euclid(360.0);
-        // a quarter turn in 3 s, whichever way
-        assert!(
-            (turned - 90.0).abs() < 2.0 || (turned - 270.0).abs() < 2.0,
-            "{turned} degrees"
-        );
+        // a quarter turn in 3 s, clockwise from above
+        assert!((turned - 270.0).abs() < 2.0, "{turned} degrees");
         assert!(turning.frames[from..to].iter().all(|f| f.ground.is_some()));
         assert!(turning.frames.last().unwrap().ground.is_none());
     }
@@ -742,6 +749,20 @@ mod tests {
         let through = farthest(CurrentReceiver::new(SOURCE_WALLET));
         assert!(swept <= face + 0.05, "{swept} past the wall at {face}");
         assert!(through > face + 0.3, "{through}: the hole draws no run-on");
+    }
+
+    /// A case on the scenery is not played with another's script, nor its script by a case on flat
+    /// ground: either would be recorded under the name of a case it is not.
+    #[test]
+    fn the_scripts_of_the_scenery_stay_with_their_cases() {
+        for (case, script) in [
+            ("ledge", GENESIS),
+            ("ledge", "s62"),
+            ("clean", "platform-ride"),
+        ] {
+            let refused = scenario(link_cases::find(case).unwrap(), Some(script), local());
+            assert!(refused.is_err(), "`{case}` with `{script}`");
+        }
     }
 
     fn spec_run_of(case: &'static Case, seed: u64) -> (Scenario, Net, Recording, Vec<String>) {

@@ -1141,7 +1141,9 @@ fn on_scenery(name: &str) -> Scenario {
 
 /// Cells of the environment's cases, each under a network of the rig's. The observer's client has
 /// the scenery too, so its run-ons past the newest state go through the colliders by the client's
-/// own sweep.
+/// own sweep. The perception measures of take-offs also count a climb that starts at once, on a step,
+/// a slope or a ridge. `bumps_scenery_n1` rests 0.83 cm off on Linux and 1.01 on Windows, and lists the
+/// middle.
 macro_rules! scenery_cells {
     ($($name:ident: $case:literal, $net:expr => [$($miss:ident($worst:expr)),*];)*) => {
         /// The cases the cells below play.
@@ -1178,7 +1180,7 @@ scenery_cells! {
     slopes_scenery_clean: "slopes", Net::N0 => [Latency(170.0), Peak(5.07), VelocityJumps(1.29), DvSmooth(0.544), DvEvents(2.27), DvStrictRate(3.15), DvSeenRate(1.37), PerceivedDv(1.26), TakeOffLag(72.0), GhostMove(3.0), RestDrift(1.84), TempoHigh(1.06)];
     slopes_scenery_n1: "slopes", Net::N1 => [Latency(160.0), VelocityJumps(1.00), DvSmooth(0.555), DvEvents(1.75), DvStrictRate(3.20), DvSeenRate(1.57), PerceivedDv(1.16), TakeOffLag(72.0), GhostMove(3.0), RestDrift(1.75), TempoHigh(1.06)];
     bumps_scenery_clean: "bumps", Net::N0 => [Latency(155.0), Peak(6.45), VelocityJumps(1.44), ClipOffset(100.0), DvEvents(1.89), DvStrictRate(1.42), PerceivedDv(1.14), TakeOffLag(15.0), GravityLow(-0.765), GhostMove(1.0), RestDrift(0.845), TempoHigh(1.07)];
-    bumps_scenery_n1: "bumps", Net::N1 => [Latency(150.0), Peak(5.77), VelocityJumps(1.43), ClipOffset(100.0), DvEvents(1.88), DvStrictRate(0.937), PerceivedDv(1.17), StopBack(0.978), TakeOffLag(15.0), GravityLow(-0.782), GhostMove(2.0), RestDrift(1.01), TempoHigh(1.06)];
+    bumps_scenery_n1: "bumps", Net::N1 => [Latency(150.0), Peak(5.77), VelocityJumps(1.43), ClipOffset(100.0), DvEvents(1.88), DvStrictRate(0.937), PerceivedDv(1.17), StopBack(0.978), TakeOffLag(15.0), GravityLow(-0.782), GhostMove(2.0), RestDrift(0.920), TempoHigh(1.06)];
     wall_scenery_clean: "wall", Net::N0 => [Latency(165.0), VelocityJumps(1.04), DvSmooth(0.496), DvEvents(1.55), DvStrictRate(4.74), DvSeenRate(0.789), PerceivedDv(0.996), Heading(0.935), TempoHigh(1.07)];
     wall_scenery_n1: "wall", Net::N1 => [Latency(170.0), VelocityJumps(1.28), DvSmooth(0.460), DvEvents(1.62), DvStrictRate(3.85), DvSeenRate(1.56), PerceivedDv(1.26), Heading(0.943), TurnLag(30.4), TempoHigh(1.08)];
 }

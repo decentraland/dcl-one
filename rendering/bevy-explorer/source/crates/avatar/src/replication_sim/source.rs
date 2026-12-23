@@ -48,7 +48,7 @@ const TRANS_LOCOMOTION: f32 = 0.1;
 const TRANS_WALK_STOP: f32 = 0.2;
 /// The jump's slowdown on its way up and the fall's gravity, m/s².
 const JUMP_RISE_DECEL: f32 = 40.0;
-const GRAVITY: f32 = 10.0;
+pub(super) const GRAVITY: f32 = 10.0;
 const JUMP_HEIGHT: f32 = 1.0;
 const DOUBLE_JUMP_HEIGHT: f32 = 2.0;
 /// How long the air jump's clip plays.

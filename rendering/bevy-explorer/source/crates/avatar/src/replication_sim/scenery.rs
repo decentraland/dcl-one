@@ -9,7 +9,11 @@
 use std::sync::LazyLock;
 
 use bevy::{diagnostic::FrameCount, prelude::*};
-use dcl_component::{proto_components::sdk::components::ColliderLayer, SceneEntityId};
+use dcl_component::{
+    proto_components::sdk::components::ColliderLayer,
+    transform_and_parent::{DclQuat, DclTranslation},
+    SceneEntityId,
+};
 use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
 use scene_runner::{
     update_world::mesh_collider::{
@@ -80,12 +84,12 @@ static TRACK: LazyLock<Geometry> =
 
 /// A place of the spec (`z` north) in the engine's world (`-z` north).
 pub(super) fn engine_place([x, y, z]: [f32; 3]) -> Vec3 {
-    Vec3::new(x, y, -z)
+    DclTranslation([x, y, z]).to_bevy_translation()
 }
 
 /// A rotation of the spec's world in the engine's.
-fn engine_turn([x, y, z, w]: [f32; 4]) -> Quat {
-    Quat::from_xyzw(-x, -y, z, w).normalize()
+fn engine_turn(turn: [f32; 4]) -> Quat {
+    DclQuat(turn).to_bevy_quat().normalize()
 }
 
 impl Platform {

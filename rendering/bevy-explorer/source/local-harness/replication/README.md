@@ -155,7 +155,10 @@ the same colliders by the client's own sweep. What asks for the player's velocit
 scene, which runs in a scene runtime; the rig stands in for its ground half
 (`crates/avatar/src/replication_sim/walker.rs`) with its constants, which a test compares. So a run of the
 rig differs from a live one where the scene misses a frame: a live player's climb or landing can then run a
-frame long. The rig's clock reads zero where every platform starts its round trip.
+frame long. The rig's platforms also carry the player at their exact velocity: a live scene's ticks are
+uneven, and the velocity a live sender adds for the platform with them. The rig's clock reads zero where every
+platform starts its round trip. CI does not run `--check`: run it when the scene changes. The rig's own
+`platform_ride` and `platform_walk` cells still play its scenarios on flat ground.
 `cargo test -p avatar --lib -- in_the_spec` fails when a network or a scenario of the rig is missing here.
 
 A play of a case against the reference `production` adds its `path_ms` to the sender's uplink, the
