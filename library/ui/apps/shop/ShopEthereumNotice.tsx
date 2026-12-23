@@ -74,7 +74,7 @@ const FOR_OFFERS: Partial<Record<ShopEthereumNoticeReason, { title: string; text
 /** The three that stop a transfer, in words that fit it: `name` is the token's. */
 const forTransfer = (name: string): Partial<Record<ShopEthereumNoticeReason, { title: string; text: string }>> => ({
   history: FOR_OFFERS.history,
-  waits: { title: 'Another transaction is on its way', text: 'You can send this one once it ends. Nothing was sent for this one.' },
+  waits: FOR_OFFERS.waits,
   'earlier-transfer': { title: `An earlier transfer of ${name} may still go through`, text: TEXT['earlier-transfer'] }
 })
 
