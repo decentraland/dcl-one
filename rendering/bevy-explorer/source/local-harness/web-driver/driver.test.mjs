@@ -604,6 +604,46 @@ describe('trace', { skip: noChrome }, () => {
   });
 });
 
+describe('liveObjects', { skip: noChrome }, () => {
+  const width = '(canvas) => canvas.width';
+  let server;
+  let driver;
+
+  beforeEach(async () => {
+    server = await serve({ isolated: true });
+    driver = await launch({ url: `${server.url}/?mode=protocol`, chrome });
+    await driver.ready({ timeout: 60_000 });
+    await driver.console('/fixture_workers');
+  });
+
+  afterEach(async () => {
+    await driver.close();
+    await server.close();
+  });
+
+  test('reads what the workers keep, nested ones too, and not what they dropped', { timeout: 120_000 }, async () => {
+    const { values, silent } = await driver.liveObjects({ OffscreenCanvas: width, NoSuchClass: width });
+    values.OffscreenCanvas.sort();
+    assert.deepEqual([values, silent], [{ OffscreenCanvas: [10, 20, 30], NoSuchClass: [] }, 1]);
+  });
+
+  test('reads the same again, and leaves the page answering', { timeout: 120_000 }, async () => {
+    await driver.liveObjects({ OffscreenCanvas: width });
+    assert.equal((await driver.liveObjects({ OffscreenCanvas: width })).values.OffscreenCanvas.length, 3);
+    assert.ok(await driver.console('/fixture_state'));
+  });
+
+  test('leaves out a worker that ends while it is read', { timeout: 120_000 }, async () => {
+    const ends = '(canvas) => { if (canvas.width === 30) close(); return canvas.width; }';
+    const { values } = await driver.liveObjects({ OffscreenCanvas: ends, NoSuchClass: width });
+    assert.deepEqual(values.OffscreenCanvas.filter((kept) => kept !== 30).sort(), [10, 20]);
+  });
+
+  test('fails when a reading does', { timeout: 120_000 }, async () => {
+    await assert.rejects(driver.liveObjects({ OffscreenCanvas: '(canvas) => canvas.no.such' }), /failed on a OffscreenCanvas: TypeError/);
+  });
+});
+
 describe('ready', { skip: noChrome }, () => {
   test('keeps its timeout while the page is too busy to answer', { timeout: 120_000 }, async () => {
     const server = await serve({ isolated: true });

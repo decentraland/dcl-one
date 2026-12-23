@@ -14,7 +14,12 @@ export function phaseLine({ name, durationMs, marks, error }: Phase): string {
   return `  ${name.padEnd(28)} ${seconds(durationMs).padStart(8)}${moments ? `   ${moments}` : ''}${error ? '   FAILED' : ''}`
 }
 
-const COLUMNS: { title: string; of(phase: Phase): string }[] = [
+interface Column {
+  title: string
+  of(phase: Phase): string
+}
+
+const COLUMNS: Column[] = [
   { title: 'phase', of: ({ name, error }) => (error ? `${name} (failed)` : name) },
   { title: 'time', of: ({ durationMs }) => seconds(durationMs) },
   { title: 'engine MiB', of: ({ readings }) => whole(readings?.engineMiB?.value) },
@@ -27,6 +32,17 @@ const COLUMNS: { title: string; of(phase: Phase): string }[] = [
   { title: 'downloaded', of: ({ readings }) => whole(readings?.filesDownloaded?.value) }
 ]
 
+/** Of a run that counted them. */
+const GPU_COLUMNS: Column[] = [
+  COLUMNS[0]!,
+  { title: 'buffers', of: ({ readings }) => whole(readings?.gpuBuffers?.value) },
+  { title: 'MiB', of: ({ readings }) => whole(readings?.gpuBufferMiB?.value) },
+  { title: 'textures', of: ({ readings }) => whole(readings?.gpuTextures?.value) },
+  { title: 'MiB', of: ({ readings }) => whole(readings?.gpuTextureMiB?.value) },
+  { title: 'bind groups', of: ({ readings }) => whole(readings?.gpuBindGroups?.value) },
+  { title: 'pipelines', of: ({ readings }) => whole(readings?.gpuPipelines?.value) }
+]
+
 /** Numbers end their column; the first one is text, and so is every one from `text` on. */
 export function table(rows: string[][], text = Infinity): string[] {
   const widths = rows[0]!.map((_, column) => Math.max(...rows.map((row) => row[column]!.length)))
@@ -34,8 +50,8 @@ export function table(rows: string[][], text = Infinity): string[] {
 }
 
 /** The titles, then a row for each phase. */
-export function phaseRows(phases: readonly Phase[]): string[][] {
-  return [COLUMNS.map(({ title }) => title), ...phases.map((phase) => COLUMNS.map(({ of }) => of(phase)))]
+export function phaseRows(phases: readonly Phase[], columns: readonly Column[] = COLUMNS): string[][] {
+  return [columns.map(({ title }) => title), ...phases.map((phase) => columns.map(({ of }) => of(phase)))]
 }
 
 export interface Visits {
@@ -69,6 +85,7 @@ export function growthLines(phases: readonly Phase[]): string[] {
 export function summary(record: RunRecord): string[] {
   const { phases, settings, load, invalid, notes } = record
   const lines = table(phaseRows(phases))
+  if (phases.some(({ readings }) => readings && 'gpuBuffers' in readings)) lines.push('', 'Held on the GPU as each phase ended:', ...table(phaseRows(phases, GPU_COLUMNS)))
   const grown = growthLines(phases)
   if (grown.length > 0) lines.push('', 'Memory from visit to visit:', ...grown)
   const sum = (key: string): number => phases.reduce((total, { readings }) => total + (readings?.[key]?.value ?? 0), 0)

@@ -11,7 +11,7 @@ import { JUMP_IN, PageMessages, type ScenarioClient } from './run-scenario.ts'
 import { serveWebApp, type StaticServer } from './serve.ts'
 import type { Slot } from './slot.ts'
 import { until } from './wait.ts'
-import { type BrowserProcess, type Display, type TraceRecording, WebConsole } from './web.ts'
+import { type BrowserProcess, type Display, type LiveObjects, type TraceRecording, WebConsole } from './web.ts'
 
 export const DCL_DEV = 'https://dcl.dev'
 /** The only `decentraland.org` hosts a run may reach. */
@@ -44,6 +44,7 @@ export interface DclDevClient extends ScenarioClient {
   processes(): Promise<BrowserProcess[]>
   display(): Promise<Display>
   trace(categories: readonly string[]): Promise<TraceRecording>
+  liveObjects<Class extends string>(reads: Record<Class, string>): Promise<LiveObjects<Class>>
   /** `text` without any credential, for a log or a file. */
   redact(text: string): string
 }
@@ -158,6 +159,7 @@ export async function openDclDev(options: DclDevOptions): Promise<DclDevClient> 
       processes: () => console_!.processes(),
       display: () => console_!.display(),
       trace: (categories) => console_!.trace(categories),
+      liveObjects: (reads) => console_!.liveObjects(reads),
       redact,
       close
     }

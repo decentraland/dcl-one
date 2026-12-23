@@ -38,6 +38,8 @@ const POLL_MS = 100;
 const PRESENT_TIMEOUT_MS = 5_000;
 /** How long after a frame went away the news of a crash may come. */
 const CRASH_NEWS_MS = 2_000;
+/** How long Chrome takes to name the workers that a worker started. */
+const NESTED_WORKERS_MS = 300;
 /** A frame's viewport, as JSON. */
 const VIEWPORT = 'JSON.stringify([window.innerWidth, window.innerHeight])';
 /** Resolves with true once the frame has run two animation frames. */
@@ -231,6 +233,12 @@ const debug = process.env.DCL_WEB_DRIVER_DEBUG
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Wait for every one of `promises`, then fail as the first that failed. */
+async function all(promises) {
+  const failed = (await Promise.allSettled(promises)).find(({ status }) => status === 'rejected');
+  if (failed) throw failed.reason;
+}
+
 // Whether two [width, height] pairs are equal.
 function sameSize(a, b) {
   return a[0] === b[0] && a[1] === b[1];
@@ -364,6 +372,10 @@ class Driver {
   #closing = null;
   #onMessage;
   #onTraceUsage = () => {};
+  // the workers the frames started, by target: detached once they run
+  #workers = new Set();
+  // the workers that a worker started, by its session, while liveObjects looks for them
+  #nested = new Map();
   /** Chrome's own name and version, once launched, e.g. `Chrome/156.0.8078.48`. */
   product = '';
 
@@ -494,6 +506,64 @@ class Driver {
     if (errorText) throw new Error(`could not open ${this.url}: ${errorText}`);
   }
 
+  /** Read every live object of some classes in the page's workers, nested ones too. `reads` gives, by
+   *  class, the source of the function that reads one, and `values` what they returned, by class.
+   *  Chrome collects each worker's garbage first. An object that was destroyed and is still referred
+   *  to is live. A worker that does not answer within `timeout`, as a thread that waits for work does
+   *  not, is counted in `silent`. */
+  async liveObjects(reads, { timeout = 3_000 } = {}) {
+    const values = Object.fromEntries(Object.keys(reads).map((type) => [type, []]));
+    let silent = 0;
+    const visit = async (targetId) => {
+      // a worker that ended can't be attached to
+      const attached = await this.#pipe.send('Target.attachToTarget', { targetId, flatten: true }).catch(() => {});
+      if (!attached) return void this.#workers.delete(targetId);
+      const { sessionId } = attached;
+      const nested = [];
+      this.#nested.set(sessionId, nested);
+      try {
+        // a blocked worker may answer neither this nor the count
+        const naming = this.#pipe.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
+        naming.catch(() => {});
+        await sleep(NESTED_WORKERS_MS);
+        const inside = nested.filter(({ targetInfo }) => targetInfo.type === 'worker').map(({ targetInfo }) => visit(targetInfo.targetId));
+        const counting = async () => {
+          const found = this.#liveObjectsIn(sessionId, reads);
+          found.catch(() => {});
+          const answer = await Promise.race([found, sleep(timeout)]);
+          if (!answer) silent++;
+          for (const [type, objects] of answer ?? []) values[type].push(...objects);
+        };
+        await all([...inside, counting()]);
+      } catch (error) {
+        // one that ended while it was read has nothing left to count
+        if (await this.#pipe.send('Target.getTargetInfo', { targetId }).catch(() => {})) throw error;
+      } finally {
+        this.#nested.delete(sessionId);
+        await this.#pipe.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+      }
+    };
+    await all([...this.#workers].map(visit));
+    return { values, silent };
+  }
+
+  async #liveObjectsIn(sessionId, reads) {
+    const send = (method, params) => this.#pipe.send(method, params, sessionId);
+    const found = [];
+    for (const [type, read] of Object.entries(reads)) {
+      const { result } = await send('Runtime.evaluate', { expression: `globalThis.${type}?.prototype` });
+      if (!result.objectId) continue;
+      const { objects } = await send('Runtime.queryObjects', { prototypeObjectId: result.objectId });
+      const functionDeclaration = `function () { return this.map(${read}); }`;
+      const answer = await send('Runtime.callFunctionOn', { objectId: objects.objectId, functionDeclaration, returnByValue: true });
+      if (answer.exceptionDetails) throw new Error(`${read} failed on a ${type}: ${answer.exceptionDetails.exception?.description}`);
+      found.push([type, answer.result.value]);
+      // the list itself would keep them alive
+      await send('Runtime.releaseObject', { objectId: objects.objectId });
+    }
+    return found;
+  }
+
   // What every frame target gets: its execution contexts tracked, the binding installed, the
   // frames it opens attached (and held until they are set up the same way).
   async #setUp(session) {
@@ -517,7 +587,8 @@ class Driver {
         break;
       case 'Target.attachedToTarget':
         // only the frames' sessions report what they attach; the page's own attach is explicit
-        if (sessionId) this.#attached(sessionId, params);
+        if (this.#nested.has(sessionId)) this.#nested.get(sessionId).push(params);
+        else if (sessionId) this.#attached(sessionId, params);
         break;
       case 'Target.detachedFromTarget':
         this.#sessions.delete(params.sessionId);
@@ -620,6 +691,7 @@ class Driver {
       // a target held at start runs only now, whether or not it was set up
       if (waitingForDebugger) await this.#send('Runtime.runIfWaitingForDebugger', {}, session).catch(() => {});
       if (!frames) {
+        if (session.type === 'worker') this.#workers.add(session.targetId);
         await this.#pipe.send('Target.detachFromTarget', { sessionId }).catch(() => {});
         this.#sessions.delete(sessionId);
       }

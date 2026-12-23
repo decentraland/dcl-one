@@ -23,6 +23,7 @@ import { comparedLines, comparePairs, type Launched, METRICS, pairLine, type Sid
 import { clientFindings, contentFinding, type Finding, findingLine, freeGiB, lobby, machineFindings } from './doctor.ts'
 import { explain, type Explained } from './explain.ts'
 import { namesFunctions, TraceMeasure } from './explain-run.ts'
+import { gpuObjectsProbe } from './gpu-objects.ts'
 import { PhaseMeasure } from './measure.ts'
 import { memoryProbes } from './probes.ts'
 import { engineDigest, loadPerCore, machine, makeRecord, readRecord, type RunRecord } from './record.ts'
@@ -51,6 +52,7 @@ const USAGE = `usage: pnpm run perf doctor [options]               can this comp
   --fresh               a new guest in an empty browser profile, instead of this machine's
   --headless            no window; the browser may then draw with a slower renderer
   --window <WxH>        the window's size, 1280x800 by default
+  --gpu-objects         run only: also count the buffers, textures and pipelines on the GPU
   --keep-trace          explain only: keep the browser's trace too; it may hold credentials
   --out <folder>        where to keep the results; report/perf/<scenario>/<time> by default.
                         For a report, the page's file; comparison.html in the first folder by default`
@@ -66,12 +68,14 @@ export interface ScenarioCommand extends ClientOptions {
   command: 'check' | 'run' | 'explain'
   file: string
   holdSeconds?: number
+  /** Count what the client holds on the GPU. */
+  gpuObjects: boolean
   keepTrace: boolean
   params: Record<string, string>
   out?: string
 }
 
-export interface CompareCommand extends Omit<ScenarioCommand, 'command' | 'app' | 'fresh' | 'keepTrace'> {
+export interface CompareCommand extends Omit<ScenarioCommand, 'command' | 'app' | 'fresh' | 'gpuObjects' | 'keepTrace'> {
   command: 'compare'
   builds: Record<Side, string>
   metric: string
@@ -90,7 +94,7 @@ const NAMED_BUILD = "the CI build of a pull request that changes the engine, or 
 const TAKES: Record<Command['command'], readonly string[]> = {
   doctor: ['app', 'fresh', 'headless', 'window'],
   check: ['app', 'param', 'fresh', 'headless', 'window', 'out'],
-  run: ['app', 'hold', 'param', 'fresh', 'headless', 'window', 'out'],
+  run: ['app', 'gpu-objects', 'hold', 'param', 'fresh', 'headless', 'window', 'out'],
   explain: ['app', 'hold', 'param', 'fresh', 'headless', 'window', 'out', 'keep-trace'],
   compare: ['base', 'change', 'metric', 'pairs', 'hold', 'param', 'headless', 'window', 'out'],
   report: ['out']
@@ -111,6 +115,7 @@ export function parseCommand(argv: string[]): Command {
         hold: { type: 'string' },
         param: { type: 'string', multiple: true },
         fresh: { type: 'boolean' },
+        'gpu-objects': { type: 'boolean' },
         headless: { type: 'boolean' },
         window: { type: 'string' },
         'keep-trace': { type: 'boolean' },
@@ -152,7 +157,7 @@ export function parseCommand(argv: string[]): Command {
     if (at < 1) throw new UsageError(`--param takes name=value, not "${given}"`)
     params[given.slice(0, at)] = given.slice(at + 1)
   }
-  if (command !== 'compare') return { command, file, holdSeconds, params, out: values.out, keepTrace: values['keep-trace'] ?? false, ...client }
+  if (command !== 'compare') return { command, file, holdSeconds, params, out: values.out, gpuObjects: values['gpu-objects'] ?? false, keepTrace: values['keep-trace'] ?? false, ...client }
   const { base, change, metric, pairs = '6' } = values
   if (!base || !change) throw new UsageError('compare takes two build folders: --base <folder> --change <folder>')
   if (!metric) throw new UsageError(`say what decides before you run it: --metric ${Object.keys(METRICS).join(' or --metric ')}`)
@@ -279,6 +284,9 @@ async function launch(options: ScenarioCommand & { slots?: Slots }, scenario: Sc
     const hold = options.command === 'check' ? 'skip' : (options.holdSeconds ?? 'scenario')
     const { gpu, ...view } = await client.display()
     const notes = new Set<string>()
+    const note = (problem: string): void => void notes.add(problem)
+    // last: the garbage it has the browser collect must not count in the other readings of its phase
+    const probes = [...memoryProbes(client, note), ...(options.gpuObjects ? [gpuObjectsProbe(client, note)] : [])]
     const traceFile = explains ? path.join(privateFolder(), 'trace.json.gz') : undefined
     const tracing = traceFile ? new TraceMeasure(client, traceFile) : undefined
     const result = await runScenario(scenario, tracing?.over(client) ?? client, {
@@ -290,7 +298,7 @@ async function launch(options: ScenarioCommand & { slots?: Slots }, scenario: Sc
         tell(`  ${name}: ${other.facts.guest} guest, in the lobby`, other)
         return other
       },
-      measure: tracing ?? (measures ? new PhaseMeasure(memoryProbes(client, (problem) => notes.add(problem))) : undefined)
+      measure: tracing ?? (measures ? new PhaseMeasure(probes) : undefined)
     })
     if (ending.ended) return undefined
     const record = makeRecord({
@@ -400,7 +408,7 @@ async function comparePairsIn(slots: Slots, { builds, metric, pairs, ...options 
   const folders: string[] = []
   const once = async (side: Side, command: 'check' | 'run', name: string): Promise<Launched | undefined> => {
     const folder = path.join(out, name)
-    const launched = await launch({ ...options, command, app: builds[side], slots, fresh: false, keepTrace: false }, scenario, params, folder, () => {}).catch((error: unknown) => ({ error }))
+    const launched = await launch({ ...options, command, app: builds[side], slots, fresh: false, gpuObjects: false, keepTrace: false }, scenario, params, folder, () => {}).catch((error: unknown) => ({ error }))
     if (command === 'run' && launched && 'record' in launched) folders.push(folder)
     return launched
   }
