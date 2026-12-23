@@ -239,7 +239,8 @@ An account lists its LAND or Estate for rent from its manage page, behind
   index ahead of the contract's would let the listing outlive its removal.
 - On the press, the chain is read again: still the account's, not rented, and
   the contract still allowed. The date and the switch hold until the listing is
-  handed to the node, once. A lost answer signs no second listing.
+  handed to the node, once. After a lost answer the dialog offers no
+  second one; a page opened again reads the listing from the node.
 - An open listing is removed before another is signed; its price isn't edited.
 
 ## Where its state lives

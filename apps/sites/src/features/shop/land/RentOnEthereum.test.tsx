@@ -72,6 +72,11 @@ async function fill(price = "5", button = "List for rent") {
   await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 }
+const emptied = () => {
+  const estate = estateResult({ owner: OWNER });
+  (estate.nft.data as { estate: object }).estate = { ...(estate.nft.data as { estate: object }).estate, size: 0, parcels: [] };
+  return estate;
+};
 const press = async () => fireEvent.click(within(await screen.findByTestId("shop-rent-out-confirm")).getByRole("button", { name: "List for rent" }));
 
 beforeEach(() => {
@@ -214,10 +219,39 @@ describe("when an email account puts its LAND up for rent", () => {
     expect(posted).toHaveLength(1);
   });
 
+  it("should refuse a total too large to sign before the permission is paid", async () => {
+    s.allowed = false;
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    fireEvent.change(await screen.findByLabelText("Price per day"), { target: { value: "2739726" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("checkbox", { name: "365 days" }));
+    expect(screen.queryByText(/MANA or less/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Price per day"), { target: { value: "2739727" } });
+    expect(await screen.findByText("Enter 2,739,726 MANA or less to offer 365 days.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+  });
+
+  it.each<[string, boolean, () => object[], RegExp]>([
+    ["the Estate lost its parcels", false, () => [emptied()], /no parcels, so there is no land to rent\. Nothing was listed\./],
+    ["the Estate lost its parcels", true, () => [emptied()], /no parcels, so there is no land to rent\. Nothing was listed\./],
+    ["the node doesn't have it", false, () => [], /Nothing was listed\./],
+    ["the node doesn't have it", true, () => [], /Nothing was listed\./],
+  ])("should pay for nothing and sign nothing when %s since (allowed: %s)", async (_, allowed, rows, text) => {
+    s.allowed = allowed;
+    let since = false;
+    manage(estateResult({ owner: OWNER }), { "GET /shop-api/v1/nfts": () => ({ body: { data: since ? rows() : [estateResult({ owner: OWNER })], total: 1 } }) });
+    await fill();
+    const dialog = within(await screen.findByTestId(allowed ? "shop-rent-out-confirm" : "shop-allow-confirm"));
+    since = true;
+    fireEvent.click(dialog.getByRole("button", { name: allowed ? "List for rent" : "Allow" }));
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect([confirm.mock.calls.length, sign.mock.calls.length, posted.length]).toEqual([0, 0, 0]);
+  });
+
   it("should not list an Estate with no parcels", async () => {
-    const estate = estateResult({ owner: OWNER });
-    (estate.nft.data as { estate: { size: number; parcels: unknown[] } }).estate = { ...(estate.nft.data as { estate: object }).estate, size: 0, parcels: [] } as never;
-    manage(estate);
+    manage(emptied());
     fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
     expect(await screen.findByTestId("shop-rent-out-blocked")).toHaveTextContent("no parcels");
   });

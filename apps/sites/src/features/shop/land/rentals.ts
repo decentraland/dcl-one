@@ -15,12 +15,13 @@ import {
   RENTAL_MIN_PRICE_MANA,
   type PeriodOption,
   type RentalStatus,
+  isHeldByRentals,
 } from "@shop/land/rentalTerms";
 import { unwrapRentalResponse } from "@shop/land/rentalListings";
 import { sameAddress } from "@shop/model/address";
 import { mulMana, parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import { assertReviewLive, liveWhile, ReviewEndedError, type ReviewToken } from "@shop/model/review";
-import { parseAbi, parseUnits, type Hex } from "viem";
+import { parseUnits, type Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { READ_TIMEOUT_MS } from "@web-core/bounded";
@@ -28,6 +29,7 @@ import type { RentalListing } from "@catalyst-api/market/RentalListing";
 import { type ShopClient } from "@shop/api/shop";
 import { requireChain } from "@shop/checkout/chain/wallet-network";
 import { AllowanceClearedError } from "@shop/market/lib/allowance";
+import { fetchNftResult } from "@shop/land/api";
 import { landCategoryOf, landNetwork, RENTALS_DOMAIN } from "@shop/land/contracts";
 import { readEstateAsShown, ZERO_FINGERPRINT } from "@shop/land/estate";
 import {
@@ -44,21 +46,14 @@ import {
 } from "@dcl/one-ui/apps/shop/land/evm";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import type { ChainId } from "@shop/model/chain";
+import { RENTALS_ABI } from "@shop/land/rentalsAbi";
 import type { TxLook } from "../market/components/useTxWatch";
 import { lookAt } from "../market/purchase/lookAtPurchase";
 import { readContract as readMarketContract } from "../market/lib/rpc";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
-export const rentalsAbi = parseAbi([
-  "function getAssetIndex(address _contractAddress, uint256 _tokenId, address _signer) view returns (uint256)",
-  "function getSignerIndex(address _signer) view returns (uint256)",
-  "function getContractIndex() view returns (uint256)",
-  "function getRental(address _contractAddress, uint256 _tokenId) view returns (address lessor, address tenant, uint256 endDate)",
-  "function claim(address[] _contractAddresses, uint256[] _tokenIds)",
-  "function bumpAssetIndex(address _contractAddress, uint256 _tokenId)",
-  "function acceptListing((address signer, address contractAddress, uint256 tokenId, uint256 expiration, uint256[3] indexes, uint256[] pricePerDay, uint256[] maxDays, uint256[] minDays, address target, bytes signature) _listing, address _operator, uint256 _conditionIndex, uint256 _rentalDays, bytes32 _fingerprint)",
-]);
+export const rentalsAbi = RENTALS_ABI;
 
 /**
  * How a rental sent for `days` went: the Rentals contract has the tenant on that LAND until about then, which an earlier
@@ -269,6 +264,20 @@ export async function waitUntilRentalChangesStatus(
   throw new RentalIndexLagError(status);
 }
 
+/**
+ * Polls until a LAND claimed back shows so, bounded the same: its ended rental becomes `claimed`. One listed again before
+ * it was claimed keeps that listing open, so there the LAND is seen leaving the Rentals contract instead.
+ */
+export async function waitUntilClaimed(rental: RentalListing, asset: RentalAssetRef, opts: Parameters<typeof waitUntilRentalChangesStatus>[2] = {}): Promise<RentalListing> {
+  if (rental.status === "executed") return waitUntilRentalChangesStatus(rental.id, "claimed", opts);
+  for (let i = 0; i < (opts.retries ?? 60); i++) {
+    await new Promise((resolve) => setTimeout(resolve, opts.delayMs ?? 5000));
+    const now = await fetchNftResult(asset.contractAddress, asset.tokenId, { client: opts.client ?? shopClient() }).catch(() => null);
+    if (now && !isHeldByRentals(now.nft)) return now.rental ?? rental;
+  }
+  throw new RentalIndexLagError("claimed");
+}
+
 /** The transaction confirmed but the rentals index has not caught up within the wait. */
 export class RentalIndexLagError extends Error {
   override name = "RentalIndexLagError";
@@ -294,7 +303,7 @@ export async function claimAsset(input: TxInput & { rental: RentalListing }): Pr
   const { asset } = input;
   const hash = await send(input, encodeCall(rentalsAbi, "claim", [[asset.contractAddress], [BigInt(asset.tokenId)]]));
   input.onStage?.("indexing", hash);
-  const rental = await waitUntilRentalChangesStatus(input.rental.id, "claimed", { client: input.client, ...input.poll });
+  const rental = await waitUntilClaimed(input.rental, asset, { client: input.client, ...input.poll });
   return { txHash: hash, rental };
 }
 

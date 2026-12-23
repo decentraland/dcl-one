@@ -52,13 +52,14 @@ function RentalAction({ kind, asset, rental, onEnded, onClose, env }: EthereumRe
   const held = read.data;
   const own = !!account && held?.lessor === account.toLowerCase();
   const signedIndex = rental.nonces[2];
+  const expiresAt = BigInt(Math.floor(rental.expiration / 1000));
   // What stops it, by what the contract said: the store asks again before anything is sent.
-  const ended = !held ? null : claim ? (!own ? "back" : held.until >= held.time ? "rented" : null) : signedIndex === undefined || held.index !== BigInt(signedIndex) ? "gone" : null;
+  const ended = !held ? null : claim ? (!own ? "back" : held.until >= held.time ? "rented" : null) : signedIndex === undefined || held.index !== BigInt(signedIndex) ? "gone" : held.time > expiresAt ? "expired" : null;
   const reviewed = useMemo(() => {
     if (!held || ended || !account || !isEthereumChain(chainId)) return null;
     const args = { lessor: account.toLowerCase(), contract: contract.toLowerCase(), tokenId: BigInt(tokenId), until: held.until };
     const item = { name: asset.name, kind: asset.category === "estate" ? "Estate" : "LAND", image: asset.image || undefined };
-    const purchase: EthereumPurchase = { kind: "action", chainId, action: claim ? { name: "takeBack", args } : { name: "withdrawRental", args: { ...args, index: held.index } }, item };
+    const purchase: EthereumPurchase = { kind: "action", chainId, action: claim ? { name: "takeBack", args } : { name: "withdrawRental", args: { ...args, index: held.index, expiresAt } }, item };
     return { purchase };
     // The same action while the contract's answer is.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -78,13 +79,46 @@ function RentalAction({ kind, asset, rental, onEnded, onClose, env }: EthereumRe
     // Once, as it ends.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [done]);
+  // Somebody can rent it right before its removal: the contract, as it is after, says so.
+  const after = useResource(
+    done && !claim && held && account && isEthereumChain(chainId)
+      ? async () => {
+          for (let i = 0; i < 5; i++) {
+            const now = await rentedAssetAt({ contract, tokenId: BigInt(tokenId), lessor: account }, chainId, await headBlock(chainId), pause);
+            // Another node may not have the removal's block yet.
+            if (now.index > held.index) return now;
+            await pause(2_000);
+          }
+          throw new Error("The removal doesn't show yet.");
+        }
+      : null,
+    [done],
+  );
+  const rentedUntil = after.data && after.data.lessor === account?.toLowerCase() && after.data.until > (held?.until ?? 0n) ? after.data.until : null;
   const named = <strong>{asset.name}</strong>;
   const finish = () => onClose(true);
 
+  if (done && !claim && (after.status === "idle" || after.status === "loading"))
+    return (
+      <DialogShell title="Remove rental listing" subject={asset.name} testId={testId} busy={false} onClose={finish} phase="done" status="Checking the rental…">
+        <ProcessingBody text="Checking the rental…" />
+      </DialogShell>
+    );
+  if (done && rentedUntil !== null)
+    return (
+      <DialogShell title="Someone rented it first" subject={asset.name} testId={testId} busy={false} onClose={() => onClose(false)} phase="done" status={`${asset.name} is rented.`}>
+        <BlockedBody
+          asset={<TokenAsset token={{ name: asset.name, category: asset.category, image: asset.image }} />}
+          block={{ text: <>Someone rented {named} right before its listing was removed. It&apos;s rented until {dateText(Number(rentedUntil) * 1000)}, and you can claim it back after that. The network fee was charged.</> }}
+          onClose={() => onClose(false)}
+          testId={`${testId}-rented`}
+        />
+      </DialogShell>
+    );
   if (done)
     return (
       <DialogShell title={claim ? "LAND claimed back!" : "Listing removed!"} titleIcon={<GeneralVerified size={32} />} subject={asset.name} testId={testId} busy={false} onClose={finish} phase="done" status={claim ? `${asset.name} is back in your account.` : `Rental listing removed for ${asset.name}.`}>
-        <TokenDoneBody testId={`${testId}-done`} text={claim ? <>{named} is back in your account.</> : <>Your open rental listings of {named} are removed, so nobody can rent it from them. They can still show in the Shop for a few minutes.</>}>
+        <TokenDoneBody testId={`${testId}-done`} text={claim ? <>{named} is back in your account.</> : <>Your open rental listings of {named} are removed, so nobody can rent it from them. They can still show in the Shop for a few minutes.{after.status === "error" ? " We couldn't check whether someone rented it right before: look at its page in a few minutes." : null}</>}>
           <DialogCtas stack>
             {view.txUrl ? (
               <DialogLinkButton variant="secondary" href={view.txUrl} target="_blank" rel="noreferrer">
@@ -110,9 +144,11 @@ function RentalAction({ kind, asset, rental, onEnded, onClose, env }: EthereumRe
         ? { text: <>{named} isn&apos;t in a rental of yours, so there&apos;s nothing to claim. It can take a few minutes to show here.</> }
         : ended === "rented" && held
           ? { text: <>{named} is rented until {dateText(Number(held.until) * 1000)}. You can claim it back after that.</> }
-          : ended === "gone"
-            ? { text: <>This listing of {named} isn&apos;t open anymore: it was removed or someone rented it. It can take a few minutes to show here.</> }
-            : null;
+          : ended === "expired"
+            ? { text: <>This listing of {named} already ended by itself, so there&apos;s nothing to remove.</> }
+            : ended === "gone"
+              ? { text: <>This listing of {named} isn&apos;t open anymore: it was removed or someone rented it. It can take a few minutes to show here.</> }
+              : null;
   const card = <TokenAsset token={{ name: asset.name, category: asset.category, image: asset.image }} />;
   if (block)
     return (

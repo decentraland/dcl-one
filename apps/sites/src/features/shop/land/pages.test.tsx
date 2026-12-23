@@ -759,6 +759,9 @@ describe("/shop/lands", () => {
   });
 });
 
+/** As the node answers a LAND to claim back: nothing of it is open, and its last rental is over. */
+const endedRental = () => rentalListing({ status: "executed", tenant: TENANT, startedAt: Date.now() - 8 * 86_400_000, rentedDays: 7 });
+
 describe("/shop/token/:contract/:tokenId/manage", () => {
   const route = "/shop/token/:contractAddress/:tokenId/manage";
   const renderManage = (session: SessionKind, result: ReturnType<typeof parcelResult> | null, extra: Record<string, Answer> = {}, wallet?: ReturnType<typeof fakeWallet>, account = OWNER) => {
@@ -1097,12 +1100,12 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     await waitFor(() => expect(wallet.sent[0]).toMatchObject({ fn: "setApprovalForAll", to: NET.land, args: [NET.rentals, true] }));
   });
 
-  it("claims a LAND whose listing ended while the Rentals contract holds it", async () => {
-    const rental = rentalListing({ status: "cancelled" });
+  it("claims a LAND whose rental ended while the Rentals contract holds it", async () => {
+    const rental = endedRental();
     const result = parcelResult({ owner: NET.rentals, rental });
     const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi] });
     renderManage("web3", result, { "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: { ...rental, status: "claimed" } } } }, wallet);
-    expect(await screen.findByText(/still unclaimed/)).toBeInTheDocument();
+    expect(await screen.findByText(/Rented period over!/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Transfer" })).toBeDisabled();
     fireEvent.click(await enabledButton("Claim Parcel"));
     const dialog = await screen.findByRole("dialog", { name: "Claim Parcel" });
@@ -1113,7 +1116,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
   });
 
   it("reports nothing for a claim that confirmed while the rentals index hadn't caught up", async () => {
-    const rental = rentalListing({ status: "cancelled" });
+    const rental = endedRental();
     const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi] });
     // The index keeps answering the listing as it was.
     renderManage("web3", parcelResult({ owner: NET.rentals, rental }), { "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: rental } } }, wallet);
@@ -1127,7 +1130,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
   });
 
   it("reports nothing for a claim still confirming, which nothing here watches", async () => {
-    const rental = rentalListing({ status: "cancelled" });
+    const rental = endedRental();
     const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi], autoMine: false });
     renderManage("web3", parcelResult({ owner: NET.rentals, rental }), {}, wallet);
     fireEvent.click(await enabledButton("Claim Parcel"));
@@ -1139,7 +1142,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
   });
 
   it("reports a claim the owner declined in the wallet as a failed claim", async () => {
-    const rental = rentalListing({ status: "cancelled" });
+    const rental = endedRental();
     const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi] });
     wallet.reject.add("eth_sendTransaction");
     renderManage("web3", parcelResult({ owner: NET.rentals, rental }), {}, wallet);

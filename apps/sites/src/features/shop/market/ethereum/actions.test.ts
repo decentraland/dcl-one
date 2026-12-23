@@ -609,7 +609,7 @@ describe.each(["withdrawRental", "takeBack"] as const)("an account's LAND in the
   const purchase = (over: object = {}): EthereumPurchase => ({
     kind: "action",
     chainId: TEST_CHAIN,
-    action: { name, args: { lessor: account, contract: net.land, tokenId: 7n, until: UNTIL, ...(name === "withdrawRental" ? { index: 2n } : {}), ...over } } as never,
+    action: { name, args: { lessor: account, contract: net.land, tokenId: 7n, until: UNTIL, ...(name === "withdrawRental" ? { index: 2n, expiresAt: SECOND + 3_600n } : {}), ...over } } as never,
     item: ITEM,
   });
   const store = (p = purchase()) => {
@@ -733,9 +733,17 @@ describe.each(["withdrawRental", "takeBack"] as const)("an account's LAND in the
 it("should withdraw the listings of a LAND whose earlier rental is over, or that never had one", async () => {
   // Covered by `state`: only a rental that ends after the one the page read is somebody renting it.
   const reads = (until: bigint) => ({ rented: async () => ({ lessor: SELLER, until, index: 3n, time: 100n }), ...NEVER });
-  const action = { name: "withdrawRental" as const, args: { lessor: SELLER, contract: net.land, tokenId: 7n, until: 50n, index: 2n } };
+  const action = { name: "withdrawRental" as const, args: { lessor: SELLER, contract: net.land, tokenId: 7n, until: 50n, index: 2n, expiresAt: 200n } };
   expect(await actionState(action, reads(50n))).toEqual({ kind: "over" });
   expect(await actionState(action, reads(51n))).toEqual({ kind: "ended", cause: "rented" });
+});
+
+it("should pay to end no rental listing that ended by itself", async () => {
+  const at = (time: bigint) => ({ rented: async () => ({ lessor: null, until: 0n, index: 2n, time }), ...NEVER });
+  const action = { name: "withdrawRental" as const, args: { lessor: SELLER, contract: net.land, tokenId: 7n, until: 0n, index: 2n, expiresAt: 200n } };
+  // Its last second can still be taken.
+  expect(await actionState(action, at(200n))).toEqual({ kind: "live" });
+  expect(await actionState(action, at(201n))).toEqual({ kind: "ended", cause: "listing-ended" });
 });
 
 it("should take a LAND back only once the block is past the end of its rental", async () => {

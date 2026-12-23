@@ -98,6 +98,7 @@ describe.skipIf(!FORK)("an email account that rents out its LAND, on a fork", ()
       const listing = { signer: account, contractAddress: contract, tokenId, expiration: BigInt(Math.trunc(expiration / 1000)), indexes: nonces.map(BigInt), pricePerDay: [PER_DAY], maxDays: [7n], minDays: [7n], target: NOBODY, signature };
       return encodeFunctionData({ abi: RENTALS_ABI, functionName: "acceptListing", args: [listing, tenant, 0n, 7n, fingerprint] } as never);
     };
+    const SOON = () => BigInt(Math.trunc(Date.now() / 1000)) + 90n * 86_400n;
     const gasOf = async () => (await chain.getTransactionReceipt({ hash: records.read(account).at(-1)!.hash })).gasUsed;
 
     const owner = await read<Hex>(contract, "ownerOf", [tokenId]);
@@ -117,7 +118,7 @@ describe.skipIf(!FORK)("an email account that rents out its LAND, on a fork", ()
     await test.revert({ id: allowed });
 
     const first = await list();
-    const withdraw = store({ name: "withdrawRental", args: { lessor: account, contract, tokenId, ...(await held()) } });
+    const withdraw = store({ name: "withdrawRental", args: { lessor: account, contract, tokenId, ...(await held()), expiresAt: SOON() } });
     await withdraw.refresh();
     expect(withdraw.snapshot().review).toMatchObject({ price: 0n, approve: null, steps: ["unlist"] });
     expect(await withdraw.confirm()).toBe(true);
@@ -128,7 +129,7 @@ describe.skipIf(!FORK)("an email account that rents out its LAND, on a fork", ()
     const before = await held();
     expect(await send(tenant, RENTALS, second)).toBe(true);
     // The withdrawal the page read before that says that somebody rented it.
-    const late = store({ name: "withdrawRental", args: { lessor: account, contract, tokenId, ...before } });
+    const late = store({ name: "withdrawRental", args: { lessor: account, contract, tokenId, ...before, expiresAt: SOON() } });
     await late.refresh();
     expect(late.snapshot()).toMatchObject({ review: null, send: { kind: "failed", cause: "rented" } });
 

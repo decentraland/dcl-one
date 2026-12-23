@@ -3,7 +3,7 @@
 // market/ethereum/actions.test.ts: here, what the page hands the store, and what it shows of it.
 import "../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const s = vi.hoisted(() => ({ on: true, view: {} as Record<string, unknown>, seen: [] as unknown[], held: null as unknown, asked: [] as unknown[] }));
@@ -24,7 +24,7 @@ vi.mock("../market/ethereum/venue", async (original) => ({
 }));
 
 import type { RentalListing } from "@shop/land/rentalTerms";
-import { estateResult, NET, OWNER, parcelResult, rentalListing, sampleTiles, TENANT } from "./fixtures";
+import { estateResult, NET, OWNER, parcelResult, rentalListing, saleOrder, sampleTiles, TENANT } from "./fixtures";
 import ManageAsset from "./ManageAsset";
 import { stubClient, type Answer } from "./testkit";
 import { ShopHarness, type SessionKind } from "./testkit-react";
@@ -111,6 +111,63 @@ describe("when an email account manages a LAND it rents out", () => {
     await press(button);
     expect(await screen.findByTestId(/-blocked$/)).toHaveTextContent(why);
     expect(handed()).toBeUndefined();
+  });
+
+  it("should pay for nothing once the listing ended by itself", async () => {
+    s.held = { lessor: null, until: 0n, index: 4n, time: NOW + 60n };
+    manage(parcelResult({ rental: open({ expiration: Number(NOW) * 1000 + 30_000 }) }));
+    await press("Remove listing");
+    expect(await screen.findByTestId("shop-remove-rental-blocked")).toHaveTextContent("already ended by itself, so there's nothing to remove.");
+    expect(handed()).toBeUndefined();
+  });
+
+  it("should read the LAND again when it closes on something that changed", async () => {
+    const read = vi.fn(() => ({ body: { data: [parcelResult({ rental: read.mock.calls.length > 1 ? null : open() })], total: 1 } }));
+    s.held = { lessor: null, until: 0n, index: 5n, time: NOW };
+    manage(parcelResult({ rental: open() }), { answers: { "GET /shop-api/v1/nfts": read as never } });
+    await press("Remove listing");
+    fireEvent.click(within(await screen.findByTestId("shop-remove-rental-blocked")).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove listing" })).toBeNull());
+  });
+
+  it.each<[string, object, string, RegExp]>([
+    ["removed", { lessor: null, index: 5n }, "shop-remove-rental-done", /nobody can rent it from them/],
+    ["rented right before", { until: NOW + 7n * 86_400n, index: 6n }, "shop-remove-rental-rented", /Someone rented Parcel 12,-4 right before its listing was removed\. It's rented until/],
+  ])("should say after a removal that it was %s", async (_, after, testId, text) => {
+    const { again } = manage(parcelResult({ rental: open() }));
+    await press("Remove listing");
+    await screen.findByTestId("shop-remove-rental-confirm");
+    s.held = { ...(s.held as object), ...after };
+    show({ review: null, done: { kind: "unlisted", steps: [] } });
+    again();
+    expect(await screen.findByTestId(testId)).toHaveTextContent(text);
+    expect(screen.queryAllByTestId(/^shop-remove-rental-(done|rented)$/)).toHaveLength(1);
+  });
+
+  it("should keep what it sends on screen when the page can't read the LAND again", async () => {
+    let fails = false;
+    const result = parcelResult({ rental: open() });
+    const { again } = manage(result, {
+      answers: {
+        "GET /shop-api/v1/nfts": (() => (fails ? { status: 500, body: {} } : { body: { data: [result], total: 1 } })) as never,
+        "PATCH /shop-api/v1/rentals-listings/rental-1": (() => ({ body: { ok: true, data: open({ status: "cancelled" as never }) } })) as never,
+      },
+    });
+    await press("Remove listing");
+    await screen.findByTestId("shop-remove-rental-confirm");
+    fails = true;
+    s.held = { lessor: null, until: 0n, index: 5n, time: NOW };
+    show({ review: null, done: { kind: "unlisted", steps: [] } });
+    again();
+    await screen.findByTestId("shop-remove-rental-done");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(screen.getByTestId("shop-remove-rental-done")).toBeInTheDocument();
+  });
+
+  it("should offer no removal of a sale signed with the older marketplace", async () => {
+    manage(parcelResult({ order: { ...saleOrder("5000000000000000000"), tradeId: undefined } as never }));
+    expect(await screen.findByRole("button", { name: "Remove listing" })).toBeDisabled();
+    expect(screen.queryByRole("link", { name: "Remove listing" })).toBeNull();
   });
 
   it("should offer to read the contract again when it couldn't", async () => {

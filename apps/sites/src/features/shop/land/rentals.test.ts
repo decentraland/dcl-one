@@ -37,6 +37,7 @@ import {
 import { resetSentForTests } from "@shop/market/lib/sent";
 import { DAY_MS } from "@shop/land/rentalTerms";
 import { fakeChain } from "../market/testing";
+import { parcelResult } from "./fixtures";
 import { fakeWallet, pollCountedWait, rentableReads, stubClient } from "./testkit";
 import { txOutcome } from "./txText";
 
@@ -966,9 +967,20 @@ describe("CLAIM_ASSET and REMOVE_RENTAL", () => {
   it("claims the LAND back and waits for the listing to show claimed", async () => {
     const wallet = fakeWallet({ account: LESSOR, chainId: 1, writes: [rentalsAbi] });
     const client = stubClient({ "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: listing({ status: "claimed" }) } } });
-    const out = await claimAsset({ review: reviewAttempt(), provider: wallet, account: LESSOR, asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" }, rental: listing(), client, poll, wait });
+    const out = await claimAsset({ review: reviewAttempt(), provider: wallet, account: LESSOR, asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" }, rental: listing({ status: "executed" }), client, poll, wait });
     expect(out.rental.status).toBe("claimed");
     expect(wallet.sent[0]).toMatchObject({ fn: "claim", args: [[MAINNET.land], [42n]] });
+  });
+
+  it("waits for a LAND listed again before its claim to leave the Rentals contract", async () => {
+    const wallet = fakeWallet({ account: LESSOR, chainId: 1, writes: [rentalsAbi] });
+    const owners = [MAINNET.rentals, LESSOR];
+    const nft = (owner: string) => ({ ...parcelResult({ owner }), rental: listing({ status: "open" }) });
+    // Its open listing never shows as claimed, so it isn't asked about.
+    const client = stubClient({ "GET /shop-api/v1/nfts": () => ({ body: { data: [nft(owners.shift()!)], total: 1 } }) });
+    const out = await claimAsset({ review: reviewAttempt(), provider: wallet, account: LESSOR, asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" }, rental: listing({ status: "open" }), client, poll, wait });
+    expect(out.rental.status).toBe("open");
+    expect(client.requests.map((r) => r.method)).toEqual(["GET", "GET"]);
   });
 
   it("removes a listing by bumping the asset nonce, and says so when the index lags", async () => {

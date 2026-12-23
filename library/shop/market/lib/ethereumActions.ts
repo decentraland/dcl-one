@@ -21,8 +21,9 @@ export type EthereumActionArgs = {
   /**
    * A LAND's or an Estate's rental listings withdrawn: every one the account signed for it at `index`, the asset's index in
    * the Rentals contract. `until`: when its last rental ends or ended, as read with it (0 for none), which tells one taken since.
+   * `expiresAt`: when the listing ends by itself, in seconds: after it, nothing is paid to end it.
    */
-  withdrawRental: RentedAsset & { index: bigint };
+  withdrawRental: RentedAsset & { index: bigint; expiresAt: bigint };
   /** A LAND or an Estate taken back from the Rentals contract, once its rental, which ended at `until`, is over. */
   takeBack: RentedAsset;
   /** `marketplace` let move every token `owner` has in `collection`, until it is revoked: what a sale there needs first. */
@@ -112,7 +113,7 @@ const withdrawRental: EthereumActionEntry<EthereumActionArgs["withdrawRental"]> 
   gasCeiling: 120_000n,
   check(args, chainId, account) {
     checkRented(args, chainId, account);
-    if (args.index < 0n) mismatch("intent");
+    if (args.index < 0n || args.expiresAt <= 0n) mismatch("intent");
   },
   call: ({ contract, tokenId }) => encodeFunctionData({ abi: RENTALS_ABI, functionName: "bumpAssetIndex", args: [contract as Hex, tokenId] }),
 };

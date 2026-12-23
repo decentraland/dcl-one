@@ -12,11 +12,12 @@ import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Hex } from "viem";
 
-import { fetchNftResult } from "@shop/land/api";
+import { fetchNftResult, landData } from "@shop/land/api";
 import { landNetwork } from "@shop/land/contracts";
-import { isRentalOpen, PERIOD_LABEL, PERIOD_OPTIONS, RENTAL_MIN_PRICE_MANA, type PeriodOption } from "@shop/land/rentalTerms";
+import { daysByPeriod, isRentalOpen, PERIOD_LABEL, PERIOD_OPTIONS, RENTAL_MIN_PRICE_MANA, type PeriodOption } from "@shop/land/rentalTerms";
 import { ERC721_ABI } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { RENTAL_COST_CEILING } from "@shop/market/lib/rentalIntent";
 import { isEthereumChain, type EthereumChainId } from "@shop/market/lib/sendIntent";
 import { isShopApiError } from "@shop/api/client";
 import type { ShopClient } from "@shop/api/shop";
@@ -56,6 +57,7 @@ class RentalStoppedError extends Error {}
 const NOTHING = "Nothing was listed.";
 const DATE_PASSED = "The expiration date has already passed.";
 const NOT_NOW = "Listing LAND for rent from this account isn't available right now.";
+const NO_PARCELS = "This Estate has no parcels, so there is no land to rent.";
 const ALREADY = "It already has a rental listing, or it's rented.";
 
 const alreadyListed = (error: unknown) => isShopApiError(error) && error.status === 409;
@@ -125,7 +127,12 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
     try {
       // The price's own problem shows before any period is chosen.
       const listed = listingPeriods(price, periods.length > 0 ? periods : [PERIOD_OPTIONS[0]!]);
-      return { listed: periods.length > 0 ? listed : null, problem: undefined };
+      if (periods.length === 0) return { listed: null, problem: undefined };
+      const longest = periods.at(-1)!;
+      // The most the account can sign for: said before the permission is paid.
+      if (BigInt(listed[0]!.pricePerDay) * BigInt(daysByPeriod[longest]) > RENTAL_COST_CEILING)
+        return { listed: null, problem: `Enter ${(RENTAL_COST_CEILING / BigInt(daysByPeriod[longest]) / 10n ** 18n).toLocaleString("en-US")} MANA or less to offer ${PERIOD_LABEL[longest]}.` };
+      return { listed, problem: undefined };
     } catch (error) {
       return { listed: null, problem: typedManaProblem(price) ?? (error as Error).message };
     }
@@ -133,14 +140,14 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
   const expiresAtMs = dateInputMs(expiresAt);
   const dateOpen = () => Number.isFinite(expiresAtMs) && dateAhead(expiresAtMs, now());
   const invalidDate = !dateOpen();
-  const ready = terms.listed !== null && !invalidDate && (held || approval.isSuccess);
+  const ready = terms.listed !== null && !invalidDate && (held || approval.data !== undefined);
   const editing = stage.kind === "form" || stage.kind === "allow" || stage.kind === "review";
   const block: Block | null = moved
     ? { text: <>This account isn&apos;t the one that was listing {named}. Open it again.</> }
     : !capable
       ? { text: NOT_NOW }
       : empty
-        ? { text: "This Estate has no parcels, so there is no land to rent." }
+        ? { text: NO_PARCELS }
         : null;
 
   /** The LAND as the chain has it now: this account's to rent out, with nothing of it open. Answers the indexes to sign at. */
@@ -152,7 +159,10 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
       rentedAssetAt(token, chainId, await headBlock(chainId), pause),
       readRentalNonces(rpcReader(chainId), asset, self),
     ]);
-    if (isRentalOpen(live?.rental)) throw new RentalStoppedError(ALREADY);
+    if (!live) throw new Error("The LAND couldn't be read.");
+    const land = landData(live);
+    if (land.kind === "estate" && land.size === 0) throw new RentalStoppedError(NO_PARCELS);
+    if (isRentalOpen(live.rental)) throw new RentalStoppedError(ALREADY);
     if (BigInt(nonces[2]) !== onChain.index) throw new RentalStoppedError("Its rental listings just changed. Try again in a moment.");
     let mayMove = true;
     if (onChain.lessor !== null) {
@@ -352,6 +362,9 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
           <DialogWarning testId="shop-rent-out-warning">
             Anyone can rent it at this price. Until the rental ends, the renter decides what is on your {word}, and you can&apos;t sell or transfer it.
           </DialogWarning>
+          <DialogHint testId="shop-rent-out-older">
+            An older rental listing of this {word} that you never removed and that hasn&apos;t expired can still be rented at its own price.
+          </DialogHint>
           <DialogHint>2.5% of the price goes to the DAO. Claiming your {word} back after a rental has a network fee.</DialogHint>
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={() => setStage({ kind: "form" })}>

@@ -26,7 +26,7 @@ import SignInGate from "./SignInGate";
 import EthereumRentalAction from "./EthereumRentalAction";
 import RentOnEthereum from "./RentOnEthereum";
 import RentalTxModal, { type RentalTxKind } from "./RentalTxModal";
-import { waitUntilRentalChangesStatus } from "./rentals";
+import { waitUntilClaimed, waitUntilRentalChangesStatus } from "./rentals";
 import { useSendsOnEthereum } from "../detail/lib/useEthereumPay";
 import { useTradesOnEthereum } from "../market/emailTrading";
 import {
@@ -98,7 +98,9 @@ export default function ManageAsset(props: ManageAssetProps) {
       </div>
     );
   }
-  if (asset.status === "error") {
+  // Read again while it shows, a failure keeps what it shows: a dialog over it may be sending.
+  const shown = asset.data?.nft;
+  if (asset.status === "error" && !(shown?.tokenId === tokenId && shown.contractAddress.toLowerCase() === contractAddress)) {
     const outage = indexOutage(asset.error);
     return (
       <div className="shop-land-page">
@@ -162,7 +164,13 @@ export default function ManageAsset(props: ManageAssetProps) {
 
   // The listing shows what the chain did once the node read it: asked for as it ends, and shown as it is known.
   const settled = ({ kind, rental: of }: { kind: RentalTxKind; rental: RentalListing }) =>
-    void waitUntilRentalChangesStatus(of.id, kind === "claim" ? "claimed" : "cancelled", { client: props.client, ...props.timing?.poll }).then(asset.reload, () => {});
+    void (kind === "claim" ? waitUntilClaimed(of, result.nft, { client: props.client, ...props.timing?.poll }) : waitUntilRentalChangesStatus(of.id, "cancelled", { client: props.client, ...props.timing?.poll })).then(asset.reload, asset.reload);
+  // A dialog that stopped may have found the LAND isn't as this page shows it.
+  const closed = () => {
+    setByEmail(null);
+    setRenting(false);
+    asset.reload();
+  };
 
   return (
     <div className="shop-land-page shop-land-manage">
@@ -245,7 +253,11 @@ export default function ManageAsset(props: ManageAssetProps) {
           <section className="shop-land-box" aria-labelledby="shop-land-sell">
             <div className="shop-land-box__head">
               <h2 id="shop-land-sell">{order ? "Selling" : "Sell"}</h2>
-              {sendsHere && order && !locked ? (
+              {sendsHere && order && !order.tradeId && !locked ? (
+                <Button size="sm" variant="secondary" disabled title="It's on sale with an older kind of listing, so it can't be removed from this account.">
+                  Remove listing
+                </Button>
+              ) : sendsHere && order && !locked ? (
                 <Button size="sm" variant="secondary" href={`${tokenHref}/cancel`}>
                   Remove listing
                 </Button>
@@ -301,7 +313,7 @@ export default function ManageAsset(props: ManageAssetProps) {
           empty={d.kind === "estate" && d.size === 0}
           held={isHeldByRentals(owner)}
           client={props.client}
-          onClose={(listed) => (listed ? finished(`${result.nft.name} is listed for rent.`) : setRenting(false))}
+          onClose={(listed) => (listed ? finished(`${result.nft.name} is listed for rent.`) : closed())}
         />
       ) : null}
 
@@ -312,7 +324,7 @@ export default function ManageAsset(props: ManageAssetProps) {
           rental={byEmail.rental}
           onEnded={() => settled(byEmail)}
           onClose={(ended) => {
-            if (!ended) return setByEmail(null);
+            if (!ended) return closed();
             finished(byEmail.kind === "claim" ? `${result.nft.name} is back in your account.` : "The rental listing was removed.");
           }}
         />

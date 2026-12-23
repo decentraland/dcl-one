@@ -27,7 +27,7 @@ export type RentalIntent = {
 };
 
 /** The most a rental may cost in all: one billion MANA. */
-const COST_CEILING = 10n ** 27n;
+export const RENTAL_COST_CEILING = 10n ** 27n;
 const OFFERED: ReadonlySet<number> = new Set(Object.values(daysByPeriod));
 const DOMAIN_TYPES = [
   { name: "name", type: "string" },
@@ -56,7 +56,7 @@ export function checkRental(intent: RentalIntent, typedData: Record<string, unkn
   if (!network || network.chainId !== intent.chainId) mismatch("contract");
   const { days, expiresAtMs, indexes, pricePerDay } = intent;
   const ascending = days.every((d, i) => OFFERED.has(d) && (i === 0 || d > days[i - 1]!));
-  if (days.length === 0 || !ascending || pricePerDay <= 0n || pricePerDay * BigInt(days.at(-1)!) > COST_CEILING || indexes.length !== 3) mismatch("intent");
+  if (days.length === 0 || !ascending || pricePerDay <= 0n || pricePerDay * BigInt(days.at(-1)!) > RENTAL_COST_CEILING || indexes.length !== 3) mismatch("intent");
 
   const { domain, types, message } = typedData;
   if (!hasExactly(domain, DOMAIN_TYPES.map((f) => f.name))) mismatch("domain");

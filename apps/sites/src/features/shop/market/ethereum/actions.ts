@@ -59,15 +59,16 @@ const ACTIONS: { readonly [N in EthereumActionName]: ActionEntry<EthereumActionA
   },
   withdrawRental: {
     // The index makes a later listing's withdrawal another one.
-    key: ({ index, ...asset }) => `${assetKey(asset)}:${index}`,
+    key: ({ index, expiresAt: _, ...asset }) => `${assetKey(asset)}:${index}`,
     async state(args, reads) {
       const now = await reads.rented(args);
       if (now.index < args.index) return { kind: "unknown" };
-      if (now.index === args.index) return { kind: "live" };
+      // It ends by itself: the contract still takes it in its last second.
+      if (now.index === args.index) return now.time > args.expiresAt ? { kind: "ended", cause: "listing-ended" } : { kind: "live" };
       // Taking a listing moves the index too: a rental that ends later than the one the page read is that.
       return isOwn(now.lessor, args) && now.until > args.until ? { kind: "ended", cause: "rented" } : { kind: "over" };
     },
-    causes: ["rented"],
+    causes: ["rented", "listing-ended"],
     step: "unlist",
     done: "unlisted",
     waitsForNobody: true,

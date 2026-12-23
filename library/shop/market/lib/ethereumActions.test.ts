@@ -46,7 +46,7 @@ const pays = offer().sent[0]!;
 const takes = offer().received[0]!;
 
 const RENTED = { lessor: ACCOUNT, contract: LAND, tokenId: 7n, until: 1_799_000_000n };
-const withdrawing = (over: Partial<EthereumActionArgs["withdrawRental"]> = {}): EthereumAction => ({ name: "withdrawRental", args: { ...RENTED, index: 2n, ...over } });
+const withdrawing = (over: Partial<EthereumActionArgs["withdrawRental"]> = {}): EthereumAction => ({ name: "withdrawRental", args: { ...RENTED, index: 2n, expiresAt: 1_801_000_000n, ...over } });
 const takingBack = (over: Partial<EthereumActionArgs["takeBack"]> = {}): EthereumAction => ({ name: "takeBack", args: { ...RENTED, ...over } });
 /** What both refuse of a LAND: `make` is the action with it. */
 const notOwn = (make: (over: Partial<typeof RENTED>) => EthereumAction): (readonly [string, EthereumAction, MismatchReason])[] => [
@@ -83,7 +83,7 @@ const ROWS: { [N in EthereumActionName]: { good: EthereumAction; call: Hex; else
     good: withdrawing(),
     call: encodeFunctionData({ abi: RENTALS_ABI, functionName: "bumpAssetIndex", args: [LAND, 7n] }),
     elsewhere: withdrawing({ contract: landNetwork(CHAIN.SEPOLIA).land }),
-    refused: [...notOwn(withdrawing), ["an index below zero", withdrawing({ index: -1n }), "intent"]],
+    refused: [...notOwn(withdrawing), ["an index below zero", withdrawing({ index: -1n }), "intent"], ["a listing with no end", withdrawing({ expiresAt: 0n }), "intent"]],
   },
   takeBack: {
     good: takingBack(),
