@@ -252,7 +252,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       }
     } catch (error) {
       // Another try starts from the token as it is now.
-      if (isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+      if (isTxReverted(error) || (error instanceof MetaTransactionError && relayRejectsCall(error))) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       // The web Shop stopped letting this account take listings down, and the in-app wallet signed nothing for it: that is
       // what it says. A cancellation that went out, or may have, still says so.
       const refused = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;

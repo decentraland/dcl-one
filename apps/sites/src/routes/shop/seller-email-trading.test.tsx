@@ -133,6 +133,19 @@ function emailAccount(wallet: FakeWallet = fakeWallet()) {
 }
 
 const nfts = (row: ReturnType<typeof nftRow>): FakeRoute => ({ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [row], total: 1 } }) });
+/** The token's route, answering what `row` gives for each read, by its number; null fails it. */
+const nftReads = (row: (read: number) => ReturnType<typeof nftRow> | null) => {
+  const route = {
+    reads: 0,
+    method: "GET",
+    path: /^\/v1\/nfts$/,
+    reply: () => {
+      const answer = row(++route.reads);
+      return answer ? { body: { data: [answer], total: 1 } } : { status: 500, body: { ok: false, message: "down" } };
+    },
+  } satisfies FakeRoute & { reads: number };
+  return route;
+};
 const book = (row?: ReturnType<typeof nftRow>): FakeRoute => ({
   method: "GET",
   path: /^\/v1\/orders$/,
@@ -518,16 +531,36 @@ describe("when an email account sells its wearable on the web Shop", () => {
     });
   });
 
-  it("should only ask to try again when the relay says taking its listing down would fail, as one already sold does", async () => {
-    relayOk = false;
-    refusal = wouldFail;
+  it.each<[string, () => void]>([
+    ["the relay says taking its listing down would fail", () => void ((relayOk = false), (refusal = wouldFail))],
+    ["the network rejects taking its listing down", () => void (network = "reverts")],
+  ])("should say it may be sold already, and read it again, when %s", async (_, rejects) => {
+    rejects();
     const { wallet, host } = emailAccount();
-    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish()] });
-    press(await review("3"));
+    const token = nftReads(() => jacket(wallet));
+    mountShop({ path: page, who: "web2", wallet, host, routes: [token, book(jacket(wallet)), await oldTrade(wallet), publish()] });
+    const confirm = await review("3");
+    const before = token.reads;
+    press(confirm);
+    const alert = await dialog().findByRole("alert");
+    expect(alert).toHaveTextContent("The network rejected it. Neon Jacket may have been sold or taken off sale already.");
+    expect(alert).not.toHaveTextContent(/still for sale|nothing was listed/i);
+    expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
+    // Two reads of the attempt itself, and the page's own after it.
+    await waitFor(() => expect(token.reads).toBe(before + 3));
+  });
+
+  it("should not say its listing is still on when it couldn't read it on this attempt", async () => {
+    const { wallet, host } = emailAccount();
+    let down = false;
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nftReads(() => (down ? null : jacket(wallet))), book(jacket(wallet)), await oldTrade(wallet), publish()] });
+    const confirm = await review("3");
+    down = true;
+    press(confirm);
     const alert = await dialog().findByRole("alert");
     expect(alert).toHaveTextContent("Try again in a moment.");
     expect(alert).not.toHaveTextContent(/still for sale|nothing was listed/i);
-    expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
+    expect(relayed).toHaveLength(0);
   });
 
   it.each<[string, () => void, string]>([
@@ -558,16 +591,6 @@ describe("when an email account sells its wearable on the web Shop", () => {
     mountShop({ path: page, who: "web3", wallet, routes: [nfts(jacket(wallet)), book(jacket(wallet)), old, publish()] });
     press(await review("3"));
     expect(await dialog().findByRole("alert")).toHaveTextContent("Your wallet did not allow this request. Unlock it, reconnect this site and try again. Nothing was listed.");
-  });
-
-  it("should not say its listing is still on when the network rejects taking it down", async () => {
-    network = "reverts";
-    const { wallet, host } = emailAccount();
-    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish()] });
-    press(await review("3"));
-    const alert = await dialog().findByRole("alert");
-    expect(alert).toHaveTextContent("The network rejected it.");
-    expect(alert).not.toHaveTextContent("still for sale");
   });
 
   describe("and it can't tell whether the Marketplace's permission went through", () => {
@@ -730,11 +753,14 @@ describe("when an email account takes its listing down on the web Shop", () => {
     relayOk = false;
     refusal = wouldFail;
     const { wallet, host } = emailAccount();
-    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)] });
+    const token = nftReads(() => jacket(wallet));
+    mountShop({ path: page, who: "web2", wallet, host, routes: [token, book(jacket(wallet)), await oldTrade(wallet)] });
     await remove();
+    const before = token.reads;
     const alert = await dialog().findByRole("alert");
     expect(alert).toHaveTextContent("Neon Jacket may have been sold or taken off sale already.");
     expect(alert).not.toHaveTextContent("still for sale");
+    await waitFor(() => expect(token.reads).toBeGreaterThan(before));
   });
 
   it("should cancel nothing when the price on screen isn't the one its list and its signature have", async () => {

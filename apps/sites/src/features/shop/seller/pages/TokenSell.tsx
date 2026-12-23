@@ -131,8 +131,8 @@ function listingRefused(error: unknown): boolean {
 /**
  * How listing it ended when `step` threw. `removed`: its earlier listing is already down. `relaysOnly`: an email account's,
  * which never sends a step itself, so a relay that sent nothing is a failure, not a fee to pay. `stillUp`: its price was
- * being changed and the listing on sale wasn't taken down. `stillOn`: that listing's own date is ahead too, so it is still
- * for sale at its price; past it, nothing is said of it.
+ * being changed and the listing on sale wasn't taken down. `stillOn`: this attempt read that listing on sale and its own
+ * date is ahead, so it is still for sale at its price; otherwise nothing is said of it.
  */
 function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenRecord, cancelledOrder?: CancelledOrder, relaysOnly = false, stillUp = false, stillOn = stillUp): Phase {
   if (error instanceof ListingChangedError) return { kind: "changed" };
@@ -154,7 +154,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
     ),
   });
   /** A price change that stopped before the listing came down. `on`: that one is still on, which is said once, at its price. */
-  const unchanged = (why: string, retry: boolean, on = stillOn): Phase => ({
+  const unchanged = (why: ReactNode, retry: boolean, on = stillOn): Phase => ({
     retry,
     kind: "error",
     headline: "We couldn't change its price.",
@@ -166,6 +166,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
       why
     ),
   });
+  const cancelRejected = unchanged(<>The network rejected it. <TokenNameText token={token} /> may have been sold or taken off sale already.</>, true, false);
   // The Estate isn't the one the page shows, or couldn't be read: nothing is signed for it.
   if (error instanceof EstateCheckError) return failed(error.why);
   if (error instanceof EmailTradingOffError) {
@@ -190,15 +191,18 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   if (error instanceof MetaTransactionError) {
     if (step === "cancel" && !relaysOnly) return { kind: "pays" };
     const limit = relayLimitText(error);
-    // The relay's word that the cancellation would fail on chain: that listing may be sold or gone already.
-    if (relaysOnly && stillUp && step === "cancel" && relayRejectsCall(error)) return unchanged("Try again in a moment.", true, false);
+    // The relay's word that the cancellation would fail on chain reads as the network's own.
+    if (relaysOnly && stillUp && step === "cancel" && relayRejectsCall(error)) return cancelRejected;
     if (relaysOnly && stillUp) return unchanged(limit ?? (step === "cancel" ? "Taking the current listing down with no network fee isn't available right now." : "The step with no network fee isn't available right now."), true);
     return failed(limit ?? "The step with no network fee isn't available right now.");
   }
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);
   // A cancellation the network rejects may be of a listing already sold or removed: that one isn't said to be on.
-  if (isTxReverted(error)) return relaysOnly && stillUp && step === "approve" ? unchanged("The network rejected the Marketplace's permission.", true) : failed("The network rejected it.");
+  if (isTxReverted(error)) {
+    if (!relaysOnly || !stillUp) return failed("The network rejected it.");
+    return step === "approve" ? unchanged("The network rejected the Marketplace's permission.", true) : cancelRejected;
+  }
   if (!relaysOnly) return failed(friendlyError(error, "Try again in a moment."));
   const why = inAppFailureText(error, "Try again in a moment.");
   return stillUp ? unchanged(why, true) : failed(why);
@@ -357,6 +361,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     };
     let step = "approve" as Step;
     let down = removed;
+    /** This attempt read the token with the listing on screen: only then is that listing said to be on. */
+    let seen = false;
     let cancelledOrder = removal === "trade" ? undefined : removal;
     const go = (next: Step) => {
       step = next;
@@ -408,6 +414,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         review = liveWhile(confirmedAs, () => resaleHolds(held));
       }
       await checkToken();
+      seen = true;
       // Another permission for this collection can hold the queue. The catalogue can still
       // show the same token when another order has appeared in the meantime.
       const recheck = async () => {
@@ -497,7 +504,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     } catch (error) {
       // Taken down in this attempt, or rejected by the network (most often a listing already sold or removed): the pages read
       // the token again.
-      if (down || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+      if (down || isTxReverted(error) || (step === "cancel" && error instanceof MetaTransactionError && relayRejectsCall(error))) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       // An email account's operation that ended before a step was handed over: the in-app wallet or the page refused it, and
       // nothing more went out. A step that went out, or may have, still says so.
       const refused = error instanceof ReviewEndedError || error instanceof RangeError || (error as { code?: unknown } | null)?.code === 4100;
@@ -520,7 +527,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const stillUp = current !== null && !down;
       // The listing being replaced may reach its own date meanwhile: it is off sale then, with nothing taken down.
       const open = !row?.expiresAt || dateAhead(row.expiresAt, now());
-      setPhase(sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, stillUp, stillUp && open));
+      setPhase(sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, stillUp, stillUp && seen && open));
     }
   }
 
