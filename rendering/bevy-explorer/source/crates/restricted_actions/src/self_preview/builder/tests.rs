@@ -345,6 +345,13 @@ fn an_unchanged_item_is_not_registered_again() {
         1,
         "the version before it is kept"
     );
+    // told at the first registration and at the edit, not for the unchanged list
+    assert_eq!(
+        world
+            .resource::<Events<CollectibleReplaced<Wearable>>>()
+            .len(),
+        2
+    );
 }
 
 #[test]

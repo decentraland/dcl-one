@@ -459,7 +459,7 @@ pub async fn op_set_preview_collection(
         .map_err(|e| anyhow::anyhow!(e))
 }
 
-/// A registered builder item's thumbnail as a PNG data URL, or None for a placeholder.
+/// A registered builder item's thumbnail as a PNG or JPEG data URL, or None for a placeholder.
 pub async fn op_get_preview_thumbnail(
     state: Rc<RefCell<impl State>>,
     item_id: String,

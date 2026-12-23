@@ -80,9 +80,13 @@ export async function resolveDefsByUrnChecked(
       for (const u of chunk) failed.add(u)
       return undefined
     })
+    // The catalyst matches ids without case and answers with its own spelling, so each def is
+    // keyed by the urn it was asked for.
+    const asked = new Map(chunk.map((u) => [u.toLowerCase(), u]))
     for (const d of data?.[kind] ?? []) {
-      cache.set(d.id, d)
-      out.set(d.id, d)
+      const key = chunk.includes(d.id) ? d.id : (asked.get(d.id.toLowerCase()) ?? d.id)
+      cache.set(key, d)
+      out.set(key, d)
     }
   }
   return { defs: out, failed }

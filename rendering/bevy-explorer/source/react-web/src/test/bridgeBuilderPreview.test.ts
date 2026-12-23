@@ -357,6 +357,30 @@ describe('loading builder collections', () => {
     expect(sent.at(-1)).toEqual({ kind: 'selfPreview', active: true, failures: [] })
   })
 
+  it('loads the drafts again when the same account signs in again', async () => {
+    const { selfPreview } = await load({ ...NONE, builderCollections: [C1] })
+    builderAnswers({ [`/v1/collections/${C1}/items`]: [listing(wearable(ITEM_A, 'Hat')), listing(wearable(ITEM_A, 'Hat'))] })
+    const { ask } = ctxFor(selfPreview.registerSelfPreview)
+    await ask('hello')
+    await vi.waitFor(() => {
+      expect(registered).toHaveLength(1)
+    })
+    // sign-out and back in with the same address: the hub runs no reset, only the arrival
+    for (const arrival of account.arrivals) arrival()
+    await vi.waitFor(() => {
+      expect(registered.map((c) => c.collectionId)).toEqual([C1, C1])
+    })
+  })
+
+  it('tells the page nothing on sign-in outside a builder session', async () => {
+    const { selfPreview } = await load({ ...NONE, wearables: ['urn:a'] })
+    const { ask, sent } = ctxFor(selfPreview.registerSelfPreview)
+    await ask('hello')
+    const before = sent.length
+    for (const arrival of account.arrivals) arrival()
+    expect(sent).toHaveLength(before)
+  })
+
   it('sends nothing to the builder outside a builder session', async () => {
     const { selfPreview } = await load({ ...NONE, wearables: ['urn:a'] })
     const { ask } = ctxFor(selfPreview.registerSelfPreview)

@@ -177,7 +177,7 @@ pub enum SystemApi {
         PreviewCollection,
         RpcResultSender<Result<PreviewCollectionResult, String>>,
     ),
-    /// A registered builder item's thumbnail as a PNG data URL, or None.
+    /// A registered builder item's thumbnail as a PNG or JPEG data URL, or None.
     GetPreviewThumbnail(String, RpcResultSender<Option<String>>),
     GetSelfPreviewEventStream(RpcStreamSender<SelfPreviewEvent>),
     SetHomeScene(HomeScene),

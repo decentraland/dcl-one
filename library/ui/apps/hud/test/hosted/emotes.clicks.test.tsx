@@ -17,7 +17,7 @@ describe('emotes wheel slot play', () => {
 
   it("a slot shows the emote's own thumbnail when it has one, as a builder draft does", () => {
     const s = fakeSession()
-    const thumbnail = 'https://example.com/v1/storage/preview/grant/contents/hash'
+    const thumbnail = 'data:image/png;base64,iVBORw0KGgo='
     s.emotes = {
       ...s.emotes,
       open: true,

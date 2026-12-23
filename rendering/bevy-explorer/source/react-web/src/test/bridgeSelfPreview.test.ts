@@ -11,13 +11,15 @@ vi.mock('../../bridge-scene/src/http', () => ({
 const api = vi.hoisted(() => ({ BevyApi: {} as { getSelfPreview?: () => Promise<SelfPreviewOptions> } }))
 vi.mock('../../bridge-scene/src/bevy-api', () => api)
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
-vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => null, editLook: () => {} }))
+const look = vi.hoisted(() => ({ current: null as { emotes: string[] } | null }))
+vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => look.current, editLook: () => {} }))
 vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: () => {}, onPlayer: () => {} } }))
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => ({ userId: '0xme', emotes: [] }) }))
 vi.mock('~system/RestrictedActions', () => ({ triggerEmote: async () => {} }))
 
 afterEach(() => {
   vi.restoreAllMocks()
+  look.current = null
 })
 
 const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [], builderTrusted: false }
@@ -79,6 +81,13 @@ describe('self-preview wearables', () => {
     expect(hats.total).toBe(1)
     // the definitions are cached: no owned catalog read, no second lookup
     expect(getJson).toHaveBeenCalledTimes(1)
+  })
+
+  it('lists an item the catalyst spells with capitals', async () => {
+    const { wearables } = await load({ ...NONE, active: true, wearables: ['urn:base-avatars:thunder_earring'] })
+    getJson.mockResolvedValueOnce({ wearables: [def('urn:base-avatars:Thunder_earring', 'Thunder', 'earring')] })
+    const result = await wearables.fetchWearablesPage('0xme', page)
+    expect(result.items.map((w) => w.urn)).toEqual(['urn:base-avatars:thunder_earring'])
   })
 
   it('encodes each urn in the lookup query', async () => {
@@ -187,6 +196,16 @@ describe('self-preview emotes', () => {
     const message = sent.find((m) => m.kind === 'emotes')
     expect(message?.kind === 'emotes' && message.emotes.at(-1)).toMatchObject({ urn: 'urn:emote:x', name: 'Dance', rarity: 'rare' })
     expect(message?.kind === 'emotes' && message.emotes.slice(0, -1).every((e) => e.rarity === 'base')).toBe(true)
+  })
+
+  it("keeps the player's own emote in its slot", async () => {
+    look.current = { emotes: ['urn:emote:owned'] }
+    const { emotes } = await load({ ...NONE, active: true, emotes: ['urn:emote:x'] })
+    getJson.mockResolvedValueOnce({ emotes: [{ id: 'urn:emote:x', name: 'Dance', rarity: 'rare' }, { id: 'urn:emote:owned', name: 'Mine', rarity: 'epic' }] })
+    const { sent, ask } = ctxFor(emotes.registerEmotes)
+    await ask('getEmotes')
+    const message = sent.find((m) => m.kind === 'emotes')
+    expect(message?.kind === 'emotes' && message.emotes.find((e) => e.urn === 'urn:emote:owned')).toMatchObject({ name: 'Mine', slot: 0 })
   })
 
   it('fails the request when an emote could not be looked up, and lists it on the next one', async () => {
