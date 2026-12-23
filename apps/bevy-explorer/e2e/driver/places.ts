@@ -35,15 +35,18 @@ const guided = new WeakSet<Explorer>()
 export async function endGuide(explorer: Explorer, { startMs = GUIDE_START_MS, pollMs = 250 } = {}): Promise<void> {
   await closeToRest(explorer)
   if (guided.has(explorer)) return
-  guided.add(explorer)
   const deadline = performance.now() + startMs
-  while (!(await guideHoldsCamera(explorer))) {
-    if (performance.now() >= deadline) return
+  let holds = await guideHoldsCamera(explorer)
+  while (!holds && performance.now() < deadline) {
     await sleep(pollMs)
+    holds = await guideHoldsCamera(explorer)
   }
-  await explorer.key('KeyF')
-  await until(() => guideHoldsCamera(explorer), (held) => !held, { timeoutMs: 15_000, what: "the Plaza's guide to end" })
-  await explorer.keyboardReleased()
+  if (holds) {
+    await explorer.key('KeyF')
+    await until(() => guideHoldsCamera(explorer), (held) => !held, { timeoutMs: 15_000, what: "the Plaza's guide to end" })
+    await explorer.keyboardReleased()
+  }
+  guided.add(explorer)
 }
 
 /** Whether a scene's cinematic camera refuses the player's own. */

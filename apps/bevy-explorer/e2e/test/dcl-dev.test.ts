@@ -101,12 +101,27 @@ describe('when the content server has refused a file', () => {
 
   it('should say when it gives files again, and which limit was reached', async () => {
     answer = { status: 429, headers: { 'retry-after': '2047', 'ratelimit-limit': '3000' } }
-    assert.equal(await refusedUntil(url), 'the server gives this network files again in 35 min (the limit it reached is 3000)')
+    assert.equal(await refusedUntil(url, new URL(url).origin), 'the server gives this network files again in 35 min (the limit it reached is 3000)')
   })
 
   it('should say nothing once it gives them again', async () => {
     answer = { status: 200, headers: {} }
-    assert.equal(await refusedUntil(url), '')
+    assert.equal(await refusedUntil(url, new URL(url).origin), '')
+  })
+
+  it('should ask no other server, whatever the page says', async () => {
+    let asked = 0
+    server.on('request', () => asked++)
+    for (const named of [url, 'not an address', `https://dcl.dev.example.com/contents/a`]) assert.equal(await refusedUntil(named), '')
+    assert.equal(asked, 0)
+  })
+
+  it('should not follow it to another server', async () => {
+    let followed = 0
+    server.on('request', (request) => void (request.url === '/elsewhere' && followed++))
+    answer = { status: 302, headers: { location: '/elsewhere' } }
+    assert.equal(await refusedUntil(url, new URL(url).origin), '')
+    assert.equal(followed, 0)
   })
 })
 

@@ -61,6 +61,18 @@ export interface LiveObjects<Class extends string> {
   silent: number
 }
 
+/** The page, one of its frames or a worker. */
+export interface Target {
+  id: string
+  type: string
+  title: string
+  url: string
+}
+
+/** One command of Chrome's DevTools protocol, and its answer. The target is `page` (the default),
+ *  `app` (the frame with the console), `browser`, or the id of one of the targets. */
+export type Cdp = (method: string, params?: Record<string, unknown>, options?: { target?: string; timeout?: number }) => Promise<any>
+
 /** What the suite uses of `local-harness/web-driver/driver.mjs`. */
 interface WebDriver {
   ready(options?: { timeout?: number; startScreen?: boolean }): Promise<void>
@@ -72,6 +84,8 @@ interface WebDriver {
   display(): Promise<Display>
   trace(categories: readonly string[]): Promise<TraceRecording>
   liveObjects<Class extends string>(reads: Record<Class, string>): Promise<LiveObjects<Class>>
+  targets(): Promise<Target[]>
+  cdp: Cdp
   resizeView(size: [number, number] | null, options?: { timeout?: number }): Promise<void>
   close(): Promise<void> | void
   readonly product?: string
@@ -91,9 +105,9 @@ export class BootError extends Error {
   }
 }
 
-/** A console message as one line. */
+/** A console message as one line; what more it has is indented, so it can't pass for another. */
 export function consoleLine(message: PageMessage): string {
-  return `${new Date(message.at).toISOString().slice(11, 19)} ${message.target} ${message.kind}: ${message.text}`
+  return `${new Date(message.at).toISOString().slice(11, 19)} ${message.target} ${message.kind}: ${message.text.replace(/\r?\n/g, '\n    ')}`
 }
 
 interface WebDriverModule {
@@ -172,6 +186,12 @@ export class WebConsole implements Console {
   display(): Promise<Display> {
     return this.#driver.display()
   }
+
+  targets(): Promise<Target[]> {
+    return this.#driver.targets()
+  }
+
+  cdp: Cdp = (...command) => this.#driver.cdp(...command)
 
   /** Start Chrome on `url` and wait until the app frame answers console commands. */
   static async launch(options: WebLaunchOptions): Promise<WebConsole> {

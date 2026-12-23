@@ -8,7 +8,7 @@ import type { ArrivalOptions, Place, Player, RunContext, Scenario } from './scen
 import { scenarioRan } from './scenario.ts'
 import { safeName } from './report.ts'
 import { until } from './wait.ts'
-import type { PageMessage } from './web.ts'
+import type { Cdp, PageMessage, Target } from './web.ts'
 
 export const JUMP_IN = { name: 'Jump In', role: 'button' } as const
 export const DEFAULT_RUN_TIMEOUT_MS = 600_000
@@ -27,6 +27,9 @@ export interface ScenarioClient {
   /** The realm URL of a world on the target. */
   worldUrl(name: string): string
   readonly messages: PageMessages
+  /** Only a browser has these. */
+  targets?(): Promise<Target[]>
+  cdp?: Cdp
   close(): Promise<void>
 }
 
@@ -56,6 +59,9 @@ export interface RunOptions {
   mayDoNothing?: boolean
   /** Bring another player to its lobby. It gives up, and leaves nothing open, once `signal` aborts. */
   open?: (name: string, signal: AbortSignal) => Promise<ScenarioClient>
+  /** Tell of what failed with nobody waiting for it any more, such as a promise without its `await`.
+   *  It fails the run. */
+  strays?: (tell: (error: unknown) => void) => void
 }
 
 export interface RunResult {
@@ -138,6 +144,8 @@ export interface Reading {
   /** The most it read in the phase; the same as `value` for what is read once. */
   peak: number | null
 }
+
+const noBrowser = (): Promise<never> => Promise.reject(new Error('this client is not a browser'))
 
 export async function runScenario(scenario: Scenario, client: ScenarioClient, options: RunOptions = {}): Promise<RunResult> {
   scenarioRan(scenario)
@@ -255,9 +263,14 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
       },
       async enter(place, arrival = {}) {
         if (entered) throw new Error('enter() leaves the lobby, once: use travel() from then on')
-        await explorer.hud.wait(JUMP_IN, { state: 'actionable', timeoutMs: 90_000 })
+        // a first try may have got through late, or somebody clicked the button
+        const isOut = await until(
+          async () => (await explorer.worldState()).inWorld || !(await explorer.hud.wait(JUMP_IN, { state: 'actionable', timeoutMs: 5_000 })),
+          () => true,
+          { timeoutMs: 90_000, what: 'the lobby' }
+        )
         return go(`enter ${place.name}`, place, arrival, async (mark) => {
-          await explorer.hud.click(JUMP_IN)
+          if (!isOut) await explorer.hud.click(JUMP_IN)
           await explorer.waitInWorld(ARRIVAL_TIMEOUT_MS)
           entered = true
           mark('in world')
@@ -285,7 +298,10 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
       if (others.has(name)) throw new Error(`there is a player "${name}" already`)
       const opening = options.open(name, leaving.signal)
       others.set(name, opening)
-      const other = await opening
+      const other = await opening.catch((error: unknown) => {
+        others.delete(name)
+        throw error
+      })
       opened.push([name, other])
       watch(other, name)
       return player(other, async (step, go) => {
@@ -318,7 +334,9 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
     },
     restore(undo) {
       undos.push(undo)
-    }
+    },
+    targets: client.targets ?? noBrowser,
+    cdp: client.cdp ?? noBrowser
   } satisfies Omit<RunContext, keyof Player>)
 
   /** Rejects once a client is lost, even while the scenario only waits. */
@@ -341,6 +359,11 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
     )
   }
   watch(client)
+  let stray: Error | undefined
+  options.strays?.((error) => {
+    stray ??= new Error(`the scenario left something behind that failed: ${message(error)}`, { cause: error })
+    lose(stray)
+  })
 
   const timeoutMs = scenario.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS
   const errors: unknown[] = []
@@ -375,6 +398,9 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
   // closing the clients ends whatever the scenario still waits for
   await Promise.all([client.close(), ...[...others.values()].map((opening) => opening.then((other) => other.close(), () => {}))])
   await withinBudget(ended, STOP_TIMEOUT_MS, 'the scenario to stop').catch(() => {})
+  // a last check without its `await` fails only now, and Node tells of it after this turn
+  await new Promise(setImmediate)
+  if (stray && errors.length === 0) errors.push(stray)
   for (const stop of unlisten) stop()
   const error = errors.length > 1 ? new AggregateError(errors, errors.map(message).join('; and then: ')) : errors[0]
   return { phases, files, ...(error === undefined ? {} : { error }) }

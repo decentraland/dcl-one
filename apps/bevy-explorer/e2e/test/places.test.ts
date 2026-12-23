@@ -54,6 +54,23 @@ describe('when the player has arrived at the Plaza', () => {
     })
   })
 
+  describe('and the guide could not be ended', () => {
+    beforeEach(async () => {
+      guide = 'playing'
+      console_.run = ((run) => async (line: string) => {
+        if (line.startsWith('/press_key')) throw new ConsoleError(line, 'the keyboard is taken')
+        return run.call(console_, line)
+      })(console_.run)
+      await assert.rejects(endGuide(explorer, QUICK), /the keyboard is taken/)
+    })
+
+    it('should end it on the next arrival', async () => {
+      console_.run = FakeConsole.prototype.run
+      await endGuide(explorer, QUICK)
+      assert.equal(guide, 'ended')
+    })
+  })
+
   describe('and there is no guide', () => {
     beforeEach(async () => {
       guide = 'none'

@@ -226,6 +226,26 @@ describe('when a scenario runs', () => {
     })
   })
 
+  describe('and what it did not wait for fails as its client closes', () => {
+    beforeEach(async () => {
+      let tell!: (error: unknown) => void
+      const { close } = engine.client
+      engine.client.close = async () => {
+        await close()
+        tell(new Error('the client is closed'))
+      }
+      result = await runScenario(defineScenario({ name: 'left', run: async ({ phase }) => void (await phase('step', {})) }), engine.client, { strays: (told) => void (tell = told) })
+    })
+
+    it('should fail, since its check checked nothing', () => {
+      assert.equal(why(result), 'the scenario left something behind that failed: the client is closed')
+    })
+
+    it('should leave the phases it ended as they were', () => {
+      assert.deepEqual(result.phases.map(({ error }) => error), [undefined])
+    })
+  })
+
   describe('and a phase never ends', () => {
     let endless: Scenario
 
@@ -470,6 +490,27 @@ describe('when a scenario opens another player', () => {
 
     it('should undo it before the friend leaves', () => {
       assert.equal(openThen, true)
+    })
+  })
+
+  describe('and one could not be opened', () => {
+    beforeEach(async () => {
+      let tries = 0
+      open = async () => {
+        if (++tries === 1) throw new Error('the browser did not start')
+        return friend.client
+      }
+      result = await run({
+        async run({ enter, open }) {
+          await enter(WORLD)
+          await open('friend').catch(() => {})
+          await (await open('friend')).enter(WORLD)
+        }
+      })
+    })
+
+    it('should let its name be used again', () => {
+      assert.deepEqual([result.error, friend.realmName], [undefined, 'flagtag.dcl.eth'])
     })
   })
 

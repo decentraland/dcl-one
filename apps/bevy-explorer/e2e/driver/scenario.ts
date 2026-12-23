@@ -2,6 +2,7 @@
 // a check (`pnpm run perf check`) and as whatever is measured over it. `profile/README.md` says
 // how to write one.
 import type { Explorer, WorldState } from './explorer.ts'
+import type { Cdp, Target } from './web.ts'
 
 /** Somewhere to go. */
 export interface Place {
@@ -63,6 +64,11 @@ export interface RunContext extends Player {
   artifact(name: string, content: Uint8Array | string): void
   /** Register how to undo a change; the undos run at the end whatever the outcome, last first. */
   restore(undo: () => Promise<void>): void
+  /** What `cdp` can ask by its id: the page, its frames and its workers. */
+  targets(): Promise<Target[]>
+  /** One command of Chrome's DevTools protocol. A setting made on a target given by its id ends with
+   *  the command. */
+  cdp: Cdp
 }
 
 export interface Scenario {

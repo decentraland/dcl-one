@@ -81,6 +81,13 @@ It is not redacted: a trace holds addresses and can hold credentials.
 the page's workers and resolves to `{ values, silent }`: what the functions returned, by class, and
 how many workers were too blocked to answer. Chrome collects each worker's garbage first, so it is no
 reading for the middle of a measurement.
+`cdp(method, params, { target })` sends one command of the
+[DevTools protocol](https://chromedevtools.github.io/devtools-protocol/) and resolves to its answer.
+`target` is `page` (the default), `app` (the frame with the console), `browser`, or the `id` of one of
+`targets()`: the page, frames and workers. What is set on the first three lasts. One given by its id is
+attached to for that command only, so a setting there, such as `Network.emulateNetworkConditions`,
+ends with it. It reports no events, and a command that turns off what the driver uses, such as
+`Runtime.disable` on the page, breaks the driver.
 `resizeView([width, height])` lays the page out at that size in CSS px inside the same window,
 as a resized window would, and `resizeView(null)` returns it to the window's size. It resolves once
 the app frame has drawn two frames at the new size (an app frame that filled the page fills it

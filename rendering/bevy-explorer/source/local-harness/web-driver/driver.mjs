@@ -515,6 +515,35 @@ class Driver {
     if (errorText) throw new Error(`could not open ${this.url}: ${errorText}`);
   }
 
+  /** What `cdp` can ask by its id: the page, frames and workers, nested ones too. */
+  async targets() {
+    const { targetInfos } = await this.#pipe.send('Target.getTargets', { filter: [{}] });
+    const ofThePage = ({ type, url }) => (FRAME_TARGETS.has(type) || type.endsWith('worker')) && !/^chrome/.test(url);
+    return targetInfos.filter(ofThePage).map(({ targetId, type, title, url }) => ({ id: targetId, type, title, url: this.#redactSecrets(url) }));
+  }
+
+  /** One command of the DevTools protocol, and its answer. `target` is `page`, `app` (the frame with the
+   *  console), `browser`, or an id from `targets()`. Settings made on the first three last, while one
+   *  with an id is attached to for this command only. */
+  async cdp(method, params = {}, { target = 'page', timeout = 30_000 } = {}) {
+    const late = () => `${method} did not finish within ${timeout} ms`;
+    if (target === 'browser') return within(this.#pipe.send(method, params), timeout, late);
+    if (target === 'page') return within(this.#send(method, params, this.#page), timeout, late);
+    if (target === 'app') {
+      const app = await within(this.#findApp({ startScreen: true }), timeout, late);
+      if (!app) throw new Error(this.#isCrashed ? PAGE_CRASHED : 'the app frame is not up');
+      // its session can be the page's too
+      const inside = method === 'Runtime.evaluate' ? { contextId: app.id, ...params } : params;
+      return within(this.#send(method, inside, app.session), timeout, late);
+    }
+    const { sessionId } = await this.#pipe.send('Target.attachToTarget', { targetId: target, flatten: true });
+    try {
+      return await within(this.#pipe.send(method, params, sessionId), timeout, late);
+    } finally {
+      await this.#pipe.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+    }
+  }
+
   /** Read every live object of some classes in the page's workers, nested ones too. `reads` gives, by
    *  class, the source of the function that reads one, and `values` what they returned, by class.
    *  Chrome collects each worker's garbage first. An object that was destroyed and is still referred

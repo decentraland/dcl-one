@@ -29,7 +29,8 @@ export interface ClientFacts {
   version: string
   /** Whether the build is optimized; unknown for the live page and for a folder that doesn't say. */
   optimized: boolean | null
-  /** Whether the version was compared with the one the folder names. */
+  /** Whether the version was compared with the commit the folder names. A build of one's own names
+   *  none. */
   versionChecked: boolean
   browser: string
   /** Where converted assets come from. */
@@ -66,9 +67,11 @@ export interface DclDevOptions {
 
 /** When a refused file can be asked for again, in words; empty when no server says. Each of
  *  dcl.dev's servers counts alone, so a single request may reach one that would still answer. */
-export async function refusedUntil(url: string): Promise<string> {
+export async function refusedUntil(url: string, server = DCL_DEV): Promise<string> {
+  // the page said which file it was, and a scene can make a page say anything
+  if (URL.parse(url)?.origin !== server) return ''
   for (let ask = 0; ask < 6; ask++) {
-    const response = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(10_000) }).catch(() => undefined)
+    const response = await fetch(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(10_000) }).catch(() => undefined)
     const seconds = Number(response?.headers.get('retry-after'))
     if (response?.status !== 429 || !(seconds > 0)) continue
     const limit = response.headers.get('ratelimit-limit')
@@ -109,7 +112,11 @@ export function hostRules(): string {
   return `--host-resolver-rules=MAP *.org ~NOTFOUND, ${ORG_HOSTS.map((host) => `EXCLUDE ${host}`).join(', ')}`
 }
 
+/** The engine in a build's folder. */
+export const ENGINE_WASM = 'engine/pkg/webgpu_build_bg.wasm'
+
 export interface BuildInfo {
+  /** The commit it was built from, or `local`. */
   revision: string
   engine?: { revision: string; optimized: boolean }
 }
@@ -133,7 +140,8 @@ export async function openDclDev(options: DclDevOptions): Promise<DclDevClient> 
   try {
     const build = options.app ? await readBuild(options.app) : undefined
     const live = parseLiveSettings(await fetchText(`${DCL_DEV}/play/`))
-    if (options.app) server = await slot.serve((port) => serveWebApp(options.app!, port))
+    const served = new Set<string>()
+    if (options.app) server = await slot.serve((port) => serveWebApp(options.app!, port, (file) => served.add(file)))
     console_ = await WebConsole.launch({
       url: server ? appUrl(server.url, live) : `${DCL_DEV}/play`,
       chrome: options.chrome,
@@ -149,6 +157,8 @@ export async function openDclDev(options: DclDevOptions): Promise<DclDevClient> 
     explorer = new Explorer(console_)
     await explorer.hudLogin(buildAuthIdentity(slot.guestKey), { guest: true, name: options.guestName ?? 'e2etester', look: 1 })
     await explorer.hud.wait(JUMP_IN, { state: 'actionable', timeoutMs: 90_000 })
+    // a page or a worker kept from another build would bring its own
+    if (server && !served.has(ENGINE_WASM)) throw new Error(`the page did not take its engine from ${options.app}`)
     const facts = { target: server ? 'app' : 'deployed', ...(await readFacts(explorer, live, build)), browser: console_.product, guest: slot.reused ? 'reused' : 'new' } as const
     options.signal?.throwIfAborted()
     const about = JSON.parse(await fetchText(`${DCL_DEV}/about`)) as { configurations?: { realmName?: string } }
@@ -163,6 +173,8 @@ export async function openDclDev(options: DclDevOptions): Promise<DclDevClient> 
       screenshot: () => console_!.screenshot(),
       trace: (categories) => console_!.trace(categories),
       liveObjects: (reads) => console_!.liveObjects(reads),
+      targets: () => console_!.targets(),
+      cdp: console_.cdp,
       redact,
       close
     }
@@ -195,10 +207,8 @@ export async function readBuild(folder: string): Promise<BuildInfo | undefined> 
 /** What this client is, once it is known to be the one asked for. */
 async function readFacts(explorer: Explorer, live: LiveSettings, build: BuildInfo | undefined): Promise<Pick<ClientFacts, 'version' | 'versionChecked' | 'optimized' | 'convertedAssets' | 'featureFlags'>> {
   const { version } = await explorer.json<{ version: string }>('/performance_state')
-  // a page kept from an earlier build would run that build's engine
-  if (build && ![build.revision, build.engine?.revision].some((revision) => revision && version.includes(revision))) {
-    throw new Error(`the page runs ${version}, not the build in the folder (${build.engine?.revision ?? build.revision})`)
-  }
+  const commits = [build?.revision, build?.engine?.revision].filter((revision) => /^[0-9a-f]{40}$/.test(revision ?? ''))
+  if (commits.length > 0 && !commits.some((commit) => version.includes(commit!))) throw new Error(`the page runs ${version}, and the folder says that it holds ${commits.at(-1)}`)
   const flags = await until(
     () => explorer.json<{ source: string }>('/feature_flags'),
     ({ source }) => source !== 'pending',
@@ -208,7 +218,7 @@ async function readFacts(explorer: Explorer, live: LiveSettings, build: BuildInf
   if (flags.source !== 'service') throw new Error(`the feature flags are ${flags.source}`)
   const { base } = await explorer.json<{ base: string | null }>('/bevy_variants')
   if (base !== live.abgenCdn) throw new Error(`converted assets come from ${base ?? 'nowhere'}, not from ${live.abgenCdn}`)
-  return { version, versionChecked: build !== undefined, optimized: build?.engine?.optimized ?? null, convertedAssets: base, featureFlags: flags.source }
+  return { version, versionChecked: commits.length > 0, optimized: build?.engine?.optimized ?? null, convertedAssets: base, featureFlags: flags.source }
 }
 
 async function fetchText(url: string): Promise<string> {

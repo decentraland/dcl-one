@@ -644,6 +644,52 @@ describe('liveObjects', { skip: noChrome }, () => {
   });
 });
 
+for (const isolated of [true, false]) {
+  describe(`cdp, app frame ${isolated ? 'out of process' : 'in process'}`, { skip: noChrome }, () => {
+    let server;
+    let driver;
+
+    beforeEach(async () => {
+      server = await serve({ isolated });
+      driver = await launch({ url: `${server.url}/?mode=protocol`, chrome });
+      await driver.ready({ timeout: 60_000 });
+    });
+
+    afterEach(async () => {
+      await driver.close();
+      await server.close();
+    });
+
+    const value = async (expression, target) => (await driver.cdp('Runtime.evaluate', { expression, returnByValue: true }, { target })).result.value;
+
+    test('asks the page, its app frame and the browser', { timeout: 120_000 }, async () => {
+      assert.deepEqual([await value('typeof engine_console_command'), await value('typeof engine_console_command', 'app')], ['undefined', 'function']);
+      assert.match((await driver.cdp('Browser.getVersion', {}, { target: 'browser' })).product, /Chrome/);
+    });
+
+    test('asks a worker by its id, and gives up on one too blocked to answer', { timeout: 120_000 }, async () => {
+      await driver.console('/fixture_workers');
+      const workers = (await driver.targets()).filter(({ type }) => type === 'worker');
+      const ask = ({ id }) => driver.cdp('Runtime.evaluate', { expression: 'self.constructor.name' }, { target: id, timeout: 2_000 }).then(({ result }) => result.value, (error) => error.message);
+      const answers = await Promise.all(workers.map(ask));
+      assert.ok(answers.includes('DedicatedWorkerGlobalScope'), answers.join());
+      assert.ok(answers.includes('Runtime.evaluate did not finish within 2000 ms'), answers.join());
+    });
+
+    test('lists the page and nothing of the browser itself', { timeout: 120_000 }, async () => {
+      const targets = await driver.targets();
+      assert.ok(targets.some(({ type, url }) => type === 'page' && url.startsWith(server.url)));
+      assert.deepEqual(targets.filter(({ url }) => url.startsWith('chrome')), []);
+    });
+
+    test('fails as the browser does, and leaves the page answering', { timeout: 120_000 }, async () => {
+      await assert.rejects(driver.cdp('No.such'), /No\.such/);
+      await assert.rejects(driver.cdp('Runtime.evaluate', {}, { target: 'none' }), /No target/);
+      assert.ok(await driver.console('/fixture_state'));
+    });
+  });
+}
+
 describe('ready', { skip: noChrome }, () => {
   test('keeps its timeout while the page is too busy to answer', { timeout: 120_000 }, async () => {
     const server = await serve({ isolated: true });
