@@ -2,6 +2,7 @@
 import { ConsoleError } from './console.ts'
 import type { Explorer } from './explorer.ts'
 import { closeToRest } from './rest.ts'
+import { isWorld } from './run-scenario.ts'
 import type { Place } from './scenario.ts'
 import { sleep, until } from './wait.ts'
 
@@ -9,6 +10,18 @@ import { sleep, until } from './wait.ts'
 const GUIDE_START_MS = 10_000
 
 export const PLAZA: Place = { name: 'genesis plaza', position: [0, -1], title: /genesis.*plaza/i, prepare: endGuide }
+
+/** The places a parameter lists, with spaces between: `genesis`, a world (`x.dcl.eth`) or a parcel
+ *  (`-71,-18`). */
+export function parsePlaces(list: string): Place[] {
+  return list.trim().split(/\s+/).filter(Boolean).map((name): Place => {
+    if (name === 'genesis') return PLAZA
+    if (isWorld(name)) return { name, realm: name }
+    const parcel = /^(-?\d+),(-?\d+)$/.exec(name)
+    if (!parcel) throw new Error(`"${name}" is no place: use genesis, a world such as x.dcl.eth, or a parcel such as -71,-18`)
+    return { name, position: [Number(parcel[1]), Number(parcel[2])] }
+  })
+}
 
 /** The clients whose guide has ended or never came: a guest who ended it is not shown it again. */
 const guided = new WeakSet<Explorer>()

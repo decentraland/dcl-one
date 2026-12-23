@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { scrubCredentials } from '../driver/console.ts'
-import type { ClientFacts } from '../driver/dcl-dev.ts'
 import { PACKAGE_ROOT } from '../driver/paths.ts'
-import { keep, loadScenario, parseCommand, phaseLine, UsageError } from '../profile/cli.ts'
+import { keep, loadScenario, parseCommand, UsageError } from '../profile/cli.ts'
+import type { RunRecord } from '../profile/record.ts'
+import { phaseLine } from '../profile/summary.ts'
 import { scenarioRan } from '../driver/scenario.ts'
 
 const SCENARIO = path.join(PACKAGE_ROOT, 'profile', 'scenarios', 'there-and-back.ts')
@@ -27,11 +28,22 @@ describe('when a command line is read', () => {
     assert.deepEqual({ file, app, params, fresh }, { file: 'route.ts', app: 'dist/web', params: { world: 'x.dcl.eth', query: 'a=b' }, fresh: true })
   })
 
+  it('should measure standing in the Plaza when it names no scenario', () => {
+    const { command, file, holdSeconds } = parseCommand(['run'])
+    assert.deepEqual({ command, file, holdSeconds }, { command: 'run', file: 'stand', holdSeconds: undefined })
+  })
+
+  it('should take how long every phase holds', () => {
+    assert.equal(parseCommand(['run', 'tour', '--hold', '0']).holdSeconds, 0)
+  })
+
   for (const [what, args, says] of [
     ['no command', [], /say what to do/],
     ['an unknown command', ['fly', 'route.ts'], /there is no command "fly"/],
-    ['no file', ['check'], /takes one scenario file/],
-    ['two files', ['check', 'a.ts', 'b.ts'], /takes one scenario file/],
+    ['no file to check', ['check'], /takes one scenario/],
+    ['two files', ['check', 'a.ts', 'b.ts'], /takes one scenario/],
+    ['a hold in a check', ['check', 'a.ts', '--hold', '5'], /a check does not hold/],
+    ['a hold that is no time', ['run', '--hold', 'long'], /--hold takes seconds/],
     ['a parameter without a value', ['check', 'a.ts', '--param', 'world'], /--param takes name=value/],
     ['an unknown option', ['check', 'a.ts', '--fast'], /--fast/],
     ['a window size that is none', ['check', 'a.ts', '--window', 'big'], /--window takes <width>x<height>, not "big"/]
@@ -53,6 +65,18 @@ describe('when a scenario file is loaded', () => {
     const scenario = await loadScenario(SCENARIO)
     scenarioRan(scenario)
     assert.equal(scenario.name, 'there and back')
+  })
+
+  for (const name of ['stand', 'tour', 'there-and-back']) {
+    it(`should find ${name} by its name`, async () => {
+      const scenario = await loadScenario(name)
+      scenarioRan(scenario)
+      assert.equal(scenario.name, name.replaceAll('-', ' '))
+    })
+  }
+
+  it('should refuse a name that is none', async () => {
+    await assert.rejects(loadScenario('nowhere'), (error: unknown) => error instanceof UsageError && error.message === 'there is no scenario "nowhere"')
   })
 
   it('should refuse a file that is not there', async () => {
@@ -98,7 +122,7 @@ describe('when what a run says holds a credential', () => {
 
   it('should not keep it in any file', async () => {
     const phase = { name: 'step', startMs: 0, durationMs: 1, marks: {}, error: PLANTED }
-    await keep(dir, { facts: {} as ClientFacts, redact: scrubCredentials }, { phases: [phase], error: new Error(PLANTED), files: { 'console.txt': PLANTED } })
+    await keep(dir, { redact: scrubCredentials }, { kind: 'check', phases: [phase], error: PLANTED } as unknown as RunRecord, { 'console.txt': PLANTED })
     const files = await readdir(dir)
     assert.deepEqual(files.sort(), ['console.txt', 'run.json'])
     for (const file of files) assert.doesNotMatch(await readFile(path.join(dir, file), 'utf8'), /planted/)

@@ -518,6 +518,9 @@ describe('onMessage', { skip: noChrome || (process.platform === 'win32' && 'no s
       assert.equal(said.length, 400);
       assert.ok(driver.consoleMessages().length <= 300);
       assert.ok(!heard.some((message) => message.kind === 'crash'));
+      const processes = await driver.processes();
+      assert.equal(processes.find(({ type }) => type === 'browser').id, driver.pid);
+      assert.ok(processes.some(({ type }) => type === 'renderer'));
       process.kill(driver.pid, 'SIGKILL');
       await assert.rejects(driver.console('/fixture_state'), /Chrome exited/);
       assert.match(heard.at(-1).text, /Chrome exited/);

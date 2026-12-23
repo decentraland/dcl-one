@@ -389,6 +389,12 @@ class Driver {
     return this.#proc.pid;
   }
 
+  /** Chrome's processes, each `{ id, type, cpuTime }`: `browser`, `renderer`, `GPU` and helpers. */
+  async processes() {
+    const { processInfo } = await this.#pipe.send('SystemInfo.getProcessInfo');
+    return processInfo;
+  }
+
   #goneMessage({ error, code, signal } = {}) {
     if (error) return `could not start Chrome: ${error.message}`;
     const tail = this.#stderr.length ? `\n${this.#stderr.slice(-8).join('\n')}` : '';

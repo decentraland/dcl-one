@@ -34,6 +34,12 @@ export interface PageMessage {
   text: string
 }
 
+export interface BrowserProcess {
+  id: number
+  /** `browser`, `renderer`, `GPU` or a helper. */
+  type: string
+}
+
 /** What the suite uses of `local-harness/web-driver/driver.mjs`. */
 interface WebDriver {
   ready(options?: { timeout?: number; startScreen?: boolean }): Promise<void>
@@ -41,6 +47,7 @@ interface WebDriver {
   frameTargets(): unknown[]
   consoleMessages(): PageMessage[]
   screenshot(): Promise<Buffer>
+  processes(): Promise<BrowserProcess[]>
   resizeView(size: [number, number] | null, options?: { timeout?: number }): Promise<void>
   close(): Promise<void> | void
   readonly product?: string
@@ -120,6 +127,11 @@ export class WebConsole implements Console {
   /** The browser's name and version. */
   get product(): string {
     return this.#driver.product ?? ''
+  }
+
+  /** The browser's processes. */
+  processes(): Promise<BrowserProcess[]> {
+    return this.#driver.processes()
   }
 
   /** Start Chrome on `url` and wait until the app frame answers console commands. */

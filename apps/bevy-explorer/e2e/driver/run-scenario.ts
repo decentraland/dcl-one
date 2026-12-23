@@ -37,6 +37,12 @@ export interface Phase {
   durationMs: number
   /** Moments inside the phase, from its start. */
   marks: Record<string, number>
+  /** How long it held after its action. */
+  heldMs?: number
+  /** The entity of the scene the player arrived at. */
+  scene?: string
+  /** What was measured, when the run measures. */
+  readings?: Record<string, Reading>
   error?: string
 }
 
@@ -45,6 +51,7 @@ export interface RunOptions {
   /** `skip` for a check; else each phase holds for as long as the scenario says, or this long. */
   hold?: 'skip' | 'scenario' | number
   onPhase?: (phase: Phase) => void
+  measure?: Measure
 }
 
 export interface RunResult {
@@ -103,6 +110,23 @@ export function runParams(scenario: Scenario, given: Record<string, string> = {}
   return { ...known, ...given }
 }
 
+/** What measures a run's phases. The runner waits for each call outside the phase's own time. */
+export interface Measure {
+  begin(): Promise<void>
+  /** The phase's action is over; what is left of it is its hold. */
+  hold(): void
+  end(): Promise<Record<string, Reading>>
+  /** The run is over, perhaps inside a phase. */
+  stop(): Promise<void>
+}
+
+export interface Reading {
+  /** What the phase settled at. */
+  value: number | null
+  /** The most it read in the phase; the same as `value` for what is read once. */
+  peak: number | null
+}
+
 export async function runScenario(scenario: Scenario, client: ScenarioClient, options: RunOptions = {}): Promise<RunResult> {
   scenarioRan(scenario)
   const { explorer } = client
@@ -129,15 +153,15 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
       over.signal.addEventListener('abort', done)
     })
 
-  const phase = async <T>(name: string, holdMs: number, action: (mark: (name: string, atMs?: number) => void) => Promise<T>): Promise<T> => {
+  const phase = async <T>(name: string, holdMs: number, action: (mark: (name: string, atMs?: number) => void, record: Phase) => Promise<T>): Promise<T> => {
     if (over.signal.aborted) throw new Error(`the run is over: "${name}" does not start`)
     if (current) throw new Error(`the phase "${name}" starts inside "${current.name}"`)
-    const start = performance.now()
-    const record: Phase = { name, startMs: Math.round(start - startedAt), durationMs: 0, marks: {} }
+    let start = performance.now()
+    const record: Phase = { name, startMs: 0, durationMs: 0, marks: {} }
     // a run that ends inside a phase ends it from outside, before the phase's own code stops
-    const end = (error?: unknown): void => {
+    const end = (error?: unknown, at = performance.now()): void => {
       if (phases.includes(record)) return
-      record.durationMs = Math.round(performance.now() - start)
+      record.durationMs = Math.round(at - start)
       if (error !== undefined) record.error = message(error)
       phases.push(record)
       current = undefined
@@ -146,9 +170,19 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
     current = { name, end }
     const mark = (event: string, at = performance.now()): void => void (record.marks[event] = Math.max(0, Math.round(at - start)))
     try {
-      const value = await action(mark)
-      if (holdMs > 0) await pause(holdMs)
-      end()
+      await options.measure?.begin()
+      start = performance.now()
+      record.startMs = Math.round(start - startedAt)
+      const value = await action(mark, record)
+      options.measure?.hold()
+      if (holdMs > 0) {
+        record.heldMs = holdMs
+        await pause(holdMs)
+      }
+      const stoppedAt = performance.now()
+      const readings = await options.measure?.end()
+      if (readings) record.readings = readings
+      end(undefined, stoppedAt)
       return value
     } catch (error) {
       end(error)
@@ -157,7 +191,7 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
   }
 
   /** Be at `place`, with its scene running and everything around it loaded. */
-  const arrive = async (place: Place, mark: (name: string, atMs?: number) => void): Promise<void> => {
+  const arrive = async (place: Place, mark: (name: string, atMs?: number) => void, record: Phase): Promise<void> => {
     let state = await explorer.worldState()
     if (!inRealm(state, place, client)) {
       const realm = place.realm ?? client.home.url
@@ -168,7 +202,7 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
     const ringAt = await waitFirstRingReady(explorer, { arrival: state.arrivals, timeoutMs: ARRIVAL_TIMEOUT_MS, what: `everything around the player at ${place.name}` })
     // the engine dates it by the wall clock
     mark('ready', performance.now() - (Date.now() - ringAt))
-    await checkPlace(explorer, place, client)
+    record.scene = await checkPlace(explorer, place, client)
     if (scenario.client?.connections === 'required') {
       await waitConnections(explorer, place)
       mark('connected')
@@ -176,9 +210,9 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
   }
 
   const go = async (name: string, place: Place, { warmupSeconds = 0 }: ArrivalOptions, leave: (mark: (name: string) => void) => Promise<void>): Promise<WorldState> => {
-    await phase(name, 0, async (mark) => {
+    await phase(name, 0, async (mark, record) => {
       await leave(mark)
-      await arrive(place, mark)
+      await arrive(place, mark, record)
     })
     await place.prepare?.(explorer)
     await pause(warmupSeconds * 1000)
@@ -268,6 +302,9 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
     Object.assign(files, await failureEvidence(explorer.console).catch((problem: unknown) => ({ 'page.txt': `no page evidence: ${message(problem)}\n` })))
   }
   over.abort()
+  // it can fail with the client, or wait for it: neither may hide why the run ended or hold its close
+  const unmeasured = options.measure?.stop()
+  const ended = Promise.allSettled([body, unmeasured, ...samplers])
   for (const undo of undos.reverse()) {
     try {
       await withinBudget(undo(), UNDO_TIMEOUT_MS, 'an undo to finish')
@@ -277,7 +314,7 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
   }
   // closing the client ends whatever the scenario still waits for
   await client.close()
-  await withinBudget(Promise.allSettled([body, ...samplers]), STOP_TIMEOUT_MS, 'the scenario to stop').catch(() => {})
+  await withinBudget(ended, STOP_TIMEOUT_MS, 'the scenario to stop').catch(() => {})
   for (const stop of unlisten) stop()
   const error = errors.length > 1 ? new AggregateError(errors, errors.map(message).join('; and then: ')) : errors[0]
   return { phases, files, ...(error === undefined ? {} : { error }) }
@@ -302,7 +339,7 @@ export function standsIn(state: Pick<WorldState, 'position'>, [x, y]: readonly [
 }
 
 /** The scene under the player runs, and is the one the place names. */
-async function checkPlace(explorer: Explorer, place: Place, client: ScenarioClient): Promise<void> {
+async function checkPlace(explorer: Explorer, place: Place, client: ScenarioClient): Promise<string | undefined> {
   const settled = await until(
     () => explorer.sceneState(),
     // a failed scene the client still means to load again is not over
@@ -316,6 +353,7 @@ async function checkPlace(explorer: Explorer, place: Place, client: ScenarioClie
     const title = (await explorer.liveScenes()).find((scene) => scene.hash === settled.sceneHash)?.title ?? ''
     if (!place.title.test(title)) throw new Error(`the scene at ${place.name} is "${title}", not ${place.title}`)
   }
+  return settled.sceneHash ?? undefined
 }
 
 /** Every room is connected, the scene's among them, and Pulse knows the player. */
