@@ -137,7 +137,10 @@ type TriggerLike = { actions: IdHolder[]; conditions?: IdHolder[] };
  * already numeric (live), not the `{self:...}` string placeholders that the
  * spawn flow consumes.
  */
-export function remapTriggerActionRefs<T extends TriggerLike>(triggers: T[], idMap: IdMap): void {
+export function remapTriggerActionRefs<T extends TriggerLike>(
+  triggers: T[],
+  idMap: Pick<IdMap, 'resolve'>,
+): void {
   for (const trigger of triggers) {
     for (const action of trigger.actions) {
       if (typeof action.id === 'number') {

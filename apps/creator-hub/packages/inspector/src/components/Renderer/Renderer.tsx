@@ -69,6 +69,7 @@ import {
   FOCUS_SELECTED,
 } from '../../hooks/useHotkey';
 import { analytics, Event } from '../../lib/logic/analytics';
+import { duplicateEntities } from '../../lib/logic/duplicate-entities';
 import { groundHeightAt, raycastGround } from '../../lib/logic/ground';
 import { checkAssetCompatibility } from '../../lib/sdk/operations/add-asset/compatibility';
 import type { IncompatibleComponent } from '../../lib/sdk/operations/add-asset/compatibility';
@@ -178,12 +179,12 @@ const Renderer: React.FC = () => {
         ? sdk.components.Selection.getOrNull(selectedEntities[0])?.gizmo
         : undefined;
     sdk.operations.removeSelectedEntities();
-    let insertAfter = copyEntities.length > 1 ? copyEntities[copyEntities.length - 1] : undefined;
-    copyEntities.forEach(entity => {
-      const cloned = sdk.operations.duplicateEntity(entity, preferredGizmo, insertAfter);
-      insertAfter = cloned;
-    });
-    void sdk.operations.dispatch();
+    duplicateEntities(
+      sdk,
+      copyEntities,
+      preferredGizmo,
+      copyEntities.length > 1 ? copyEntities[copyEntities.length - 1] : undefined,
+    );
   }, [sdk, copyEntities, isUIDesignerOpen]);
 
   const zoomIn = useCallback(() => {

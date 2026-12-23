@@ -15,13 +15,12 @@ vi.mock('../../lib/logic/analytics', async importActual => ({
 }));
 
 function createSdk(selected: Entity[]) {
-  let nextClone = 900;
   return {
     operations: {
       getSelectedEntities: vi.fn(() => selected),
       removeEntity: vi.fn(),
       removeSelectedEntities: vi.fn(),
-      duplicateEntity: vi.fn(() => nextClone++ as Entity),
+      duplicateEntities: vi.fn(() => []),
       dispatch: vi.fn(() => Promise.resolve()),
     },
     components: { Selection: { getOrNull: () => ({ gizmo: 0 }) } },
@@ -79,7 +78,7 @@ describe('entity shortcuts', () => {
     });
 
     it('should duplicate every selected entity', () => {
-      expect(sdk.operations.duplicateEntity).toHaveBeenCalledTimes(3);
+      expect(sdk.operations.duplicateEntities).toHaveBeenCalledExactlyOnceWith([512, 513, 514], 0, 514);
     });
 
     it('should track one Duplicate Entity with the count and the shortcut source', () => {

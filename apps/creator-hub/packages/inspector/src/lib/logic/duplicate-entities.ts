@@ -21,9 +21,6 @@ export function duplicateEntities(
   preferredGizmo: GizmoType | undefined,
   insertAfter: Entity | undefined,
 ) {
-  let after = insertAfter;
-  for (const entity of entities) {
-    after = sdk.operations.duplicateEntity(entity, preferredGizmo, after);
-  }
+  sdk.operations.duplicateEntities(entities, preferredGizmo, insertAfter);
   void sdk.operations.dispatch();
 }

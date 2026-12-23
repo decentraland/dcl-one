@@ -7,7 +7,12 @@ import type {
 import { Name as NameEngine, Transform as TransformEngine } from '@dcl/ecs';
 import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
 import type { AssetComposite } from '@dcl/asset-packs';
-import { COMPONENTS_WITH_ID, ComponentName } from '@dcl/asset-packs';
+import {
+  COMPONENTS_WITH_ID,
+  ComponentName,
+  mapEntityReferences,
+  readMethodInputs,
+} from '@dcl/asset-packs';
 
 import { createEngineContext } from '../../data-layer/host/utils/engine';
 import { CoreComponents, EditorComponentNames } from '../components';
@@ -210,8 +215,6 @@ export function placeInScratchEngine(
   return { engine, entities: matchEntities(engine, composite, root) };
 }
 
-const ENTITY_KEY = /^entity$|Entity$/;
-
 const entityToken = (id: number) => `{entity:${id}}`;
 const ENTITY_TOKEN = /^\{entity:(\d+)\}$/;
 const idToken = (id: number, name: string) => `{${id}:${name}}`;
@@ -250,6 +253,7 @@ export function createTokens(
       if (own !== undefined) tokenOfId.set(own, idToken(id, name));
     }
   }
+  const methods = readMethodInputs(engine);
   const idOfToken = new Map([...tokenOfId].map(([id, token]) => [token, id]));
 
   const read: Tokens['read'] = (name, value) => {
@@ -259,12 +263,16 @@ export function createTokens(
       );
       return { components: names.sort() };
     }
-    return mapJson(value, (key, item) => {
+    const definition = component(engine, name);
+    const toToken = (entity: Entity) => {
+      const id = compositeIds.get(entity);
+      return id === undefined ? undefined : entityToken(id);
+    };
+    const withTokens = definition
+      ? mapEntityReferences(definition, value, toToken, methods)
+      : value;
+    return mapJson(withTokens, (key, item) => {
       if (key === 'id' && typeof item === 'number') return tokenOfId.get(item) ?? item;
-      if (ENTITY_KEY.test(key) && typeof item === 'number') {
-        const id = compositeIds.get(item as Entity);
-        return id === undefined ? item : entityToken(id);
-      }
       if (key === 'jsonPayload' && typeof item === 'string') return parseJson(item);
       if (key === 'layout' && typeof item === 'string') return parseJson(item);
       return item;

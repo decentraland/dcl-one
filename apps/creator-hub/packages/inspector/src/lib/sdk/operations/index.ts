@@ -20,7 +20,7 @@ import addAsset from './add-asset';
 import addComponent from './add-component';
 import removeComponent from './remove-component';
 import resetComponent, { resetScript } from './reset-component';
-import duplicateEntity from './duplicate-entity';
+import duplicateEntity, { duplicateEntities } from './duplicate-entity';
 import setGround from './set-ground';
 import lock from './lock';
 import hide from './hide';
@@ -49,6 +49,7 @@ export function createOperations(engine: IEngine) {
     setPreferredGizmo: setPreferredGizmo(engine),
     removeSelectedEntities: removeSelectedEntities(engine),
     duplicateEntity: duplicateEntity(engine),
+    duplicateEntities: duplicateEntities(engine),
     createCustomAsset: createCustomAsset(engine),
     dispatch: async ({ dirty = true }: Dispatch = {}) => {
       store.dispatch(updateCanSave({ dirty }));

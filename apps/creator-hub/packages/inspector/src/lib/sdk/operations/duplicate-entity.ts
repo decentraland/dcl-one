@@ -4,7 +4,7 @@ import {
   NetworkEntity as NetworkEntityEngine,
   Name as NameEngine,
 } from '@dcl/ecs';
-import { clone } from '@dcl/asset-packs';
+import { clone, remapClonedReferences } from '@dcl/asset-packs';
 import type { EditorComponents, Node } from '../components';
 import { EditorComponentNames } from '../components';
 import { createEnumEntityId } from '../enum-entity';
@@ -13,13 +13,70 @@ import type { GizmoType } from '../../utils/gizmo';
 import updateSelectedEntity from './update-selected-entity';
 import { generateUniqueName } from './add-child';
 
+type Copies = {
+  cloned: Entity;
+  /** The copy of each entity of the tree. */
+  entities: Map<Entity, Entity>;
+  /** The new id of each action list, states and counter of the tree. */
+  ids: Map<number, number>;
+};
+
 export function duplicateEntity(engine: IEngine) {
+  const duplicate = duplicateTree(engine);
+  return (entity: Entity, preferredGizmo?: GizmoType, insertAfter?: Entity): Entity =>
+    duplicate(entity, preferredGizmo, insertAfter).cloned;
+}
+
+/**
+ * Copies `originals` in order, each placed after the previous copy, and returns the copies. What
+ * one of them refers to in another is, in the copies, the copy of it.
+ */
+export function duplicateEntities(engine: IEngine) {
+  const duplicate = duplicateTree(engine);
+  return function duplicateEntities(
+    originals: readonly Entity[],
+    preferredGizmo?: GizmoType,
+    insertAfter?: Entity,
+  ): Entity[] {
+    const copies: Copies[] = [];
+    let after = insertAfter;
+    for (const original of originals) {
+      const copy = duplicate(original, preferredGizmo, after);
+      after = copy.cloned;
+      copies.push(copy);
+    }
+    if (copies.length > 1) {
+      const entities = new Map(copies.flatMap(copy => [...copy.entities]));
+      const ids = new Map(copies.flatMap(copy => [...copy.ids]));
+      const Triggers = engine.getComponent(
+        EditorComponentNames.Triggers,
+      ) as EditorComponents['Triggers'];
+      const Transform = engine.getComponent(TransformEngine.componentId) as typeof TransformEngine;
+      const parents = copies.map(({ cloned }) => Transform.getOrNull(cloned)?.parent);
+      remapClonedReferences(
+        engine,
+        copies.flatMap(copy => [...copy.entities.values()]),
+        Triggers as any,
+        entities,
+        { resolve: id => ids.get(id) },
+      );
+      // An entity copied along with its own parent stays beside the original.
+      copies.forEach(({ cloned }, index) => {
+        if (Transform.getOrNull(cloned)?.parent === parents[index]) return;
+        Transform.getMutable(cloned).parent = parents[index];
+      });
+    }
+    return copies.map(({ cloned }) => cloned);
+  };
+}
+
+function duplicateTree(engine: IEngine) {
   const enumEntityId = createEnumEntityId(engine);
-  return function duplicateEntity(
+  return function duplicateTree(
     entity: Entity,
     preferredGizmo?: GizmoType,
     insertAfter?: Entity,
-  ) {
+  ): Copies {
     const Transform = engine.getComponent(TransformEngine.componentId) as typeof TransformEngine;
     const Nodes = engine.getComponent(EditorComponentNames.Nodes) as EditorComponents['Nodes'];
     const Triggers = engine.getComponent(
@@ -30,15 +87,12 @@ export function duplicateEntity(engine: IEngine) {
       NetworkEntityEngine.componentId,
     ) as typeof NetworkEntityEngine;
 
-    const { entities, cloned } = clone(
+    const { entities, ids, cloned } = clone(
       entity,
       engine as any,
       Transform as any,
       Triggers as any,
-    ) as {
-      entities: Map<Entity, Entity>;
-      cloned: Entity;
-    };
+    ) as Copies;
 
     // Update nodes locally instead of calling Nodes.createOrReplace for each entity.
     let newNodes = getNodes(engine);
@@ -77,7 +131,7 @@ export function duplicateEntity(engine: IEngine) {
     Nodes.createOrReplace(engine.RootEntity, { value: newNodes as Node[] });
 
     updateSelectedEntity(engine)(cloned, true, preferredGizmo);
-    return cloned;
+    return { cloned, entities, ids };
   };
 }
 

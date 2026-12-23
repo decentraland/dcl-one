@@ -60,6 +60,7 @@ export * from './enums';
 export * from './action-types';
 export * from './events';
 export * from './mapping';
+export * from './references';
 export * from './states';
 export * from './clone';
 export * from './lww';
