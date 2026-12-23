@@ -180,7 +180,9 @@ fn manage_audio_sources(
                 instances.insert(ent, (emitter.handle.id(), new_instance.handle()));
             }
             Some(instance) => {
-                if emitter.is_changed() {
+                // a queued play keeps the pitch and `loop` of the write that queued it, so a write
+                // that changed either while it waited reaches it here, with its instance
+                if emitter.is_changed() || maybe_retry.is_some() {
                     instance
                         .set_playback_rate(emitter.playback_speed as f64, AudioTween::default());
                     instance.set_loop(emitter.r#loop);

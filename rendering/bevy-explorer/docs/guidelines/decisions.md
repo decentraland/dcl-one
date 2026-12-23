@@ -583,6 +583,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   play the clip, and the scene reads `playing` false in its next tick. A scene that needs every
   such request to sound sends a `currentTime`, as `playSound` does.
 
+  On the web one case of `loop` turned on is left. The engine tells a play that is still
+  running from its own clock, as it stood a frame earlier, and the page does not report a
+  sound's end. A write that turns `loop` on in the last frame or two of a clip can find that
+  clock short of the end when the page has already played the clip out. The play is then kept,
+  the page does not start a sound that ended again, and the clip reads `MS_PLAYING` in silence
+  until the scene stops it, seeks or names another clip.
+
   `/set_component` writes at the timestamp the scene's store gives it, so it reads as a write
   made after the end and plays the clip.
 - **Profiles from the centralized catalyst.** unity-explorer switches between the
