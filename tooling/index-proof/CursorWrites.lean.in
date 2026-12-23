@@ -1,0 +1,48 @@
+import Persistence
+import Reversal
+
+theorem movement (key networkMatches : Bool) (height expected next : Int) (stored supplied : Option String) :
+    let matched := key && networkMatches && height == expected && stored == supplied
+    (@ADVANCE@ = (matched && decide (height < next))) ∧
+    (@REWIND@ = (matched && decide (next ≤ height))) ∧
+    (@HIDE@ = matched) ∧ (@CLEAR@ = matched) ∧ (@TOUCH@ = matched) := by
+  simp [Bool.and_assoc]
+
+theorem guardedPublication (key networkMatches : Bool) (worker current chain : Nat)
+    (bound : Option Nat) (quarantine : Bool) (height next : Int)
+    (full standing : Bool) (hash : Option String) (fold : Option Int) :
+    let canRecord := key && networkMatches && height == next && Persistence.permits worker current chain bound quarantine
+    (@RECORD@ = canRecord) ∧
+    (@PUBLISH@ = (canRecord && full && hash.isSome && fold == some next)) ∧
+    (@RENEW@ = (!standing && @PUBLISH@)) := by
+  simp only [Persistence.permits, Bool.and_assoc]
+  grind
+
+theorem reuseWindow (key networkMatches : Bool) (worker current chain : Nat)
+    (bound : Option Nat) (quarantine : Bool) (height next now : Int)
+    (full pending nft orderPresent : Bool) (hash : Option String) (fold published stamp : Option Int) :
+    @STANDING@ =
+      (@PUBLISH@ && published == some next &&
+       stamp.any (fun t => decide (0 ≤ now - t ∧ now - t < 60000000)) &&
+       !pending && (!nft || orderPresent)) := by
+  cases stamp with
+  | none => simp
+  | some t =>
+    have eq : (decide (now - 60000000 < t) && decide (t ≤ now)) =
+        decide (0 ≤ now - t ∧ now - t < 60000000) := by
+      apply Bool.eq_iff_iff.mpr
+      simp
+      omega
+    simp only [Option.any_some, ← eq, Bool.and_assoc]
+
+theorem saleDelete (x : Reversal.Entry) (target fork : Nat) :
+    @SALE@ = Reversal.removed target fork x := by rfl
+
+theorem prune (key networkMatches : Bool) (height fork : Int) :
+    @PRUNE@ = (key && networkMatches && decide (fork < height)) := by rfl
+
+#print axioms movement
+#print axioms guardedPublication
+#print axioms saleDelete
+#print axioms prune
+#print axioms reuseWindow

@@ -24,6 +24,7 @@ import {
 import styles from './PhotoViewer.module.css'
 import { CardImage } from '../../../components/CardImage/CardImage'
 import { useBrokenImage } from '../useBrokenImage'
+import { profileCopy, type PhotoViewerCopy } from './profile-copy'
 
 type PhotoWearable = { id: string; label: string; image?: string; href?: string }
 
@@ -71,6 +72,11 @@ export type PhotoViewerProps = {
   onNext?: () => void
   actions?: PhotoViewerActions
   linkComponent: ComponentType<PlaceCardLinkProps>
+  /**
+   * The viewer's own text, English unless given: Profile passes the site language's, while other
+   * callers (the Reels page) keep English with the rest of their page.
+   */
+  copy?: PhotoViewerCopy
 } & ({ variant: 'page'; onClose?: never } | { variant: 'dialog'; onClose: () => void })
 
 /** Profile photo and its information panel inside the shared gallery modal. */
@@ -85,7 +91,8 @@ export function PhotoViewer({
   onPrevious,
   onNext,
   onClose,
-  linkComponent: Link
+  linkComponent: Link,
+  copy = profileCopy.en.photoViewer
 }: PhotoViewerProps) {
   const closeRef = useRef<HTMLButtonElement>(null)
   const [detailsVisible, setDetailsVisible] = useState(true)
@@ -122,7 +129,7 @@ export function PhotoViewer({
               href={actions.shareHref}
               target="_blank"
               rel="noopener noreferrer"
-              aria-label="Share to X"
+              aria-label={copy.shareToX}
             >
               <SocialX size={22} aria-hidden="true" />
             </Button>
@@ -132,7 +139,7 @@ export function PhotoViewer({
               iconOnly
               variant="dark"
               size="sm"
-              aria-label="Copy link"
+              aria-label={copy.copyLink}
               onClick={actions.onCopy}
             >
               <GeneralCopy size={22} aria-hidden="true" />
@@ -143,7 +150,7 @@ export function PhotoViewer({
               iconOnly
               variant="dark"
               size="sm"
-              aria-label="Download photo"
+              aria-label={copy.download}
               aria-disabled={actions.downloading || broken}
               onClick={actions.onDownload}
             >
@@ -156,7 +163,7 @@ export function PhotoViewer({
               size="sm"
               href={download.href}
               download={download.fileName}
-              aria-label="Download photo"
+              aria-label={copy.download}
             >
               <MenusDownload size={22} aria-hidden="true" />
             </Button>
@@ -165,7 +172,7 @@ export function PhotoViewer({
             iconOnly
             variant="dark"
             size="sm"
-            aria-label="Information"
+            aria-label={copy.information}
             aria-pressed={detailsVisible}
             aria-expanded={detailsVisible}
             aria-controls={detailsId}
@@ -195,7 +202,7 @@ export function PhotoViewer({
         {broken ? (
           <div className={styles.photoUnavailable} role="status">
             <GeneralImage size={32} aria-hidden="true" />
-            Photo could not be loaded.
+            {copy.photoUnavailable}
           </div>
         ) : (
           <img
@@ -209,13 +216,13 @@ export function PhotoViewer({
         {onPrevious || onNext ? (
           <>
             <StepButton
-              label="Previous photo"
+              label={copy.previous}
               className={styles.previous}
               onStep={onPrevious}
               icon={<GeneralLeftArrow size={24} aria-hidden="true" />}
             />
             <StepButton
-              label="Next photo"
+              label={copy.next}
               className={styles.next}
               onStep={onNext}
               icon={<GeneralRightArrow size={24} aria-hidden="true" />}
@@ -246,12 +253,12 @@ export function PhotoViewer({
           >
             <div className={styles.header}>
               <h2 id={titleId} className={styles.sectionTitle}>
-                information
+                {copy.informationTitle}
               </h2>
               {details.date ? <p className={styles.date}>{details.date}</p> : null}
               {details.takenBy ? (
                 <p className={styles.takenBy}>
-                  Photo taken by{' '}
+                  {copy.takenByBefore}
                   {details.takenBy.href ? (
                     <Link to={details.takenBy.href} className={styles.link}>
                       {details.takenBy.name}
@@ -259,10 +266,11 @@ export function PhotoViewer({
                   ) : (
                     details.takenBy.name
                   )}
+                  {copy.takenByAfter}
                 </p>
               ) : null}
             </div>
-            <h3 className={`${styles.sectionTitle} ${styles.padded}`}>place</h3>
+            <h3 className={`${styles.sectionTitle} ${styles.padded}`}>{copy.place}</h3>
             <div className={styles.place}>
               <span className={styles.placeLabel}>
                 <GeneralMapPin size={20} aria-hidden="true" />
@@ -277,14 +285,15 @@ export function PhotoViewer({
               {details.place.jumpInHref ? (
                 <JumpInCTA
                   href={details.place.jumpInHref}
+                  label={copy.jumpLabel}
                   size="sm"
-                  aria-label={`Jump in to ${details.place.label}`}
+                  aria-label={copy.jumpIn(details.place.label)}
                 />
               ) : null}
             </div>
             {details.people.length > 0 ? (
               <>
-                <h3 className={`${styles.sectionTitle} ${styles.padded}`}>people</h3>
+                <h3 className={`${styles.sectionTitle} ${styles.padded}`}>{copy.people}</h3>
                 <ul className={styles.people}>
                   {details.people.map((person, index) => (
                     <li key={`${person.href ?? person.name}-${index}`} className={styles.person}>
@@ -297,12 +306,12 @@ export function PhotoViewer({
                         ) : (
                           <span className={styles.personName}>{person.name}</span>
                         )}
-                        {person.isGuest ? <span className={styles.guest}>guest</span> : null}
+                        {person.isGuest ? <span className={styles.guest}>{copy.guest}</span> : null}
                       </div>
                       {person.wearables ? (
                         <details>
                           <summary className={styles.wearableSummary}>
-                            Collectible wearables
+                            {copy.collectibleWearables}
                           </summary>
                           <ul className={styles.wearables}>
                             {person.wearables.map((item) => (
@@ -361,7 +370,7 @@ export function PhotoViewer({
         variant="dark"
         size="sm"
         className={styles.close}
-        aria-label="Close"
+        aria-label={copy.close}
         onClick={onClose}
       >
         <GeneralClose size={24} aria-hidden="true" />

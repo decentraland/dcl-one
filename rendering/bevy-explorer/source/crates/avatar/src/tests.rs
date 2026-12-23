@@ -77,7 +77,7 @@ fn a_removed_selection_releases_the_avatars_downloads() {
 }
 
 /// The resources `file_emote_downloads` reads, with no emote pointer resolved.
-fn app_with_emote_downloads() -> App {
+pub(crate) fn app_with_emote_downloads() -> App {
     emote_downloads_app(App::new())
 }
 
@@ -85,7 +85,9 @@ fn emote_downloads_app(app: App) -> App {
     let mut app = render_avatar_app(app);
     app.init_asset::<Collectible<Emote>>()
         .init_asset::<CollectibleData<Emote>>()
-        .init_resource::<Collectibles<Emote>>();
+        .init_resource::<Collectibles<Emote>>()
+        // `file_emote_downloads` reads the graphs' asset events
+        .init_asset::<AnimationGraph>();
     app
 }
 
@@ -1292,6 +1294,7 @@ fn avatar_scenes_app_and(app: App, extend: impl FnOnce(&mut App)) -> App {
         .init_asset::<SceneMaterial>()
         .init_asset::<MaskMaterial>()
         .init_asset::<Mesh>()
+        .init_asset::<Image>()
         .init_asset::<SkinnedMeshInverseBindposes>()
         .init_asset::<AnimationGraph>()
         .init_resource::<AssetCache<AvatarMatKey, SceneMaterial>>()

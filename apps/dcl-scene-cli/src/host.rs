@@ -26,16 +26,42 @@ pub struct Isolate {
     _stdin: Option<tokio::process::ChildStdin>,
 }
 
+/// Where an isolate gets the preview's token.
+pub enum TokenSource<'a> {
+    /// The token itself: the preview started the isolate and ends with it.
+    Value(&'a str),
+    /// The file the preview leaves it in ([`crate::preview_token`]). The
+    /// isolate reads it when it needs it and again when a write is refused,
+    /// so it follows a preview that starts later or restarts.
+    File(&'a Path),
+}
+
 /// Spawns the built scene's server isolate; the harness reconnects until the
 /// door answers, so the preview may still be binding when this returns.
-pub fn spawn_isolate(root: &Path, preview: &str, room: &str) -> Result<Isolate> {
+/// `token` is the preview's capability token, which its storage routes ask
+/// of every writer; without one the isolate's storage writes are refused.
+pub fn spawn_isolate(
+    root: &Path,
+    preview: &str,
+    room: &str,
+    token: Option<TokenSource<'_>>,
+) -> Result<Isolate> {
     let node = crate::build::require_node(
         "the authoritative-server isolate",
         "the host runs the scene under node",
     )?;
     crate::scene::write_driver(root, "host-storage.mjs", HOST_STORAGE_TEMPLATE)?;
     let harness = crate::scene::write_driver(root, "host-runtime.mjs", HOST_TEMPLATE)?;
-    let mut child = tokio::process::Command::new(&node)
+    let mut command = tokio::process::Command::new(&node);
+    command
+        .env_remove(crate::preview_token::TOKEN_ENV)
+        .env_remove(crate::preview_token::TOKEN_FILE_ENV);
+    match token {
+        Some(TokenSource::Value(token)) => command.env(crate::preview_token::TOKEN_ENV, token),
+        Some(TokenSource::File(file)) => command.env(crate::preview_token::TOKEN_FILE_ENV, file),
+        None => &mut command,
+    };
+    let mut child = command
         .arg(&harness)
         .arg(root)
         .arg(door_url(preview, room))
@@ -114,7 +140,27 @@ pub async fn host(opts: &HostOptions) -> Result<()> {
         opts.preview.trim_end_matches('/'),
         crate::storage::DB_FILE
     ));
-    let mut isolate = spawn_isolate(&project.root, &opts.preview, &opts.room)?;
+    let token_file = crate::preview_token::file_for_base(&project.root, &opts.preview);
+    if crate::preview_token::for_base(&project.root, &opts.preview).is_none() {
+        crate::ux::note(match token_file {
+            Some(_) => format!(
+                "no token of a preview at {} in this project's .dcl-one yet: storage writes are \
+                 refused until dcl-scene-cli start runs for this folder on that port",
+                opts.preview.trim_end_matches('/')
+            ),
+            None => format!(
+                "the preview at {} is not on this machine, so its token is not read: storage \
+                 writes will be refused",
+                opts.preview.trim_end_matches('/')
+            ),
+        });
+    }
+    let mut isolate = spawn_isolate(
+        &project.root,
+        &opts.preview,
+        &opts.room,
+        token_file.as_deref().map(TokenSource::File),
+    )?;
     let status = isolate
         .child
         .wait()
