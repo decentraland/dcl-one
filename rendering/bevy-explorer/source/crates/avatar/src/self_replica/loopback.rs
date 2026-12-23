@@ -75,25 +75,26 @@ struct Hops {
 fn hops(net: &Net, seed: u64) -> Hops {
     let placed = |stall: Option<Stall>, hop: u64| {
         stall.map(|stall| Stall {
-            seed: stall.seed ^ seed.wrapping_mul(2).wrapping_add(hop),
+            // the hops count from 1: a stall seed of 0 draws a first stall at the very start
+            seed: stall.seed ^ seed.wrapping_mul(4).wrapping_add(hop),
             ..stall
         })
     };
     let observer = |spec: LinkSpec| LinkSpec {
-        stall: placed(net.observer_stall, 1),
+        stall: placed(net.observer_stall, 2),
         ..spec
     };
     let sender = net.sender_hop();
     let observer_up = net.observer_up.map_or_else(
         || observer(net.pulse),
         |up| LinkSpec {
-            stall: placed(up.stall, 1),
+            stall: placed(up.stall, 2),
             ..up
         },
     );
     Hops {
         inputs: LinkSpec {
-            stall: placed(sender.stall, 0),
+            stall: placed(sender.stall, 1),
             ..sender
         },
         down: observer(net.pulse),
@@ -1060,6 +1061,10 @@ mod tests {
         assert!(down.is_empty());
         assert!(!inputs.is_empty());
         assert_ne!(inputs, stalls(&wifi, 3)[0]);
+        // a run of seed 0 places its first stall like any other, not at the very start
+        for (net, link) in [(&wifi, 0), (&outage, 3)] {
+            assert!(stalls(net, 0)[link][0].0 > 100.0, "{}", net.name);
+        }
     }
 
     /// The self replica's sender stamps each send with its frame's start, the clock the live

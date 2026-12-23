@@ -149,7 +149,8 @@ its network some milliseconds after the frame that made it (a Gaussian of σ 1.6
 the inputs held a further 6 ms on average), measured from the relays' logs of five clean headed
 sessions (`crates/avatar/src/link_sim.rs`, `HostPath`), and the clients' WebTransport connection
 probes on both Pulse hops: when no other datagram follows a lost one within the probe timeout (the
-round trip and 25 ms), QUIC sends two probes, and a burst of losses spends itself on them as the
+round trip, which is the impaired hop as the way back is clean, with a reference's path both ways, and
+25 ms), QUIC sends two probes, and a burst of losses spends itself on them as the
 relay's loss chain meets every datagram; a lost reliable message goes again once the probes are
 acknowledged, a hop past the probe timeout (on the live relay a lost full state goes again 91 ms
 after it at the median under a 30 ms hop). The observer's client runs its frames back to back on
