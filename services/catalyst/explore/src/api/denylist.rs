@@ -189,10 +189,17 @@ pub async fn contains_authoritative(pool: &PgPool, wallet: &str) -> sqlx::Result
     .await
 }
 
+/// Adds `wallet` (`present`) or takes it off. Taking off a wallet only the operator added undoes
+/// that entry; any other is exempted, on the mirrored list and on the one comms fetches.
 pub async fn set_local(pool: &PgPool, wallet: &str, present: bool) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO explore_api.denylist_users_local (wallet, present)
-         VALUES ($1, $2)
+        "WITH undone AS (
+             DELETE FROM explore_api.denylist_users_local l
+             WHERE l.wallet = $1 AND l.present AND NOT $2
+               AND NOT EXISTS (SELECT FROM explore_api.denylist_users u WHERE u.wallet = $1)
+             RETURNING l.wallet)
+         INSERT INTO explore_api.denylist_users_local (wallet, present)
+         SELECT $1, $2 WHERE NOT EXISTS (SELECT FROM undone)
          ON CONFLICT (wallet) DO UPDATE
          SET present = EXCLUDED.present, updated_at = timezone('UTC', now())",
     )

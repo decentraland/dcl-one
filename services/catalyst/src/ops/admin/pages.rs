@@ -797,7 +797,7 @@ fn worlds_cards(n: &mut usize) -> String {
                         "Remove",
                         "/admin/api/explorer-api/blocklist-remove",
                         "wallet",
-                        "Remove this wallet from the denylist?",
+                        "Remove this wallet from the denylist? This undoes your own entry, or exempts a wallet you did not add.",
                     ),
                     Extra("Reload", "/admin/api/explorer-api/blocklist-reload", "", ""),
                 ],
