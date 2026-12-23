@@ -45,7 +45,9 @@ velocity is the change over 0.1 s (backward difference on the grid). Teleports a
                  window with a hold (below) fits it outside the hold. A fit that ends on the last step is no
                  measurement: the lag and every metric read at it are NaN then
   pos_p50_cm, pos_p95_cm   that distance at the whole-step shift k: it carries the drift of B's delay around it.
-                 Below, "at the lag" reads A at that shift k too
+                 Below, "at the lag" reads A at that shift k too. A window of 30 s or more leaves out its first
+                 8 s here: B still draws at the delay the case before left it with (40-70 ms more after a
+                 jittery link, 100 ms less where A enters the far band), which tells of the order of the cases
   dv_p50_steady, dv_p95_steady, dv_p99_steady   B's velocity change over 0.1 s less A's own at the shift k,
                  over A's steady motion (A moves and its own change stays below 1 m/s for 0.3 s each way),
                  leaving out each grid point whose 0.2 s window holds a hitch of B's own rendering: a frame
@@ -150,6 +152,8 @@ MOVING = 0.5           # A moves, m/s
 RUNNING = 1.0          # A runs: back steps, holes, m/s
 BACK_STRAIGHT = 0.01   # a run of back steps on a straight counts from this length, m: the self replica draws
                        # runs of 0.1-0.5 cm there that no headed observer draws
+SETTLE = 8.0           # position leaves out this much of a window's start: B's delay settles from the case before, s
+SETTLE_WINDOW = 30.0   # in windows this long; a shorter one (a pause's repeat) keeps all its motion, s
 HITCH = 0.025          # an observer frame this long is a hitch, s (or 1.5 of its median frame time if longer)
 SLOW_FRAME = 0.020     # an observer frame longer than this counts in b_frames20, s
 LAG_STEPS = 54         # the lag is searched over 0 .. 0.9 s; a fit that ends on the last step is no measurement
@@ -709,7 +713,8 @@ def window_raw(A, B, t0, t1):
     run_k = k if measured else min(n, round(percentile(delays, 50) / 1000 / STEP)) if delays else n
     if not measured:
         moving = [False] * n
-    errs = [math.hypot(bx[i] - ax[i - k], bz[i] - az[i - k]) for i in range(k, n) if moving[i - k]]
+    settled = round(SETTLE / STEP) if t1 - t0 >= SETTLE_WINDOW else 0
+    errs = [math.hypot(bx[i] - ax[i - k], bz[i] - az[i - k]) for i in range(max(k, settled), n) if moving[i - k]]
 
     # A's steady motion at the lag, B's velocity change less A's, B's hitches
     span = int(round(0.3 / STEP))

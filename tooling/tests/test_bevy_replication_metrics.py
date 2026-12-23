@@ -340,6 +340,27 @@ class ReplicationMetricsTest(unittest.TestCase):
         self.assertEqual([rm.band_flag(v) for v in (-1, 0, 1, True, False, -1.0, 0.1, 0.2, None, 'x')],
                          [-1, 0, 1, 1, 0, -1, 0, 1, -1, -1])
 
+    def test_position_leaves_out_what_the_case_before_left_the_observer_with(self):
+        def cell(name, secs, late):
+            """The metrics of `secs` s of a jog there and back, drawn 0.2 s late and `late` s more over the first 6 s."""
+            def at(t):
+                u = t % 8.0
+                return 6.0 * (u if u < 4.0 else 8.0 - u), 0.0
+            rows = []
+            for k in range(int(secs * FPS)):
+                t = k / FPS
+                drawn = at(max(t - 0.2 - (late if t < 6.0 else 0.0), 0.0))
+                rows.append((k, t, at(t), {'pos': drawn, 'extrap': False, 'corr': 0.0}))
+            write_recording(self.dir / f'{name}.jsonl', rows)
+            (_, m), = rm.measure(rm.from_recording(self.dir / f'{name}.jsonl'))
+            return m
+
+        fresh, after = cell('fresh', 42, 0.0), cell('after', 42, 0.05)
+        self.assertEqual((fresh['lag_ms'], after['lag_ms']), (200, 200))
+        self.assertEqual(after['pos_p95_cm'], fresh['pos_p95_cm'])
+        # a window too short to spare its start keeps it: 0.05 s at 6 m/s
+        self.assertAlmostEqual(cell('short', 24, 0.05)['pos_p95_cm'], 30, delta=2)
+
     def test_the_command_line_writes_a_row_per_window(self):
         out = self.dir / 'm.csv'
         # the fixture dir also holds the rig's dumps; the dir given here holds one recording
