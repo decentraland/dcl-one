@@ -2,7 +2,7 @@
 // The offers page of a token on Ethereum, as an email account opens it: which dialog each press opens. What each dialog does
 // is tested beside it (AcceptEthereumOffer.test.tsx, CancelEthereumOffer).
 import "@/features/shop/test-setup";
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
@@ -11,12 +11,15 @@ import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
 
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
+import { pageRecords, type SendRecord } from "@/features/shop/market/ethereum/records";
 import { MANA, nftRow, RECEIVED_BIDS } from "@/features/shop/market/fixtures";
 import { reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "@/features/shop/market/store/cancelledOffers";
 import { fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
 
 vi.mock("@/data/lib/shop/land-chain", () => ({ landChainId: () => 1 }));
+// What the records say is what the chain says.
+vi.mock("@/features/shop/market/ethereum/resolve", async (original) => ({ ...(await original<object>()), resolveRecords: async (_chain: number, _account: string, records: unknown) => records }));
 vi.mock("@/features/shop/market/components/AcceptEthereumOffer", () => ({ AcceptEthereumOffer: ({ bid }: { bid: { id: string } }) => <p>accepting {bid.id}</p> }));
 vi.mock("@/features/shop/market/components/CancelEthereumOffer", () => ({ CancelEthereumOffer: ({ bid }: { bid: { id: string } }) => <p>cancelling {bid.id}</p> }));
 vi.mock("@/features/shop/discovery/pages/Overview", () => ({ default: () => <p>the overview</p> }));
@@ -43,6 +46,7 @@ describe("when an email account opens the offers of a token on Ethereum", () => 
   afterEach(() => {
     primeRemoteFlags(null);
     setThirdwebSession(null);
+    vi.restoreAllMocks();
   });
 
   it("should accept one on its own token from its address", async () => {
@@ -82,7 +86,7 @@ describe("when an email account opens the offers of a token on Ethereum", () => 
     ["open the offer being accepted again, to see how it ends", "t-1", 1],
     ["offer no other one meanwhile", "t-2", 0],
   ])("should %s", async (_, offer, buttons) => {
-    reserveOfferAccept(tokenKey({ chainId: 1, contractAddress: LAND, tokenId: ID }), offer);
+    reserveOfferAccept(tokenKey({ chainId: 1, contractAddress: LAND, tokenId: ID }), { offer });
     onTestFinished(resetCancelledOffersForTests);
     mount((wallet) => wallet.address, () => OTHER);
     await screen.findByTestId("shop-token-bid");
@@ -91,6 +95,25 @@ describe("when an email account opens the offers of a token on Ethereum", () => 
     expect(status).toHaveLength(buttons);
     if (status[0]) fireEvent.click(status[0]);
     expect(screen.queryAllByText("accepting b-1")).toHaveLength(buttons);
+  });
+
+  it.each<[string, SendRecord["outcome"], number, "Accept" | "View status" | null]>([
+    ["let the token go once the acceptance it left failed", "reverted", 0, "Accept"],
+    ["let it go once another send took its place", "dropped", 0, "Accept"],
+    ["keep it once that acceptance went through", "success", 0, null],
+    ["keep it while that acceptance may go through", undefined, 0, "View status"],
+    ["keep it when only an earlier try of the same acceptance failed", "reverted", -60_000, "View status"],
+  ])("should %s", async (_, outcome, sent, button) => {
+    onTestFinished(resetCancelledOffersForTests);
+    const purchase = `1:action:acceptOffer:0x${"d1".repeat(20)}:${LAND.toLowerCase()}:${ID}:0x${"ab".repeat(32)}`;
+    reserveOfferAccept(tokenKey({ chainId: 1, contractAddress: LAND, tokenId: ID }), { offer: "t-1", purchase });
+    const record: SendRecord = { purchase, step: "buy", attempt: "a0", hash: `0x${"cd".repeat(32)}`, nonce: 1, maxFee: "1", sentAt: Date.now() + sent, outcome };
+    vi.spyOn(pageRecords, "show").mockReturnValue([record]);
+    mount((wallet) => wallet.address, () => OTHER);
+    await screen.findByTestId("shop-token-bid");
+    await waitFor(() => expect(screen.queryAllByRole("button", { name: /^(Accept|View status)$/ }).map((b) => b.textContent)).toEqual(button ? [button] : []));
+    await act(async () => {});
+    expect(screen.queryAllByRole("button", { name: /^(Accept|View status)$/ }).map((b) => b.textContent)).toEqual(button ? [button] : []);
   });
 
   it("should not open with the email trading switch off", async () => {
