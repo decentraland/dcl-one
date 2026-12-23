@@ -187,6 +187,7 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
         commit_hash: config.node.commit_hash.clone(),
         allow_local_preview: config.social.allow_local_preview,
         realm_name: non_empty(&config.node.realm_name),
+        public_url: non_empty(&config.node.public_url),
     })
     .context("LIVEKIT_* / COMMS_* configuration")?;
     // A process that can hold the Comms cleanup leases without LiveKit would

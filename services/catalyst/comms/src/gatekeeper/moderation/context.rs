@@ -32,6 +32,74 @@ fn resolution_error(error: ResolveError) -> ApiError {
     }
 }
 
+/// The signed `realm.hostname` as a URL. Explorer metadata carries a bare
+/// hostname; existing target callers also use an absolute realm URL.
+fn signed_realm_url(hostname: &str) -> Result<url::Url, ApiError> {
+    let absolute = if hostname.contains("://") {
+        hostname.to_owned()
+    } else {
+        format!("https://{hostname}")
+    };
+    let url = url::Url::parse(&absolute).map_err(|_| invalid())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(url)
+}
+
+fn is_loopback(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(name) => *name == "localhost" || name.ends_with(".localhost"),
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    }
+}
+
+/// The host clients reach this node at, from `PUBLIC_URL`: the host a signed
+/// realm must stand on ([`Context::resolve`]). `None` when it is unset, not a
+/// URL or a loopback address (a development node), which checks nothing.
+pub(in crate::gatekeeper) fn public_host(public_url: Option<&str>) -> Option<String> {
+    let url = url::Url::parse(public_url?.trim()).ok()?;
+    let host = url.host()?;
+    (!is_loopback(&host)).then(|| url.host_str().unwrap_or_default().to_ascii_lowercase())
+}
+
+/// Whether the realm host a scene signed is one this node serves: its public
+/// host or a subdomain of it (the gateway's `<service>.<domain>` hosts), or a
+/// loopback address (a local realm). Metadata without a realm host, and a
+/// node without a public host, keep their reading.
+fn check_realm_host(metadata: &Value, public_host: Option<&str>) -> Result<(), ApiError> {
+    let (Some(Value::String(hostname)), Some(public_host)) =
+        (metadata.pointer("/realm/hostname"), public_host)
+    else {
+        return Ok(());
+    };
+    let url = signed_realm_url(hostname)?;
+    let host = url.host().ok_or_else(invalid)?;
+    let signed = url.host_str().unwrap_or_default();
+    let served = signed.eq_ignore_ascii_case(public_host)
+        || signed
+            .len()
+            .checked_sub(public_host.len() + 1)
+            .is_some_and(|dot| {
+                signed.as_bytes()[dot] == b'.'
+                    && signed[dot + 1..].eq_ignore_ascii_case(public_host)
+            });
+    if served || is_loopback(&host) {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(
+            "Signed realm is not served by this node",
+        ))
+    }
+}
+
 pub(in crate::gatekeeper) struct Context<'a> {
     pub place: PlaceLookup<'a>,
     /// The current scene's room at the bound parcel.
@@ -74,23 +142,7 @@ impl<'a> Context<'a> {
         }
         let hostname = match metadata.pointer("/realm/hostname") {
             Some(Value::String(hostname)) => {
-                // Explorer metadata carries a bare hostname; existing target
-                // callers also use an absolute realm URL.
-                let absolute = if hostname.contains("://") {
-                    hostname.clone()
-                } else {
-                    format!("https://{hostname}")
-                };
-                let url = url::Url::parse(&absolute).map_err(|_| invalid())?;
-                if !matches!(url.scheme(), "http" | "https")
-                    || url.host_str().is_none()
-                    || !url.username().is_empty()
-                    || url.password().is_some()
-                    || url.query().is_some()
-                    || url.fragment().is_some()
-                {
-                    return Err(invalid());
-                }
+                signed_realm_url(hostname)?;
                 Some(hostname.as_str())
             }
             Some(_) => return Err(invalid()),
@@ -101,6 +153,7 @@ impl<'a> Context<'a> {
 
     pub async fn resolve(state: &'a CommsState, metadata: &Value) -> Result<Self, ApiError> {
         let realm = Self::signed_realm(metadata, &state.settings.realm_name)?;
+        check_realm_host(metadata, state.settings.public_host.as_deref())?;
         let raw_scene = required(metadata, "sceneId")?;
         let scene = SceneId::parse(raw_scene).map_err(|_| invalid())?;
         if scene.as_str() != raw_scene || (!realm.is_world() && raw_scene.contains(':')) {
@@ -443,5 +496,86 @@ mod tests {
         .map(|_| ())
         .unwrap_err();
         assert_eq!(err.code, 400);
+    }
+
+    /// On a node with a public host, a signed realm host must be that host, a
+    /// subdomain of it or loopback; metadata without one keeps its reading.
+    #[tokio::test]
+    async fn a_signed_realm_host_must_be_one_this_node_serves() {
+        let world = WorldName::parse("title.dcl.eth").unwrap();
+        let realm = RealmId::World(world.clone());
+        let scene = SceneId::parse("SceneB").unwrap();
+        let base = Parcel::parse("1,1").unwrap();
+        let resolved = ResolvedRoom {
+            room: crate::rooms::worlds_service_scene_room(&world, &scene),
+            realm: realm.clone(),
+            scene_id: Some(scene.clone()),
+            deployment: Some(ActiveDeployment {
+                scene_id: scene,
+                title: None,
+                parcels: [base].into_iter().collect(),
+                base,
+                namespace: SceneNamespace::new(&realm, base, None),
+                local: true,
+            }),
+        };
+        let mut state = state(StubPolicy::default(), StubBanStatus::default());
+        state.scenes = Arc::new(StubScenes {
+            room: Ok(resolved),
+            scene: Ok(None),
+        });
+        let signed = |hostname: &str| serde_json::json!({"realm":{"serverName":"title.dcl.eth","hostname":hostname},"sceneId":"SceneB","parcel":"1,1"});
+        let elsewhere = [
+            "other.example/world/title.dcl.eth",
+            "worlds-content-server.other.example",
+            "othernode.example",
+            "https://node.example.other.test/world/title.dcl.eth",
+            "192.0.2.7:8000",
+        ];
+        // A node that names no public host checks nothing.
+        for public_url in [
+            None,
+            Some("http://127.0.0.1:5000"),
+            Some("http://localhost"),
+        ] {
+            state.settings.public_host = public_host(public_url);
+            assert_eq!(state.settings.public_host, None);
+            for hostname in elsewhere {
+                assert!(
+                    Context::resolve(&state, &signed(hostname)).await.is_ok(),
+                    "{hostname}"
+                );
+            }
+        }
+        state.settings.public_host = public_host(Some(" https://Node.Example:8443/ "));
+        assert_eq!(state.settings.public_host.as_deref(), Some("node.example"));
+        for hostname in [
+            "node.example",
+            "node.example/world/title.dcl.eth",
+            "https://NODE.example:8443/worlds-content-server/world/title.dcl.eth/",
+            "worlds-content-server.node.example",
+            "127.0.0.1",
+            "http://localhost:8000",
+            "[::1]:8000",
+        ] {
+            let context = Context::resolve(&state, &signed(hostname))
+                .await
+                .unwrap_or_else(|e| panic!("{hostname}: {}", e.message));
+            assert_eq!(context.place.place_id(), "SceneB");
+        }
+        for hostname in elsewhere {
+            let err = Context::resolve(&state, &signed(hostname))
+                .await
+                .map(|_| ())
+                .unwrap_err();
+            assert_eq!(
+                (err.code, err.message.as_str()),
+                (400, "Signed realm is not served by this node"),
+                "{hostname}"
+            );
+        }
+        let flat =
+            serde_json::json!({"realmName":"title.dcl.eth","sceneId":"SceneB","parcel":"1,1"});
+        assert!(Context::resolve(&state, &flat).await.is_ok());
     }
 }
