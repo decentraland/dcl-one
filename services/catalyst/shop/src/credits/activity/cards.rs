@@ -113,7 +113,7 @@ fn tx(e: &Event, label: &str) -> String {
 fn numeric_id<'a>(line: &'a Value, field: &str) -> Option<&'a str> {
     line[field]
         .as_str()
-        .filter(|v| !v.is_empty() && v.len() <= 78 && v.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|v| crate::rentals::db::is_decimal(v))
 }
 
 fn item(s: &Settings, line: &Value) -> String {
@@ -137,6 +137,20 @@ fn item(s: &Settings, line: &Value) -> String {
     name
 }
 
+// A legacy order may deliver to the manager before it forwards the token.
+// That first transfer alone does not establish a gift recipient.
+fn manager(s: &Settings, address: &str) -> bool {
+    use crate::{policy_entry, types::ChainId};
+    s.manager
+        .as_deref()
+        .is_some_and(|m| m.eq_ignore_ascii_case(address))
+        || address.parse().is_ok_and(|target| {
+            [ChainId::POLYGON, ChainId::AMOY]
+                .into_iter()
+                .any(|chain| policy_entry::is_credits_manager(chain, target))
+        })
+}
+
 fn parties(s: &Settings, e: &Event, lines: &[Value]) -> String {
     let who = person(s, e);
     let Some(payer) = e.wallet() else { return who };
@@ -153,6 +167,7 @@ fn parties(s: &Settings, e: &Event, lines: &[Value]) -> String {
             .as_str()
             .and_then(super::super::usage::normalize_address)
         && delivered != payer
+        && !manager(s, &delivered)
     {
         let to = account(s, &delivered, e.field("deliveryProfile"));
         text.push_str(&format!("  ·  Received by {to}"));

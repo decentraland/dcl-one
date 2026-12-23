@@ -251,6 +251,44 @@ async fn a_purchase_can_name_the_recipient_even_when_the_payer_has_no_profile() 
         )));
         assert!(!card.to_string().contains("<!channel>"));
     }
+    db.drop().await;
+}
+
+#[test]
+fn legacy_orders_never_name_a_credits_manager_as_the_gift_recipient() {
+    use crate::{policy_entry, types::ChainId};
+    let mut s = config();
+    let configured = format!("0x{}", "ab".repeat(20));
+    Arc::get_mut(&mut s).unwrap().manager = Some(configured.clone());
+    let mut row = event("order", 300);
+    row.data["venue"] = json!("order");
+    row.data["deliveryProfile"] = json!("Intermediary");
+    let managers = [ChainId::POLYGON, ChainId::AMOY]
+        .into_iter()
+        .flat_map(policy_entry::credits_managers)
+        .map(|manager| manager.to_string())
+        .chain(std::iter::once(configured));
+    for manager in managers {
+        row.data["payer"] = json!(manager.to_lowercase());
+        row.data["lines"][0]["deliveredTo"] = json!(manager);
+        for (method, price) in [
+            ("sharedCredits", "Credits (20 MANA equivalent)"),
+            (
+                "sharedCreditsWithMana",
+                "Credits (5 MANA equivalent) + 15 MANA",
+            ),
+            ("Credits", "10 Credits"),
+        ] {
+            row.data["method"] = json!(method);
+            row.data["payment"] = json!(price);
+            let card = cards::render(&s, std::slice::from_ref(&row));
+            let text = card["blocks"][0]["text"]["text"].as_str().unwrap();
+            assert!(text.contains(&format!("Paid by <{}/shop/accounts/{ADDRESS}|", s.site)));
+            assert!(text.contains(price));
+            assert!(!card.to_string().contains("Received by"));
+            assert!(!card.to_string().contains("Intermediary"));
+        }
+    }
 }
 
 #[test]

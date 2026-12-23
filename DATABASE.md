@@ -7866,7 +7866,9 @@ lookups share one statement and a 150 ms deadline. It updates the pending,
 unbatched row only when a name changes and the payer and asset lines still
 match. A missing profile leaves that wallet masked and linked. The payment
 beneficiary does not identify the recipient of the item. NAME registration
-lines carry the name without a separate asset recipient.
+lines carry the name without a separate asset recipient. A legacy order
+can first deliver to a Credits manager. The card omits that intermediary
+because the order alone does not prove whom it forwarded the token to.
 
 `credits.shop_activity_input` acknowledges alert IDs separately from the
 dispatch key. Multiple retries or suppressed episodes can collapse into
