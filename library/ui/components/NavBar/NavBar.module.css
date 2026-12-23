@@ -708,6 +708,10 @@
       color: var(--nav-ink);
     }
 
+    a.tab:hover {
+      font-weight: var(--dcl-navbar-link-hover-weight, 400);
+    }
+
     .tab:hover,
     .signIn:hover,
     .notificationControl .iconButton:hover {

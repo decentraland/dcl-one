@@ -5,7 +5,7 @@ are external. Explorer images: pipeline.
 
 | Output (local tag) | Command | State |
 | --- | --- | --- |
-| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
+| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `linker`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
@@ -89,6 +89,7 @@ are external. Explorer images: pipeline.
   reader password and nothing else secret. Open 5000 to the gateway alone (it trusts the gateway's single
   `X-Real-IP`, `SCENE_INSIGHTS_TRUSTED_PROXY_CIDRS`) and probe 5001.
 - The APIs image has no SDK Play embed (`PLAY_EMBED_DIR` unset) and no `scene-build.wasm`.
+- Run [`catalyst linker`](../../services/catalyst/docs/linker.md) separately. Mount the read-only operator key only in that container. It needs no database.
 - Profile pictures are drawn by `catalyst profile-images`, a process beside `serve`
   ([decision](../../docs/adr/2026-12-01-profile-image-worker.md)). The APIs image does not carry its
   renderer, the Explorer's `avatar_render`; the profile-images image does (`.#image-profile-images`,
@@ -217,6 +218,10 @@ are external. Explorer images: pipeline.
   The presenter renders slides on demand. Complex Office effects can differ.
   The primary answers `GET /cast-presenter-service/ping` with plain text `/ping`
   even if all slots are occupied. Use an actual presentation to check media readiness.
+  `GET /cast-presenter-service/status` on the primary answers `{"active": true}` while a
+  presentation starts, runs or closes, else `{"active": false}`, never cached. Replacing
+  that process ends its presentations, so read the route first. A process that does not
+  host the presenter answers 404.
 - The Drive endpoint `/cast-presenter-service/api/drive-video?fileId=…` accepts
   a single forward byte range for a public video active in a presentation.
   An operator can authorize additional public file IDs with the comma-separated
@@ -243,7 +248,25 @@ are external. Explorer images: pipeline.
   See [Rolling a Catalyst API](#rolling-a-catalyst-api) for separate connector routing.
 - Workflows are `<component>-<task>.yml`; Quay variables `QUAY_<COMPONENT>_REPOSITORY` hold full destinations without tags.
 - Tags: `sha-<full-commit>[-<arch>]`, `main`, `v*` (not Bevy). Bevy SHA tags can change on replay: pin `repository@sha256:<digest>`.
-- `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` is unchanged, and keeps Decentraland's hosted manager everywhere. It is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
+- `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` defaults to the registry manager. The Polygon variant is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
+
+## Shop settlement
+
+Set `SHOP_CHAIN_ID` on the Sites server to `137` for Polygon or `80002` for Amoy.
+Set `SHOP_CREDITS_MANAGER` alongside it to use the address configured as the API's
+`CREDITS_MANAGER_CONTRACT`. Use a nonzero 0x-prefixed 20-byte hexadecimal address.
+With only a runtime chain, the Shop uses that chain's registry manager. The deployment
+pair replaces the entire build pair. Omit both settings to keep the image defaults.
+Empty strings count as omitted. An invalid chain, malformed address or manager without a chain fails
+the root loader. Restart Sites and refresh cached documents after changing the settings.
+
+The root document supplies these public settings to the web checkout and the play
+shell, including visits that begin on a missing page. The auth page checks Credits
+purchases against the deployed chain. With no runtime chain it keeps the existing
+host selection. Gifts and tips keep their own relay configuration. Previous build
+and registry managers remain recognizable for revocation and signature checks.
+
+The image labels and `/shop-settlement.json` describe build defaults only.
 
 ## Rolling a Catalyst API
 
@@ -479,7 +502,8 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
   not raise it: Social's key-package claims, message blob budget, direct messages,
   community federation calls and community post content uploads; Shop's trade posts,
   studio grants, federation calls, tip forwards and Wert signing requests;
-  Explore's place reports and poster uploads; the player report evidence budgets per
+  Explore's place reports and poster uploads; Builder's newsletter subscriptions per email
+  and for the node; the player report evidence budgets per
   client address; content deployments per pointer, for an entity of at most 1,000
   pointers. `DATABASE.md`, "Shared rate limit buckets", lists each scope with its
   value. A spend waits at most 250 ms for the database; past that the process applies its
@@ -509,20 +533,21 @@ holds at once:
 
 | Process | Connections |
 | --- | --- |
-| `catalyst serve`, primary (`FLEET_JOBS_ENABLED=true`) | `PG_POOL_SIZE` (60) + 5, plus the sync pool with `SYNC_ENABLED=true`: `SYNC_PG_POOL_SIZE`, or a third of `PG_POOL_SIZE` between 2 and 16 |
-| `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 5; it never holds the `sync` lease, so it opens no sync pool |
+| `catalyst serve`, primary (`FLEET_JOBS_ENABLED=true`) | `PG_POOL_SIZE` (60) + 6, plus the sync pool with `SYNC_ENABLED=true`: `SYNC_PG_POOL_SIZE`, or a third of `PG_POOL_SIZE` between 2 and 16 |
+| `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 6; it never holds the `sync` lease, so it opens no sync pool |
 | `catalyst serve`, fleet-jobs standby (`FLEET_JOBS_STANDBY=true`, same `FLEET_JOBS_REQUIRE` as primary) | As the primary: it can hold the `sync` lease |
 | `catalyst index` | `PG_POOL_SIZE` + 4 |
-| `catalyst pulse` with a deployment audience | 2 |
+| `catalyst pulse` with a deployment audience | 3: a pool of 2 and the session that holds its lease |
 | `catalyst-message-router`, each replica | `MESSAGE_ROUTER_DB_MAX_CONNECTIONS` (4) |
 
 The budget beside the pools covers the job lease session, the credits balance listener
 (two while a stalled one closes) and the lock session of an index build. Each `serve` can
-also open one shared listener for periodic jobs. A pool opens connections as requests need
-them and closes one idle for 60 s. These figures are ceilings.
+also open one shared listener for periodic jobs, and a connector candidate a lease session
+for that role alone. A pool opens connections as requests need them and closes one idle for
+60 s. These figures are ceilings.
 
 With the defaults, one primary that syncs, three API replicas and an indexer can hold
-81 + 3 × 65 + 64 = 340 connections, beside Pulse and the message router. A PostgreSQL left at
+82 + 3 × 66 + 64 = 344 connections, beside Pulse and the message router. A PostgreSQL left at
 `max_connections = 100` admits 97 of them. Set `PG_POOL_SIZE` on each process and
 `max_connections` on the server so the sum fits, with room for migrations, `psql` and monitoring.
 `PG_POOL_SIZE` has no measured value for a replica yet; the pool's use under production load is
@@ -531,16 +556,16 @@ what to size it from.
 At startup `serve` logs what it can open and what the server admits to its role (the server's
 `max_connections` less its reserved slots, lowered by the role's or the database's
 `CONNECTION LIMIT`). It warns when the peak estimate exceeds that limit. Multiply
-`PG_POOL_SIZE + 5` by the peak API count and add one sync pool per
+`PG_POOL_SIZE + 6` by the peak API count and add one sync pool per
 `FLEET_SYNC_PROCESSES`. Without that setting, a process with sync enabled
 counts all declared general job contenders. With both role counts omitted,
 the estimate assumes every peer has the local role. Use the explicit sync
 count for mixed deployments. The estimate assumes identical pool sizes.
 
-At the default sizes, two sync contenders can open 162 connections.
-With `FLEET_API_SURGE=1`, an identical replacement raises the peak to 243.
+At the default sizes, two sync contenders can open 164 connections.
+With `FLEET_API_SURGE=1`, an identical replacement raises the peak to 246.
 If only one of the three opens a sync pool, set `FLEET_SYNC_PROCESSES=1`
-for an estimate of 211. Two API-only processes need up to 130 before surge.
+for an estimate of 214. Two API-only processes need up to 132 before surge.
 Add indexers, other services and maintenance headroom separately.
 `catalyst index` warns about its own ceiling. Neither process refuses to start
 on a budget warning. Check the pooler limit and actual pool settings separately.
@@ -586,8 +611,8 @@ that producers have switched, particularly during listener downtime.
    Credits grants take `idempotencyKey` in the JSON body instead. The grant
    handler trims surrounding whitespace, treats an empty result as unkeyed
    and accepts up to 200 printable, non-space ASCII characters. Grants
-   reserve the case-insensitive `mana-topup:` prefix for recovery. It
-   requires a valid transaction hash and records a purchase.
+   reserve the case-insensitive `mana-topup:` prefix for
+   [verified MANA top-up recovery](#verified-mana-top-up-recovery).
 4. Serialize decisions for each affected wallet, including linked wallets.
    Expect HTTP 200 with `replayed: false` on first commit or `replayed: true`
    and the original result on a duplicate. Replay never restores an old
@@ -615,6 +640,28 @@ increments `credits_wallet_flags_ignored_total` for each message it receives.
 Check for increases on any serving replica. Each subscribed replica sees
 the same notifications. A quiet counter during a disconnect is inconclusive.
 The observer never applies a command or logs wallet details.
+
+## Verified MANA top-up recovery
+
+Use the player's signed claim first. Only an old transfer with a 422 for a
+missing block rate qualifies for operator recovery. Pending payments need
+confirmations. Trial mode disables both claims and recovery.
+
+1. In the authenticated Credits grant handler or console grant, specify the
+   payer as recipient and set the JSON `idempotencyKey` to
+   `mana-topup:<txHash>`. The service verifies the MANA payment to the
+   configured relayer and applies the same start block and confirmation
+   rules as the claim.
+2. Confirm the whole Credit amount. The service uses the lower of the
+   current quote and the nearest recorded rates within 24 hours on either
+   side of the block. One historical side suffices. A mismatch returns
+   422 with the expected Credits, applied rate and source. Review those
+   values before resubmitting. The current quote can change. If neither
+   side is available, recovery remains unavailable. Do not retry under a
+   different key.
+3. Verify the purchase in the ledger. A player can retrieve it through the
+   signed claim. On a lost response or a 409, reconcile the original key
+   and purchase before taking further action.
 
 ## Magic account deletion
 
@@ -758,6 +805,7 @@ describes cache scope, trust boundaries, stale-entry replacement and retention.
 - Publication is not atomic: deploy APIs and Sites from one verified SHA or recorded digests.
 - APIs and Sites set `COMMIT_HASH` to the build revision (`unversioned` outside git): APIs report it in `/about` and the status routes, Sites in `window.__DCL_PUBLIC__.commitHash`, which `/play`'s sign-in screens show as their build when the Vite build recorded none. A deployment's own `COMMIT_HASH` overrides it.
 - APIs listen on 5210, Sites on 5212, as `1000:1000`. APIs need `DATABASE_URL`, posture, public URL, encryption key and integration secrets, and, behind the gateway, `HTTP_TRUSTED_PROXY_CIDRS` with the gateway's network ([gateway](../gateway/README.md)), without which signed requests on paths the gateway rewrites are refused and the transaction relay's per-client burst limit is off; Sites needs `CATALYST_URL`, `CATALYST_DATABASE_URL` and a session secret.
+- Each Sites image serves only its own build's `/assets/` files. While a release replaces Sites pods, a page from one build can ask a pod of the other for files it doesn't have. That 404 carries `Cache-Control: no-store`, so a cache in front never keeps it past the release.
 - Sites' `/download` takes two addresses from the deployment: `EXPLORER_INSTALLERS_URL` is the host of the Explorer launcher installers (unset, the page offers no installer, the home page's download call leads to `/download` and `/download_success` answers 404: the node serves none), and `DOWNLOAD_COUNTS_URL` is the JSON of the download counts per platform (unset or unreachable, the page shows no total and the home page shows "+400K").
 - Sites' `/shop/cart` can send one document that a shared cache (a CDN) may keep: with `SHOP_CART_SHARED_CACHE=true` (off when unset) and `PUBLIC_CATALYST_URL` set (the document's links must not come from a request), a top-level navigation gets `Cache-Control: public, max-age=0, s-maxage=60`, `CDN-Cache-Control: max-age=60, stale-while-revalidate=300` and `Vary: Sec-Fetch-Dest`, without the visitor's session, wallet or language (`apps/sites/src/routes/shop/shared-cart.ts`). Browsers keep no copy. Turn it on only behind a cache that keys on `Sec-Fetch-Dest` and that a deploy purges.
 - Behind the gateway, `/play` dials Pulse on the page's host. Pulse is UDP, which an HTTP-only front (a CDN proxy, a load balancer) cannot carry, so a deployment whose Pulse sits elsewhere sets `PUBLIC_PULSE_SERVER` (`host[:port]`, port 7743 when omitted) on Sites, which hands it to `/play` as `window.__DCL_PUBLIC__.pulseServer`. Where `/play` composes services from a base domain instead (a `decentraland.*` subdomain, or a `?baseDomain=` other than the page host), it ignores it. The engine writes the Pulse host into every link it syncs, so changing or removing `PUBLIC_PULSE_SERVER` later sends links that still carry the old host through the untrusted-link gate.
@@ -1130,7 +1178,27 @@ retention and token-remint behavior.
 Apply the schema before starting Pulse. Its root process holds a PostgreSQL session
 lease and commits a fresh UUID/epoch binding before opening admissions; another Pulse
 for that audience cannot acquire the lease concurrently. Database errors fail closed.
+
+While the database cannot be reached or another Pulse holds the lease, a starting Pulse
+stays up and retries about every three seconds. It logs `Pulse is waiting to start` with
+the reason. It answers `/metrics` only once it holds the lease, so use that port for
+readiness. A liveness or startup probe on it would restart a process that is only waiting.
+Wrong settings, a refused login or server certificate and a missing database or table still
+end the process, and so does losing the lease. Two outages look like one of these and end it
+too, so its supervisor must restart it: a stopped PostgreSQL reached over a Unix socket, and a
+pooler such as PgBouncer that cannot reach its server.
+
 The local development launcher waits for the schema-ready API before starting Pulse.
+
+The APIs image carries the data behind the `region` label of Pulse's
+`pulse_peer_rtt_seconds` (the `pulseGeoDb` derivation in `images.nix`) at
+`share/dcl-one/geo`, and sets `PULSE_GEO_DB_DIR` to its store path. Both sources are pinned by
+hash: the two address-range files of the npm package `@ip-location-db/geo-whois-asn-country`
+at one version (NRO statistics under CC BY 4.0, attribution to nro.net; the package metadata
+says CC0-1.0, but its `NRO_LICENSE` governs the data), and GeoNames' `countryInfo.txt` (CC BY
+4.0, attribution to GeoNames) from one Wayback Machine snapshot. The folder also holds
+`NRO_LICENSE` and a `NOTICE` naming both attributions, which Pulse ignores. [Pulse metrics](../../services/catalyst/docs/metrics/pulse.md#peer-region-data) names the licences and
+how to move the pins.
 
 Upgrade Pulse and every Gatekeeper writer together while admissions are stopped;
 older binaries do not enforce generation guards and cannot safely share this deployment.

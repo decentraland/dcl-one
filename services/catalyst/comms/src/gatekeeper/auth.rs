@@ -10,7 +10,10 @@
 //!   freshness window on every route, the `signer` allow-list
 //!   the route declares, the 6.x payload first and the legacy (folded) one
 //!   only when every key in [`CANONICAL_METADATA_KEYS`] is delivered in its
-//!   declared spelling;
+//!   declared spelling; a request signed as a comms handshake is served
+//!   only by the two scene adapter routes
+//!   ([`verify_scene_adapter_signed_fetch`],
+//!   [`verify_server_adapter_signed_fetch`]);
 //! - the platform moderator credential (`MODERATOR_TOKEN` bearer, or a
 //!   signed fetch by a wallet in the live `platform_user_moderators` flag);
 //! - the platform service credential (`COMMS_GATEKEEPER_AUTH_TOKEN` bearer)
@@ -25,8 +28,8 @@ use serde_json::Value;
 use crate::auth::admin_bearer::Refusal;
 use crate::auth::eip1654::Eip1654Validator;
 use crate::auth::signed_fetch::{
-    LegacyPayload, SignatureRefusal, SignedRequest, parse_metadata, timestamp_or_zero,
-    verify_signature,
+    HandshakeIntent, LegacyPayload, SignatureRefusal, SignedRequest, carries_handshake_intent,
+    parse_metadata, timestamp_or_zero, verify_signature,
 };
 use crate::auth::{AuthChain, AuthError, AuthLinkType};
 use crate::shared::signed_fetch::{
@@ -214,6 +217,7 @@ async fn verify_with_keys(
     path: &SignedPath,
     allowed_signers: &[&str],
     rejected_signers: &[&str],
+    handshake: HandshakeIntent,
     canonical_metadata_keys: &[&str],
     tolerance_secs: i64,
     validator: Option<&dyn Eip1654Validator>,
@@ -229,6 +233,9 @@ async fn verify_with_keys(
     let metadata = parse_metadata(raw_metadata)
         .ok_or_else(|| SignedFetchError::new(400, "Invalid chain metadata"))?;
     if !rejected_signers.is_empty() && !signer_gate_permits(&metadata, rejected_signers) {
+        return Err(SignedFetchError::new(400, "Invalid metadata content"));
+    }
+    if handshake == HandshakeIntent::Refused && carries_handshake_intent(raw_metadata) {
         return Err(SignedFetchError::new(400, "Invalid metadata content"));
     }
     if !allowed_signers.is_empty() {
@@ -289,6 +296,7 @@ pub async fn verify_signed_fetch(
         path,
         allowed_signers,
         &[],
+        HandshakeIntent::Refused,
         CANONICAL_METADATA_KEYS,
         DEFAULT_EXPIRATION_SECS,
         validator,
@@ -323,9 +331,10 @@ fn refuse_guest_creator_tool(sf: SignedFetch) -> Result<SignedFetch, SignedFetch
     Ok(sf)
 }
 
-/// A wallet's own signed fetch (player reports, scene adapter, island
-/// refresh): any `signer` but the scene's (a re-spelled key refused too,
-/// 400), so a scene-signed chain never acts as the wallet that signed it.
+/// A wallet's own signed fetch (player reports, island refresh): any
+/// `signer` but the scene's (a re-spelled key refused too, 400), so a
+/// scene-signed chain never acts as the wallet that signed it; a comms
+/// handshake is refused the same way.
 pub async fn verify_wallet_signed_fetch(
     headers: &HeaderMap,
     method: &str,
@@ -338,6 +347,29 @@ pub async fn verify_wallet_signed_fetch(
         path,
         &[],
         &[SCENE_SIGNER],
+        HandshakeIntent::Refused,
+        CANONICAL_METADATA_KEYS,
+        DEFAULT_EXPIRATION_SECS,
+        validator,
+    )
+    .await
+}
+
+/// [`verify_wallet_signed_fetch`] for `/get-scene-adapter`, the route the
+/// explorer's comms handshake is signed for.
+pub async fn verify_scene_adapter_signed_fetch(
+    headers: &HeaderMap,
+    method: &str,
+    path: &SignedPath,
+    validator: Option<&dyn Eip1654Validator>,
+) -> Result<SignedFetch, SignedFetchError> {
+    verify_with_keys(
+        headers,
+        method,
+        path,
+        &[],
+        &[SCENE_SIGNER],
+        HandshakeIntent::Accepted,
         CANONICAL_METADATA_KEYS,
         DEFAULT_EXPIRATION_SECS,
         validator,
@@ -361,6 +393,7 @@ pub async fn verify_viewer_signed_fetch(
         path,
         &[],
         &[SCENE_SIGNER],
+        HandshakeIntent::Refused,
         &[],
         DEFAULT_EXPIRATION_SECS,
         validator,
@@ -368,7 +401,8 @@ pub async fn verify_viewer_signed_fetch(
     .await
 }
 
-/// Authoritative server context, verified with the shared 60-second window.
+/// Authoritative server context, verified with the shared 60-second window;
+/// a comms handshake is refused.
 pub async fn verify_server_signed_fetch(
     headers: &HeaderMap,
     method: &str,
@@ -381,6 +415,29 @@ pub async fn verify_server_signed_fetch(
         path,
         &[],
         &[],
+        HandshakeIntent::Refused,
+        CANONICAL_METADATA_KEYS,
+        SIGNED_FETCH_WINDOW_SECS,
+        validator,
+    )
+    .await
+}
+
+/// [`verify_server_signed_fetch`] for `/get-server-scene-adapter`, which the
+/// authoritative server asks with the comms-handshake metadata.
+pub async fn verify_server_adapter_signed_fetch(
+    headers: &HeaderMap,
+    method: &str,
+    path: &SignedPath,
+    validator: Option<&dyn Eip1654Validator>,
+) -> Result<SignedFetch, SignedFetchError> {
+    verify_with_keys(
+        headers,
+        method,
+        path,
+        &[],
+        &[],
+        HandshakeIntent::Accepted,
         CANONICAL_METADATA_KEYS,
         SIGNED_FETCH_WINDOW_SECS,
         validator,
@@ -496,6 +553,7 @@ pub async fn authorize_moderator(
         path,
         &[],
         &[SCENE_SIGNER],
+        HandshakeIntent::Refused,
         &[],
         SIGNED_FETCH_WINDOW_SECS,
         validator,
@@ -736,6 +794,63 @@ mod tests {
             )
             .await
             .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_comms_handshake_is_served_by_the_adapter_routes_alone() {
+        const HANDSHAKE: &str = r#"{"intent":"dcl:explorer:comms-handshake","signer":"dcl:explorer","isGuest":false,"realmName":"main","sceneId":"bafkreiscene"}"#;
+        const ROUTE: &str = "/island-refresh";
+        let path = SignedPath::local(ROUTE);
+        let respelled = HANDSHAKE.replace(r#""intent""#, r#""Intent""#);
+        let folded = HANDSHAKE.replace(
+            r#""intent":"dcl:explorer:comms-handshake""#,
+            r#""INTENT":"DCL:EXPLORER:COMMS-HANDSHAKE""#,
+        );
+        for (shape, signed, delivered) in [
+            (Shape::V6, HANDSHAKE, HANDSHAKE),
+            (Shape::Legacy, HANDSHAKE, HANDSHAKE),
+            (Shape::V6, respelled.as_str(), respelled.as_str()),
+            // a folded signature replayed under another spelling
+            (Shape::Legacy, HANDSHAKE, folded.as_str()),
+        ] {
+            let headers = signed_as(KEY, shape, "post", ROUTE, signed, delivered).await;
+            let refusals = [
+                verify_wallet_signed_fetch(&headers, "post", &path, None).await,
+                verify_server_signed_fetch(&headers, "post", &path, None).await,
+                verify_viewer_signed_fetch(&headers, "post", &path, None).await,
+                verify_signed_fetch(&headers, "post", &path, &[], None).await,
+                verify_signed_fetch(&headers, "post", &path, &[EXPLORER_SIGNER], None).await,
+            ];
+            for refusal in refusals {
+                assert_eq!(
+                    failure(refusal.map(|_| ()).unwrap_err()),
+                    (400, "Invalid metadata content".to_string()),
+                    "{shape:?} {delivered}"
+                );
+            }
+        }
+        for shape in SHAPES {
+            let headers = signed_as(KEY, shape, "post", ROUTE, HANDSHAKE, HANDSHAKE).await;
+            assert!(
+                verify_scene_adapter_signed_fetch(&headers, "post", &path, None)
+                    .await
+                    .is_ok(),
+                "{shape:?}"
+            );
+            assert!(
+                verify_server_adapter_signed_fetch(&headers, "post", &path, None)
+                    .await
+                    .is_ok(),
+                "{shape:?}"
+            );
+        }
+        let ordinary = r#"{"signer":"dcl:explorer"}"#;
+        let headers = signed_as(KEY, Shape::V6, "post", ROUTE, ordinary, ordinary).await;
+        assert!(
+            verify_wallet_signed_fetch(&headers, "post", &path, None)
+                .await
+                .is_ok()
         );
     }
 

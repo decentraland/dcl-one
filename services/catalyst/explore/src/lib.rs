@@ -596,7 +596,8 @@ struct CatalogueCounts {
     local_worlds: i64,
     events: i64,
     local_events: i64,
-    /// The newest `fetched_at` on the mirrored rows, per catalogue.
+    /// Newest upstream-origin row stamp, including nonlocal derived
+    /// places. Reconciliation leaves the stamp of skipped rows untouched.
     places_fetched_at: Option<chrono::DateTime<chrono::Utc>>,
     events_fetched_at: Option<chrono::DateTime<chrono::Utc>>,
 }

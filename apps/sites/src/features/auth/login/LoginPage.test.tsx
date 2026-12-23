@@ -803,7 +803,7 @@ describe("when the desktop shell opens the sign-in page", () => {
 
   it("should offer browser approval and return to the original page", async () => {
     const identity = { signer: SIGNER } as NonNullable<ReturnType<typeof getIdentity>>;
-    vi.mocked(beginShellBrowserSignIn).mockReturnValueOnce({ identity: Promise.resolve(identity), cancel: vi.fn() });
+    vi.mocked(beginShellBrowserSignIn).mockReturnValueOnce({ identity: Promise.resolve(identity), code: Promise.resolve("123456"), cancel: vi.fn() });
     const target = "/create/storage?step=edit#panel";
     page(target);
 
@@ -817,11 +817,13 @@ describe("when the desktop shell opens the sign-in page", () => {
     const cancel = vi.fn();
     vi.mocked(beginShellBrowserSignIn).mockReturnValueOnce({
       identity: new Promise((resolve) => { approve = resolve; }),
+      code: Promise.resolve("123456"),
       cancel,
-    }).mockReturnValueOnce({ identity: Promise.resolve(null), cancel: vi.fn() });
+    }).mockReturnValueOnce({ identity: Promise.resolve(null), code: Promise.resolve(null), cancel: vi.fn() });
     page();
-    fireEvent.click(screen.getByRole("button", { name: "Continue in your browser" }));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Continue in your browser" })));
     expect(screen.getByRole("status").textContent).toContain("Approve the sign-in request");
+    expect(screen.getByText("123 456")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(cancel).toHaveBeenCalledOnce();
 

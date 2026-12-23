@@ -756,6 +756,10 @@
           "toggle": "Usar CDN de activos de desarrollo",
           "help": "Carga los smart items desde el CDN de desarrollo en lugar del de producción, para probar activos subidos desde un pull request antes de publicarlos. Reinicia el editor y vuelve a agregar los items después de cambiar esto. Solo en compilaciones de desarrollo."
         },
+        "experimental_terrain": {
+          "toggle": "Herramienta de terreno",
+          "help": "Agrega un botón Terreno a la barra del editor de escenas para esculpir el suelo de tu escena. El terreno se guarda como modelos comunes, así que se ve en todos los clientes de Decentraland. Las escenas abiertas se recargan al cambiar esto."
+        },
         "dcl_dev_play": {
           "toggle": "Usar dcl.dev/play para la vista previa web",
           "help": "Abre la vista previa Web (Bevy) en dcl.dev/play en lugar de la versión anterior de decentraland.org. Se aplica la próxima vez que presiones Jugar. Si el navegador pide acceder a las aplicaciones de tu dispositivo, permítelo para que la escena pueda cargar. Solo en compilaciones de desarrollo."
@@ -1943,6 +1947,8 @@
           "processing": "Procesando",
           "not_eligible": "No elegible",
           "not_eligible_tooltip": "No hubo suficiente actividad en el ciclo para ser elegible para recompensas.",
+          "included": "Incluida en la recompensa",
+          "included_tooltip": "Un World recibe una sola recompensa. La actividad de esta escena se sumó a ella.",
           "usdc": "{amount} USDC",
           "view_transaction": "Ver la transacción",
           "cycle_error": "No se pudo cargar este ciclo."

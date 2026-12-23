@@ -149,11 +149,22 @@ pub(super) fn refuse(e: AuthorizeError, single: bool) -> Response {
 // the amount, or the operation's identity on retry.
 fn checkout_source(body: &Value) -> Result<Option<&'static str>, String> {
     let source = batch::parse_source(body.get("source"))?;
+    let surface = match (source, body.get("shopSurface").and_then(Value::as_str)) {
+        (Some("client"), Some("in_world")) => Some("in_world"),
+        (Some("website"), Some("mobile")) => Some("mobile"),
+        _ => source,
+    };
+    // A one-item group can originate in either checkout. Only keep an
+    // explicit declaration from a known surface.
     Ok(
-        match (source, body.get("shopSurface").and_then(Value::as_str)) {
-            (Some("client"), Some("in_world")) => Some("in_world"),
-            (Some("website"), Some("mobile")) => Some("mobile"),
-            _ => source,
+        match (surface, body.get("shopCheckout").and_then(Value::as_str)) {
+            (Some("website"), Some("cart")) => Some("website:cart"),
+            (Some("website"), Some("buy_now")) => Some("website:buy_now"),
+            (Some("mobile"), Some("cart")) => Some("mobile:cart"),
+            (Some("mobile"), Some("buy_now")) => Some("mobile:buy_now"),
+            (Some("in_world"), Some("cart")) => Some("in_world:cart"),
+            (Some("in_world"), Some("buy_now")) => Some("in_world:buy_now"),
+            _ => surface,
         },
     )
 }
@@ -462,6 +473,33 @@ mod tests {
             credits_cents: Some(leg),
             ..line(cents, trade)
         }
+    }
+
+    #[test]
+    fn checkout_actions_need_a_known_surface_and_explicit_choice() {
+        for (source, detail, label) in [
+            ("website", None, "website"),
+            ("website", Some("mobile"), "mobile"),
+            ("client", Some("in_world"), "in_world"),
+        ] {
+            for action in ["cart", "buy_now", "invalid"] {
+                let body = json!({"source":source,"shopSurface":detail,"shopCheckout":action});
+                let stored = checkout_source(&body).unwrap().unwrap();
+                if action == "invalid" {
+                    assert_eq!(stored, label);
+                } else {
+                    assert_eq!(stored, format!("{label}:{action}"));
+                }
+            }
+        }
+        assert_eq!(
+            checkout_source(&json!({"shopCheckout":"cart"})).unwrap(),
+            None
+        );
+        assert_eq!(
+            checkout_source(&json!({"source":"client","shopCheckout":"cart"})).unwrap(),
+            Some("client")
+        );
     }
 
     #[test]
