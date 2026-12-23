@@ -5483,6 +5483,12 @@ builder writes a collection's review timeline in
 (`services/catalyst/builder/src/review.rs`, `curation/events.rs`,
 `handlers/review.rs`). No other table is added.
 
+The offline Builder import also stores closed legacy `review.approval_requested`
+events by source ID. These are timeline entries only. They use the existing
+collection timeline index and create no review work. The schema upgrade
+widens the event type check under an exclusive table lock and validates the
+existing rows. Apply it before loading this history.
+
 Writers, each under the collection's row lock in its own transaction:
 
 - Recording a validation request writes its start; a first publication

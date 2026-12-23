@@ -720,6 +720,44 @@ class ContentMigrationCases(harness.PostgresCase):
             '{"rejectionReasons": ["clipping"]}',
             "e0000000-0000-4000-8000-000000000006\tcollection.published\tcreator\t\t{}"])
 
+    def test_closed_approval_request_is_history_once_even_when_the_decision_arrives_late(self):
+        db = self.curated_world('content_builder_approval_history')
+        event = next(s for s in harness.migrate.load_source(harness.migrate.SOURCES / 'builder-server').steps
+                     if s.name == 'collection_event')
+        request = 'e0000000-0000-4000-8000-000000000001'
+        self.sql(db, f"""
+            CREATE TABLE collections (id uuid PRIMARY KEY, updated_at timestamp NOT NULL);
+            INSERT INTO collections VALUES ('{COLLECTION}', '2026-01-01');
+            CREATE TABLE collection_events (id uuid PRIMARY KEY, collection_id uuid, type text, actor text,
+                actor_address text, payload jsonb DEFAULT '{{}}', created_at timestamp);
+            INSERT INTO collection_events (id, collection_id, type, actor, payload, created_at) VALUES
+              ('{request}', '{COLLECTION}', 'review.approval_requested', 'system', '{{"wasApproved":true}}', '2026-01-02'),
+              (gen_random_uuid(), '{COLLECTION}', 'review.comment', 'creator', '{{}}', '2026-01-03'),
+              (gen_random_uuid(), '{self.MISSING}', 'review.approved', 'curator', '{{}}', '2026-01-04');
+        """)
+        extracted = f"SELECT changed_at FROM ({event.extract.read_text()}) e WHERE id = '{request}';"
+        self.assertEqual(self.sql(db, extracted).strip(), '')
+        self.sql(db, f"""INSERT INTO collection_events (id, collection_id, type, actor, created_at)
+            VALUES (gen_random_uuid(), '{COLLECTION}', 'review.rejected', 'curator', '2026-01-05');""")
+        self.assertEqual(self.sql(db, extracted).strip(), '2026-01-05 00:00:00+00')
+        env = {'BUILDER_SERVER_DATABASE_URL': self.url(db), 'TARGET_DATABASE_URL': self.url(db)}
+        with patch.dict(os.environ, env):
+            for _ in range(2):
+                code, out = self.migrate('run', 'builder-server', '--step', 'collection_event', '--restart',
+                                         '--batch-size', '1', sources_dir=harness.migrate.SOURCES)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(self.sql(db, """SELECT e.id, e.type, e.actor, e.payload, e.created_at
+                    FROM builder.collection_events e JOIN dcl_migration.builder_imported i
+                    ON i.step = 'collection_event' AND i.id = e.id::text
+                    WHERE e.type = 'review.approval_requested';""").strip(),
+                    f'{request}\treview.approval_requested\tsystem\t{{"wasApproved": true}}\t2026-01-02 00:00:00')
+                self.assertEqual(self.sql(db, """SELECT string_agg(type, ',' ORDER BY created_at)
+                    FROM builder.collection_events;""").strip(),
+                    'review.approval_requested,review.comment,review.rejected')
+        self.sql(db, f"""INSERT INTO collection_events (id, collection_id, type, actor, created_at)
+            VALUES (gen_random_uuid(), '{COLLECTION}', 'changes.submitted', 'creator', '2026-01-04');""")
+        self.assertEqual(self.sql(db, extracted).strip(), '')
+
     def test_when_importing_slot_cheques_it_should_keep_each_salt_once_for_its_collections_provider(self):
         db = self.curated_world('content_builder_slot_cheques')
         salt, other = '0x' + '12' * 32, '0x' + '34' * 32

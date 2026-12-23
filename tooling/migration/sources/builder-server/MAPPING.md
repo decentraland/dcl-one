@@ -254,6 +254,16 @@ it starts with that origin and `/`.
 
 The import never imports a forum claim timestamp.
 
+A system `review.approval_requested` is historical when the next stage on
+that collection is `review.approved` or `review.rejected`. Order by creation
+time and ID. Assignments, comments and private approval declines do not move
+the stage. The import keeps the original request type, ID, timestamp and
+payload. It neither creates an appeal nor schedules work. Reconcile requests
+without a matching decision separately before closing the source. Apply the
+schema upgrade before the import. For an existing snapshot, rehearse a full
+`--step collection_event --restart` walk to pick up previously skipped history
+and compare IDs before applying it.
+
 A source older than builder-server's last two migrations has no review
 columns on `collection_curations` and no `collection_events` table: the
 extracts read the review columns when present and no events when the table
@@ -376,7 +386,7 @@ only once upstream changes it; see "Re-runs").
 | `item` | `changed_at`: the latest of the item's `created_at` and `updated_at`, its collection's `updated_at` and its newest item curation's `created_at` and `updated_at`, the rows its URN, `is_published` and `content_hash` derive from |
 | `item_content` | `changed_at`, as `item`'s, so it reads an item whenever `item` does (its draft entries follow the newest curation) |
 | `virtual_third_party` | `updated_at` |
-| `collection_event` | `changed_at`: the later of the event's `created_at` and its collection's `updated_at`, so a collection imported late brings its older events |
+| `collection_event` | `changed_at`: the latest of the event's `created_at`, its collection's `updated_at` and the closing decision's `created_at` for an approval request, so a collection imported late brings its older events |
 
 Every one of those upstream columns is `NOT NULL`, so no watermark is null
 (the engine stops a batch on a null one rather than skip the row).
