@@ -68,6 +68,20 @@ unlisted private gateway, without a peer address, or when the trusted proxy
 forwards no public address, relay requests get no burst limit and only the per-wallet daily quota applies;
 the API logs one warning naming `HTTP_TRUSTED_PROXY_CIDRS`.
 
+The relay groups IPv6 addresses by /64. Five /64s under one /48 can
+each use 30 requests in the same minute. A shared cap of 120 would
+deny 30 of those 150 requests even when every network stays within
+its allowance. Tips have separate source budgets of 120 per /64 and 480
+per /48 per minute. Place reports, trade creation and Archipelago
+socket limits use /64 keys.
+
+When a CDN forwards traffic through a load balancer to the gateway,
+list both trusted hops in `GATEWAY_TRUSTED_PROXY_CIDRS`.
+Nginx reads `X-Forwarded-For` recursively and writes the selected
+address to `X-Real-IP`. Check that the CDN preserves IPv6 in the
+forwarded chain and that the load balancer appends its peer. A
+separate CDN header is unnecessary when this chain is intact.
+
 Set `PUBLIC_URL` to the externally reachable node base URL, including its port and any deployment prefix. Without it, event responses use root-relative paths for local posters and the bundled default. Notices need a public base to include the bundled image. See [event client and deployment guidance](../../services/catalyst/docs/events.md).
 
 ```sh
@@ -81,10 +95,11 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `GATEWAY_DOMAIN` | `localhost` | Base domain |
-| `GATEWAY_HOST_ALIASES` | empty | Extra apex hosts |
+| `GATEWAY_DOMAIN` | `localhost` | Base domain. Give the API the same value when it is not the `PUBLIC_URL` host or a subdomain of it |
+| `GATEWAY_HOST_ALIASES` | empty | Extra apex hosts. Give the API the same value: with a public `PUBLIC_URL` it refuses scene requests signed for a realm host it does not know ([worlds compatibility](../../services/catalyst/docs/worlds-compatibility.md)) |
 | `GATEWAY_APIS_UPSTREAMS` | `apis:5210` | API destinations. Requests are spread over them, except `/auth-api/socket.io` and `/social-rpc`, which reach one of them by client address |
 | `GATEWAY_ACTIVE_READINESS` | `false` | Probe individually addressable Catalyst processes and use only admitted addresses in the full gateway |
+| `GATEWAY_HEADLESS_APIS` | `false` | Discover the API and connector pods of one headless Service. Requires active readiness and a separate presenter |
 | `GATEWAY_WORKER_DRAIN_SECONDS` | `600` | Maximum time for old nginx workers to finish requests after an active membership change |
 | `GATEWAY_SITES_UPSTREAMS` | `sites:5212` | Sites destinations |
 | `GATEWAY_PRIMARY_UPSTREAMS` | empty | One API process serving Cast presentations. Also handles connector sockets unless overridden. Falls back to the API pool when unset, so set it when running multiple API processes |
@@ -133,11 +148,14 @@ must qualify before it can receive traffic.
 Use at most 32 distinct destinations across these three settings.
 Sites and scene insights continue to use nginx DNS and passive failover.
 
-- Use `/_gateway/healthz` for gateway liveness and `/_gateway/ready` for
-  ordinary API traffic. The latter returns 503 until an API qualifies.
-  Keep the gateway reachable for socket admission independently. Removing
-  it from a shared listener on API readiness loss also removes that path
-  to the connector.
+- Use `/_gateway/healthz` for gateway liveness. `/_gateway/ready` returns 200
+  while this gateway can reach an API for ordinary requests or for the
+  [storage-independent routes](#rolling-pods-with-a-headless-service). It returns
+  503 before the first two passing checks and once no API is admitted, so a
+  gateway that alone loses DNS or its network fails it. A storage failure
+  shared by every API does not. With several gateways behind a load
+  balancer, use it as the target check. Behind a single gateway, a failing
+  target check also removes the path to the connector.
 - The API and Cast pools require `/health/ready`. Socket.IO and Social RPC
   keep their client affinity across the eligible API addresses. The three
   connector paths use only `/health/connector`. Without an explicit connector
@@ -151,12 +169,28 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   Two consecutive passes end that preference. If every ready replica has
   failing diagnostics, all HTTP-ready processes remain eligible. Cast stays
   on its single primary. These probes never trigger process restarts.
-- Sampling starts at most once per second. Each round waits up to one second
-  for DNS and 2.5 seconds for concurrent HTTP checks. The supervisor applies
-  the latest membership through graceful nginx reloads at least two seconds
-  apart. When the only change adds peers to pools that can still serve
-  traffic, it waits at least ten seconds after the last reload. Sampling
-  continues during both intervals.
+- Sampling rounds start at most once per second. Each round waits up to
+  one second for DNS and 2.5 seconds for HTTP checks. The first connector
+  must pass in two regular rounds. During handoff, if the old owner is
+  gone and exactly one candidate passes for the first time, the gateway
+  checks that candidate's `/health/connector` again. It waits up to 250 ms
+  within the same HTTP budget. Two successful HTTP requests can switch
+  owners in one reload. Catalyst rechecks the listener, restart and broker
+  state on each request. It can reuse a positive lease generation check for
+  200 ms. Registration verifies the generation again under lock.
+- If the extra check fails or times out, the candidate needs two regular
+  passes. A refusal in a regular round lets the gateway try the extra
+  check again on a later handoff. Late replies cannot qualify a candidate.
+  API, Cast and diagnostic checks keep their usual cadence.
+- A connection to an API, Sites or scene insights process must open within two
+  seconds. That leaves time for one TCP retransmission when a node vanishes.
+  An API request then gets 504 and is never sent to another process. Sites and
+  scene insights requests try their other addresses first, if any.
+- The supervisor applies the latest membership through graceful nginx reloads
+  at least two seconds apart. When the only change adds peers to pools that
+  can still serve traffic, it waits at least ten seconds after the last
+  reload. Sampling continues during both intervals. A sample that leaves
+  every pool unchanged causes no reload.
 - Buffered POST, PUT, PATCH and DELETE requests to the ordinary API pool
   select a replica after the gateway has received the entire body. The
   receiving worker applies the public route, limits and trusted headers.
@@ -176,8 +210,13 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   to stdout under `gateway dispatch`. Only the outer hop applies public
   limits and headers.
 - Existing upgraded connections can finish on the old workers. The
-  supervisor verifies each revision over a private socket and stops a
-  gateway that cannot apply the revision. On SIGQUIT it waits for nginx
+  supervisor verifies each revision over a private socket. It warns after
+  five seconds and retries for up to another five seconds. If the check
+  still fails, the old workers keep serving and the supervisor reloads once
+  more with the latest membership. A second failure in a row stops the
+  gateway, so a configuration nginx refuses cannot stay hidden behind stale
+  pools. Alert on `retrying once` in the supervisor log. A gateway whose
+  first configuration fails stops at once. On SIGQUIT it waits for nginx
   to drain even during confirmation. Nginx closes remaining connections
   after `GATEWAY_WORKER_DRAIN_SECONDS`.
   Allow enough time for the longest expected upload. Clients with longer
@@ -220,6 +259,99 @@ reload confirmation within the drain interval and allow additional time for
 process exit. SIGTERM interrupts the drain.
 Allow the destination API time to finish requests it has already received.
 
+### Rolling pods with a headless Service
+
+Use this configuration when every API pod can hold the connector lease and
+the deployment replaces pods under one DNS name.
+
+```sh
+GATEWAY_ACTIVE_READINESS=true
+GATEWAY_HEADLESS_APIS=true
+GATEWAY_APIS_UPSTREAMS=api-peers:5210
+GATEWAY_CONNECTOR_UPSTREAMS=api-peers:5210
+GATEWAY_PRIMARY_UPSTREAMS=cast-presenter:5210
+```
+
+Give `api-peers` a selector for the API pods, `clusterIP: None` and
+`publishNotReadyAddresses: true`. Use the pod port. Keep the ordinary
+Service for clients that need HTTP-ready peers only. The gateway probes
+each address directly, so a storage failure can withdraw a pod from the full API pool
+while it still owns the connector. Give Cast its own single-process name
+and keep it outside the selector. A virtual IP can send the probe and
+the subsequent request to different pods.
+
+The gateway sorts and deduplicates addresses and uses IPv4 when available.
+Use one common address family throughout the fleet. It withdraws a missing
+name or an answer with more than 31 pod addresses. New addresses need two
+passing samples for each role.
+
+During a temporary resolver failure the gateway probes every previous
+address for ten seconds. For up to a minute in all, it then keeps only the
+addresses that still serve: in the API pool, as the connector, or for the
+requests that need no storage. One that stops serving is dropped until DNS
+answers, because another program can get a stopped pod's address. An address
+that failed and passed two samples again within the first ten seconds stays,
+so whatever answers there can be served for up to a minute. Pods that start
+meanwhile are not found, and `/_gateway/rollout` reports no release complete
+after the ten seconds. After a minute without an answer every address is
+withdrawn.
+
+If the full API pool is empty, a 503 from `/health/ready` with
+`X-Catalyst-Core-Ready: 1` can keep selected requests on previously ready
+processes. This includes Places queries, content status and deployment
+listings, auth requests, auth Socket.IO, the LiveKit webhook, server scene
+adapters and the scene room listing. The same method and path
+rules apply after request buffering. File downloads, uploads and
+unclassified routes stay on the full pool and receive 503 when it is
+empty. A plain 503, a timeout or withdrawal of the listener cannot grant
+fallback. `/_gateway/ready` stays 200 while the fallback has a peer. To tell
+that ordinary traffic is refused, check `/_gateway/rollout` or an ordinary
+route. With one gateway, keep `/_gateway/healthz` for its own readiness and
+`/_gateway/ready` for startup. A restored peer needs two full passes
+to resume ordinary traffic. See the
+[storage fault isolation decision](../../docs/adr/2026-12-20-storage-fault-isolation.md).
+
+Check `GET /_gateway/rollout` separately from gateway readiness. It returns
+503 during a mixed release, a surge or an incomplete pool. A 200 response
+reports `commitHash` and `replicas` when all discovered APIs are admitted,
+their two latest healthy reports agree on the revision and process count,
+that count matches the pool size and one connector is admitted. Nginx must
+also have applied those pools. Compare with the
+expected image revision and deployment size. An unpublished revision
+prevents verification. This check covers the API pool only.
+
+Poll `GET /_gateway/rollout-status` to observe progress without counting
+an expected wait as a load balancer error. It returns HTTP 200 and JSON.
+The supervisor writes both answers to files in `/tmp/gateway`, which nginx
+serves, so progress shows after each sample without a reload. If it cannot
+write them, both endpoints return 503. While the check is pending, `complete`
+is `false`, `commitHash` is `null` and `replicas` counts the admitted API
+addresses. Require `complete: true` and compare both the commit and replica
+count before accepting a release. Both endpoints set `Cache-Control: no-store`.
+
+### Sites releases
+
+Each Sites build names its `/assets/` files by their content, so during a
+rolling release a page can ask a process of the other build for its file. The
+gateway then asks up to two more processes before it answers. It retries only
+`/assets/`, only `GET` and `HEAD` (other methods answer 405), and starts no
+retry after five seconds. Three processes are two replicas and one surge pod;
+with more, a file can still be missed while few of them have it.
+
+This needs one address per process: point `GATEWAY_SITES_UPSTREAMS` at a
+headless Service of the ready Sites pods, or list the processes. Behind one
+Service address there is no other process to ask. Nginx follows the name every
+`GATEWAY_DNS_VALID_SECONDS`, so keep a stopping pod serving for at least that
+time plus the DNS server's own cache.
+
+When every process lacks the file, the last 404 passes through with its headers,
+`Cache-Control` included. While a listed process can't be reached, a missing
+file can answer 502 or 504 instead, when that process was the last one asked.
+
+The gateway never takes a Sites process out for failed requests, because one
+odd request could then take out all of them. A request to a process that
+vanished waits two seconds and goes to another, until its address leaves the name.
+
 ### Connector handoff
 
 Before setting `GATEWAY_CONNECTOR_UPSTREAMS`, deploy Catalyst with
@@ -229,7 +361,7 @@ candidates with the same lease namespace. Verify one answers `/health/connector`
 with 200 and the other refuses WebSocket upgrades with 503. A candidate can also
 serve API traffic. Never use the address of a pool containing API-only replicas.
 
-Choose one of two configurations for `GATEWAY_CONNECTOR_UPSTREAMS`.
+Outside headless mode, choose one of two configurations for `GATEWAY_CONNECTOR_UPSTREAMS`.
 
 - With passive routing and role discovery, name one service that publishes only the candidate
   passing `GET /health/connector` with HTTP 200. Probe each process directly.
@@ -254,9 +386,28 @@ stalls before sending headers can delay retry for the full 600 second
 of established sockets. Use readiness-filtered discovery to remove stalled
 peers and bound the handshake wait in the client.
 
+A connector whose node vanishes closes no socket. The packaged nginx closes
+each socket to it once it has acknowledged nothing for 30 seconds, and the
+client's socket with it, so allow about 35 seconds before clients reconnect.
+A connector that is slow, withdrawn or handing over still acknowledges, so its
+sockets stay, unless it reads nothing for 30 seconds while data waits. This
+needs the [patched nginx](nginx-dead-upstream.patch) of the gateway image. With
+another nginx those sockets last until the old worker exits, up to
+`GATEWAY_WORKER_DRAIN_SECONDS`. See the
+[decision](../../docs/adr/2026-12-22-dead-connector-sockets.md).
+
 With a single destination the client must retry. Existing
 connections still require client reconnection when the owner exits.
 Cast uploads and slides remain pinned to `GATEWAY_PRIMARY_UPSTREAMS`.
+
+For each active gateway process, use the timestamps on `gateway revision`
+log entries. The supervisor logs each revision after nginx confirms it.
+After a nonzero connector count, measure from the first `connector=0`
+entry until the next nonzero count. Repeated zeros belong to the same
+interval. Exclude cold starts and intervals cut short by a restart, missing
+revisions or the edges of the log window. Report these durations separately
+from HTTP 5xx responses on WebSocket handshakes and the time clients take
+to reconnect after disconnection.
 
 On a planned withdrawal, measure the interval from readiness loss to the
 last new assignment at every gateway. Allow for probe intervals, discovery
@@ -284,6 +435,22 @@ If the gateway cannot open the file, it returns 503 with `Retry-After: 5`
 and `Cache-Control: no-store`. With an API that always sends ordinary
 `Cache-Control`, nginx retains that policy alongside `no-store` on errors.
 Direct requests to the internal location receive 404.
+
+With active readiness a second nginx, started by the supervisor, reads the
+files. The gateway asks it over a private Unix socket in `/tmp/gateway`.
+If the mount hangs, only that nginx waits for it. A new download gets the 503
+above after 30 seconds, one already in progress is cut after 30 seconds, and
+health checks, Sites and API requests keep working. At most 256 downloads times
+the number of nginx workers can be in flight, slow clients included, and at most
+128 from one address. More get the 503 at once. Each download takes two of a
+worker's 1,024 connection slots and a 32 KiB buffer, so waiting downloads leave
+half of the slots to other requests while nginx spreads connections evenly. The
+workers share the count, so a very uneven spread can still fill one of them. The
+supervisor restarts the file server if it exits, and keeps trying if it can't
+start. Alert on `file server exited` in its log. Without active readiness the gateway's own workers read the files,
+and a hung mount can block every request. Use a local disk there, or turn
+off file handoff.
+
 Check the bytes through each gateway after publication. If a
 gateway reads a separately replicated copy, include that copy in the
 [storage checks](../../services/catalyst/docs/storage.md)
@@ -295,7 +462,7 @@ or turn off file handoff by unsetting `STORAGE_X_ACCEL_BASE`.
 - The gateway overwrites client IP, forwarding, `X-Catalyst-Admin-Gate` and `x-original-path` headers and removes `True-Client-IP`. The API reads `x-original-path` only from a loopback peer or one in `HTTP_TRUSTED_PROXY_CIDRS` and drops it from any other, so a signed request on a path the gateway rewrote is refused unless the gateway's network is listed there.
 - CORS: the gateway adds `Access-Control-Allow-Origin: *` to an answer that carries none, except the builder's: under `/builder-api/` (the `builder-api.<domain>` host) and its routes the node also serves at the root (`/v1/collections`, `/v1/storage`, `/v1/thirdParties`, an address's `/v1/<address>/collections` and `/v1/<address>/items`, and the rest of the builder's `/v1` paths), the API's `CORS_ORIGIN` allow-list alone decides which origin may read the answer. `/v1/items` is among them only where no root alias claims it: the apex host's `^~ /v1/items` prefix alias sends the whole tree to `/marketplace-api`, so the builder's item reads and its file and video uploads are reached there under `/builder-api/`. An answer the gateway wrote itself, a 413, 429 or 503 that never reached the API, keeps the wildcard on the builder's paths too, so a browser reads the refusal instead of an opaque error.
 - `/internal/pulse`, `/internal/message-router` and `/metrics` are not public; internal callers use the APIs' private address.
-- Client affinity: `/auth-api/socket.io` and `/social-rpc` (the `rpc-social-service-ea` host included) reach one API process per client address, by a consistent hash over `GATEWAY_APIS_UPSTREAMS`. An Engine.IO session lives in one process, and so do the Social sockets' cap per account and subscription budget, which are then the client's as with one process. Two limits: every client behind one address (a carrier NAT, an office) shares a process, and a proxy in front of the gateway that is not in `GATEWAY_TRUSTED_PROXY_CIDRS` makes every client hash alike, so one process takes them all. A change of the replica set moves some clients to another process on their next connection.
+- Client affinity: `/auth-api/socket.io` and `/social-rpc` (the `rpc-social-service-ea` host included) reach one API process per client address, by a hash over `GATEWAY_APIS_UPSTREAMS`. An Engine.IO session lives in one process, and so do the Social sockets' cap per account and subscription budget, which are then the client's as with one process. Two limits: every client behind one address (a carrier NAT, an office) shares a process, and a proxy in front of the gateway that is not in `GATEWAY_TRUSTED_PROXY_CIDRS` makes every client hash alike, so one process takes them all. A change of the replica set moves some clients to another process on their next connection. With active readiness the hash is consistent, so only the clients of a process that joins or leaves move (about a third from two processes to three). Passive mode names replicas by one DNS name, which a consistent hash would treat as one process, so it uses a plain hash that moves about two thirds.
 - Limits: bodies 1 MiB (content deployments 2,096, worlds deployments 360, world settings 12, world storage 529,408 bytes (the service's largest body plus slack), builder collection saves 2, item files 21 and validator verdicts 5, builder item videos 251,048,576 bytes streamed unbuffered, report evidence 5; `/_scene` is the node's and keeps the 1 MiB default); 100 r/s per client with a burst of 300 (`GATEWAY_READ_RATE`, `GATEWAY_READ_BURST`; content 100, worlds writes and admin routes 30, Segment webhooks under `/events-notifier` 300 with a burst of 600, deployments 5 with a burst of 200 for content and 4 for worlds); 10 deployment or report evidence uploads in flight per client, then 429; `%3F` in paths returns 400, except in a `/world-storage` path forwarded unrewritten.
 - Request bodies are buffered in `/tmp/gateway` before the APIs see them, except content deployments and Builder videos, which stream to the APIs. With `--tmpfs /tmp` as above, that buffer is memory, and a body that does not fit fails with nginx's own 500. Size the tmpfs for the buffered uploads in flight (10 per client, worlds deployments up to 360 MiB each), or mount a disk volume at `/tmp`.
 - World storage keys: a `storage.<domain>`, `world-storage.<domain>` or `gateway.<domain>/storage` request is forwarded from the path as the client sent it, under `/world-storage`, so `%2F` and `%3F` in a key reach the service; a path with dot or empty segments takes the normalized rewrite instead. The storage body cap answers the service's JSON 413.
@@ -342,6 +509,8 @@ inside the cluster network. A deployment must let only scene pods reach port
   the service's JSON 413.
 - Timeouts: 10 s for request headers, the body and each write to the client,
   15 s keep-alive, 5 s to connect to the APIs and 30 s for their answer.
+- A read whose connection fails is tried on another API process. A write is
+  sent once, because the first process may already have applied it.
 - Port 8080 serves only `/_gateway/healthz` (200) for liveness and readiness
   probes; any other path is 404. Port 8081 has no health path.
 - Answers are streamed to the client and never written to disk. Only request
@@ -359,10 +528,59 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 ## Access log
 
 Both servers log each request to stdout in nginx's `combined` format followed by `$request_time` and
-`$upstream_response_time` (seconds; `-` when no upstream was asked, a comma-separated list after a retry).
+`$upstream_response_time` (seconds; `-` when no upstream was asked, a comma-separated list after a retry,
+and with active readiness the API's time and the file server's separated by ` : ` for a file download).
 The scene storage server logs the connection's address and `-` for the referrer and the user agent.
 With active readiness enabled the public log appends `request_id=<id>`. Match this field
 to the private `gateway dispatch` line to identify the API replica that handled a write.
 The gateway generates the ID, replaces any client-supplied `X-Gateway-Dispatch-Id`
 on the private hop and removes the header before sending the request to an API.
 The private dispatch log omits the request path and query.
+
+## Profile pictures and community support
+
+Route the Social and Synapse hosts to this gateway and set Sites'
+`PUBLIC_CATALYST_URL` to the public node origin. Both hosts preserve
+`/profile-pictures/<wallet>`. The response redirects to the current
+portrait or the built-in placeholder. Never cache these redirects.
+The gateway does not provision DNS or certificates.
+
+The Help page checks the public gateway's health, content, Lambdas,
+Builder, Places and Events routes. The details link opens `/health`.
+Set `HELP_STATUS_SERVICES` to a JSON list of objects with a unique
+`name` and HTTPS `url` to override the probes. Set `HELP_STATUS_PAGE_URL`
+to an HTTPS dashboard to override the details link.
+
+For local `/discord` invites, register the site origin with hCaptcha.
+Give a dedicated bot permission to create invites in the intended
+Discord channel. Set these values on the Sites server only.
+
+- `HCAPTCHA_SITEKEY` is public. Supply its matching `HCAPTCHA_SECRET`
+  through the secret store.
+- `DISCORD_INVITE_CHANNEL_ID` is the numeric channel ID. Mount
+  `DISCORD_BOT_TOKEN` as a secret.
+
+With `PUBLIC_CATALYST_URL`, the Discord page redirects alias hosts to
+that origin before presenting a challenge. Without it, Sites uses the
+request host and the scheme forwarded by the gateway. Keep Sites behind
+a trusted proxy that replaces `X-Forwarded-Proto` and `X-Forwarded-For`.
+Restrict access to the Sites listener to the gateway. Express accepts the
+scheme from loopback and private network peers and keeps the original
+`Host` for React Router's origin check.
+
+The action for `/discord` and `/discord.data` allows a burst of five
+verifications per IPv4 or IPv6 /64, restoring one every two minutes.
+Solved challenges share a burst of ten Discord requests, restoring one
+every twelve seconds. Exhausted budgets return HTTP 429. Configure
+`CATALYST_DATABASE_URL` for shared limits. When the store is unavailable
+or takes longer than 250 ms, each Sites process uses its local budget.
+After 10,000 active networks, additional networks share 256 local
+buckets. The database still accounts for each network separately.
+
+Allow outbound HTTPS to `api.hcaptcha.com` and `discord.com`. The page
+loads the hCaptcha widget in the browser. An accepted challenge creates
+a single-use invite valid for ten minutes. Provider failures require a
+new challenge. Test with a private channel before enabling public traffic.
+Without the full configuration other hosts retain the public short link.
+On its destination, decentraland.org, the page reports unavailability to
+avoid a redirect loop.

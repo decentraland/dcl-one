@@ -1184,6 +1184,13 @@ describe("Places page", () => {
         expect(within(dialog).getByText("Come by")).toBeTruthy();
       });
 
+      it("should let the phone back label dismiss the dialog and restore focus to the card", async () => {
+        const back = within(dialog).getByRole("button", { name: "Back to Places" });
+        await user.click(within(back).getByText("Back to Places"));
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(document.activeElement).toBe(link);
+      });
+
       it("should open the shared place dialog and close on Escape, returning focus to the card", () => {
         expect(dialog.tagName).toBe("DIALOG");
         expect(dialog.getAttribute("data-layout")).toBe("detail");

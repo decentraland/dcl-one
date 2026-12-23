@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde_json::json;
+use std::sync::Arc;
 use thiserror::Error;
 
 const ADR44_ERROR: &str = "Invalid Auth Chain";
@@ -28,7 +29,7 @@ impl AuthChainErrorBody {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum ApiError {
     #[error("The card provider refused this purchase; start a new checkout")]
     CardProviderRejected,
@@ -92,9 +93,15 @@ pub enum ApiError {
     #[error("{0}")]
     PaymentRule(#[from] crate::guards::Refused),
     #[error("database error: {0}")]
-    Database(#[from] sqlx::Error),
+    Database(#[source] Arc<sqlx::Error>),
     #[error("{0}")]
     Internal(String),
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(Arc::new(error))
+    }
 }
 
 impl ApiError {
@@ -344,7 +351,7 @@ mod tests {
             (ApiError::bad_gateway("m"), 502),
             (ApiError::service_unavailable("m"), 503),
             (ApiError::Internal("m".into()), 500),
-            (ApiError::Database(sqlx::Error::RowNotFound), 500),
+            (ApiError::from(sqlx::Error::RowNotFound), 500),
         ] {
             let label = err.to_string();
             assert_eq!(

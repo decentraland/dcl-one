@@ -10,7 +10,7 @@ const progress = (keyId: string, status: GroupProgress["status"]): GroupProgress
   ({ keyId, key: { method: "credits", chainId: 137, contract: "0x" + "ab".repeat(20), call: { kind: "storeBuy" } }, lineIds: [], status, creditIds: [], txHash: null, failure: null, updatedAt: 0, attempts: 1 }) as unknown as GroupProgress;
 
 const groups = (held: GroupProgress["status"], other: GroupProgress["status"]) => (
-  <CheckoutGroups groups={[]} lines={[]} progress={[progress("held", held), progress("other", other)]} results={{}} walletNeededKeys={[]} />
+  <CheckoutGroups groups={[]} lines={[]} progress={[progress("held", held), progress("other", other)]} results={{}} walletNeededKeys={[]} running={false} canSendAgain />
 );
 
 describe("the checkout's payments", () => {

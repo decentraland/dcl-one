@@ -17,11 +17,16 @@ const auth = vi.hoisted(() => ({
   getIdentity: vi.fn(),
   getIdToken: vi.fn(),
   isLoggedIn: vi.fn(),
+  accounts: vi.fn(),
   signRequest: vi.fn(),
 }));
 vi.mock("@/data/lib/auth/magic-config", () => ({ magicApiKey: () => "test-key" }));
-vi.mock("@/data/lib/auth/magic-session", () => ({
-  magicClient: async () => ({ user: { getIdToken: auth.getIdToken, isLoggedIn: auth.isLoggedIn } }),
+vi.mock("@/data/lib/auth/magic-session", async (original) => ({
+  ...(await original<typeof import("@/data/lib/auth/magic-session")>()),
+  magicClient: async () => ({
+    user: { getIdToken: auth.getIdToken, isLoggedIn: auth.isLoggedIn },
+    rpcProvider: { request: async ({ method }: { method: string }) => (method === "eth_accounts" ? auth.accounts() : null) },
+  }),
 }));
 vi.mock("@/data/lib/auth/session", () => ({ getIdentity: auth.getIdentity }));
 vi.mock("@/data/lib/auth/signer", () => ({ signRequest: auth.signRequest }));
@@ -46,6 +51,7 @@ describe("useMagicAccountDeletion", () => {
     wrapper = ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
     auth.getIdentity.mockReturnValue({ signer: ADDRESS });
     auth.isLoggedIn.mockResolvedValue(true);
+    auth.accounts.mockReturnValue([ADDRESS]);
     auth.getIdToken.mockResolvedValue("did-token");
     auth.signRequest.mockResolvedValue({ headers: { "x-signed": "yes" } });
   });
@@ -76,16 +82,21 @@ describe("useMagicAccountDeletion", () => {
     });
   });
 
-  describe("when Magic is no longer signed in", () => {
-    beforeEach(() => {
-      auth.isLoggedIn.mockResolvedValue(false);
-    });
+  describe.each<[string, () => void, string]>([
+    ["Magic is no longer signed in", () => auth.isLoggedIn.mockResolvedValue(false), copy.magicSignIn],
+    ["Magic holds no account", () => auth.accounts.mockReturnValue([]), copy.magicSignIn],
+    ["Magic's login answer isn't exactly true", () => auth.isLoggedIn.mockResolvedValue("yes"), copy.magicSignIn],
+    // The token would be the other account's, which the relay refuses as a mismatch: said before it is asked for.
+    ["Magic is logged in as another account", () => auth.accounts.mockReturnValue([OTHER]), copy.walletMismatch],
+  ])("when %s", (_what, magicSays, message) => {
+    beforeEach(magicSays);
 
-    it("should ask to sign in with Magic without sending the deletion", async () => {
+    it("should say so without requesting a Magic token or sending the deletion", async () => {
       const result = run();
-      await waitFor(() => expect(result.current.error?.message).toBe(copy.magicSignIn));
+      await waitFor(() => expect(result.current.error?.message).toBe(message));
       expect(auth.getIdToken).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
+      expect(onDeleted).not.toHaveBeenCalled();
     });
   });
 

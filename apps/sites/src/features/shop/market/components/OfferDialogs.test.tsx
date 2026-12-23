@@ -7,17 +7,20 @@ import userEvent from "@testing-library/user-event";
 import { decodeFunctionData, type Hex } from "viem";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
+import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { setShopClient } from "@shop/api/document-client";
+import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
 import { toMyAsset, type Bid } from "@shop/market/lib/api";
 import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_BID, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
-import { createBidTrade, type Trade } from "../lib/trades";
+import { createBidTrade, resetPendingPermissionsForTests, type Trade } from "../lib/trades";
 import { WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { acceptBid, cancelBid, OfferClosedError, OfferMismatchError } from "../purchase/bids";
 import { isOfferAcceptLocked, isOfferCancelled, isOfferCancelLocked, offerKey, reserveOfferAccept, reserveOfferCancel, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
@@ -69,6 +72,11 @@ function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}, more: Rec
   });
 }
 
+// A permission kept in page memory by one test is not the next one's.
+beforeEach(() => {
+  resetPendingPermissionsForTests();
+  resetApprovalQueueForTests();
+});
 beforeEach(() => {
   [relay, posts, approved] = [took, 0, true];
   // The profiles of the dialog are asked through fetch too.
@@ -90,7 +98,7 @@ afterEach(() => {
 const bidderWallet = () => fakeWallet({ key: `0x${"7".repeat(64)}` });
 /** A signed offer of `bidder`'s of `mana` for token 105312, and its trade as the server has it (`over`, or what it makes of it). */
 async function signedOffer(bidder: ReturnType<typeof fakeWallet>, over: Partial<Trade> | ((trade: Trade) => Trade) | null = {}, mana = 8): Promise<Bid> {
-  const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: BigInt(mana) * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
+  const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: BigInt(MANA(mana)), expiresAtMs: Date.now() + 86_400_000 });
   bidder.signed.length = 0;
   const own = { ...trade, id: "t-1", contract: MARKET };
   const stored = typeof over === "function" ? over(own) : { ...own, ...over };
@@ -164,11 +172,28 @@ describe("AcceptOfferDialog", () => {
     expect([wallet.sent.length, locked()]).toEqual([1, true]);
   });
 
+  it("should say that it's done when a list of the page can't be updated after the sale confirmed, and still read the rest again", async () => {
+    const { wallet, locked } = await review();
+    const broken = vi.spyOn(QueryClient.prototype, "setQueriesData").mockImplementation(() => {
+      throw new Error("a cached list of another shape");
+    });
+    onTestFinished(() => broken.mockRestore());
+    const refreshed = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+    onTestFinished(() => refreshed.mockRestore());
+    await accept();
+    expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect([wallet.sent.length, locked(), broken.mock.calls.length > 0]).toEqual([1, true, true]);
+    // The bids, the token, the balances and the permission are read again all the same.
+    const keys = refreshed.mock.calls.map(([filters]) => (filters as { queryKey?: unknown[] } | undefined)?.queryKey?.[0]);
+    expect(keys).toEqual(expect.arrayContaining(["bids-by-asset", "token", MANA_BALANCE_QUERY_KEY, "offer-approval"]));
+  });
+
   it("should take the amount back as the review shows it, with its thousands commas", async () => {
     const { wallet } = await review({}, fakeWallet(), 1234);
     expect(await screen.findByTestId("shop-accept-price")).toHaveTextContent("1,234 MANA");
     const typed = screen.getByRole("textbox", { name: "Enter the offer amount to confirm" });
-    for (const wrong of ["1,23", "12,34", "1,2345", ",1234", "1,234,"]) {
+    for (const wrong of ["1,23", "12,34", "1,2345", ",1234", "1,234,", "0,1234", "01,234"]) {
       fireEvent.change(typed, { target: { value: wrong } });
       expect(screen.getByRole("button", { name: "Accept offer" })).toBeDisabled();
     }
@@ -179,6 +204,22 @@ describe("AcceptOfferDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect(wallet.sent).toHaveLength(1);
+  });
+
+  it.each<[string, number, string[], string[]]>([
+    ["500", 500, ["500", "500.0"], ["0,500", "00,500", "0,5", "0.5"]],
+    ["0.5", 0.5, ["0.5", ".5"], ["0,5", "0,500", "500", "5"]],
+  ])("should take a bid of %s MANA back only as that amount", async (_, whole, rights, wrongs) => {
+    await review({}, fakeWallet(), whole);
+    const typed = await screen.findByRole("textbox", { name: "Enter the offer amount to confirm" });
+    for (const wrong of wrongs) {
+      fireEvent.change(typed, { target: { value: wrong } });
+      expect(screen.getByRole("button", { name: "Accept offer" }), wrong).toBeDisabled();
+    }
+    for (const right of rights) {
+      fireEvent.change(typed, { target: { value: right } });
+      expect(screen.getByRole("button", { name: "Accept offer" }), right).toBeEnabled();
+    }
   });
 
   it.each<[string, Error, string]>([
@@ -287,6 +328,20 @@ describe("AcceptOfferDialog", () => {
       expect([posts, wallet.sent.length]).toEqual([1, 0]);
       // No acceptance went out: the page may still accept an offer on the token.
       expect(locked()).toBe(false);
+    });
+
+    it.each(LOST)("should ask again for a permission after %s from the relay, and accept, with no reload", async (_what, answer) => {
+      relay = answer;
+      await review();
+      await accept();
+      await screen.findByTestId("shop-accept-unknown");
+      cleanup();
+      // The dialog is opened again on the same page: the permission is signed again at the same nonce, and goes through.
+      relay = took;
+      const { wallet } = await review();
+      await accept();
+      expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+      expect([posts, wallet.signed.length, wallet.sent.length]).toEqual([2, 1, 1]);
     });
 
     it("should send no acceptance of an offer that ran out while the permission was confirming", async () => {
@@ -743,5 +798,157 @@ describe("a cancellation takes down the offer on screen and no other", () => {
     setChain({}, stub(row));
     await expect(cancelBid({ review: reviewAttempt(), provider: bidder, bid: shown(row), mode: "direct", wait: noWait })).rejects.toBeInstanceOf(error as typeof Error);
     expect(bidder.sent).toHaveLength(0);
+  });
+});
+
+describe("an email account's cancellation of its own offer", () => {
+  const asset = { name: "Neon Jacket", category: "wearable", image: "", rarity: "epic", issuedId: "12" };
+  const EXPIRES = Date.now() + 86_400_000;
+  /** The bidder's signed offer of 8 MANA for token 105312, the trade the server has, and the row the page shows. */
+  async function offer(bidder: ReturnType<typeof fakeWallet>) {
+    const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: BigInt(MANA(8)), expiresAtMs: EXPIRES });
+    bidder.signed.length = 0;
+    const stored: Trade = { ...trade, id: "t-1", contract: MARKET };
+    const row: Bid = { ...RECEIVED_BIDS[0]!, id: "b-1", tradeId: "t-1", tradeContractAddress: MARKET, bidder: bidder.address, price: MANA(8), contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON, expiresAt: EXPIRES, fingerprint: "" };
+    return { stored, row };
+  }
+  /** The server's answers to the trade's read, in turn: a trade, a status, or a read held until `release`. */
+  function serve(bidder: ReturnType<typeof fakeWallet>, ...answers: (Trade | number | Promise<Trade>)[]) {
+    let reads = 0;
+    setShopClient(
+      fakeShop(
+        [
+          {
+            method: "GET",
+            path: /^\/v1\/trades\/t-\d+$/,
+            reply: async () => {
+              const answer = await answers[Math.min(reads++, answers.length - 1)]!;
+              return typeof answer === "number" ? { status: answer, body: { ok: false, message: "no" } } : { body: { ok: true, data: answer } };
+            },
+          },
+        ],
+        { signer: bidder.address },
+      ).client,
+    );
+    return () => reads;
+  }
+  const open = (bidder: ReturnType<typeof fakeWallet>, row: Bid) => {
+    const onClose = vi.fn();
+    const page = mount(bidder, <CancelOfferDialog bid={row} asset={asset} managed onClose={onClose} wait={noWait} />, "managed");
+    return { onClose, page };
+  };
+  const cancelButton = () => screen.getByRole("button", { name: "Cancel offer" });
+  /** The trades the wallet was asked to cancel, as the meta-transactions it signed carry them. */
+  const cancelled = (bidder: ReturnType<typeof fakeWallet>) =>
+    bidder.signed.map((typed) => {
+      const call = decodeFunctionData({ abi: MARKETPLACE_ABI, data: (typed as { message: { functionData: Hex } }).message.functionData });
+      return { name: call.functionName, trades: (call.args as readonly unknown[][])[0]!.length, signature: ((call.args as readonly { signature: string }[][])[0]![0]!).signature };
+    });
+
+  it("should hold Cancel offer while the offer is read, then cancel exactly that trade, once", async () => {
+    const bidder = A();
+    const { stored, row } = await offer(bidder);
+    let release!: () => void;
+    serve(bidder, new Promise<Trade>((resolve) => (release = () => resolve(stored))));
+    open(bidder, row);
+    expect(await screen.findByText("Checking your offer…")).toHaveAttribute("role", "status");
+    expect(cancelButton()).toBeDisabled();
+    fireEvent.click(cancelButton());
+    release();
+    await waitFor(() => expect(cancelButton()).toBeEnabled());
+    expect(screen.queryByText("Checking your offer…")).toBeNull();
+    fireEvent.click(cancelButton());
+    expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
+    expect(cancelled(bidder)).toEqual([{ name: "cancelSignature", trades: 1, signature: stored.signature }]);
+    expect(posts).toBe(1);
+  });
+
+  it("should read it again when pressed after a new sign-in of the same account, and cancel only on a press after that", async () => {
+    const bidder = A();
+    const { stored, row } = await offer(bidder);
+    const reads = serve(bidder, stored);
+    onTestFinished(() => setThirdwebSession(null));
+    open(bidder, row);
+    await waitFor(() => expect(cancelButton()).toBeEnabled());
+    setThirdwebSession({ token: "token-for-the-test-3333", address: bidder.address });
+    fireEvent.click(cancelButton());
+    await waitFor(() => expect(reads()).toBe(2));
+    await waitFor(() => expect(cancelButton()).toBeEnabled());
+    expect([posts, bidder.signed.length]).toEqual([0, 0]);
+    expect(screen.queryByTestId("shop-cancel-offer-done")).toBeNull();
+    fireEvent.click(cancelButton());
+    expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
+    expect(cancelled(bidder)).toEqual([{ name: "cancelSignature", trades: 1, signature: stored.signature }]);
+    expect(posts).toBe(1);
+  });
+
+  it.each<[string, (trade: Trade) => Trade, (row: Bid) => Bid]>([
+    ["the row's amount can't be read", (trade) => trade, (row) => ({ ...row, price: "invalid" })],
+    ["the row shows another amount", (trade) => trade, (row) => ({ ...row, price: MANA(9) })],
+    ["the trade has another date", (trade) => ({ ...trade, checks: { ...trade.checks, expiration: trade.checks.expiration + 60_000 } }), (row) => row],
+    ["the trade has another signature for the same terms", (trade) => ({ ...trade, signature: `0x${"ab".repeat(64)}1b` }), (row) => row],
+    ["the trade has another salt", (trade) => ({ ...trade, checks: { ...trade.checks, salt: `0x${"6b".repeat(32)}` } }), (row) => row],
+    ["the token goes to somebody else", (trade) => ({ ...trade, received: [{ ...trade.received[0]!, beneficiary: BOOK.reseller }] }), (row) => row],
+    ["the trade carries a fingerprint the row doesn't", (trade) => ({ ...trade, received: [{ ...trade.received[0]!, extra: `0x${"12".repeat(32)}` }] }), (row) => row],
+    ["the trade is on another marketplace", (trade) => ({ ...trade, contract: deployedOffChainMarketplaces(CHAIN.POLYGON)[1]!.address }), (row) => row],
+  ])("should cancel nothing, and offer a refresh, when %s", async (_when, server, shown) => {
+    const bidder = A();
+    const { stored, row } = await offer(bidder);
+    serve(bidder, server(stored));
+    const { onClose } = open(bidder, shown(row));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This offer changed since this page loaded. Refresh to see it as it is now.");
+    expect(buttons()).toEqual(["Close", "Close", "Refresh"]);
+    expect(screen.queryByRole("button", { name: "Cancel offer" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect([posts, bidder.signed.length]).toEqual([0, 0]);
+  });
+
+  it("should say that an offer that is gone isn't open, and send nothing", async () => {
+    const bidder = A();
+    const { row } = await offer(bidder);
+    serve(bidder, 404);
+    open(bidder, row);
+    expect(await screen.findByRole("alert")).toHaveTextContent("This offer isn't open any more, so nothing was sent.");
+    expect([posts, bidder.signed.length]).toEqual([0, 0]);
+  });
+
+  it("should read again, and nothing else, after a read that failed", async () => {
+    const bidder = A();
+    const { stored, row } = await offer(bidder);
+    const reads = serve(bidder, 500, stored);
+    open(bidder, row);
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't check your offer. Try again in a moment.");
+    expect(buttons()).toEqual(["Close", "Keep offer", "Try again"]);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(cancelButton()).toBeEnabled());
+    expect([reads(), posts, bidder.signed.length]).toEqual([2, 0, 0]);
+  });
+
+  it("should drop a late answer for the row it opened with once the row shows another offer", async () => {
+    const bidder = A();
+    const { stored, row } = await offer(bidder);
+    let release!: () => void;
+    // The first read answers late, with the trade the first row showed; the row then shows another amount.
+    serve(bidder, new Promise<Trade>((resolve) => (release = () => resolve(stored))), stored);
+    const { page } = open(bidder, row);
+    expect(await screen.findByText("Checking your offer…")).toHaveAttribute("role", "status");
+    page.show(<CancelOfferDialog bid={{ ...row, price: MANA(9) }} asset={asset} managed onClose={() => {}} wait={noWait} />);
+    release();
+    expect(await screen.findByRole("alert")).toHaveTextContent("This offer changed since this page loaded.");
+    expect(screen.queryByRole("button", { name: "Cancel offer" })).toBeNull();
+    expect([posts, bidder.signed.length]).toEqual([0, 0]);
+  });
+
+  it("should leave a browser wallet's cancellation as it was: no read before it, and a row whose amount can't be read still cancels", async () => {
+    const bidder = A();
+    const { stored, row } = await offer(bidder);
+    const reads = serve(bidder, stored);
+    mount(bidder, <CancelOfferDialog bid={{ ...row, price: "invalid" }} asset={asset} managed={false} onClose={() => {}} wait={noWait} />, "web3");
+    expect(cancelButton()).toBeEnabled();
+    expect(reads()).toBe(0);
+    fireEvent.click(cancelButton());
+    expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
+    expect(posts).toBe(1);
   });
 });

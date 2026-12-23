@@ -73,6 +73,7 @@ pub struct FleetReport {
     pub sync_intent: crate::content::operator_control::SyncIntent,
     pub snapshot_intent: crate::content::operator_control::SnapshotIntent,
     pub cache_epoch: i64,
+    pub operator_switches: crate::content::operator_control::Switches,
     /// The place catalogue rebuild requests: requested and completed
     /// generations (`/admin/api/places/rebuild`).
     pub place_rebuild_intent: crate::explore::places::derive_control::RebuildIntent,
@@ -161,7 +162,7 @@ impl Publisher {
         reports.extend(jobs.delivery_reports());
         reports.extend(jobs.cache_reports());
         reports.extend(jobs.group_reports());
-        let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
+        let mut held = jobs.lease_observations();
         held.sort_unstable_by_key(|l| l.acquisition);
         let full =
             self.details_due.is_none_or(|due| now >= due) || self.material_change(&reports, &held);
@@ -370,7 +371,7 @@ pub async fn read(pool: &PgPool) -> sqlx::Result<FleetReport> {
                         AND l.objid::bigint=((j.job->'lease'->>'nameHash')::bigint & 4294967295)) THEN 'held' \
                     ELSE 'not-held' END AS lease_observation \
              FROM processes p CROSS JOIN instant CROSS JOIN LATERAL jsonb_array_elements(p.jobs) j(job) \
-             ORDER BY p.process_id, j.job->>'name' LIMIT 4097"
+             ORDER BY p.sampled_at DESC, p.process_id, j.job->>'name' LIMIT 4097"
         ).fetch_all(pool).await?;
         let observed_at = match rows.first() {
             Some(row) => row.observed_at,
@@ -383,7 +384,7 @@ pub async fn read(pool: &PgPool) -> sqlx::Result<FleetReport> {
                    ORDER BY sampled_at DESC, process_id LIMIT 129) p",
         ).fetch_one(pool).await?;
         let truncated = process_truncated || rows.len() > MAX_ROWS || rows.iter().any(|r| r.truncated);
-        let jobs = rows.into_iter().take(MAX_ROWS).map(|row| {
+        let mut jobs: Vec<FleetJob> = rows.into_iter().take(MAX_ROWS).map(|row| {
             let mut job = row.job.0;
             let detail_sampled_at = job.detail_sampled_at.take().unwrap_or(row.sampled_at);
             let stale = row.observed_at - row.sampled_at > HEARTBEAT_STALE;
@@ -394,13 +395,16 @@ pub async fn read(pool: &PgPool) -> sqlx::Result<FleetReport> {
                 lease_observation: row.lease_observation,
             }
         }).collect();
+        // Heartbeats reorder the rows read; the report keeps each process in place.
+        jobs.sort_by(|a, b| (a.process_id, &a.job.name).cmp(&(b.process_id, &b.job.name)));
         let sync_intent = crate::content::operator_control::read_sync(pool).await?;
         let snapshot_intent = crate::content::operator_control::read_snapshot(pool).await?;
         let cache_epoch = crate::content::operator_control::read_cache_epoch(pool).await?;
+        let operator_switches = crate::content::operator_control::read_switches(pool).await?;
         let place_rebuild_intent = crate::explore::places::derive_control::read(pool).await?;
         let worlds_cleanup = sqlx::query_scalar("SELECT to_jsonb(c) FROM worlds.partial_upload_cleanup c WHERE singleton")
             .fetch_optional(pool).await?;
-        Ok(FleetReport { jobs, truncated, observed_at, sync_intent, snapshot_intent, cache_epoch, place_rebuild_intent, worlds_cleanup })
+        Ok(FleetReport { jobs, truncated, observed_at, sync_intent, snapshot_intent, cache_epoch, operator_switches, place_rebuild_intent, worlds_cleanup })
     }).await.unwrap_or(Err(sqlx::Error::PoolTimedOut))
 }
 
@@ -719,6 +723,13 @@ mod tests {
         let report = read(&pool).await.unwrap();
         assert_eq!(report.jobs.len(), MAX_ROWS);
         assert!(report.truncated);
+        assert!(report.jobs.is_sorted_by_key(|job| job.process_id));
+        // The bound drops older processes, whatever their ids.
+        sqlx::query("INSERT INTO ops.process_jobs(process_id, process_label, sampled_at, jobs, truncated) VALUES ($1, 'live', timezone('UTC', clock_timestamp()), $2, false)")
+            .bind(Uuid::max()).bind(serde_json::json!([sample])).execute(&pool).await.unwrap();
+        let report = read(&pool).await.unwrap();
+        assert_eq!(report.jobs.len(), MAX_ROWS);
+        assert_eq!(report.jobs.last().unwrap().process_id, Uuid::max());
         assert_eq!(report.snapshot_intent.requested_generation, 1);
         assert_eq!(report.snapshot_intent.completed_generation, 0);
         assert_eq!(report.place_rebuild_intent.requested_generation, 0);

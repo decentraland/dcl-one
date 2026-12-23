@@ -51,6 +51,11 @@ struct Run {
     err: Tail,
 }
 
+/// How the signing link of a run on this machine begins after its origin:
+/// the page, opened for editing by the key that follows. With remote signing
+/// the link another device opens is `/deploy#token=…`, without a key.
+const SIGNING_LINK: &str = "/deploy?edit=";
+
 fn spawn(dir: &Fixture, extra: &[&str], envs: &[(&str, &str)]) -> Run {
     spawn_as(&["--programmatic"], dir, extra, envs)
 }
@@ -205,12 +210,10 @@ async fn a_program_reads_the_ready_line_drives_the_resource_and_cancels() {
     let entity_id = ready["entityId"].as_str().unwrap().to_string();
     assert_eq!(ready["deployToken"], TOKEN);
     assert!(entity_id.starts_with("bafkrei"), "{ready}");
+    let url = ready["url"].as_str().unwrap();
     assert!(
-        ready["url"]
-            .as_str()
-            .unwrap()
-            .ends_with(&format!("/deploy#token={TOKEN}")),
-        "{ready}"
+        url.contains("/deploy?edit=") && url.ends_with(&format!("#token={TOKEN}")),
+        "the signing page, opened for editing by a browser on this machine: {ready}"
     );
     assert!(api.ends_with("/api/deploy"), "{ready}");
     assert!(ready["deleteScenesFromWorldPayload"].is_null());
@@ -341,7 +344,7 @@ async fn a_json_run_prompts_on_stderr_and_ends_with_the_outcome() {
     let f = Fixture::new("json-prompt");
     let mut run = spawn_as(&["--json"], &f, &["--deploy-token", TOKEN], &[]);
     assert!(
-        run.err.wait_for("/deploy#token=", HANG_GUARD),
+        run.err.wait_for(SIGNING_LINK, HANG_GUARD),
         "stderr never carried the signing url: {}\nstdout: {}",
         run.err.text(),
         run.out.text()
@@ -350,7 +353,7 @@ async fn a_json_run_prompts_on_stderr_and_ends_with_the_outcome() {
     let url = err
         .lines()
         .map(str::trim)
-        .find(|l| l.starts_with("http://") && l.contains("/deploy#token="))
+        .find(|l| l.starts_with("http://") && l.contains(SIGNING_LINK) && l.contains("#token="))
         .unwrap_or_else(|| panic!("no signing url line in {err}"))
         .to_string();
     assert!(
@@ -358,7 +361,7 @@ async fn a_json_run_prompts_on_stderr_and_ends_with_the_outcome() {
         "stdout stays clear for the document: {}",
         run.out.text()
     );
-    let api = format!("{}/api/deploy", url.split("/deploy#").next().unwrap());
+    let api = format!("{}/api/deploy", url.split("/deploy?").next().unwrap());
     let http = client();
     let (status, state) = run
         .json(http.delete(&api).header("x-deploy-token", TOKEN))
@@ -446,7 +449,7 @@ async fn the_signing_server_listens_on_loopback_unless_another_address_is_given(
     let (_run, port, api, url) = ready(&[], &[]);
     assert_eq!(api, format!("http://localhost:{port}/api/deploy"));
     assert!(
-        url.starts_with(&format!("http://localhost:{port}/deploy#token=")),
+        url.starts_with(&format!("http://localhost:{port}{SIGNING_LINK}")),
         "{url}"
     );
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
@@ -459,7 +462,7 @@ async fn the_signing_server_listens_on_loopback_unless_another_address_is_given(
     let (_run, port, api, url) = ready(&["--host", "127.0.0.2"], &[]);
     assert_eq!(api, format!("http://127.0.0.2:{port}/api/deploy"));
     assert!(
-        url.starts_with(&format!("http://127.0.0.2:{port}/deploy#token=")),
+        url.starts_with(&format!("http://127.0.0.2:{port}{SIGNING_LINK}")),
         "{url}"
     );
     assert!(other(port));
@@ -493,6 +496,117 @@ fn the_note_on_another_device_is_absent_when_the_flag_keeps_loopback() {
         );
         assert_eq!(run.out.text().contains(NOTE), noted, "{}", run.out.text());
     }
+}
+
+/// Remote signing on every address: the signing link goes without the edit
+/// key, since another device opens it, and a second link is printed for a
+/// browser on this machine. That one signs the browser in, so the page it
+/// lands on carries its form tokens; the plain link's page does not, and the
+/// signing routes answer it all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_signing_prints_an_edit_link_for_a_browser_on_this_machine() {
+    let f = Fixture::new("host-remote-local");
+    let run = spawn_as(
+        &[],
+        &f,
+        &["--port", "0", "--no-browser", "--deploy-token", TOKEN],
+        &[("DCL_SCENE_CLI_LINKER_HOST", "0.0.0.0")],
+    );
+    assert!(
+        run.out.wait_for("open the URL manually", HANG_GUARD),
+        "stdout: {}\nstderr: {}",
+        run.out.text(),
+        run.err.text()
+    );
+    let out = run.out.text();
+    let links: Vec<&str> = out
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("http://localhost:") && l.ends_with(&format!("#token={TOKEN}")))
+        .collect();
+    let [shared, local] = links[..] else {
+        panic!("two links, for another device and for this machine: {out}");
+    };
+    let origin = shared.split("/deploy").next().unwrap();
+    assert_eq!(shared, format!("{origin}/deploy#token={TOKEN}"));
+    assert!(
+        local.starts_with(&format!("{origin}{SIGNING_LINK}")),
+        "{out}"
+    );
+    assert!(
+        out.contains("On this machine, this link also signs the browser in to edit:"),
+        "{out}"
+    );
+
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(HANG_GUARD)
+        .build()
+        .unwrap();
+    let navigate = |url: &str| {
+        http.get(url)
+            .header("accept", "text/html")
+            .header("sec-fetch-site", "none")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document")
+    };
+    const EMPTY: &str = "name=\"token\" value=\"\"";
+    let plain = navigate(&format!("{origin}/deploy"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        plain.contains(EMPTY),
+        "the plain link's forms carry no token"
+    );
+
+    let opened = navigate(local.split('#').next().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(opened.status().as_u16(), 303);
+    assert_eq!(opened.headers()["location"], "/deploy");
+    let cookie = opened.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let signed_in = navigate(&format!("{origin}/deploy"))
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        signed_in.contains("name=\"token\" value=\"") && !signed_in.contains(EMPTY),
+        "the edit link's browser gets the form tokens"
+    );
+
+    // The browser that opened the plain link signs: the routes of the
+    // signing panel ask for no form token.
+    let api = format!("{origin}/api/deploy");
+    let state: Value = http.get(&api).send().await.unwrap().json().await.unwrap();
+    assert_eq!(state["phase"], "awaiting-signature", "{state}");
+    let refused = http
+        .post(&api)
+        .header("origin", origin)
+        .json(&serde_json::json!({ "address": "0x1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        refused.status().as_u16(),
+        400,
+        "the signing gate admits it and reads the payload"
+    );
 }
 
 /// `--host` with one address that is not loopback, while remote signing is
@@ -741,15 +855,15 @@ async fn a_deploy_stopped_by_a_signal_prints_no_error_event() {
 
     let mut run = spawn_as(&["--json"], &f, &["--port", "0"], &[]);
     assert!(
-        run.err.wait_for("/deploy#token=", HANG_GUARD),
+        run.err.wait_for(SIGNING_LINK, HANG_GUARD),
         "stderr never carried the signing url: {}",
         run.err.text()
     );
     let err = run.err.text();
     let origin = err
         .lines()
-        .filter(|l| l.contains("/deploy#token="))
-        .find_map(|l| l.trim().strip_prefix("http://")?.split("/deploy#").next())
+        .filter(|l| l.contains(SIGNING_LINK))
+        .find_map(|l| l.trim().strip_prefix("http://")?.split("/deploy?").next())
         .unwrap_or_else(|| panic!("no signing url line in {err}"))
         .to_string();
     let (status, _) = run

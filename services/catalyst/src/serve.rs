@@ -257,7 +257,9 @@ fn serve_jobs(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<jobs::
             config.node.comms_cleanup_standby,
         ));
     let jobs = if config.node.connector_primary() {
+        // Losing this lease closes every `/ws`, so the other jobs' session must not carry it.
         jobs.with_standby_jobs(&[comms::gatekeeper::CONNECTOR_ROLE_JOB])
+            .with_own_lease_session(comms::gatekeeper::CONNECTOR_ROLE_JOB)
     } else {
         jobs
     };
@@ -270,6 +272,64 @@ fn serve_jobs(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<jobs::
         jobs
     };
     Ok(Arc::new(jobs))
+}
+
+#[cfg(test)]
+mod connector_lease_tests {
+    use super::*;
+    use comms::gatekeeper::CONNECTOR_ROLE_JOB;
+
+    #[tokio::test]
+    async fn a_stalled_lease_session_leaves_the_connector_lease_and_the_reverse() {
+        for stalled in ["housekeeping", CONNECTOR_ROLE_JOB] {
+            let Some(pool) = db::scratch::isolated_pool(4).await else {
+                return;
+            };
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres://unused@127.0.0.1:1/postgres"),
+                ("FLEET_JOBS_ENABLED", "true"),
+                ("JOB_LEASE_KEEPALIVE_MS", "3000"),
+                ("JOB_LEASE_POLL_MS", "3000"),
+            ])
+            .unwrap();
+            let jobs = serve_jobs(&config, &pool).unwrap();
+            let (taken, mut leases) = tokio::sync::mpsc::unbounded_channel();
+            for name in ["housekeeping", CONNECTOR_ROLE_JOB] {
+                let taken = taken.clone();
+                jobs.spawn_leased_fallback(name, move |ctx| {
+                    let taken = taken.clone();
+                    async move {
+                        let _ = taken.send((name, ctx.lease().unwrap().clone()));
+                        ctx.cancel.cancelled().await;
+                        Ok(())
+                    }
+                });
+            }
+            let mut held = std::collections::HashMap::new();
+            while held.len() < 2 {
+                let (name, lease) = tokio::time::timeout(Duration::from_secs(10), leases.recv())
+                    .await
+                    .expect("both leases are free")
+                    .unwrap();
+                held.insert(name, lease);
+            }
+            let slow = held.remove(stalled).unwrap();
+            let (name, other) = held.into_iter().next().unwrap();
+            // Holds that lease session past its keepalive.
+            slow.with_connection(|_| Box::pin(std::future::pending::<sqlx::Result<()>>()))
+                .await
+                .unwrap_err();
+            assert!(slow.lost().is_cancelled(), "{stalled} is fenced at once");
+            assert!(!other.lost().is_cancelled(), "{name} went with {stalled}");
+            other
+                .with_connection(|session| {
+                    Box::pin(async move { sqlx::query("SELECT 1").execute(session).await })
+                })
+                .await
+                .unwrap_or_else(|error| panic!("{name} lost its session: {error}"));
+            assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -461,6 +521,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     let jobs = serve_jobs(&config, &pool)?;
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
+    // Before the routes serve; the refresh below keeps trying.
+    if let Err(error) = content.load_switches().await {
+        tracing::warn!(%error, "the console's switches could not be read; READ_ONLY applies until they are");
+    }
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());
     // The snapshot generator: the time-windowed files /snapshots lists, so
     // another catalyst can name this node in its SYNC_SOURCE. With the sync
@@ -598,14 +662,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     } else if configured_public_base.is_none() {
         tracing::warn!(
-            "PUBLIC_URL is invalid. Events avatar redirects will use the request host without a path prefix"
+            "PUBLIC_URL is invalid. Events avatar redirects will use the request host without a path prefix, and scene requests are not checked against the signed realm host"
         );
     }
     // An `Err` is the mirror refusal `serve_preflight` already returned, as with `worlds_names_reader`.
     if let Ok(Some(warning)) = catalyst_config::posture::unscored_votes(&config) {
-        tracing::warn!("{warning}");
-    }
-    if let Some(warning) = catalyst_config::posture::unmirrored_world_manifest(&config) {
         tracing::warn!("{warning}");
     }
     let explore_settings = explore::Settings {
@@ -691,12 +752,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     api_settings.map_external_base_url = Config::non_empty(&config.ab_cdn.map_external_base_url)
         .map(|u| u.trim_end_matches('/').to_string());
-    api_settings.satellite_upstream =
-        Config::non_empty(&config.explore.satellite_mirror_upstream_url)
-            .map(|u| u.trim_end_matches('/').to_string());
-    api_settings.satellite_interval =
-        Duration::from_secs(config.explore.satellite_mirror_interval_secs.max(60));
-    api_settings.satellite_allow_private = config.explore.satellite_mirror_allow_private_upstream;
     api_settings.satellite_source_budget_bytes =
         config.explore.satellite_source_budget_mb.max(1) << 20;
     api_settings.satellite_output_entries = config.explore.satellite_output_entries.max(1);
@@ -1161,7 +1216,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .await
         .context("loading camera_reel.withheld_blobs")?;
     camera_reel.watch_withheld(&jobs);
-    camera_reel.register_ranking_repair(&jobs);
+    camera_reel.register_ranking_repair(&jobs, config.create.camera_reel_legacy_ranking_writers);
     builder.spawn_jobs(&jobs);
     camera_reel::events::spawn_retention_job(&camera_reel, &jobs);
     tracing::info!(
@@ -1872,6 +1927,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         Duration::from_millis(config.node.serve_drain_delay_ms),
         app,
         connector_lifecycle,
+        comms_stage.connector_job,
         &jobs,
         social.badges.clone(),
     );
@@ -1937,10 +1993,12 @@ fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
 fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
     jobs.register_file_sweep_with_delay(
         storage::STAGING_SWEEP_JOB,
-        jobs::PeriodicCfg::every(storage::STAGING_SWEEP_INTERVAL),
+        // A walk picks its own next time; this one is for failed passes.
+        jobs::PeriodicCfg::every(Duration::from_secs(5))
+            .with_error_backoff(Duration::from_secs(5 * 60)),
         move |ctx| {
             let storage = storage.clone();
-            async move { Ok(storage.sweep_due_staging(ctx.cancel).await) }
+            async move { Ok(storage.sweep_due_staging(ctx.cancel).await?) }
         },
     );
 }
@@ -2184,7 +2242,6 @@ mod shop_cors_mount_tests {
             shop::credits::Sources {
                 market: None,
                 price: None,
-                economy: None,
             },
             None,
         ));
@@ -2327,20 +2384,13 @@ mod registry_mount_tests {
     use super::registry_profiles;
     use crate::content::{ContentState, Settings as ContentSettings};
     use crate::http::Outbound;
+    use crate::storage::Storage;
 
-    /// Both halves of `/asset-bundle-registry` as `serve` composes them:
-    /// building the app panics on an overlapping route, and each half still
-    /// answers its own paths.
-    #[tokio::test]
-    async fn the_registry_prefix_serves_profiles_and_gateway_reads_together() {
-        let Some(pool) = crate::db::scratch::pool(4).await else {
-            return;
-        };
-        let files = std::env::temp_dir().join(format!(
-            "catalyst-registry-mount-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let storage = Arc::new(crate::storage::Storage::from_config(&files).await.unwrap());
+    async fn registry_api(
+        pool: &sqlx::PgPool,
+        files: &std::path::Path,
+        storage: Arc<Storage>,
+    ) -> crate::explore::api::Shared {
         let content = Arc::new(ContentState::new(
             pool.clone(),
             ContentSettings::for_tests(),
@@ -2354,10 +2404,122 @@ mod registry_mount_tests {
         settings.mirrors_enabled = false;
         settings.ab_cdn_enabled = false;
         settings.ab_cdn_cache_dir = files.join("ab-cdn");
-        let api =
-            crate::explore::api::State::new(settings, pool.clone(), Outbound::for_tests(), content)
-                .await
+        crate::explore::api::State::new(settings, pool.clone(), Outbound::for_tests(), content)
+            .await
+            .unwrap()
+    }
+
+    /// The owner can move the entrance without changing the scenes or the settings version.
+    /// The Registry and the realm manifest that Bevy reads must both follow each edit.
+    #[tokio::test]
+    async fn signed_spawn_edits_reach_both_world_manifests_without_redeployment() {
+        use crate::shared::identity::Address;
+        use crate::shared::signed_fetch::test_support::{address, signed_headers};
+        use crate::worlds::{core, policy};
+
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let label = format!("w{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let name = format!("{label}.dcl.eth");
+        let files = std::env::temp_dir().join(format!("catalyst-registry-spawn-{label}"));
+        let storage = Arc::new(Storage::from_config(&files).await.unwrap());
+        let api = registry_api(&pool, &files, storage.clone()).await;
+        let (market, names) = crate::chain_index::graph::test_support::index_with_names().await;
+        names.set(&Address::parse(&address()).unwrap(), &label);
+        let policy = policy::Policy::new(
+            pool.clone(),
+            policy::PersonalWorldsPolicy::disabled(),
+            Some(market),
+        )
+        .with_subgraph_names();
+        let core = Arc::new(core::CoreState::new(
+            pool.clone(),
+            storage,
+            Arc::new(policy),
+            core::Settings::for_tests(None),
+            None,
+        ));
+        assert!(api.attach_world_layouts(Arc::new(super::adapters::WorldsLayouts(core.clone()))));
+        let app =
+            crate::explore::api::router(api).nest("/worlds-content-server", core::router(core));
+        sqlx::query(
+            "INSERT INTO worlds.worlds (name, owner, spawn_coordinates, settings_version)
+             VALUES ($1, $2, '0,0', 7)",
+        )
+        .bind(&name)
+        .bind(address())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO worlds.world_scenes
+               (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size)
+               VALUES ($1, $1, '[]', '{"metadata":{"scene":{"base":"0,0"}}}', $2,
+                       ARRAY['0,0','1,0','2,0','3,0','4,0'], 1)"#,
+        )
+        .bind(&name)
+        .bind(address())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let world = format!("/worlds-content-server/world/{name}");
+        let settings = format!("{world}/settings");
+        let registry = format!("/asset-bundle-registry/worlds/{name}/manifest");
+        // Neither edit equals the base (0,0) or the centroid (2,0).
+        for x in [1, 3] {
+            let form = format!(
+                "--field\r\nContent-Disposition: form-data; name=\"spawn_coordinates\"\r\n\r\n{x},0\r\n--field--\r\n"
+            );
+            let mut request = Request::put(&settings)
+                .header("content-type", "multipart/form-data; boundary=field")
+                .body(Body::from(form))
                 .unwrap();
+            request
+                .headers_mut()
+                .extend(signed_headers("put", &settings, "{}", true).await);
+            let response = app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{bytes:?}");
+            let reply: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(reply["settings"]["settings_version"], 7);
+            assert_eq!(reply["settings"]["spawn_coordinates"], format!("{x},0"));
+
+            for (path, spawn) in [
+                (
+                    format!("{world}/manifest"),
+                    json!({"x": x.to_string(), "y": "0"}),
+                ),
+                (registry.clone(), json!({"x": x, "y": 0})),
+            ] {
+                let request = Request::get(&path).body(Body::empty()).unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK, "{path}");
+                let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+                let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(manifest["spawn_coordinate"], spawn, "{path}");
+                assert_eq!(manifest["total"], 5, "{path}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&files);
+    }
+
+    /// Both halves of `/asset-bundle-registry` as `serve` composes them:
+    /// building the app panics on an overlapping route, and each half still
+    /// answers its own paths.
+    #[tokio::test]
+    async fn the_registry_prefix_serves_profiles_and_gateway_reads_together() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let files = std::env::temp_dir().join(format!(
+            "catalyst-registry-mount-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let storage = Arc::new(Storage::from_config(&files).await.unwrap());
+        let api = registry_api(&pool, &files, storage).await;
         let market = Arc::new(crate::shop::market::MarketplaceState::new(
             pool,
             Outbound::for_tests(),
