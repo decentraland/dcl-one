@@ -2677,16 +2677,25 @@ async fn denylist_mirror_keeps_upstream_casing_and_the_overlay_wins() {
         assert_eq!(node.state.denylist.local(wallet), entry, "{wallet}");
     }
     let mirrored = "0x0000000000000000000000000000000000000002";
-    for (wallet, present, entry) in [
-        ("0xLocal", false, None),
-        ("0xLocal", false, Some(false)),
-        ("0xLocal", true, Some(true)),
-        (mirrored, true, Some(true)),
-        (mirrored, false, Some(false)),
+    for (wallet, present, done, entry) in [
+        ("0xLocal", false, denylist::LocalEntry::Undone, None),
+        (
+            "0xLocal",
+            false,
+            denylist::LocalEntry::Exempted,
+            Some(false),
+        ),
+        ("0xLocal", true, denylist::LocalEntry::Added, Some(true)),
+        (mirrored, true, denylist::LocalEntry::Added, Some(true)),
+        (mirrored, false, denylist::LocalEntry::Exempted, Some(false)),
     ] {
-        denylist::set_local(&db.pool, wallet, present)
-            .await
-            .unwrap();
+        assert_eq!(
+            denylist::set_local(&db.pool, wallet, present)
+                .await
+                .unwrap(),
+            done,
+            "{wallet}"
+        );
         node.state.denylist.reload(&db.pool).await.unwrap();
         assert_eq!(
             node.state.denylist.local(wallet),

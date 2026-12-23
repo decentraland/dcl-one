@@ -1706,7 +1706,20 @@ async fn explorer_overlays_are_module_calls_behind_the_console_switch() {
         (StatusCode::OK, Some(true)),
         "{body}"
     );
+    assert_eq!(body["body"]["entry"], "undone", "{body}");
     assert!(!api.denylist.contains(&denied));
+    let (_, body) = post(
+        &app,
+        &cookie,
+        "/admin/api/explorer-api/blocklist-remove",
+        json!({ "wallet": denied }),
+    )
+    .await;
+    assert_eq!(
+        (&body["body"]["removed"], &body["body"]["entry"]),
+        (&json!(false), &json!("exempted")),
+        "{body}"
+    );
 
     let (status, body) = post(
         &app,
@@ -1757,6 +1770,7 @@ async fn explorer_overlays_are_module_calls_behind_the_console_switch() {
             ("places.poi.delete", "ok"),
             ("places.pois.list", "ok"),
             ("places.poi.create", "ok"),
+            ("explorer-api.blocklist.remove", "ok"),
             ("explorer-api.blocklist.remove", "ok"),
             ("explorer-api.blocklist.add", "ok"),
             ("explorer-api.flags.clear", "ok"),

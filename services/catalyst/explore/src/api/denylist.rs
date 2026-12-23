@@ -189,26 +189,41 @@ pub async fn contains_authoritative(pool: &PgPool, wallet: &str) -> sqlx::Result
     .await
 }
 
+/// What [`set_local`] did to the operator's entry of a wallet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalEntry {
+    Added,
+    Undone,
+    Exempted,
+}
+
 /// Adds `wallet` (`present`) or takes it off. Taking off a wallet only the operator added undoes
 /// that entry; any other is exempted, on the mirrored list and on the one comms fetches.
-pub async fn set_local(pool: &PgPool, wallet: &str, present: bool) -> sqlx::Result<()> {
-    sqlx::query(
+pub async fn set_local(pool: &PgPool, wallet: &str, present: bool) -> sqlx::Result<LocalEntry> {
+    let undone: bool = sqlx::query_scalar(
         "WITH undone AS (
              DELETE FROM explore_api.denylist_users_local l
              WHERE l.wallet = $1 AND l.present AND NOT $2
                AND NOT EXISTS (SELECT FROM explore_api.denylist_users u WHERE u.wallet = $1)
-             RETURNING l.wallet)
-         INSERT INTO explore_api.denylist_users_local (wallet, present)
-         SELECT $1, $2 WHERE NOT EXISTS (SELECT FROM undone)
-         ON CONFLICT (wallet) DO UPDATE
-         SET present = EXCLUDED.present, updated_at = timezone('UTC', now())",
+             RETURNING l.wallet),
+         stored AS (
+             INSERT INTO explore_api.denylist_users_local (wallet, present)
+             SELECT $1, $2 WHERE NOT EXISTS (SELECT FROM undone)
+             ON CONFLICT (wallet) DO UPDATE
+             SET present = EXCLUDED.present, updated_at = timezone('UTC', now()))
+         SELECT EXISTS (SELECT FROM undone)",
     )
     .bind(normalize_wallet(wallet))
     .bind(present)
-    .execute(pool)
+    .fetch_one(pool)
     .await?;
     crate::jobs::hint(pool, "explorer-denylist-reload");
-    Ok(())
+    Ok(match (present, undone) {
+        (true, _) => LocalEntry::Added,
+        (false, true) => LocalEntry::Undone,
+        (false, false) => LocalEntry::Exempted,
+    })
 }
 
 pub async fn clear_local(pool: &PgPool, wallet: &str) -> sqlx::Result<()> {

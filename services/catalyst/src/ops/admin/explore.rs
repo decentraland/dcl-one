@@ -14,8 +14,9 @@
 //! - The blocklist: the old explorer-api's blocklist was the served
 //!   `denylist.json`; here the mirrored denylist plus
 //!   `explore_api.denylist_users_local` (`denylist::set_local`): add puts a
-//!   wallet on it, remove hides it (mirrored or local), reload rebuilds the
-//!   served snapshot.
+//!   wallet on it, remove undoes an entry only the operator made or exempts any
+//!   other wallet (the answer's and the audit row's `entry` tell which), reload
+//!   rebuilds the served snapshot.
 //!
 //! - Place reports (`places/{reports,report-resolve}`): the reports page and
 //!   the settling of one report (`explore::places::reports`), the calls the
@@ -361,15 +362,18 @@ async fn set_blocked(
     if let Some(refused) = ops_refused(state.settings.writes_enabled) {
         return refused;
     }
-    let answer = match async {
-        let before = api.denylist.contains(&wallet);
-        denylist::set_local(&api.pool, &wallet, present).await?;
-        api.denylist.reload(&api.pool).await?;
-        Ok::<_, sqlx::Error>(before)
-    }
-    .await
-    {
-        Ok(before) => {
+    let before = api.denylist.contains(&wallet);
+    let mut detail = json!({ "wallet": wallet });
+    let stored = match denylist::set_local(&api.pool, &wallet, present).await {
+        Ok(entry) => {
+            // Audited also when the reload fails: the entry is stored.
+            detail["entry"] = json!(entry);
+            api.denylist.reload(&api.pool).await.map(|()| entry)
+        }
+        Err(e) => Err(e),
+    };
+    let answer = match stored {
+        Ok(entry) => {
             let count = api.denylist.list().users.len();
             let changed = before != present;
             let mut answer = serde_json::Map::new();
@@ -379,6 +383,7 @@ async fn set_blocked(
                 if present { "added" } else { "removed" }.into(),
                 json!(changed),
             );
+            answer.insert("entry".into(), json!(entry));
             answer.insert("count".into(), json!(count));
             Json(Value::Object(answer)).into_response()
         }
@@ -388,7 +393,7 @@ async fn set_blocked(
         state,
         Call::new(session, DOMAIN, action)
             .target(wallet.clone())
-            .detail(json!({ "wallet": wallet })),
+            .detail(detail),
         answer,
     )
     .await
