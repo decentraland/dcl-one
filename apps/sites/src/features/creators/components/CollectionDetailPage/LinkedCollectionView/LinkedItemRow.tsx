@@ -5,7 +5,9 @@ import type { LinkedItemStatus } from '@/data/lib/creators/linkedItemStatus'
 import { areMappingsEqual, buildItemMappings, getItemMapping, type Mapping, type Mappings } from '@/data/lib/creators/mappings'
 import { decodeLinkedUrn, type LinkedContract } from '@/data/lib/creators/thirdParty'
 import { CategoryIcon } from '../../ItemIcons'
-import { ItemFileThumbnail } from '../../ItemThumbnail'
+import { ItemThumb } from '@dcl/one-ui'
+import { isRarity } from '@/data/lib/creators/rarities'
+import { ItemFileImage } from '../../ItemThumbnail'
 import { MappingEditor } from '../../MappingEditor'
 import pill from '../../CollectionStatusPill/CollectionStatusPill.module.css'
 import linked from './LinkedCollectionView.module.css'
@@ -180,9 +182,9 @@ export function LinkedItemRow({
           onChange={event => onSelectedChange(event.target.checked)}
         />
       </div>
-      <div className={row.thumb}>
-        <ItemFileThumbnail item={item} hash={thumbnailHash} rarity={item.rarity} />
-      </div>
+      <ItemThumb size={60} rarity={isRarity(item.rarity) ? item.rarity : undefined}>
+        <ItemFileImage className={row.thumbImage} item={item} hash={thumbnailHash} loading="lazy" />
+      </ItemThumb>
       <div className={linked.nameCell}>
         <span className={row.nameText} data-testid="item-row-name" title={item.name}>
           {item.name}

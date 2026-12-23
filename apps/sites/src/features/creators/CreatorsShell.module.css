@@ -33,7 +33,7 @@
   flex-direction: column;
   position: relative;
   isolation: isolate;
-  overflow-x: clip;
+  overflow: clip;
 
   &::before,
   &::after {
