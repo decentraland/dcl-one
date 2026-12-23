@@ -156,6 +156,12 @@ impl State {
                         tracing::info!(?summary, "availability deliveries pass");
                         ctx.progress(format!("{summary:?}"));
                     }
+                    if summary.provider_down() {
+                        tracing::warn!(
+                            waiting = summary.retried,
+                            "the email provider took no availability alert of this pass; they wait for a retry"
+                        );
+                    }
                     anyhow::ensure!(!summary.key_refused, KEY_REFUSED);
                     Ok(())
                 }

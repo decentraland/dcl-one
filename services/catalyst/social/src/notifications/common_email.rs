@@ -83,7 +83,7 @@ pub async fn post_email(
             Err(ApiError::Internal("email delivery is not configured".into()).into())
         }
         Err(SendFailure::KeyRefused) => Err(ApiError::Internal(KEY_REFUSED.into()).into()),
-        Err(SendFailure::Transient(e) | SendFailure::Permanent(e)) => {
+        Err(SendFailure::Transient(e) | SendFailure::Unanswered(e) | SendFailure::Permanent(e)) => {
             Err(ApiError::Internal(e).into())
         }
     }

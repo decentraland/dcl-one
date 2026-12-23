@@ -110,11 +110,17 @@ pub enum SendFailure {
     /// The provider refused the key or its sender (401/403): every send fails
     /// alike until an operator fixes it, so a pass stops and its rows wait.
     KeyRefused,
-    /// Transport or 5xx/429: retry later.
+    /// Not accepted (no connection, 429, 5xx): retry later.
     Transient(String),
+    /// The message went out and no answer came back: it may have been accepted, so a row
+    /// sends it at most [`MAX_UNANSWERED_ATTEMPTS`] times.
+    Unanswered(String),
     /// The provider refused the message (any other 4xx): retrying cannot help.
     Permanent(String),
 }
+
+/// From this attempt on, a send without an answer ends its row.
+pub const MAX_UNANSWERED_ATTEMPTS: i32 = 5;
 
 /// What [`SendFailure::KeyRefused`] reads as in a row, a job error or a response.
 pub const KEY_REFUSED: &str = "the email provider refused the key";

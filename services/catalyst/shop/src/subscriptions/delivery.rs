@@ -11,8 +11,9 @@
 //!   (`FOR UPDATE SKIP LOCKED`, `attempts + 1`, `next_attempt_at = now + LEASE`).
 //!   It sends outside any transaction. [`record`] marks both the outbox row
 //!   sent and the pending request notified in one statement. Transient
-//!   failures back off from 30 seconds to an hour until the alert is sent, and
-//!   a refused key also stops the pass. An alert whose item the watcher has
+//!   failures back off from 30 seconds to an hour until the alert is sent, a
+//!   send without an answer ends the row from the fifth attempt, and a refused
+//!   key stops the pass. An alert whose item the watcher has
 //!   seen leave sale ends `skipped`; its request stays pending, so the item's
 //!   return enqueues it again.
 //!   The fleet skip policy ends a row as `skipped`. Otherwise, only replicas
@@ -25,7 +26,7 @@ use chrono::NaiveDateTime;
 use serde_json::json;
 use sqlx::PgPool;
 
-use crate::shared::notifications::{KEY_REFUSED, SendFailure};
+use crate::shared::notifications::{KEY_REFUSED, MAX_UNANSWERED_ATTEMPTS, SendFailure};
 
 pub const BATCH: i64 = 100;
 pub const LEASE: Duration = Duration::from_secs(300);
@@ -35,6 +36,8 @@ pub const PENDING_PAGE_SIZE: i64 = 100;
 pub const WATCH_ITEMS_PER_PASS: i64 = 500;
 const BACKOFF_BASE: Duration = Duration::from_secs(30);
 const BACKOFF_MAX: Duration = Duration::from_secs(3600);
+/// The row a refused key was tried on is due again after this, attempt uncounted.
+const HOLD: Duration = LEASE;
 const GENERIC_ITEM_NAME: &str = "An item you wanted";
 
 /// An item a signal says is (again) available, normalised for the waitlist lookup.
@@ -455,9 +458,24 @@ pub enum Outcome {
     Retry {
         after: Duration,
         error: String,
-        /// The provider refused the key: no other row of the pass can be sent.
-        key_refused: bool,
     },
+    /// The provider refused the key, so no other row of the pass can be sent: back to
+    /// `pending` after [`HOLD`] without counting the claim's attempt.
+    KeyRefused,
+}
+
+impl Outcome {
+    /// When a row that stays `pending` is due again, its `last_error` and the attempts to
+    /// give back; `None` for an outcome that ends it.
+    pub(crate) fn pending(&self, now: NaiveDateTime) -> Option<(NaiveDateTime, &str, i32)> {
+        let (after, error, uncount) = match self {
+            Outcome::Retry { after, error } => (*after, error.as_str(), 0),
+            Outcome::KeyRefused => (HOLD, KEY_REFUSED, 1),
+            Outcome::Sent(_) | Outcome::Skipped(_) | Outcome::Failed(_) => return None,
+        };
+        let next = now + chrono::Duration::from_std(after).expect("backoff fits");
+        Some((next, error, uncount))
+    }
 }
 
 /// The state transition for one claimed row's send result.
@@ -482,15 +500,13 @@ pub fn outcome_after(attempts: i32, result: Result<Option<String>, SendFailure>)
             Outcome::Skipped("email delivery not configured".to_string())
         }
         Err(SendFailure::Permanent(e)) => Outcome::Failed(e),
-        Err(SendFailure::KeyRefused) => Outcome::Retry {
-            after: backoff(attempts),
-            error: KEY_REFUSED.to_string(),
-            key_refused: true,
-        },
-        Err(SendFailure::Transient(e)) => Outcome::Retry {
+        Err(SendFailure::KeyRefused) => Outcome::KeyRefused,
+        Err(SendFailure::Unanswered(e)) if attempts >= MAX_UNANSWERED_ATTEMPTS => {
+            Outcome::Failed(e)
+        }
+        Err(SendFailure::Transient(e) | SendFailure::Unanswered(e)) => Outcome::Retry {
             after: backoff(attempts),
             error: e,
-            key_refused: false,
         },
     }
 }
@@ -623,15 +639,16 @@ pub async fn record(
                 .rows_affected()
                 == 1
         }
-        Outcome::Retry { after, error, .. } => {
-            let next = now + chrono::Duration::from_std(*after).expect("backoff fits");
-            sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = $2, last_error = $3, updated_at = $4 WHERE id = $1 AND status = 'pending' AND attempts = $5 AND next_attempt_at = $6")
+        Outcome::Retry { .. } | Outcome::KeyRefused => {
+            let (next, error, uncount) = outcome.pending(now).expect("the row stays pending");
+            sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = $2, last_error = $3, updated_at = $4, attempts = attempts - $7 WHERE id = $1 AND status = 'pending' AND attempts = $5 AND next_attempt_at = $6")
                 .bind(claimed.id)
                 .bind(next)
                 .bind(error)
                 .bind(now)
                 .bind(claimed.attempts)
                 .bind(claimed.lease_until)
+                .bind(uncount)
                 .execute(pool)
                 .await?
                 .rows_affected()
@@ -651,9 +668,27 @@ pub struct PassSummary {
     /// Rows left `pending`: claimed again elsewhere before their send or their
     /// outcome, or whose item came back on sale before its skip.
     pub lost: usize,
-    /// The provider refused the key: the pass stopped there, and its other rows
-    /// are due again when their lease ends.
+    /// The provider refused the key: the pass stopped there. The refused row is
+    /// due again after [`HOLD`], the others when their lease ends.
     pub key_refused: bool,
+}
+
+impl PassSummary {
+    /// Counts an outcome that landed.
+    pub(crate) fn count(&mut self, outcome: &Outcome) {
+        match outcome {
+            Outcome::Sent(_) => self.sent += 1,
+            Outcome::Skipped(_) => self.skipped += 1,
+            Outcome::Failed(_) => self.failed += 1,
+            Outcome::Retry { .. } => self.retried += 1,
+            Outcome::KeyRefused => {}
+        }
+    }
+
+    /// Whether the provider took nothing of what this pass tried to send.
+    pub(crate) fn provider_down(&self) -> bool {
+        self.retried > 0 && self.sent + self.failed == 0
+    }
 }
 
 /// Only a capable sender or an explicit fleet skip policy can claim an alert.
@@ -737,23 +772,12 @@ pub(super) async fn run_eligible_pass(
         };
         // One bucket per row: an outcome that did not land is `lost`.
         let landed = record(pool, row, now_utc(), &outcome).await?;
-        if matches!(
-            outcome,
-            Outcome::Retry {
-                key_refused: true,
-                ..
-            }
-        ) {
+        if outcome == Outcome::KeyRefused {
             summary.key_refused = true;
             uncount(pool, &claimed[tried + 1..]).await?;
         }
         if landed {
-            match &outcome {
-                Outcome::Sent(_) => summary.sent += 1,
-                Outcome::Skipped(_) => summary.skipped += 1,
-                Outcome::Failed(_) => summary.failed += 1,
-                Outcome::Retry { .. } => summary.retried += 1,
-            }
+            summary.count(&outcome);
         } else {
             summary.lost += 1;
             tracing::info!(

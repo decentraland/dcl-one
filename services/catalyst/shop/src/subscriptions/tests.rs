@@ -751,16 +751,25 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
     };
     for error in [
         SendFailure::Transient("x".into()),
-        SendFailure::KeyRefused,
         SendFailure::NotConfigured,
         SendFailure::NoSigningKey,
     ] {
-        let refused = error == SendFailure::KeyRefused;
         let outcome = outcome_of(&claimed, Err(error));
         assert!(
-            matches!(outcome, Outcome::Retry { after, key_refused, .. }
-                if after == Duration::from_secs(3600) && key_refused == refused),
+            matches!(outcome, Outcome::Retry { after, .. } if after == Duration::from_secs(3600)),
             "{outcome:?}"
+        );
+    }
+    assert_eq!(
+        outcome_of(&claimed, Err(SendFailure::KeyRefused)),
+        Outcome::KeyRefused
+    );
+    for (attempts, ends) in [(4, false), (5, true), (200, true)] {
+        assert_eq!(
+            outcome_after(attempts, Err(SendFailure::Unanswered("timed out".into())))
+                == Outcome::Failed("timed out".into()),
+            ends,
+            "an email that may have arrived goes out five times at most"
         );
     }
     let first_claim = Claimed {
@@ -772,9 +781,22 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
         Outcome::Retry {
             after: backoff(1),
             error: "email delivery not configured".into(),
-            key_refused: false,
         }
     );
+}
+
+#[test]
+fn a_pass_the_provider_took_nothing_of_is_told_from_the_others() {
+    let summary = |sent, failed, retried| PassSummary {
+        sent,
+        failed,
+        retried,
+        ..PassSummary::default()
+    };
+    assert!(summary(0, 0, 1).provider_down());
+    for answered in [summary(0, 0, 0), summary(1, 0, 1), summary(0, 1, 1)] {
+        assert!(!answered.provider_down(), "{answered:?}");
+    }
 }
 
 /// A refused key costs one provider call a pass and no alert.
@@ -793,15 +815,22 @@ async fn a_refused_key_stops_the_pass_and_loses_no_alert() {
     assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 2);
     r.mailer.fail_next.lock().push(SendFailure::KeyRefused);
     let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
-    assert_eq!((summary.claimed, summary.retried), (2, 1), "{summary:?}");
-    assert!(summary.key_refused);
+    assert_eq!((summary.claimed, summary.retried), (2, 0), "{summary:?}");
+    assert!(summary.key_refused && !summary.provider_down());
     assert_eq!(r.mailer.calls.load(Ordering::SeqCst), 1);
-    let mut rows = outbox_rows(&r.pool, &c).await;
-    rows.sort();
     assert_eq!(
-        rows,
-        [("pending".into(), 0), ("pending".into(), 1)],
-        "an alert the pass did not try spends no attempt"
+        outbox_rows(&r.pool, &c).await,
+        [("pending".into(), 0), ("pending".into(), 0)],
+        "a refused key spends no attempt"
+    );
+    let waits: Vec<f64> = sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM next_attempt_at - timezone('UTC', now()))::float8 FROM shop.item_notify_outbox WHERE contract_address = $1")
+        .bind(&c)
+        .fetch_all(&r.pool)
+        .await
+        .unwrap();
+    assert!(
+        waits.iter().all(|wait| (270.0..=301.0).contains(wait)),
+        "both wait the five minutes: {waits:?}"
     );
 
     sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = timezone('UTC', now()) WHERE contract_address = $1").bind(&c).execute(&r.pool).await.unwrap();
@@ -891,8 +920,8 @@ async fn a_claim_whose_lease_ended_neither_sends_nor_records_over_the_next_claim
         Outcome::Retry {
             after: std::time::Duration::from_secs(30),
             error: "stale".into(),
-            key_refused: false,
         },
+        Outcome::KeyRefused,
     ] {
         assert!(!record(&r.pool, &first[0], now, &stale).await.unwrap());
     }

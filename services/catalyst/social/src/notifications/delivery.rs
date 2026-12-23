@@ -7,14 +7,15 @@
 //! sender or template, or without `SIGNING_KEY`, rows stay `pending`, unclaimed
 //! until they are set. A transient failure is retried, at most hourly, and a refused
 //! key stops the pass, until the notification passes the max age and its row ends
-//! `skipped` (`expired`); event reminders end after [`EVENT_MAX_AGE`]. With expiry
+//! `skipped` (`expired`); a kind whose text names a time ends then ([`untrue_from`]). A send
+//! without an answer ends its row from the fifth attempt. With expiry
 //! disabled a held row still ends after [`DEFAULT_MAX_AGE`]. Opt-outs are checked again at claim time, so
 //! an unsubscribe stops queued rows. Terminal rows are pruned after [`RETENTION`].
 
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use chrono::NaiveDateTime;
+use chrono::{Datelike, NaiveDateTime, NaiveTime};
 use serde_json::Value as Json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -23,7 +24,7 @@ use super::email::{EmailSender, SendFailure};
 use super::first_wear::creator_profile_name;
 use super::store::{community_opt_out, details_flag, uuid_or_null};
 use super::templates;
-use crate::shared::notifications::KEY_REFUSED;
+use crate::shared::notifications::{KEY_REFUSED, MAX_UNANSWERED_ATTEMPTS};
 use crate::shared::now_utc;
 
 pub const BATCH: i64 = 100;
@@ -41,6 +42,8 @@ pub const DEFAULT_MAX_AGE: Duration = Duration::from_secs(7 * 86_400);
 /// The limit of `events_starts_soon` (written an hour ahead) and `events_started`:
 /// later, the mail announces something past.
 pub const EVENT_MAX_AGE: Duration = Duration::from_secs(1800);
+/// The longest wait between two tries of an event reminder.
+const EVENT_BACKOFF_MAX: Duration = Duration::from_secs(300);
 /// The smallest non-zero max age; shorter values would drop mail before a pass sends it.
 pub const MIN_MAX_AGE: Duration = Duration::from_secs(3600);
 /// The `last_error` of a row held for a missing `SIGNING_KEY`.
@@ -228,8 +231,15 @@ pub fn outcome_of(claimed: &Claimed, result: Result<(), SendFailure>) -> Outcome
         Err(SendFailure::NoSigningKey) => Outcome::Held(UNSIGNED),
         Err(SendFailure::KeyRefused) => Outcome::Held(KEY_REFUSED),
         Err(SendFailure::Permanent(e)) => Outcome::Failed(e),
-        Err(SendFailure::Transient(e)) => Outcome::Retry {
-            after: backoff(claimed.attempts),
+        Err(SendFailure::Unanswered(e)) if claimed.attempts >= MAX_UNANSWERED_ATTEMPTS => {
+            Outcome::Failed(e)
+        }
+        Err(SendFailure::Transient(e) | SendFailure::Unanswered(e)) => Outcome::Retry {
+            after: if is_event_reminder(&claimed.kind) {
+                backoff(claimed.attempts).min(EVENT_BACKOFF_MAX)
+            } else {
+                backoff(claimed.attempts)
+            },
             error: e,
         },
     }
@@ -565,14 +575,38 @@ fn age(row: &Claimed, now: NaiveDateTime) -> Duration {
         .unwrap_or_default()
 }
 
-/// Whether the notice is past [`EVENT_MAX_AGE`] for an event reminder, past
-/// `max_age` for any other kind.
-fn too_old(row: &Claimed, now: NaiveDateTime, max_age: Option<Duration>) -> bool {
-    let limit = match row.kind.as_str() {
-        "events_starts_soon" | "events_started" => Some(EVENT_MAX_AGE),
-        _ => max_age,
+fn is_event_reminder(kind: &str) -> bool {
+    matches!(kind, "events_starts_soon" | "events_started")
+}
+
+/// From when a mail of `kind` written at `created` says something untrue; `None` for a text
+/// that names no time. The credits reminders are written on their UTC day (Shop's schedule).
+fn untrue_from(kind: &str, created: NaiveDateTime) -> Option<NaiveDateTime> {
+    let midnight_in = |days: u32| {
+        created.date().and_time(NaiveTime::MIN) + chrono::Duration::days(i64::from(days))
     };
-    limit.is_some_and(|limit| age(row, now) >= limit)
+    match kind {
+        _ if is_event_reminder(kind) => Some(created + EVENT_MAX_AGE),
+        // "Expire tonight", "only 24hrs left".
+        "credits_reminder_usage_24_hours" => Some(midnight_in(1)),
+        // "Before the week resets (23:59 UTC Sunday)".
+        "credits_reminder_claim_credits"
+        | "credits_reminder_complete_goals"
+        | "credits_reminder_do_not_miss_out" => {
+            Some(midnight_in(7 - created.weekday().num_days_from_monday()))
+        }
+        // "In one week"; "within 24hrs".
+        "credits_reminder_usage" | "worlds_missing_resources" => {
+            Some(created + chrono::Duration::days(1))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the notice is past `max_age`, or its text is no longer true.
+fn too_old(row: &Claimed, now: NaiveDateTime, max_age: Option<Duration>) -> bool {
+    max_age.is_some_and(|limit| age(row, now) >= limit)
+        || untrue_from(&row.kind, row.created_at).is_some_and(|end| now >= end)
 }
 
 #[cfg(test)]
@@ -630,6 +664,28 @@ mod tests {
             },
             "an outage never ends the row"
         );
+        for (attempts, ends) in [(1, false), (4, false), (5, true), (200, true)] {
+            assert_eq!(
+                outcome_of(
+                    &claimed(attempts),
+                    Err(SendFailure::Unanswered("timed out".into()))
+                ) == Outcome::Failed("timed out".into()),
+                ends,
+                "a mail that may have arrived goes out five times at most"
+            );
+        }
+        let reminder = Claimed {
+            kind: "events_starts_soon".into(),
+            ..claimed(8)
+        };
+        assert_eq!(
+            outcome_of(&reminder, Err(SendFailure::Transient("503".into()))),
+            Outcome::Retry {
+                after: EVENT_BACKOFF_MAX,
+                error: "503".into()
+            },
+            "a reminder is tried again while it is still true"
+        );
         assert_eq!(
             outcome_of(&claimed(200), Err(SendFailure::NoSigningKey)),
             Outcome::Held(UNSIGNED),
@@ -660,6 +716,61 @@ mod tests {
         assert!(!too_old(&sold(week - 5), now_utc(), Some(DEFAULT_MAX_AGE)));
         assert!(too_old(&sold(week), now_utc(), Some(DEFAULT_MAX_AGE)));
         assert!(!too_old(&sold(week), now_utc(), None));
+    }
+
+    #[test]
+    fn a_mail_that_names_a_time_is_not_sent_after_it() {
+        let at = |text: &str| -> NaiveDateTime { text.parse().unwrap() };
+        for (kind, written, last, first_untrue) in [
+            (
+                "credits_reminder_usage_24_hours",
+                "2026-12-23T00:00:05",
+                "2026-12-23T23:59:59",
+                "2026-12-24T00:00:00",
+            ),
+            // Thursday, Friday and late on Sunday: the same reset.
+            (
+                "credits_reminder_do_not_miss_out",
+                "2026-12-24T09:00:00",
+                "2026-12-27T23:59:59",
+                "2026-12-28T00:00:00",
+            ),
+            (
+                "credits_reminder_complete_goals",
+                "2026-12-25T12:00:00",
+                "2026-12-27T23:59:59",
+                "2026-12-28T00:00:00",
+            ),
+            (
+                "credits_reminder_claim_credits",
+                "2026-12-27T23:30:00",
+                "2026-12-27T23:59:59",
+                "2026-12-28T00:00:00",
+            ),
+            (
+                "credits_reminder_usage",
+                "2026-12-23T09:00:00",
+                "2026-12-24T08:59:59",
+                "2026-12-24T09:00:00",
+            ),
+            (
+                "worlds_missing_resources",
+                "2026-12-23T09:00:00",
+                "2026-12-24T08:59:59",
+                "2026-12-24T09:00:00",
+            ),
+        ] {
+            let row = Claimed {
+                kind: kind.into(),
+                created_at: at(written),
+                ..claimed(1)
+            };
+            for max_age in [Some(DEFAULT_MAX_AGE), None] {
+                assert!(!too_old(&row, at(last), max_age), "{kind}");
+                assert!(too_old(&row, at(first_untrue), max_age), "{kind}");
+            }
+            assert!(templates::is_emailable(kind), "{kind}");
+        }
     }
 
     #[test]

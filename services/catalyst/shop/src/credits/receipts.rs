@@ -17,9 +17,9 @@
 //!   account's (`social.subscriptions.email`); none ends the row `skipped`.
 //!   A purchase reversed before its send (`refunded`, `disputed`) is
 //!   `skipped`: the email says its Credits are ready. A transient failure or a
-//!   refused key backs off as the waitlist does (30 s doubling to an hour) until
-//!   the receipt is sent, since no other copy exists; a message the provider
-//!   refuses ends `failed`; an unconfigured sender ends the row `skipped`, never
+//!   refused key is retried as the waitlist's is until the receipt is sent,
+//!   since no other copy exists; a message the provider refuses, or did not
+//!   answer for by the fifth attempt, ends `failed`; an unconfigured sender ends the row `skipped`, never
 //!   a silent success. A terminal row drops its address.
 //!
 //! The reversal cutoff is the dispatch check: after the recipient and name
@@ -138,6 +138,7 @@ impl Sender {
             .await
             .map_err(|failure| match failure {
                 SendFailure::Transient(e) => SendFailure::Transient(redact_addresses(&e)),
+                SendFailure::Unanswered(e) => SendFailure::Unanswered(redact_addresses(&e)),
                 SendFailure::Permanent(e) => SendFailure::Permanent(redact_addresses(&e)),
                 other => other,
             })
@@ -312,10 +313,11 @@ pub async fn record(
             .bind(reason)
             .bind(claimed.lease_until)
         }
-        Outcome::Retry { after, error, .. } => {
-            let next = now + chrono::Duration::from_std(*after).expect("backoff fits");
+        Outcome::Retry { .. } | Outcome::KeyRefused => {
+            let (next, error, uncount) = outcome.pending(now).expect("the row stays pending");
             sqlx::query(
-                "UPDATE credits.purchase_receipts SET next_attempt_at = $4, last_error = $5, updated_at = $3 \
+                "UPDATE credits.purchase_receipts SET next_attempt_at = $4, last_error = $5, updated_at = $3, \
+                 attempts = attempts - $7 \
                  WHERE purchase_id = $1 AND status = 'pending' AND attempts = $2 AND next_attempt_at = $6",
             )
             .bind(claimed.purchase_id)
@@ -324,6 +326,7 @@ pub async fn record(
             .bind(next)
             .bind(error)
             .bind(claimed.lease_until)
+            .bind(uncount)
         }
     };
     Ok(query.execute(pool).await?.rows_affected() == 1)
@@ -468,21 +471,13 @@ pub async fn run_pass(
     let configured = sender.mailer.is_configured();
     for (tried, row) in claimed.iter().enumerate() {
         let Some(outcome) = dispatch(pool, sender, stripe, row, configured).await? else {
+            summary.lost += 1;
             tracing::info!(
                 purchase_id = row.purchase_id,
                 "purchase receipt claimed again elsewhere; left to that claim"
             );
             continue;
         };
-        match &outcome {
-            Outcome::Sent(_) => summary.sent += 1,
-            Outcome::Skipped(_) => summary.skipped += 1,
-            Outcome::Failed(_) => summary.failed += 1,
-            Outcome::Retry { key_refused, .. } => {
-                summary.retried += 1;
-                summary.key_refused = *key_refused;
-            }
-        }
         // The recipient is PII: the purchase id identifies the receipt.
         match &outcome {
             Outcome::Sent(_) => {
@@ -494,17 +489,25 @@ pub async fn run_pass(
             Outcome::Failed(e) => {
                 tracing::warn!(purchase_id = row.purchase_id, error = %e, "purchase receipt failed")
             }
-            Outcome::Retry { .. } => {}
+            Outcome::Retry { .. } | Outcome::KeyRefused => {}
         }
         if record(pool, row, now_utc(), &outcome).await? {
+            summary.count(&outcome);
             match &outcome {
                 Outcome::Sent(_) => metrics::receipt("sent"),
                 Outcome::Skipped(_) => metrics::receipt("skipped"),
                 Outcome::Failed(_) => metrics::receipt("failed"),
-                Outcome::Retry { .. } => {}
+                Outcome::Retry { .. } | Outcome::KeyRefused => {}
             }
+        } else {
+            summary.lost += 1;
+            tracing::info!(
+                purchase_id = row.purchase_id,
+                "purchase receipt claimed again elsewhere before its outcome; left to that claim"
+            );
         }
-        if summary.key_refused {
+        if outcome == Outcome::KeyRefused {
+            summary.key_refused = true;
             uncount(pool, &claimed[tried + 1..]).await?;
             break;
         }
@@ -546,6 +549,12 @@ pub(super) fn register_delivery(state: &super::SharedState, interval: Duration, 
                 if summary.claimed > 0 {
                     tracing::info!(?summary, "purchase receipts pass");
                     ctx.progress(format!("{summary:?}"));
+                }
+                if summary.provider_down() {
+                    tracing::warn!(
+                        waiting = summary.retried,
+                        "the email provider took no purchase receipt of this pass; they wait for a retry"
+                    );
                 }
                 anyhow::ensure!(!summary.key_refused, KEY_REFUSED);
                 Ok(())

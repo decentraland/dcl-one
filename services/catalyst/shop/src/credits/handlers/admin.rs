@@ -24,7 +24,7 @@ use crate::credits::packs::validate_sku;
 use crate::credits::receipts;
 use crate::credits::reconcile::ReconcileReport;
 use crate::credits::store::{AuditEntry, Credits};
-use crate::shared::notifications::SendFailure;
+use crate::shared::notifications::{KEY_REFUSED, SendFailure};
 use crate::subscriptions::delivery::{Outcome, outcome_after};
 
 pub fn router() -> Router<SharedState> {
@@ -514,6 +514,9 @@ async fn test_purchase_email(
                 receipts::redact_addresses(&error)
             )))
         }
+        Outcome::KeyRefused => Err(ApiError::bad_gateway(format!(
+            "the receipt was not sent: {KEY_REFUSED}"
+        ))),
     }
 }
 
