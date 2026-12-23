@@ -2,12 +2,15 @@
 //!
 //! Faults act on whole packets (UDP) or on the byte stream (TCP) and never read the content. A
 //! stalled link drops what arrives, as a dead link does; a queue keeps it and lets it go together
-//! when it ends, as a link that buffers does. A UDP link notes every packet it receives, as it
+//! when it ends, as a link that buffers does. A path ([`Fault::Path`]) takes the conditions of a
+//! real network, those of a hop in the shared case file, and can be held on command
+//! ([`FaultLink::hold`]). A UDP link notes every packet it receives, as it
 //! arrives, before its fault acts ([`FaultLink::history`]): one it drops before any fault (a
 //! closed port, a half-open or cut flow, an upstream socket it cannot bind) is noted as lost.
 //! [`FaultLink::wire_snapshot`] instead counts traffic at the client-facing socket.
 
 mod history;
+mod path;
 mod tcp;
 mod udp;
 
@@ -15,6 +18,7 @@ pub use history::{
     Cadence, Fate, Gap, Seen, Silences, Window, WireBandwidth, WireRate, WireSnapshot, cadence,
     windows,
 };
+pub use path::{Jitter, LinkProfile, STALL_MIN_GAP_MS, Stall, Tail};
 
 use std::any::Any;
 use std::collections::VecDeque;
@@ -78,6 +82,11 @@ pub enum Fault {
     Queue {
         limit: usize,
     },
+    /// UDP: a path with the conditions of `LinkProfile`, which count from the moment it is set and
+    /// draw from streams of the direction's seed and of how many paths were set on it before.
+    /// Packets on their way when the fault changes keep their arrival, so later ones may overtake
+    /// them. TCP: everything arrives `delay_ms` later, as under `Link`.
+    Path(LinkProfile),
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
@@ -90,7 +99,7 @@ pub struct Counters {
     pub dropped: u64,
     /// Client flows (UDP) or connections (TCP) seen so far.
     pub flows: u64,
-    /// UDP: packets sent on after a wait (`Delay`, `Reorder`, `Link`).
+    /// UDP: packets sent on after a wait (`Delay`, `Reorder`, `Link`, `Path`).
     pub delayed: u64,
     /// UDP: packets a `Queue` kept.
     pub queued: u64,
@@ -133,6 +142,9 @@ pub(crate) struct Faults {
     /// What a `Queue` keeps in each direction.
     pub up_queue: VecDeque<udp::Queued>,
     pub down_queue: VecDeque<udp::Queued>,
+    /// The path of each direction, with what is on its way.
+    pub up_path: path::Path<udp::Packet>,
+    pub down_path: path::Path<udp::Packet>,
 }
 
 /// How one generation of flows was ended. A flow belongs to the generation that was current when
@@ -189,6 +201,9 @@ pub(crate) struct Shared {
     /// once joins the line instead, so it does not overtake.
     pub up_waiting: AtomicUsize,
     pub down_waiting: AtomicUsize,
+    /// Wakes the task that sends what arrives over each direction's path.
+    pub up_path_changed: Notify,
+    pub down_path_changed: Notify,
 }
 
 impl Shared {
@@ -259,6 +274,18 @@ impl Shared {
             Direction::Uplink => &self.up_waiting,
             _ => &self.down_waiting,
         }
+    }
+
+    pub fn path_changed(&self, direction: Direction) -> &Notify {
+        match direction {
+            Direction::Uplink => &self.up_path_changed,
+            _ => &self.down_path_changed,
+        }
+    }
+
+    /// Now on the link's clock, in the milliseconds a path counts.
+    pub fn now_ms(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
     }
 
     pub fn count(&self, direction: Direction, bytes: usize) {
@@ -379,6 +406,7 @@ impl FaultLink {
     }
 
     fn shared(ctx: &Ctx, name: &str) -> Arc<Shared> {
+        let path = |direction| path::Path::new(direction_seed(ctx.seed(), name, direction));
         Arc::new(Shared {
             name: name.to_owned(),
             timeline: ctx.timeline().clone(),
@@ -387,6 +415,8 @@ impl FaultLink {
                 down: Fault::Pass,
                 up_queue: VecDeque::new(),
                 down_queue: VecDeque::new(),
+                up_path: path(Direction::Uplink),
+                down_path: path(Direction::Downlink),
             }),
             up_seeded: Mutex::new(Seeded::new(direction_seed(
                 ctx.seed(),
@@ -419,6 +449,8 @@ impl FaultLink {
             lines: Mutex::new(None),
             up_waiting: AtomicUsize::new(0),
             down_waiting: AtomicUsize::new(0),
+            up_path_changed: Notify::new(),
+            down_path_changed: Notify::new(),
         })
     }
 
@@ -470,10 +502,16 @@ impl FaultLink {
             let mut faults = self.shared.faults.lock();
             if matches!(direction, Direction::Uplink | Direction::Both) {
                 faults.up = fault;
+                if let Fault::Path(profile) = fault {
+                    faults.up_path.begin(self.shared.now_ms(), profile);
+                }
                 released += udp::release(&self.shared, &mut faults, Direction::Uplink);
             }
             if matches!(direction, Direction::Downlink | Direction::Both) {
                 faults.down = fault;
+                if let Fault::Path(profile) = fault {
+                    faults.down_path.begin(self.shared.now_ms(), profile);
+                }
                 released += udp::release(&self.shared, &mut faults, Direction::Downlink);
             }
         }
@@ -485,6 +523,46 @@ impl FaultLink {
             self.shared.record("released", released);
         }
         self.shared.changed.notify_waiters();
+    }
+
+    /// UDP: blocks the path of `direction` for `lasts`, starting `after` from now, on top of its
+    /// profile. As in a stall of the profile, what is sent meanwhile and what would arrive
+    /// meanwhile, the packets already on their way included, waits and crosses together at the
+    /// end. The direction needs a [`Fault::Path`]; setting its fault again ends the hold for
+    /// packets that come later.
+    pub fn hold(&self, direction: Direction, after: Duration, lasts: Duration) -> Result<()> {
+        if self.kind != Kind::Udp {
+            bail!("only a UDP link can hold a path");
+        }
+        let up = matches!(direction, Direction::Uplink | Direction::Both);
+        let down = matches!(direction, Direction::Downlink | Direction::Both);
+        {
+            let mut faults = self.shared.faults.lock();
+            if (up && !matches!(faults.up, Fault::Path(_)))
+                || (down && !matches!(faults.down, Fault::Path(_)))
+            {
+                bail!("a hold needs `Fault::Path` on {direction:?}");
+            }
+            let from_ms = self.shared.now_ms() + after.as_secs_f64() * 1000.0;
+            let to_ms = from_ms + lasts.as_secs_f64() * 1000.0;
+            if up {
+                faults.up_path.hold(from_ms, to_ms);
+            }
+            if down {
+                faults.down_path.hold(from_ms, to_ms);
+            }
+        }
+        self.shared.record(
+            "hold",
+            serde_json::json!({
+                "direction": direction,
+                "after_ms": crate::casts::millis(after),
+                "ms": crate::casts::millis(lasts),
+            }),
+        );
+        self.shared.up_path_changed.notify_one();
+        self.shared.down_path_changed.notify_one();
+        Ok(())
     }
 
     /// Everything passes again and a closed port reopens. Flows that were half-opened or
@@ -564,11 +642,14 @@ impl Drop for FaultLink {
         self.shared.closed.store(true, Ordering::SeqCst);
         self.shared.end_generation(ending::CUT);
         self.shared.parked.lock().clear();
-        // what a queue kept, and what waits in a line, holds the sockets it would go out on
+        // what a queue kept, and what waits in a line or on a path, holds the sockets it would go
+        // out on
         {
             let mut faults = self.shared.faults.lock();
             faults.up_queue.clear();
             faults.down_queue.clear();
+            faults.up_path.clear();
+            faults.down_path.clear();
         }
         self.shared.lines.lock().take();
         self.shared.changed.notify_waiters();

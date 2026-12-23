@@ -15,7 +15,8 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
-use super::{Direction, Fate, Fault, Faults, Shared, due, ending};
+use super::path::{Path, Sent};
+use super::{Direction, Fate, Fault, Faults, HELD_FOR_GOOD, Shared, due, ending};
 
 const MAX_DATAGRAM: usize = 65_535;
 
@@ -28,6 +29,13 @@ pub(crate) struct Queued {
     packet: Vec<u8>,
     send: Sender,
     generation: u64,
+}
+
+/// A packet on a path, and the way it goes on.
+#[derive(Clone)]
+pub(crate) struct Packet {
+    packet: Vec<u8>,
+    send: Sender,
 }
 
 /// A packet that waits in a line until it is due.
@@ -48,6 +56,13 @@ fn queue_of(faults: &mut Faults, direction: Direction) -> &mut VecDeque<Queued> 
     match direction {
         Direction::Uplink => &mut faults.up_queue,
         _ => &mut faults.down_queue,
+    }
+}
+
+fn path_of(faults: &mut Faults, direction: Direction) -> &mut Path<Packet> {
+    match direction {
+        Direction::Uplink => &mut faults.up_path,
+        _ => &mut faults.down_path,
     }
 }
 
@@ -80,12 +95,12 @@ impl Action {
 }
 
 /// What `fault` does with the next packet of `direction`, drawing from the direction's generator.
-/// A `Queue` is dealt with before this is asked.
+/// A `Queue` and a `Path` are dealt with before this is asked.
 fn decide(shared: &Shared, direction: Direction, fault: Fault) -> Action {
     let now = Instant::now();
     match fault {
         Fault::Pass => Action::Now,
-        Fault::Stall | Fault::Queue { .. } => Action::Lose,
+        Fault::Stall | Fault::Queue { .. } | Fault::Path(_) => Action::Lose,
         Fault::Drop { share } => {
             if shared.chance(direction) < share {
                 Action::Lose
@@ -152,6 +167,63 @@ async fn line(
     }
 }
 
+/// Puts a packet on the path of `direction`: what became of it.
+fn enter_path(
+    shared: &Shared,
+    faults: &mut Faults,
+    direction: Direction,
+    packet: Vec<u8>,
+    send: Sender,
+) -> Fate {
+    // read under the lock, so the packets of a direction enter in time order
+    let now_ms = shared.now_ms();
+    let bytes = packet.len();
+    match path_of(faults, direction).send(now_ms, bytes, Packet { packet, send }) {
+        Sent::Lost => {
+            shared.dropped.fetch_add(1, Ordering::Relaxed);
+            Fate::Lost
+        }
+        Sent::Arrives(at_ms) => {
+            shared.path_changed(direction).notify_one();
+            if at_ms > now_ms {
+                shared.delayed.fetch_add(1, Ordering::Relaxed);
+                Fate::Delayed
+            } else {
+                Fate::Passed
+            }
+        }
+    }
+}
+
+/// Sends what arrives over the path of `direction`, each packet once it is due.
+async fn path_line(shared: Arc<Shared>, direction: Direction) {
+    loop {
+        let (arrived, next_ms) = {
+            let mut faults = shared.faults.lock();
+            let path = path_of(&mut faults, direction);
+            (path.arrived(shared.now_ms()), path.next_ms())
+        };
+        if !arrived.is_empty() {
+            for (_, Packet { packet, send }) in arrived {
+                send(packet).await;
+            }
+            continue;
+        }
+        // a wake-up sent since the look above is kept for this wait
+        let changed = shared.path_changed(direction).notified();
+        match next_ms {
+            Some(at_ms) => {
+                let at = Duration::try_from_secs_f64(at_ms / 1000.0).unwrap_or(HELD_FOR_GOOD);
+                tokio::select! {
+                    () = tokio::time::sleep_until(due(shared.started, at).into()) => {}
+                    () = changed => {}
+                }
+            }
+            None => changed.await,
+        }
+    }
+}
+
 fn start_lines(shared: &Arc<Shared>) -> Vec<AbortHandle> {
     let (up, up_packets) = mpsc::unbounded_channel();
     let (down, down_packets) = mpsc::unbounded_channel();
@@ -159,6 +231,8 @@ fn start_lines(shared: &Arc<Shared>) -> Vec<AbortHandle> {
     vec![
         tokio::spawn(line(shared.clone(), Direction::Uplink, up_packets)).abort_handle(),
         tokio::spawn(line(shared.clone(), Direction::Downlink, down_packets)).abort_handle(),
+        tokio::spawn(path_line(shared.clone(), Direction::Uplink)).abort_handle(),
+        tokio::spawn(path_line(shared.clone(), Direction::Downlink)).abort_handle(),
     ]
 }
 
@@ -230,6 +304,10 @@ pub(super) fn release(shared: &Arc<Shared>, faults: &mut Faults, direction: Dire
         }
         count += 1;
         shared.released.fetch_add(1, Ordering::Relaxed);
+        if let Fault::Path(_) = fault {
+            enter_path(shared, faults, direction, packet, send);
+            continue;
+        }
         match decide(shared, direction, fault) {
             Action::Now => join_line(shared, direction, Instant::now(), packet, send),
             Action::Twice => {
@@ -585,6 +663,12 @@ async fn forward<F, Fut>(
                 shared.dropped.fetch_add(1, Ordering::Relaxed);
                 Fate::Lost
             };
+            drop(faults);
+            shared.note(direction, at, bytes, fate);
+            return;
+        }
+        if let Fault::Path(_) = fault_of(&faults, direction) {
+            let fate = enter_path(shared, &mut faults, direction, packet, send);
             drop(faults);
             shared.note(direction, at, bytes, fate);
             return;
