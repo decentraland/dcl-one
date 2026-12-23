@@ -342,6 +342,7 @@ fn capture_design(file: &str, badge: &'static str, tok: &'static str, card: &str
         host: "127.0.0.1:8001",
         account: Some(ADDR.into()),
         token: tok,
+        read_only: false,
     };
     let body = format!(
         r#"<main class="dash"><section id="target" class="sec">{card}</section></main><script>{TARGET_SCRIPT}</script>"#

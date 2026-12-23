@@ -865,7 +865,7 @@ pub(crate) fn normalize_path(path: &str) -> String {
 /// windows drive prefix) would discard.
 ///
 /// Both `ContentFile` constructors funnel through here, so the invariant holds by construction.
-pub fn content_file_path(file_path: &str) -> Cow<'_, str> {
+pub(crate) fn content_file_path(file_path: &str) -> Cow<'_, str> {
     if is_http_url(file_path) {
         return Cow::Borrowed(file_path);
     }
@@ -912,7 +912,7 @@ pub(crate) fn is_http_url(file_path: &str) -> bool {
 
 /// True when a content-map miss can fall through to fetching `file_path` as a url. `url_target`
 /// and `hash` must agree, so a path with no url to fetch gets no hash either.
-fn is_url(file_path: &str) -> bool {
+pub(crate) fn is_url(file_path: &str) -> bool {
     url::Url::try_from(file_path).is_ok()
 }
 

@@ -1,12 +1,16 @@
 //! `/admin/rpc/*` behind `CATALYRST_RPC_ADMIN_TOKEN`: the method allowlist
 //! (list, add, remove, reset to `READ_ONLY_METHODS`; an add of anything
-//! but a read method is refused, `super::is_read_method`) and the network map
-//! (list, upsert, remove), edited in memory. An upsert refuses a private
+//! but a read method is refused, `super::is_read_method`), stored for every
+//! replica, and the network map (list, upsert, remove), edited in the memory
+//! of this process; each answer names its `scope`. An upsert refuses a private
 //! host by the same guard the readers use, or, under the private opt-in,
 //! by the narrow local deny-list. Every mutation records one
-//! `ops.admin_audit` row after the effect (actor `token:CATALYRST_RPC_ADMIN_TOKEN`, the credential's
+//! `ops.admin_audit` row (actor `token:CATALYRST_RPC_ADMIN_TOKEN`, the credential's
 //! variable name, as the credits bearer writes its; domain `rpc`,
-//! the upstream reduced to its host).
+//! the upstream reduced to its host): with the edit for a method, after the
+//! effect for a network.
+
+use std::collections::BTreeSet;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -16,7 +20,8 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{READ_ONLY_METHODS, Shared};
+use super::{METHODS_TOPIC, READ_ONLY_METHODS, Shared, default_methods};
+use crate::content::operator_control::PROPAGATION_TARGET_SECS;
 
 /// The audit actor: `token:<the credential's variable name>`, the shape every
 /// admin bearer in the slice writes, so `/admin/api/audit?actor=` filters on one rule.
@@ -73,6 +78,77 @@ async fn audit(state: &Shared, action: &str, target: &str, detail: Value) {
     }
 }
 
+enum MethodEdit {
+    Add(String),
+    Remove(String),
+    Reset,
+}
+
+/// Stores the edit with its audit row, follows it here and answers `answer`
+/// with the list now in force; 503 when it was not stored.
+async fn edit_methods(state: &Shared, edit: MethodEdit) -> Response {
+    let (action, target) = match &edit {
+        MethodEdit::Add(method) => ("methods.add", method.clone()),
+        MethodEdit::Remove(method) => ("methods.remove", method.clone()),
+        MethodEdit::Reset => ("methods.reset", "defaults".to_string()),
+    };
+    let outcome = crate::ops::admin::api::edit_audited_as(
+        &state.pool,
+        AUDIT_ACTOR,
+        AUDIT_DOMAIN,
+        action,
+        Some(&target),
+        move |conn| {
+            Box::pin(async move {
+                let (stored,): (Option<Vec<String>>,) =
+                    sqlx::query_as("SELECT methods FROM ops.rpc_methods WHERE singleton FOR UPDATE")
+                        .fetch_one(&mut *conn)
+                        .await?;
+                let held = stored.map(|m| m.into_iter().collect::<BTreeSet<_>>());
+                let mut methods = held.clone().unwrap_or_else(default_methods);
+                // An edit that changes nothing leaves a NULL list NULL.
+                let (stored, detail) = match edit {
+                    MethodEdit::Add(method) => {
+                        let added = methods.insert(method.clone());
+                        (if added { Some(methods) } else { held }, json!({ "method": method, "added": added }))
+                    }
+                    MethodEdit::Remove(method) => {
+                        let removed = methods.remove(&method);
+                        (if removed { Some(methods) } else { held }, json!({ "method": method, "removed": removed }))
+                    }
+                    MethodEdit::Reset => (None, json!({ "methods": READ_ONLY_METHODS.len() })),
+                };
+                let stored: Option<Vec<String>> = stored.map(|m| m.into_iter().collect());
+                let revision: i64 = sqlx::query_scalar(
+                    "UPDATE ops.rpc_methods SET methods = $1, revision = revision + 1,
+                     updated_at = timezone('UTC', clock_timestamp()) WHERE singleton RETURNING revision",
+                )
+                .bind(&stored)
+                .fetch_one(conn)
+                .await?;
+                Ok(((stored, revision, detail.clone()), detail))
+            })
+        },
+    )
+    .await;
+    match outcome {
+        Ok((stored, revision, mut answer)) => {
+            tracing::info!(%action, %target, "admin amended method allowlist");
+            state.observe_methods(stored, revision);
+            crate::jobs::hint(&state.pool, METHODS_TOPIC);
+            answer["methods"] = json!(state.methods_snapshot());
+            answer["scope"] = json!("fleet-background-refresh");
+            answer["propagationTargetSecs"] = json!(PROPAGATION_TARGET_SECS);
+            Json(answer).into_response()
+        }
+        Err(error) => {
+            tracing::error!(error = %error.error, %action, "the relay's methods were not stored");
+            let body = json!({ "error": "the method allowlist could not be stored", "outcome": error.outcome() });
+            (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct MethodBody {
     method: String,
@@ -116,21 +192,7 @@ pub(crate) async fn add_method(
             "the relay is read-only: only read methods (eth_get*, eth_call, eth_estimateGas, eth_chainId, eth_blockNumber, eth_gasPrice, eth_feeHistory, eth_maxPriorityFeePerGas, eth_syncing, eth_protocolVersion, net_*, web3_*) may be allowed",
         );
     }
-    let added = state
-        .allowed_methods
-        .write()
-        .expect("allowed_methods lock poisoned")
-        .insert(method.clone());
-    tracing::info!(%method, added, "admin amended method allowlist (add)");
-    audit(
-        &state,
-        "methods.add",
-        &method,
-        json!({ "method": method, "added": added }),
-    )
-    .await;
-    Json(json!({ "method": method, "added": added, "methods": state.methods_snapshot() }))
-        .into_response()
+    edit_methods(&state, MethodEdit::Add(method)).await
 }
 
 pub(crate) async fn remove_method(
@@ -142,41 +204,14 @@ pub(crate) async fn remove_method(
         return forbidden(s);
     }
     let method = body.method.trim().to_string();
-    let removed = state
-        .allowed_methods
-        .write()
-        .expect("allowed_methods lock poisoned")
-        .remove(&method);
-    tracing::info!(%method, removed, "admin amended method allowlist (remove)");
-    audit(
-        &state,
-        "methods.remove",
-        &method,
-        json!({ "method": method, "removed": removed }),
-    )
-    .await;
-    Json(json!({ "method": method, "removed": removed, "methods": state.methods_snapshot() }))
-        .into_response()
+    edit_methods(&state, MethodEdit::Remove(method)).await
 }
 
 pub(crate) async fn reset_methods(State(state): State<Shared>, headers: HeaderMap) -> Response {
     if let Err(s) = authorize_admin(&state, &headers) {
         return forbidden(s);
     }
-    *state
-        .allowed_methods
-        .write()
-        .expect("allowed_methods lock poisoned") =
-        READ_ONLY_METHODS.iter().map(|m| m.to_string()).collect();
-    tracing::info!("admin reset method allowlist to defaults");
-    audit(
-        &state,
-        "methods.reset",
-        "defaults",
-        json!({ "methods": READ_ONLY_METHODS.len() }),
-    )
-    .await;
-    Json(json!({ "methods": state.methods_snapshot() })).into_response()
+    edit_methods(&state, MethodEdit::Reset).await
 }
 
 pub(crate) async fn list_networks(State(state): State<Shared>, headers: HeaderMap) -> Response {
@@ -274,7 +309,7 @@ pub(crate) async fn upsert_network(
         json!({ "network": network, "host": host }),
     )
     .await;
-    Json(json!({ "network": network, "url": url, "networks": state.upstreams_snapshot() }))
+    Json(json!({ "network": network, "url": url, "networks": state.upstreams_snapshot(), "scope": "process" }))
         .into_response()
 }
 
@@ -301,7 +336,7 @@ pub(crate) async fn remove_network(
         json!({ "network": network, "removed": removed }),
     )
     .await;
-    Json(json!({ "network": network, "removed": removed, "networks": state.upstreams_snapshot() }))
+    Json(json!({ "network": network, "removed": removed, "networks": state.upstreams_snapshot(), "scope": "process" }))
         .into_response()
 }
 
@@ -506,6 +541,7 @@ mod tests {
         st.allowed_methods
             .write()
             .unwrap()
+            .methods
             .insert("eth_feeHistory".into());
         assert!(st.is_method_allowed("eth_feeHistory"));
     }
@@ -543,21 +579,113 @@ mod tests {
         st.allowed_methods
             .write()
             .unwrap()
+            .methods
             .insert("eth_sendRawTransaction".into());
         assert!(
             !st.is_method_allowed("eth_sendRawTransaction"),
             "refused at the relay even when it is in the set"
         );
-        let res = add_method(
-            State(st.clone()),
-            hdr(Some("Bearer t")),
-            Json(MethodBody {
+        let add = |st: &Shared| {
+            let body = Json(MethodBody {
                 method: "eth_feeHistory".to_string(),
-            }),
-        )
-        .await;
-        assert_eq!(res.status(), StatusCode::OK, "a read stays addable");
+            });
+            add_method(State(st.clone()), hdr(Some("Bearer t")), body)
+        };
+        let res = add(&st).await;
+        assert_eq!(
+            res.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "an edit that was not stored is not reported as made"
+        );
+        assert!(!st.is_method_allowed("eth_feeHistory"));
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let st = replica(pool);
+        assert_eq!(
+            add(&st).await.status(),
+            StatusCode::OK,
+            "a read stays addable"
+        );
         assert!(st.is_method_allowed("eth_feeHistory"));
+    }
+
+    fn replica(pool: sqlx::PgPool) -> Shared {
+        let mut settings = Settings::for_tests(&[]);
+        settings.admin_token = Some("t".into());
+        RpcState::new(settings, crate::http::Outbound::for_tests(), pool)
+    }
+
+    /// An edit that changes nothing leaves the build's own list in force.
+    #[tokio::test]
+    async fn a_method_edit_that_changes_nothing_stores_no_list() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let st = replica(pool.clone());
+        let body = |method: &str| {
+            Json(MethodBody {
+                method: method.to_string(),
+            })
+        };
+        let auth = || hdr(Some("Bearer t"));
+        let stored = async || {
+            sqlx::query_as::<_, (bool, i64)>(
+                "SELECT methods IS NULL, (SELECT count(*) FROM ops.admin_audit) FROM ops.rpc_methods",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let added = add_method(State(st.clone()), auth(), body("eth_call")).await;
+        let removed = remove_method(State(st.clone()), auth(), body("eth_cal")).await;
+        assert_eq!(
+            (added.status(), removed.status()),
+            (StatusCode::OK, StatusCode::OK)
+        );
+        assert_eq!(stored().await, (true, 2), "still the build's list, audited");
+        remove_method(State(st), auth(), body("eth_call")).await;
+        assert_eq!(stored().await, (false, 3));
+    }
+
+    /// A method removed, added back or reset on one replica is followed by
+    /// another, and by one that starts later.
+    #[tokio::test]
+    async fn a_method_edit_reaches_every_replica_and_survives_a_restart() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let (here, there) = (replica(pool.clone()), replica(pool.clone()));
+        let jobs = crate::jobs::Jobs::new();
+        there.follow_methods(&jobs).await;
+        let body = || {
+            Json(MethodBody {
+                method: "eth_call".to_string(),
+            })
+        };
+        let auth = || hdr(Some("Bearer t"));
+        for allowed in [false, true, false] {
+            let res = if allowed {
+                reset_methods(State(here.clone()), auth()).await
+            } else {
+                remove_method(State(here.clone()), auth(), body()).await
+            };
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(here.is_method_allowed("eth_call"), allowed);
+            let follows = async {
+                while there.is_method_allowed("eth_call") != allowed {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(11), follows)
+                .await
+                .unwrap_or_else(|_| panic!("the other replica never followed allowed={allowed}"));
+        }
+        let restarted = replica(pool);
+        restarted.follow_methods(&jobs).await;
+        assert!(!restarted.is_method_allowed("eth_call"));
+        assert!(restarted.is_method_allowed("eth_getBalance"));
+        jobs.shutdown(std::time::Duration::from_secs(2)).await;
     }
 
     #[test]

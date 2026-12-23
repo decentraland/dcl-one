@@ -4177,7 +4177,7 @@ async fn deny_listed_wallet_is_refused_by_every_world_mint_and_private_messages(
     let error = voice::private_messages_token(
         State(state.clone()),
         at(path),
-        signed(KEY, "get", path, metadata).await,
+        signed(KEY, "get", path, r#"{"signer":"dcl:explorer"}"#).await,
         None,
     )
     .await
