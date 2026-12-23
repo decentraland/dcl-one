@@ -159,8 +159,8 @@ pub(crate) struct Case {
     /// A key of [`Spec::scripts`], or [`SCENARIOS`].
     pub script: String,
     /// Both clients on a deployed realm's own server and network rather than a local one.
-    #[serde(default, rename = "real_realm")]
-    pub _real_realm: bool,
+    #[serde(default)]
+    pub real_realm: bool,
     /// What the rig and the self replica cannot model of the case; absent when they model it all.
     #[serde(rename = "model_gap")]
     pub _model_gap: Option<String>,
@@ -399,6 +399,9 @@ impl Case {
     /// it, over `path` milliseconds to the server.
     fn played(&'static self, live: bool, path: f64) -> Result<Net, String> {
         let fail = |what: String| format!("case `{}`: {what}", self.name);
+        if self.real_realm {
+            return Err(fail("a deployed realm's own network and server".into()));
+        }
         // up, the path comes after the client's own network and any stall of it; down, before
         // it, so a stall of the observer's network holds a send only once it has crossed the path
         // and releases it after the hop's own delay ([`LinkSpec::path_ms`], [`LinkSpec::onward_ms`])
@@ -527,6 +530,7 @@ mod tests {
         let net = find("dl-burst").unwrap().net().unwrap().with_hosts(false);
         assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.05, 3.0));
         assert_eq!(net.sender_hop(), LinkSpec::delay(30.0));
+        assert!(find("real-realm").unwrap().net().is_err());
         assert!(find("N9").is_some());
     }
 
@@ -720,7 +724,7 @@ mod tests {
             );
             let live = layers.contains(&Layer::Live) || layers.contains(&Layer::OnRequest);
             assert!(
-                !case._real_realm || live && !layers.contains(&Layer::Ci),
+                !case.real_realm || live && !layers.contains(&Layer::Ci),
                 "{}: a deployed realm in the rig",
                 case.name
             );

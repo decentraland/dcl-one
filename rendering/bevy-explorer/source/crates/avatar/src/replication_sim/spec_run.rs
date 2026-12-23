@@ -238,7 +238,7 @@ pub(super) fn scenario(
         }
         None => case.script.as_str(),
     };
-    if case._real_realm {
+    if case.real_realm {
         return Err("it runs on a deployed realm's own server and network".into());
     }
     if case._start.is_some() {
