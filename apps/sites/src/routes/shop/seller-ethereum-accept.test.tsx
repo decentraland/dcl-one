@@ -2,7 +2,7 @@
 // The offers page of a token on Ethereum, as an email account opens it: which dialog each press opens. What each dialog does
 // is tested beside it (AcceptEthereumOffer.test.tsx, CancelEthereumOffer).
 import "@/features/shop/test-setup";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
@@ -18,6 +18,7 @@ import { mountShop } from "./market-test-harness";
 vi.mock("@/data/lib/shop/land-chain", () => ({ landChainId: () => 1 }));
 vi.mock("@/features/shop/market/components/AcceptEthereumOffer", () => ({ AcceptEthereumOffer: ({ bid }: { bid: { id: string } }) => <p>accepting {bid.id}</p> }));
 vi.mock("@/features/shop/market/components/CancelEthereumOffer", () => ({ CancelEthereumOffer: ({ bid }: { bid: { id: string } }) => <p>cancelling {bid.id}</p> }));
+vi.mock("@/features/shop/discovery/pages/Overview", () => ({ default: () => <p>the overview</p> }));
 
 const LAND = landNetwork(CHAIN.ETHEREUM).land;
 const ID = "105312";
@@ -71,8 +72,9 @@ describe("when an email account opens the offers of a token on Ethereum", () => 
 
   it("should not open with the email trading switch off", async () => {
     primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false });
-    mount((wallet) => wallet.address, () => OTHER);
-    await waitFor(() => expect(screen.queryByText("Offers")).toBeNull());
+    const { router } = mount((wallet) => wallet.address, () => OTHER);
+    expect(await screen.findByText("the overview")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/shop/overview");
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
   });
 });
