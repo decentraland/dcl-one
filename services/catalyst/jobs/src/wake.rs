@@ -372,6 +372,8 @@ async fn listen(
     loop {
         let registered = async {
             let mut listener = PgListener::connect_with(pool).await?;
+            // A lost connection comes back through this loop, which catches up.
+            listener.eager_reconnect(false);
             listener.listen_all(channels.iter().copied()).await?;
             Ok::<_, sqlx::Error>(listener)
         };
@@ -395,8 +397,9 @@ async fn listen(
                         payloads.dispatch(message.channel(), message.payload());
                     }
                     Ok(Ok(None)) => {
-                        subscribers.catch_up();
-                        payloads.catch_up();
+                        return Err(sqlx::Error::Io(
+                            std::io::ErrorKind::ConnectionAborted.into(),
+                        ));
                     }
                     Ok(Err(error)) => return Err(error),
                     Err(_) => {
@@ -1069,6 +1072,13 @@ mod tests {
         .unwrap();
         assert_eq!(stopped, [true]);
         receive().await.expect("catch up after reconnect");
+        // The loop that registers and catches up made the new connection.
+        let report = jobs.report();
+        assert_eq!(
+            report[0].last_error.as_deref(),
+            Some("job wake listener disconnected"),
+            "{report:?}"
+        );
         notify(&pool, "reconnected").await;
         receive().await.expect("message on replacement session");
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());

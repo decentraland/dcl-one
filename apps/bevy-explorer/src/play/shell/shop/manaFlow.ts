@@ -1,7 +1,7 @@
 // Paying for an in-world Shop purchase in Polygon MANA (./purchase holds the rest of the purchase): the MANA quote
 // and balance, BUY with MANA through the web Shop's executor with the wallet bound to the sale (./manaGuard), the
 // attempt kept at each checkpoint (./manaPurchase), Authorize MANA, the chain's word on a sale that went
-// (./manaEvidence), and RETRY of a sale whose answer was lost. A cart is paid in MANA whole or not at all, one sale per
+// (chain/manaEvidence), and RETRY of a sale whose answer was lost. A cart is paid in MANA whole or not at all, one sale per
 // venue, run one after another as the Credits' checkout runs its groups. It works on ./purchase's operations, through
 // the host that purchase gives it: the dialog, the operation's record and state, the watch, and the shop-wide hold.
 
@@ -40,7 +40,7 @@ import {
   storedManaTerms,
   type ManaAttemptRecord
 } from './manaPurchase'
-import { boundedReader, deadline, manaIncluded, resolveMana, verifiedVenue } from './manaEvidence'
+import { boundedReader, deadline, manaIncluded, resolveMana, verifiedVenue } from '@dcl/one-ui/apps/shop/checkout/chain/manaEvidence'
 import { isGaslessUnavailable, isSignatureDeclined, provedNotSent, readMetaTxNonce, relaySignedMetaTransaction } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
 import { STORAGE_REFUSED, type Ledger } from './ledger'
 import { assertWalletAccount, WalletRefusal } from './walletGuard'
@@ -236,7 +236,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
 
   /**
    * One look at an unsettled purchase paid in MANA: true once it settled. A sale none of whose sends was dispatched
-   * provably never left this page (cancelled). Otherwise only the chain ends it (./manaEvidence): the execution of a
+   * provably never left this page (cancelled). Otherwise only the chain ends it (chain/manaEvidence): the execution of a
    * send this page signed, or its nonce consumed by something else. Anything less keeps it as it is, and a dialog up
    * for it shows whether RETRY is open now.
    */
@@ -499,7 +499,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     presentCheckout(co)
   }
 
-  /** Whether `op`'s sale is on chain as itself past its checkpoint, final or not (./manaEvidence manaIncluded). */
+  /** Whether `op`'s sale is on chain as itself past its checkpoint, final or not (chain/manaEvidence manaIncluded). */
   const included = async (op: Operation): Promise<boolean> => {
     if (!op.mana || !op.buyer || !op.chainId) return false
     try {
@@ -664,7 +664,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     // went (a dispatch, a hash, a confirmation) is followed below instead, whatever the dialog was asked.
     if (!attempt.open() && result.status === 'failed' && result.failure.kind !== 'reverted' && !attempt.dispatched()) return { kind: 'cancelled' }
     // A sale that went (or that the executor says went): whatever it read (a receipt for the relay's hash, a revert, no
-    // answer), only the chain's evidence for this sale's own signed execution settles it (./manaEvidence). A reverted
+    // answer), only the chain's evidence for this sale's own signed execution settles it (chain/manaEvidence). A reverted
     // transaction doesn't retire the sale's nonce: the sale may still run, so it is followed like any other.
     // Settled meanwhile by the watch (the chain answered first): nothing left to do here.
     if (TERMINAL_STATES.includes(op.state)) return { kind: 'settled' }

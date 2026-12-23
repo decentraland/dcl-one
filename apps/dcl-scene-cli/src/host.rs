@@ -39,7 +39,7 @@ pub enum TokenSource<'a> {
 /// Spawns the built scene's server isolate; the harness reconnects until the
 /// door answers, so the preview may still be binding when this returns.
 /// `token` is the preview's capability token, which its storage routes ask
-/// of every writer; without one the isolate's storage writes are refused.
+/// of every caller; without one the isolate's storage requests are refused.
 pub fn spawn_isolate(
     root: &Path,
     preview: &str,
@@ -144,13 +144,13 @@ pub async fn host(opts: &HostOptions) -> Result<()> {
     if crate::preview_token::for_base(&project.root, &opts.preview).is_none() {
         crate::ux::note(match token_file {
             Some(_) => format!(
-                "no token of a preview at {} in this project's .dcl-one yet: storage writes are \
-                 refused until dcl-scene-cli start runs for this folder on that port",
+                "no token of a preview at {} in this project's .dcl-one yet: storage reads and writes \
+                 are refused until dcl-scene-cli start runs for this folder on that port",
                 opts.preview.trim_end_matches('/')
             ),
             None => format!(
                 "the preview at {} is not on this machine, so its token is not read: storage \
-                 writes will be refused",
+                 reads and writes will be refused",
                 opts.preview.trim_end_matches('/')
             ),
         });

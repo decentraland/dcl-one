@@ -2481,6 +2481,22 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   opens on the lobby, as unity-explorer's Continue runs its sign-in flow again. The desktop dialog
   has only Exit Application: once a world is entered the engine can't return to the lobby without
   a restart.
+- **A failed realm change keeps the player where they are, and a landing has no way back.**
+  unity-explorer leaves the current realm before it tries the new one, so when the change fails it
+  has to change back to the previous realm and parcel. Here the change reads all it needs of the
+  new realm before it leaves the current one: a world's permissions, the about, the scene list and
+  a world's manifest. A realm that refuses or fails its about leaves the player where they are,
+  and so does one that never answers: the about, with its retries, waits at most 30 s. The scene
+  list and the manifest wait 30 s each and are left out if they don't come. A later request, or a
+  platform ban, drops a change that is still waiting. The realm the engine starts on has the same
+  limits and is not asked again: an about that takes longer than 30 s leaves the engine without a
+  realm, as one that fails does, until the player asks for one. A change that lands while the
+  starting realm still waits replaces it.
+  Once a change lands, a content server that is down is retried behind the loading screen until
+  its 2-minute Connection Error, and the player is not sent back: a world's content is on the
+  server that has just answered, and a city's content server that is down fails everyone sent to
+  it. A check that the scenes can be fetched belongs with the reads made before the current realm
+  is left.
 - **A service that hasn't connected is named, and nothing waits for it.** unity-explorer's
   `EnsureLivekitConnectionStartupOperation` holds the first entry for 30 s waiting for its rooms
   and then fails it with Connection Error. Here the player enters at once, and each service the
@@ -2590,6 +2606,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Unity shows the frame empty when its `HEAD` request fails or names neither an image nor a
   video. Unity's 8 MiB limit on a still NFT image, which applies only with its texture converter
   off, is not applied.
+- **A billboard stops following a camera it carries, not one that is close.** The Unity client
+  leaves a billboard alone within 0.25 m of what it faces, so that it does not conflict with a
+  virtual camera on its entity or near it. Here the condition is who moves the camera: while the
+  scene camera that has the view is the billboard's entity or a descendant of it, at any distance,
+  the billboard holds the facing it had as that camera took over. Turning to it would turn the
+  camera too: one on the entity would look along the world axis, and one parented to its side would
+  never stop spinning. The held facing is re-applied over scene writes; skipping the billboard
+  instead would show the scene's raw rotation and swing the camera with it. We don't keep Unity's
+  distance: walking up to a billboard, it faces the player until they pass it.
 
 ## Deliberate choices that look like mistakes
 
