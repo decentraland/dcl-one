@@ -281,9 +281,15 @@ const BOOK: ReadonlySet<string> = new Set(
   ].map((address) => address.toLowerCase()),
 );
 
+/** Whether `to` is a contract of the book or of a wearable, on any chain: a token given to one stays there. */
+export function isRefusedContract(to: string): boolean {
+  const address = to.toLowerCase();
+  return BOOK.has(address) || isSendable(address, CHAIN.ETHEREUM);
+}
+
 /** Whether a token may be given to `to`, lowercase: never to nobody, back to the account, or to a contract of the book or of a wearable. */
 function isRecipient(to: string, account: string): boolean {
-  return ADDRESS.test(to) && to === to.toLowerCase() && !isBurnAddress(to) && to !== account.toLowerCase() && !BOOK.has(to) && !isSendable(to, CHAIN.ETHEREUM);
+  return ADDRESS.test(to) && to === to.toLowerCase() && !isBurnAddress(to) && to !== account.toLowerCase() && !isRefusedContract(to);
 }
 
 function checkTransfer(venue: Extract<EthereumVenue, { kind: "transfer" }>, chainId: EthereumChainId, account: string): void {

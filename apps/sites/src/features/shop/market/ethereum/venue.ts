@@ -80,6 +80,9 @@ export const isCancel = (key: string): boolean => /^\d+:cancel:/.test(key);
 /** The recipient a transfer's key names; null for any other key. */
 const recipientOf = (key: string): string | null => /^\d+:transfer:0x[0-9a-f]{40}:\d+:(0x[0-9a-f]{40})$/.exec(key)?.[1] ?? null;
 
+/** The token a transfer's key is for, whoever it goes to (`<chain>:transfer:<contract>:<id>:`); null for any other key. */
+export const transferredToken = (key: string): string | null => /^(\d+:transfer:0x[0-9a-f]{40}:\d+:)0x[0-9a-f]{40}$/.exec(key)?.[1] ?? null;
+
 /** The account's transfers of one token in its records, each with who it was for. */
 export function transfersOf(records: readonly SendRecord[], chainId: number, contract: string, tokenId: string): { record: SendRecord; to: string }[] {
   const all = `${chainId}:transfer:${tokenOf(contract, tokenId)}:`;
@@ -139,7 +142,7 @@ export function intentPurchaseKey({ chainId, venue }: Pick<EthereumPurchaseInten
   }
 }
 
-const TRANSFER_CAUSES: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(["moved", "cannot-receive", "estate-empty", "estate-changed", "record-moved"]);
+const TRANSFER_CAUSES: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(["moved", "cannot-receive", "too-many-tries", "decentraland-contract", "estate-empty", "estate-changed", "record-moved"]);
 
 /** A cause fits its step: a listing's for a purchase, the NAME's for a registration, an acceptance for a cancel, its own for a transfer. */
 export function pairedCause(cause: ShopEthereumRefusal | null, venue: EthereumVenue): ShopEthereumRefusal | null {

@@ -175,6 +175,30 @@ describe('ShopEthereumSend for a transfer', () => {
     expect(screen.getByRole('status')).toHaveTextContent(text)
   })
 
+  it('should say that its earlier tries may still go through, and what that leaves, with no new try', () => {
+    render(
+      <ShopEthereumSend
+        purpose="transfer"
+        stillOut={[ANA, `0x${'b8'.repeat(20)}`]}
+        state={{ kind: 'failed', reason: 'rejected', cause: 'too-many-tries', steps: [] }}
+        onClose={noop}
+      />
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'You already tried to send this several times and one of those tries may still go through, so nothing was sent. Nothing was charged. If one does, it goes to the address you chose then. If not, you can send it again once another transaction from your account goes through.'
+    )
+    expect(screen.getByRole('status')).not.toHaveTextContent(/can still go through/)
+  })
+
+  it("should say that the address is one of Decentraland's contracts, with no new try at it", () => {
+    failed({ cause: 'decentraland-contract' })
+    expect(screen.getByRole('status')).toHaveTextContent(
+      "That address is one of Decentraland's contracts and what you send to it can be lost, so nothing was sent. Nothing was charged."
+    )
+    expect(screen.getByRole('status')).not.toHaveTextContent(/can't receive/)
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
   it.each([
     ['refused', { cause: 'moved' }],
     ['dropped', { reason: 'dropped', steps: [{ step: 'transfer', state: 'waiting' }] }]
@@ -285,9 +309,102 @@ describe('ShopEthereumSend for a transfer', () => {
       [true, 'Control of the NAME changed after it was handed over, so the transfer wasn\'t sent. The NAME is still yours. Trying again hands over control first.'],
       [null, 'Control of the NAME changed after it was handed over, so the transfer wasn\'t sent. Trying again hands over control first.']
     ] as const)('should say that a new try hands control over again when it left the recipient (%s)', (stillHeld, text) => {
-      halfway({ cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, stillHeld)
+      halfway({ cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, stillHeld, false)
       expect(screen.getByRole('status')).toHaveTextContent(text)
       expect(screen.getByRole('status')).not.toHaveTextContent(/already decides/)
+    })
+
+    it('should say whose it is, with no new try, when its own step met too many lost tries', () => {
+      halfway({ cause: 'too-many-tries', steps: [given, { step: 'transfer', state: 'waiting' }] }, true)
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'You already tried to send this several times and one of those tries may still go through, so the transfer wasn\'t sent. If one does, it goes to the address you chose then. If not, you can send it again once another transaction from your account goes through. The NAME is still yours, but the other account already decides where it points.'
+      )
+      expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
+    })
+
+    it('should offer no new try either for a one-step try that met too many lost tries', () => {
+      halfway({ cause: 'too-many-tries', steps: [{ step: 'transfer', state: 'waiting' }] }, true)
+      expect(screen.getByRole('status')).toHaveTextContent(/^You already tried to send this several times/)
+      expect(screen.getByRole('status')).toHaveTextContent(/The NAME is still yours, but the other account already decides where it points\.$/)
+      expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
+    })
+
+    it('should still say that a new try hands control over again when who controls it couldn\'t be read since', () => {
+      halfway({ cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, true, null)
+      expect(screen.getByRole('status')).toHaveTextContent(
+        "Control of the NAME changed after it was handed over, so the transfer wasn't sent. The NAME is still yours. Trying again hands over control first."
+      )
+    })
+
+    it.each([
+      [
+        true,
+        [given, { step: 'transfer', state: 'waiting' }],
+        "Control of the NAME changed after it was handed over, so the transfer wasn't sent. The NAME is still yours, but the other account already decides where it points. Trying again takes one step."
+      ],
+      [null, [given, { step: 'transfer', state: 'waiting' }], "Control of the NAME changed after it was handed over, so the transfer wasn't sent. The other account already decides where the NAME points."],
+      [
+        true,
+        [{ step: 'transfer', state: 'waiting' }],
+        "Control of the NAME changed after you reviewed this, so nothing was sent. Nothing was charged. The NAME is still yours, but the other account already decides where it points. Trying again takes one step."
+      ]
+    ] as const)('should say what a new try takes from the last reading when control was back with the recipient by then (held %s)', (stillHeld, steps, text) => {
+      halfway({ cause: 'record-moved', steps }, stillHeld, true)
+      expect(screen.getByRole('status')).toHaveTextContent(text)
+      expect(screen.getByRole('status')).not.toHaveTextContent(/hands over control/)
+    })
+
+    it('should say that it is still theirs and what is left when a one-step try fails, its record given before', () => {
+      halfway({ reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, true)
+      expect(screen.getByRole('status')).toHaveTextContent(`The network turned the transfer down, so it didn't go to that address. ${LEFT}`)
+      expect(screen.queryByText('ENS record handed over')).toBeNull()
+      // It was mined, and its fee paid.
+      expect(screen.getByText('On Ethereum the fee is paid even when a step fails.')).toBeInTheDocument()
+      expect(screen.queryByText(/Nothing was charged/)).toBeNull()
+    })
+
+    it.each([
+      [true, null, "The NAME is still yours. We couldn't check who controls it now."],
+      [null, true, 'The other account already decides where the NAME points.'],
+      [null, null, "We couldn't check who has the NAME or who controls it now."]
+    ] as const)('should say of a one-step try only what was read (held %s, given %s)', (stillHeld, stillGiven, text) => {
+      halfway({ reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, stillHeld, stillGiven)
+      if (stillHeld !== null || stillGiven !== null) expect(screen.getByRole('status')).toHaveTextContent(text)
+      expect(screen.getByRole('status')).not.toHaveTextContent(/takes one step/)
+    })
+
+    it.each([
+      [true, 'The NAME is still yours, but control of it changed. Trying again hands over control first.'],
+      [null, "Control of the NAME changed. We couldn't check who has the NAME now."]
+    ] as const)('should not say that a one-step try handed control over when it changed since (held %s)', (stillHeld, text) => {
+      halfway({ reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, stillHeld, false)
+      expect(screen.getByRole('status')).toHaveTextContent(text)
+      expect(screen.getByRole('status')).not.toHaveTextContent(/handed over/)
+    })
+
+    it('should keep saying it was handed over when this try sent the record step', () => {
+      halfway({ reason: 'reverted', steps: [given, { step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, true, false)
+      expect(screen.getByRole('status')).toHaveTextContent('The NAME is still yours, but control of it changed after it was handed over. Trying again hands over control first.')
+    })
+
+    it('should say nothing of a record for a one-step transfer that is no NAME halfway', () => {
+      halfway({ reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, null, null)
+      expect(screen.getByRole('status')).toHaveTextContent("The network turned the transfer down, so it didn't go to that address.")
+      expect(screen.getByRole('status')).not.toHaveTextContent(/already decides|still yours|couldn't check/)
+    })
+
+    it('should keep the note under a new fee for a one-step try', () => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld
+          stillGiven
+          state={{ kind: 'fee-moved', steps: [{ step: 'transfer', state: 'waiting' }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n }}
+          onConfirmFee={noop}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByText(LEFT)).toBeInTheDocument()
     })
 
     it('should not say it was handed over when it was already the other account\'s at the review', () => {

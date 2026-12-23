@@ -42,10 +42,23 @@ export type ShopEthereumCompleteSteps =
  * Why a purchase was stopped before it was sent, as the check before sending found it: the item was `sold`, its listing
  * ended (`listing-ended`: cancelled or expired) or the NAME was registered first (`name-taken`). For a cancel, the offer
  * was accepted first (`accepted`). For a transfer: the token isn't the account's anymore (`moved`), the contract at the
- * address can't hold it (`cannot-receive`), it is an Estate with no parcels (`estate-empty`) or with other ones than
- * were reviewed (`estate-changed`), or a NAME whose record went to its recipient isn't theirs anymore (`record-moved`).
+ * address can't hold it (`cannot-receive`), its earlier tries the network lost can't be outbid with the most tip a
+ * transfer may offer (`too-many-tries`), the address is one of Decentraland's contracts, on any chain, which the Shop
+ * never sends a token to (`decentraland-contract`), it is an Estate with no parcels (`estate-empty`) or with other ones
+ * than were reviewed (`estate-changed`), or a NAME whose record went to its recipient isn't theirs anymore (`record-moved`).
  */
-export type ShopEthereumRefusal = 'sold' | 'listing-ended' | 'name-taken' | 'accepted' | 'moved' | 'cannot-receive' | 'estate-empty' | 'estate-changed' | 'record-moved'
+export type ShopEthereumRefusal =
+  | 'sold'
+  | 'listing-ended'
+  | 'name-taken'
+  | 'accepted'
+  | 'moved'
+  | 'cannot-receive'
+  | 'too-many-tries'
+  | 'decentraland-contract'
+  | 'estate-empty'
+  | 'estate-changed'
+  | 'record-moved'
 
 export type ShopEthereumSendState =
   | { kind: 'sending'; steps: readonly ShopEthereumSentStep[] }
@@ -224,6 +237,8 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   accepted: 'The seller already accepted this offer',
   moved: "This isn't in your account anymore",
   'cannot-receive': "The contract at that address can't receive this",
+  'too-many-tries': 'You already tried to send this several times and one of those tries may still go through',
+  'decentraland-contract': "That address is one of Decentraland's contracts and what you send to it can be lost",
   'estate-empty': "An Estate with no parcels can't be transferred",
   'estate-changed': "This Estate's parcels changed since you reviewed it",
   'record-moved': 'Control of the NAME changed after it was handed over'
@@ -236,8 +251,19 @@ const TURNED_DOWN_LEAD = {
   transfer: "The network turned the transfer down, so it didn't go to that address."
 } as const
 
+/**
+ * What a transfer refused for its lost tries (`too-many-tries`) leaves open: one of them, or a new one once another
+ * transaction from the account settles them.
+ */
+const TRIES_LEFT = 'If one does, it goes to the address you chose then. If not, you can send it again once another transaction from your account goes through.'
+
 /** Why it stopped. `charged`: a step before it went through, or reached Ethereum, and cost its fee (the steps list says which). */
 function whyFailed(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
+  const why = failedBecause(state, charged, purpose)
+  return state.reason === 'rejected' && state.cause === 'too-many-tries' ? `${why} ${TRIES_LEFT}` : why
+}
+
+function failedBecause(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
   if (purpose !== 'purchase' && state.reason === 'reverted') return TURNED_DOWN_LEAD[purpose]
   if (state.reason !== 'rejected')
     return state.reason === 'reverted'
@@ -257,18 +283,29 @@ function whyFailed(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, ch
 const isRecordGiven = ({ step, state }: ShopEthereumSentStep) => step === 'record' && state === 'confirmed'
 
 /**
+ * A NAME's transfer left halfway: its record went in this try, or before it, when a try takes the NAME's own step alone. Then
+ * what was read of it is known, or was asked (`stillHeld` and `stillGiven` are null for anything else).
+ */
+const leftHalfway = (steps: readonly ShopEthereumSentStep[], stillHeld: boolean | null, stillGiven: boolean | null) =>
+  steps.some(isRecordGiven) || stillHeld !== null || stillGiven !== null
+
+/**
  * What a NAME's transfer that stopped halfway leaves: its ENS record went first, and the NAME didn't. Whose the NAME is now,
  * and who controls it, are said only as they were read: either can have changed since, from another device or account.
  */
-function recordLeft(stillHeld: boolean | null, stillGiven: boolean | null): string {
+function recordLeft(stillHeld: boolean | null, stillGiven: boolean | null, handedOver: boolean, retry = true): string {
   if (stillHeld === false) return "The NAME isn't in your account anymore."
-  if (stillGiven === false)
+  // Only a try that sent the record step handed it over: a one-step try's record may have been theirs before the review.
+  if (stillGiven === false && handedOver)
     return stillHeld
       ? 'The NAME is still yours, but control of it changed after it was handed over. Trying again hands over control first.'
       : "Control of the NAME changed after it was handed over. We couldn't check who has the NAME now."
+  if (stillGiven === false)
+    return stillHeld ? 'The NAME is still yours, but control of it changed. Trying again hands over control first.' : "Control of the NAME changed. We couldn't check who has the NAME now."
   if (stillGiven === null) return stillHeld ? "The NAME is still yours. We couldn't check who controls it now." : "We couldn't check who has the NAME or who controls it now."
   if (stillHeld === null) return 'The other account already decides where the NAME points.'
-  return 'The NAME is still yours, but the other account already decides where it points. Trying again takes one step.'
+  // Not where a new try can't go yet (`too-many-tries`): what it takes is said before this.
+  return `The NAME is still yours, but the other account already decides where it points.${retry ? ' Trying again takes one step.' : ''}`
 }
 
 /** Why it stopped, and what that leaves the account's other offers, or a NAME, with. */
@@ -279,11 +316,14 @@ function failedLead(
   stillHeld: boolean | null,
   stillGiven: boolean | null
 ): string {
-  // The record went, and isn't the recipient's anymore: a new try hands it over again.
-  if (state.reason === 'rejected' && state.cause === 'record-moved') return `${whyFailed(state, charged, purpose)} ${stillHeld ? 'The NAME is still yours. ' : ''}Trying again hands over control first.`
+  // The record went, and isn't the recipient's anymore: a new try hands it over again. Unless it was read back with them
+  // since: what a new try takes is what was read last, and the refusal's reading is the last one only when that read failed.
+  if (state.reason === 'rejected' && state.cause === 'record-moved' && stillGiven !== true)
+    return `${whyFailed(state, charged, purpose)} ${stillHeld ? 'The NAME is still yours. ' : ''}Trying again hands over control first.`
   // One refused because it moved has said so already.
   const said = state.reason === 'rejected' && state.cause === 'moved'
-  if (!said && state.steps.some(isRecordGiven)) return `${whyFailed(state, charged, purpose)} ${recordLeft(stillHeld, stillGiven)}`
+  if (!said && leftHalfway(state.steps, stillHeld, stillGiven))
+    return `${whyFailed(state, charged, purpose)} ${recordLeft(stillHeld, stillGiven, state.steps.some(isRecordGiven), !(state.reason === 'rejected' && state.cause === 'too-many-tries'))}`
   const left = purpose !== 'purchase' && state.steps.some((step) => step.cleared)
   return left ? `${whyFailed(state, charged, purpose)} ${OFFERS_LEFT}` : whyFailed(state, charged, purpose)
 }
@@ -425,7 +465,9 @@ function Body({
             Cancel
           </Button>
           {approved ? <p className={dialog.footnote}>If you cancel, the approval stays: a new try skips it.</p> : null}
-          {state.steps.some(isRecordGiven) ? <p className={dialog.footnote}>{recordLeft(stillHeld, stillGiven)}</p> : null}
+          {leftHalfway(state.steps, stillHeld, stillGiven) ? (
+            <p className={dialog.footnote}>{recordLeft(stillHeld, stillGiven, state.steps.some(isRecordGiven))}</p>
+          ) : null}
         </div>
       </>
     )
@@ -442,7 +484,8 @@ function Body({
         <Status art={<Illustration src={illustrationError} />}>
           {wentTo && state.reason !== 'reverted'
             ? `Your earlier transfer already took it to ${wentTo}, so this one didn't go through.`
-            : stillOut.length > 0 && state.reason === 'rejected'
+            : // The lost tries are what refused it: it says so in its own words.
+              stillOut.length > 0 && state.reason === 'rejected' && state.cause !== 'too-many-tries'
               ? notSentLead(state, stillOut)
               : failedLead(state, charged, purpose, stillHeld, stillGiven)}
         </Status>

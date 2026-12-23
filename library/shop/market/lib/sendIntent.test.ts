@@ -10,6 +10,7 @@ import {
   approveCallData,
   checkEthereumPurchaseIntent,
   checkSendIntent,
+  isRefusedContract,
   MAX_TRANSFER_PRIORITY_FEE_PER_GAS,
   OFFERS_CEILING,
   resetCallData,
@@ -653,6 +654,11 @@ describe("a transfer", () => {
     ["no address", "0xd4"],
   ])("should refuse to give it to %s", (_, to) => {
     expect(check(transfer({ to }))).toBe("to");
+  });
+
+  it("should tell the contracts it refuses, whatever their capitals, from an account", () => {
+    for (const to of [LAND, WEARABLE, MANA, manaToken(CHAIN.POLYGON).address, deployedOffChainMarketplaces(CHAIN.POLYGON)[0]!.address, LAND.toUpperCase().replace("0X", "0x"), MANA.toUpperCase().replace("0X", "0x")]) expect(isRefusedContract(to)).toBe(true);
+    expect(isRefusedContract(TO)).toBe(false);
   });
 
   it.each<[string, EthereumPurchaseIntent, MismatchReason]>([
