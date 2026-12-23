@@ -14,6 +14,8 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
 import { signedInAs } from "@/data/lib/auth/typed-data";
+import { SignInEndedError } from "@/data/lib/auth/wallet";
+import { createLimiter } from "@/data/lib/creators/limiter";
 
 import { Button, CopyFeedback, GeneralCheck, GeneralCopy, ProfilePic, ShopFlowBanner as FlowBanner, Spinner, Switch } from "@dcl/one-ui";
 import { shortAddress } from "@shop/model/address";
@@ -56,6 +58,8 @@ const RENTALS: Partial<Record<number, string>> = {
 };
 
 const HELD_COLLECTIBLES_TO_SCAN = 1000;
+/** An account of many collections asks the chain about each, for each marketplace: a few at a time. */
+const oneCheck = createLimiter(10);
 /** The account's own latest sales read for collections it no longer holds: listings that sold, and offers it accepted. */
 const SALES_TO_SCAN = 1000;
 const NO_GRANTS: Grant[] = [];
@@ -169,13 +173,17 @@ function Authorization({ grant, account, control }: { grant: Grant; account: str
     setError(null);
     const signedIn = signedInAs(account);
     let signed = false;
+    let ended = false;
     try {
       await setAuthorization({
         auth: grant,
         active: false,
         provider: {
           async request(asked) {
-            const answer = await provider.request(asked);
+            const answer = await provider.request(asked).catch((e: unknown) => {
+              ended ||= e instanceof SignInEndedError;
+              throw e;
+            });
             signed ||= asked.method === "eth_signTypedData_v4";
             return answer;
           },
@@ -189,7 +197,7 @@ function Authorization({ grant, account, control }: { grant: Grant; account: str
         review: liveWhile(attempts.begin(), signedIn),
       });
     } catch (e) {
-      setError({ text: revokeFailure(e, signed, signedIn()) });
+      setError({ text: revokeFailure(e, signed, signedIn() && !ended) });
     } finally {
       // Whatever the relay answered, the chain says whether it is still on: once it isn't, its row goes.
       if (signed) await qc.invalidateQueries({ queryKey: ["shop-authorization", grant.id] });
@@ -351,7 +359,9 @@ function SettingsScreen() {
     enabled: !!account,
     queryFn: async () => {
       const read = (type: "order" | "bid") => fetchSellerSales({ seller: account!, type }, { cap: SALES_TO_SCAN }, services.client);
-      const [orders, bids] = await Promise.all([read("order"), read("bid")]);
+      // One after the other, for the server answers few sales reads at once.
+      const orders = await read("order");
+      const bids = await read("bid");
       const collections = [...orders.rows, ...bids.rows].map((row) => ({ contract: row.contractAddress, chainId: row.network === "ETHEREUM" ? eth : pol }));
       return { collections, cut: orders.truncated || bids.truncated };
     },
@@ -360,7 +370,7 @@ function SettingsScreen() {
   const sellingStatus = useQueries({
     queries: sellable.map((g) => ({
       queryKey: statusKey(g, account ?? ""),
-      queryFn: () => getAuthorizationStatus(g, account!, undefined, services.reader),
+      queryFn: ({ signal }) => oneCheck(() => getAuthorizationStatus(g, account!, undefined, services.reader), signal),
       staleTime: 30_000,
       enabled: !!account,
     })),

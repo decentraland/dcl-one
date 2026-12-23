@@ -21,6 +21,7 @@ import { managedTypedDataCheck } from "@/data/lib/auth/managed-typed-data";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { recordSignIn } from "@/data/lib/auth/signin-kind";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
+import { WalletError } from "@/data/lib/auth/wallet";
 import { decodeExecuteMetaTransaction } from "@shop/checkout/chain/metatx";
 import { ERC721_ABI } from "@shop/checkout/chain/abi";
 import { deployedOffChainMarketplaces, latestOffChainMarketplace } from "@shop/market/lib/contracts";
@@ -86,9 +87,29 @@ const signOut = () => {
 
 const sale = (contractAddress: string, type: string, network = "MATIC") => ({ id: `${type}-1`, itemId: "1", contractAddress, buyer: BOOK.creator, seller: ACCOUNT, price: "1", timestamp: 1, type, network, tokenId: "1", chainId: network === "MATIC" ? 137 : 1, txHash: "0x1" });
 
+/** Counts the calls of what it watches, and the most there were at once. */
+function busy() {
+  let running = 0;
+  const seen = {
+    count: 0,
+    most: 0,
+    watch: <A extends unknown[], R>(ask: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
+      seen.count += 1;
+      seen.most = Math.max(seen.most, ++running);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        return await ask(...args);
+      } finally {
+        running -= 1;
+      }
+    },
+  };
+  return seen;
+}
+
 /** The settings page of an email account that holds `HELD` and gave the Marketplace its permission over each of `granted`. */
-function settings(opts: Partial<DemoScenario> & { granted?: string[]; onChain?: (chain: ReturnType<typeof createDemo>["chain"]) => void; duringCheck?: () => void } = {}) {
-  const { granted = [HELD], onChain, duringCheck, ...scenario } = opts;
+function settings(opts: Partial<DemoScenario> & { granted?: string[]; onChain?: (chain: ReturnType<typeof createDemo>["chain"]) => void; before?: (demo: ReturnType<typeof createDemo>) => void; duringCheck?: () => void } = {}) {
+  const { granted = [HELD], onChain, before, duringCheck, ...scenario } = opts;
   const demo = createDemo({
     session: "web2",
     ...scenario,
@@ -96,6 +117,7 @@ function settings(opts: Partial<DemoScenario> & { granted?: string[]; onChain?: 
   });
   for (const contract of granted) demo.chain.approvals.set(approvalKey(contract), true);
   onChain?.(demo.chain);
+  before?.(demo);
   // Every collection asked about is one a Decentraland factory deployed.
   const check = managedTypedDataCheck(() => async () => `0x${"0".repeat(63)}1`);
   const provider = managedShopProvider(ACCOUNT, undefined, async (typed) => {
@@ -179,6 +201,62 @@ describe.each([
 
 describe("the settings page of an email account", () => {
   beforeEach(withThirdweb);
+
+  it("asks to sign in again when Magic's session ended, though this browser still holds its sign-in", async () => {
+    setThirdwebSession(null);
+    withMagic();
+    magic.isLoggedIn.mockResolvedValue(false);
+    const demo = settings();
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign in again to turn this off. It's still on.");
+    expect([signed, demo.relay.posts.length]).toEqual([0, 0]);
+  });
+
+  it("doesn't blame the sign-in when the in-app wallet refuses the collection", async () => {
+    const demo = settings({
+      duringCheck: () => {
+        throw new WalletError("not a collection", 4100);
+      },
+    });
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't turn this off right now. Try again later. It's still on.");
+    expect([signed, demo.relay.posts.length]).toEqual([0, 0]);
+  });
+
+  it("reads its sales one request at a time, so the server refuses none", async () => {
+    const all = [...Array.from({ length: 650 }, () => sale(HELD, "order")), sale(SOLD, "order")];
+    const reads = busy();
+    settings({
+      granted: [SOLD],
+      handlers: {
+        nfts: () => ({ data: [], total: 0 }),
+        sales: ({ query }) => ({ data: all.slice(Number(query.get("skip") ?? 0), Number(query.get("skip") ?? 0) + 100), total: all.length }),
+      },
+      before: ({ services }) => {
+        const market = services.client!.market;
+        market.sales = reads.watch(market.sales.bind(market)) as typeof market.sales;
+      },
+    });
+    expect(await sellingSwitch(SOLD)).toBeChecked();
+    expect([reads.count, reads.most]).toEqual([14, 1]);
+  });
+
+  it("asks the chain about many collections a few at a time", async () => {
+    const collections = Array.from({ length: 60 }, (_, i) => `0x${(i + 1).toString(16).padStart(40, "0")}`);
+    const calls = busy();
+    settings({
+      granted: [SOLD],
+      handlers: { nfts: () => ({ data: [...collections, SOLD].map((contractAddress) => ({ nft: { contractAddress, chainId: 137 } })), total: 61 }) },
+      before: ({ services }) => {
+        const reader = services.reader!;
+        reader.call = calls.watch(reader.call.bind(reader));
+      },
+    });
+    expect(await sellingSwitch(SOLD)).toBeChecked();
+    expect(calls.count).toBeGreaterThan(60);
+    // The page's own few permissions are asked beside them.
+    expect(calls.most).toBeLessThan(30);
+  });
 
   it("enables only the Marketplace's permission to sell a Polygon collection", async () => {
     marketplaceOn();

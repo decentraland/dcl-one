@@ -87,11 +87,14 @@ export async function fetchSalesPage(
   return { rows: data, total };
 }
 
+/** Below the 5,000 the server's `total` stops at (`count_cap`, services/catalyst/shop/src/market/readers.rs): a read up to there couldn't tell it was cut. */
+const SALES_CAP = 2000;
+
 /** Upstream `fetchSellerSales`: every sale in the window up to `cap`, and whether that cut it short. */
 export async function fetchSellerSales(
   filters: Omit<SalesFilters, "first" | "skip">,
   opts: { cap?: number },
   c: ShopClient,
 ): Promise<{ rows: SaleRow[]; total: number; truncated: boolean }> {
-  return readPages((page) => get({ ...filters, ...page }, c), opts.cap ?? 5000);
+  return readPages((page) => get({ ...filters, ...page }, c), opts.cap ?? SALES_CAP);
 }
