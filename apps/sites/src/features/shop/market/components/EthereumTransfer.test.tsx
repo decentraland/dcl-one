@@ -16,6 +16,7 @@ import { memoryRecords, TEST_CHAIN } from "../ethereum/testing";
 import { purchaseKey } from "../ethereum/venue";
 import { nftRow } from "../fixtures";
 import { fakeShop, fakeWallet } from "../testing";
+import type { TokenRecord } from "./TokenAction";
 
 const hook = vi.hoisted(() => ({ capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[], options: undefined as unknown }));
 vi.mock("../ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable }));
@@ -142,6 +143,29 @@ describe("an email account's transfer on Ethereum", () => {
       hook.capable = false;
       open();
       expect(await screen.findByText(/needs a web3 wallet/)).toBeInTheDocument();
+    });
+
+    it("should hold a try whose fee moved before anything went once the token is on sale, as it holds the review", async () => {
+      const { EthereumTransfer } = await import("./EthereumTransfer");
+      show({ review: null, send: { kind: "fee-moved", steps: [{ step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n } });
+      const wallet = fakeWallet({ chainId: 1 });
+      const host: ShopWalletHost = {
+        identity: { signer: wallet.address, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
+        walletKind: "managed",
+        provider: () => wallet,
+      };
+      const token = { id: `${BOOK.registrar.contract}-66`, contractAddress: BOOK.registrar.contract, tokenId: "66", itemId: null, name: "pepin", category: "ens", image: "", network: "ETHEREUM", chainId: 1, isOnSale: true, openRentalId: null, owner: wallet.address } as unknown as TokenRecord;
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <ShopWalletProvider host={host}>
+              <EthereumTransfer token={token} to={TO} onBack={() => {}} onClose={() => {}} block={{ text: "pepin.dcl.eth is on sale. Remove the listing to transfer it." }} env={{ chainId: TEST_CHAIN, records: memoryRecords() } as unknown as EthereumPurchaseEnv} />
+            </ShopWalletProvider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      expect(await screen.findByTestId("shop-transfer-blocked")).toHaveTextContent("is on sale");
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
     });
 
     it("should hold a resumed transfer of a token now on sale, as the wallet's review does, and send nothing", async () => {

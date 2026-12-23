@@ -155,7 +155,9 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
     );
   // Nothing of this try went: a step that did (a NAME's record) is the failed screen's, with what it leaves.
   const nothingSent = view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"));
-  if (block && nothingSent && !view.mustStayOpen)
+  // The block holds a try whose fee moved before its first step went too, as it holds the review.
+  const nothingWent = nothingSent || (view.send?.kind === "fee-moved" && view.send.steps.every((step) => step.state === "waiting"));
+  if (block && nothingWent && !view.mustStayOpen)
     return (
       <DialogShell title={`Transfer ${tokenKind(token)}`} subject={name} testId="shop-transfer" busy={false} onClose={onClose} phase="address" status="">
         <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-transfer-blocked" />
