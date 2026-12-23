@@ -44,7 +44,8 @@ the recording's `.meta.json`. A field the file does not define fails the parse.
 
 A stall loses nothing: a packet on its way that would arrive meanwhile arrives as the stall ends, and one
 sent meanwhile sets out then and takes its delay, as on the live relay. An outage that loses packets is
-another fault, and no case has one. A script's step presses `keys`, taps one, waits `ms`, plays steps `during` it, or moves the
+another fault, and no case has one. A script's step presses `keys`, taps one (down for the file's `tap_ms`,
+which every layer reads), waits `ms`, plays steps `during` it, or moves the
 player with `move_to`: to `x` metres east and `z` north of where it stood when the script began, at one
 speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its own begins
 (world metres, `z` north).
@@ -253,7 +254,12 @@ opens the glider, and a `move_to` moves the source at one velocity. On the groun
 its own, as in the movement scene (`horizontal.ts`): a held one speeds up at 20 m/s², 25 once keys
 have been held a while, and keeps its speed when its key flips sign; a released one stops at once.
 So a reversal takes one frame, and a turn from one axis to the other starts from rest. The cells'
-scenarios keep turning and slowing at 20 m/s². The source plays under the movement scene, its clips on
+scenarios keep turning and slowing at 20 m/s². In the air every source, the cells' included, moves as
+in the scene (`vertical.ts`, `horizontal.ts`), at the numbers the rig reads from its `constants.ts` as
+it compiles: a held key slows the rise and the fall half as much, so a tap from standing rises 1.34 m
+and lands after 0.77 s; an air jump waits 0.32 s from the first press, holds the height for 0.2 s and
+launches at 8 m/s along the keys; the glider opens 0.52 s after the air jump's press at the soonest.
+The source plays under the movement scene, its clips on
 Pulse as the live clients send them: the scene's locomotion clip and its speed follow the scene's
 movement blend, which falls for a third of a second and more after a stop, so a stop lost on the
 way to the observer shows at the next delta, as on the live rig, not after a second of silence.

@@ -415,7 +415,7 @@ export async function runCell(driver, o, cell) {
   const k = {
     down: async (code) => { held.add(code); await key(code, 'down') },
     up: async (code) => { held.delete(code); await key(code, 'up') },
-    tap: async (code, ms = 80) => { await key(code, 'down'); await sleep(ms); await key(code, 'up') },
+    tap: async (code) => { await key(code, 'down'); await sleep(SPEC.tap_ms); await key(code, 'up') },
     until: async (T) => {
       const left = t0 + T - now()
       if (left > 20) await sleep(left - 15)
