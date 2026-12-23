@@ -57,7 +57,7 @@ export function createNamer(engine: IEngine) {
   };
 }
 
-function deleteEntity(engine: IEngine, entity: Entity) {
+export function deleteEntity(engine: IEngine, entity: Entity) {
   for (const { componentName } of engine.componentsIter()) {
     const component = getLwwComponent(engine, componentName);
     if (component?.has(entity) && 'deleteFrom' in component) component.deleteFrom(entity);

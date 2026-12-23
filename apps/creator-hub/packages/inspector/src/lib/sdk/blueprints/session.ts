@@ -38,7 +38,7 @@ import { getAt, setAt } from './paths';
 import { readInputs, refreshInputs } from './scripts';
 import type { Blueprints } from './sync';
 import { guardParts } from './switch';
-import { applySync, findLoops, planSync, syncBlueprints } from './sync';
+import { applySync, contains, findLoops, planSync, syncBlueprints } from './sync';
 import { createNamer, writeCopies, writeValues } from './write-copies';
 
 type Sdk = Pick<SdkContextValue, 'engine' | 'operations'>;
@@ -65,8 +65,15 @@ export const EMPTY_STATE: BlueprintsState = {
 
 export type BlueprintSession = ReturnType<typeof createBlueprintSession>;
 
-/** The blueprints of the open scene, and every edit of them and of their copies. */
-export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: DataLayer) {
+/**
+ * The blueprints of the open scene, and every edit of them and of their copies. `within`: the
+ * engine holds the blueprint with that id, which can't get a copy of itself.
+ */
+export function createBlueprintSession(
+  { engine, operations }: Sdk,
+  dataLayer: DataLayer,
+  { within }: { within?: string } = {},
+) {
   let state = EMPTY_STATE;
   const listeners = new Set<() => void>();
   const setState = (next: Partial<BlueprintsState>) => {
@@ -209,6 +216,9 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
     throw new Error('Repair this copy first: it has other parts than its blueprint');
   };
 
+  const canPlace = (id: string) =>
+    within === undefined || (id !== within && !contains(state.blueprints, id, within));
+
   let close!: () => void;
   const closed = new Promise<void>(resolve => (close = resolve));
   const letGo = guardParts(engine);
@@ -276,10 +286,25 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
         return top;
       }),
 
+    canPlace,
+
+    /** Writes a blueprint that was edited, and brings its copies up to date. */
+    save: (blueprint: Blueprint) =>
+      enqueue(async () => {
+        const { blueprint: saved, content } = saveBlueprint(blueprint);
+        remember([saved]);
+        const synced = syncBlueprints(
+          new Map([...state.blueprints, [saved.id, saved]]),
+          getVersion,
+        );
+        await update(synced.blueprints, new Map([[saved.path, content], ...synced.files]));
+      }),
+
     /** Places a copy. The caller dispatches. */
     place(id: string, position: Vector3Type, parent: Entity = engine.RootEntity): Entity {
       const blueprint = state.blueprints.get(id);
       if (!blueprint) throw new Error('This blueprint is not in the scene');
+      if (!canPlace(id)) throw new Error('A blueprint can’t have a copy of itself inside');
       if (findCopy(engine, parent)) throw new Error('Nothing can be added inside a copy');
       const Nodes = engine.getComponent(EditorComponentNames.Nodes) as EditorComponents['Nodes'];
       const top = engine.addEntity();

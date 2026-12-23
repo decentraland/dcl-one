@@ -160,6 +160,9 @@ export class BabylonRenderer implements IRenderer {
     }));
   }
 
+  /** Set when it is mounted, as it also moves the edits to the open blueprint. */
+  showStage?: IRenderer['showStage'];
+
   setGridVisible(visible: boolean): void {
     const layout = this.context.scene.getNodeByName('layout');
     layout?.setEnabled(visible);

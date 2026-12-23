@@ -1,6 +1,7 @@
 import type { Entity, IEngine } from '@dcl/ecs';
 
 import { getConfig } from '../../logic/config';
+import { isTop } from '../stage';
 import { findCopy, isInsideCopy } from './copies';
 
 /** What the host names in `experimentalTools` once the creator turns blueprints on. */
@@ -21,9 +22,12 @@ export function guardParts(engine: IEngine): () => void {
   return () => guarded.delete(engine);
 }
 
-/** Whether the entity can be deleted, moved or duplicated: the parts of a copy can't. */
+/**
+ * Whether the entity can be deleted, moved or duplicated: the parts of a copy can't, and neither
+ * can the top of an open blueprint.
+ */
 export const canRearrange = (engine: IEngine, entity: Entity): boolean =>
-  !guarded.has(engine) || !isInsideCopy(engine, entity);
+  !isTop(engine, entity) && (!guarded.has(engine) || !isInsideCopy(engine, entity));
 
 /** Whether the entity can get children: nothing in a copy can. */
 export const canHoldChildren = (engine: IEngine, entity: Entity): boolean =>

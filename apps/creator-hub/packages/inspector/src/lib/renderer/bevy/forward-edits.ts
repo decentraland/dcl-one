@@ -5,7 +5,8 @@ import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
 import type { EngineWindow } from './console';
 import { consoleCommand } from './console';
 import type { BevySceneContext } from './BevySceneContext';
-import type { EngineSceneState } from './engine-scene-state';
+import { isStaged, PARKED } from '../../sdk/stage';
+import type { EngineSceneState, EngineTransform } from './engine-scene-state';
 import {
   SCENE_LIGHTING_COMPONENTS,
   emptyEngineSceneState,
@@ -213,6 +214,9 @@ const SCENE_SETTLED_POLL_MS = 250;
  */
 const SCENE_SETTLED_LIMIT_MS = 60_000;
 
+/** What the editor puts on an entity that has none of its own: see where each is forwarded. */
+const EDITOR_ADDED_COMPONENTS = ['MeshCollider', 'VisibilityComponent'];
+
 /** How `ensureInstantiated` found or made an entity in the engine. */
 type Instantiation = 'known' | 'created' | 'collided' | 'failed';
 
@@ -241,6 +245,8 @@ export interface ForwardEditBridge {
    * `hideCameraAttachments`). Call when its inputs change: the camera mode or the
    * run state. */
   refreshCameraAttachments(): void;
+  /** Shows what is under this entity of the stage and nothing else, or the scene for null. */
+  showStage(root: Entity | null): void;
   /** Re-read the engine's copy of the scene (entities its code created, its root
    * lighting) while it is stopped. Call when the engine's entity set changes, e.g.
    * once the scene's `main()` has run after load. */
@@ -661,6 +667,72 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     if (engineScene.visibility.has(entity)) runtimeVisibility.set(entity, visible);
   };
 
+  // The stage (see lib/sdk/stage.ts): an open blueprint is drawn by the engine that runs the
+  // scene. What is not to be seen goes under one entity that is far below and has no size, which
+  // also takes its lights and colliders along, and comes back without loading anything.
+  let stageRoot: Entity | null = null;
+  let hasParkingSpot = false;
+  const RESERVED = 512;
+  const isOutOfView = (entity: Entity, transform: EngineTransform): boolean => {
+    if (transform.parent || (entity as number) < RESERVED || entity === PARKED) return false;
+    return isStaged(entity) ? entity !== stageRoot : stageRoot !== null;
+  };
+  const placeInView = (entity: Entity, transform: EngineTransform): EngineTransform =>
+    isOutOfView(entity, transform) ? { ...transform, parent: PARKED } : transform;
+  const ensureParkingSpot = async () => {
+    if (hasParkingSpot) return;
+    hasParkingSpot = true;
+    const transform = {
+      position: { x: 0, y: -500, z: 0 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 0, y: 0, z: 0 },
+    };
+    try {
+      await send('new_entity', newEntityArgs(PARKED, { value: 'Out of view' }));
+    } catch (error) {
+      if (!isIdCollision(error)) onError(`new_entity ${PARKED}`, error);
+    }
+    try {
+      await send('set_component', [String(PARKED), 'Transform', JSON.stringify(transform)]);
+    } catch (error) {
+      onError(`set_component ${PARKED} Transform`, error);
+    }
+  };
+  /** The entities at the top level, with those that only the scene's code knows. */
+  const getTops = (): Map<Entity, EngineTransform> => {
+    const tops = new Map<Entity, EngineTransform>();
+    for (const [entity, transform] of engineScene.tops) {
+      if (!isEditorEntity(entity)) tops.set(entity, transform);
+    }
+    for (const [entity, transform] of context.engine.getEntitiesWith(context.Transform)) {
+      if (!transform.parent) tops.set(entity, transform);
+    }
+    return tops;
+  };
+  const forwardTops = (tops: Iterable<[Entity, EngineTransform]>) => {
+    for (const [entity, transform] of tops) {
+      enqueue(entity, async () => {
+        await ensureInstantiated(entity);
+        await forwardSet(entity, 'Transform', transform);
+      });
+    }
+  };
+  const showStage = (root: Entity | null) => {
+    if (root === stageRoot) return;
+    const tops = [...getTops()];
+    const before = new Set(tops.filter(top => isOutOfView(...top)).map(([entity]) => entity));
+    stageRoot = root;
+    const changed = tops.filter(top => isOutOfView(...top) !== before.has(top[0]));
+    // What comes into view first, so nothing is empty in between.
+    forwardTops(changed.filter(([entity]) => before.has(entity)));
+    forwardTops(changed.filter(([entity]) => !before.has(entity)));
+  };
+  /** After a reload, the engine has what the scene has, where the scene has it. */
+  const restoreStage = () => {
+    hasParkingSpot = false;
+    if (stageRoot !== null) forwardTops([...getTops()].filter(([entity]) => !isStaged(entity)));
+  };
+
   const forgetEntity = (entity: Entity) => {
     dropGltf(entity);
     instantiated.delete(entity);
@@ -791,6 +863,10 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     }
     if (disposed || serial !== scanSerial || !isStopped()) return;
     if (scanned) engineScene = scanned;
+    // What the scene's code made since is in view, whatever is on the stage.
+    if (stageRoot !== null) {
+      forwardTops([...getTops()].filter(([entity]) => !isEditorEntity(entity)));
+    }
     refreshCameraAttachments();
     applySceneLighting(true);
   };
@@ -941,6 +1017,18 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
 
       const isEntityTeardown =
         op === CrdtMessageType.DELETE_COMPONENT && component.componentName === NAME_COMPONENT;
+      if (isEntityTeardown && isStaged(entity)) {
+        // An undo brings it back with the same number, which the engine takes only once unless
+        // the scene is loaded again. So it stays there, with nothing on it, until its tab closes.
+        dropGltf(entity);
+        for (const engineName of EDITOR_ADDED_COMPONENTS) {
+          fire(`delete_component ${entity} ${engineName}`, 'delete_component', [
+            String(entity),
+            engineName,
+          ]);
+        }
+        return;
+      }
       if (isEntityTeardown) {
         forgetEntity(entity);
         deletedInEngine.set(entity, ++engineDeleteSerial);
@@ -1068,6 +1156,9 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       // predates, and `set_component` rejects JSON that lacks a repeated field ("missing
       // field"), so every live wearable edit was dropped until a reload.
       payload = { id: '', wearables: [], emotes: [], forceRender: [], ...(current ?? {}) };
+    } else if (engineName === 'Transform') {
+      payload = placeInView(entity, current as EngineTransform);
+      if (payload !== current) await ensureParkingSpot();
     }
     const setArgs = [String(entity), engineName, JSON.stringify(toEngineJson(payload))];
     if (engineName === 'GltfContainer') sentGltf.set(entity, setArgs);
@@ -1326,6 +1417,12 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       if (serial <= deletedUpTo) deletedInEngine.delete(entity);
     }
     const restore = new Set(missingFromBundle);
+    // Nothing on the stage is in the bundle.
+    for (const entity of [...instantiated]) {
+      if (!isStaged(entity)) continue;
+      instantiated.delete(entity);
+      if (context.Name.getOrNull(entity) != null) restore.add(entity);
+    }
     for (const [entity, serial] of awaitingReload) {
       if (serial > deletedUpTo) continue;
       awaitingReload.delete(entity);
@@ -1334,6 +1431,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     for (const [entity] of context.engine.getEntitiesWith(context.Name)) {
       if (!restore.has(entity) && !awaitingReload.has(entity)) instantiated.add(entity);
     }
+    restoreStage();
     for (const entity of restore) reinstantiateRestored(entity);
     reconcileEditorOverridesOnArm();
     for (const entity of gltfOverrides.keys()) forwardGltf(entity);
@@ -1359,6 +1457,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   };
 
   return {
+    showStage,
     disconnect: () => {
       disposed = true;
       if (armTimer !== null) clearTimeout(armTimer);

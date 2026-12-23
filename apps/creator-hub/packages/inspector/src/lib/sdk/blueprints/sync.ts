@@ -56,17 +56,24 @@ export function applySync(
   return { hasChanged, lostOverrides };
 }
 
-/** The blueprints that contain themselves, through others or not. */
-export function findLoops(blueprints: Blueprints): Set<string> {
-  const reaches = (from: string, to: string, seen = new Set<string>()): boolean =>
-    [...(blueprints.get(from)?.uses ?? [])].some(id => {
-      if (id === to) return true;
-      if (seen.has(id)) return false;
-      seen.add(id);
-      return reaches(id, to, seen);
-    });
-  return new Set([...blueprints.keys()].filter(id => reaches(id, id)));
+/** Whether `from` has a copy of `to` in it, through others or not. */
+export function contains(
+  blueprints: Blueprints,
+  from: string,
+  to: string,
+  seen = new Set<string>(),
+): boolean {
+  return [...(blueprints.get(from)?.uses ?? [])].some(id => {
+    if (id === to) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return contains(blueprints, id, to, seen);
+  });
 }
+
+/** The blueprints that contain themselves. */
+export const findLoops = (blueprints: Blueprints): Set<string> =>
+  new Set([...blueprints.keys()].filter(id => contains(blueprints, id, id)));
 
 /**
  * Brings the blueprints inside other blueprints up to date, from the innermost out. `refresh` can

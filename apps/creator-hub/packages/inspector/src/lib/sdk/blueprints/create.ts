@@ -150,7 +150,12 @@ export function readForBlueprint(
 export function buildBlueprint(
   engine: IEngine,
   { entities, group }: Selection,
-  { id, name, path }: Pick<Blueprint, 'id' | 'name' | 'path'>,
+  {
+    id,
+    name,
+    path,
+    nextPart = 0,
+  }: Pick<Blueprint, 'id' | 'name' | 'path'> & Partial<Pick<Blueprint, 'nextPart'>>,
 ) {
   const { engine: own } = createEngineContext();
   defineComponents(own, engine);
@@ -195,8 +200,13 @@ export function buildBlueprint(
   }
   const Nodes = own.getComponent(EditorComponentNames.Nodes) as EditorComponents['Nodes'];
   Nodes.createOrReplace(own.RootEntity, { value: nodes });
-  const nextPart = Math.max(TOP_PART, ...entities.keys()) + 1;
-  return saveBlueprint({ id, name, path, nextPart, engine: own });
+  return saveBlueprint({
+    id,
+    name,
+    path,
+    nextPart: Math.max(nextPart, TOP_PART + 1, ...[...entities.keys()].map(part => part + 1)),
+    engine: own,
+  });
 }
 
 const toPlace = ({ position, rotation, scale }: TransformType) => ({ position, rotation, scale });

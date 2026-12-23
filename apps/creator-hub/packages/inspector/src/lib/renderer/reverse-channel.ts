@@ -4,13 +4,14 @@ import { Quaternion, Vector3 } from '@dcl/ecs-math';
 
 import type { createOperations } from '../sdk/operations';
 import type { EditorComponents, SdkComponents } from '../sdk/components';
+import { isTop } from '../sdk/stage';
 import { getAncestors, getNodes, isAncestor, mapNodes } from '../sdk/nodes';
 import {
   snapPositionValue,
   snapRotationValue,
   snapScaleValue,
 } from '../babylon/decentraland/snap-manager';
-import type { PickTarget, RendererEvents } from './types';
+import type { PickTarget, RendererEvents, Stage } from './types';
 
 /**
  * The minimal surface the reverse-channel handler needs from a renderer's scene
@@ -78,6 +79,31 @@ export interface ReverseChannelOptions {
    * did nothing useful).
    */
   onPickUnauthored?: (entity: number) => void;
+}
+
+/**
+ * The handler of the scene, which gives way to one for the open blueprint while that is shown: its
+ * edits and its selection are its own.
+ */
+export function connectStagedReverseChannel(
+  scene: ReverseChannelTarget,
+  options: ReverseChannelOptions = {},
+): { disconnect: () => void; showStage: (stage: Stage | null) => void } {
+  let disconnect = connectReverseChannel(scene, options);
+  return {
+    disconnect: () => disconnect(),
+    showStage(stage) {
+      disconnect();
+      const target = stage && {
+        engine: stage.sdk.engine,
+        operations: stage.sdk.operations,
+        editorComponents: stage.sdk.components,
+        Transform: stage.sdk.components.Transform,
+        rendererEvents: scene.rendererEvents,
+      };
+      disconnect = connectReverseChannel(target ?? scene, options);
+    },
+  };
 }
 
 export function connectReverseChannel(
@@ -175,6 +201,23 @@ export function connectReverseChannel(
     void operations.dispatch();
   }
 
+  /** The local rotation after a turn about axes of the world, whatever the parents' own turn. */
+  function rotateInWorld({ parent, rotation }: TransformType, delta: Quaternion): Quaternion {
+    let above = Quaternion.Identity();
+    const seen = new Set<Entity>();
+    for (let at = parent; at && !seen.has(at); ) {
+      seen.add(at);
+      const transform: TransformType | null = context.Transform.getOrNull(at);
+      if (!transform) break;
+      above = Quaternion.multiply(transform.rotation, above);
+      at = transform.parent;
+    }
+    const { x, y, z, w } = above;
+    const inverse = Quaternion.create(-x, -y, -z, w);
+    const local = Quaternion.multiply(Quaternion.multiply(inverse, delta), above);
+    return Quaternion.multiply(local, rotation);
+  }
+
   // Merge a renderer's gizmo commit onto an entity's current Transform. Position
   // is always ABSOLUTE (the anchor is known up front). Rotation + scale depend on
   // `gizmoDeltas`:
@@ -186,6 +229,7 @@ export function connectReverseChannel(
   // Values are snapped AUTHORITATIVELY here when the editor's snap is enabled —
   // the renderer only quantizes its feedback; the merge quantizes where it lands.
   function mergeTransform(
+    entity: Entity,
     current: TransformType,
     t: {
       position?: { x: number; y: number; z: number };
@@ -193,12 +237,13 @@ export function connectReverseChannel(
       scale?: { x: number; y: number; z: number };
     },
   ): TransformType {
-    const position = t.position ? snapPositionValue(t.position) : undefined;
-    const rotation = t.rotation
-      ? snapRotationValue(
-          gizmoDeltas ? Quaternion.multiply(t.rotation, current.rotation) : t.rotation,
-        )
-      : undefined;
+    // Where the top of an open blueprint stands is each copy's own.
+    const isPlaced = !isTop(engine, entity);
+    const position = isPlaced && t.position ? snapPositionValue(t.position) : undefined;
+    const rotation =
+      isPlaced && t.rotation
+        ? snapRotationValue(gizmoDeltas ? rotateInWorld(current, t.rotation) : t.rotation)
+        : undefined;
     // Scale: clamp away from 0 first (so a zeroed entity is recoverable). In delta
     // mode multiply onto the current scale; in absolute mode use the value as-is.
     // Snap, then clamp again (snapping can round a small result back to 0).
@@ -237,7 +282,7 @@ export function connectReverseChannel(
       const current = context.Transform.getOrNull(t.entity);
       if (!current) continue;
       pendingCommit = true;
-      const m = mergeTransform(current, t);
+      const m = mergeTransform(t.entity, current, t);
       operations.updateValue(context.Transform, t.entity, m);
       merged.push(toPreview(t.entity, m));
     }
@@ -255,7 +300,7 @@ export function connectReverseChannel(
     for (const t of transforms) {
       const current = context.Transform.getOrNull(t.entity);
       if (!current) continue;
-      merged.push(toPreview(t.entity, mergeTransform(current, t)));
+      merged.push(toPreview(t.entity, mergeTransform(t.entity, current, t)));
     }
     emitPreview(merged);
   }

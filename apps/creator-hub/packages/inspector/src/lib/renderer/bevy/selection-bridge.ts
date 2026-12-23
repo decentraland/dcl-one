@@ -95,6 +95,8 @@ export function createSelectionBridge(options: SelectionBridgeOptions): () => vo
       // for a locked entity but still highlights it.
       highlight.push(e as number);
       if (Lock.getOrNull(e)?.value) continue;
+      // Only the size of an open blueprint's top is part of it: see lib/sdk/stage.ts.
+      if (e === context.stage?.top && selection.gizmo !== GizmoType.SCALE) continue;
       if (gizmo === undefined) gizmo = selection.gizmo;
       selected.push(e);
     }

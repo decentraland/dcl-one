@@ -629,6 +629,9 @@ export class BevyRenderer implements IRenderer {
     return names.map(name => ({ name }));
   }
 
+  /** Set when it is mounted, as it needs the bridges to the engine. */
+  showStage?: IRenderer['showStage'];
+
   setGridVisible(visible: boolean): void {
     this.#gridVisible = visible;
   }

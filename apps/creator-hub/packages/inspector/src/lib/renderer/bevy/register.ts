@@ -12,8 +12,9 @@ import {
   resetEntityIdFloor,
   parseMaxLiveEntityId,
 } from '../../sdk/entity-id-floor';
+import { isStaged } from '../../sdk/stage';
 import { snapManager } from '../../babylon/decentraland/snap-manager';
-import { connectReverseChannel } from '../reverse-channel';
+import { connectStagedReverseChannel } from '../reverse-channel';
 import { registerRenderer } from '../plugin';
 import { isTransformInputArmed } from '../../logic/transform-input';
 import { consoleCommand } from './console';
@@ -148,7 +149,7 @@ export function registerBevyRenderer(): void {
       let lastUnauthoredToast = 0;
       // Throttle runtime-error toasts (#1448): a per-tick throw shouldn't spam.
       let lastSceneErrorToast = 0;
-      const disconnect = connectReverseChannel(
+      const reverseChannel = connectStagedReverseChannel(
         {
           engine: bevy.context.engine,
           operations: bevy.context.operations,
@@ -204,7 +205,7 @@ export function registerBevyRenderer(): void {
       } catch (error) {
         // Undo the pre-boot setup (canvas hidden, reverse channel, BevyRenderer)
         // so a boot failure doesn't leave the viewport blank with live listeners.
-        disconnect();
+        reverseChannel.disconnect();
         bevy.dispose();
         canvas.style.display = previousDisplay;
         throw error;
@@ -308,6 +309,7 @@ export function registerBevyRenderer(): void {
           hideCameraAttachments: isEditingWithFreeCamera,
           requestReload: reason => buildReload.requestReload(reason),
         });
+        forwardBridge.showStage(bevy.context.stage?.root ?? null);
 
         // Live gizmo preview: a drag emits `previewTransforms` every frame (merged
         // by the reverse-channel, not written to the CRDT). Push each straight to
@@ -627,7 +629,7 @@ export function registerBevyRenderer(): void {
           loadBurstOver = true;
         }
         lastEcsChangeAt = now;
-        if (component?.componentName !== scriptComponentName) return;
+        if (component?.componentName !== scriptComponentName || isStaged(entity)) return;
         const previous = seenScripts.get(entity);
         const current = value === undefined ? undefined : JSON.stringify(value);
         if (current === undefined) seenScripts.delete(entity);
@@ -754,7 +756,8 @@ export function registerBevyRenderer(): void {
       // The spawn markers show only while the scene is stopped, and not while a Play
       // waits for a reload to finish: a hot reload while playing stops the scene and
       // asks to play again at once, so the markers stay hidden through it.
-      const spawnMarkersShown = () => sceneRunBridge.isStopped() && !bevy.hasPendingRun();
+      const spawnMarkersShown = () =>
+        sceneRunBridge.isStopped() && !bevy.hasPendingRun() && !bevy.context.stage;
       // The spawn point's move-handle goes with them: a paused scene keeps a spawn
       // point selected, and its handle would float where no marker is drawn.
       let spawnGizmoPosition: { x: number; y: number; z: number } | null = null;
@@ -797,6 +800,12 @@ export function registerBevyRenderer(): void {
           spawnAreas.refresh();
           showSpawnGizmo();
         });
+      bevy.showStage = stage => {
+        reverseChannel.showStage(stage);
+        bevy.context.stage = stage;
+        forwardBridge?.showStage(stage?.root ?? null);
+        syncSpawnMarkers();
+      };
       const offSpawnMarkersStopped = sceneRunBridge.onStoppedChange(syncSpawnMarkers);
       const offSpawnMarkersPendingRun = bevy.onPendingRunChange(syncSpawnMarkers);
 
@@ -867,7 +876,7 @@ export function registerBevyRenderer(): void {
           // scene) isn't held above this scene's ids (#1468).
           resetEntityIdFloor();
           forwardBridge?.disconnect();
-          disconnect();
+          reverseChannel.disconnect();
           engine.dispose();
           bevy.dispose();
           canvas.style.display = previousDisplay;

@@ -32,7 +32,8 @@ export interface Dispatch {
   dirty?: boolean;
 }
 
-export function createOperations(engine: IEngine) {
+/** `isDocument`: the engine holds something else than the scene, which its edits don't change. */
+export function createOperations(engine: IEngine, { isDocument = false } = {}) {
   return {
     removeEntity: removeEntity(engine),
     updateValue: updateValue(engine),
@@ -53,10 +54,12 @@ export function createOperations(engine: IEngine) {
     duplicateEntities: duplicateEntities(engine),
     createCustomAsset: createCustomAsset(engine),
     dispatch: async ({ dirty = true }: Dispatch = {}) => {
-      store.dispatch(updateCanSave({ dirty }));
-      // With autosave off (Babylon) no write follows the edit, so the host shows no "Saving...".
-      if (dirty && selectInspectorPreferences(store.getState())?.autosaveEnabled !== false) {
-        notifySceneEdited();
+      if (!isDocument) {
+        store.dispatch(updateCanSave({ dirty }));
+        // With autosave off (Babylon) no write follows the edit, so the host shows no "Saving...".
+        if (dirty && selectInspectorPreferences(store.getState())?.autosaveEnabled !== false) {
+          notifySceneEdited();
+        }
       }
       notifyBeforeDispatch(engine);
       await engine.update(1);

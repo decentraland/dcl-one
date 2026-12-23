@@ -100,8 +100,9 @@ function reparentEntity(entity: EcsEntity) {
     if (entity.parent && (entity.parent as EcsEntity).entityId === parentEntityId) return;
     if (!parentEntityId) {
       // parent with the scene root
-      entity.parent = context.rootNode;
+      context.putAtTop(entity);
     } else {
+      entity.setEnabled(true);
       // parent with other entity
       const parentEntity = context.getEntityOrNull(parentEntityId);
       if (parentEntity) {

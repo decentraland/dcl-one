@@ -1,6 +1,7 @@
 import type { Entity } from '@dcl/ecs';
 import type { Vector3, Quaternion } from '@dcl/ecs-math';
 
+import type { SdkContextValue } from '../sdk/context';
 import type { SelectionMode } from '../sdk/operations/update-selected-entities';
 import type { GizmoType } from '../utils/gizmo';
 
@@ -612,6 +613,15 @@ export type ToolInstanceSet = {
   instances: ReadonlyMap<number, ToolTransform>;
 };
 
+/** An open blueprint, whose engine gets what the creator does in the viewport while it is shown. */
+export type Stage = {
+  /** The entity that all the others are under. */
+  root: Entity;
+  /** The top of the blueprint, whose place is not part of it. */
+  top: Entity;
+  sdk: Pick<SdkContextValue, 'engine' | 'operations' | 'components'>;
+};
+
 // ---------------------------------------------------------------------------
 // The core interface every renderer implements.
 // ---------------------------------------------------------------------------
@@ -693,6 +703,12 @@ export interface IRenderer {
    * breaking change.
    */
   getEntityAnimations(entity: Entity): Promise<RendererAnimation[]>;
+
+  /**
+   * Shows an open blueprint and nothing else, or the scene for null. What is on the stage and not
+   * shown stays out of view. See `lib/sdk/stage.ts`.
+   */
+  showStage?(stage: Stage | null): void;
 
   /** Toggle the editor ground grid. */
   setGridVisible(visible: boolean): void;
