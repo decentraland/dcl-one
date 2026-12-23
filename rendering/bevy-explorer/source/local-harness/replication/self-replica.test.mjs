@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_SCENARIOS, PROFILES, SCENARIOS, nominal, parseArgs, runCell } from './self-replica.mjs'
+import { DEFAULT_SCENARIOS, PROFILES, SCENARIOS, answerLaunchGate, nominal, parseArgs, runCell } from './self-replica.mjs'
 
 const SCRIPT = fileURLToPath(new URL('./self-replica.mjs', import.meta.url))
 const SPEC = JSON.parse(fs.readFileSync(new URL('./cases.json', import.meta.url), 'utf8'))
@@ -112,6 +112,38 @@ async function commandsOf(t, profile, scenario) {
   t.mock.restoreAll()
   return sent
 }
+
+/** What the recorder sends a page whose launch gate shows `rows`; `null`, no gate and the engine up. */
+async function gateAnswers(rows, ...args) {
+  const sent = []
+  const driver = {
+    ready: () => (rows ? new Promise(() => {}) : Promise.resolve()),
+    console: async (line, { startScreen }) => {
+      assert.equal(startScreen, true, 'the engine is not up behind the gate')
+      const [command, selector] = [line.split(' ')[0], JSON.parse(line.slice(line.indexOf(' ')))]
+      if (command !== '/hud_read') sent.push(`${command} ${selector.name}`)
+      if (command === '/hud_read' && !rows) return '{"found":false}'
+      const text = `This link carries parameters: ${(rows ?? []).map(([name, value]) => `${name} = ${value} Whoever runs it decides.`).join(' ')} Unless`
+      return JSON.stringify({ found: true, role: 'alertdialog', text })
+    }
+  }
+  await answerLaunchGate(driver, parseArgs(args))
+  return sent
+}
+
+test('the launch gate is answered for the values of --pulse and --cert and no other', async () => {
+  const flags = ['--pulse', '127.0.0.1:7743', '--cert', 'ab12']
+  const [server, cert] = [['pulseServer', '127.0.0.1:7743'], ['pulseCertificateHash', 'ab12']]
+  const through = ['/hud_wait Advanced', '/hud_click Advanced', '/hud_wait Continue anyway', '/hud_click Continue anyway']
+  assert.deepEqual(await gateAnswers([server, cert], ...flags), through)
+  assert.deepEqual(await gateAnswers([cert], ...flags), through)
+  // a value the page trusts, and a run without the options
+  assert.deepEqual(await gateAnswers(null, ...flags), [])
+  assert.deepEqual(await gateAnswers([server]), [])
+  await assert.rejects(gateAnswers([server, cert, ['baseDomain', 'example.com']], ...flags), /refused.*baseDomain = example\.com/)
+  await assert.rejects(gateAnswers([['pulseServer', 'example.com:1']], ...flags), /refused.*pulseServer = example\.com:1/)
+  await assert.rejects(gateAnswers([], ...flags), /refused/)
+})
 
 test('the replica is served at the tier of its case', async (t) => {
   for (const [profile, tier] of [['clean', 'near'], ['clean-mid', 'mid'], ['j30-up-far', 'far']]) {

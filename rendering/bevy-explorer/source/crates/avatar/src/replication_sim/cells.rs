@@ -776,12 +776,7 @@ fn print_cell(
     runs: &[(u64, Frames)],
 ) -> (Metrics, String) {
     let m = measure_cell(dump_as, scenario, net, runs, || {
-        let receiver = CurrentReceiver::new(SOURCE_WALLET).with_edges(edges);
-        if scenario.clips_over_pulse {
-            receiver.with_pulse_clips()
-        } else {
-            receiver
-        }
+        CurrentReceiver::of(SOURCE_WALLET, scenario).with_edges(edges)
     });
     let bar = &bar(net, edges);
     let mut missed = misses(&m, bar, 0.0);

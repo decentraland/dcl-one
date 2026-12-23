@@ -54,7 +54,7 @@ MODEL_CONFORMANCE = 'services/catalyst/comms/src/pulse/server/tests/model_confor
 # The movement scene's sources whose constants the avatar crate's tests hold the replication rig to
 # (crates/avatar/src/replication_sim/source.rs).
 RIG_SCENE_READS = tuple('rendering/bevy-explorer/source/movement-scene/src/' + name
-                        for name in ('animation-parameters.ts', 'character-animator.ts', 'settings.ts'))
+                        for name in ('animation-parameters.ts', 'character-animator.ts', 'constants.ts', 'settings.ts'))
 INPUTS = ('rendering/bevy-explorer/source', PATCHES + '/bevy', 'rendering/bevy-explorer/vendor', 'library/vendor/rusty_enet', 'library/vendor/basisu', 'library/dcl-satellite-tiles', 'tooling/dev-regressions*', 'library/protocol/proto', 'apps/bevy-explorer',
           SCENE_RUNTIME, *SCENE_RUNTIME_INPUTS,
           _artifact.COMMERCE_WIRE, _artifact.TRUSTED_REALM_CASES, MODEL_CONFORMANCE, 'infra/gateway', *GATEWAY_HUD_INPUTS, *TOOLS_INPUTS,

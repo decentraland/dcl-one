@@ -39,7 +39,7 @@ use super::{
     source::{Scenario, SOURCE_FRAME},
     Net,
 };
-use crate::self_replica::record::{playback_json, round, FORMAT};
+use crate::self_replica::record::{playback_json, round, yaw_degrees, FORMAT};
 
 /// The directory a cell's runs are written to, from `REPLICATION_SIM_DUMP`; `None` when unset.
 pub(super) fn dir() -> Option<PathBuf> {
@@ -75,10 +75,7 @@ fn vec3(v: bevy::math::Vec3) -> Value {
 }
 
 fn degrees(radians: f32) -> Value {
-    round(
-        ((radians.to_degrees() + 180.0).rem_euclid(360.0) - 180.0) as f64,
-        3,
-    )
+    round(yaw_degrees(radians) as f64, 3)
 }
 
 fn side(pos: bevy::math::Vec3, yaw: f32) -> Value {
@@ -275,7 +272,7 @@ mod tests {
             net,
             *frames,
             *seed,
-            &mut CurrentReceiver::new(SOURCE_WALLET),
+            &mut CurrentReceiver::of(SOURCE_WALLET, scenario),
         );
         let m = measure_from(&recording, scenario.warm_up);
         let lines = lines("jog_n1_x2", scenario, net, *frames, *seed, &recording, &m);

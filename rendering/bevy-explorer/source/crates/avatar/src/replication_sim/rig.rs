@@ -331,7 +331,7 @@ mod tests {
             &Net::CLEAN,
             Frames::at(60.0),
             1,
-            &mut CurrentReceiver::new(SOURCE_WALLET),
+            &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
         );
         let mut sent: Vec<f64> = recording
             .observer
@@ -389,7 +389,7 @@ mod tests {
                 &Net::CLEAN,
                 Frames::at(60.0),
                 seed,
-                &mut CurrentReceiver::new(SOURCE_WALLET),
+                &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
             );
             assert_eq!(probes.stops_lost, 1, "seed {seed}");
             // the last frame the observer is off the stop

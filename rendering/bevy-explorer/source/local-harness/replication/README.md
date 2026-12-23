@@ -249,9 +249,11 @@ The spec run plays the cases of `cases.json` as the live tools play them: each h
 the case, its key script (`s62`, `j4p`) expanded step by step as the live drivers press the keys,
 its length and its tier, at 60 observer frames a second. The keys move the source at the movement
 scene's walk, jog and sprint with the camera facing north, `Space` jumps, jumps again in the air and
-opens the glider, and a `move_to` moves the source at one velocity; it starts at 20 m/s², and turning and
-stopping in the frame the keys change, as the live clients' players move; the cells' scenarios
-keep turning and slowing at 20 m/s². The source plays under the movement scene, its clips on
+opens the glider, and a `move_to` moves the source at one velocity. On the ground each axis moves on
+its own, as in the movement scene (`horizontal.ts`): a held one speeds up at 20 m/s², 25 once keys
+have been held a while, and keeps its speed when its key flips sign; a released one stops at once.
+So a reversal takes one frame, and a turn from one axis to the other starts from rest. The cells'
+scenarios keep turning and slowing at 20 m/s². The source plays under the movement scene, its clips on
 Pulse as the live clients send them: the scene's locomotion clip and its speed follow the scene's
 movement blend, which falls for a third of a second and more after a stop, so a stop lost on the
 way to the observer shows at the next delta, as on the live rig, not after a second of silence.
@@ -328,7 +330,8 @@ the sender or the playback. The recorder below opens the page with `?preview`.
    `decentraland.zone`, parcel 20,40: open, flat ground) and plays every cell, 4 conditions × 6
    scenarios. `--pulse` and `--cert` name the Pulse server the page connects to and its
    self-signed certificate's SHA-256 (`pulseServer`, `pulseCertificateHash`), as the live
-   sessions do. A cell under a case of `cases.json` (`clean` among the four) runs only when
+   sessions do. The page asks before it takes either from a link; the recorder answers that gate
+   for these two values and stops at any other. A cell under a case of `cases.json` (`clean` among the four) runs only when
    `/self_replica start` replies `overPulse: true`: the client's Pulse connection carries the
    scene animation, as the live clients' does, so the clip and its speed go in its Pulse inputs
    and a stop lost on the way to the ghost shows at the next delta. Without it the clips go in
