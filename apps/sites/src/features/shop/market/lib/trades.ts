@@ -8,6 +8,7 @@ import { encodeFunctionData, recoverTypedDataAddress, type Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isShopApiError } from "@shop/api/client";
+import { sameAddress } from "@shop/model/address";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import {
   COLLECTION_V2_ABI,
@@ -771,6 +772,8 @@ export async function acceptTrade(opts: {
   /** The buyer the purchase is bound to: the trade names it, and a wallet on another account sends nothing. */
   buyer?: string;
 }): Promise<string> {
+  // A bid is held to its row by its own caller (`purchase/bids`); a listing is sent only as a plain sale.
+  if (opts.trade.type !== "bid" && !plainListing(opts.trade)) throw new ListingMismatchError();
   const caller = opts.buyer?.toLowerCase() ?? (await walletAccount(opts.provider));
   const marketplace = tradeMarketplace(opts.trade);
   const hash = await sendCall(opts.provider, { review: opts.review,
@@ -808,9 +811,55 @@ export async function relayAcceptTrade(opts: { provider: Eip1193Provider; review
   return waitForReceipt(trade.chainId, hash, "The trade", opts.wait);
 }
 
-export function tradePrice(trade: Pick<TradeCreation, "received" | "sent" | "type">): { kind: "mana"; wei: bigint } | { kind: "usdPegged"; usdWei: bigint } | null {
-  const leg = trade.type === "bid" ? trade.sent[0] : trade.received[0];
-  if (!leg || !("amount" in leg)) return null;
+type PriceLeg = Extract<TradeAsset, { amount: string }>;
+type SoldLeg = Exclude<TradeAsset, { amount: string }>;
+
+/** The leg when it is a price the Shop reads: MANA of the trade's network, or USD paid in it, with nothing attached. */
+function manaLeg(leg: TradeAsset | undefined, chainId: ChainId): PriceLeg | null {
+  if (!leg || (leg.assetType !== TRADE_ASSET.ERC20 && leg.assetType !== TRADE_ASSET.USD_PEGGED_MANA) || !leg.amount || !/^(0x)?$/i.test(leg.extra ?? "")) return null;
+  let mana: string;
+  try {
+    mana = manaToken(chainId).address;
+  } catch {
+    return null;
+  }
+  return sameAddress(leg.contractAddress, mana) ? leg : null;
+}
+
+/** Whether two decimal ids are the same number. */
+function sameId(a: string, b: string): boolean {
+  try {
+    return BigInt(a) === BigInt(b);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A listing as the Shop shows and buys it: the seller gives one token or item and receives one price, in the MANA of the
+ * trade's network or in USD paid in that MANA. `token`: the one its page shows, which it has to sell. Null for a bid and for
+ * a trade of any other shape: the marketplace takes whatever the trade says, so such a one is neither priced nor sent.
+ */
+export function plainListing(trade: Pick<TradeCreation, "type" | "chainId" | "sent" | "received">, token?: { contractAddress: string; tokenId: string }): { sold: SoldLeg; price: PriceLeg } | null {
+  if (trade.type === "bid" || trade.sent?.length !== 1 || trade.received?.length !== 1) return null;
+  const sold = trade.sent[0]!;
+  const price = manaLeg(trade.received[0], trade.chainId);
+  if (!price || (sold.assetType !== TRADE_ASSET.ERC721 && sold.assetType !== TRADE_ASSET.COLLECTION_ITEM)) return null;
+  if (token && (sold.assetType !== TRADE_ASSET.ERC721 || !sameAddress(sold.contractAddress, token.contractAddress) || !sameId(sold.tokenId, token.tokenId))) return null;
+  return { sold, price };
+}
+
+/** The listing to buy isn't a plain sale of the item shown, for MANA. Nothing was asked of the wallet. */
+export class ListingMismatchError extends Error {
+  override name = "ListingMismatchError";
+  constructor() {
+    super("This listing isn't a plain sale of this item for MANA, so nothing was sent. Refresh the page and review it again.");
+  }
+}
+
+export function tradePrice(trade: Pick<TradeCreation, "received" | "sent" | "type" | "chainId">): { kind: "mana"; wei: bigint } | { kind: "usdPegged"; usdWei: bigint } | null {
+  const leg = trade.type === "bid" ? (trade.sent.length === 1 ? manaLeg(trade.sent[0], trade.chainId) : null) : (plainListing(trade)?.price ?? null);
+  if (!leg) return null;
   if (leg.assetType === TRADE_ASSET.USD_PEGGED_MANA) return { kind: "usdPegged", usdWei: BigInt(leg.amount) };
   return { kind: "mana", wei: BigInt(leg.amount) };
 }
