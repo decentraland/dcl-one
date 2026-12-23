@@ -38,8 +38,8 @@ pub struct Tail {
 }
 
 /// The path blocked for `ms`, then open again. What is sent meanwhile, and what is on its way and
-/// would arrive meanwhile, waits and crosses together when the stall ends. Nothing is lost, unlike
-/// under [`super::Fault::Stall`].
+/// would arrive meanwhile, waits and crosses together when the stall ends, unless another stall
+/// catches it again. Nothing is lost, unlike under [`super::Fault::Stall`].
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stall {
@@ -57,6 +57,11 @@ pub struct Stall {
 
 /// The shortest time between two stalls placed with a spread.
 pub const STALL_MIN_GAP_MS: f64 = 100.0;
+
+/// How many times a stall or a hold may catch one packet on its way. Between stalls closer
+/// together than its delay a packet might never cross: caught this often, it arrives as the last
+/// of them ends.
+const MAX_CATCHES: usize = 8;
 
 /// How far a [`Jitter::Nr`] draw may fall from the mean, in standard deviations.
 const TRUNCATION: f64 = 3.0;
@@ -185,8 +190,10 @@ struct Waiting<T> {
     index: u64,
     /// The profile it was sent under, as [`Path::begun`] counted it.
     begun: u64,
-    /// When it left the bottleneck, and the delay it drew.
-    left_ms: f64,
+    /// When it set out: as it left the bottleneck, or as the last stall or hold that caught it
+    /// ended.
+    from_ms: f64,
+    /// The delay it drew.
     delay_ms: f64,
     /// Of the packets sent under its profile, it overtakes none and none in order overtakes it.
     ordered: bool,
@@ -331,10 +338,7 @@ impl<T: Clone> Path<T> {
             left_ms = start + usize_f64(bytes + HEADER_BYTES) * 8.0 / rate;
             self.free_ms = left_ms;
         }
-        let blocked = self
-            .blocked_until(left_ms)
-            .or_else(|| self.blocked_until(left_ms + delay_ms));
-        let alone_ms = blocked.unwrap_or(left_ms) + delay_ms;
+        let (from_ms, alone_ms) = self.cross(left_ms, delay_ms, true);
         // What is reordered is overtaken: those behind it do not wait for it.
         let ordered = self.profile.jitter != Jitter::Uniform && !reordered;
         let mut due_ms = alone_ms;
@@ -345,7 +349,7 @@ impl<T: Clone> Path<T> {
         self.waiting.push(Waiting {
             index: self.next_index,
             begun: self.begun,
-            left_ms,
+            from_ms,
             delay_ms,
             ordered,
             alone_ms,
@@ -364,12 +368,16 @@ impl<T: Clone> Path<T> {
         // `waiting` is in the order sent, so the packets of one profile are together
         let mut floor_ms = f64::NEG_INFINITY;
         let mut begun = None;
-        for packet in &mut self.waiting {
+        let mut waiting = std::mem::take(&mut self.waiting);
+        for packet in &mut waiting {
             if begun.replace(packet.begun) != Some(packet.begun) {
                 floor_ms = f64::NEG_INFINITY;
             }
-            if window.contains(&packet.left_ms) || window.contains(&packet.alone_ms) {
-                packet.alone_ms = to_ms + packet.delay_ms;
+            if window.contains(&packet.from_ms) || window.contains(&packet.alone_ms) {
+                // the stalls are those of the profile in force, not of an earlier packet's
+                let stalls = packet.begun == self.begun;
+                (packet.from_ms, packet.alone_ms) =
+                    self.cross(packet.from_ms, packet.delay_ms, stalls);
                 packet.due_ms = packet.alone_ms;
             }
             if packet.ordered {
@@ -377,6 +385,7 @@ impl<T: Clone> Path<T> {
                 floor_ms = packet.due_ms;
             }
         }
+        self.waiting = waiting;
         if begun == Some(self.begun) {
             self.floor_ms = self.floor_ms.max(floor_ms);
         }
@@ -436,13 +445,41 @@ impl<T: Clone> Path<T> {
         self.losing
     }
 
+    /// When a packet ready at `ready_ms` sets out for the last time, and when it arrives. It
+    /// sets out while the path is open, and again after each stall or hold it would arrive in.
+    /// `stalls` is whether the profile's stalls apply to it, besides the holds.
+    fn cross(&mut self, ready_ms: f64, delay_ms: f64, stalls: bool) -> (f64, f64) {
+        let mut from_ms = self.open_from(ready_ms, stalls);
+        for _ in 0..MAX_CATCHES {
+            let arrives_ms = from_ms + delay_ms;
+            let open_ms = self.open_from(arrives_ms, stalls);
+            if open_ms <= arrives_ms {
+                return (from_ms, arrives_ms);
+            }
+            from_ms = open_ms;
+        }
+        (from_ms, from_ms)
+    }
+
+    /// The first moment from `at_ms` on when nothing blocks the path.
+    fn open_from(&mut self, mut at_ms: f64, stalls: bool) -> f64 {
+        while let Some(end_ms) = self.blocked_until(at_ms, stalls) {
+            at_ms = end_ms;
+        }
+        at_ms
+    }
+
     /// The end of the stall or hold that blocks the path at `at_ms`, if one does.
-    fn blocked_until(&mut self, at_ms: f64) -> Option<f64> {
-        if let Some(stall) = self.profile.stall {
+    fn blocked_until(&mut self, at_ms: f64, stalls: bool) -> Option<f64> {
+        if let Some(stall) = self.profile.stall.filter(|_| stalls) {
             self.place_stalls(stall, at_ms);
         }
         // the stalls are in order and apart, so only the last one begun can still last
-        let stall = self.stalls.iter().rev().find(|(start, _)| *start <= at_ms);
+        let stall = self
+            .stalls
+            .iter()
+            .rev()
+            .find(|(start, _)| stalls && *start <= at_ms);
         stall
             .into_iter()
             .chain(&self.holds)
@@ -753,6 +790,100 @@ mod tests {
                 vec![(590.0, 1), (590.0, 2), (590.0, 3), (591.0, 4)],
                 "{jitter:?}"
             );
+        }
+    }
+
+    #[test]
+    fn what_one_block_releases_waits_for_the_next() {
+        for jitter in [Jitter::Uniform, Jitter::Fifo, Jitter::Nr] {
+            let profile = LinkProfile {
+                delay_ms: 250.0,
+                jitter,
+                ..LinkProfile::default()
+            };
+            let stalled = LinkProfile {
+                stall: Some(Stall {
+                    ms: 900.0,
+                    at_ms: Some(600.0),
+                    every_ms: None,
+                    spread_ms: 0.0,
+                }),
+                ..profile
+            };
+            // sent after both holds are known
+            let mut path = Path::new(1);
+            path.begin(0.0, profile);
+            path.hold(0.0, 500.0);
+            path.hold(600.0, 1500.0);
+            path.send(100.0, BYTES, 0);
+            path.send(1000.0, BYTES, 1);
+            assert_eq!(
+                path.arrived(5000.0),
+                vec![(1750.0, 0), (1750.0, 1)],
+                "{jitter:?}"
+            );
+            // on its way when a hold comes ahead of another hold, and ahead of a stall
+            for (profile, later_hold) in [(profile, true), (stalled, false)] {
+                let mut path = Path::new(1);
+                path.begin(0.0, profile);
+                path.send(0.0, BYTES, 0);
+                if later_hold {
+                    path.hold(600.0, 1500.0);
+                }
+                path.hold(200.0, 500.0);
+                assert_eq!(path.arrived(5000.0), vec![(1750.0, 0)], "{jitter:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_arrives_in_a_repeating_stall_whatever_the_delay() {
+        // the path is open for 100 ms at a time: some of these delays fit, others never do
+        for delay_ms in [50.0, 99.0, 150.0, 450.0, 650.0] {
+            let profile = LinkProfile {
+                delay_ms,
+                stall: Some(Stall {
+                    ms: 500.0,
+                    at_ms: Some(0.0),
+                    every_ms: Some(600.0),
+                    spread_ms: 0.0,
+                }),
+                ..LinkProfile::default()
+            };
+            let (lost, arrived) = stream(profile, 1, 300, 10.0);
+            assert!(lost.is_empty());
+            assert_eq!(arrived.len(), 300, "delay {delay_ms}");
+            for (at_ms, index) in arrived {
+                assert!(
+                    at_ms % 600.0 >= 500.0,
+                    "packet {index} of delay {delay_ms} arrived at {at_ms}, in a stall"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_hold_does_not_cut_a_long_one() {
+        for jitter in [Jitter::Uniform, Jitter::Fifo, Jitter::Nr] {
+            let mut path = Path::new(1);
+            path.begin(
+                0.0,
+                LinkProfile {
+                    delay_ms: 10.0,
+                    jitter,
+                    rate_kbps: Some(64.0),
+                    queue_ms: Some(100.0),
+                    ..LinkProfile::default()
+                },
+            );
+            path.hold(0.0, 1000.0);
+            // it leaves the bottleneck at 25 ms, inside both
+            path.send(0.0, BYTES, 0);
+            path.hold(5.0, 100.0);
+            assert_eq!(path.next_ms(), Some(1010.0), "{jitter:?}");
+            // one that covers the end of the long one keeps it longer
+            path.hold(900.0, 1200.0);
+            assert_eq!(path.arrived(5000.0), vec![(1210.0, 0)], "{jitter:?}");
         }
     }
 
