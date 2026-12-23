@@ -3013,8 +3013,10 @@ mod tests {
         let graph = AnimationGraphHandle(graphs.add(AnimationGraph::new()));
         let player = AnimationPlayer::default();
         let mut nodes = HashMap::new();
-        let old = Handle::<AnimationClip>::weak_from_u128(1);
-        let new = Handle::<AnimationClip>::weak_from_u128(2);
+        let old: Handle<AnimationClip> =
+            bevy::asset::weak_handle!("6f0d5a0e-0f0b-4c57-9a55-3b1f3c1d0001");
+        let new: Handle<AnimationClip> =
+            bevy::asset::weak_handle!("6f0d5a0e-0f0b-4c57-9a55-3b1f3c1d0002");
         let ix = clip_node(
             &mut nodes,
             "urn:draft",
