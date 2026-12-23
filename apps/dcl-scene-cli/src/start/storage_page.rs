@@ -13,10 +13,7 @@
 
 use super::chrome::esc;
 use super::deploy_page::{deploy_document, form_token, post_gate, remote_notice, reply};
-use super::{
-    AppState, TOKEN_HINT, bearer_ok, browser_marked, cross_origin_refusal, forwarded_prefix,
-    remote_peer,
-};
+use super::{AppState, TOKEN_HINT, bearer_ok, cross_origin_refusal, forwarded_prefix, remote_peer};
 use crate::scene::Project;
 use crate::storage::{self, Activity, Db, Entry, EnvSource, Scope, Store, Target};
 use crate::storage_remote::{self as remote, Outgoing, Reply, SceneMetadata, Signer};
@@ -183,12 +180,13 @@ fn open_ctx(st: &AppState) -> Result<Ctx, Box<Response>> {
 }
 
 /// The write gate the editing routes share, with no remote escape: storage
-/// is the developer's data, and a service target signs as their wallet. A
-/// browser's request (`Sec-Fetch-Site` or `Origin`) must also hold the run's
-/// token: the embedded player makes a scene same-origin with these routes,
-/// and the origin gate alone would let it wipe the store. The host isolate
-/// and the `storage` CLI send neither header and keep writing as the local
-/// processes the loopback gate trusts.
+/// is the developer's data, and a service target signs as their wallet.
+/// Every caller must also hold the run's token: the embedded player makes a
+/// scene same-origin with these routes, and a request without a browser's
+/// headers is not thereby this user's own program — a port forward, a scene
+/// in a native client and another account on this machine send such
+/// requests too. The host isolate and the `storage` CLI send the token
+/// ([`crate::preview_token`]).
 fn gate(st: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Option<Response> {
     if remote_peer(false, peer, headers) {
         return Some(message(
@@ -199,8 +197,7 @@ fn gate(st: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Option<Response
     if let Some(why) = cross_origin_refusal(headers) {
         return Some(message(StatusCode::FORBIDDEN, why));
     }
-    (browser_marked(headers) && !bearer_ok(st, headers))
-        .then(|| message(StatusCode::UNAUTHORIZED, TOKEN_HINT))
+    (!bearer_ok(st, headers)).then(|| message(StatusCode::UNAUTHORIZED, TOKEN_HINT))
 }
 
 /// Who signs forwarded requests: the environment's key, else the session the
@@ -244,6 +241,7 @@ async fn route(
         body: body.map(|b| b.to_vec()),
         confirm_all: confirmed(headers),
         source: &source,
+        bearer: None,
     };
     Err(Box::new(
         match remote::forward(client(), base, signer(st).as_ref(), &metadata, out).await {
@@ -801,7 +799,7 @@ pub(super) async fn set_target(
         &headers,
         &form.token,
         "the storage target only changes on the machine hosting this preview",
-        "stale or missing token \u{2014} reload /storage and try again",
+        super::FORM_TOKEN_WHY,
     ) {
         return refused;
     }
@@ -1033,6 +1031,7 @@ async fn fetch_listing(st: &AppState, ctx: &Ctx, path: &str, query: Option<&str>
             body: None,
             confirm_all: false,
             source: "ui",
+            bearer: None,
         },
     )
     .await;
