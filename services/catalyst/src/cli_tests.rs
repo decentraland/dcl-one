@@ -633,3 +633,24 @@ fn every_command_refuses_a_relative_directory_override() {
         }
     });
 }
+
+#[test]
+fn linker_uses_a_key_file_and_does_not_require_a_database() {
+    use clap::Parser;
+    on_a_wide_stack(|| {
+        let cli = crate::Cli::try_parse_from([
+            "catalyst",
+            "linker",
+            "--public-url",
+            "https://linker.example.org",
+            "--catalyst-url",
+            "https://peer.example.org",
+            "--authorizations-url",
+            "https://grants.example.org/list.json",
+            "--private-key-file",
+            "/run/secrets/linker-key",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, crate::Command::Linker(_)));
+    });
+}

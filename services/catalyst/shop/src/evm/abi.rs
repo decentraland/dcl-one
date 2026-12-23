@@ -11,6 +11,7 @@ use alloy_primitives::{Address, U256, address, keccak256};
 use alloy_sol_types::{SolCall, sol};
 
 use super::meta_tx::{OFF_CHAIN_MARKETPLACE_DOMAIN_NAME, audited_domains_for};
+use crate::types::{ASSET_TYPE_COLLECTION_ITEM, ASSET_TYPE_ERC20, ASSET_TYPE_ERC721};
 
 sol! {
     function executeMetaTransaction(
@@ -572,34 +573,54 @@ fn min_entry_amount(entries: impl IntoIterator<Item = Vec<U256>>) -> U256 {
     min.unwrap_or(U256::ZERO)
 }
 
-/// The off-chain marketplace's asset types (its `ASSET_TYPE_*` constants).
-const ASSET_ERC20: u64 = 1;
-const ASSET_ERC721: u64 = 3;
-const ASSET_COLLECTION_ITEM: u64 = 4;
-
-fn asset_is(asset: &offchain::Asset, types: &[u64]) -> bool {
-    types.iter().any(|t| asset.assetType == U256::from(*t))
+/// An asset's type as the off-chain marketplace numbers it (`types::ASSET_TYPE_*`); `None` past
+/// what any of them can be, so such an asset is neither an NFT nor a price.
+fn asset_type(asset: &offchain::Asset) -> Option<i32> {
+    i32::try_from(asset.assetType).ok()
 }
 
-/// The chain's MANA (`market::listings::mana_token`), the one asset a bid pays with.
-fn chain_mana(chain_id: u64) -> Option<Address> {
-    crate::market::listings::mana_token(i64::try_from(chain_id).ok()?)?
-        .parse()
-        .ok()
-}
-
-/// Whether `asset` is a price a listing may ask on `chain_id`: the rule a listing's publication
-/// follows (`market::listings::is_mana_price`), USD-pegged MANA or the chain's MANA.
-fn is_price_asset(asset: &offchain::Asset, chain_id: u64) -> bool {
-    let (Ok(asset_type), Ok(chain)) = (i32::try_from(asset.assetType), i64::try_from(chain_id))
-    else {
-        return false;
-    };
-    crate::market::listings::is_mana_price(
-        asset_type,
-        &format!("{:#x}", asset.contractAddress),
-        chain,
+fn is_nft(asset: &offchain::Asset) -> bool {
+    matches!(
+        asset_type(asset),
+        Some(ASSET_TYPE_ERC721 | ASSET_TYPE_COLLECTION_ITEM)
     )
+}
+
+/// What prices a trade on one chain, read once per evaluation: the chain as a listing's rule takes
+/// it, and the chain's MANA (`market::listings::mana_token`), the one asset a bid pays with. A chain
+/// either can't name prices nothing.
+struct ChainPrices {
+    chain: Option<i64>,
+    mana: Option<Address>,
+}
+
+impl ChainPrices {
+    fn of(chain_id: u64) -> Self {
+        let chain = i64::try_from(chain_id).ok();
+        let mana = chain
+            .and_then(crate::market::listings::mana_token)
+            .and_then(|token| token.parse().ok());
+        Self { chain, mana }
+    }
+
+    /// A price a listing may ask: the rule a listing's publication follows
+    /// (`market::listings::is_mana_price`), USD-pegged MANA or the chain's MANA.
+    fn is_listing_price(&self, asset: &offchain::Asset) -> bool {
+        let (Some(asset_type), Some(chain)) = (asset_type(asset), self.chain) else {
+            return false;
+        };
+        crate::market::listings::is_mana_price(
+            asset_type,
+            &format!("{:#x}", asset.contractAddress),
+            chain,
+        )
+    }
+
+    /// What a bid may pay with: the chain's MANA alone, never USD-pegged MANA.
+    fn is_bid_payment(&self, asset: &offchain::Asset) -> bool {
+        asset_type(asset) == Some(ASSET_TYPE_ERC20)
+            && self.mana.is_some_and(|mana| mana == asset.contractAddress)
+    }
 }
 
 /// Which side of an accepted trade carries its price.
@@ -612,31 +633,30 @@ enum TradeShape {
 
 /// The shape of one accepted trade, or why the relay can't price it:
 /// - a listing sends only NFTs (a token or a collection item) and receives only a price asset of
-///   the chain (`is_price_asset`), which the buyer pays;
+///   the chain (`ChainPrices::is_listing_price`), which the buyer pays;
 /// - a bid sends exactly one asset, the chain's MANA, and receives only NFTs, whose `value` is an
 ///   id, never an amount.
 ///
 /// Anything else is refused, whatever the floor: an empty side, an unknown asset type, NFTs sold
 /// for another token or another chain's MANA, payment on both sides or NFTs on both, a mixed side,
 /// or a bid paying with more than one asset or with anything but the chain's MANA.
-fn trade_shape(trade: &offchain::Trade, chain_id: u64) -> Result<TradeShape, &'static str> {
+fn trade_shape(trade: &offchain::Trade, prices: &ChainPrices) -> Result<TradeShape, &'static str> {
     if trade.sent.is_empty() || trade.received.is_empty() {
         return Err("a trade that sends or receives nothing");
     }
-    let nft = [ASSET_ERC721, ASSET_COLLECTION_ITEM];
-    if trade.sent.iter().all(|a| asset_is(a, &nft)) {
-        if trade.received.iter().all(|a| is_price_asset(a, chain_id)) {
+    if trade.sent.iter().all(is_nft) {
+        if trade.received.iter().all(|a| prices.is_listing_price(a)) {
             return Ok(TradeShape::Listing);
         }
         return Err("a listing priced in anything but the chain's MANA or USD-pegged MANA");
     }
-    if !trade.received.iter().all(|a| asset_is(a, &nft)) {
+    if !trade.received.iter().all(is_nft) {
         return Err("a trade that is neither NFTs for a price nor a price for NFTs");
     }
     let [paid] = trade.sent.as_slice() else {
         return Err("a bid that pays with more than one asset");
     };
-    if !asset_is(paid, &[ASSET_ERC20]) || Some(paid.contractAddress) != chain_mana(chain_id) {
+    if !prices.is_bid_payment(paid) {
         return Err("a bid that pays with anything but the chain's MANA");
     }
     Ok(TradeShape::Bid(paid.value))
@@ -648,9 +668,10 @@ fn accept_price(trades: &[offchain::Trade], chain_id: u64) -> Result<U256, &'sta
     if trades.is_empty() {
         return Err("an accept with no trades");
     }
+    let prices = ChainPrices::of(chain_id);
     let mut entries = Vec::with_capacity(trades.len());
     for trade in trades {
-        entries.push(match trade_shape(trade, chain_id)? {
+        entries.push(match trade_shape(trade, &prices)? {
             TradeShape::Listing => trade.received.iter().map(|a| a.value).collect(),
             TradeShape::Bid(mana) => vec![mana],
         });
@@ -668,8 +689,9 @@ fn coupon_accept_price(
     if trades.is_empty() {
         return Err("an accept with no trades");
     }
+    let prices = ChainPrices::of(chain_id);
     for trade in trades {
-        if !matches!(trade_shape(trade, chain_id)?, TradeShape::Listing) {
+        if !matches!(trade_shape(trade, &prices)?, TradeShape::Listing) {
             return Err("a coupon on a bid");
         }
     }
@@ -705,61 +727,62 @@ fn min_discounted_received_value(
     min_entry_amount(entries)
 }
 
-impl SaleMethod {
-    fn price(self, inner: &[u8], chain_id: u64) -> Option<U256> {
-        Some(match self {
-            SaleMethod::Buy => min_entry_amount(
-                buyCall::abi_decode(inner)
-                    .ok()?
-                    .itemsToBuy
-                    .into_iter()
-                    .map(|item| item.prices),
-            ),
-            SaleMethod::ExecuteOrder => executeOrderCall::abi_decode(inner).ok()?.price,
-            SaleMethod::SafeExecuteOrder => {
-                estate::safeExecuteOrderCall::abi_decode(inner).ok()?.price
-            }
-            SaleMethod::PlaceBid => placeBidCall::abi_decode(inner).ok()?._price,
-            SaleMethod::PlaceBidWithFingerprint => {
-                estate::placeBidCall::abi_decode(inner).ok()?._price
-            }
-            SaleMethod::Accept => accept_price(
-                &offchain::acceptCall::abi_decode(inner).ok()?._trades,
-                chain_id,
-            )
-            .unwrap_or(U256::ZERO),
-            SaleMethod::AcceptWithCoupon => {
-                let call = offchain::acceptWithCouponCall::abi_decode(inner).ok()?;
-                coupon_accept_price(&call._trades, &call._coupons, chain_id).unwrap_or(U256::ZERO)
-            }
-        })
+/// What a meta-transaction aimed at a registered sale target is to the relay, read once
+/// (`sale_price`): the floor and the relayer's budget both decide from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SalePrice {
+    /// One of the target's reviewed non-sale methods: nothing to price, and never a paid call.
+    NotASale,
+    /// A sale at this price. Zero, which fails any floor above it, when the wrapper or a sale's
+    /// payload doesn't decode, or the selector is outside the target's known surface.
+    Priced(U256),
+    /// Accepted trades the relay can't price (`trade_shape`), or an accept whose trades don't
+    /// decode: refused whatever the floor, zero included, and never a paid call.
+    Unpriceable(&'static str),
+}
+
+impl From<Result<U256, &'static str>> for SalePrice {
+    fn from(priced: Result<U256, &'static str>) -> Self {
+        priced.map_or_else(SalePrice::Unpriceable, SalePrice::Priced)
     }
 }
 
-/// Why the trades a meta-transaction accepts on a registered off-chain marketplace can't be priced
-/// (`trade_shape`), refused whatever the floor, zero included. `None` for a priced shape and for any
-/// other call; an accept whose trades do not decode is refused too.
-pub fn unpriced_trades(full_data: &[u8], chain_id: u64, kind: SaleKind) -> Option<&'static str> {
-    if kind != SaleKind::OffChainMarketplace {
-        return None;
+const UNDECODED_TRADES: &str = "an accept whose trades do not decode";
+
+impl SaleMethod {
+    fn price(self, inner: &[u8], chain_id: u64) -> SalePrice {
+        let read = |price: Option<U256>| SalePrice::Priced(price.unwrap_or(U256::ZERO));
+        match self {
+            SaleMethod::Buy => {
+                read(buyCall::abi_decode(inner).ok().map(|call| {
+                    min_entry_amount(call.itemsToBuy.into_iter().map(|item| item.prices))
+                }))
+            }
+            SaleMethod::ExecuteOrder => {
+                read(executeOrderCall::abi_decode(inner).ok().map(|c| c.price))
+            }
+            SaleMethod::SafeExecuteOrder => read(
+                estate::safeExecuteOrderCall::abi_decode(inner)
+                    .ok()
+                    .map(|c| c.price),
+            ),
+            SaleMethod::PlaceBid => read(placeBidCall::abi_decode(inner).ok().map(|c| c._price)),
+            SaleMethod::PlaceBidWithFingerprint => read(
+                estate::placeBidCall::abi_decode(inner)
+                    .ok()
+                    .map(|c| c._price),
+            ),
+            SaleMethod::Accept => match offchain::acceptCall::abi_decode(inner) {
+                Ok(call) => accept_price(&call._trades, chain_id).into(),
+                Err(_) => SalePrice::Unpriceable(UNDECODED_TRADES),
+            },
+            SaleMethod::AcceptWithCoupon => match offchain::acceptWithCouponCall::abi_decode(inner)
+            {
+                Ok(call) => coupon_accept_price(&call._trades, &call._coupons, chain_id).into(),
+                Err(_) => SalePrice::Unpriceable(UNDECODED_TRADES),
+            },
+        }
     }
-    let inner = decode_meta_tx_full(full_data)?.function_signature;
-    let selector = inner.get(..4)?;
-    let undecoded = "an accept whose trades do not decode";
-    let priced = if selector == offchain::acceptCall::SELECTOR {
-        match offchain::acceptCall::abi_decode(&inner) {
-            Ok(call) => accept_price(&call._trades, chain_id),
-            Err(_) => Err(undecoded),
-        }
-    } else if selector == offchain::acceptWithCouponCall::SELECTOR {
-        match offchain::acceptWithCouponCall::abi_decode(&inner) {
-            Ok(call) => coupon_accept_price(&call._trades, &call._coupons, chain_id),
-            Err(_) => Err(undecoded),
-        }
-    } else {
-        return None;
-    };
-    priced.err()
 }
 
 /// The signature of the inner method a registered sale target never relays:
@@ -772,22 +795,111 @@ pub fn refused_method(full_data: &[u8], kind: SaleKind) -> Option<&'static str> 
     (inner.get(..4)? == createOrderCall::SELECTOR).then_some(createOrderCall::SIGNATURE)
 }
 
-/// The price a meta-transaction aimed at a registered sale target settles at:
-/// `None` for one of the target's reviewed non-sale methods (nothing to
-/// price); the decoded price for a sale; zero (fail closed) when the wrapper
-/// or a sale's payload does not decode, or the selector is outside the
-/// target's known surface.
-pub fn get_sale_price(full_data: &[u8], chain_id: u64, kind: SaleKind) -> Option<U256> {
+/// What a meta-transaction aimed at a registered sale target is to the relay (`SalePrice`), its
+/// wrapper and call decoded once.
+pub fn sale_price(full_data: &[u8], chain_id: u64, kind: SaleKind) -> SalePrice {
     let Some(inner) = decode_meta_tx_full(full_data).map(|d| d.function_signature) else {
-        return Some(U256::ZERO);
+        return SalePrice::Priced(U256::ZERO);
     };
     let Some(selector) = inner.get(..4).and_then(|s| <[u8; 4]>::try_from(s).ok()) else {
-        return Some(U256::ZERO);
+        return SalePrice::Priced(U256::ZERO);
     };
     match kind.sale_method(selector) {
-        Some(method) => Some(method.price(&inner, chain_id).unwrap_or(U256::ZERO)),
-        None if kind.known_selectors().contains(&selector) => None,
-        None => Some(U256::ZERO),
+        Some(method) => method.price(&inner, chain_id),
+        None if kind.known_selectors().contains(&selector) => SalePrice::NotASale,
+        None => SalePrice::Priced(U256::ZERO),
+    }
+}
+
+/// The trades, calls and wrappers the relay's tests build, shared by this module's tests and the
+/// relay's (`transaction`).
+#[cfg(test)]
+pub(crate) mod trade_fixtures {
+    use super::{Address, SolCall, U256, combined_sig, offchain};
+
+    /// An `executeMetaTransaction` in its combined-signature form, around `inner`.
+    pub(crate) fn wrap_combined(inner: Vec<u8>) -> Vec<u8> {
+        wrap_combined_for(Address::repeat_byte(0x22), inner)
+    }
+
+    /// The same, signed for `user`.
+    pub(crate) fn wrap_combined_for(user: Address, inner: Vec<u8>) -> Vec<u8> {
+        combined_sig::executeMetaTransactionCall {
+            userAddress: user,
+            functionData: inner.into(),
+            signature: alloy_primitives::Bytes::from(vec![0u8; 65]),
+        }
+        .abi_encode()
+    }
+
+    pub(crate) fn checks() -> offchain::Checks {
+        offchain::Checks {
+            uses: U256::from(1u64),
+            expiration: U256::from(u64::MAX),
+            effective: U256::ZERO,
+            salt: Default::default(),
+            contractSignatureIndex: U256::ZERO,
+            signerSignatureIndex: U256::ZERO,
+            allowedRoot: Default::default(),
+            allowedProof: vec![],
+            externalChecks: vec![],
+        }
+    }
+
+    pub(crate) fn leg(asset_type: u64, contract: Address, value: U256) -> offchain::Asset {
+        offchain::Asset {
+            assetType: U256::from(asset_type),
+            contractAddress: contract,
+            value,
+            beneficiary: Address::ZERO,
+            extra: Default::default(),
+        }
+    }
+
+    /// A trade that sends `sent` for `received`: a seller's sends NFTs, a bidder's pays with
+    /// `sent` and gets the NFTs in `received`.
+    pub(crate) fn trade_of(
+        sent: Vec<offchain::Asset>,
+        received: Vec<offchain::Asset>,
+    ) -> offchain::Trade {
+        offchain::Trade {
+            signer: Address::repeat_byte(0x33),
+            signature: Default::default(),
+            checks: checks(),
+            sent,
+            received,
+        }
+    }
+
+    /// An `accept` of `trades`, wrapped.
+    pub(crate) fn accept_of(trades: Vec<offchain::Trade>) -> Vec<u8> {
+        accept_by(Address::repeat_byte(0x22), trades)
+    }
+
+    /// An `accept` of `trades`, wrapped for `user`.
+    pub(crate) fn accept_by(user: Address, trades: Vec<offchain::Trade>) -> Vec<u8> {
+        wrap_combined_for(user, offchain::acceptCall { _trades: trades }.abi_encode())
+    }
+
+    /// An `acceptWithCoupon` of `trades`, each under an unmodelled coupon, wrapped.
+    pub(crate) fn coupon_accept_of(trades: Vec<offchain::Trade>) -> Vec<u8> {
+        let coupons = trades
+            .iter()
+            .map(|trade| offchain::Coupon {
+                signature: Default::default(),
+                checks: trade.checks.clone(),
+                couponAddress: Address::ZERO,
+                data: Default::default(),
+                callerData: Default::default(),
+            })
+            .collect();
+        wrap_combined(
+            offchain::acceptWithCouponCall {
+                _coupons: coupons,
+                _trades: trades,
+            }
+            .abi_encode(),
+        )
     }
 }
 
@@ -799,6 +911,7 @@ pub fn get_sale_price(full_data: &[u8], chain_id: u64, kind: SaleKind) -> Option
 )]
 #[cfg(test)]
 mod tests {
+    use super::trade_fixtures::{accept_of, checks, leg, trade_of, wrap_combined};
     use super::*;
 
     #[test]
@@ -870,27 +983,9 @@ mod tests {
         .abi_encode()
     }
 
-    fn wrap_combined(inner: Vec<u8>) -> Vec<u8> {
-        combined_sig::executeMetaTransactionCall {
-            userAddress: Address::repeat_byte(0x22),
-            functionData: inner.into(),
-            signature: alloy_primitives::Bytes::from(vec![0u8; 65]),
-        }
-        .abi_encode()
-    }
-
-    fn checks() -> offchain::Checks {
-        offchain::Checks {
-            uses: U256::from(1u64),
-            expiration: U256::from(u64::MAX),
-            effective: U256::ZERO,
-            salt: Default::default(),
-            contractSignatureIndex: U256::ZERO,
-            signerSignatureIndex: U256::ZERO,
-            allowedRoot: Default::default(),
-            allowedProof: vec![],
-            externalChecks: vec![],
-        }
+    /// Whether `sale_price` refuses a call's trades whatever the floor, zero included.
+    fn unpriceable(price: SalePrice) -> bool {
+        matches!(price, SalePrice::Unpriceable(_))
     }
 
     /// A seller's listing on Polygon: a token for `received`, each amount in Polygon's MANA.
@@ -900,20 +995,13 @@ mod tests {
 
     /// A seller's listing: a token for `received`, each amount an ERC-20 at `mana`.
     fn listing_in(mana: Address, received: &[u64]) -> offchain::Trade {
-        let asset = |asset_type: u64, contract: Address, value: u64| offchain::Asset {
-            assetType: U256::from(asset_type),
-            contractAddress: contract,
-            value: U256::from(value),
-            beneficiary: Address::ZERO,
-            extra: Default::default(),
-        };
-        offchain::Trade {
-            signer: Address::repeat_byte(0x33),
-            signature: Default::default(),
-            checks: checks(),
-            sent: vec![asset(3, Address::repeat_byte(0xd1), 1)],
-            received: received.iter().map(|v| asset(1, mana, *v)).collect(),
-        }
+        trade_of(
+            vec![leg(3, Address::repeat_byte(0xd1), U256::ONE)],
+            received
+                .iter()
+                .map(|v| leg(1, mana, U256::from(*v)))
+                .collect(),
+        )
     }
 
     fn coupon(address: Address, discount_type: u64, discount: u64) -> offchain::Coupon {
@@ -1112,10 +1200,13 @@ mod tests {
         // One level down the executeOrder is invisible to the price check, which
         // is why the relay refuses the nesting before it prices anything.
         let wrapped = wrap_split(wrap_split(order(5)));
-        assert_eq!(get_sale_price(&wrapped, 137, SaleKind::MarketplaceV2), None);
         assert_eq!(
-            get_sale_price(&wrap_split(order(5)), 137, SaleKind::MarketplaceV2),
-            Some(U256::from(5u64))
+            sale_price(&wrapped, 137, SaleKind::MarketplaceV2),
+            SalePrice::NotASale
+        );
+        assert_eq!(
+            sale_price(&wrap_split(order(5)), 137, SaleKind::MarketplaceV2),
+            SalePrice::Priced(U256::from(5u64))
         );
     }
 
@@ -1130,17 +1221,17 @@ mod tests {
         .abi_encode();
         for kind in [SaleKind::Marketplace, SaleKind::MarketplaceV2] {
             assert_eq!(
-                get_sale_price(&wrap_split(order(3)), 137, kind),
-                Some(U256::from(3u64))
+                sale_price(&wrap_split(order(3)), 137, kind),
+                SalePrice::Priced(U256::from(3u64))
             );
             assert_eq!(
-                get_sale_price(&wrap_split(estate.clone()), 137, kind),
-                Some(U256::from(7u64))
+                sale_price(&wrap_split(estate.clone()), 137, kind),
+                SalePrice::Priced(U256::from(7u64))
             );
             let cancel = function_selector("cancelOrder(address,uint256)").to_vec();
             assert_eq!(
-                get_sale_price(&wrap_split([cancel, vec![0; 64]].concat()), 137, kind),
-                None
+                sale_price(&wrap_split([cancel, vec![0; 64]].concat()), 137, kind),
+                SalePrice::NotASale
             );
         }
     }
@@ -1163,12 +1254,12 @@ mod tests {
         }
         .abi_encode();
         assert_eq!(
-            get_sale_price(&wrap_split(plain), 137, SaleKind::BidV2),
-            Some(U256::from(11u64))
+            sale_price(&wrap_split(plain), 137, SaleKind::BidV2),
+            SalePrice::Priced(U256::from(11u64))
         );
         assert_eq!(
-            get_sale_price(&wrap_split(fingerprinted), 137, SaleKind::BidV2),
-            Some(U256::from(12u64))
+            sale_price(&wrap_split(fingerprinted), 137, SaleKind::BidV2),
+            SalePrice::Priced(U256::from(12u64))
         );
         let setter = [
             function_selector("setRoyaltiesManager(address)").to_vec(),
@@ -1176,8 +1267,8 @@ mod tests {
         ]
         .concat();
         assert_eq!(
-            get_sale_price(&wrap_split(setter), 137, SaleKind::BidV2),
-            None
+            sale_price(&wrap_split(setter), 137, SaleKind::BidV2),
+            SalePrice::NotASale
         );
     }
 
@@ -1192,25 +1283,25 @@ mod tests {
             SaleKind::OffChainMarketplace,
         ] {
             assert_eq!(
-                get_sale_price(&wrap_split(unknown.clone()), 137, kind),
-                Some(U256::ZERO),
+                sale_price(&wrap_split(unknown.clone()), 137, kind),
+                SalePrice::Priced(U256::ZERO),
                 "{kind:?}"
             );
             assert_eq!(
-                get_sale_price(&wrap_split(vec![0x01]), 137, kind),
-                Some(U256::ZERO),
+                sale_price(&wrap_split(vec![0x01]), 137, kind),
+                SalePrice::Priced(U256::ZERO),
                 "{kind:?}"
             );
             assert_eq!(
-                get_sale_price(&[0x0c, 0x53, 0xc5, 0x1c, 0xff], 137, kind),
-                Some(U256::ZERO),
+                sale_price(&[0x0c, 0x53, 0xc5, 0x1c, 0xff], 137, kind),
+                SalePrice::Priced(U256::ZERO),
                 "{kind:?}"
             );
         }
         let broken_sale = [buyCall::SELECTOR.to_vec(), vec![0xff; 7]].concat();
         assert_eq!(
-            get_sale_price(&wrap_split(broken_sale), 137, SaleKind::CollectionStore),
-            Some(U256::ZERO)
+            sale_price(&wrap_split(broken_sale), 137, SaleKind::CollectionStore),
+            SalePrice::Priced(U256::ZERO)
         );
     }
 
@@ -1224,24 +1315,24 @@ mod tests {
         };
         let buy = |items: Vec<ItemToBuy>| wrap_split(buyCall { itemsToBuy: items }.abi_encode());
         assert_eq!(
-            get_sale_price(
+            sale_price(
                 &buy(vec![item(&[9, 4]), item(&[6])]),
                 137,
                 SaleKind::CollectionStore
             ),
-            Some(U256::from(4u64))
+            SalePrice::Priced(U256::from(4u64))
         );
         assert_eq!(
-            get_sale_price(
+            sale_price(
                 &buy(vec![item(&[9]), item(&[])]),
                 137,
                 SaleKind::CollectionStore
             ),
-            Some(U256::ZERO)
+            SalePrice::Priced(U256::ZERO)
         );
         assert_eq!(
-            get_sale_price(&buy(vec![]), 137, SaleKind::CollectionStore),
-            Some(U256::ZERO)
+            sale_price(&buy(vec![]), 137, SaleKind::CollectionStore),
+            SalePrice::Priced(U256::ZERO)
         );
     }
 
@@ -1251,25 +1342,30 @@ mod tests {
             wrap_combined(offchain::acceptCall { _trades: trades }.abi_encode())
         };
         assert_eq!(
-            get_sale_price(
+            sale_price(
                 &accept(vec![trade(&[50, 20]), trade(&[30])]),
                 137,
                 SaleKind::OffChainMarketplace
             ),
-            Some(U256::from(20u64))
+            SalePrice::Priced(U256::from(20u64))
         );
-        assert_eq!(
-            get_sale_price(
-                &accept(vec![trade(&[50]), trade(&[])]),
-                137,
-                SaleKind::OffChainMarketplace
-            ),
-            Some(U256::ZERO)
-        );
-        assert_eq!(
-            get_sale_price(&accept(vec![]), 137, SaleKind::OffChainMarketplace),
-            Some(U256::ZERO)
-        );
+        // A trade receiving nothing, in a batch or not, and an accept of no trades are refused
+        // whatever the floor, not priced at zero.
+        assert!(unpriceable(sale_price(
+            &accept(vec![trade(&[])]),
+            137,
+            SaleKind::OffChainMarketplace
+        )));
+        assert!(unpriceable(sale_price(
+            &accept(vec![trade(&[50]), trade(&[])]),
+            137,
+            SaleKind::OffChainMarketplace
+        )));
+        assert!(unpriceable(sale_price(
+            &accept(vec![]),
+            137,
+            SaleKind::OffChainMarketplace
+        )));
         let cancel_signature = function_selector(OFF_CHAIN_MARKETPLACE_SURFACE[7]);
         let trades = offchain::acceptCall {
             _trades: vec![trade(&[1])],
@@ -1277,40 +1373,18 @@ mod tests {
         .abi_encode();
         let cancel_call = [cancel_signature.to_vec(), trades[4..].to_vec()].concat();
         assert_eq!(
-            get_sale_price(
+            sale_price(
                 &wrap_combined(cancel_call),
                 137,
                 SaleKind::OffChainMarketplace
             ),
-            None
+            SalePrice::NotASale
         );
     }
 
     const POLYGON_MANA: Address = address!("0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4");
     const AMOY_MANA: Address = address!("0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0");
     const ONE_MANA: u128 = 1_000_000_000_000_000_000;
-
-    fn leg(asset_type: u64, contract: Address, value: U256) -> offchain::Asset {
-        offchain::Asset {
-            assetType: U256::from(asset_type),
-            contractAddress: contract,
-            value,
-            beneficiary: Address::ZERO,
-            extra: Default::default(),
-        }
-    }
-
-    /// A bidder's trade: `sent` pays, `received` is what the bidder gets.
-    /// A trade that sends `sent` for `received`.
-    fn trade_of(sent: Vec<offchain::Asset>, received: Vec<offchain::Asset>) -> offchain::Trade {
-        offchain::Trade {
-            signer: Address::repeat_byte(0x33),
-            signature: Default::default(),
-            checks: checks(),
-            sent,
-            received,
-        }
-    }
 
     fn mana_bid(mana: Address, amount: U256, nft_type: u64, id: U256) -> offchain::Trade {
         trade_of(
@@ -1319,8 +1393,86 @@ mod tests {
         )
     }
 
-    fn accept_of(trades: Vec<offchain::Trade>) -> Vec<u8> {
-        wrap_combined(offchain::acceptCall { _trades: trades }.abi_encode())
+    #[test]
+    fn a_call_is_read_once_as_a_non_sale_a_price_or_trades_it_cannot_price() {
+        let token = leg(3, Address::repeat_byte(0xd1), U256::ONE);
+        let read = |data: Vec<u8>| sale_price(&data, 137, SaleKind::OffChainMarketplace);
+        // A free listing is a sale at zero, which the floor judges: neither refused for its shape nor a non-sale.
+        let free = trade_of(vec![token.clone()], vec![leg(1, POLYGON_MANA, U256::ZERO)]);
+        assert_eq!(read(accept_of(vec![free])), SalePrice::Priced(U256::ZERO));
+        // A reviewed non-sale method of the marketplace has nothing to price.
+        let cancel = function_selector(OFF_CHAIN_MARKETPLACE_SURFACE[7]);
+        let trades = offchain::acceptCall {
+            _trades: vec![trade(&[1])],
+        }
+        .abi_encode();
+        assert_eq!(
+            read(wrap_combined(
+                [cancel.to_vec(), trades[4..].to_vec()].concat()
+            )),
+            SalePrice::NotASale
+        );
+        // A listing for another token is refused, and so is an accept whose trades don't decode.
+        let other = trade_of(
+            vec![token],
+            vec![leg(1, Address::repeat_byte(0x77), U256::from(ONE_MANA))],
+        );
+        assert!(matches!(
+            read(accept_of(vec![other])),
+            SalePrice::Unpriceable(_)
+        ));
+        for selector in [
+            offchain::acceptCall::SELECTOR,
+            offchain::acceptWithCouponCall::SELECTOR,
+        ] {
+            let garbage = wrap_combined([selector.to_vec(), vec![0xff; 40]].concat());
+            assert_eq!(read(garbage), SalePrice::Unpriceable(UNDECODED_TRADES));
+        }
+    }
+
+    #[test]
+    fn a_listing_with_several_prices_is_priced_at_the_cheapest_unless_one_is_no_price() {
+        let token = leg(3, Address::repeat_byte(0xd1), U256::ONE);
+        let mana = leg(1, POLYGON_MANA, U256::from(7 * ONE_MANA));
+        let usd = leg(2, Address::ZERO, U256::from(3 * ONE_MANA));
+        let read = |received: Vec<offchain::Asset>| {
+            sale_price(
+                &accept_of(vec![trade_of(vec![token.clone()], received)]),
+                137,
+                SaleKind::OffChainMarketplace,
+            )
+        };
+        assert_eq!(
+            read(vec![mana.clone(), usd.clone()]),
+            SalePrice::Priced(U256::from(3 * ONE_MANA))
+        );
+        for (what, bad) in [
+            (
+                "another ERC-20",
+                leg(1, Address::repeat_byte(0x77), U256::from(9 * ONE_MANA)),
+            ),
+            (
+                "another chain's MANA",
+                leg(1, AMOY_MANA, U256::from(9 * ONE_MANA)),
+            ),
+            // Past i32, whatever its low bits read as.
+            (
+                "a wide type reading as an ERC-20",
+                leg((1u64 << 32) + 1, POLYGON_MANA, U256::from(9 * ONE_MANA)),
+            ),
+            (
+                "a wide type reading as USD-pegged MANA",
+                leg((1u64 << 32) + 2, Address::ZERO, U256::from(9 * ONE_MANA)),
+            ),
+        ] {
+            assert!(
+                matches!(
+                    read(vec![mana.clone(), usd.clone(), bad]),
+                    SalePrice::Unpriceable(_)
+                ),
+                "{what}"
+            );
+        }
     }
 
     #[test]
@@ -1341,13 +1493,8 @@ mod tests {
                         let what =
                             format!("chain {chain}, type {nft_type}, id {id}, amount {amount}");
                         assert_eq!(
-                            unpriced_trades(&data, chain, SaleKind::OffChainMarketplace),
-                            None,
-                            "{what}"
-                        );
-                        assert_eq!(
-                            get_sale_price(&data, chain, SaleKind::OffChainMarketplace),
-                            Some(amount),
+                            sale_price(&data, chain, SaleKind::OffChainMarketplace),
+                            SalePrice::Priced(amount),
                             "{what}"
                         );
                     }
@@ -1364,21 +1511,19 @@ mod tests {
             vec![leg(1, POLYGON_MANA, U256::from(7 * ONE_MANA))],
         );
         let bid = mana_bid(POLYGON_MANA, U256::from(3 * ONE_MANA), 3, huge_id);
-        let price = |trades| get_sale_price(&accept_of(trades), 137, SaleKind::OffChainMarketplace);
-        assert_eq!(price(vec![listing.clone()]), Some(U256::from(7 * ONE_MANA)));
-        assert_eq!(price(vec![bid.clone()]), Some(U256::from(3 * ONE_MANA)));
-        // A batch is checked entry by entry, then priced at its cheapest, whichever its direction.
+        let price = |trades| sale_price(&accept_of(trades), 137, SaleKind::OffChainMarketplace);
         assert_eq!(
-            price(vec![listing.clone(), bid.clone()]),
-            Some(U256::from(3 * ONE_MANA))
+            price(vec![listing.clone()]),
+            SalePrice::Priced(U256::from(7 * ONE_MANA))
         );
         assert_eq!(
-            unpriced_trades(
-                &accept_of(vec![listing, bid]),
-                137,
-                SaleKind::OffChainMarketplace
-            ),
-            None
+            price(vec![bid.clone()]),
+            SalePrice::Priced(U256::from(3 * ONE_MANA))
+        );
+        // A batch is checked entry by entry, then priced at its cheapest, whichever its direction.
+        assert_eq!(
+            price(vec![listing, bid]),
+            SalePrice::Priced(U256::from(3 * ONE_MANA))
         );
     }
 
@@ -1427,28 +1572,35 @@ mod tests {
         ] {
             let alone = accept_of(vec![trade.clone()]);
             assert!(
-                unpriced_trades(&alone, 137, SaleKind::OffChainMarketplace).is_some(),
+                unpriceable(sale_price(&alone, 137, SaleKind::OffChainMarketplace)),
                 "{what}"
-            );
-            assert_eq!(
-                get_sale_price(&alone, 137, SaleKind::OffChainMarketplace),
-                Some(U256::ZERO),
-                "{what}: priced at zero behind the refusal"
             );
             let batch = accept_of(vec![mana_bid(POLYGON_MANA, two, 3, U256::ONE), trade]);
             assert!(
-                unpriced_trades(&batch, 137, SaleKind::OffChainMarketplace).is_some(),
+                unpriceable(sale_price(&batch, 137, SaleKind::OffChainMarketplace)),
                 "{what} in a batch"
             );
         }
-        assert!(unpriced_trades(&accept_of(vec![]), 137, SaleKind::OffChainMarketplace).is_some());
-        // A chain without MANA prices no bid.
+        assert!(unpriceable(sale_price(
+            &accept_of(vec![]),
+            137,
+            SaleKind::OffChainMarketplace
+        )));
+        // A bid pays with its own chain's MANA: Polygon's is not chain 1's, so it is refused there.
         let bid = accept_of(vec![mana_bid(POLYGON_MANA, two, 3, U256::ONE)]);
-        assert!(unpriced_trades(&bid, 1, SaleKind::OffChainMarketplace).is_some());
+        assert!(unpriceable(sale_price(
+            &bid,
+            1,
+            SaleKind::OffChainMarketplace
+        )));
         // An accept whose trades do not decode.
         let garbage =
             wrap_combined([offchain::acceptCall::SELECTOR.to_vec(), vec![0xff; 40]].concat());
-        assert!(unpriced_trades(&garbage, 137, SaleKind::OffChainMarketplace).is_some());
+        assert!(unpriceable(sale_price(
+            &garbage,
+            137,
+            SaleKind::OffChainMarketplace
+        )));
     }
 
     #[test]
@@ -1465,12 +1617,8 @@ mod tests {
                 ] {
                     let data = accept_of(vec![listing(vec![token(sent)], vec![paid])]);
                     assert_eq!(
-                        unpriced_trades(&data, chain, SaleKind::OffChainMarketplace),
-                        None
-                    );
-                    assert_eq!(
-                        get_sale_price(&data, chain, SaleKind::OffChainMarketplace),
-                        Some(thousand)
+                        sale_price(&data, chain, SaleKind::OffChainMarketplace),
+                        SalePrice::Priced(thousand)
                     );
                 }
             }
@@ -1549,12 +1697,7 @@ mod tests {
                 ),
             ] {
                 assert!(
-                    unpriced_trades(&data, 137, SaleKind::OffChainMarketplace).is_some(),
-                    "{what}, {how}"
-                );
-                assert_eq!(
-                    get_sale_price(&data, 137, SaleKind::OffChainMarketplace),
-                    Some(U256::ZERO),
+                    unpriceable(sale_price(&data, 137, SaleKind::OffChainMarketplace)),
                     "{what}, {how}"
                 );
             }
@@ -1578,30 +1721,23 @@ mod tests {
         let bid = mana_bid(POLYGON_MANA, U256::from(2 * ONE_MANA), 4, U256::from(3u64));
         let data = with_coupon(vec![bid.clone()]);
         assert_eq!(
-            unpriced_trades(&data, 137, SaleKind::OffChainMarketplace),
-            Some("a coupon on a bid")
-        );
-        assert_eq!(
-            get_sale_price(&data, 137, SaleKind::OffChainMarketplace),
-            Some(U256::ZERO)
+            sale_price(&data, 137, SaleKind::OffChainMarketplace),
+            SalePrice::Unpriceable("a coupon on a bid")
         );
         let listing = trade(&[1000]);
         assert_eq!(
-            unpriced_trades(
+            sale_price(
                 &with_coupon(vec![listing.clone()]),
                 137,
                 SaleKind::OffChainMarketplace
             ),
-            None
+            SalePrice::Priced(U256::from(999u64))
         );
-        assert!(
-            unpriced_trades(
-                &with_coupon(vec![listing, bid]),
-                137,
-                SaleKind::OffChainMarketplace
-            )
-            .is_some()
-        );
+        assert!(unpriceable(sale_price(
+            &with_coupon(vec![listing, bid]),
+            137,
+            SaleKind::OffChainMarketplace
+        )));
     }
 
     #[test]
@@ -1613,7 +1749,11 @@ mod tests {
             SaleKind::MarketplaceV2,
             SaleKind::BidV2,
         ] {
-            assert_eq!(unpriced_trades(&bad, 137, kind), None, "{kind:?}");
+            assert_eq!(
+                sale_price(&bad, 137, kind),
+                SalePrice::Priced(U256::ZERO),
+                "{kind:?}"
+            );
         }
         let cancel_signature = function_selector(OFF_CHAIN_MARKETPLACE_SURFACE[7]);
         let trades = offchain::acceptCall {
@@ -1622,12 +1762,12 @@ mod tests {
         .abi_encode();
         let cancel_call = wrap_combined([cancel_signature.to_vec(), trades[4..].to_vec()].concat());
         assert_eq!(
-            unpriced_trades(&cancel_call, 137, SaleKind::OffChainMarketplace),
-            None
+            sale_price(&cancel_call, 137, SaleKind::OffChainMarketplace),
+            SalePrice::NotASale
         );
         assert_eq!(
-            unpriced_trades(&order(5), 137, SaleKind::OffChainMarketplace),
-            None
+            sale_price(&order(5), 137, SaleKind::OffChainMarketplace),
+            SalePrice::Priced(U256::ZERO)
         );
     }
 
@@ -1642,14 +1782,14 @@ mod tests {
                 .abi_encode(),
             )
         };
-        let price = |data: Vec<u8>| get_sale_price(&data, 137, SaleKind::OffChainMarketplace);
+        let price = |data: Vec<u8>| sale_price(&data, 137, SaleKind::OffChainMarketplace);
         // A 70% rate on 1000 settles 300.
         assert_eq!(
             price(with_coupon(
                 vec![trade(&[1000])],
                 vec![coupon(MAINNET_COUPON, 1, 700_000)]
             )),
-            Some(U256::from(300u64))
+            SalePrice::Priced(U256::from(300u64))
         );
         // The rate truncates the product before subtracting: 999 - floor(999*333333/1e6) = 999 - 332 = 667,
         // where scaling by the remaining share would give floor(999*666667/1e6) = 666.
@@ -1658,35 +1798,35 @@ mod tests {
                 vec![trade(&[999])],
                 vec![coupon(MAINNET_COUPON, 1, 333_333)]
             )),
-            Some(U256::from(667u64))
+            SalePrice::Priced(U256::from(667u64))
         );
         assert_eq!(
             price(with_coupon(
                 vec![trade(&[1000])],
                 vec![coupon(MAINNET_COUPON, 2, 250)]
             )),
-            Some(U256::from(750u64))
+            SalePrice::Priced(U256::from(750u64))
         );
         assert_eq!(
             price(with_coupon(
                 vec![trade(&[100])],
                 vec![coupon(MAINNET_COUPON, 2, 101)]
             )),
-            Some(U256::ZERO)
+            SalePrice::Priced(U256::ZERO)
         );
         assert_eq!(
             price(with_coupon(
                 vec![trade(&[100])],
                 vec![coupon(MAINNET_COUPON, 3, 1)]
             )),
-            Some(U256::ZERO)
+            SalePrice::Priced(U256::ZERO)
         );
         assert_eq!(
             price(with_coupon(
                 vec![trade(&[100]), trade(&[100])],
                 vec![coupon(MAINNET_COUPON, 2, 1)]
             )),
-            Some(U256::ZERO)
+            SalePrice::Priced(U256::ZERO)
         );
         assert_eq!(
             price(with_coupon(
@@ -1697,7 +1837,7 @@ mod tests {
                     coupon(Address::ZERO, 9, 9)
                 ]
             )),
-            Some(U256::from(400u64))
+            SalePrice::Priced(U256::from(400u64))
         );
         let unmodelled = Address::repeat_byte(0x44);
         assert_eq!(
@@ -1705,7 +1845,7 @@ mod tests {
                 vec![trade(&[1000])],
                 vec![coupon(unmodelled, 1, 0)]
             )),
-            Some(U256::ZERO)
+            SalePrice::Priced(U256::ZERO)
         );
         let amoy_second = address!("0x54df9990a3fd9443b9e84f9f5944904704756074");
         let amoy = with_coupon(
@@ -1713,18 +1853,14 @@ mod tests {
             vec![coupon(amoy_second, 1, 500_000)],
         );
         assert_eq!(
-            get_sale_price(&amoy, 80002, SaleKind::OffChainMarketplace),
-            Some(U256::from(500u64))
+            sale_price(&amoy, 80002, SaleKind::OffChainMarketplace),
+            SalePrice::Priced(U256::from(500u64))
         );
         let amoy_coupon_on_polygon =
             with_coupon(vec![trade(&[1000])], vec![coupon(amoy_second, 1, 500_000)]);
         assert_eq!(
-            unpriced_trades(&amoy_coupon_on_polygon, 137, SaleKind::OffChainMarketplace),
-            None
-        );
-        assert_eq!(
-            get_sale_price(&amoy_coupon_on_polygon, 137, SaleKind::OffChainMarketplace),
-            Some(U256::ZERO),
+            sale_price(&amoy_coupon_on_polygon, 137, SaleKind::OffChainMarketplace),
+            SalePrice::Priced(U256::ZERO),
             "modelled per chain"
         );
     }

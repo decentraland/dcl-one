@@ -30,7 +30,7 @@
 //!   the row so a change to it is a new generation), behind the same gate
 //!   ([`gate_fallback`], [`map_offers_sql`]), and marks them with the
 //!   generation and the next clock, floor and publication transitions
-//!   ([`map_marks_sql`]).
+//!   ([`MAP_MARKS`]).
 
 use chrono::NaiveDateTime;
 use sqlx::{PgConnection, PgPool, Row};
@@ -62,6 +62,23 @@ pub(super) fn land_network() -> LandNetwork {
         LAND_SEPOLIA
     } else {
         LAND_MAINNET
+    }
+}
+
+/// A new listing can put the map on the live path before the offers refresh
+/// runs. Wake only for the registries it reads, including during a stalled refresh.
+pub(super) fn hint_map_trade<'a>(
+    pool: &PgPool,
+    chain: i64,
+    mut contracts: impl Iterator<Item = &'a str>,
+) {
+    if chain == 1
+        && contracts.any(|address| {
+            address.eq_ignore_ascii_case(LAND_MAINNET.land_registry)
+                || address.eq_ignore_ascii_case(LAND_MAINNET.estate_registry)
+        })
+    {
+        crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
     }
 }
 
@@ -355,24 +372,24 @@ pub(super) fn map_offers_sql(land: LandNetwork, now_p: &str, since_p: &str) -> S
 ///
 /// Each minimum is one seek of its partial index
 /// (`land_listing_map_*_idx`). With no state row it is NULL.
-pub(super) fn map_marks_sql(now_p: &str, since_p: &str) -> String {
-    format!(
-        "(SELECT concat_ws('.', 'L', s.generation, s.base_generation, \
-            coalesce((SELECT min(l.expires_at) FROM shop.land_listing l \
-                      WHERE l.kind = 'v3' AND l.map_mana AND l.expires_at > {now_p})::text, '-'), \
-            coalesce((SELECT min(l.effective_since) FROM shop.land_listing l \
-                      WHERE l.kind = 'v3' AND l.map_mana AND l.effective_since > {now_p})::text, '-'), \
-            CASE WHEN {since_p}::timestamp IS NULL THEN 'all' \
-                 ELSE coalesce((SELECT min(l.mirrored_at) FROM shop.land_listing l \
-                                WHERE l.kind = 'v3' AND l.map_mana AND l.mirrored_from IS NOT NULL \
-                                  AND l.mirrored_at >= {since_p}::timestamp)::text, '-') END, \
+pub(super) const MAP_MARKS: &str = "(SELECT concat_ws('.', 'L', s.generation, s.base_generation, \
+            coalesce(b.expires::text, '-'), coalesce(b.starts::text, '-'), \
+            CASE WHEN $4::timestamp IS NULL THEN 'all' ELSE coalesce(b.mirrored::text, '-') END, \
             coalesce((SELECT min(l.verdict_block) FROM shop.land_listing l \
                       WHERE l.kind = 'v3' AND l.map_mana \
                         AND l.verdict_block > (SELECT max(c.folded_block) FROM land_listing_trade_cursor c))::text, '-'), \
             EXISTS (SELECT 1 FROM land_listing_fresh)) \
-          FROM shop.land_listing_state s WHERE s.network = 'ethereum')"
-    )
-}
+          FROM shop.land_listing_state s CROSS JOIN map_boundaries b WHERE s.network = 'ethereum')";
+
+/// Read each indexed minimum once for both the digest and the next check.
+pub(super) const MAP_BOUNDARIES: &str = "map_boundaries AS MATERIALIZED (SELECT \
+        (SELECT min(l.expires_at) FROM shop.land_listing l \
+            WHERE l.kind = 'v3' AND l.map_mana AND l.expires_at > $1) AS expires, \
+        (SELECT min(l.effective_since) FROM shop.land_listing l \
+            WHERE l.kind = 'v3' AND l.map_mana AND l.effective_since > $1) AS starts, \
+        (SELECT min(l.mirrored_at) FROM shop.land_listing l \
+            WHERE l.kind = 'v3' AND l.map_mana AND l.mirrored_from IS NOT NULL \
+              AND l.mirrored_at >= $4::timestamp) AS mirrored)";
 
 /// The CTE items of a gated read at the bound clock `now_p` (a timestamp),
 /// `now_ms_p` (its milliseconds) and trades floor `since_p`, ending with
@@ -565,7 +582,11 @@ pub async fn refresh(pool: &PgPool) -> anyhow::Result<Refreshed> {
     let cutoff = chrono::DateTime::from_timestamp_millis(now)
         .unwrap_or_default()
         .naive_utc();
-    refresh_at(&mut *conn, cutoff, AfterStaging::Publish).await
+    let result = refresh_at(&mut *conn, cutoff, AfterStaging::Publish).await?;
+    if matches!(result, Refreshed::Built { .. } | Refreshed::Cleared) {
+        crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
+    }
+    Ok(result)
 }
 
 /// How often the refresh job runs: as often as the legs drain whose copies

@@ -164,6 +164,27 @@ describe("the Magic signer on Ethereum", () => {
       expect(magic.state.asked).not.toContain("eth_signTransaction");
     });
 
+    it.each<[string, unknown]>([
+      ["a string", "yes"],
+      ["a number", 1],
+      ["an object", {}],
+    ])("should refuse a login answer that is %s, not exactly true, as Magic's failure, and ask for no signature", async (_, loggedIn) => {
+      (magic.state as { loggedIn: unknown }).loggedIn = loggedIn;
+      const refused = await magicSigner(magic.state.address, TEST_CHAIN, KEY).catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(InAppSignerUnavailableError);
+      expect(refused).not.toBeInstanceOf(SignInEndedError);
+      expect(magic.state.asked).not.toContain("eth_accounts");
+      expect(magic.state.asked).not.toContain("eth_signTransaction");
+    });
+
+    it("should refuse, asking for no signature, when Magic's login answer stops being exactly true after the client was made", async () => {
+      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
+      (magic.state as { loggedIn: unknown }).loggedIn = "yes";
+      const refused = await signer.signTransaction(tx(), NOTHING).catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(InAppSignerUnavailableError);
+      expect(magic.state.asked).not.toContain("eth_signTransaction");
+    });
+
     it("should refuse, asking for no signature, when Magic logged out after the client was made", async () => {
       const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
       magic.state.loggedIn = false;
@@ -294,6 +315,13 @@ describe("the Magic signer on Ethereum", () => {
           throw new Error("the attempt ended");
         }),
       ).rejects.toThrow("the attempt ended");
+      expect(magic.state.asked).not.toContain("eth_signTypedData_v4");
+    });
+
+    it("should ask for no signature when Magic's login answer isn't exactly true", async () => {
+      (magic.state as { loggedIn: unknown }).loggedIn = "yes";
+      const refused = await magicSignTypedData(typed(TEST_CHAIN), magic.state.address, TEST_CHAIN, KEY, NOTHING).catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(InAppSignerUnavailableError);
       expect(magic.state.asked).not.toContain("eth_signTypedData_v4");
     });
 

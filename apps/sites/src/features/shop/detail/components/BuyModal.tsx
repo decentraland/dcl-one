@@ -41,6 +41,8 @@ import {
 import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../checkout/services";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
+import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
+import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
@@ -147,7 +149,7 @@ function buyNowCart(account: string | null, lineId: string): CartStore {
   const key = storeKey(account, lineId);
   let cart = stores.get(key);
   if (!cart) {
-    cart = createCartStore({ storage: sessionStorageFor(`dcl-shop-buynow:v1:${lineId}:`) });
+    cart = createCartStore({ storage: sessionStorageFor(buyNowNamespace(lineId)) });
     cart.scopeTo(account);
     stores.set(key, cart);
   }
@@ -213,7 +215,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // The resume confirms on its own (below), once and only at the agreed price: never the hook's standing auto-confirm.
   // Each confirmation runs on a review token of its own, revoked for good by the first change of the listing (`changed`)
   // and when the dialog goes: nothing more of it is signed for or sent, even if the page comes back to the same listing.
-  const co = useCheckout({ onComplete: (lines) => setPurchased(lines), claimsCartResume: false, changed });
+  const co = useCheckout({ onComplete: (lines) => setPurchased(lines), claimsCartResume: false, shopCheckout: "buy_now", changed });
   // The pack checkout's own confirmation, on the same terms.
   const packs = useReviewAttempts(changed);
   const display: CartLineDisplay = line.display;
@@ -415,7 +417,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
 
   const title = phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
   const processingText = resume ? TEXT.completingResume : TEXT.completing;
-  const pendingText = (splitSent && combined.unsent) || TEXT.stillConfirming;
+  const lost = unanswered(co.checkout?.groups[0], !!services.locks);
+  const pendingText = splitSent ? combined.unsent || TEXT.stillConfirming : lost ? UNANSWERED_TEXT[lost] : TEXT.stillConfirming;
   // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
   // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
   const status = phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : "";
@@ -564,7 +567,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
         ) : null}
 
         {phase === "pending" ? (
-          <PendingBody text={pendingText} testId="buy-modal-pending">
+          <PendingBody text={pendingText} wait={result?.status === "pending" ? result.wait : undefined} testId="buy-modal-pending">
             {splitSent && combined.notice ? (
               <p role="status" data-testid="buy-modal-check-notice">
                 {combined.notice}

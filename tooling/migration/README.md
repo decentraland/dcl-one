@@ -307,6 +307,20 @@ These explicit commands also accept `--dry-run`. Selecting a financial step
 automatically includes its guard first; guards check outstanding operations,
 but do not stop upstream writers. Explicit `run shop-server` includes its
 financial steps as well as its other data, so it is a cutover command too.
+
+If historical EXPIRED intents block Credits, follow the
+[expiry checks](sources/credits-server/MAPPING.md#verify-expired-usd-intents).
+Supply the frozen snapshot, a separate live read connection and the source RPC.
+For example, to check only the guard on Amoy, run
+
+```sh
+python3 tooling/migration/migrate.py run credits-server --step cutover_guard --dry-run --verify-credit-expiries 80002
+```
+
+Expect zero guard rows. Repeat the flag on the full dry run, the explicit
+Credits import and any resume. Use chain ID 137 for Polygon. The command
+checks the evidence again each time. Without the flag EXPIRED intents block
+as before. PENDING intents and payment blockers always stop the import.
 It requires `--storage-root` or `STORAGE_ROOT_FOLDER` (or the node's
 `--content-dir` / `STORAGE_CONTENT_DIR`) and checks pictures before any import
 step commits and again at the end. A missing or corrupt picture at the first

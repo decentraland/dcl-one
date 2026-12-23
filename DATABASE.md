@@ -210,6 +210,17 @@ the data and its operations.
    - a run that never gets the lock fails and applies nothing, and the next
      run tries again. A write waits one attempt at most, never the whole of a
      long writer (an anti-wraparound vacuum, a bulk load).
+
+   A view that is already there is replaced only when its definition changed.
+   `migrate` creates the layout's text under another name, rolls that back and
+   compares PostgreSQL's own text of the two, so a column a step added under a
+   `SELECT t.*` and a definition an older binary put back count as changes.
+   The replacement takes ACCESS EXCLUSIVE, which every read of the view waits
+   behind until the commit: it comes after every other object, or just before
+   the first new object that names the view, with the views the layout lists
+   before it, in the same bounded attempts. The comparison waits for the view's
+   tables in bounded attempts too. A deadlock is not tried again: the locks an
+   earlier step took are part of it, so the run fails and frees them.
    The drain of [the deleter queue](#the-deleter-queue) marks each snapshot
    window whose rows it superseded with `content.snapshots.outdated` (step
    `0026_content_snapshots_outdated`, a constant default without a rewrite;
@@ -358,8 +369,11 @@ pool waits and receipt discovery delay before increasing the idle bound.
 ## Fleet job leases
 
 Workload: one dedicated session per process that runs fleet jobs (`serve`,
-`index`, and `catalyst pulse` for its generation lease), beside its pool. It
-holds one session advisory lock per job the process runs, keyed
+`index`, and `catalyst pulse` for its generation lease), beside its pool. A
+`serve` that competes for the connector role holds that lease on a second
+session, because losing it closes every `/ws` socket. Below, a process loses
+"every lease" of the session that failed, not of the other one. A session holds
+one session advisory lock per job it carries, keyed
 `(hashtext(namespace), hashtext(name))`. Taking a lease writes one row of
 `ops.job_lease_fence` (below); the Pulse lease writes none. Each standby job
 asks for its lock every `JOB_LEASE_POLL_MS` (15 s, plus up to a quarter of
@@ -393,7 +407,9 @@ Invariants:
   transaction back at once and keeps the leases. An operation that outlasts the
   keepalive on the client, or an error that ends the backend, loses every
   lease. The session's own statements (acquire, release, the keeper's check)
-  drop it on any error.
+  drop it on any error. An optional handoff probe that hits a lock or
+  statement timeout releases the lock and retries on the next poll. Other
+  refused probes can proceed to the claim while the session is healthy.
 - Control operations bound their transactions at 2 s with `SET LOCAL`, which
   replaces the session's bound inside them, so `JOB_LEASE_KEEPALIVE_MS` is at
   least 3000.
@@ -411,6 +427,29 @@ Invariants:
 - A lease stops a job only at its next cancellation point. A process notices a
   lost session within about two keepalives, and the pass it is running may
   still finish. The fence below keeps that pass's transactions from committing.
+
+During a [planned connector handoff](docs/adr/2026-12-11-connector-role-lease.md#planned-rollout)
+with `CONNECTOR_ROLLOUT_COHORT`, the outgoing holder spends up to 250 ms
+marking its cohort on one ordinary pool connection before unlocking. It skips
+the marker if that would hold the last available connection during HTTP drain.
+It reads the current fence by primary key and takes a transaction advisory
+lock on a single bigint derived from namespace, job, cohort and generation.
+This key space is separate from the two-integer lease locks. The marker
+transaction has a 200 ms statement timeout, rolls back after five seconds
+or ends earlier on process exit, and sets a six-second
+`idle_in_transaction_session_timeout` as a backstop. A configured candidate
+that takes the session lock probes the same key for its own cohort in one
+implicit transaction before claiming a generation. On a matching marker it
+unlocks and checks that generation alone every 250–500 ms on the ordinary
+pool. This adds up to four short transactions per second per deferring peer
+while leaving the session lock free for a successor. Each sets a local
+statement timeout of at most 80 ms, reads the fence by primary key and rolls
+back. The client budget is 100 ms including pool checkout. On expiry,
+generation change or probe error the peer retries normal acquisition and
+checks the marker again after taking the lock. A candidate ignores even a
+persistent marker five seconds after first observing it for that generation.
+A busy lease keeps the ordinary poll interval with no extra query. The marker
+writes no rows.
 
 `ops.job_lease_fence` is the fencing generation of each lease: one row per
 lease name ever taken in a namespace (`namespace`, `name`, the name's lock key
@@ -465,10 +504,9 @@ a read. The `catalyst-jobs` crate is its only writer.
   that lock that row before importing a page.
 - `explorer-mirrors` schedules the configured mirrors. Each operation
   retains its own lease, cadence, failure backoff and markers. Check
-  the operation generation before committing any marker, banned names,
-  denylist replacement, satellite region change (including restamps and
-  pruning) or copied world manifest. Blob storage and HTTP calls run
-  outside the transaction. The denylist keeps the first spelling of
+  the operation generation before committing any marker, banned names
+  or denylist replacement. HTTP calls run outside the transaction.
+  The denylist keeps the first spelling of
   each normalized wallet and skips unchanged rows. Adding or removing a
   wallet or changing its stored spelling wakes readers after commit.
 - `worlds-maintenance` schedules quota checks and, when an owner reader
@@ -503,6 +541,11 @@ Operating the leases:
 - An API replica with `FLEET_JOBS_STANDBY=true` is such a second process for
   every job `serve` runs: it takes each lease the primary does not hold and
   keeps it until its own process or session ends.
+- A fleet sweep of `file-maintenance` also gives its lease back after three
+  failed passes in a row, since the fault can be that process's mount. It asks
+  again no sooner than its next pass was due. Other periodic jobs keep the
+  lease and back off: most of their failures are an upstream's, and a second
+  process would start its retries from the shortest delay.
 - The `sync` owner publishes `sync_state`, `sync_holder` and `sync_heartbeat`
   together on startup and every 5 seconds in `content.system_properties`.
   Each commit checks the parent lease generation. A long bootstrap still
@@ -548,6 +591,7 @@ Operating the leases:
   `held_by` is empty while a job waits out a retry after a failed pass, and
   for a name nobody runs. A healthy fleet shows one `held_by` per
   process that runs fleet jobs, equal to `claimed_by` on the rows it holds.
+  `comms-connector-primary` shows another, the connector's own session.
 - A takeover raises `generation` on every lease the new holder takes, and so
   does a retry after a failed pass; the value only says which claim is the
   latest. Each process reports `dcl_job_leases_held` and
@@ -602,7 +646,11 @@ Shop mirrors and the fence:
   is ahead of its fold, a build can take the rows of the next fold,
   committed but not yet published, while `source_folded_block_*` names the
   published block (harmless for statistical neighbours; the blocks are only
-  checked for NULL). Each pass is one keyed read of
+  checked for NULL). The rebuild deduplicates items across the selected
+  networks by wallet and item key, then counts each wallet's distinct
+  items with a window function. This keeps the wallet order for streaming
+  without joining the holdings back to a separate list of eligible wallets.
+  Each pass is one keyed read of
   `shop.item_neighbors_meta` and the two cursor rows, plus a second meta read
   after a rebuild. A pass that fails (a database error, the cursors' read
   included, or the fence refusing the swap after a lease handoff) builds
@@ -703,7 +751,8 @@ Normal intervals apply after draining.
 | `fleet-rate-limit-sweep` | Fully replenished buckets. Wait five seconds after deleting rows, 30 seconds after an empty pass. | 1,000 rows |
 
 `POST /translate` probes the primary key of `social.translation_cache` for
-the requested hashes in one statement. A positive `TRANSLATE_CACHE_TTL_DAYS`
+the requested hashes in one statement. A hash covers the source language, the
+format and the text. A positive `TRANSLATE_CACHE_TTL_DAYS`
 requests a refresh on read once the last successful translation is older
 than that age. A cache hit never renews the timestamp.
 Both reads and cleanup compare age using the PostgreSQL statement clock
@@ -736,8 +785,9 @@ A lock timeout on the combined read leaves work pending and uses the rest
 of the client deadline to refresh the local request status. A request or
 mark committed after the read can wait until the next tick.
 Production rates and latency are unmeasured. Content owns
-`content.sync_control`, `content.snapshot_control` and
-`content.deployment_cache_control`, each a typed singleton with a primary key.
+`content.sync_control`, `content.snapshot_control`,
+`content.deployment_cache_control` and `content.operator_switches`, each a typed
+singleton with a primary key.
 The operator console updates them through passed transactions, committing the
 `ops.admin_audit` record atomically. Bootstrap seeds only newly created tables;
 neither restart nor repeated migration resets intent. Missing authority fails
@@ -748,6 +798,27 @@ Each singleton read sends the limits and its SELECT together in one PostgreSQL
 simple-query message. Its implicit transaction scopes the limits to that read.
 A lost COMMIT result is reported as unknown, with a status endpoint for reconciliation.
 The TS importer does not read or write these control tables.
+
+`content.operator_switches` holds the console's read-only and accepting-users
+switches and the `/challenge` text (NULL until an operator replaces it: each
+process then answers its own). `ops.rpc_methods`, owned by the EVM relay, holds
+the method allowlist (NULL: the build's own list). Once edited, the stored list
+replaces the built-in one in later releases too, until an operator resets it, so
+a method a release adds is not allowed before then. Every serve reads each row
+once at startup, then follows its `revision` with the shared cache probe: one
+primary-key subquery each in the probe every five seconds, and one read when the
+revision moved or an edit's hint arrives. An edit reaches every replica that can
+read the database within 11 seconds. A replica that cannot read a row keeps the
+last value it read. One that never read it uses `READ_ONLY`, accepting users,
+its own challenge and the built-in methods. A read older than the revision held
+is ignored, with one warning until a current one is read. A database restored
+to an earlier point can hold a lower revision than running replicas do: they
+ignore it and edits made on it, so restart every replica after a restore. An
+edit of the method list that changes nothing leaves a NULL list NULL. The
+relay's per-network upstream URLs are not stored, because they
+can carry a gateway key: an edit changes one process until it restarts, and its
+answer says `"scope": "process"`. A build without these tables ignores them and
+keeps its own switches, so finish a rollout before relying on one.
 
 The `content-maintenance` dispatcher runs on replicas with eligible work.
 Snapshot generation, remote denylist fetches and history pruning keep
@@ -788,7 +859,7 @@ their publishers wrote both together. The snapshot holds at most 512 jobs, bound
 the sample-time index supports deletion of at most 128 rows older than 24 hours
 every five minutes per publisher. Each prune skips rows held by a concurrent
 heartbeat or prune with `FOR UPDATE SKIP LOCKED`. Reads consider at most 128 recent processes and return at most
-4,096 jobs, reporting truncation. The API's `sampledAt` and `stale` now
+4,096 jobs, those of the most recent processes, reporting truncation. The API's `sampledAt` and `stale` now
 describe the process heartbeat, also returned as `heartbeatAt`. Heartbeats are
 stale after 30 seconds. Job details become stale with the heartbeat or after 90 seconds.
 Progress, passes and uptime are as of `detailSampledAt`. A failed detail write leaves
@@ -843,6 +914,17 @@ are the same bucket. The
 [fleet-wide limits decision](docs/adr/2026-12-02-fleet-wide-rate-limits.md) states
 the two tiers and the failure rule.
 
+Sites spends from the same table before each Discord provider request.
+`sites-discord-verify` keys hCaptcha attempts by client IPv4 or IPv6 /64.
+It holds five attempts and restores one every two minutes.
+`sites-discord-invite` uses the single key `all` across clients after a
+successful challenge. It holds ten attempts and restores one every twelve
+seconds. Each local admission costs one conditional upsert through the Sites
+write pool. Sites releases the connection before provider I/O and uses its
+local budget alone when the store is absent, fails or exceeds 250 ms.
+Each process retains up to 10,000 verification keys, removing full buckets
+on the next spend after a minute. No token or invite is stored.
+
 Workload. One statement per spend the process's own bucket admitted: a
 conditional upsert by primary key that moves `full_at` only when the spend fits,
 decided on the row version it locked, plus one keyed read of the same row for the
@@ -885,6 +967,9 @@ Limits that spend here, by scope (the key in parentheses):
 | `social.mls_claims_pair` (claimer:owner) | 10 an hour | the same claim, after the owner's spend; refunded with it |
 | `social.mls_blob_kib` (signer) | 16 MiB an hour, in KiB | a group create, commit or message before it stores its blobs; refunded when no blob was created |
 | `social.dm_sends` (signer) | 60 a minute | each direct message send |
+| `social.translate_requests` (source address) | 120 a minute | each `POST /translate` with a valid body |
+| `social.translate_source_chars` (source address) | 100,000 characters an hour | the texts of a `POST /translate` the cache lacks, before they go to the engine, each as its characters plus 100 (an empty text included); refunded when the node's spend is refused |
+| `social.translate_node_chars` (node) | 5,000,000 characters a day | same, after the address's spend |
 | `social.fed_calls` (signer) | 60 a minute | each signed community federation call |
 | `social.fed_content` (signer) | 30 per 10 minutes | each community post content upload |
 | `shop.trades_source` (client address bucket) | 120 a minute | each signed trade post from a distinct client address, after its signature verifies; an unsigned post is counted only in the process's memory |
@@ -896,6 +981,8 @@ Limits that spend here, by scope (the key in parentheses):
 | `explore.place_reports_wallet` (reporter) | 20 an hour | each place report, by either route, once its place is found |
 | `explore.place_reports_network` (client network, IPv6 by its /64) | 60 an hour | the same report, after the wallet's spend, when its network is known; a refusal refunds the wallet |
 | `explore.poster_uploads` (signer) | 30 an hour | each event poster upload |
+| `builder.newsletter_email` (keccak-256 of the email) | 3 a day | each valid newsletter subscription, before it is forwarded |
+| `builder.newsletter_node` (node) | 1,000 an hour | the same subscription, after its email's spend |
 | `comms.report_evidence_slots` (client address) | 100 a day | a player report presign, one token per evidence slot |
 | `comms.report_evidence_kib` (client address) | 500 MiB a day, in KiB | each evidence `PUT` of the declared size and type except retries of the claimed hash. Refunded on local store failure |
 | `comms.report_evidence_rechecks` (report ID and content hash for uploads, separate key per report for filing) | three checks per 15 seconds | each retry of claimed evidence or filing with read views, before reading any files |
@@ -922,7 +1009,11 @@ takes every pointer or none, and two holds that share pointers wait for each
 other in one direction. A release (the write failed or stored nothing) deletes
 the rows that still carry this hold's `full_at`, in a task. A refusal names each
 held pointer and the time it has left; the process records them in memory, so
-the next attempt and its `Retry-After` reach no statement. The statement costs
+the next attempt and its `Retry-After` reach no statement. Before it answers a
+type-window refusal, the deploy looks for its own entity in
+`content.deployments` every 200 ms for at most 2 s (about ten reads by
+`entity_id`): a client's retry can meet the hold of its first copy in another
+process, and answers what that copy stores. The hold statement costs
 about 17 µs a pointer on the machine below (one client, 200,000 other rows in
 the table): 0.14 ms for one pointer, 1.8 ms for 100, 17 ms for 1,000 and 160 ms
 for 10,000. A hold therefore takes at most 1,000 keys (`MAX_HOLD_KEYS`); an
@@ -2164,8 +2255,11 @@ world's current thumbnail also has its own reference. Once an alias
 expires, the blob is collectable if no other reference keeps it. The
 hash-to-CID mapping remains, and the content denylist can withhold the bytes.
 
-Read-through copies (explore's satellite, manifest and poster mirrors) take
-no lock: a removed blob is fetched again on its next read.
+Explore's poster copies take no lock. A configured source can supply a
+missing blob on the next poster read. The manifest publisher stores its blob
+under the shared lock ([World manifest workload](#world-manifest-workload)). Satellite
+region rows keep their blobs live for the collector. A missing region blob
+requires restoration from local data.
 
 Genesis storage management requires LAND rights at the requested parcel, using
 the published LAND manager index or its configured document source. Without a
@@ -2321,7 +2415,11 @@ commits. For a concurrent build ahead of migration, use the definition from
 name. Drop and rebuild any invalid or mismatched index before migration.
 See the [quota plan measurements](METRICS.md#wallet-presence-and-world-quota-lookups).
 
-The leased `worlds-quota` pass runs at startup and every twelve hours. With
+The leased `worlds-quota` pass runs at startup and every twelve hours. A pass
+that could not check most wallets, or stopped after five failures in a row,
+fails and runs again within ten minutes, keeping the blocks it did not verify.
+Owner reconciliation does the same when most names of one authority, ENS or DCL
+NAMEs, stay unresolved. With
 unlimited storage allowances it first checks whether `worlds.quota_blocks`
 contains any rows. An empty table ends the pass before the catalogue scan.
 Both quota and owner reconciliation read local scenes in pages of 256 world
@@ -2375,6 +2473,47 @@ delay processing queued edits while it runs. The local projection and mirror
 upserts of worlds share an advisory transaction lock. The mirror checks for
 local authority after acquiring the lock, so it cannot reinsert a world
 displaced by the local projection. The lock also orders work during lease changes.
+
+A regular scene reconciliation scans active deployments in key order.
+A row qualifies for skipping when its deployment fields and categories
+match the upsert result and no durable ranking or moderation overlay
+would fill a missing or null key. A non-null inherited value takes
+precedence on conflict. The final prune excludes the first 65,536 skipped
+IDs across all pages. After that limit the walk writes each subsequent
+row. The first successful walk of an owner and operator rebuilds rewrite
+all scenes. The owner checks its lease generation before committing each
+page, the scene prune and the world projection.
+
+`GET /api/status` reports `catalogue.places_fetched_at` as the maximum
+`fetched_at` among upstream-origin rows. This includes places derived from
+nonlocal deployments. Skipped rows keep their stamp, so the timestamp can
+stay unchanged across successful reconciliations. Monitor `places-derive`
+pass completion and errors for job health.
+
+The current owner also keeps a bounded map of active deployment IDs to
+place IDs. A scene hint on the shared deployment listener can bring a
+small edit forward. The worker compares the eligible IDs, reads metadata
+for additions and removes a departed place only once an active scene holds
+its base parcel (`content.active_pointers`). A replacement at the same base
+keeps its row. Removing a place queues the cleanup of its admins, bans and
+stream keys, which a quick redeploy at the same base must keep. The place of
+an unpublished scene therefore stays, and stays in the map, until a scene
+takes its base or the next scheduled walk removes it. A scene replaced only
+on its other parcels leaves the whole change to that walk. One transaction
+writes the changed rows and their notices, rechecks eligibility and the
+lease, and commits. Each lock wait in the probe, metadata reads and
+publication is limited to one second. The active ID scans in the probe and
+pre-commit check each have a two-second statement timeout. The worker
+releases its read transaction before reading scene files.
+
+Duplicate bases, unreadable scene files, changes to the active set during
+refresh and batches over 128 added and removed IDs can wait for normal
+reconciliation. A deferred wake publishes nothing, leaves the job error
+and POI repair schedule unchanged, and never completes an operator request.
+Database errors, lock timeouts and failed lease checks still reach the job
+report. A wake cannot postpone reconciliation or prune the whole catalogue.
+The source tables recover missed hints, in-place corrections and changes
+that send no hint. No extra database connection is reserved per handler.
 
 The local world projection chooses the newest local scene per world. It reads
 the scene's content list for a thumbnail only when the world has no thumbnail
@@ -2522,6 +2661,12 @@ fresh external same-session bindings are read-only. Uncertain mutations retain t
 before/after row identities, assignment digest and admission work credit until a
 locked conditional read settles them. No reset, predecessor restoration, broad
 wallet release, assignment index or per-service pool is required.
+A connector that hands its role over cleanly sets `updated_at` to `-infinity` on the
+settled rows it still owns, matched on every ownership field, so its successor can
+claim them at once. It writes at most 1,000 rows per transaction, skips locked rows,
+ends each transaction with the connector's lease fence and stops after two seconds.
+With the default bound of 20,000 selected wallets that is at most 20 transactions per
+handoff, and none on the steady path.
 An explicit Pulse no-selected-owner proof can retire a local retry slot only after
 the same wallet-before-realm read has settled any uncertain mutation and its work
 credit. The exact desired generation, selected identity and outstanding operations
@@ -2549,6 +2694,18 @@ sources cannot be forgotten from UUID inequality. Retirement does not write fore
 assignment rows or discard independently retained cleanup/takeover obligations.
 Wallets present in the sorted complete current view retain their exact previous slots
 until reseeding; absent old wallets can still retire to free bounded capacity.
+
+`social.island_takeover_receipts` holds one row per takeover Pulse asked for and
+`social.island_cleanup_dispatches` one row per removal sent. The connector claims at most
+16 due receipts of the current Pulse and 16 of replaced ones each second, through
+`island_takeover_receipts_due_idx`; a claim lasts 15 seconds. A receipt belongs to a
+replaced Pulse when its source matches no row of `social.pulse_authority_generation`, a
+table with one row per audience. After a rename of the control audience the old row still names
+the last Pulse, whose unfinished receipts then stay held and uncounted: once no Pulse runs under
+the old name, delete that row. `/metrics` counts the wallets still held at most once every
+five seconds per serve replica, through that index and
+`island_cleanup_dispatches_active_wallet_idx`. Both tables stay near the number of
+unfinished takeovers, since settled rows are deleted after about two minutes.
 
 This metadata is local authority, not mirrored catalogue state. Restore with writers
 stopped and admissions closed, then acquire a fresh UUID/epoch before reopening.
@@ -2661,9 +2818,14 @@ deduplicate repeated scans, including late approvals and equal due times. A
 recipient page commits its cursor with notification and email-outbox inserts.
 Completed queue rows have 30-day retention, exceeding the catch-up window;
 bounded cleanup retains unfinished work. Stale reminders and ended occurrences
-are suppressed before delivery. Cleanup has a bounded opportunity before dispatch,
-including when there is a backlog. Claims rotate queue order durably before page
-work; transaction-local database timeouts bound slow queries and lock waits.
+are suppressed before delivery. Each event wake checks starts and reminders
+because approval or a schedule edit can make a short occurrence eligible.
+Cleanup and ended-event accounting run at the one-minute deadline, including
+during a backlog. Early wakes preserve the deadline. A new lease holder runs
+cleanup and ended-event accounting on its first pass. The first pass after
+a failure or cancellation also runs both maintenance steps. Claims rotate
+queue order durably before page work. Transaction-local database timeouts
+bound slow queries and lock waits.
 Recipient branches are bounded before merging the page. Notification timestamps
 use the delivery clock so incremental polling sees catch-up deliveries; source
 timing remains in metadata. The worker uses a five-second dispatch budget rather than a
@@ -2834,7 +2996,10 @@ grace or cut at the bound. `xact_start` is visible only for sessions of the
 reading role, or to a role with `pg_read_all_stats`; every writer runs as the
 pool's role. The horizon read is one scan of `pg_stat_activity` and
 `pg_locks` per page request, which the 5 s deployments memo shares across
-identical polls.
+identical polls. Deployments and pointer changes take the same parameter
+prefix as the parser. The cache key keeps repeated values in request order
+and preserves the full order for encoded or indexed names that may alias.
+This keeps a malformed query from sharing a result with a valid query.
 
 The anonymous Registry `GET /denylist` feed reads `content.denylist` through the
 existing content pool: `id`, `added_by` and `added_at`, ordered newest first.
@@ -2847,9 +3012,13 @@ rows. The shared Explore API state retains local rows for five seconds and
 coalesces concurrent refreshes. Database failures are retained for the same
 interval and return 500; a failed refresh never serves an expired successful
 list. Operator edits become visible on the next read after expiry, and process
-restart rebuilds on demand. Source moderation responses are validated on every
-request and never cached here. Merge and serialization remain per-request work;
-the cache bounds table-read frequency, not total endpoint CPU or response bytes.
+restart rebuilds on demand. An identical anonymous poll on the same replica
+can join a pending fetch, validation, merge and serialization during that
+read's first second. A joining caller gets the first poll's source data, at
+most a second older than its own request. A later poll starts its own read, so
+a stalled source cannot hold it and reads of one key can overlap.
+No completed gateway answer is reused by a new request. Each caller still
+receives its own HTTP response. No additional database reads are needed.
 No table, index or pool is added. The public feed intentionally publishes every
 local id kind and `added_by` as the operator's `created_by` wallet.
 
@@ -3277,9 +3446,11 @@ it is closed and replaced, as one that failed the ping was.
   read again for them is the serial retry above. The `shared` warn lines
   name the leader (`shared_from`), whose own line carries its `bound_ms`, so
   a short leader failing its waiters can be seen.
-- **The unshared forms stay** where a failure is the caller's own answer
-  rather than a failed read of the key, and outside the market's read
-  routes: there a waiter still runs the read again.
+- **Outside the market** the same sharing applies to Content history,
+  snapshot and active scene reads, Explore and Social copy markers and
+  source lookups, and Worlds ENS and preview pointer reads. Only callers
+  waiting on the same key share its failure. Each handler still chooses
+  its own fallback. A caller-specific refusal stays unshared.
 - **`pg_stat_statements` gains two utility statements with top call counts:**
   the hook's `set_config` pair, and the `RESET`.
 
@@ -3327,9 +3498,9 @@ database holding local authority changes only through a data-safe release
 `schemas/migrations/` applied once by `catalyst schema migrate`; anything that
 drops, renames or retypes is its own reviewed release under `schemas/releases/`.
 After the steps, the object pass creates every object of `schemas/` the
-database lacks and re-creates each view it has in place, so a column a step
-adds reaches the view; a view change that drops, renames or retypes a column
-is a release, because the replacement refuses it.
+database lacks and replaces in place each view whose definition changed, so a
+column a step adds reaches the view; a view change that drops, renames or
+retypes a column is a release, because the replacement refuses it.
 The object pass runs in the migrate transaction, under the pool's statement
 timeout, and a deploy stops the writers only for a release. So an index of a
 large table that the writers keep writing is listed in
@@ -4765,9 +4936,10 @@ Invariants:
 
 `POST /v1/newsletter` forwards each accepted subscription to the
 newsletter service and stores nothing: no statement reads or writes
-`builder.newsletter_subscriptions`, which stays in the schema. Its budgets,
-in process memory, bound the forwards: 10 an hour per source address, 3 a
-day per email, 1,000 an hour per node.
+`builder.newsletter_subscriptions`, which stays in the schema. Its budgets
+bound the forwards: 10 an hour per source address in each process's memory, and
+for all processes together 3 a day per email and 1,000 an hour ("Shared rate
+limit buckets").
 
 ## Builder small reads workload
 
@@ -5424,6 +5596,43 @@ or changed history rolls back that transaction. The next pass reads the
 current publication. An already delivered notice whose recipient changes
 in a deep reorganization still requires reconciliation.
 
+For Shop, published chain logs serve as durable notification intents.
+Each log producer checks its own `shop.notification_cursor` and the
+published range. Orders and accepted bids use partial indexes. Other
+producers check up to 32 logs. A missing cursor still uses its original
+cutover floor. An empty range leaves the row unlocked. A hit or full
+probe starts the locked page read, where the handler resolves recipients,
+applies catalogue waits and queues notifications with cursor advancement.
+An empty locked page may advance past at least 32 unrelated logs. It checks
+all required publications and verifies the absence of matching logs in the
+same statement, bounded by the slowest index. Trade events use the configured
+chain for each network. Bids and sales may use the latest published fold
+while the walk advances. Sales also keep the pass's original ceiling.
+Transfers and rental starts require fully caught-up folds. Replay seeds
+stay unchanged. A reorg rewind, or an NFT backfill that reaches the last
+1,000 blocks, locks every affected cursor before it commits, even one
+still below the range, so a page cannot step past the changed logs. An
+older backfill is history and locks no cursor. The sales history repair
+takes no cursor lock and can add a mint below the published block, so an
+empty page never advances the mint cursor. A repaired sale below one already
+handled is not announced.
+A zero lag gauge includes a verified absence of pending events even when
+the stored cursor trails the publication.
+A signed `shop.tip_claim` is required for a tip. A MANA publication with
+no claims needs no settlement or expiry transaction.
+
+Rental starts select up to 200 published rent logs in order. A new rental
+has its start and duration in the log. Only extensions and logs with an
+unknown extension flag need the history of the same contract and token,
+including period heads before the page.
+The end handler remembers the earliest future end for its current lease.
+It skips reconstruction only while the published block time has not passed
+that end, the cursor and history match, the height has not retreated and
+no new published rent or extension has appeared. The chain cursor's
+`sale_input_epoch` changes on a rebuild and `sale_history_revision` changes
+on a rewind. Losing the hint, the lease or publication requires another
+read of the durable periods. Wall time alone cannot end a rental.
+
 The event intent, moderation hook and mail writers signal after commit.
 Only the outer transaction owner can signal a write made in a savepoint.
 An unavailable listener or an exhausted PostgreSQL notification queue
@@ -5440,9 +5649,8 @@ with a 300 s lease: the claim counts the attempt and moves `next_attempt_at`.
 The sends of a batch run outside any transaction and can outlast the lease, so
 a row can be claimed again while its first claim is still working.
 
-- A claim is named by what its statement wrote: `attempts` for the Shop outbox,
-  which never gives an attempt back, and (`attempts`, `next_attempt_at`) for
-  Social's, where a held row does.
+- A claim is named by what its statement wrote: (`attempts`, `next_attempt_at`).
+  A row can give its attempt back, so `attempts` alone would name two claims.
 - The claim is read again by primary key just before each send; a row another
   pass claimed, or that ended, is not sent. The read names the claim, not the
   time left on it: a claim whose lease ran out and that nobody took yet still
@@ -5452,6 +5660,29 @@ a row can be claimed again while its first claim is still working.
   `status` still `pending` and the claim's identity), as
   `credits.purchase_receipts` does. A pass counts each claimed row once: by its
   outcome, or as lost to another claim.
+- A send the provider did not accept (no connection, 429, 5xx) is retried after
+  30 s, doubling to an hour, with no limit on attempts. One that went out without an
+  answer may have arrived, so from the fifth attempt, whatever ended the others, it ends
+  the row `failed`. What ends a row that cannot be sent is its meaning: Social's ends
+  `skipped` (`expired`)
+  once `social.notifications.created_at`, which no retry moves, is
+  `NOTIFICATION_DELIVERY_MAX_AGE_SECS` old (7 days), or once the time its text names
+  has passed: the event's `startsAt` for `events_starts_soon` and its `endsAt` for
+  `events_started`, or 30 minutes after the notice when the metadata has no such time
+  (both retried every 5 minutes at least), the end of the UTC day for
+  `credits_reminder_usage_24_hours`,
+  the end of the UTC week for the reminders of the week's goals, and a day for
+  `credits_reminder_usage` and `worlds_missing_resources`. An availability alert ends
+  `skipped` when `shop.item_availability_watch.on_sale` is false at its send, which
+  leaves its request pending for the watcher's next transition; a receipt has no end.
+  That skip locks the watch row, as the watcher does before it enqueues, so an
+  item that comes back meanwhile keeps its alert `pending`.
+- A refused key (401, 403) refuses every message alike: the pass stops at the
+  first one and the job reports an error, so an outage of the key costs one
+  provider call a pass. The refused row is due again in 5 minutes and the other
+  claimed rows when their lease ends, all with their attempt uncounted. Any other
+  4xx ends the row `failed`.
+- A pass whose every send waits for a retry logs a warning.
 
 Shop availability watching continues on fleet workers independently of mail credentials
 and the HTTP write gate. By default, only replicas with a configured HTML mailer
@@ -5480,12 +5711,20 @@ the scheduling write fails the pass and the existing job backoff applies.
 Run `catalyst schema migrate` before deploying the new worker. The additive
 object pass creates the failure table, which older workers ignore.
 
-The favorite-discount announcement (`shop::coupons::favorites`) reads a user's
+On each wake or five-minute fallback, `shop::coupons::favorites` classifies
+unannounced coupons in one PostgreSQL snapshot. The statement closes terminal
+coupons and selects up to 20 eligible ones, in order of fewest attempts,
+largest discount, earliest `effective_since` and coupon ID. Future starts and
+deferred retries stay eligible for later passes. Only the selected page
+needs catalogue lookups.
+
+The favorite-discount announcement reads a user's
 recent `item_discounted` notices and inserts the new ones in one transaction
 that first takes `pg_advisory_xact_lock(hashtext('favorite-discount-caps'))`,
 so the daily cap and the item cooldown are read after any announcement it
-waited for. One lock for every announcement: the job runs one at a time, and
-the lock is held for one coupon's read and insert.
+waited for. The lock covers one coupon's read and insert. Both terminal
+closure and delivery preserve the first committed announcement time, even
+if another pass selected the same coupon before waiting for a lock.
 
 ## Notification writer
 
@@ -5854,10 +6093,10 @@ a refresh. Existing records keep their origin. See the [cutover checks](docs/adr
 - `place_local_upstream_idx ON explore.place (id) WHERE raw->>'local' = 'true'
   AND origin = 'upstream'` serves `RECLAIM_LOCAL` alone: the rows a binary
   from before `origin` derived. It is normally empty.
-- Write cost: every write of an `explore.place` row adds an entry to the
-  source index, and to the partial one only when the row matches. No write of
-  the table is HOT anyway, since every write changes `fetched_at`, which
-  `place_fetched_at_idx` holds. At 26k rows the source index is 192 KB.
+- Inserts and non-HOT updates add entries to the source index and to the
+  partial index when the row matches. Updating `fetched_at` rules out a HOT
+  update because `place_fetched_at_idx` indexes it. Skipped scenes incur no
+  index writes. At 26k rows the source index is 192 KB.
 - Both are in `schema_migrate::CONCURRENT_INDEXES`: the object pass builds
   them concurrently after the migrate transaction commits.
 
@@ -5869,17 +6108,44 @@ measured on an analyzed table.
 
 | Statement | A without the indexes | A with them | B without the indexes | B with them |
 | --- | ---: | ---: | ---: | ---: |
-| `PRUNE`, `PRUNE_RETURNING` | 5,249 (seq) | 2 | 361 (`place_fetched_at_idx`) | 361 (same) |
 | `RETIRE_DERIVED` | 5,249 (seq) | 3 | 5,259 (seq) | 5,249 (seq) |
 | `RECLAIM_LOCAL` | 5,249 (seq) | 1 | 5,259 (seq) | 1 |
 | POI `ADD` | 14 (positions GIN) | 6 | 69 (positions GIN) | 63 (same) |
 | POI `REMOVE` | 5,249 (seq) | 3 | 5,259 (seq) | 5,249 (seq) |
 | POI `REMOVE_DERIVED`, 50 ids | 17 (primary key) | 4 | 150 (primary key) | 103 (same) |
-| derive's previous rows, 50 ids | 17 (primary key) | 3 | 100 (primary key) | 24 (same) |
 | derive's failed rows `UPDATE`, 50 ids | 39 (primary key) | 29 | 1,424 (primary key) | 1,436 (same) |
 
-`PRUNE`'s generic plan is the same as its custom one. `RETIRE_DERIVED` runs
-only on a node with a places mirror, so a node like fixture B never runs it.
+`RETIRE_DERIVED` runs only on a node with a places mirror, so a node like
+fixture B never runs it.
+
+**Scene pruning with skipped rows.** Local PostgreSQL 18, default 4 MiB
+`work_mem`, analyzed `explore.place`, 1,790 worlds and the scene counts
+below. Every row predates the pass and the keep array contains all
+content-derived IDs. Each generated row uses a UUID string, a 320-byte
+description and 550 bytes of display data in `raw`. Both `PRUNE` and
+`PRUNE_RETURNING` delete zero rows and have the same buffer counts.
+`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` on prepared statements measures
+shared blocks hit or read. The last column counts temporary blocks read
+and the same number written. PostgreSQL can choose either plan type.
+
+| Derived IDs kept | Mirrored scenes | Custom plan, shared blocks | Generic plan, shared blocks | Temp blocks, custom / generic |
+| ---: | ---: | --- | --- | ---: |
+| 1 | 24,453 | 3 (`place_source_fetched_idx`) | 3 (`place_source_fetched_idx`) | 0 / 0 |
+| 24,454 | 0 | 6,561 (sequential) | 6,583 (`place_fetched_at_idx`) | 0 / 0 |
+| 65,536 | 0 | 16,832 (sequential) | 16,886 (`place_fetched_at_idx`) | 376 / 1,091 |
+
+Both larger fixtures use a hash anti-join. With many skipped scenes the
+timestamp alone eliminates few rows. At the keep limit, allow for temporary
+I/O even on a pass with no changes.
+
+**Checking stored scenes.** The page lookup joins the ranking and
+moderation overlays by place ID. On the 24,454-derived-scene fixture
+with every tenth scene ranked and every twentieth disabled, the custom
+plan used 190 shared blocks for 50 IDs and 579 for 1,000. The generic
+plan used 260 and 2,644 respectively. The custom plan scanned both
+overlay tables once. The generic plan probed the ranking primary key
+for each scene. On the mixed fixture the single derived scene without
+any overlay took three shared blocks in either plan.
 
 **Between the index build and the next ANALYZE.** On an existing database
 the object pass builds the source index after migrate, and nothing analyzes
@@ -6510,11 +6776,27 @@ Invariants:
   stays. A backlog or failed passes can delay removal beyond the retention window.
 - a picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` applies to copies
   of the origin's pictures (`source = 'origin'`), which the origin may have drawn again. The
-  byte budget `PROFILE_IMAGES_CACHE_MAX_BYTES` bounds both, oldest first. It is 0, unbounded, by
-  default: where a worker runs, set it on the worker and on `serve`, or every profile ever
-  drawn keeps its two rows and blobs (the blob collector counts `blob_cid` as a reference).
-  Each process sweeps only after its own writes: the worker after the pictures it draws,
-  `serve` after the origin's pictures it copies;
+  byte budget `PROFILE_IMAGES_CACHE_MAX_BYTES` bounds both. Profiles with the same avatar share
+  a blob, which counts once and whose rows go together. Over the budget, a sweep drops the blobs
+  of which no entity has a live `content.deployments` row (`entity_id`, `deleter_deployment IS
+  NULL`) first, oldest first, then the oldest of the rest, down to 90%. Every `NODE_POSTURE` sets
+  it to 5 GiB; without one it is 0, unbounded, and every current profile drawn keeps its two rows
+  and blobs (the blob collector counts `blob_cid` as a reference). Each process sweeps only after
+  its own writes, once per 64 MiB: the worker after the pictures it draws, `serve` after the
+  origin's pictures it copies. The budget bounds bytes, not rows: a profile deployed again with
+  the same avatar adds two rows and no blob. The handler above therefore also walks the primary
+  key once a day, up to 5,000 rows a batch, and deletes the rows stored more than 30 days ago
+  whose profile was replaced more than 30 days ago (`local_timestamp` of the deployment its
+  `deleter_deployment` names) or has no `content.deployments` row, whatever the budget. Where
+  the history prune runs, that row goes a day after the replacement, so a picture already 30
+  days old goes a day or two after it. Once a profile's rows are gone, `/profile-images`
+  answers 404 for it unless the origin has its picture. The
+  walk's position is in memory: a process that takes the job over starts from the first row.
+  On 240,000 generated rows a batch took 20 ms. A sweep under the budget
+  reads `social.profile_images` once and no deployment; one over it also reads every live row of
+  `content.deployments`. On generated data with 60,000 pictures that took 0.3 to 1.0 s with
+  200,000 live deployments, read from `deployments_active_entity_timestamp_idx`, and 0.7 to 1.1 s
+  with 1,200,000 of 2,000,000 live, read sequentially;
 - the pictures of a job commit with its `done` or `reused` status, never after it;
 - the workload reads `content.deployments`, `content.content_files` and
   `content.active_pointers` and writes none of them. The trigger is the one object it adds to
@@ -6647,7 +6929,11 @@ The partial due index excludes completed and ambiguous requests. A session
 advisory guard serializes attempts without an open transaction across HTTP; its
 connection closes on cancellation.
 
-Configuration failures leave the request unclaimed. After the POST claim commits,
+Configuration failures leave the request unclaimed. Each pass first moves the due
+unclaimed rows of every tier without a reward server or campaign key an hour ahead,
+in one update and without the advisory guard; after configuring one, and once the last
+process without that configuration has stopped, operators may clear `reward_retry_at` on
+those rows to retry sooner. After the POST claim commits,
 transport errors, non-success statuses, malformed replies and a crash before
 response persistence leave an ambiguous receipt that is never automatically
 reissued. Operators must reconcile the outcome before restoring it to pending or
@@ -7034,6 +7320,17 @@ A repeated release is a no-op once the table is absent. Normal schema
 migration does not recreate it. Rollback after deletion requires the backup;
 retained data is not a supported application feature.
 
+## Credits grant keys and purchase history
+
+Both operator interfaces write an ordinary grant. They use the supplied
+idempotency key after trimming, with no case folding or payment lookup.
+The unique grant key serializes retries. A matching wallet and amount
+return the original result without another balance change, ledger entry
+or audit row. A different wallet or amount conflicts.
+
+Keep historical purchases, their wallet balances, ledger entries, audit
+links and idempotency records, including records for payments in MANA.
+
 ## Credits wallet flags workload
 
 `credits.wallet_flags` (`schemas/60_ops.sql`) is the multi-accounting flag
@@ -7131,7 +7428,8 @@ database for sandbox. Production requires Polygon and the positive numeric
 `IAP_DAILY_LIMIT_CENTS`. Zero closes issuance. Wallet daily and lifetime
 limits are separate. A closed trial excludes IAP. Verify that the authorized
 revoker is draining `credits.revocations` before enabling issuance and
-alert on stalled rows or exhausted retries.
+alert on stalled rows and on `credits_revocations_total{status="expired"}`,
+the revocations queued in time whose credit expired before they were sent.
 
 Mount only independently checked Apple roots as read-only DER files. Stage
 the old and new anchors together before a rotation, reload all replicas,
@@ -7562,9 +7860,13 @@ Compare shadow coverage against settled purchases as well as sales.
 A checkout can declare its origin. For Credits spent in the mobile Shop
 web view or the in-world Shop, the authorization stores `mobile` or
 `in_world` in `credits.authorizations.source`. The optional detail must
-agree with the original website or client field. It does not change the
-order key, the amount or authorization. A settled NAME retains the source
-of its own authorization. Pack grants use the source on the Stripe order.
+agree with the original website or client field. Web, mobile web view
+and in-world Shop checkouts can also declare `shopCheckout` in the
+signed authorization. An explicit `cart` or `buy_now` appends that
+value to the stored surface after a colon. Older requests keep their
+source. These display hints do not change the order key, amount or
+authorization. A one-item purchase alone cannot identify the checkout.
+A settled NAME retains the source of its own authorization. Pack grants use the source on the Stripe order.
 The activity job resolves the source in its existing Polygon payment
 query with one primary-key lookup per settled salt. It shows a label
 only when all authorizations belong to the payer and agree. Missing or
@@ -7572,22 +7874,57 @@ conflicting values do not hide the payment. A change to the payment
 evidence clears the label with it. An on-chain receipt alone identifies
 neither the application nor the device.
 
+For a Polygon sale paid through a shared Credits manager, the job
+matches the single sale to the manager's individual debits, buyer,
+total and MANA transfer amount in the same receipt. This reports the
+MANA equivalent covered by Credits and any MANA paid separately.
+When that manager is also configured locally, one authorization primary-key
+probe per receipt salt checks whether the node issued any of them. A local
+match requires settlement of the entire purchase for an exact Credits count.
+For pending, unbatched sales the proof includes the external method, buyer
+and amount so a corrected receipt can replace an unknown payment at the
+same block. When the raw trade follows a sale at the same execution, it
+records that both readers saw the trade and retains the sale publication
+for the payment check. External evidence uses distinct methods (`sharedCredits`, `sharedCreditsWithMana`)
+for the public recap. Neither carries settlement salts or blocks a sender
+handoff. Local methods retain the financial guard, including older rows.
+
+A single Ethereum NAME registration through the Across handler can
+point to a Polygon purchase. The job checks the fill and treasury
+payment, then looks up one deposit by pool, destination, id and
+depositor in the last 2,048 finalized Polygon blocks. Registrations in
+a pass share one Polygon chain and finalized-header read, including a
+failure. The deposit header must agree with the known tip or parent
+at either height. After reading the receipt, the job checks the pinned
+height again. Each lookup has two seconds, with the final two seconds
+of the scan reserved for recording confirmed activity.
+The deposit terms and message hash must match the fill, and the
+manager payment must fund the executor. Missing or ambiguous evidence
+leaves the payment and payer unknown without suppressing the registration.
+
 The workload is sparse and can burst. Budget for tens of purchases a day,
 several executions per transaction and hundreds of candidates in a busy day.
 Each ten-second pass looks for committed payment facts and checks finalized
 height on both mainnet networks. Each independent source advances by at most
 512 blocks per pass. The sales publication supplies executions and payment
 legs. The raw trade cursor also covers exchanges involving an external NFT.
-A trade seen only by the raw cursor with unknown payment waits for its original window and
-at least 60 seconds from intake, subject to the 30-second expiry margin.
+A Polygon or Ethereum trade seen only by the raw cursor with unknown payment waits
+for its original window and at least 60 seconds from intake, subject
+to the 30-second expiry margin.
 A matching sale can release it at the original window. A late sale
 cannot change a reserved message or start a second delivery.
 The collection cursor and owned projection supply first completions.
 A complete receipt supplies transaction-local venue log positions and
 manager payment evidence. Network reads stay outside the source writers.
-The optional profile read seeks the active pointer and deployment for a
-single wallet and has a 150 ms deadline. Dispatch uses a linked masked
-wallet whenever decoration is absent.
+The optional profile lookup seeks the active pointer and deployment for
+the event wallet and, on a single-item sale, the asset recipient. Both
+lookups share one statement and a 150 ms deadline. It updates the pending,
+unbatched row only when a name changes and the payer and asset lines still
+match. A missing profile leaves that wallet masked and linked. The payment
+beneficiary does not identify the recipient of the item. NAME registration
+lines carry the name without a separate asset recipient. A legacy order
+can first deliver to a Credits manager. The card omits that intermediary
+because the order alone does not prove whom it forwarded the token to.
 
 `credits.shop_activity_input` acknowledges alert IDs separately from the
 dispatch key. Multiple retries or suppressed episodes can collapse into
@@ -7628,14 +7965,22 @@ exclude broker executors from buyer attribution during reconciliation.
 advance. Its due index allows independent receipt retries for up to a day.
 Proof after the dispatch deadline can contribute to the recap only.
 
-A transaction reserves the batch before the HTTP request. A confirmed
+A transaction reserves the batch before the HTTP request. If Slack explicitly
+refuses a sale message with `invalid_blocks` and the message has thumbnails,
+the sender removes all thumbnails and makes one more request in the same
+reservation. Both requests share a ten-second deadline. The second request
+also checks the reservation and sale deadlines before starting. A confirmed
 rate-limit refusal delays the whole sender. Timeouts and lost responses
 remain uncertain. A process lost after reservation may lose a post and will
 never automatically repeat it. Retain the identity rows across rebuilds.
 Initialize a new deployment with delivery disabled. After a restore, reconcile
 the independent delivery records and activation positions before restarting
-the sender. Never enable a fork of the live database. Sales, public recaps
-and collection notices expire at 15 minutes. Compare shadow observations, skips and dispatch ages by venue
+the sender. Never enable a fork of the live database. Polygon sales, public recaps and
+collection notices expire at 15 minutes. Ethereum sales, including NAME
+registrations, become due on finalized proof without waiting for the
+next grouping window. They expire 30 minutes after the block timestamp
+to allow for finality. A delayed notice shows the original UTC time
+from 15 minutes onward. Compare shadow observations, skips and dispatch ages by venue
 before enabling a deployment.
 
 Supply the HTTPS origin in `SHOP_SLACK_SITES_ORIGIN`, the chain endpoints
@@ -8017,7 +8362,9 @@ Invariants: a purchase has at most one receipt (the primary key), and it
 exists only if the grant committed (same transaction; the foreign key's
 share lock on the purchase also waits for the grant's row lock). A row ends
 `sent`, `skipped` (no sender configured, no recipient, or the purchase no
-longer `paid`) or `failed` (a refusal, or five transient failures), and a
+longer `paid`) or `failed` (the provider refused the message, or did not answer
+by the fifth attempt); an outage or a refused key keeps it `pending`, retried at
+most hourly until it is sent. A
 terminal row holds no address (`purchase_receipts_email_check`). An outcome
 recorded for a lease another claim took over changes nothing. The bootstrap
 defines the table; an existing database gains it from the object pass, so no
@@ -9515,7 +9862,7 @@ publication under `missing_publication`. The reasons are `epoch_change`,
 `boundary_hash_mismatch`, `boundary_hash_unavailable` and `no_surviving_prefix`. Subsequent catch-up windows advance
 the new publication.
 
-`shop.sale_publication` records the common block and hash and the three source identities and revisions. All three source tips must match the RPC branch. The accounting job locks and rechecks the input cursors before committing the facts and their marker together. Readers can obtain a read-only repeatable-read transaction for one network or both. Each requested network needs a recent whole-history publication, no newly owed history, matching source revisions and a recent accounting marker. The earliest of those freshness deadlines bounds use of the snapshot. A capped ordinary advance retains the previous freshness deadline until a near-head prefix earns a new one. Excluding an unlisted store issuer requires a complete Polygon factory cursor through the purchase. The fold saves the verified exclusion height on the factory cursor under the publication locks. A factory rewind clips that height to the surviving prefix. A rebuild clears it. A newly discovered issuer reopens repair even below a saved exclusion. The saved set in `shop.sale_covered_collection` bounds the next historical refold to additions, removals or changed backfill heights since that marker. Within the read limits, a late collection provably created above the marker's block withholds no read. Above means a `backfill_from_block` above it for a watch (for a changed key, both its current and covered backfill), or, for a collection without a watch, a `proxy_created` factory event above it while the collections cursor is neither quarantined nor diverged; a creation time alone withholds. The read takes the marker's block and those collections in one statement, and compares the marker's late count with the covered set. The pass still waits for every intake; the pass that covers the collection appends its sales and keeps the generation and published state. A watch's backfill is a lower bound on creation, so a collection the factory log places above the marker withholds again if its watch's backfill is at or below it. Reads count refusals in `catalyst_shop_sales_admission_refusals_total`.
+`shop.sale_publication` records the common block and hash and the three source identities and revisions. All three source tips must match the RPC branch. The accounting job locks and rechecks the input cursors before committing the facts and their marker together. Readers can obtain a read-only repeatable-read transaction for one network or both. Each requested network needs a recent whole-history publication, no newly owed history, matching source revisions and a recent accounting marker. The earliest of those freshness deadlines bounds use of the snapshot. A capped ordinary advance retains the previous freshness deadline until a near-head prefix earns a new one. Excluding an unlisted store issuer requires a complete Polygon factory cursor through the purchase. The fold saves the verified exclusion height on the factory cursor under the publication locks. A factory rewind clips that height to the surviving prefix. A rebuild clears it. A newly discovered issuer reopens repair even below a saved exclusion. The saved set in `shop.sale_covered_collection` bounds the next historical refold to additions, removals or changed backfill heights since that marker. The read compares the publication block, changed watches and covered count in one statement. A watch with both available bounds above the publication leaves it readable. For a missing watch, the earliest `proxy_created` must be above the publication and the collections cursor must be neither quarantined nor diverged. A newly added watch can also use a verified factory creation when its estimated backfill reaches into published history (see Sales admission state). Accounting still waits for intake and uses the original bounds to decide whether to append or recompute history. Reads count refusals in `catalyst_shop_sales_admission_refusals_total`.
 
 The sales publication identifies each asset by network, transaction hash, zero-based venue execution ordinal in that transaction, and zero-based asset ordinal in the execution. The execution ordinal counts raw successful orders, accepted bids, marketplace trades, distinct store Bought logs and NAME purchases by log order, before catalogue checks. Store Issue and transfer logs do not increment it. Re-inclusion preserves the relative order even when the transaction moves to a different block or its first log index changes. Adding a venue to this set requires a new publication version.
 
@@ -9527,7 +9874,7 @@ The fold upgrades prior publications in the same fenced transaction as the new m
 
 A wearable or emote filter on `/v1/sales` requires a published items source. The page and its total include sales whose item proves a requested category. A sale without category evidence remains in unfiltered history. In mirror mode, a newly created item can appear after a later items pass. Wearable requests that include Ethereum also require its collections source. Ethereum v1 resales use the token's latest Issue at or before execution and the published v1 collection and wearable item to classify the sale.
 
-Category pages with a buyer, seller, contract, token ID or item ID start with the matching ledger rows and classify those rows for both the page and the count. Other category pages use the time and price indexes on `shop.sale_category`. Each requested category and network contributes at most `skip + first` matching sale keys below its publication height. Sale type and price or time ranges can require examining additional keys to find those matches. Ties use the public sale ID. The count can use the narrower category and publication-height index. It stops at the request's existing count cap (5,000 on the first page). The reader resolves sellers and builds the response on the same repeatable-read snapshot. Ethereum v1 keys require the current collections and items evidence on that snapshot. An Issue queues token sales from its log position forward. A change above the publication does not delay a read of the published prefix. Before opening its repeatable-read snapshot, a category request takes access-share locks on the classification, payment and page sources. Inserts, updates and deletes proceed concurrently. The reader waits up to 250 ms per conflicting lock so a short autovacuum tail truncation can finish. A longer exclusive maintenance lock returns 503 sales-index. A truncate arriving during the read waits for the page and count to finish.
+Category pages with a buyer, seller, contract, token ID or item ID start with the matching ledger rows and classify those rows for both the page and the count. Other category pages use the time and price indexes on `shop.sale_category`. Each requested category and network contributes at most `skip + first` matching sale keys below its publication height. For a sale type on a standing page without pending changes, the reader first takes up to 129 positive-price asset positions from `sale_asset_read_kind` across the requested networks. Up to 128 positions form a complete candidate set. The reader joins them to the published category keys by position and applies the same filters, publication bounds, ordering and count cap. A 129th position discards the sample and selects the ordinary category scans. This keeps a missing or rare type from scanning the entire category without adding a write-time index. Common types and price or time ranges can still require examining additional keys to find matches. Ties use the public sale ID. The count can use the narrower category and publication-height index. It stops at the request's existing count cap (5,000 on the first page). The reader resolves sellers and builds the response on the same repeatable-read snapshot. Ethereum v1 keys require the current collections and items evidence on that snapshot. An Issue queues token sales from its log position forward. A change above the publication does not delay a read of the published prefix. Before opening its repeatable-read snapshot, a category request takes access-share locks on the classification, payment and page sources. Inserts, updates and deletes proceed concurrently. The reader waits up to 250 ms per conflicting lock so a short autovacuum tail truncation can finish. A longer exclusive maintenance lock returns 503 sales-index. A truncate arriving during the read waits for the page and count to finish.
 
 On a busy existing database, operators can prebuild the two source indexes before schema migration. Run each statement outside a transaction and confirm both indexes are valid before starting the migration. The object pass creates the ordered indexes on the new, empty category table.
 
@@ -12464,7 +12811,12 @@ and the item's first listing for `newest`, and the item's sale time for
 and fetches complete legacy listing values for the page keys.
 
 When reading trades directly, these pages read open item orders and NFT
-orders separately. A wearable or emote subcategory restricts item orders
+orders separately. Only the ranked sale page makes the creator and
+collection minter checks unconditional in its item arm, which already
+selects only public item orders. This lets PostgreSQL plan both checks
+as semi-joins. Per-item reads, grouped reads and the versioned item
+offers decision retain their conditional checks.
+A wearable or emote subcategory restricts item orders
 to the contract and canonical item ID pairs of approved items in that
 subcategory. The pair can match several networks. The page checks the
 network and remaining filters when ranking. Without a subcategory the
@@ -12891,6 +13243,15 @@ at every commit, whichever binary writes, so the read probes a few rows:
     below its block and compares up to 16 changed keys. A seventeenth key
     withholds the publication until the sales pass reconciles the backlog.
     The reader never uses a partial count to establish coverage.
+  - For an added watch whose time-based estimate reaches the publication,
+    the reader probes the earliest `proxy_created` by network and address.
+    A creation strictly after the publication resolves both the changed
+    and owed checks for that address. The full-history collections cursor
+    must match the NFT chain, cover the estimate through the creation,
+    have a tip hash and a fold through creation within the last 30 minutes,
+    and have no quarantine, divergence or pending rebuild. Missing evidence,
+    corrections and removals retain the original bounds. At most 16 added
+    watches need this lookup. The reader persists no exception.
   - The sales pass reads the count, the owed flag, the earliest changed block
     and the changed keys (`address/current/covered`, in address order) in one
     statement, so its bare pooled connection reads them in one snapshot.
@@ -13946,8 +14307,23 @@ builds it from its own indexes.
   listing legs").
 - **Job:** `explorer-map-grid` (`explore/src/api/map/mod.rs`, `watch`),
   leased, started once the land-authz index and Shop's reader are attached,
-  whatever `EXPLORER_MIRRORS_ENABLED` says. It builds when its inputs
-  change, not on a timer: every 5 s it reads their marks (`Watcher`), with
+  whatever `EXPLORER_MIRRORS_ENABLED` says. The shared job listener wakes
+  the lease holder on every `land_fold` publication, even an empty one
+  (normally every 120 seconds). The separate `explorer-map-inputs` topic
+  covers changed LAND listings, rental writes including individual listing
+  refreshes, and Ethereum NFT, trade or rental passes that publish written
+  rows, rewind or rebuild. Polygon and empty marketplace renewals do not
+  emit this hint. The freshness deadline covers a write published on a
+  later empty pass.
+  Signals coalesce with a 5 s minimum gap. Steady marks are checked by the
+  next one-minute `checked_at` deadline even after a dropped hint or a
+  write from an older binary. The 5 s cadence remains during recovery,
+  after builds, on live trade reads and while a USD rate affects prices.
+  It also applies within a minute of a listing activation, expiry or
+  moving mirror cutoff. During a publication hold the watcher can wait
+  for the floor (up to one minute), then read all inputs together. The marks query reuses its indexed boundaries and
+  computes the next rental expiry with the rental digest. The lease holder
+  reads the marks (`Watcher`) on takeover and on each check, with
   the land-authz readiness and the clock, in one REPEATABLE READ, READ ONLY
   transaction, so an observation that found the index published never
   carries a clock from after it stopped being. A pass (`run_pass`) runs
@@ -14383,13 +14759,14 @@ builds it from its own indexes.
 
 ## Satellite render caches
 
-`/satellite/{z}/{x}/{y}` (`explore/src/api/satellite.rs`) paints a tile from
-the region renders that the `satellite` mirror pass keeps in
-`explore.satellite_region` and in the blob store. The code of the route reads
-no table: it reads the index that each process loads from that table after a
-pass, the region blobs from storage, and the tile grid in memory. Storage
-asks the moderation tables on each read. The caches of the route are process
-memory. None is stored, and a restart starts them empty.
+`/satellite/{z}/{x}/{y}` and `/api/satellite/{z}/{x}/{y}` paint PNG tiles from
+stored regions and the in-memory parcel grid (`explore/src/api/satellite.rs`).
+`explore.satellite_region` keys a blob ID by region centre and variant.
+Each process loads the index at startup and follows its revision every five
+seconds, even with mirrors disabled. The renderer reads region blobs through
+storage, which checks moderation on each read. A missing or unreadable region
+leaves the grid visible, or a transparent area without a grid. No background
+job or request downloads or prunes regions. The caches start empty on restart.
 
 - **Workload:** a map client asks for the tiles of its viewport, and each
   pan ends requests in flight. The pyramid has 349,525 tiles. A cold tile
@@ -14428,21 +14805,15 @@ document `GET /world-manifest.json` serves: Genesis City as three lists of
 `"x,y"` parcels (`roads`, `occupied`, `empty`), about 1.2 MB. Explorers read
 `occupied` as the whole city: it drives terrain and which parcels wait for a
 scene. The bytes are in the blob store (`blob_cid`, a collector root); the
-row carries their size, the three counts, the validators of a copied
-document and two stamps
+row carries their size, the three counts and two timestamps
 ([decision](docs/adr/2026-12-04-world-manifest-computed-natively.md)).
 
-- **One writer per node**, chosen by `WORLD_MANIFEST_UPSTREAM_URL`
-  (`Settings::world_manifest_copied`), both leased:
-  - **Set** (an explicit copy source): `explorer-world-manifest-mirror` copies the
-    upstream document once a day, with the explorer mirrors, and owns the
-    row. The computing job writes nothing there and only compares (below).
-  - **Unset**: `explorer-world-manifest`
-    (`explore/src/api/world_manifest/native.rs`, `watch`) computes the
-    document and owns the row, whatever `EXPLORER_MIRRORS_ENABLED` says.
-  - A node that changes side needs no step. The computing job replaces a
-    held copy as it would any other document. A computed row has no
-    validators, so a copy pass that takes it over fetches unconditionally.
+- The leased **`explorer-world-manifest` job**
+  (`explore/src/api/world_manifest/native.rs`, `watch`) owns the row
+  independently of `EXPLORER_MIRRORS_ENABLED`. Existing rows remain
+  readable. The nullable `etag` and `last_modified` columns preserve
+  compatibility with older binaries. The publisher clears both when
+  replacing the blob.
 - **Inputs of the computed document**, read in one REPEATABLE READ, READ
   ONLY snapshot with the held row and the clock:
   - `content.active_pointers` rows with `entity_type = 'scene'` and a
@@ -14463,21 +14834,18 @@ document and two stamps
   `roads` and `occupied`, and an occupied parcel outside the city is listed.
   Each list is ascending by `x`, then `y`, so equal sets give equal bytes
   and one blob id.
-- **Job:** native publication checks every 15 s, so an unpublish or a
-  pointer repair is seen like a deployment. A failed pass doubles the wait
-  up to 5 minutes. When the copy mirror runs, comparison keeps its
-  independent lease in `explorer-mirrors`. The copy mirror sends
-  `explorer-manifest-reload` after committing a new copy. The comparer
-  reloads that copy before checking its inputs and records a failed read
-  on the native marker. To pick up missed hints and local scene changes,
-  it also runs at the shorter of the copy interval and 5 minutes. This
-  leaves the copy schedule unchanged. Without active mirroring the
-  standalone watcher continues to run every 15 s.
+- **Job:** native publication checks on takeover and on `scene:` events
+  from `new_deployment` via the shared job listener. A burst triggers at
+  most one pass per 15 s. A steady publisher rechecks the digest by the
+  next one-minute report deadline, covering missed hints, direct pointer
+  repairs and road edits. Holds keep the 15 s cadence. A failed pass doubles the wait
+  up to 5 minutes. Input hints are separate from the
+  post-publication reload signals that each API process consumes.
   - Each pass first reads its input digest in the same snapshot: the count
     and an md5 of the sorted scene pointers (the predicate above) and of the
     road positions, computed in the database, with the row's `blob_cid` and
     the blob id the process serves. After a pass that left nothing to do
-    (current, empty, or compared), a pass with the same digest repeats that
+    (current or empty), a pass with the same digest repeats that
     report without reading the lists or composing a document, until 5
     minutes after the last computation (`RECOMPUTE_INTERVAL`). Any other
     outcome, a waiting pass and a failure compute again on the next pass,
@@ -14492,7 +14860,7 @@ document and two stamps
     blob is stored again and reloaded.
   - A changed document waits until the row is 1 minute old
     (`MIN_PUBLISH_INTERVAL`), then is stored in the transaction that names
-    it (`storage::gc::store_for_row`), with an upsert guarded on the
+    it (`storage::gc::begin_for_rows`), with an upsert guarded on the
     `blob_cid` its snapshot saw, and commits only while the job's lease is
     the latest claim. A pass another writer overtook is discarded. So at
     most 60 blobs an hour are written; a replaced one has no reference left
@@ -14502,48 +14870,40 @@ document and two stamps
     otherwise; `items` is the occupied count and `cursor` the report as
     JSON. A current document is restamped (`checked_at`) with it.
 - **Invariants and guards:**
-  - `world_manifest_counts` keeps `occupied_count > 0`. A node with no
-    active Genesis scene holds no row and its route answers the unavailable
-    envelope.
+  - `world_manifest_counts` keeps `occupied_count > 0`. Without a held
+    document the route answers 503 with `Retry-After: 60`.
   - A node that syncs content (`SYNC_ENABLED`) computes nothing until its
     sync reports scenes ready (`SyncStatus::is_type_ready("scene")`), so a
     bootstrap never publishes the part it has fetched. A node with no sync
     worker is not waited for: it publishes what it holds. The exception is
     such a node with `READ_THROUGH_ENABLED`: it holds only the scenes that
-    were read, so it computes nothing and its route keeps answering the
-    envelope.
+    were read, so it computes nothing. It serves the last stored
+    document if available, even if that document is stale.
   - A document with under half the row's `occupied_count` is not written
-    until it has been computed for 1 hour without a break (`SHRINK_HOLD`),
-    counted in the job's memory: a restart or a lease change starts the
-    hour again. So does a pass that waits for content (the bullet above)
-    and a pass that fails, the accepting write's failure included. The job
-    logs an error when the guard first holds and a warning when it accepts.
+    until it has been computed for 1 hour without a break (`SHRINK_HOLD`).
+    The marker's report keeps when the hour began (`heldSince`, database
+    time), and the first pass of the next lease holder goes on with it when
+    the marker's last pass completed without an error at most 5 minutes
+    earlier and the hour began after the served manifest was published. A
+    pass cut short by a stop leaves the marker as it was. A pass that waits
+    for content (the bullet above) starts the hour again, and so does a pass
+    that fails, the accepting write's failure included. On a node that syncs,
+    every takeover of the sync lease, by any process, is followed by such a
+    wait, so releases closer than an hour apart keep the held manifest. The
+    job logs an error when the guard first holds and a warning when it accepts.
   - A document with no occupied parcel is never written. A held row is
     deleted after the same hold, guarded on its `blob_cid` and the lease.
-- **Comparison on a node that keeps the copy:** each pass parses the held
-  copy (once per blob id; entries are `"x,y"` or `[x, y]`) and counts, for
-  each list, the parcels only the computed document has and the parcels
-  only the copy has. The counts go to the marker and to the log when they
-  change. This is the evidence for retiring the copy: the two documents
-  agree when every count is 0.
-- **Readers:** every process reloads the row every 5 s ("Replica display
-  projections and blob authority") and reads the marker for `GET /mirrors`
-  (`worldManifestNative`). A copy is served `max-age=86400`; a computed
-  document `no-cache` with the blob id as its ETag, so a client asks before
-  each use and an unchanged document costs a 304. `If-None-Match` is
-  compared weakly (`W/"<blob id>"` matches, as does `*` or any entry of a
-  list), since a CDN that compresses on the fly weakens the tag.
-- **Deploy:** no schema step. `explorer-world-manifest` is a new lease
-  name; a process of an older binary never runs it and keeps following the
-  row. A node whose environment still names the upstream is unchanged but
-  for the marker and the log line.
-  - On a node with no upstream and more than one replica, roll every
-    replica promptly. A replica of an older binary reloads the computed row
-    within 5 s and serves it `max-age=86400`, with an `Expires` a day out,
-    as it serves a copy. A client that reaches one during the roll keeps
-    that document for up to a day and misses the changes in between. Once
-    every replica runs the new binary, each answer is `no-cache`; a client
-    that already cached the day-long answer keeps it until it expires.
+- A committed change wakes **readers** with `explorer-manifest-reload`.
+  Every process also checks the row every 5 s ("Replica display
+  projections and blob authority"). It uses the blob id for the HTTP
+  `ETag`, `fetched_at` for `Last-Modified` and `Cache-Control: no-cache`.
+  A weak `If-None-Match` match, including `W/"<blob id>"`, `*` or a matching
+  list entry, returns 304. `GET /mirrors` includes the local document's
+  metadata and the publisher's last report from the shared marker.
+- **Deployment** requires no schema step. The old download job used a different
+  lease and could overwrite the native row. Follow the
+  [writer handoff and rollback procedure](services/catalyst/docs/places.md#switching-manifest-writers)
+  before changing writers.
 
 ## Place curation overlays
 
@@ -15871,8 +16231,17 @@ Invariants:
   one `UPDATE` sets `status = 'sent'`, `tx_hash`, `signed_tx` and `sent_at`
   `WHERE credit_hash = $1 AND status = 'pending'`. The pass whose update
   matches no row sends nothing, so overlapping passes broadcast one
-  transaction per row. A failure before the record notes `last_error` and
-  spends an attempt, fenced on `pending`.
+  transaction per row. A failure before the record (an unreachable RPC, a
+  reverting estimate) notes `last_error`, fenced on `pending`, and spends no
+  attempt: a `pending` row stays in the sweep whatever its attempts, and the
+  record starts them again at 0.
+- Each pass first closes the `pending` rows whose credit has expired
+  (`credits.authorizations.expires_at`, joined by `authorization_id`) as
+  `failed`: an expired credit cannot be spent. A failure to close them is
+  logged and does not stop the pass. `credits_revocations_total{status="expired"}`
+  counts the ones queued before that expiry, as soon as they are closed.
+- A pass in which every row failed reports an error and is retried within a
+  minute.
 - Every later write is fenced on `status = 'sent' AND tx_hash` as the pass
   read them: `confirmed` and `failed` from the receipt, error notes, the dead
   look and its release. A stale pass cannot move a row backwards, and a
@@ -15883,10 +16252,11 @@ Invariants:
   look kept); a look that finds it alive clears it. Only a second dead look
   at least 600 s after the first returns the row to `pending`, clearing
   `tx_hash`, `signed_tx`, `sent_at` and `dead_seen_at`, and the next pass
-  signs a new transaction. A send recorded more than 7 days ago is never
-  released (nodes may prune their transaction index); each dead look at it
-  spends an attempt, so it leaves the sweep at the attempt limit and keeps
-  `sent` with a `last_error` for manual reconciliation.
+  signs a new transaction, or closes the row once its credit expired. A send
+  recorded more than 7 days ago is never released (nodes may prune their
+  transaction index); each dead look at it spends an attempt, so it leaves the
+  sweep at the attempt limit and keeps `sent` with a `last_error` for manual
+  reconciliation.
 - A failed send of recorded bytes, re-sends, finality waits and dead looks at
   a recent send spend no attempt, so a recorded row stays in the sweep until
   its receipt settles it; a failed send after the record still notes
@@ -15897,6 +16267,7 @@ Invariants:
   receipt only. If its transaction was dropped it stays `sent`: once a block
   explorer shows no transaction at that hash and the relayer's finalized
   nonce has passed it, reset the row by hand so the next pass signs again
+  while the credit is live
   (`revokeCredits` of an already revoked hash is a no-op on chain):
 
   ```sql
@@ -17884,8 +18255,11 @@ Statement triggers advance the generation when the selected columns change,
 including directly issued SQL and TRUNCATE. Empty mutations and updates to
 mirror timestamps leave it unchanged.
 The local `shared_cache` module uses the existing `job-wakes` listener.
-Seven readers can share the background probe, including the remote denylist
-and deployment epoch. World index pages and active credit packs refresh on
+Eleven readers can share the background probe, including the remote denylist,
+deployment epoch, operator switches, relay methods and banned World names. The
+banned names have no revision: the probe hashes the effective list (short
+rows in `explore_api.lists` and `lists_local`) and a replica reads
+it again only when the hash is not that of the list it holds. World index pages and active credit packs refresh on
 demand. Selected application writers
 publish best-effort hints on `catalyst_jobs` after commit. Deployment cache
 flushes, remote list changes, camera verdicts, credit pack edits, local
@@ -17895,8 +18269,7 @@ has at most one sender. Writes before dispatch share a send. Writes during
 a send request one follow-up at the back of the queue. Up to four sends
 run at once per process. Waiting for a send slot has no deadline. After a
 sender gets a slot, its one-second timeout covers pool acquisition and
-`pg_notify`. A satellite pass also signals on failure or cancellation if
-region writes have already committed.
+`pg_notify`. Satellite region edits rely on the durable revision probe.
 A full notification queue cannot abort a source edit. World mirror writes,
 world rows created by access changes, direct SQL and lost hints rely on
 the durable markers. The listener coalesces repeated signals and checks
@@ -17951,10 +18324,9 @@ an unavailable manifest and continues so background jobs can retry. A changed
 manifest is read before its bytes replace the held document atomically; a failed
 or cancelled replacement read clears the previous document. Metadata changes
 for the same CID reuse the held bytes. The follower retries missing bytes even
-when the SQL row is unchanged. An absent held document makes the mirror fetch
-unconditionally, allowing a lost blob to be restored; on a node that computes
-its manifest, the computing job stores the bytes again when the row names its
-current document and the process holds none ("World manifest workload").
+when the SQL row is unchanged. If the publisher has no held document and
+the row names the document it computes, it stores the bytes again
+([World manifest workload](#world-manifest-workload)).
 Replicas require access to the shared blob store for the referenced document.
 
 The world index and anonymous Shop pick counts retain their bounded page memos.
@@ -18224,3 +18596,32 @@ bash tooling/catalyst-test-rollout-base.sh origin/main "$base_dir"
 
 This tests SQL compatibility with the prior layout. Run the two pinned
 application binaries through the rollout preflight before a release.
+
+### What a schema change owes the build already running
+
+A release migrates first and replaces the processes after, so until the
+rollout ends the build already running writes to the new layout. The same CI
+run compares what those writes meet before and after the upgrade
+(`a_schema_change_leaves_the_running_build_its_writes`), on the tables the
+base has:
+
+| Change | Check |
+| --- | --- |
+| A new NOT NULL column with no default and no BEFORE INSERT trigger to fill it | Fails. Keep a default until no process runs the older build |
+| Any other column, nullable or not, that lost its default, or that no longer takes NULL or only a trigger fills | Needs a note |
+| A new or changed generated column (every write runs its expression), or one no longer generated | Needs a note |
+| A new or changed CHECK, foreign key, exclusion or unique key, and a unique key that is gone (`ON CONFLICT` may name it) | Needs a note |
+| A new or changed foreign key of any table, a new one too, that points to one of them with no action on delete (`NO ACTION` or `RESTRICT`), since it can refuse that build's deletes | Needs a note |
+| A new or changed trigger, or a function changed under its name | Needs a note |
+
+A note is a comment line in the new step, or beside the object under
+`schemas/` when no step touches it, with the object as the failure names it
+and the reason that build's writes still pass:
+
+```sql
+-- running build: shop.example.example_amount_check every build since the column exists writes a positive amount
+```
+
+A note the base already has settles nothing for a later change. The check
+compares the catalogs; it does not run the older binary, so a note is a claim
+for the reviewer to verify.

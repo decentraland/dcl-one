@@ -13,7 +13,9 @@ use serde_json::Value;
 use crate::Address;
 
 use super::scene;
-use crate::gatekeeper::auth::{device_identifier, get_request_ip, verify_wallet_signed_fetch};
+use crate::gatekeeper::auth::{
+    device_identifier, get_request_ip, verify_scene_adapter_signed_fetch,
+};
 use crate::gatekeeper::errors::{ApiError, unauthorized};
 use crate::gatekeeper::livekit::{
     AccessToken, address_from_identity, build_adapter_url, join_grants,
@@ -110,7 +112,7 @@ pub async fn get_scene_adapter(
 ) -> Result<Json<SceneAdapterResponse>, ApiError> {
     let received_at = chrono::Utc::now().timestamp_millis();
     // upstream verifies in the handler and answers every refusal as one 401
-    let sf = verify_wallet_signed_fetch(
+    let sf = verify_scene_adapter_signed_fetch(
         &headers,
         "post",
         &SignedPath::at(&uri, "/get-scene-adapter"),
@@ -280,7 +282,7 @@ pub async fn get_server_scene_adapter(
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Json<SceneAdapterResponse>, ApiError> {
-    let sf = crate::gatekeeper::auth::verify_server_signed_fetch(
+    let sf = crate::gatekeeper::auth::verify_server_adapter_signed_fetch(
         &headers,
         "post",
         &SignedPath::at(&uri, "/get-server-scene-adapter"),

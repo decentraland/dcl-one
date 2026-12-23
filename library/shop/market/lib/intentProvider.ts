@@ -1,7 +1,8 @@
 // A wallet bound to one confirmed operation (`signingIntent.ts`). A confirmation point (the screen where the account
-// confirms a listing, a bid, a transfer, a purchase or a NAME) turns what it showed into a confirmed intent
-// (`confirmIntent`) and wraps the wallet in `intentProvider(wallet, intent, live)`; the operation's builders sign through
-// that wrapper. An intent signs once; a purchase signs each of its units once, a call (a cart's group) at a time.
+// confirms a listing, a rental, a bid, a transfer, a marketplace's permission, a trade's cancellation, an offer's acceptance, a purchase or a NAME) turns
+// what it showed into a confirmed intent (`confirmIntent`) and wraps the wallet in `intentProvider(wallet, intent, live)`;
+// the operation's builders sign through that wrapper. An intent signs once; a purchase signs each of its units once, a
+// call (a cart's group) at a time.
 //
 // For typed data that moves an asset (`boundKind`):
 //  - a signer that asks the account nothing (an email account's in-app wallet) refuses it on its own `request`, and
@@ -10,7 +11,8 @@
 //  - a browser wallet asks its user itself, so it is asked as before: a mismatch is not refused but reported, as a
 //    console warning and to the reporter the host sets (`intentReports.ts`; Sites counts each as a
 //    `signing_intent_mismatch` event), until the count shows the check fits every wallet flow.
-// Everything else (approvals, cancellations, reads, events) goes to the wallet unchanged, under its own rules.
+// Everything else (MANA approvals, revocations, a discount's end, reads, events) goes to the wallet unchanged, under its
+// own rules.
 //
 // A purchase an email account pays on Ethereum from its own address (`sendIntent.ts`) is sent, not signed as typed data:
 // the in-app wallet refuses `eth_sendTransaction` on its own `request` and sends only through the entry it registers
@@ -64,10 +66,10 @@ const spent = new WeakSet<object>();
 // A purchase's units signed so far, by index: the intent is spent once every unit is.
 const spentUnits = new WeakMap<object, Set<number>>();
 const NONE: ReadonlySet<number> = new Set();
-const INTENT_KINDS: ReadonlySet<string> = new Set<ConfirmableIntent["kind"]>(["listing", "bid", "transfer", "purchase", "name", "ethereumPurchase"]);
+const INTENT_KINDS: ReadonlySet<string> = new Set<ConfirmableIntent["kind"]>(["listing", "bid", "transfer", "operatorGrant", "tradeCancel", "offerAccept", "purchase", "name", "rentalListing", "ethereumPurchase"]);
 
 /** A private copy of `value`, frozen all the way down: what the screen confirmed can't change after it. */
-function frozenCopy<T>(value: T): T {
+export function frozenCopy<T>(value: T): T {
   if (Array.isArray(value)) return Object.freeze(value.map(frozenCopy)) as T;
   if (typeof value === "object" && value !== null) {
     return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, field]) => [key, frozenCopy(field)]))) as T;

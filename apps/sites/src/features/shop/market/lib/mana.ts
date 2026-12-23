@@ -12,12 +12,13 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
 import { ALLOWANCE_UNREAD, AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
-import { nonceUsed } from "@shop/market/lib/sent";
+import { overBy } from "@shop/market/lib/sent";
 import { ERC20_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import { sameAddress } from "@shop/model/address";
 import { readNonce, sendMetaTransaction } from "./metaTx";
 import { readContract, rpc } from "./rpc";
 import { resetApprovalQueueForTests, serialized } from "@web-core/approvalQueue";
+import { readBudget } from "@web-core/bounded";
 import { bounded, isTxPending, minedBlock, READ_TIMEOUT_MS, sendCall, TxPendingError, waitForMined, walletAccount, WalletAccountChangedError, type WaitOptions } from "./tx";
 
 export { parseManaInput, parseTypedMana, typedManaProblem } from "@shop/model/money";
@@ -76,28 +77,23 @@ export function resetUnconfirmedApprovalsForTests(): void {
  * `owner`'s allowance for `spender`, read as of the newest block the node answers and never before `floor`, the newest
  * block at which this page saw an approval for them confirm: a node behind it would answer the allowance that approval
  * replaced. A head behind the floor, or a read that fails or doesn't answer within `ms`, is tried again with a new head, up
- * to `FLOOR_READS` tries `FLOOR_READ_GAP_MS` apart, whose reads take no longer in all than one whole try (two reads of `ms`),
- * so a node that stops answering holds the key for that and the gaps; then it throws. With no floor it is read once, as of
- * the newest block.
+ * to `FLOOR_READS` tries `FLOOR_READ_GAP_MS` apart. Their reads share one budget of two reads of `ms` (`readBudget`): a head
+ * gets what is left of it, and the allowance as of a head at the floor its whole `ms`, so a slow node isn't cut short with a
+ * head in hand. A node that stops answering holds the key for about three reads and the gaps; then it throws. With no floor
+ * it is read once, as of the newest block.
  */
 async function allowanceSince(chainId: ChainId, owner: string, spender: string, floor: bigint | undefined, ms: number, sleep: (ms: number) => Promise<void>): Promise<bigint> {
   if (floor === undefined) return bounded(readManaAllowance(chainId, owner, spender), ms);
-  let left = 2 * ms;
-  const timed = async <T>(answer: Promise<T>): Promise<T> => {
-    const start = Date.now();
-    try {
-      return await bounded(answer, Math.max(1, Math.min(ms, left)));
-    } finally {
-      left -= Date.now() - start;
-    }
-  };
+  const budget = readBudget(2 * ms, ms);
   for (let read = 0; read < FLOOR_READS; read++) {
-    if (read > 0) await sleep(FLOOR_READ_GAP_MS);
-    if (left <= 0) break;
+    if (read > 0) {
+      if (budget.spent()) break;
+      await sleep(FLOOR_READ_GAP_MS);
+    }
     try {
-      const head = await timed(rpc<string>(chainId, "eth_blockNumber", []));
+      const head = await budget.capped(rpc<string>(chainId, "eth_blockNumber", []));
       if (typeof head !== "string" || !/^0x[0-9a-f]+$/i.test(head) || BigInt(head) < floor) continue;
-      return await timed(readManaAllowance(chainId, owner, spender, BigInt(head)));
+      return await budget.whole(readManaAllowance(chainId, owner, spender, BigInt(head)));
     } catch {
       // No answer, or a node that hasn't got that block: tried again with a new head.
     }
@@ -105,7 +101,11 @@ async function allowanceSince(chainId: ChainId, owner: string, spender: string, 
   throw new Error(ALLOWANCE_UNREAD);
 }
 
-/** Whether an earlier approval has ended, read within `ms` each: its receipt, else the nonce it was relayed or sent with. */
+/**
+ * Whether an earlier approval has ended, read within `ms` each: its receipt, else the nonce it was relayed or sent with. A
+ * block that its receipt or its sender's nonce names becomes the floor of the next allowance read: for a relayed one, the
+ * node's newest block, as of which its meta-transaction nonce reads used.
+ */
 async function approvalEnded(chainId: ChainId, owner: string, key: string, record: Unconfirmed, ms: number): Promise<boolean> {
   try {
     const receipt = await bounded(rpc<{ status?: string; blockNumber?: string } | null>(chainId, "eth_getTransactionReceipt", [record.hash]), ms);
@@ -116,8 +116,19 @@ async function approvalEnded(chainId: ChainId, owner: string, key: string, recor
     // No answer in time: the nonce may still settle it.
   }
   try {
-    if (record.nonce === undefined) return await bounded(nonceUsed((method, params) => rpc(chainId, method, params), record.hash), ms);
-    return (await bounded(readNonce(manaToken(chainId), owner), ms)) > record.nonce;
+    if (record.nonce === undefined) {
+      // Only its nonce says it ended: by the block that tells, what it or the one that took its place did shows.
+      const by = await bounded(overBy((method, params) => rpc(chainId, method, params), record.hash), ms);
+      raiseFloor(key, by);
+      return by !== null;
+    }
+    // Relayed: its meta-transaction nonce, read as of the newest block, says whether it or the one that took its place ran
+    // by then.
+    const head = await bounded(rpc<string>(chainId, "eth_blockNumber", []), ms);
+    if (typeof head !== "string" || !/^0x[0-9a-f]+$/i.test(head)) return false;
+    const used = (await bounded(readNonce(manaToken(chainId), owner, BigInt(head)), ms)) > record.nonce;
+    if (used) raiseFloor(key, BigInt(head));
+    return used;
   } catch {
     return false;
   }

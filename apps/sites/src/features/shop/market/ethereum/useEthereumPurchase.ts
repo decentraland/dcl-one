@@ -4,7 +4,7 @@
 // Its state lives in a store per account and purchase (`purchase.ts`): closing and reopening the dialog on the same item
 // comes back to the same purchase, and a reload comes back to what the records say was sent. Another account signing in,
 // or a sign-out, ends the previous account's stores: nothing more is sent from them, and their balances aren't kept.
-import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import type { ShopEthereumFunds, ShopEthereumSendState, ShopEthereumUsd } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -12,7 +12,7 @@ import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { getIdentity, subscribe as subscribeIdentity } from "@/data/lib/auth/session";
 import { landChainId } from "@/data/lib/shop/land-chain";
-import { useEthereumByEmail } from "./capability";
+import { useEthereumByEmail, type EthereumWallet } from "./capability";
 import { oneAtATime, webSendLock } from "./lock";
 import { EthereumPurchaseStore, IDLE, type Done, type PurchaseDeps, type Review } from "./purchase";
 import { pageRecords } from "./records";
@@ -27,10 +27,14 @@ export type EthereumPurchaseView = {
   review: Review | null;
   usd: ShopEthereumUsd;
   confirm(): Promise<boolean>;
+  /** `confirm`, held to the wallet the account had when it pressed, and to the review it saw (`EthereumPurchaseStore.confirmWith`). */
+  confirmWith(wallet: EthereumWallet | null, reviewed?: Review | null, onUpdated?: () => void): Promise<boolean>;
   send: ShopEthereumSendState | null;
   /** For an offer's approval and a cancel: nothing is left to send. `send` is null meanwhile. */
   done: Done | null;
   confirmFee(): Promise<boolean>;
+  /** `confirmFee`, held to the wallet the account had when it pressed. */
+  confirmFeeWith(wallet: EthereumWallet | null): Promise<boolean>;
   /**
    * While the purchase is `unconfirmed`, and only once the network turns out not to know it: makes a new review, whose
    * purchase takes the place of that one (at most one of the two can go through). Null otherwise, and for a purchase known
@@ -56,8 +60,22 @@ export type EthereumPurchaseView = {
   /**
    * Another purchase of this account is on its way (its transaction, on the block explorer, when this browser has it: not
    * while another tab is about to send it), so this one can't be reviewed or sent until that one ends. `refresh` looks again. Set with no review, or once a send was refused for it.
+   * `earlierTransfer`: it is an earlier transfer of the same token to someone else, which may not end by itself.
    */
-  waitsForAnother: { txUrl: string | null } | null;
+  waitsForAnother: { txUrl: string | null; earlierTransfer: boolean } | null;
+  /**
+   * A transfer refused, or found gone, because the token isn't the account's anymore: the recipient of another transfer of
+   * the account's who has it now. Null when none does: it left the account some other way.
+   */
+  wentTo: string | null;
+  /** A transfer that stopped before it was sent: who the account's earlier ones that can still go through are for. */
+  stillOut: readonly string[];
+  /** A NAME's transfer that stopped with only its record given: whether the account still has the NAME. Null when that isn't known. */
+  stillHeld: boolean | null;
+  /** The same transfer: whether its recipient still controls the NAME's record. Null when that isn't known. */
+  stillGiven: boolean | null;
+  /** Whether it is such a transfer: said even when neither of the two above is known. */
+  halfway: boolean;
   txUrl: string | null;
   mustStayOpen: boolean;
   busy: boolean;
@@ -108,13 +126,20 @@ export function resetEthereumPurchasesForTests(): void {
   watching = null;
 }
 
-export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: EthereumPurchaseEnv): EthereumPurchaseView {
+/**
+ * `staysOnceSent`: one that was sent, or ended, while this is mounted stays readable when the account loses the capability
+ * (the switch goes off, or this browser's sign-in is gone). The sender still signs nothing without it.
+ */
+export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: EthereumPurchaseEnv, { staysOnceSent = false } = {}): EthereumPurchaseView {
   const capable = useEthereumByEmail();
   const wallet = useShopWallet();
   const account = wallet.session.kind === "web2" ? wallet.session.account : null;
   const host = wallet.host;
-  const active = capable && purchase !== null && account !== null;
-  const chainId = (env?.chainId ?? (active ? (landChainId() as EthereumChainId) : null)) as EthereumChainId | null;
+  const wanted = purchase !== null && account !== null;
+  const chainId = (env?.chainId ?? (wanted ? (landChainId() as EthereumChainId) : null)) as EthereumChainId | null;
+  const key = wanted && chainId !== null ? `${account.toLowerCase()}|${purchaseKey(purchase, chainId)}` : null;
+  const [sent, setSent] = useState<string | null>(null);
+  const active = wanted && (capable || (staysOnceSent && sent !== null && sent === key));
   const store = useMemo(() => {
     if (!active || chainId === null) return null;
     const { signedInAs, ...base } = env ?? siteEnv();
@@ -122,7 +147,7 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     return purchaseStore(purchase!, account!, { ...base, chainId, signedIn, provider: () => host?.provider?.() ?? null });
     // A purchase is the same purchase while its key is: a new object for the same item reuses its store, which adopts it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, account, chainId, purchase && chainId !== null ? purchaseKey(purchase, chainId) : null, host, env]);
+  }, [active, account, chainId, key, host, env]);
   // In the layout phase, and before the caller's own: a dialog that reads again as it opens reviews what it was given now.
   useLayoutEffect(() => {
     if (store && purchase) store.adopt(purchase);
@@ -136,6 +161,8 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     store.start();
   }, [store, env]);
   const view = useSyncExternalStore(store?.subscribe ?? idleSubscribe, store?.snapshot ?? idleSnapshot, idleSnapshot);
+  const under = view.send !== null || view.done !== null;
+  useLayoutEffect(() => setSent(under ? key : null), [under, key]);
   const usd = useEthereumUsd(active);
   return {
     funds: view.funds,
@@ -143,14 +170,21 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     review: view.review,
     usd,
     confirm: store ? store.confirm : nothing,
+    confirmWith: store ? store.confirmWith : nothing,
     send: view.send,
     done: view.done,
     confirmFee: store ? store.confirmFee : nothing,
+    confirmFeeWith: store ? store.confirmFeeWith : nothing,
     tryAgain: store && view.replaceable && purchase?.kind !== "kept" ? () => void store.refresh() : null,
     lost: view.replaceable,
     dismiss: store && view.replaceable ? store.dismiss : null,
     historyBlocked: view.historyBlocked,
-    waitsForAnother: view.waitsForAnother && chainId !== null ? { txUrl: view.waitsForAnother.hash && explorerTxUrl(chainId, view.waitsForAnother.hash) } : null,
+    waitsForAnother: view.waitsForAnother && chainId !== null ? { txUrl: view.waitsForAnother.hash && explorerTxUrl(chainId, view.waitsForAnother.hash), earlierTransfer: view.waitsForAnother.earlierTransfer } : null,
+    wentTo: view.wentTo,
+    stillOut: view.stillOut,
+    stillHeld: view.stillHeld,
+    stillGiven: view.stillGiven,
+    halfway: view.halfway,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,
     busy: view.busy,

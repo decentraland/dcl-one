@@ -3209,6 +3209,7 @@ fn known_lobby_scenes(name: &str) -> StubScenes {
 #[tokio::test]
 async fn the_livekit_webhook_verifies_always_and_feeds_the_worlds_sink_verified_events_only() {
     use super::webhook::test_support::webhook_jwt;
+    let bus = Arc::new(super::bus::InProcessBus::new());
     let body = serde_json::json!({ "id": "verified-join", "createdAt": 1718900000, "event": "participant_joined", "room": { "name": "world-w.dcl.eth" }, "participant": { "identity": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sid": "PA_verified" } });
     let body = serde_json::to_vec(&body).unwrap();
     let sink = Arc::new(RecordingSink::default());
@@ -3232,7 +3233,8 @@ async fn the_livekit_webhook_verifies_always_and_feeds_the_worlds_sink_verified_
             Arc::new(crate::presence::Presence::new()),
             Arc::new(crate::interfaces::test_support::StubDirectory::default()),
         )
-        .with_room_event_sink(sink.clone()),
+        .with_room_event_sink(sink.clone())
+        .with_bus(bus.clone()),
     );
     let app = super::router(state.clone());
     // The worlds host's copy (`serve` nests it under `/worlds-content-server`).
@@ -3267,6 +3269,7 @@ async fn the_livekit_webhook_verifies_always_and_feeds_the_worlds_sink_verified_
         sink.0.lock().is_empty(),
         "an unverified event never reaches the worlds sink"
     );
+    assert!(bus.published().is_empty());
     assert_eq!(
         post_webhook(&app, Some(&webhook_jwt(&body, &key, &secret)), &body).await,
         StatusCode::OK
@@ -3283,6 +3286,7 @@ async fn the_livekit_webhook_verifies_always_and_feeds_the_worlds_sink_verified_
         worlds_post(Some(webhook_jwt(&body, &key, &secret))).await,
         StatusCode::OK
     );
+    assert_eq!(bus.published().len(), 1);
 
     let dev = Settings {
         livekit: super::LiveKit {
@@ -4360,7 +4364,7 @@ async fn deny_listed_wallet_is_refused_by_every_world_mint_and_private_messages(
     let error = voice::private_messages_token(
         State(state.clone()),
         at(path),
-        signed(KEY, "get", path, metadata).await,
+        signed(KEY, "get", path, r#"{"signer":"dcl:explorer"}"#).await,
         None,
     )
     .await

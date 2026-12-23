@@ -20,9 +20,14 @@ const auth = vi.hoisted(() => ({
   signRequest: vi.fn(),
 }));
 vi.mock("@/data/lib/auth/magic-config", () => ({ magicApiKey: () => "test-key" }));
-vi.mock("@/data/lib/auth/magic-session", () => ({
+vi.mock("@/data/lib/auth/magic-session", async (original) => ({
+  ...(await original<typeof import("@/data/lib/auth/magic-session")>()),
   magicSigningKeyFor: (account: string) => (auth.hasMagicSession(account) ? "test-key" : ""),
-  magicClient: async () => ({ user: { getIdToken: auth.getIdToken, isLoggedIn: auth.isLoggedIn } }),
+  // Magic logged in as the account the page deletes (`ADDRESS`).
+  magicClient: async () => ({
+    user: { getIdToken: auth.getIdToken, isLoggedIn: auth.isLoggedIn },
+    rpcProvider: { request: async ({ method }: { method: string }) => (method === "eth_accounts" ? ["0x1234567890123456789012345678901234567890"] : null) },
+  }),
 }));
 vi.mock("@/data/lib/auth/session", () => ({ getIdentity: auth.getIdentity }));
 vi.mock("@/data/lib/auth/signer", () => ({ signRequest: auth.signRequest }));

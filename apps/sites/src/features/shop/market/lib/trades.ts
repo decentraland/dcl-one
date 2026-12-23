@@ -4,10 +4,11 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
-import { encodeFunctionData, type Hex } from "viem";
+import { encodeFunctionData, recoverTypedDataAddress, type Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isShopApiError } from "@shop/api/client";
+import { sameAddress } from "@shop/model/address";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import {
   COLLECTION_V2_ABI,
@@ -169,6 +170,22 @@ export function tradeDomain(marketplace: ContractData) {
 
 export function tradeTypedData(trade: Omit<TradeCreation, "signature">, marketplace: ContractData) {
   return { domain: tradeDomain(marketplace), types: OFFCHAIN_MARKETPLACE_TYPES, primaryType: "Trade", message: generateTradeValues(trade) };
+}
+
+/**
+ * Whether `trade` was signed by its signer, for the marketplace it names on its own chain (an older one deployed there
+ * included): the same terms with another signature, or for another marketplace or chain, are not. False on anything it
+ * can't read.
+ */
+export async function signedBySigner(trade: Trade): Promise<boolean> {
+  try {
+    const marketplace = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
+    if (!marketplace) return false;
+    const recovered = await recoverTypedDataAddress({ ...tradeTypedData(trade, marketplace), signature: trade.signature as Hex } as Parameters<typeof recoverTypedDataAddress>[0]);
+    return recovered.toLowerCase() === trade.signer.toLowerCase();
+  } catch {
+    return false;
+  }
 }
 
 export async function readSignatureIndexes(
@@ -406,9 +423,9 @@ function unwrap<T>(body: unknown): T {
   return body as T;
 }
 
-export async function fetchTrade(tradeId: string): Promise<Trade> {
+export async function fetchTrade(tradeId: string, signal?: AbortSignal): Promise<Trade> {
   try {
-    return unwrap<Trade>(await shopClient().market.trade(tradeId));
+    return unwrap<Trade>(await shopClient().market.trade(tradeId, { signal }));
   } catch (e) {
     if (isShopApiError(e) && e.status === 404) throw new TradeNotFoundError(tradeId);
     throw e;
@@ -439,12 +456,19 @@ export async function hasApproval(opts: { contractAddress: string; chainId: Chai
  * a new one: on Ethereum that would cost a second fee, and on Polygon it is asked for again only at the nonce it signed, once
  * its hash was lost, so at most one of the two runs. It is over once its receipt says it mined or reverted, once the owner's
  * nonce is past it, or once the permission shows, whatever hash gave it. One whose send may have gone out without telling
- * its hash has none: on Polygon it keeps the nonce it signed, and on Ethereum it is over once nothing of the owner's waits at
- * the Shop's node. It lives in this page's memory.
+ * its hash has none: on Polygon it keeps the nonce it signed and when, and on Ethereum it is over once nothing of the owner's
+ * waits at the Shop's node. It lives in this page's memory.
  */
-type PendingPermission = { hash?: string; nonce?: bigint };
+type PendingPermission = { hash?: string; nonce?: bigint; at?: number };
 const pendingPermissions = new Map<string, PendingPermission>();
 const permissionKey = (chainId: ChainId, owner: string, contractAddress: string, operator: string) => [chainId, owner, contractAddress, operator].join(":").toLowerCase();
+
+/**
+ * How long a node that reads the owner's nonce below the one a lost permission signed is taken to be behind. Past it, that
+ * nonce may never have been the chain's (read from a node ahead, or in a block reorganized away), and the permission is
+ * asked for as any other: at worst both run, and the second gives a permission that is already there.
+ */
+const LOST_NONCE_TRUST_MS = 120_000;
 
 export function resetPendingPermissionsForTests(): void {
   pendingPermissions.clear();
@@ -500,7 +524,10 @@ export class ApprovalNotShownError extends Error {
  * nothing, unless the permission already shows. One whose hash it never learnt is asked for again at the nonce it was
  * relayed with, once the reads show it hasn't run (Polygon); otherwise it throws `OutcomeUnknownError`. One decision runs at
  * a time for each chain, owner, contract and operator: the next starts once the earlier one ended or kept its permission,
- * so two calls never both read it missing and ask for it twice.
+ * so two calls never both read it missing and ask for it twice. Resolves null when the wallet was asked nothing; otherwise
+ * the hash of the permission it was asked for, or an empty string when the relay gave none: compare it with null, not by
+ * truthiness. That hash may be of a transaction that reverted, when an earlier permission at the same nonce ran first and
+ * gave it.
  */
 export async function ensureApproval(opts: {
   provider: Eip1193Provider;
@@ -548,18 +575,24 @@ async function decidePermission(
     // A meta-transaction runs at most once at the nonce it was signed with: signing it again at that nonce lets at most one
     // of the two through, so the permission is never given twice and nothing holds it until a reload. Asked again only once
     // both reads answer, the permission missing and the owner's nonce still that one: a read that fails, or a node behind
-    // that nonce, tells neither, so it stays unknown.
+    // that nonce, tells neither, so it stays unknown, unless the permission shows.
     const read = await Promise.all([bounded(readNonce(collection, owner), readTimeoutMs), granted()]).catch(() => null);
-    if (read === null) throw new OutcomeUnknownError();
+    if (read === null) {
+      if (!(await granted().catch(() => false))) throw new OutcomeUnknownError();
+      forget();
+      return null;
+    }
     const [current, shows] = read;
     if (shows) {
       forget();
       return null;
     }
-    if (current < lostAt) throw new OutcomeUnknownError();
+    if (current < lostAt && Date.now() - (earlier?.at ?? 0) < LOST_NONCE_TRUST_MS) throw new OutcomeUnknownError();
     if (current === lostAt) again = lostAt;
     // Past it: it can never run, and the permission is asked for as any other.
-    else forget();
+    else if (current > lostAt) forget();
+    // Below it for longer than a node is taken to be behind: asked for as any other too, but its nonce is kept until a new
+    // record replaces it, since an attempt that ends with nothing sent leaves a later call that may sign at it.
   } else if (earlier) {
     if (!(await permissionEnded(opts.chainId, owner, collection, earlier, readTimeoutMs))) {
       // Over once the permission shows, whatever hash gave it.
@@ -575,7 +608,11 @@ async function decidePermission(
     // Ended: it no longer holds another permission back.
     forget();
   }
-  if (again === undefined && (await granted())) return null;
+  if (again === undefined && (await granted())) {
+    // A lost one kept below its nonce holds nothing back once the permission shows.
+    forget();
+    return null;
+  }
   if (opts.shown === false) throw new ApprovalNotShownError();
   if (opts.beforeAsk) await bounded(opts.beforeAsk(), readTimeoutMs);
   opts.onAsk?.();
@@ -593,13 +630,15 @@ async function decidePermission(
       const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collection, kind: "collection", functionData: data, nonce, fetchImpl: posting, ...bound });
       record = { hash, nonce };
     } catch (e) {
-      // Asked again at the first one's nonce and refused, or its answer lost: the first may have run meanwhile.
-      if (again !== undefined && posted && (await granted().catch(() => false))) {
+      // Refused once handed to the relay, or its answer lost: another meta-transaction at that nonce may have run meanwhile,
+      // a lost one included, and given the permission. The wallet was asked, so this isn't null: a caller reads again what
+      // the wait may have changed.
+      if (posted && (await granted().catch(() => false))) {
         forget();
-        return null;
+        return "";
       }
       // Handed to the relay, which didn't say it sent nothing: it may still run at that nonce.
-      if (posted && !(e instanceof MetaTransactionError && e.notSent)) pendingPermissions.set(key, { nonce });
+      if (posted && !(e instanceof MetaTransactionError && e.notSent)) pendingPermissions.set(key, { nonce, at: Date.now() });
       throw e;
     }
   } else {
@@ -636,8 +675,8 @@ async function decidePermission(
   } catch (e) {
     // Reverted: ended. Still pending (an unanswered read included): kept for the next decision to reconcile.
     if (!isTxPending(e) && pendingPermissions.get(key) === record) pendingPermissions.delete(key);
-    // Asked again at the first one's nonce: it reverts once the first ran, which gave the permission.
-    if (again !== undefined && isTxReverted(e) && (await granted().catch(() => false))) return null;
+    // A meta-transaction reverts once another ran at its nonce, which may have given the permission.
+    if (isPolygon(opts.chainId) && isTxReverted(e) && (await granted().catch(() => false))) return record.hash;
     throw e;
   }
 }
@@ -691,7 +730,7 @@ const postingWith =
   };
 
 /** `onPosted`: the relay was handed the signed cancellation, which may land whatever it answers. */
-export async function cancelTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; mode?: CancelMode; wait?: WaitOptions; onPosted?: () => void }): Promise<string> {
+export async function cancelTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; mode?: CancelMode; wait?: WaitOptions; reserveNonce?: (nonce: bigint) => void; onSubmitted?: (hash: string) => void; onPosted?: () => void }): Promise<string> {
   const { provider, trade, mode = "auto" } = opts;
   const readTimeoutMs = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const signer = await bounded(walletAccount(provider), readTimeoutMs);
@@ -703,17 +742,21 @@ export async function cancelTrade(opts: { provider: Eip1193Provider; review: Rev
   if (isPolygon(trade.chainId) && mode !== "direct") {
     try {
       const data = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args });
-      const hash = await sendMetaTransaction({ review: opts.review, provider, contract: marketplace, kind: "offchain", functionData: data, fetchImpl: postingWith(opts.onPosted), ...bound });
+      const nonce = opts.reserveNonce ? await bounded(readNonce(marketplace, signer), readTimeoutMs) : undefined;
+      if (nonce !== undefined) opts.reserveNonce?.(nonce);
+      const hash = await sendMetaTransaction({ review: opts.review, provider, contract: marketplace, kind: "offchain", functionData: data, nonce, fetchImpl: postingWith(opts.onPosted), ...bound });
+      opts.onSubmitted?.(hash);
       return await waitForReceipt(trade.chainId, hash, "The cancellation", opts.wait);
     } catch (e) {
       if (declined(e)) throw e;
       if (mode === "gasless-only") throw new GaslessCancelFailedError(e);
       // Any answer but the relay's word that it sent nothing may have sent it: the wallet is never asked for a second one.
-      if (!(e instanceof MetaTransactionError && e.notSent)) throw e;
+      if (!(e instanceof MetaTransactionError && e.notSent) || e.code === "rate_limited") throw e;
     }
   }
   // sendCall reads the wallet's network itself, within the read bound: a wallet that never answers ends the cancellation unsent.
   const hash = await sendCall(provider, { review: opts.review, chainId: trade.chainId, to: marketplace.address, abi: MARKETPLACE_ABI, functionName: "cancelSignature", args, ...bound });
+  opts.onSubmitted?.(hash);
   return waitForReceipt(trade.chainId, hash, "The cancellation", opts.wait);
 }
 
@@ -729,6 +772,8 @@ export async function acceptTrade(opts: {
   /** The buyer the purchase is bound to: the trade names it, and a wallet on another account sends nothing. */
   buyer?: string;
 }): Promise<string> {
+  // A bid is held to its row by its own caller (`purchase/bids`); a listing is sent only as a plain sale.
+  if (opts.trade.type !== "bid" && !plainListing(opts.trade)) throw new ListingMismatchError();
   const caller = opts.buyer?.toLowerCase() ?? (await walletAccount(opts.provider));
   const marketplace = tradeMarketplace(opts.trade);
   const hash = await sendCall(opts.provider, { review: opts.review,
@@ -743,9 +788,78 @@ export async function acceptTrade(opts: {
   return waitForReceipt(opts.trade.chainId, hash, "The trade", opts.wait);
 }
 
-export function tradePrice(trade: Pick<TradeCreation, "received" | "sent" | "type">): { kind: "mana"; wei: bigint } | { kind: "usdPegged"; usdWei: bigint } | null {
-  const leg = trade.type === "bid" ? trade.sent[0] : trade.received[0];
-  if (!leg || !("amount" in leg)) return null;
+/**
+ * Accepts a signed offer for `account`, the token's owner, through the relay alone, with no network fee: an email account's
+ * wallet sends nothing itself. `onPosted`: the relay was handed the signed acceptance, which may land whatever it answers.
+ */
+export async function relayAcceptTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; account: string; wait?: WaitOptions; onPosted?: () => void; onSubmitted?: (hash: string) => void }): Promise<string> {
+  const { trade } = opts;
+  if (!isPolygon(trade.chainId)) throw new Error("The relay accepts offers only on Polygon.");
+  const account = opts.account.toLowerCase();
+  const data = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[onChainTrade(trade, account)]] });
+  const hash = await sendMetaTransaction({
+    review: opts.review,
+    provider: opts.provider,
+    contract: tradeMarketplace(trade),
+    kind: "offchain",
+    functionData: data,
+    fetchImpl: postingWith(opts.onPosted),
+    account,
+    readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS,
+  });
+  opts.onSubmitted?.(hash);
+  return waitForReceipt(trade.chainId, hash, "The trade", opts.wait);
+}
+
+type PriceLeg = Extract<TradeAsset, { amount: string }>;
+type SoldLeg = Exclude<TradeAsset, { amount: string }>;
+
+/** The leg when it is a price the Shop reads: MANA of the trade's network, or USD paid in it, with nothing attached. */
+function manaLeg(leg: TradeAsset | undefined, chainId: ChainId): PriceLeg | null {
+  if (!leg || (leg.assetType !== TRADE_ASSET.ERC20 && leg.assetType !== TRADE_ASSET.USD_PEGGED_MANA) || !leg.amount || !/^(0x)?$/i.test(leg.extra ?? "")) return null;
+  let mana: string;
+  try {
+    mana = manaToken(chainId).address;
+  } catch {
+    return null;
+  }
+  return sameAddress(leg.contractAddress, mana) ? leg : null;
+}
+
+/** Whether two decimal ids are the same number. */
+function sameId(a: string, b: string): boolean {
+  try {
+    return BigInt(a) === BigInt(b);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A listing as the Shop shows and buys it: the seller gives one token or item and receives one price, in the MANA of the
+ * trade's network or in USD paid in that MANA. `token`: the one its page shows, which it has to sell. Null for a bid and for
+ * a trade of any other shape: the marketplace takes whatever the trade says, so such a one is neither priced nor sent.
+ */
+export function plainListing(trade: Pick<TradeCreation, "type" | "chainId" | "sent" | "received">, token?: { contractAddress: string; tokenId: string }): { sold: SoldLeg; price: PriceLeg } | null {
+  if (trade.type === "bid" || trade.sent?.length !== 1 || trade.received?.length !== 1) return null;
+  const sold = trade.sent[0]!;
+  const price = manaLeg(trade.received[0], trade.chainId);
+  if (!price || (sold.assetType !== TRADE_ASSET.ERC721 && sold.assetType !== TRADE_ASSET.COLLECTION_ITEM)) return null;
+  if (token && (sold.assetType !== TRADE_ASSET.ERC721 || !sameAddress(sold.contractAddress, token.contractAddress) || !sameId(sold.tokenId, token.tokenId))) return null;
+  return { sold, price };
+}
+
+/** The listing to buy isn't a plain sale of the item shown, for MANA. Nothing was asked of the wallet. */
+export class ListingMismatchError extends Error {
+  override name = "ListingMismatchError";
+  constructor() {
+    super("This listing isn't a plain sale of this item for MANA, so nothing was sent. Refresh the page and review it again.");
+  }
+}
+
+export function tradePrice(trade: Pick<TradeCreation, "received" | "sent" | "type" | "chainId">): { kind: "mana"; wei: bigint } | { kind: "usdPegged"; usdWei: bigint } | null {
+  const leg = trade.type === "bid" ? (trade.sent.length === 1 ? manaLeg(trade.sent[0], trade.chainId) : null) : (plainListing(trade)?.price ?? null);
+  if (!leg) return null;
   if (leg.assetType === TRADE_ASSET.USD_PEGGED_MANA) return { kind: "usdPegged", usdWei: BigInt(leg.amount) };
   return { kind: "mana", wei: BigInt(leg.amount) };
 }

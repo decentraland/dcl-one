@@ -42,11 +42,14 @@ export function Passport({
   onClose,
   onDirtyChange,
   discarded,
-  initialTab
+  initialTab,
+  initialBadge
 }: {
   userId: string
   /** The tab the passport opens on; Overview without it. */
   initialTab?: PassportTab
+  /** The badge the Badges tab opens on; its first badge without it. */
+  initialBadge?: string
   onClose: () => void
   onDirtyChange?: (dirty: boolean) => void
   /** Set when the player closed with "Discard": the name colour is dropped with the form edits. */
@@ -218,6 +221,7 @@ export function Passport({
       onExploreShop={exploreShop}
       onOpenGallery={isSelf ? openGallery : undefined}
       initialTab={initialTab}
+      initialBadge={initialBadge}
       onDirtyChange={reportDirty}
       editing={
         isSelf && session.profile.data != null
@@ -294,8 +298,8 @@ const confirmDiscardEdits = (): Promise<boolean> =>
     cancelLabel: 'Keep editing'
   })
 
-/** Open a user's full-screen passport as a popup, on `tab` when given. */
-export function openPassport(userId: string, tab?: PassportTab): () => void {
+/** Open a user's full-screen passport as a popup, on `tab` when given, and with Badges at `badge` when given. */
+export function openPassport(userId: string, tab?: PassportTab, badge?: string): () => void {
   // Unsaved edits, kept current by the passport. A stray click on the scrim is refused outright;
   // a deliberate close — the ×, or the Escape/Cancel action, which the popup layer routes through
   // the same guard — asks first.
@@ -307,6 +311,7 @@ export function openPassport(userId: string, tab?: PassportTab): () => void {
       <Passport
         userId={userId}
         initialTab={tab}
+        initialBadge={badge}
         onClose={close}
         discarded={discarded}
         onDirtyChange={(d) => {
