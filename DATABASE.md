@@ -6790,8 +6790,9 @@ connection closes on cancellation.
 
 Configuration failures leave the request unclaimed. Each pass first moves the due
 unclaimed rows of every tier without a reward server or campaign key an hour ahead,
-in one update and without the advisory guard; after configuring one, operators may
-clear `reward_retry_at` on those rows to retry sooner. After the POST claim commits,
+in one update and without the advisory guard; after configuring one, and once the last
+process without that configuration has stopped, operators may clear `reward_retry_at` on
+those rows to retry sooner. After the POST claim commits,
 transport errors, non-success statuses, malformed replies and a crash before
 response persistence leave an ambiguous receipt that is never automatically
 reissued. Operators must reconcile the outcome before restoring it to pending or
