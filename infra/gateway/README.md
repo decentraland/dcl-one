@@ -68,6 +68,20 @@ unlisted private gateway, without a peer address, or when the trusted proxy
 forwards no public address, relay requests get no burst limit and only the per-wallet daily quota applies;
 the API logs one warning naming `HTTP_TRUSTED_PROXY_CIDRS`.
 
+The relay groups IPv6 addresses by /64. Five /64s under one /48 can
+each use 30 requests in the same minute. A shared cap of 120 would
+deny 30 of those 150 requests even when every network stays within
+its allowance. Tips have separate source budgets of 120 per /64 and 480
+per /48 per minute. Place reports, trade creation and Archipelago
+socket limits use /64 keys.
+
+When a CDN forwards traffic through a load balancer to the gateway,
+list both trusted hops in `GATEWAY_TRUSTED_PROXY_CIDRS`.
+Nginx reads `X-Forwarded-For` recursively and writes the selected
+address to `X-Real-IP`. Check that the CDN preserves IPv6 in the
+forwarded chain and that the load balancer appends its peer. A
+separate CDN header is unnecessary when this chain is intact.
+
 Set `PUBLIC_URL` to the externally reachable node base URL, including its port and any deployment prefix. Without it, event responses use root-relative paths for local posters and the bundled default. Notices need a public base to include the bundled image. See [event client and deployment guidance](../../services/catalyst/docs/events.md).
 
 ```sh
