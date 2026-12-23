@@ -1,6 +1,5 @@
 import { RealmInfo, SyncComponents, VisibilityComponent } from '@dcl/sdk/ecs';
 import type { Entity, IEngine } from '@dcl/sdk/ecs';
-import { getSceneInformation } from '~system/Runtime';
 import { room, type MessageName, type MessageOf } from './messages';
 import {
   CAST_SRC_PREFIX,
@@ -52,8 +51,6 @@ let running = false;
 let connected = false;
 /** The server answered before, in this visit. */
 let known = false;
-/** The scene does not ask for a multiplayer server, so none will come. */
-let noServer = false;
 /** Seconds since the server was last known to be there. */
 let alone = 0;
 /** Seconds since the explorer was last in the scene's room, where the server is too. */
@@ -96,13 +93,6 @@ const minutes = (seconds: number) =>
 export function serverStatus(): ServerStatus | undefined {
   if (passing) return passing.status;
   if (connected) return undefined;
-  if (noServer) {
-    return {
-      tone: 'error',
-      text: 'Multiplayer server is off in this scene',
-      detail: 'Set "authoritativeMultiplayer": true in scene.json.',
-    };
-  }
   if (outOfRoom >= NO_ROOM_SECONDS) {
     return {
       tone: 'error',
@@ -138,13 +128,11 @@ export function serverStatus(): ServerStatus | undefined {
 // says so: sent later, it would be a surprise.
 function request<K extends MessageName>(type: K, data: MessageOf<K>): boolean {
   if (!connected) {
-    if (!noServer) {
-      say({
-        tone: 'error',
-        text: "Not done: the scene's server isn't connected yet",
-        detail: 'Try again when it is.',
-      });
-    }
+    say({
+      tone: 'error',
+      text: "Not done: the scene's server isn't connected yet",
+      detail: 'Try again when it is.',
+    });
     return false;
   }
   unanswered ??= 0;
@@ -188,17 +176,6 @@ export function reportAdminsEdited() {
 
 // ── Following the server ───────────────────────────────────────────────────────
 
-/** Whether the scene's `scene.json` turns the multiplayer server off, or says nothing about it. */
-async function readNoServer(): Promise<boolean> {
-  try {
-    const { metadataJson } = await getSceneInformation({});
-    return JSON.parse(metadataJson).authoritativeMultiplayer !== true;
-  } catch (error) {
-    console.error('[admin-tools] the scene settings could not be read:', error);
-    return false;
-  }
-}
-
 /**
  * Starts this player's half. Returns what stops it. `readAdmins` runs when the admin list may have
  * changed: when the server says so, and each time it answers, as nobody told this player before.
@@ -208,7 +185,6 @@ export function startClient(engine: IEngine, readAdmins: () => void): () => void
   running = true;
   connected = false;
   known = false;
-  noServer = false;
   alone = 0;
   outOfRoom = 0;
   nextHello = 0;
@@ -216,7 +192,6 @@ export function startClient(engine: IEngine, readAdmins: () => void): () => void
   passing = undefined;
   announcement = undefined;
 
-  let stopped = false;
   const VideoPlayer = videoPlayers(engine);
   const Visibility = engine.getComponent(
     VisibilityComponent.componentId,
@@ -387,12 +362,8 @@ export function startClient(engine: IEngine, readAdmins: () => void): () => void
     void room.send('adminTools:hello', {});
   }
   engine.addSystem(tick);
-  void readNoServer().then(off => {
-    if (!stopped) noServer = off;
-  });
 
   return () => {
-    stopped = true;
     engine.removeSystem(tick);
     for (const off of unsubscribe) off();
     running = false;

@@ -2,9 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createEmitter } from '../../utils/emitter';
 import type { SdkContextEvents, SdkContextValue } from '../context';
-import type { EditorComponents } from '../components';
 import { EditorComponentNames } from '../components';
-import { ROOT } from '../tree';
 import {
   countItems,
   findNotices,
@@ -295,30 +293,6 @@ describe('smart item updates', () => {
     await expect(
       updateItems(sdk(), dataLayer(), await scene.find(NEW_BUTTON)),
     ).rejects.toBeInstanceOf(HalfUpdatedError);
-  });
-
-  describe('when the new version needs the multiplayer server', () => {
-    const button = { ...NEW_BUTTON, needsMultiplayerServer: true };
-    const noticesWith = async (multiplayerServer: boolean) => {
-      scene.place(button, OLD_BUTTON);
-      const Scene = scene.engine.getComponent(
-        EditorComponentNames.Scene,
-      ) as EditorComponents['Scene'];
-      Scene.createOrReplace(ROOT, {
-        layout: { base: { x: 0, y: 0 }, parcels: [{ x: 0, y: 0 }] },
-        multiplayerServer,
-      });
-      const notices = await findNotices(scene.engine, await scene.find(button));
-      return notices.filter(({ kind }) => kind === 'multiplayer-server');
-    };
-
-    it('should tell so in a scene that has it off', async () => {
-      expect(await noticesWith(false)).toEqual([{ kind: 'multiplayer-server', name: button.name }]);
-    });
-
-    it('should say nothing in a scene that has it on', async () => {
-      expect(await noticesWith(true)).toEqual([]);
-    });
   });
 
   describe('when the new script still has a method that is no action anymore', () => {

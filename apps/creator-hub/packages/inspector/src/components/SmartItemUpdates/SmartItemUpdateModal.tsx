@@ -10,8 +10,6 @@ import styles from './SmartItemUpdateModal.module.css';
 
 export type Warnings = {
   adminTools: boolean;
-  /** The items that need the multiplayer server, while the scene has it off. */
-  needServer: string[];
   editedFiles: EditedFile[];
   lostSettings: { item: string; setting: string }[];
   lostActions: { from: string; to: string; action: string }[];
@@ -34,10 +32,9 @@ export const SmartItemUpdateModal: React.FC<Props> = ({
   onPostpone,
   onConfirm,
 }) => {
-  const { adminTools, needServer, editedFiles, lostSettings, lostActions } = warnings;
+  const { adminTools, editedFiles, lostSettings, lostActions } = warnings;
   const hasWarnings =
-    adminTools ||
-    [needServer, editedFiles, lostSettings, lostActions].some(list => list.length > 0);
+    adminTools || [editedFiles, lostSettings, lostActions].some(list => list.length > 0);
   return (
     <Modal
       isOpen
@@ -81,24 +78,6 @@ export const SmartItemUpdateModal: React.FC<Props> = ({
               To keep your changes, click <strong>Update later</strong> and copy these files to
               another folder. Then click Update in the notification, which stays open. After the
               update, you can add your changes to the new files.
-            </p>
-          </>
-        )}
-        {needServer.length > 0 && (
-          <>
-            <p>These items now need the multiplayer server, which is off in this scene:</p>
-            <ul>
-              {needServer.map(name => (
-                <li key={name}>
-                  <strong>{name}</strong>
-                </li>
-              ))}
-            </ul>
-            <p>
-              They won&apos;t work until you set{' '}
-              <code>&quot;authoritativeMultiplayer&quot;: true</code> in <strong>scene.json</strong>
-              . If your own code uses <code>MessageBus</code>, change it first: it doesn&apos;t work
-              with the multiplayer server.
             </p>
           </>
         )}

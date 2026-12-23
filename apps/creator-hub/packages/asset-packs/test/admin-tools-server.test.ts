@@ -25,8 +25,6 @@ const world = vi.hoisted(() => ({
   storageDown: false,
   storageWrites: 0,
   deployment: 'scene-1',
-  /** `authoritativeMultiplayer` in the scene's scene.json. */
-  serverSetting: true as boolean | undefined,
 }));
 
 const SERVER = 'authoritative-server';
@@ -118,10 +116,7 @@ vi.mock('@dcl/sdk/server', () => ({
 vi.mock('~system/SignedFetch', async original => ({
   ...(await original<object>()),
   getRealm: async () => ({ realmInfo: { isPreview: world.preview, networkId: 1, baseUrl: '' } }),
-  getSceneInformation: async () => ({
-    urn: world.deployment,
-    metadataJson: JSON.stringify({ authoritativeMultiplayer: world.serverSetting }),
-  }),
+  getSceneInformation: async () => ({ urn: world.deployment }),
   signedFetch: async ({ url, init }: { url: string; init?: { method: string } }) => {
     if (!url.endsWith('/scene-admin') || init) throw new Error(`unexpected request: ${url}`);
     world.adminReads += 1;
@@ -308,7 +303,6 @@ beforeEach(() => {
   world.storageDown = false;
   world.storageWrites = 0;
   world.deployment = 'scene-1';
-  world.serverSetting = true;
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 
@@ -854,22 +848,6 @@ describe('when the server is not there', () => {
     expect(alice.client.serverStatus()).toBeUndefined();
     alice.client.setScreen(alice.screen, { src: SHOW_URL });
     expect(alice.client.screenSrc(alice.screen)).toBe(SHOW_URL);
-  });
-
-  it('should name the setting when the scene has no multiplayer server', async () => {
-    world.serverSetting = undefined;
-    const alice = await join(ALICE);
-    const status = {
-      tone: 'error',
-      text: 'Multiplayer server is off in this scene',
-      detail: 'Set "authoritativeMultiplayer": true in scene.json.',
-    };
-    expect(alice.client.serverStatus()).toEqual(status);
-    // No "try again": it would not help.
-    expect(alice.client.setScreen(alice.screen, { src: SHOW_URL })).toBe(false);
-    expect(alice.client.serverStatus()).toEqual(status);
-    await run(200, 1);
-    expect(alice.client.serverStatus()).toEqual(status);
   });
 
   it('should say that a press was not done, and not do it later', async () => {

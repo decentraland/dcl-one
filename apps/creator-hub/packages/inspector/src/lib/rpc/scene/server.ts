@@ -49,10 +49,6 @@ import { forgetRiggedModels } from '../../logic/rigged-model-cache';
 import { withAssetDir } from '../../data-layer/host/fs-utils';
 import type { SessionRecorder } from '../../recorder';
 import { isSdkTooOld } from '../../sdk/operations/add-asset/compatibility';
-import {
-  getMultiplayerServerWarning,
-  lacksMultiplayerServer,
-} from '../../sdk/operations/add-asset/multiplayer-server';
 import { getSdkRequirement } from '../../sdk/operations/add-asset/scene-sdk';
 import { hasOutdatedCopies } from '../../sdk/smart-item-updates';
 import {
@@ -216,8 +212,7 @@ type Result = {
   [Method.REMOVE_COMPONENT]: { entity: number; component: string };
   [Method.ATTACH_SCRIPT]: { entity: number; path: string };
   [Method.SEARCH_CATALOG]: { total: number; results: CatalogHit[] };
-  /** `warning`: what the scene still needs for the item to work. */
-  [Method.PLACE_SMART_ITEM]: { entity: number; name: string; warning?: string };
+  [Method.PLACE_SMART_ITEM]: { entity: number; name: string };
   [Method.UNDO]: { ok: true };
   [Method.GET_SCENE_METRICS]: {
     metrics: SceneMetrics;
@@ -626,13 +621,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
           false,
         );
         await operations.dispatch();
-        return {
-          entity: entity as number,
-          name: name ?? asset.name,
-          ...(lacksMultiplayerServer(engine, asset) && {
-            warning: getMultiplayerServerWarning(asset.name),
-          }),
-        };
+        return { entity: entity as number, name: name ?? asset.name };
       });
 
       // Undo one step on the shared history. Used by the panel's "Undo AI changes"
