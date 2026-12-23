@@ -184,6 +184,7 @@ describe("the wallet an offer is held to", () => {
     await waitFor(() => expect(sendButton()).toBeEnabled());
     const price = screen.getByLabelText<HTMLInputElement>("Price");
     price.focus();
+    const focused = vi.spyOn(price, "focus");
     await act(async () => {
       fireEvent.submit(price.form!);
       // A browser takes the focus from a field that goes off.
@@ -191,8 +192,27 @@ describe("the wallet an offer is held to", () => {
     });
     expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
     expect(price).toHaveFocus();
+    // The line stays in view: only the button is brought into it.
+    expect(focused).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
     expect(fireEvent.keyDown(price, { key: "Enter", repeat: true })).toBe(false);
     expect(fireEvent.keyDown(price, { key: "Enter" })).toBe(true);
+  });
+
+  it("should say that the fee was updated once buying ETH closes when it opened before the line could show", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => {
+      s.buying = <p>buying ETH</p>;
+      onUpdated();
+      return false;
+    });
+    const { update } = await mount();
+    await type();
+    await send();
+    expect(await screen.findByText("buying ETH")).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
+    s.buying = null;
+    await act(async () => update());
+    expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
   });
 
   it("should not say again that the fee was updated after buying ETH took the form's place", async () => {
