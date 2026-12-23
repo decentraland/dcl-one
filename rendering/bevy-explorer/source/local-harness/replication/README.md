@@ -34,7 +34,8 @@ queue; past it the send is dropped), `tail` (`pct`,
 repeat comes up to `spread_ms` either way from a period after the one before, never within 100 ms
 of the stall before, as the live relay places them; the models draw those points from the run's
 seed, so a seed stalls at the same times on every run. `hold` blocks one hop for `ms` from the
-script's `hold` step. `sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
+script's `hold` step. The rig and the live runner record a case with a `hold` for the file's
+`after_hold_ms` past the end of its script, the player standing, so both see the catch-up whole. `sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
 observer's, and `script` a key script of the file's `scripts` or `scenarios` (the rig's and the
 recorder's own). `model_gap` says what the rig and the self replica cannot model; every other
 case runs in both. A field the file does not define fails the parse.

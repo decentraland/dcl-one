@@ -10,8 +10,10 @@
 //! released, under the movement scene's clips on Pulse ([`Scenario::keys`]); `ControlLeft` toggles
 //! the walk, and `Space` jumps, jumps again in the air and, held after that, opens the glider. A
 //! `move_to` over some time moves the source at one velocity; the rig sends no teleport, so one at
-//! once does not expand. The rig places no observer, so a step that lasts until the observer is at a distance
-//! (`aoi-exit`) does not expand, and the observer's tier is the case's for the whole run.
+//! once does not expand. A case that holds a hop plays on past its script, the source standing, for
+//! the file's `after_hold_ms`, as the live runner records it. The rig places no observer, so a step
+//! that lasts until the observer is at a distance (`aoi-exit`) does not expand, and the observer's
+//! tier is the case's for the whole run.
 //!
 //! The run is opt-in: the ignored test [`tests::spec_run`], with `REPLICATION_SIM_DUMP` set, plays
 //! every case that maps to the rig (`REPLICATION_SIM_CASES`, comma separated, for some of them)
@@ -62,6 +64,20 @@ pub(super) struct Timeline {
     pub hold: Option<f64>,
     /// The script's length, milliseconds.
     pub length: f64,
+}
+
+impl Timeline {
+    /// Leaves the player where the script has brought it for `ms` more, no key held.
+    fn stand(&mut self, ms: f64) {
+        let from = self.length / 1000.0;
+        self.length += ms;
+        self.held.push(Held {
+            from,
+            to: self.length / 1000.0,
+            keys: Vec::new(),
+            walk: self.held.last().is_some_and(|held| held.walk),
+        });
+    }
 }
 
 fn key(code: &str) -> Result<Key, String> {
@@ -229,7 +245,10 @@ pub(super) fn scenario(
         return Err("it starts at a place of its own, and the rig's ground is flat".into());
     }
     let net = case.net_live(reference)?;
-    let timeline = timeline(script)?;
+    let mut timeline = timeline(script)?;
+    if case.hold.is_some() {
+        timeline.stand(link_cases::spec()._after_hold_ms);
+    }
     let tier = match case._tier {
         CaseTier::Near => Tier::Near,
         CaseTier::Mid => Tier::Mid,
@@ -558,7 +577,8 @@ mod tests {
             (stall.at_ms, stall.ms, stall.every_ms),
             (3500.0, 1000.0, None)
         );
-        assert!((scenario.duration - 7.2).abs() < 1e-9);
+        // the script's 7.2 s, and the stand the live runner records after a hold
+        assert!((scenario.duration - 16.2).abs() < 1e-9);
         // the observer draws the source through the jog and ends where it stopped
         let (source, observer) = (
             recording.source.last().unwrap(),
@@ -572,6 +592,39 @@ mod tests {
         assert!(travelled > 25.0, "{travelled} m");
         let footer: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
         assert_eq!(footer["frames"], lines.len() - 2);
+    }
+
+    /// A play with a hold runs on past its script for as long as the live runner records one, its
+    /// source standing where the script left it, so both layers measure the freeze, the catch-up and
+    /// the arrival over the same stretch; a play without a hold ends with its script.
+    #[test]
+    fn a_play_with_a_hold_records_the_catch_up_as_the_live_runner_does() {
+        for case in &link_cases::spec().cases {
+            let Ok((scenario, _)) = scenario(case, None, local()) else {
+                continue;
+            };
+            let script = timeline(&case.script).unwrap().length / 1000.0;
+            let after = if case.hold.is_some() { 9.0 } else { 0.0 };
+            assert!(
+                (scenario.duration - script - after).abs() < 1e-9,
+                "{}: {} s of a script of {script} s",
+                case.name,
+                scenario.duration
+            );
+        }
+        let case = link_cases::find("pause-3.0").unwrap();
+        let (scenario, _, recording, _) = spec_run_of(case, 1);
+        let rest = scenario.frames.last().unwrap().pos;
+        let stood = scenario.frames.iter().rev();
+        let stood = stood.take_while(|f| (f.pos - rest).length() < 1e-3).count();
+        assert!(stood as f64 * SOURCE_FRAME > 9.0, "{stood} frames");
+        // at the script's end the hold's catch-up is still on; by the run's the observer has arrived
+        let off = |t: f64| {
+            let drawn = recording.observer.iter().find(|s| s.t >= t).unwrap();
+            (drawn.pos - rest).length()
+        };
+        assert!(off(7.2) > 1.0, "{} m at the script's end", off(7.2));
+        assert!(off(16.0) < 0.15, "{} m at the run's end", off(16.0));
     }
 
     /// The observer's holes in a run, as the live tools count them: each run of frames, 100 ms or

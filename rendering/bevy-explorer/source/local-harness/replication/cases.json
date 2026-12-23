@@ -12,6 +12,7 @@
       "position": [-115, -122]
     }
   },
+  "after_hold_ms": 9000,
   "scripts": {
     "s62": [
       { "mark": "stand", "ms": 3000 },
