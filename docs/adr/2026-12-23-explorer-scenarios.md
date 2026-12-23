@@ -18,8 +18,8 @@ measures runs the same file.
 - **A target is either the live page or a build folder** served on loopback. Both use dcl.dev.
   The build's link names dcl.dev as its gateway and takes the Pulse server and the converted assets'
   address from the live page at each run. A missing one fails the run.
-- **A run proves what it tested.** The engine's version must be the one the folder names in
-  `build-info.json`, the feature flags must have been read, and converted assets must come from the
+- **A run proves what it tested.** The page must have taken its engine from the folder, whose version
+  must be the commit that `build-info.json` names (a build made by hand names none), the feature flags must have been read, and converted assets must come from the
   live page's address. A folder is served uncached, so a kept profile never runs an earlier build.
 - **Two `decentraland.org` hosts are allowed,** for converted assets and feature flags, because
   dcl.dev has no copy of either. The browser resolves no other `.org` host.
@@ -32,7 +32,10 @@ measures runs the same file.
   launch for each costs half a minute and the state reached so far. `perf open` starts a process of its
   own that runs one scenario without an end, and the other commands ask it for one step each. So a step
   has what a scenario has, and `perf save` writes the steps as one. A step that fails is answered and
-  not saved. A panic is told and does not end it.
+  not saved. A panic is told and does not end it, and so is what a step left behind.
+- **What the client has no method for goes to Chrome as it is.** `cdp` sends one command of the DevTools
+  protocol to the page, its frame, a worker or the browser. The tool wraps none of them: each would need
+  its own upkeep, and a step that proves useful can become a probe.
 - **Only its user can ask it.** A step is code that runs with the user's rights. Requests go over a
   local socket in a folder of the user's and carry a key kept in a file only the user can read. A
   network port was rejected, since any page or user of the computer could reach it.
@@ -72,7 +75,8 @@ Measuring keeps to the same rule:
 - **An optimized engine's names are kept beside it.** `wasm-opt` drops them, which takes the
   engine from 287 MB to 179 MB before compression. CI has it write them to a file apart, which leaves
   the engine the same byte for byte, and keeps that as an artifact of the run that compiled the engine. The file begins with the engine's
-  revision and is refused for any other engine: by number alone, a wrong name looks like a right one.
+  revision and digest and is refused for any other engine: by number alone, a wrong name looks like a
+  right one, and two builds of one revision number their functions differently.
   Shipping the names, or a second build with them, was rejected for its size and its time.
 - **It judges one thing: the engine's memory kept, in pairs of launches.** `perf compare` launches two
   builds in turn and takes one number from each launch, for a metric named before the run. The verdict is

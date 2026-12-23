@@ -63,6 +63,11 @@ export default defineScenario({
     )
   })
 
+  it('should ask for the names a step uses, also those it spreads', () => {
+    const text = scenarioOf([{ kind: 'code', code: "[...lines(/x/)].length + Object.keys(params).length", expression: true }, { kind: 'code', code: "cdp('Page.reload')", expression: true }], '/x/a.ts', redact)
+    assert.match(text, /async run\(\{ params, lines, cdp \}\)/)
+  })
+
   it('should let a return end only its own step', () => {
     assert.match(scenarioOf([{ kind: 'code', code: 'if (vars.done) return\nvars.done = true', expression: false }], '/x/a.ts', redact), /\n    await \(async \(\) => \{\n      if \(vars\.done\) return\n      vars\.done = true\n    \}\)\(\)\n/)
   })

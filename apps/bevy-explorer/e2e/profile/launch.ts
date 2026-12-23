@@ -11,12 +11,13 @@ import { safeName } from '../driver/report.ts'
 import { message, type Phase, type RunResult } from '../driver/run-scenario.ts'
 import { freshSlot, type Slot, slotsDir, takeSlot } from '../driver/slot.ts'
 import { closeOnSignal } from '../scripts/drive.ts'
-import { checkNames, readEngineNames } from './engine-names.ts'
+import { checkNamesOfVersion, readEngineNames } from './engine-names.ts'
 import { explain, type Explained } from './explain.ts'
 import type { TraceMeasure } from './explain-run.ts'
 import { engineDigest, loadPerCore, machine, makeRecord, type RunRecord } from './record.ts'
 import { reportPage } from './report.ts'
 import { summary } from './summary.ts'
+import { printable } from './text.ts'
 import { readTrace } from './trace.ts'
 
 /** The command line asks for something it can't have. */
@@ -45,9 +46,9 @@ export async function keep(dir: string, client: Pick<DclDevClient, 'redact'>, sa
   return record
 }
 
-/** The one way out for text: a page's message can quote a credential. */
+/** The one way out for text: a page's message can quote a credential, or hold what a terminal obeys. */
 export function say(line: string, client?: DclDevClient): void {
-  process.stdout.write(`${client ? client.redact(line) : scrubCredentials(line)}\n`)
+  process.stdout.write(`${printable(client ? client.redact(line) : scrubCredentials(line))}\n`)
 }
 
 /** The profile and guest of each player of a launch. */
@@ -57,16 +58,16 @@ export type Slots = (player: number) => Promise<Slot>
  *  Whatever ends the program closes them all. Gives undefined when a signal did: its own exit
  *  follows, so nothing may start after it. */
 export async function withClient<T>(
-  options: ClientOptions & { slots?: Slots; signal?: AbortSignal },
+  options: ClientOptions & { slots?: Slots; signal?: AbortSignal; openClient?: typeof openDclDev },
   use: (client: DclDevClient, ending: { readonly ended: boolean }, open: (signal: AbortSignal) => Promise<DclDevClient>) => Promise<T | undefined>
 ): Promise<T | undefined> {
-  const slots = options.slots ?? (() => (options.fresh ? freshSlot() : takeSlot(slotsDir())))
+  const { openClient = openDclDev, slots = () => (options.fresh ? freshSlot() : takeSlot(slotsDir())) } = options
   const giveUp = new AbortController()
   const clients: Promise<DclDevClient>[] = []
   const open = (signal: AbortSignal): Promise<DclDevClient> => {
     const player = clients.length
     const opening = slots(player).then((slot) =>
-      openDclDev({ app: options.app, slot, headless: options.headless, windowSize: options.windowSize, guestName: player === 0 ? undefined : `e2etester${player + 1}`, signal })
+      openClient({ app: options.app, slot, headless: options.headless, windowSize: options.windowSize, guestName: player === 0 ? undefined : `e2etester${player + 1}`, signal })
     )
     clients.push(opening)
     return opening
@@ -79,7 +80,7 @@ export async function withClient<T>(
   try {
     const client = await opened
     try {
-      if (options.names) checkNames(await readEngineNames(options.names, { only: 'revision' }), client.facts.version)
+      if (options.names && !options.app) checkNamesOfVersion(await readEngineNames(options.names, { only: 'owner' }), client.facts.version)
       const used = await use(client, ending, (signal) => open(AbortSignal.any([giveUp.signal, signal])))
       return ending.ended ? undefined : used
     } finally {
@@ -90,6 +91,18 @@ export async function withClient<T>(
     throw error
   } finally {
     ending.release()
+  }
+}
+
+/** Hear what somebody's code left behind when nobody waits for it any more: a promise without its
+ *  `await`, a timer. It would end the process. */
+export function hearStrays(tell: (error: unknown) => void): () => void {
+  const events = ['unhandledRejection', 'uncaughtException'] as const
+  // the process gives each of them something else after the error
+  const hear = (error: unknown): void => tell(error)
+  for (const event of events) process.on(event, hear)
+  return () => {
+    for (const event of events) process.off(event, hear)
   }
 }
 

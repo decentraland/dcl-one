@@ -4,17 +4,17 @@
 import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import { message, runScenario } from '../driver/run-scenario.ts'
-import { slotsDir } from '../driver/slot.ts'
+import { freshSlot, type Slot, slotsDir } from '../driver/slot.ts'
 import { BootError, consoleLine } from '../driver/web.ts'
 import { TraceMeasure } from './explain-run.ts'
 import { nameStack, namesCommand, readEngineNames } from './engine-names.ts'
 import { gpuObjectsProbe } from './gpu-objects.ts'
-import { type ClientOptions, explainRun, keep, privateFolder, recorder, say, withClient } from './launch.ts'
+import { type ClientOptions, explainRun, hearStrays, keep, privateFolder, recorder, say, withClient } from './launch.ts'
 import { PhaseMeasure } from './measure.ts'
 import { memoryProbes } from './probes.ts'
 import { loadPerCore } from './record.ts'
 import { type Reply, type Request, Session } from './session.ts'
-import { serveSession, sessionsDir } from './session-wire.ts'
+import { serveSession, sessionsDir, type Wire } from './session-wire.ts'
 import { explainedLines, summary } from './summary.ts'
 
 export interface HostOptions extends ClientOptions {
@@ -44,9 +44,11 @@ export function idleTimer(minutes: number, busy: () => boolean, end: () => void)
   return { touch, stop: () => clearTimeout(timer) }
 }
 
-async function host(options: HostOptions): Promise<number> {
+/** `tools` stand in for the client in a test. */
+export async function host(options: HostOptions, tools: Pick<Parameters<typeof withClient>[0], 'openClient' | 'slots'> = {}): Promise<number> {
   const { name, out, idleMinutes } = options
   let session: Session | undefined
+  let deafen = (): void => {}
   let idle = false
   /** What the next command is told, when nobody closed the session. */
   let word: string | undefined = 'its process was interrupted'
@@ -73,19 +75,39 @@ async function host(options: HostOptions): Promise<number> {
     idle = true
     session?.close()
   })
-  const wire = await serveSession(sessionsDir(slotsDir()), name, out, answer)
-  // however the process ends, a killed one aside
+  let wire: Wire
+  try {
+    wire = await serveSession(sessionsDir(slotsDir()), name, out, answer)
+  } catch (error) {
+    timer.stop()
+    tell({ failed: message(error) })
+    return 1
+  }
+  // however the process ends; whoever has to kill it removes the same
   process.once('exit', () => wire.leave(word))
+  const held = (folder: string): string => (wire.holds(folder), folder)
+  const slots = async (): Promise<Slot> => {
+    const slot = await freshSlot()
+    held(slot.profile)
+    return slot
+  }
 
   try {
     const loadBefore = loadPerCore()
-    const done = await withClient({ ...options, signal: giveUp.signal }, async (client, ending, open) => {
+    const done = await withClient({ ...options, ...(options.fresh ? { slots } : {}), signal: giveUp.signal, ...tools }, async (client, ending, open) => {
       const { facts } = client
       const toRecord = await recorder(client, options)
       const notes = new Set<string>()
-      const note = (problem: string): void => void notes.add(problem)
-      const traces = options.untraceable === undefined ? privateFolder() : ''
+      /** What the profile that began last can't read, and the load it began under. */
+      let own = { notes: new Set<string>(), load: loadBefore }
+      const begin = (): ((problem: string) => void) => {
+        const { notes: mine } = (own = { notes: new Set(), load: loadPerCore() })
+        return (problem) => void (notes.add(problem), mine.add(problem))
+      }
+      const traces = options.untraceable === undefined ? held(privateFolder()) : ''
       const { names = [] } = options.names ? await readEngineNames(options.names) : {}
+      // it may have been closed meanwhile
+      giveUp.signal.throwIfAborted()
       const readable = (text: string): string => nameStack(text, names)
       const command = namesCommand(facts.version)
       const untraceable = options.untraceable && `they can't be explained: ${options.untraceable}${command ? `.\n  An optimized engine's names: ${command}` : ''}`
@@ -96,28 +118,34 @@ async function host(options: HostOptions): Promise<number> {
         app: options.app,
         untraceable,
         readable,
-        readings: (gpuObjects) => new PhaseMeasure([...memoryProbes(client, note), ...(gpuObjects ? [gpuObjectsProbe(client, note)] : [])]),
+        readings(gpuObjects) {
+          const note = begin()
+          return new PhaseMeasure([...memoryProbes(client, note), ...(gpuObjects ? [gpuObjectsProbe(client, note)] : [])])
+        },
         trace() {
+          begin()
           const file = path.join(traces, `${files.size}.json.gz`)
           const tracing = new TraceMeasure(client, file)
           files.set(tracing, file)
           return tracing
         },
         async results(folder, phase, from, trace) {
-          const record = toRecord({ kind: trace ? 'explain' : 'measure', scenario: phase.name, params: {}, startedAt: from.toISOString(), holdSeconds: null, loadBefore, phases: [phase], notes: [...notes], error: phase.error })
+          const record = toRecord({ kind: trace ? 'explain' : 'measure', scenario: phase.name, params: {}, startedAt: from.toISOString(), holdSeconds: null, loadBefore: own.load, phases: [phase], notes: [...own.notes], error: phase.error })
           if (!trace) {
             await keep(folder, client, record, {})
             return { text: summary(record).join('\n'), value: { folder, ...record } }
           }
           const file = files.get(trace)!
           const explained = await explainRun(trace, file, record.phases, names).finally(() => rm(file, { force: true }))
+          record.invalid.push(...explained.missing.map((part) => `the trace misses ${part}`))
           const text = explainedLines(explained, record).join('\n')
           await keep(folder, client, record, { 'explain.json': `${JSON.stringify(explained, null, 2)}\n`, 'summary.txt': `${text}\n` })
           return { text, value: { folder, ...explained } }
         }
       })
-      session = one
       wire.opened()
+      session = one
+      deafen = hearStrays((error) => client.messages.push({ at: Date.now(), target: 'session', kind: 'error', text: `a step left something behind that failed: ${message(error)}` }))
       opened.resolve(one)
       tell({ open: client.redact(`${facts.version}, ${facts.browser}, ${facts.guest} guest, in the lobby after ${((Date.now() - startedAt.getTime()) / 1000).toFixed(1)} s\n  slow frames: ${untraceable ?? 'can be explained'}`) })
       const result = await runScenario(one.scenario, client, { mayDoNothing: true, measure: one.measure, onPhase: one.onPhase, open: (_, signal) => open(signal) })
@@ -126,14 +154,15 @@ async function host(options: HostOptions): Promise<number> {
       const { phases } = result
       const record = toRecord({ kind: phases.length > 0 ? 'measure' : 'check', scenario: 'session', params: {}, startedAt: startedAt.toISOString(), holdSeconds: null, loadBefore, phases, notes: [...notes], error: result.error })
       await keep(out, client, record, { ...result.files, 'console.txt': `${client.messages.all.map((said) => readable(consoleLine(said))).join('\n')}\n` })
-      return { error: result.error, steps: one.steps.length }
+      return { error: result.error, steps: one.steps.length, profiling: one.profiling }
     })
     // interrupted: its own exit follows
     if (!done) return 1
-    const { error, steps } = done
+    const { error, steps, profiling } = done
     if (error !== undefined) word = message(error)
     else if (idle) word = `nobody asked for anything in ${idleMinutes} min`
-    finished.resolve(error === undefined ? { ok: true, text: `closed after ${steps} step${steps === 1 ? '' : 's'}; results in ${out}`, news: [] } : { ok: false, text: `it had ended: ${word}. Results in ${out}`, news: [] })
+    const lost = profiling === undefined ? '' : `. "${profiling}" was still being profiled, and nothing is kept of it`
+    finished.resolve(error === undefined ? { ok: true, text: `closed after ${steps} step${steps === 1 ? '' : 's'}; results in ${out}${lost}`, news: [] } : { ok: false, text: `it had ended: ${word}. Results in ${out}`, news: [] })
     await wire.close()
     return error === undefined ? 0 : 1
   } catch (error) {
@@ -153,6 +182,7 @@ async function host(options: HostOptions): Promise<number> {
     return 1
   } finally {
     timer.stop()
+    deafen()
   }
 }
 

@@ -11,7 +11,7 @@ export type Step =
   | { kind: 'code'; code: string; expression: boolean }
   | { kind: 'profile'; name: string; holdSeconds: number; steps: Step[] }
 
-const CONTEXT = ['explorer', 'enter', 'travel', 'phase', 'lines', 'sample', 'artifact', 'restore', 'open']
+const CONTEXT = ['explorer', 'params', 'enter', 'travel', 'phase', 'lines', 'sample', 'artifact', 'restore', 'open', 'targets', 'cdp']
 
 const quoted = (text: string): string => `'${text.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n')}'`
 /** Leaves the credentials out of a text, those the client was given included. */
@@ -48,7 +48,7 @@ function linesOf(step: Step, indent: string, redact: Redact): string[] {
 /** What the scenario file `file` says for these steps. */
 export function scenarioOf(steps: readonly Step[], file: string, redact: Redact): string {
   const body = steps.flatMap((step) => linesOf(step, '    ', redact)).join('\n')
-  const uses = (name: string): boolean => new RegExp(`(?<![\\w$.'"])${name}(?![\\w$])`).test(body)
+  const uses = (name: string): boolean => new RegExp(`(?<![\\w$'"]|(?<!\\.\\.)\\.)${name}(?![\\w$])`).test(body)
   // a drive of its own has no relative path to this package
   const from = (module: string): string => {
     const relative = path.relative(path.dirname(file), path.join(PACKAGE_ROOT, 'driver', module))

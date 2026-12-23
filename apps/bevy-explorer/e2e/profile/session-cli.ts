@@ -14,7 +14,7 @@ import { unexplainable } from './explain-run.ts'
 import { type ClientOptions, resultsFolder, say, UsageError } from './launch.ts'
 import type { HostOptions, HostWord } from './session-host.ts'
 import type { Reply, Request } from './session.ts'
-import { askSession, checkName, isOpen, NoSessionError, sessionsDir } from './session-wire.ts'
+import { askSession, checkName, isOpen, killSession, NoSessionError, sessionsDir, SilentError, TAKEN } from './session-wire.ts'
 
 const HOST = path.join(PACKAGE_ROOT, 'profile', 'session-host.ts')
 const IDLE_MINUTES = 30
@@ -115,7 +115,7 @@ export function parseSession(command: SessionCommand, rest: string[], values: Se
 
 export async function openSession({ session, idleMinutes, out: given, app: folder, names: file, ...client }: OpenCommand): Promise<number> {
   const dir = sessionsDir(slotsDir())
-  if (await isOpen(dir, session)) throw new Error(`a session is open already: use it, end it with perf close, or give this one another name with --session`)
+  if (await isOpen(dir, session)) throw new Error(TAKEN)
   const app = folder && path.resolve(folder)
   if (app) await readBuild(app)
   const names = file && path.resolve(file)
@@ -168,11 +168,14 @@ export function replyLines({ text, news }: Reply): string[] {
   return [text, ...news.map((line) => `! ${line}`)]
 }
 
-export async function ask({ session, json, request }: AskCommand): Promise<number> {
+export async function ask({ session, json, request }: AskCommand, silentMs?: number): Promise<number> {
   const asked = request.ask === 'do' && request.code.trim() === '-' ? { ...request, code: await input() } : request
-  const reply = await askSession(sessionsDir(slotsDir()), session, asked).catch((error: unknown): Reply => {
+  const dir = sessionsDir(slotsDir())
+  const reply = await askSession(dir, session, asked, silentMs).catch(async (error: unknown): Promise<Reply> => {
     // which answers what was asked
     if (request.ask === 'status' && error instanceof NoSessionError) return { ok: true, text: error.message, value: { open: false }, news: [] }
+    if (request.ask === 'status' && error instanceof SilentError) return { ok: false, text: error.message, value: { open: true, answers: false }, news: [] }
+    if (request.ask === 'close' && error instanceof SilentError) return { ok: false, text: `it did not answer, so its process was ended. What it had kept is in ${await killSession(dir, session)}`, news: [] }
     throw error
   })
   if (json) say(JSON.stringify(reply))

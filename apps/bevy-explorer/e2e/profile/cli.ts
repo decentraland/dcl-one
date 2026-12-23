@@ -20,7 +20,7 @@ import { clientFindings, contentFinding, type Finding, findingLine, freeGiB, lob
 import { readEngineNames } from './engine-names.ts'
 import { TraceMeasure, unexplainable } from './explain-run.ts'
 import { gpuObjectsProbe } from './gpu-objects.ts'
-import { type ClientOptions, explainRun, keep, privateFolder, recorder, resultsFolder, say, type Slots, UsageError, withClient } from './launch.ts'
+import { type ClientOptions, explainRun, hearStrays, keep, privateFolder, recorder, resultsFolder, say, type Slots, UsageError, withClient } from './launch.ts'
 import { PhaseMeasure } from './measure.ts'
 import { memoryProbes } from './probes.ts'
 import { loadPerCore, readRecord } from './record.ts'
@@ -225,16 +225,18 @@ async function start(options: ScenarioCommand): Promise<number> {
 
 /** Open the client once, run the scenario and keep what it leaves in `out`. Gives undefined when a
  *  signal ended it. */
-async function launch(options: ScenarioCommand & { slots?: Slots }, scenario: Scenario, params: Record<string, string>, out: string, tell = say): Promise<Required<Launched> | undefined> {
+export async function launch(options: ScenarioCommand & Pick<Parameters<typeof withClient>[0], 'slots' | 'openClient'>, scenario: Scenario, params: Record<string, string>, out: string, tell = say): Promise<Required<Launched> | undefined> {
   const explains = options.command === 'explain'
   const startedAt = Date.now()
   const load = loadPerCore()
   tell(`${scenario.name}: opening ${options.app ?? 'https://dcl.dev/play'}`)
   const fresh = options.fresh || scenario.client?.profile === 'fresh'
+  let hear = (_: unknown): void => {}
+  const deafen = hearStrays((error) => hear(error))
   return withClient({ ...options, fresh, windowSize: options.windowSize ?? scenario.client?.windowSize }, async (client, ending, open) => {
     const { facts } = client
     tell(`  ${facts.version}, ${facts.browser}, ${facts.guest} guest, in the lobby after ${seconds(Date.now() - startedAt)}`, client)
-    if (options.app && !facts.versionChecked) tell('  the folder has no build-info.json, so nothing says which build this is')
+    if (options.app && !facts.versionChecked) tell('  the folder does not say which commit it was built from')
     const measures = options.command === 'run'
     const hold = options.command === 'check' ? 'skip' : (options.holdSeconds ?? 'scenario')
     const toRecord = await recorder(client, options)
@@ -253,7 +255,8 @@ async function launch(options: ScenarioCommand & { slots?: Slots }, scenario: Sc
         tell(`  ${name}: ${other.facts.guest} guest, in the lobby`, other)
         return other
       },
-      measure: tracing ?? (measures ? new PhaseMeasure(probes) : undefined)
+      measure: tracing ?? (measures ? new PhaseMeasure(probes) : undefined),
+      strays: (tell) => void (hear = tell)
     })
     if (ending.ended) return undefined
     const record = toRecord({
@@ -291,7 +294,7 @@ async function launch(options: ScenarioCommand & { slots?: Slots }, scenario: Sc
     }
     tell(`  results in ${out}`)
     return { record: kept, error }
-  })
+  }).finally(deafen)
 }
 
 async function keepTrace(file: string, out: string): Promise<void> {

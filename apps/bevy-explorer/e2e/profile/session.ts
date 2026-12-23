@@ -3,6 +3,7 @@
 // it, and its client is closed whatever happens.
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { format } from 'node:util'
 import { scrubCredentials } from '../driver/console.ts'
 import type { DclDevClient } from '../driver/dcl-dev.ts'
 import { withinBudget } from '../driver/evidence.ts'
@@ -15,6 +16,7 @@ import { consoleLine } from '../driver/web.ts'
 import type { TraceMeasure } from './explain-run.ts'
 import { saveScenario, type Step } from './session-save.ts'
 import { phaseLine, whole } from './summary.ts'
+import { oneLine } from './text.ts'
 
 export type Request =
   | { ask: 'go'; place: string }
@@ -102,6 +104,14 @@ interface Window {
   done: Promise<unknown>
 }
 
+/** What a request gives. */
+interface Done {
+  text: string
+  value?: unknown
+  /** What is saved of it. */
+  step?: Step
+}
+
 type Snippet = (...scope: unknown[]) => Promise<unknown>
 
 /** An expression gives its value. Anything else gives what it returns. */
@@ -112,6 +122,15 @@ export function snippet(code: string, names: readonly string[]): { run: Snippet;
   } catch {
     return { run: compile(code), expression: false }
   }
+}
+
+/** A console line starts with a command's name; `//` starts a comment. */
+const CONSOLE_LINE = /^\/[a-z][\w-]*(?:\s|$)/i
+
+/** A snippet's `console`, which puts what it says into `lines`. */
+function consoleInto(lines: string[]): Console {
+  const say = (...parts: unknown[]): void => void lines.push(format(...parts))
+  return { ...console, log: say, info: say, warn: say, error: say, debug: say, dir: say }
 }
 
 const AsyncFunction = (async () => {}).constructor as new (...source: string[]) => Snippet
@@ -148,6 +167,8 @@ export class Session {
   #windows = 0
   #pictures = 0
   #heard = 0
+  /** Whether a saved step leaves the lobby. */
+  #left = false
   readonly #told = new Set<string>()
 
   constructor(tools: SessionTools) {
@@ -173,6 +194,11 @@ export class Session {
     return this.#running !== undefined
   }
 
+  /** What is being profiled. */
+  get profiling(): string | undefined {
+    return this.#window?.name
+  }
+
   readonly onPhase = (phase: Phase): void => void this.#phases.push(phase)
 
   /** End the scenario, whatever it is doing. */
@@ -188,7 +214,7 @@ export class Session {
   }
 
   async answer(request: Exclude<Request, { ask: 'close' }>): Promise<Reply> {
-    let said: { text: string; value?: unknown }
+    let said: Done
     let ok = true
     try {
       said = await this.#do(request)
@@ -202,7 +228,7 @@ export class Session {
     return { ok, text: shortened(text), ...(value === undefined ? {} : { value }), news: this.#news() }
   }
 
-  async #do(request: Exclude<Request, { ask: 'close' }>): Promise<{ text: string; value?: unknown }> {
+  async #do(request: Exclude<Request, { ask: 'close' }>): Promise<Done> {
     switch (request.ask) {
       case 'status':
         return this.#status()
@@ -224,18 +250,21 @@ export class Session {
   }
 
   /** One after another: a player does one thing at a time. */
-  #step<T>(what: string, limitSeconds: number, work: (context: RunContext) => Promise<T>): Promise<T> {
+  #step(what: string, limitSeconds: number, work: (context: RunContext) => Promise<Done>): Promise<Done> {
     const step = this.#steps.then(async () => {
       const context = await Promise.race([this.#ready.promise, this.#over.promise])
       const since = Date.now()
       this.#running = { what, since }
+      const { entered } = context
       const after = (): string => `after ${((Date.now() - since) / 1000).toFixed(1)} s`
       try {
         const done = await withinBudget(Promise.race([this.#over.promise, work(context)]), limitSeconds * 1000, `"${what}"; it may still go on`)
         this.#last = `${what}: done ${after()}`
+        // only now: one that was given up on would fail again
+        if (done.step) this.#record(done.step, !entered && context.entered)
         return done
       } catch (error) {
-        this.#last = `${what}: failed ${after()}: ${message(error)}`
+        this.#last = `${what}: failed ${after()}: ${firstLine(message(error), LONGEST_LINE)}`
         throw error
       } finally {
         this.#running = undefined
@@ -246,45 +275,44 @@ export class Session {
     return step
   }
 
-  #record(step: Step): void {
-    ;(this.#window?.steps ?? this.steps).push(step)
+  /** The trip that leaves the lobby is the first that is saved: one before it may have failed after
+   *  the player was out. */
+  #record(step: Step, entered: boolean): void {
+    ;(this.#window?.steps ?? this.steps).push(step.kind === 'go' ? { ...step, first: !this.#left } : step)
+    this.#left ||= entered || step.kind === 'go'
   }
 
-  async #go(context: RunContext, name: string): Promise<{ text: string; value: unknown }> {
+  async #go(context: RunContext, name: string): Promise<Done> {
     const to = place(name)
-    const first = !context.entered
     const phases = this.#phases.length
     const startedAt = Date.now()
-    await (first ? context.enter(to) : context.travel(to))
-    this.#record({ kind: 'go', place: name, first })
+    await (context.entered ? context.travel(to) : context.enter(to))
     const phase = this.#phases[phases]
     const seconds = ((Date.now() - startedAt) / 1000).toFixed(1)
     const at = await this.#place()
     const { readings } = phase ?? {}
     const files = readings ? [`engine ${whole(readings.engineMiB?.value)} MiB, ${whole(readings.filesDownloaded?.value)} files downloaded and ${whole(readings.filesCached?.value)} cached`] : []
-    return { text: [`at ${at.text}, after ${seconds} s`, ...(phase ? [phaseLine(phase).trim()] : []), ...files].join('\n'), value: { ...at.value, ...(phase ? { phase } : {}) } }
+    return { text: [`at ${at.text}, after ${seconds} s`, ...(phase ? [phaseLine(phase).trim()] : []), ...files].join('\n'), value: { ...at.value, ...(phase ? { phase } : {}) }, step: { kind: 'go', place: name, first: false } }
   }
 
-  async #run(context: RunContext, code: string): Promise<{ text: string; value?: unknown }> {
-    if (code.startsWith('/')) {
+  async #run(context: RunContext, code: string): Promise<Done> {
+    if (CONSOLE_LINE.test(code)) {
       const reply = await context.explorer.run(code)
-      this.#record({ kind: 'line', line: code })
-      return { text: reply === '' ? 'done' : reply, value: asJson(reply) }
+      return { text: reply === '' ? 'done' : reply, value: asJson(reply), step: { kind: 'line', line: code } }
     }
-    // `entered` reads the player as it is now, which a copy would not
-    const scope: Record<string, unknown> = { ...context, artifact: (name: string, content: Uint8Array | string) => this.#keep(safeName(name), content), place, sleep, until, vars: this.#vars }
+    const said: string[] = []
+    // a copy of `entered` would stay as it is now
+    const { entered: _, ...tools } = context
+    const scope: Record<string, unknown> = { ...tools, console: consoleInto(said), artifact: (name: string, content: Uint8Array | string) => this.#keep(safeName(name), content), place, sleep, until, vars: this.#vars }
     const written = code.replace(/;+$/, '')
     const { run, expression } = snippet(written, Object.keys(scope))
     const gave = await run(...Object.values(scope)).catch((error: unknown) => {
-      throw withMethods(error, scope)
+      const why = withMethods(error, scope)
+      throw said.length > 0 ? new Error([...said, message(why)].join('\n'), { cause: error }) : why
     })
-    this.#record({ kind: 'code', code: written, expression })
-    if (gave instanceof Uint8Array) {
-      const file = await this.#keep(`picture-${++this.#pictures}.${kindOf(gave)}`, gave)
-      return { text: file, value: file }
-    }
-    const value = plain(gave)
-    return { text: value === undefined ? 'done' : typeof value === 'string' ? value : JSON.stringify(value, null, 2), value }
+    const value = gave instanceof Uint8Array ? await this.#keep(`picture-${++this.#pictures}.${kindOf(gave)}`, gave) : plain(gave)
+    if (value !== undefined) said.push(typeof value === 'string' ? value : JSON.stringify(value, null, 2))
+    return { text: said.join('\n') || 'done', value, step: { kind: 'code', code: written, expression } }
   }
 
   async #keep(name: string, content: Uint8Array | string): Promise<string> {
@@ -300,10 +328,11 @@ export class Session {
     if (!state.inWorld || !state.position) return { text: 'the lobby', value: { inWorld: false } }
     const { sceneHash, state: loading } = await explorer.sceneState()
     const title = (await explorer.liveScenes()).find(({ hash }) => hash === sceneHash)?.title
+    const realm = oneLine(state.realmName ?? state.realm)
     const [x, y, z] = state.position.map((one) => Math.round(one * 10) / 10) as [number, number, number]
     const parcel = `${Math.floor(x / 16)},${Math.floor(z / 16)}`
-    const scene = title === undefined ? `no scene (${loading})` : `${title ? `"${title}"` : 'a scene without a title'}${loading === 'running' ? '' : ` (${loading})`}`
-    return { text: `${scene} in ${state.realmName ?? state.realm}, parcel ${parcel}, position ${x} ${y} ${z}`, value: { inWorld: true, realm: state.realmName ?? state.realm, parcel, position: [x, y, z], scene: title ?? null, sceneHash, sceneState: loading } }
+    const scene = title === undefined ? `no scene (${loading})` : `${title ? `"${oneLine(title)}"` : 'a scene without a title'}${loading === 'running' ? '' : ` (${loading})`}`
+    return { text: `${scene} in ${realm}, parcel ${parcel}, position ${x} ${y} ${z}`, value: { inWorld: true, realm, parcel, position: [x, y, z], scene: title ?? null, sceneHash, sceneState: loading } }
   }
 
   /** What a player would see now. A part that can't be read says so, and the others still come. */
@@ -331,7 +360,7 @@ export class Session {
     })
     await part('controls', async () => {
       const controls = (await explorer.hud.list()).filter(({ name, role }) => name && role !== 'tooltip')
-      const all = counted(controls.map(({ role, name }) => `${role} "${name}"`))
+      const all = counted(controls.map(({ role, name }) => `${role} "${oneLine(name)}"`))
       const more = all.length > MOST_CONTROLS ? [`and ${all.length - MOST_CONTROLS} more: perf do "explorer.hud.list()"`] : []
       return { text: [...all.slice(0, MOST_CONTROLS), ...more].join(', ') || 'none', value: controls }
     })
@@ -421,7 +450,15 @@ export class Session {
       return end.promise
     })
     done.catch(() => {})
-    await Promise.race([begun.promise, done])
+    try {
+      await Promise.race([begun.promise, done])
+    } catch (error) {
+      // a trace that goes on without its phase would refuse the next one
+      await tracing?.finish()
+      throw error
+    } finally {
+      this.measure.next = undefined
+    }
     this.#window = { name, startedAt: new Date(), steps: [], steppedAt: Date.now(), trace: tracing, end: end.resolve, done }
     return { text: tracing ? `recording "${name}". A trace of a busy place is full after about 40 s: do what is slow, then perf profile stop` : `measuring "${name}". Frame times need 30 s or more; end it with perf profile stop` }
   }

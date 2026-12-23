@@ -141,8 +141,26 @@ describe('when a session is open', () => {
       assert.deepEqual(session.steps, [])
     })
 
-    it('should still be able to go there', async () => {
+    it('should still be able to go there, and save that trip as the one that leaves the lobby', async () => {
       assert.equal((await ask({ ask: 'go', place: '0,-1' })).ok, true)
+      assert.deepEqual(session.steps, [{ kind: 'go', place: '0,-1', first: true }])
+    })
+  })
+
+  describe('and the first trip leaves the lobby but does not get there', () => {
+    beforeEach(async () => {
+      const { teleport } = engine.replies
+      engine.replies.teleport = () => {
+        throw new Error('the server is busy')
+      }
+      await ask({ ask: 'go', place: '-71,-18' })
+      engine.replies.teleport = teleport!
+    })
+
+    it('should go on from there, and save a scenario that begins in the lobby', async () => {
+      assert.equal(engine.inWorld, true)
+      assert.equal((await ask({ ask: 'go', place: '-71,-18' })).ok, true)
+      assert.deepEqual(session.steps, [{ kind: 'go', place: '-71,-18', first: true }])
     })
   })
 
@@ -156,6 +174,17 @@ describe('when a session is open', () => {
     it('should give what an expression gives', async () => {
       assert.deepEqual((await ask({ ask: 'do', code: 'explorer.worldState().then(({ inWorld }) => inWorld);' })).value, false)
     })
+
+    it('should give what a snippet prints, before what it gives', async () => {
+      assert.equal((await ask({ ask: 'do', code: "console.log('one', { two: 2 }); return 3" })).text, 'one { two: 2 }\n3')
+      assert.equal((await ask({ ask: 'do', code: "console.log('so far'); throw new Error('mine')" })).text, 'so far\nmine')
+    })
+
+    for (const [what, code] of [['a comment', '// two\n1 + 1'], ['a pattern', "/ab/.test('ab') ? 2 : 0"]] as const) {
+      it(`should take one that starts with ${what} for a snippet`, async () => {
+        assert.equal((await ask({ ask: 'do', code })).value, 2)
+      })
+    }
 
     it('should give what a snippet of several lines returns', async () => {
       assert.equal((await ask({ ask: 'do', code: 'const two = 1 + 1\nreturn `it is ${two}`' })).text, 'it is 2')
@@ -250,6 +279,13 @@ describe('when a session is open', () => {
       assert.match((await hung).text, /the session ended: it was closed/)
     })
 
+    it('should not save one that ends after its limit', async () => {
+      await hung
+      assert.equal((await ask({ ask: 'do', code: 'await sleep(60); return 1', timeoutSeconds: 0.02 })).ok, false)
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      assert.deepEqual(session.steps, [])
+    })
+
     it('should give it up at its limit and go on', async () => {
       assert.match((await hung).text, /timed out after 200 ms waiting for "do new Promise.*it may still go on/)
       assert.equal((await ask({ ask: 'do', code: '1' })).value, 1)
@@ -330,7 +366,7 @@ describe('when a session is open', () => {
       engine = new FakeEngine()
       open({ readable: (text) => text.replace('wasm-function[7]', 'loader::load') })
       engine.say('panicked at a.rs:1\nStack:\n at wasm-function[7]')
-      assert.match((await ask({ ask: 'logs', pattern: 'loader::', last: 5 })).text, /panicked at a\.rs:1\nStack:\n at loader::load$/)
+      assert.match((await ask({ ask: 'logs', pattern: 'loader::', last: 5 })).text, /panicked at a\.rs:1\n {4}Stack:\n {5}at loader::load$/)
     })
 
     it('should give a stack once, and say when a line is cut', async () => {
@@ -338,7 +374,7 @@ describe('when a session is open', () => {
       engine.say('panicked at b.rs:2:\nmine\n at load')
       engine.say('x'.repeat(400), 'log')
       const { text, value } = await ask({ ask: 'logs', pattern: 'b\\.rs|xxx', last: 5 })
-      assert.match(text, /b\.rs:2:\nmine\n at load\n.*b\.rs:2:\n.*x…\n\(long lines are cut: --json has them whole\)$/)
+      assert.match(text, /b\.rs:2:\n {4}mine\n {5}at load\n.*b\.rs:2:\n.*x…\n\(long lines are cut: --json has them whole\)$/)
       assert.equal((value as string[])[2]!.length > 400, true)
     })
 
@@ -395,6 +431,43 @@ describe('when a session is open', () => {
       }
       assert.deepEqual(traces.map(({ finished }) => finished), [true, true])
       assert.deepEqual(kept.map(({ phase, traced }) => [phase.name, traced]), [['one', true], ['two', true]])
+    })
+  })
+
+  describe('and a profile cannot start', () => {
+    let failing: FakeTrace
+    let reply: Reply
+
+    beforeEach(async () => {
+      failing = new FakeTrace()
+      failing.begin = () => Promise.reject(new Error('Chrome is recording already'))
+      session.close()
+      await run
+      engine = new FakeEngine()
+      let first = true
+      open({ trace: () => ((first ? ((first = false), failing) : new FakeTrace()) as unknown as TraceMeasure) })
+      reply = await ask({ ask: 'start', name: 'one', trace: true, gpuObjects: false })
+    })
+
+    it('should say why, and end what it had begun', () => {
+      assert.deepEqual([reply.ok, reply.text, failing.finished], [false, 'Chrome is recording already', true])
+    })
+
+    it('should be able to start the next one', async () => {
+      assert.equal((await ask({ ask: 'start', name: 'two', trace: true, gpuObjects: false })).ok, true)
+      assert.equal((await ask({ ask: 'stop' })).ok, true)
+    })
+  })
+
+  describe('and what strangers wrote is shown', () => {
+    beforeEach(async () => {
+      await ask({ ask: 'go', place: '0,-1' })
+      engine.replies.live_scenes = 'Genesis\u001b[2J Plaza\u202e [bafyscene]'
+    })
+
+    it('should print nothing of it that moves the cursor or turns the text around', async () => {
+      const { text } = await ask({ ask: 'look' })
+      assert.match(text, /"Genesis\[2J Plaza" in /)
     })
   })
 

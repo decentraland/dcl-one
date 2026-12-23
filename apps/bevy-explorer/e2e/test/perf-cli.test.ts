@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { scrubCredentials } from '../driver/console.ts'
 import { PACKAGE_ROOT } from '../driver/paths.ts'
@@ -213,6 +214,72 @@ describe('when a scenario file is loaded', () => {
 
   it('should refuse a file that exports none', async () => {
     await assert.rejects(loadScenario(path.join(PACKAGE_ROOT, 'driver', 'wait.ts')), /exports no scenario/)
+  })
+})
+
+describe('when a scenario is checked', () => {
+  let dir: string
+  let result: ReturnType<typeof node>
+  let record: Pick<RunRecord, 'phases' | 'error'>
+
+  const check = async (body: string): Promise<void> => {
+    const file = path.join(dir, 'case.ts')
+    const at = (name: string): string => pathToFileURL(path.join(PACKAGE_ROOT, 'driver', name)).href
+    await writeFile(file, `import { place } from '${at('places.ts')}'
+import { defineScenario } from '${at('scenario.ts')}'
+export default defineScenario({ name: 'case', async run({ explorer, enter, sleep, phase }) { await enter(place('0,0')); ${body} } })
+`)
+    result = node(path.join(PACKAGE_ROOT, 'test', 'fake-check.ts'), file, path.join(dir, 'out'))
+    record = JSON.parse(await readFile(path.join(dir, 'out', 'run.json'), 'utf8')) as typeof record
+  }
+
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'perf-test-'))
+  })
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  describe('and it does all it says', () => {
+    beforeEach(() => check('await explorer.worldState()'))
+
+    it('should pass with exit code 0', () => {
+      assert.equal(result.status, 0, result.output)
+      assert.match(result.output, /^PASS in /m)
+    })
+  })
+
+  describe('and a step of it fails', () => {
+    beforeEach(() => check("throw new Error('the door is shut')"))
+
+    it('should fail with exit code 1 and say why', () => {
+      assert.equal(result.status, 1)
+      assert.match(result.output, /^FAIL: the door is shut$/m)
+    })
+  })
+
+  describe('and what it does not wait for fails', () => {
+    beforeEach(() => check("void explorer.json('/no_such'); await phase('stay', {}, () => new Promise((resolve) => setTimeout(resolve, 5_000)))"))
+
+    it('should fail at once and say so', () => {
+      assert.equal(result.status, 1)
+      assert.match(result.output, /^FAIL: the scenario left something behind that failed: `\/no_such` failed/m)
+    })
+
+    it('should keep its record', () => {
+      assert.deepEqual(record.phases.map(({ name, error }) => [name, error !== undefined]), [['enter 0,0', false], ['stay', true]])
+      assert.match(record.error!, /left something behind/)
+    })
+  })
+
+  describe('and its last check is not waited for', () => {
+    beforeEach(() => check("void explorer.json('/no_such')"))
+
+    it('should not pass', () => {
+      assert.equal(result.status, 1, result.output)
+      assert.match(result.output, /^FAIL: the scenario left something behind that failed/m)
+    })
   })
 })
 
