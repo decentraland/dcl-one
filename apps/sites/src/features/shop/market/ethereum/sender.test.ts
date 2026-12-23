@@ -722,6 +722,52 @@ describe("the Ethereum purchase sender", () => {
     });
   });
 
+  describe("when a transfer is signed", () => {
+    const LAND = net.land.toLowerCase();
+    const give = (): EthereumPurchaseIntent => ({
+      ...intentFor(signer.address, { kind: "transfer", contract: LAND, tokenId: 7n, to: `0x${"d4".repeat(20)}`, fingerprint: null, record: false }, 0n),
+      approve: null,
+      fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 2_000_000_000n, gas: { approve: null, buy: 300_000n } },
+    });
+    const send = () => {
+      const intent = give();
+      return sender()(signer.address, requestOf(intent, "buy"), confirmIntent(intent), "buy", LIVE);
+    };
+
+    it("should say the wallet failed when it signs something else, and read the token no more", async () => {
+      let signedAt = -1;
+      signer = testSigner((tx) => ((signedAt = chain.asked.length), { ...tx, gas: tx.gas + 1n }));
+      scriptCall(chain, LAND, ERC721_ABI, "ownerOf", signer.address);
+      await expect(send()).rejects.toMatchObject({ reason: "signer" });
+      expect(signedAt).toBeGreaterThan(0);
+      expect(chain.asked.slice(signedAt)).toEqual([]);
+      expect(chain.sent).toEqual([]);
+      expect(records.read(signer.address)).toEqual([]);
+    });
+
+    it("should drop the signature when the sign-in ends while the token is read again", async () => {
+      let signed = false;
+      const sign = signer.signTransaction;
+      signer.signTransaction = async (tx, guard) => {
+        const raw = await sign(tx, guard);
+        signed = true;
+        return raw;
+      };
+      scriptCall(chain, LAND, ERC721_ABI, "ownerOf", signer.address);
+      const key = `${LAND}:${toFunctionSelector(getAbiItem({ abi: ERC721_ABI, name: "ownerOf" }) as never)}`;
+      const owned = chain.calls.get(key) as Hex;
+      chain.calls.set(key, () => {
+        if (signed) holds = false;
+        return owned;
+      });
+      await expect(send()).rejects.toMatchObject({ reason: "capability" });
+      expect(signed).toBe(true);
+      expect(holds).toBe(false);
+      expect(chain.sent).toEqual([]);
+      expect(records.read(signer.address)).toEqual([]);
+    });
+  });
+
   describe("when the account's wallet is Magic", () => {
     let magic: ReturnType<typeof fakeMagic>;
 
