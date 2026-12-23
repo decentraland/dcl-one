@@ -98,6 +98,7 @@ impl Plugin for SelfPreviewPlugin {
                         builder::drive_grants,
                         builder::answer_thumbnails,
                     )
+                        .in_set(SceneSets::RestrictedActions)
                         .run_if(resource_exists::<Collectibles<Wearable>>),
                 ),
             );

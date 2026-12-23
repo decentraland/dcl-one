@@ -2141,6 +2141,46 @@ enum Slot<'a> {
 /// can't drop nodes, and each keeps its clip loaded.
 const MAX_CLIP_NODES: usize = 16;
 
+/// Whether `urn` has a node in `graph` holding another clip than `clip`: an edited builder draft.
+fn clip_replaced(
+    nodes: &HashMap<String, (AnimationNodeIndex, f32)>,
+    urn: &str,
+    graphs: &Assets<AnimationGraph>,
+    graph: &AnimationGraphHandle,
+    clip: &Handle<AnimationClip>,
+) -> bool {
+    nodes.get(urn).is_some_and(|(ix, _)| {
+        graphs
+            .get(graph)
+            .and_then(|g| g.get(*ix))
+            .is_some_and(|node| !matches!(&node.node_type, AnimationNodeType::Clip(c) if c == clip))
+    })
+}
+
+/// Holds an edited emote on its old clip until the sound it restarts with is in, so the swap,
+/// and with it the restart, happens on the frame they can start together.
+fn restart_sound_in(
+    emote: &Emote,
+    params: &PlayParams,
+    extras: &HashMap<Entity, SpawnedExtras>,
+    avatar: Entity,
+    default_mark: Option<f32>,
+    clip_duration: f32,
+    repeat: bool,
+) -> Result<(), Hold> {
+    slot_sound(
+        emote,
+        params,
+        extras.get(&avatar),
+        true,
+        default_mark,
+        clip_duration,
+        repeat,
+    )
+    .map(|_| ())
+    .map_err(|_| Hold::Loading)
+}
+
 /// `urn`'s clip node in the avatar graph, stamped as played at `now`. A new urn gets `clip` under
 /// `mask` on a new node or, at `MAX_CLIP_NODES`, on the least recently played node that's off the
 /// player; a known urn whose clip changed (an edited builder draft) gets `clip` on its node, and
@@ -2317,6 +2357,25 @@ fn play_slot(
     let (clip_ix, restart) = match &mut slot {
         Slot::FullBody { .. } => {
             let mut clips = clips.unwrap();
+            if graph.is_some_and(|graph| {
+                clip_replaced(
+                    &clips.named,
+                    playback.urn.as_str(),
+                    &params.graphs,
+                    graph,
+                    &clip,
+                )
+            }) {
+                restart_sound_in(
+                    emote,
+                    params,
+                    extras,
+                    avatar,
+                    default_mark,
+                    clip_duration,
+                    playback.repeat,
+                )?;
+            }
             // the avatar's `Clips` durations (unused here) hold when each node was last played
             let (clip_ix, swapped) = graph
                 .and_then(|graph| {
@@ -2339,6 +2398,19 @@ fn play_slot(
             (clip_ix, playback.restart || !running || swapped)
         }
         Slot::UpperBody { clips, .. } => {
+            if graph.is_some_and(|graph| {
+                clip_replaced(clips, playback.urn.as_str(), &params.graphs, graph, &clip)
+            }) {
+                restart_sound_in(
+                    emote,
+                    params,
+                    extras,
+                    avatar,
+                    default_mark,
+                    clip_duration,
+                    playback.repeat,
+                )?;
+            }
             let Some((clip_ix, swapped)) = graph.and_then(|graph| {
                 clip_node(
                     clips,
@@ -3073,6 +3145,11 @@ mod tests {
         )
         .unwrap();
         assert!(!ix.1, "a new node is no swap");
+        assert!(clip_replaced(&nodes, "urn:draft", &graphs, &graph, &new));
+        assert!(
+            clip_replaced(&nodes, "urn:draft", &graphs, &graph, &new),
+            "seen again on every frame its sound is not in, since nothing is written"
+        );
         let again = clip_node(
             &mut nodes,
             "urn:draft",
@@ -3085,6 +3162,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(again, (ix.0, true), "the slot restarts on the new clip");
+        assert!(!clip_replaced(&nodes, "urn:draft", &graphs, &graph, &new));
         assert!(matches!(
             &graphs.get(&graph).unwrap().get(ix.0).unwrap().node_type,
             AnimationNodeType::Clip(c) if *c == new

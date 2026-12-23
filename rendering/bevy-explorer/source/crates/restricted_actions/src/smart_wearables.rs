@@ -319,12 +319,9 @@ impl Model {
         collection: &str,
         scene: impl Fn(&str) -> (PortableState, Option<String>),
     ) -> bool {
-        self.entries.get(urn).is_some_and(|entry| {
-            matches!(&entry.phase, Phase::Ready { collection: from } if from == collection)
-                && entry
-                    .scene_id()
-                    .is_some_and(|id| matches!(scene(&id).0, PortableState::Failed))
-        })
+        self.entries.get(urn).is_some_and(
+            |entry| matches!(&entry.phase, Phase::Ready { collection: from } if from == collection),
+        ) && matches!(self.state_of(urn, scene), Some((PortableState::Failed, _)))
     }
 
     /// Clear a stop, or retry a failure.
