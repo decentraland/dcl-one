@@ -481,9 +481,6 @@ export async function initRpcMethods(
       });
     },
 
-    async getComponentNames() {
-      return { names: Array.from(engine.componentsIter(), ({ componentName }) => componentName) };
-    },
     async getCustomAssets() {
       const paths = await getFilesInDirectory(fs, `${DIRECTORY.CUSTOM}`, [], true);
       const folders = [...new Set(paths.map(path => path.split('/')[1]))];

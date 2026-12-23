@@ -418,6 +418,35 @@ describe('bevy-realm restarts', () => {
     mocks.previewRunsServer.mockReturnValue(false);
   });
 
+  describe('when the editor saves the scene itself', () => {
+    it('should start a realm that only builds and serves it', async () => {
+      await expect(start(path, { editorSaves: true })).resolves.toEqual({
+        url: 'http://localhost:8004',
+        wsUrl: undefined,
+      });
+      expect(spawnedArgs()).not.toContain('--data-layer');
+    });
+
+    it('should keep it so when the realm restarts', async () => {
+      await start(path, { editorSaves: true });
+      mocks.child = createFakeChild().child;
+      fake.exit();
+      await flush();
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(spawnedArgs(1)).not.toContain('--data-layer');
+    });
+
+    it('should save it from the realm again once the editor asks for that', async () => {
+      await start(path, { editorSaves: true });
+      await kill(path);
+      mocks.child = createFakeChild().child;
+      await start(path, { editorSaves: false });
+
+      expect(spawnedArgs(1)).toContain('--data-layer');
+    });
+  });
+
   describe('when a running realm exits unexpectedly', () => {
     let next: FakeChild;
 

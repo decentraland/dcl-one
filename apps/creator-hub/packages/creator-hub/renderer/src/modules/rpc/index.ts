@@ -62,7 +62,12 @@ async function resolveInRoot(
   return resolve(project.path, normalizedPath);
 }
 
-export function initRpc(iframe: HTMLIFrameElement, project: Project, cbs: Partial<Callbacks> = {}) {
+export function initRpc(
+  iframe: HTMLIFrameElement,
+  project: Project,
+  cbs: Partial<Callbacks> = {},
+  storageOptions?: ConstructorParameters<typeof StorageRPC>[3],
+) {
   const transport = new AuthenticatedMessageTransport(iframe);
   const sceneClient = new SceneRpcClient(transport);
   const params = { iframe, project, scene: sceneClient };
@@ -88,7 +93,7 @@ export function initRpc(iframe: HTMLIFrameElement, project: Project, cbs: Partia
     },
     onSceneEdited: () => cbs.onSceneEdited?.(),
   });
-  const storage = new StorageRPC(transport, cbs, params);
+  const storage = new StorageRPC(transport, cbs, params, storageOptions);
   setActiveSceneClient(sceneClient);
   const codeParser = new CodeParserRPC(transport);
 

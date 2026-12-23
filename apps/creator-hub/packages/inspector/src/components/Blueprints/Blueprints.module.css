@@ -65,14 +65,6 @@
   text-align: center;
 }
 
-.sdk {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--s-3);
-  padding: var(--s-2);
-}
-
 /* The dialog that names a new blueprint. */
 .explanation {
   margin: 0;

@@ -35,7 +35,6 @@ const setError = (error?: ErrorType) => {
 };
 
 const createDataLayer = (getFilesSizes: () => Promise<unknown>) => ({
-  getComponentNames: async () => ({ names: ['inspector::BlueprintInstance'] }),
   getFilesSizes: vi.fn(getFilesSizes),
 });
 

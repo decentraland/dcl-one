@@ -63,7 +63,13 @@ export type Result = {
 };
 
 export class StorageRPC extends RPC<Method, Params, Result> {
-  constructor(transport: Transport, cbs: Partial<Callbacks> = {}, params: RPCInfo) {
+  /** `delaySceneWrites`: hold the scene's own files for a second, so a burst of edits is one write. */
+  constructor(
+    transport: Transport,
+    cbs: Partial<Callbacks> = {},
+    params: RPCInfo,
+    { delaySceneWrites = true }: { delaySceneWrites?: boolean } = {},
+  ) {
     super('IframeStorage', transport);
 
     // Common write function
@@ -80,7 +86,7 @@ export class StorageRPC extends RPC<Method, Params, Result> {
       const isCrdtOrComposite =
         writeParams.path.endsWith('.crdt') || writeParams.path.endsWith('.composite');
 
-      if (isCrdtOrComposite) {
+      if (isCrdtOrComposite && delaySceneWrites) {
         return debouncedWrite(writeParams);
       } else {
         await writeFile(writeParams);

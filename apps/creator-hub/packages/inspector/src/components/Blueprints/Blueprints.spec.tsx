@@ -12,15 +12,12 @@ import { BlueprintsTab, CopyDetails } from '.';
 import type { BlueprintsContextValue } from './context';
 import { BlueprintsContext } from './context';
 import { CreateBlueprintModal } from './CreateBlueprintModal';
-import { canKeepBlueprints } from './sdk';
 
 const mocks = vi.hoisted(() => ({
   sdk: null as unknown,
-  sceneClient: { getSdkVersion: vi.fn(), updateSdk: vi.fn() },
 }));
 
 vi.mock('../../hooks/sdk/useSdk', () => ({ useSdk: () => mocks.sdk }));
-vi.mock('../../lib/rpc/scene', () => ({ getSceneClient: () => mocks.sceneClient }));
 vi.mock('react-dnd', () => ({ useDrag: () => [{}, () => {}] }));
 
 function setUp(link: Partial<BlueprintInstanceComponent> = {}) {
@@ -74,7 +71,6 @@ function show(
       value={{
         session: session as unknown as BlueprintSession,
         state: { ...EMPTY_STATE, isLoaded: true, blueprints: new Map([blueprint('door', 'Door')]) },
-        isSdkTooOld: false,
         startCreating: () => {},
         run: async edit => void (await edit()),
         ...value,
@@ -176,39 +172,6 @@ describe('the blueprints tab', () => {
       'assets/blueprints/x/blueprint.json can’t be used: Not valid JSON.',
       '“Door” contains itself, so its copies don’t follow it.',
     ]);
-  });
-
-  describe('when the SDK of the scene can’t keep blueprints', () => {
-    const { getSdkVersion, updateSdk } = mocks.sceneClient;
-
-    it.each([
-      ['7.37.0', 'open it again to use blueprints'],
-      ['7.36.0', 'doesn’t support blueprints yet'],
-    ])('should offer to update it, and say what to do with %s', async (version, message) => {
-      getSdkVersion.mockResolvedValueOnce({ version: '7.36.0' }).mockResolvedValue({ version });
-      updateSdk.mockResolvedValue({ ok: true });
-      show(<BlueprintsTab />, { session: null, isSdkTooOld: true });
-
-      fireEvent.click(screen.getByRole('button', { name: 'Update SDK' }));
-
-      expect(await screen.findByText(message, { exact: false })).toBeTruthy();
-    });
-  });
-});
-
-describe('whether the scene can keep blueprints', () => {
-  it.each([
-    ['knows the link', async () => ({ names: ['inspector::BlueprintInstance'] }), true],
-    ['does not know it', async () => ({ names: ['inspector::Nodes'] }), false],
-    [
-      'can’t say what it knows',
-      async () => {
-        throw new Error('Method GetComponentNames not implemented in server port');
-      },
-      false,
-    ],
-  ])('should go by its host, which %s', async (_case, getComponentNames, expected) => {
-    await expect(canKeepBlueprints({ getComponentNames })).resolves.toBe(expected);
   });
 });
 

@@ -64,6 +64,18 @@ export type SceneBuildEvent = { kind: 'rebuild'; file: string } | { kind: 'bundl
 
 export type BevyRealmBuildEvent = SceneBuildEvent & { path: string };
 
+/** How the editor wants the Bevy realm of a project (bevy-realm.ts) started. */
+export type RealmOptions = {
+  /** The inspector saves the scene, so the realm only builds and serves it. */
+  editorSaves?: boolean;
+};
+
+export type RealmUrls = {
+  url: string;
+  /** The realm's data layer. Missing when the inspector saves the scene itself. */
+  wsUrl?: string;
+};
+
 // What main does about the Bevy realm of a project after an unexpected stop (bevy-realm.ts).
 // Main owns the restart and its retry cap; the editor shows the outcome and reloads the
 // inspector on the new realm.
@@ -88,7 +100,7 @@ export type BevyRealmSupervisionEvent =
     }
   /** The realm is being replaced now; its URLs stop working. */
   | { kind: 'restarting'; path: string }
-  | { kind: 'restarted'; path: string; url: string; wsUrl: string };
+  | ({ kind: 'restarted'; path: string } & RealmUrls);
 
 // Asset files added/changed/removed in a project's `assets/` tree from OUTSIDE the editor
 // (main → renderer → the inspector, which re-fetches its asset catalog). Lets the project
@@ -285,9 +297,9 @@ export interface Ipc {
     path: string,
   ) => Promise<{ eventName: string; backlog: string[] }>;
   'inspector.detachSceneDebugger': (path: string) => void;
-  'bevyRealm.start': (path: string) => Promise<{ url: string; wsUrl: string }>;
+  'bevyRealm.start': (path: string, options?: RealmOptions) => Promise<RealmUrls>;
   'bevyRealm.kill': (path: string) => Promise<void>;
-  'bevyRealm.ensure': (path: string) => Promise<{ url: string; wsUrl: string }>;
+  'bevyRealm.ensure': (path: string) => Promise<RealmUrls>;
   // Watch a project's assets/ tree for out-of-editor file changes, pushing
   // PROJECT_ASSETS_CHANGED_EVENT when one lands (#512). Idempotent per path.
   'projectWatcher.start': (path: string) => Promise<void>;

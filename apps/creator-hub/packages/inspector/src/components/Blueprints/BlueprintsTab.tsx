@@ -7,7 +7,6 @@ import { DropTypesEnum } from '../../lib/sdk/drag-drop';
 import { AssetSearchField } from '../AssetSearchField';
 import { Alert } from '../ui';
 import { useBlueprints } from './context';
-import { SdkNotice } from './SdkNotice';
 
 import styles from './Blueprints.module.css';
 
@@ -44,7 +43,6 @@ export function BlueprintsTab() {
   const term = search.trim().toLowerCase();
   const visible = sorted.filter(({ name }) => name.toLowerCase().includes(term));
 
-  if (blueprints?.isSdkTooOld) return <SdkNotice />;
   if (!state?.isLoaded) return null;
 
   const problems = [

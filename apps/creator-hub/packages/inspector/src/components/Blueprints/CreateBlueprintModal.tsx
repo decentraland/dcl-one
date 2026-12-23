@@ -6,7 +6,6 @@ import { Button } from '../Button';
 import { Modal, ModalTitleBar } from '../Modal';
 import { Alert, TextField } from '../ui';
 import { useBlueprints } from './context';
-import { SdkNotice } from './SdkNotice';
 
 import styles from './Blueprints.module.css';
 
@@ -57,47 +56,41 @@ export const CreateBlueprintModal = withSdk<Props>(({ sdk, entities, onClose }) 
         onClose={onClose}
         closeDisabled={isCreating}
       />
-      {blueprints?.isSdkTooOld ? (
-        <div className="ModalBody">
-          <SdkNotice />
+      <form
+        className="ModalBody"
+        onSubmit={handleSubmit}
+      >
+        <p className={styles.explanation}>
+          Place it as many times as you want. When you change the blueprint, every copy follows.
+        </p>
+        <TextField
+          label="Name"
+          value={name}
+          onChange={event => setName(event.target.value)}
+          autoFocus
+          autoSelect
+        />
+        {error && <Alert severity="error">{error}</Alert>}
+        <div className="ModalActions">
+          <Button
+            type="button"
+            variant="secondary"
+            size="lg"
+            onClick={onClose}
+            disabled={isCreating}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            size="lg"
+            disabled={!canCreate}
+          >
+            {isCreating ? 'Creating…' : 'Create'}
+          </Button>
         </div>
-      ) : (
-        <form
-          className="ModalBody"
-          onSubmit={handleSubmit}
-        >
-          <p className={styles.explanation}>
-            Place it as many times as you want. When you change the blueprint, every copy follows.
-          </p>
-          <TextField
-            label="Name"
-            value={name}
-            onChange={event => setName(event.target.value)}
-            autoFocus
-            autoSelect
-          />
-          {error && <Alert severity="error">{error}</Alert>}
-          <div className="ModalActions">
-            <Button
-              type="button"
-              variant="secondary"
-              size="lg"
-              onClick={onClose}
-              disabled={isCreating}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              disabled={!canCreate}
-            >
-              {isCreating ? 'Creating…' : 'Create'}
-            </Button>
-          </div>
-        </form>
-      )}
+      </form>
     </Modal>
   );
 });

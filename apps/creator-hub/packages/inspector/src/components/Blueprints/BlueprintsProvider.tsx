@@ -21,18 +21,16 @@ import {
 import { useAppSelector } from '../../redux/hooks';
 import { BlueprintsContext } from './context';
 import { CreateBlueprintModal } from './CreateBlueprintModal';
-import { canKeepBlueprints } from './sdk';
 
 type SessionProps = {
   onSession: (session: BlueprintSession | null) => void;
   onState: (state: BlueprintsState) => void;
-  onSdkTooOld: (isTooOld: boolean) => void;
   onLoadError: (error: unknown) => void;
 };
 
 /** Opens the blueprints of the scene once it is loaded, and reads them again when files change. */
 const SceneSession = withSdk<SessionProps>(props => {
-  const { sdk, onSession, onState, onSdkTooOld, onLoadError } = props;
+  const { sdk, onSession, onState, onLoadError } = props;
   // The scene arrives whole some time after the editor is ready, and always with this component.
   const isSceneLoaded = useHasComponent(ROOT, sdk.components.Scene);
   const assetCatalog = useAppSelector(selectAssetCatalog);
@@ -43,30 +41,22 @@ const SceneSession = withSdk<SessionProps>(props => {
   useEffect(() => {
     const dataLayer = getDataLayerInterface();
     if (!isSceneLoaded || !isConnected || !dataLayer) return;
-    let isActive = true;
-    const cleanups: (() => void)[] = [];
-    void canKeepBlueprints(dataLayer).then(canKeep => {
-      if (!isActive) return;
-      onSdkTooOld(!canKeep);
-      if (!canKeep) return;
-      const opened = createBlueprintSession(sdk, dataLayer);
-      cleanups.push(
-        opened.dispose,
-        opened.subscribe(() => onState(opened.getState())),
-        onHistoryApplied(() => void opened.loadAfterHistory().catch(onLoadError)),
-        registerPendingWork(opened.settle),
-      );
-      setSession(opened);
-      onSession(opened);
-    });
+    const opened = createBlueprintSession(sdk, dataLayer);
+    const cleanups = [
+      opened.dispose,
+      opened.subscribe(() => onState(opened.getState())),
+      onHistoryApplied(() => void opened.loadAfterHistory().catch(onLoadError)),
+      registerPendingWork(opened.settle),
+    ];
+    setSession(opened);
+    onSession(opened);
     return () => {
-      isActive = false;
       cleanups.forEach(cleanup => cleanup());
       setSession(null);
       onSession(null);
       onState(EMPTY_STATE);
     };
-  }, [sdk, isSceneLoaded, isConnected, onSession, onState, onSdkTooOld, onLoadError]);
+  }, [sdk, isSceneLoaded, isConnected, onSession, onState, onLoadError]);
 
   // The catalog is asked for again whenever a file of the scene changes.
   useEffect(() => {
@@ -80,7 +70,6 @@ function Provider({ children }: React.PropsWithChildren) {
   const { pushNotification } = useSnackbar();
   const [session, setSession] = useState<BlueprintSession | null>(null);
   const [state, setState] = useState(EMPTY_STATE);
-  const [isSdkTooOld, setIsSdkTooOld] = useState(false);
   const [creating, setCreating] = useState<readonly Entity[] | null>(null);
 
   const run = useCallback(
@@ -108,8 +97,8 @@ function Provider({ children }: React.PropsWithChildren) {
   );
 
   const value = useMemo(
-    () => ({ session, state, isSdkTooOld, startCreating: setCreating, run }),
-    [session, state, isSdkTooOld, run],
+    () => ({ session, state, startCreating: setCreating, run }),
+    [session, state, run],
   );
 
   return (
@@ -118,7 +107,6 @@ function Provider({ children }: React.PropsWithChildren) {
       <SceneSession
         onSession={setSession}
         onState={setState}
-        onSdkTooOld={setIsSdkTooOld}
         onLoadError={showLoadError}
       />
       {creating && (

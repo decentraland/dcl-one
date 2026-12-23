@@ -11,8 +11,9 @@ files and entities, and nothing connects the placements afterwards.
 
 A scene is one flat file, `assets/scene/main.composite`. The build turns it into the entities every
 client reads, scripts are bundled from the entities found in it, and the editor's viewport is
-edited by entity number. The process that saves the file belongs to the scene's installed SDK, so
-an older scene is saved by older code.
+edited by entity number. With the Bevy viewport, the scene server saves the file with the editor
+code pinned in the scene's installed SDK, which drops components it does not know. With Babylon,
+the editor page saves it with its own.
 
 A composite can name another composite through `composite::root`. The build loads every
 `.composite` in the project into one engine with its original entity numbers, so two placements
@@ -57,14 +58,18 @@ entity inside it, and an **override** is a value changed on one copy.
    blueprints all use it. A reference to something outside the group is left alone when
    duplicating. A blueprint cannot hold one: it is cleared there, and stays on the copy that had
    it as an override.
-9. **The logic lives in the editor page,** not in the process that saves the scene, which only
-   reads and writes files and components as for anything else. One edit is one undo step: the
+9. **The editor page saves the scene, under either viewport.** With blueprints on, Creator Hub
+   starts the Bevy scene server without `--data-layer`, so it only builds and serves the scene,
+   and no second program writes the same files. A copy's link then survives with any SDK that runs
+   the Bevy viewport. Entities keep the same numbers in the page and the engine, because the page
+   loads the scene file with its own numbers and takes new ones above the engine's.
+10. **The logic lives in the editor,** apart from the code that writes files. One edit is one undo step: the
    files are written first and the component changes follow in one dispatch. `ImportAsset` says so
    with `edit_follows`, and the host then waits up to 10 seconds for them instead of 0.1. When the
    files can't be written, nothing changes.
-10. **The feature is experimental.** `dcl.blueprints` in the `experimentalTools` config parameter
-    turns it on; Creator Hub passes it from a switch that is off by default. With it off, or
-    with a host that can't keep links, copies behave as ordinary entities.
+11. **The feature is experimental.** `dcl.blueprints` in the `experimentalTools` config parameter
+    turns it on; Creator Hub passes it from a switch that is off by default. With it off, copies
+    behave as ordinary entities and the Bevy scene server saves the scene.
 
 Custom Items keep their own format and behaviour. The blueprint format takes nothing from it.
 
@@ -72,6 +77,7 @@ Custom Items keep their own format and behaviour. The blueprint format takes not
 
 | Option | Why not |
 | --- | --- |
+| Let the Bevy scene server save, and ask for a newer SDK | No released SDK knows the link, and each scene would have to be updated |
 | Store only the link and expand it in the build | Older SDKs and `dcl-scene-cli` would build a scene without its contents |
 | Store only the link and expand it in the client | The same, and entity numbers would change between runs |
 | `composite::root` | Placements collide in the build and are lost on save |
@@ -80,11 +86,12 @@ Custom Items keep their own format and behaviour. The blueprint format takes not
 
 - The scene file grows with each copy: its entities, which exist at runtime anyway, and one link
   entry for each part.
-- A host that does not know the link component drops it from live edits, but keeps a link that is
-  already in the file. The editor therefore asks the host which components it knows
-  (`GetComponentNames`), and turns blueprints off with an offer to update the SDK when the answer
-  lacks the link or the host has no such call. A version number would not tell: `@dcl/sdk` pins its
-  own `@dcl/inspector`, so a newer SDK can still hold an older host.
+- An editor or server that does not know the link drops it from live edits, but keeps a link that
+  is already in the file.
+- Writing the scene file is work for the editor page instead of the server. With 1,000 entities
+  that is about 50 ms more for each edit. An edit reaches the viewport no later than before, and the
+  build is ready after the same time.
+- Turning the switch on or off while a scene is open restarts its scene server.
 - An editor without blueprints shows and saves copies as ordinary entities. A value changed there
   is recorded as an override the next time the scene opens in an editor with blueprints, unless the
   blueprint changed in between: then the update replaces it. A change made in this editor while the

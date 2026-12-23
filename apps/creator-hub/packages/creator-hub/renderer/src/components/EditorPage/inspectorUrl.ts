@@ -1,5 +1,6 @@
 import { RENDERER } from '/shared/types/settings';
 
+import type { RealmUrls } from '/shared/types/ipc';
 import type { Project } from '/shared/types/projects';
 
 // Development smart-item CDN. Assets uploaded from a PR via `/upload-assets` land here, so a
@@ -10,7 +11,7 @@ export type InspectorUrlInput = {
   inspectorPort: number;
   useBevy: boolean;
   supportsUiDesigner: boolean;
-  bevyRealm: { url: string; wsUrl: string } | null;
+  bevyRealm: RealmUrls | null;
   project: Project | undefined;
   userId: string | null;
   // When true, override the content URL with the dev CDN. The caller must gate this on a
@@ -44,7 +45,8 @@ export function buildInspectorUrl({
   params.append('dataLayerRpcParentUrl', window.location.origin);
 
   if (useBevy && bevyRealm) {
-    params.append('dataLayerRpcWsUrl', bevyRealm.wsUrl);
+    // Without this URL the inspector saves the scene itself, as it does with Babylon.
+    if (bevyRealm.wsUrl) params.append('dataLayerRpcWsUrl', bevyRealm.wsUrl);
     params.append('bevyRealm', bevyRealm.url);
     if (project) {
       params.append('bevyPosition', project.scene.base);
@@ -67,7 +69,9 @@ export function buildInspectorUrl({
     binIndexJsUrl = `http://localhost:${import.meta.env.VITE_ASSET_PACKS_JS_PORT}/content/contents/b64-${b64}`;
   }
 
-  params.append('binIndexJsUrl', binIndexJsUrl);
+  // An inspector that saves the scene also writes this bundle to `bin/index.js`, where a Bevy
+  // realm builds the scene's own.
+  if (!bevyRealm || bevyRealm.wsUrl) params.append('binIndexJsUrl', binIndexJsUrl);
 
   if (experimentalTools.length > 0) {
     params.append('experimentalTools', experimentalTools.join(','));

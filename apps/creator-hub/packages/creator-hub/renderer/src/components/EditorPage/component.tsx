@@ -14,6 +14,7 @@ import { Tooltip } from '@dcl/one-ui';
 import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 
 import { isClientNotInstalledError } from '/shared/types/client';
+import type { RealmUrls } from '/shared/types/ipc';
 import { isProjectError } from '/shared/types/projects';
 import { RENDERER } from '/shared/types/settings';
 import { isWorkspaceError } from '/shared/types/workspace';
@@ -234,7 +235,7 @@ export function EditorPage() {
   const wantsBevy = settings.renderer === RENDERER.BEVY;
   const useBevy = wantsBevy && supportsBevyRenderer === true;
   const rendererPending = wantsBevy && supportsBevyRenderer === null;
-  const [bevyRealm, setBevyRealm] = useState<{ url: string; wsUrl: string } | null>(null);
+  const [bevyRealm, setBevyRealm] = useState<RealmUrls | null>(null);
   // Main stopped restarting the realm after it kept crashing; the error screen offers Retry.
   const [realmGaveUp, setRealmGaveUp] = useState(false);
   // A broken scene (e.g. a TS error) makes the Bevy realm's `sdk-commands start`
@@ -348,18 +349,24 @@ export function EditorPage() {
           iframeRef.current.dispose();
           iframeRef.current = undefined;
         }
-        const rpc = initRpc(iframe, project, {
-          writeFile: updateScene,
-          onSceneEdited: markSceneEdited,
-          onReady: ({ scene }) => {
-            void scene.setFeatureFlags(featureFlags).catch(console.error);
-            setInspectorReadyNonce(nonce => nonce + 1);
+        const rpc = initRpc(
+          iframe,
+          project,
+          {
+            writeFile: updateScene,
+            onSceneEdited: markSceneEdited,
+            onReady: ({ scene }) => {
+              void scene.setFeatureFlags(featureFlags).catch(console.error);
+              setInspectorReadyNonce(nonce => nonce + 1);
+            },
           },
-        });
+          // The Bevy realm builds the scene from its files, so an edit has to reach them at once.
+          { delaySceneWrites: !useBevy },
+        );
         iframeRef.current = rpc;
       }
     },
-    [project, updateScene, featureFlags, markSceneEdited],
+    [project, updateScene, featureFlags, markSceneEdited, useBevy],
   );
 
   const handleRefresh = useCallback(async () => {
@@ -555,26 +562,24 @@ export function EditorPage() {
     if (aiDraftPrompt !== null && aiChatEnabled) setAiOpen(true);
   }, [aiDraftPrompt?.nonce, aiChatEnabled]);
 
+  // Blueprints need the inspector to save the scene: the realm saves with the inspector of the
+  // scene's own SDK, which may not know them. Switching them replaces the realm.
+  const editorSaves = !!settings.experimentalBlueprints;
   useEffect(() => {
     setRealmGaveUp(false);
-    if (!projectPath || !useBevy) {
-      setBevyRealm(null);
-      return;
-    }
+    setBevyRealm(null);
+    if (!projectPath || !useBevy) return;
     // Wait for dependency install to finish before starting the realm. On a
     // freshly created scene CH installs deps, then this effect fires — starting
     // `sdk-commands start` while node_modules is still being written fails with
     // "Could not find package.json for module @dcl/sdk-commands". Gating on
     // isInstallingProject (in the deps below) re-runs this once install completes,
     // and keeps the loader spinning (not the error screen) meanwhile.
-    if (isInstallingProject) {
-      setBevyRealm(null);
-      return;
-    }
+    if (isInstallingProject) return;
     let cancelled = false;
     setLoadError(null);
     setLoadTimedOut(false);
-    void startBevyRealm(projectPath)
+    void startBevyRealm(projectPath, { editorSaves })
       .then(realm => {
         if (!cancelled) setBevyRealm(realm ?? null);
       })
@@ -592,7 +597,7 @@ export function EditorPage() {
       cancelled = true;
       void killBevyRealm(projectPath);
     };
-  }, [projectPath, useBevy, isInstallingProject, startBevyRealm, killBevyRealm]);
+  }, [projectPath, useBevy, isInstallingProject, editorSaves, startBevyRealm, killBevyRealm]);
 
   useEffect(() => {
     if (!projectPath || !useBevy) return;
