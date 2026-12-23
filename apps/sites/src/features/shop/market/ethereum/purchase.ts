@@ -361,11 +361,13 @@ export class EthereumPurchaseStore {
 
   /**
    * `confirm`, held to `wallet`: the one the account had when it pressed, read by whoever pressed before reading anything
-   * else. Null sends nothing.
+   * else. Null sends nothing. `reviewed`: the review on screen on that press. One read since, as when an order of ETH ends,
+   * may cost more, so it isn't confirmed: it is there to be pressed itself.
    */
-  confirmWith = async (wallet: EthereumWallet | null): Promise<boolean> => {
+  confirmWith = async (wallet: EthereumWallet | null, reviewed?: Review | null): Promise<boolean> => {
     const plan = this.plan;
     if (!plan || this.view.busy || this.view.mustStayOpen) return false;
+    if (reviewed !== undefined && plan.review !== reviewed) return false;
     // One review, one confirmation.
     this.plan = null;
     this.steps = stepsOf(plan).map((step) => ({ step, state: "waiting" as const }));

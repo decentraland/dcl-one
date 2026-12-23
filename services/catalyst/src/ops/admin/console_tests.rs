@@ -148,7 +148,7 @@ async fn every_console_route_is_403_without_a_session_and_502_without_its_module
 }
 
 #[tokio::test]
-async fn console_topup_recovery_requires_payment_verification() {
+async fn console_grant_treats_the_key_as_opaque() {
     let Some(pool) = crate::db::scratch::pool(4).await else {
         return;
     };
@@ -163,7 +163,6 @@ async fn console_topup_recovery_requires_payment_verification() {
         crate::shop::credits::Sources {
             market: None,
             price: None,
-            economy: None,
         },
         None,
     );
@@ -178,19 +177,23 @@ async fn console_topup_recovery_requires_payment_verification() {
     .await;
     let user = random_address();
     let hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
-    let (status, body) = post(
-        &app,
-        &cookie,
-        "/admin/api/credits/grant",
-        json!({"address": user, "amount": "5", "idempotencyKey": format!("mana-topup:{hash}")}),
+    let request =
+        json!({"address": user, "amount": "5", "idempotencyKey": format!("mana-topup:{hash}")});
+    for replayed in [false, true] {
+        let (status, body) = post(&app, &cookie, "/admin/api/credits/grant", request.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["body"]["replayed"], replayed);
+    }
+    let linked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM credits.ledger l JOIN ops.admin_audit a ON a.id = l.admin_audit_id
+         WHERE l.address = $1 AND l.kind = 'grant' AND a.actor = $2",
     )
-    .await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
-    let clean: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS (SELECT FROM credits.idempotency WHERE scope = 'grant' AND idempotency_key = $1)
-            AND NOT EXISTS (SELECT FROM credits.ledger WHERE address = $2)",
-    ).bind(format!("mana-topup:{hash}")).bind(&user).fetch_one(&pool).await.unwrap();
-    assert!(clean);
+    .bind(&user)
+    .bind(&actor)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(linked, 1);
     cleanup(&pool, &actor).await;
 }
 
@@ -212,7 +215,6 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
             crate::shop::credits::Sources {
                 market: None,
                 price: None,
-                economy: None,
             },
             None,
         ))
@@ -231,7 +233,6 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
         crate::shop::credits::Sources {
             market: None,
             price: None,
-            economy: None,
         },
         None,
     ));

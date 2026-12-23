@@ -736,7 +736,6 @@ async fn a_job_clears_its_gauges_when_its_lease_ends() {
         Outbound::for_tests(),
         settings,
         std::sync::Arc::new(super::tests::FakeMarket::default()),
-        std::sync::Arc::new(super::tests::MockPayments::default()),
         None,
     ));
     let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);

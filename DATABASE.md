@@ -7257,24 +7257,16 @@ A repeated release is a no-op once the table is absent. Normal schema
 migration does not recreate it. Rollback after deletion requires the backup;
 retained data is not a supported application feature.
 
-## MANA top-up recovery workload
+## Credits grant keys and purchase history
 
-An operator can recover a confirmed transfer for its payer when the player's
-claim has no recorded block rate and the current-rate window has elapsed.
-The bearer and console grant handlers share this check. Ordinary grants do
-no payment or price lookup. The recovery reads the canonical grant key in
-`credits.idempotency`, then verifies the payment outside the write transaction.
-The block-rate check and the nearest earlier and later price observations
-use `economy.price_snapshots` in timestamp order through
-`price_snapshots_newest_idx`. Each neighbor must be within 24 hours of the
-block. Equal timestamps use the lower rate. Require at least one observation
-and cap the rate by the current quote. Round the verified value down to
-whole Credits using the claim's conversion.
+Both operator interfaces write an ordinary grant. They use the supplied
+idempotency key after trimming, with no case folding or payment lookup.
+The unique grant key serializes retries. A matching wallet and amount
+return the original result without another balance change, ledger entry
+or audit row. A different wallet or amount conflicts.
 
-The purchase uses the player's claim key. The unique key on scope and
-idempotency key arbitrates concurrent claims and recoveries. One transaction
-records the paid balance increment, ledger movement, grant audit with pricing
-evidence and key. A second attempt cannot add another movement.
+Keep historical purchases, their wallet balances, ledger entries, audit
+links and idempotency records, including records for payments in MANA.
 
 ## Credits wallet flags workload
 
@@ -7804,9 +7796,13 @@ Compare shadow coverage against settled purchases as well as sales.
 A checkout can declare its origin. For Credits spent in the mobile Shop
 web view or the in-world Shop, the authorization stores `mobile` or
 `in_world` in `credits.authorizations.source`. The optional detail must
-agree with the original website or client field. It does not change the
-order key, the amount or authorization. A settled NAME retains the source
-of its own authorization. Pack grants use the source on the Stripe order.
+agree with the original website or client field. Web, mobile web view
+and in-world Shop checkouts can also declare `shopCheckout` in the
+signed authorization. An explicit `cart` or `buy_now` appends that
+value to the stored surface after a colon. Older requests keep their
+source. These display hints do not change the order key, amount or
+authorization. A one-item purchase alone cannot identify the checkout.
+A settled NAME retains the source of its own authorization. Pack grants use the source on the Stripe order.
 The activity job resolves the source in its existing Polygon payment
 query with one primary-key lookup per settled salt. It shows a label
 only when all authorizations belong to the payer and agree. Missing or
@@ -7814,14 +7810,43 @@ conflicting values do not hide the payment. A change to the payment
 evidence clears the label with it. An on-chain receipt alone identifies
 neither the application nor the device.
 
+For a Polygon sale paid through a shared Credits manager, the job
+matches the single sale to the manager's individual debits, buyer,
+total and MANA transfer amount in the same receipt. This reports the
+MANA equivalent covered by Credits and any MANA paid separately.
+When that manager is also configured locally, one authorization primary-key
+probe per receipt salt checks whether the node issued any of them. A local
+match requires settlement of the entire purchase for an exact Credits count.
+For pending, unbatched sales the proof includes the external method, buyer
+and amount so a corrected receipt can replace an unknown payment at the
+same block. When the raw trade follows a sale at the same execution, it
+records that both readers saw the trade and retains the sale publication
+for the payment check. External evidence uses distinct methods (`sharedCredits`, `sharedCreditsWithMana`)
+for the public recap. Neither carries settlement salts or blocks a sender
+handoff. Local methods retain the financial guard, including older rows.
+
+A single Ethereum NAME registration through the Across handler can
+point to a Polygon purchase. The job checks the fill and treasury
+payment, then looks up one deposit by pool, destination, id and
+depositor in the last 2,048 finalized Polygon blocks. Registrations in
+a pass share one Polygon chain and finalized-header read, including a
+failure. The deposit header must agree with the known tip or parent
+at either height. After reading the receipt, the job checks the pinned
+height again. Each lookup has two seconds, with the final two seconds
+of the scan reserved for recording confirmed activity.
+The deposit terms and message hash must match the fill, and the
+manager payment must fund the executor. Missing or ambiguous evidence
+leaves the payment and payer unknown without suppressing the registration.
+
 The workload is sparse and can burst. Budget for tens of purchases a day,
 several executions per transaction and hundreds of candidates in a busy day.
 Each ten-second pass looks for committed payment facts and checks finalized
 height on both mainnet networks. Each independent source advances by at most
 512 blocks per pass. The sales publication supplies executions and payment
 legs. The raw trade cursor also covers exchanges involving an external NFT.
-A trade seen only by the raw cursor with unknown payment waits for its original window and
-at least 60 seconds from intake, subject to the 30-second expiry margin.
+A Polygon or Ethereum trade seen only by the raw cursor with unknown payment waits
+for its original window and at least 60 seconds from intake, subject
+to the 30-second expiry margin.
 A matching sale can release it at the original window. A late sale
 cannot change a reserved message or start a second delivery.
 The collection cursor and owned projection supply first completions.
@@ -7876,8 +7901,12 @@ remain uncertain. A process lost after reservation may lose a post and will
 never automatically repeat it. Retain the identity rows across rebuilds.
 Initialize a new deployment with delivery disabled. After a restore, reconcile
 the independent delivery records and activation positions before restarting
-the sender. Never enable a fork of the live database. Sales, public recaps
-and collection notices expire at 15 minutes. Compare shadow observations, skips and dispatch ages by venue
+the sender. Never enable a fork of the live database. Polygon sales, public recaps and
+collection notices expire at 15 minutes. Ethereum sales, including NAME
+registrations, become due on finalized proof without waiting for the
+next grouping window. They expire 30 minutes after the block timestamp
+to allow for finality. A delayed notice shows the original UTC time
+from 15 minutes onward. Compare shadow observations, skips and dispatch ages by venue
 before enabling a deployment.
 
 Supply the HTTPS origin in `SHOP_SLACK_SITES_ORIGIN`, the chain endpoints

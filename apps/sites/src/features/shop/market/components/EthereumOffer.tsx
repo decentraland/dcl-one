@@ -364,7 +364,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                       }
                     : undefined,
                 canSend: ready && !busy,
-                onSend: () => send(covered ? null : (wallet) => latest.current.confirmWith(wallet)),
+                onSend: () => send(covered ? null : (wallet) => latest.current.confirmWith(wallet, view.review)),
               };
 
   return (

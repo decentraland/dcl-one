@@ -1379,3 +1379,34 @@ Expectations:
 - Tests: `library/ui/apps/hud/test/hosted/gift*.test.tsx`, `library/explorer-core/test/gift*.test.ts`,
   `src/test/bridgeGifting.test.ts`; the shell's side in `apps/bevy-explorer/src/play/test/giftShell.test.ts`, `giftGuard.test.ts`
   and `giftProtocol.test.ts`. The picker shows in `?mock=1`; the transfer panels are drawn by the `/play` shell.
+
+## Engine start-up failure
+
+A web engine that cannot start ends on the crash screen's start-up error (`launch`: "The 3D engine
+couldn't start", Reload, no Dismiss), never on a loading bar left up. The crash watchdog in
+`../deploy/web/engine/boot.js` arms only on the engine's first heartbeat, so the session watches
+the start-up itself (`library/explorer-core/engine/startupWatch.ts`, on its boot poll). Expectations:
+
+- **Boot module**: `EngineHost` records a boot module that, or one it imports, does not download
+  (its `error` event), or that downloads and throws as it runs (`load` with `__bevyBootRan` not true).
+- **Initialisation**: a rejected `initEngine`, and a render or engine worker that reports it did not
+  start (`{ __bevy_ready, error }`: the GPU refused, `engine_run` failing), is recorded by boot.js
+  (`window.__bevyBootFailure`) with the error's text.
+- **Panic**: one before the first frame, or within `ENGINE_PANIC_WINDOW_MS` of the launch while the
+  world is not reached, is shown as is, before the failure it causes. One stashed by the time of the
+  launch stops the launch. One stashed later does not stop a sign-in retried on the running engine.
+- **Stall**: a boot whose loader reports nothing for `ENGINE_BOOT_STALL_MS` while the page is shown
+  (every chunk of the download is a report, whether or not its size is known), and a launched engine
+  with no first frame (`window.__engineFirstFrame`, set on its first heartbeat) within
+  `ENGINE_FIRST_FRAME_MS`. A stall is not final: its error goes when the boot moves, gets ready or
+  draws, and an error it covered is back. A ready engine waiting for the player never times out;
+  hidden time and long gaps between checks (a sleeping laptop) do not count.
+- **Older cached `boot.js`**: it counts no reports and tells no first frame. The progress it shows
+  then stands for movement, and only a panic is looked for after the launch.
+- **Over another error**: it replaces one the player could dismiss (`World not found`, a runtime
+  crash), and none of those replaces it (`preferFatalError`). A runtime crash in turn replaces a
+  dialog that is no crash (`World not found`, `HUD not connected`).
+- Tests: `library/explorer-core/test/startupWatch.test.ts`, `library/explorer-core/test/preferFatalError.test.ts`,
+  `library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx`,
+  `library/ui/apps/hud/test/engineBootModule.test.tsx`, `src/test/bootStartupFailure.test.ts`,
+  `src/test/engineWorkerFailure.test.ts`, `src/test/engineDownloadReports.test.ts`.
