@@ -320,6 +320,20 @@ A difference not listed here is a gap, not a decision.
   included. A previous holder the world's access setting no longer admits
   is removed from the world's live rooms, as it is when a new holder's
   publish replaces the stored owner.
+- **Grants end with the owner.** Deployment, streaming and access grants,
+  and an allow-list's communities, belong to the owner that `worlds.owner`
+  named when they were written (upstream keeps them through a NAME
+  transfer). Once the name authority names another holder they no longer
+  apply, and they are deleted when the new holder is recorded: by its
+  publish, its first permission edit, the owner reconcile, or the mirror's
+  access copy. The access type, a shared secret and an NFT setting are
+  kept. `GET /world/{name}/permissions` leaves the previous owner's
+  grants out from the transfer on. While the authority cannot answer, a
+  deployment or streaming grant on a world with a stored owner is not
+  applied, and the stored owner's allow-list still admits, so admission
+  stays available during a reader outage at the cost of a list that may
+  trail a NAME transfer. Grants on a row without a stored owner are kept
+  and belong to the first owner recorded.
 - **Unowned names.** Bare names, and ENS names while `ALLOW_ENS_DOMAINS`
   is off, have no owner, so in comms nobody gets the owner's implicit
   scene-admin and streaming rights over them (explicit grants still

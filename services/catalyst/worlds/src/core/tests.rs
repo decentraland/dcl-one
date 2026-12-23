@@ -649,8 +649,10 @@ async fn first_deploy_seeds_the_resolved_name_owner() {
     assert!(deployed_entity_ids(&f.pool, &other).await.is_empty());
 }
 
-/// A grantee's publish refreshes `worlds.owner` to the live NAME holder, and
-/// is refused when nobody holds the NAME.
+/// A grantee's publish is refused when nobody holds the NAME, and once the
+/// NAME has another holder than the owner that granted it. A grant on a row
+/// without a stored owner has no recorded issuer: it applies, and the
+/// publish records the live NAME holder as `worlds.owner`.
 #[tokio::test]
 async fn a_grantee_publish_refreshes_the_owner_to_the_live_name_holder() {
     let Some(f) = fixture().await else { return };
@@ -690,6 +692,23 @@ async fn a_grantee_publish_refreshes_the_owner_to_the_live_name_holder() {
 
     f.names.set(&new.address, world.label());
     f.market.graph.name_owner.clear();
+    let body = post_entity(
+        &f.app,
+        &deployment(&grantee, &world, "Stale", "0,0", &["0,0"]).await,
+        400,
+    )
+    .await;
+    assert_eq!(body["message"], no_permission(world.display()));
+    assert_eq!(
+        stored_owner(&f.pool, &world).await.as_deref(),
+        Some(old.address.as_str())
+    );
+
+    sqlx::query("UPDATE worlds.worlds SET owner = NULL WHERE name = $1")
+        .bind(world.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
     post_entity(
         &f.app,
         &deployment(&grantee, &world, "Grantee", "0,0", &["0,0"]).await,
@@ -700,6 +719,7 @@ async fn a_grantee_publish_refreshes_the_owner_to_the_live_name_holder() {
         stored_owner(&f.pool, &world).await.as_deref(),
         Some(new.address.as_str())
     );
+    assert_eq!(stored_grants(&f.pool, &world).await.len(), 1);
 }
 
 /// A NAME transfer: the previous holder loses the publish and every owner
@@ -771,6 +791,230 @@ async fn a_name_transfer_moves_ownership_on_the_next_publish() {
     )
     .await;
     assert_eq!(permissions["owner"].as_str(), Some(new.address.as_str()));
+}
+
+/// The grants of `world` by permission, as stored.
+async fn stored_grants(pool: &PgPool, world: &WorldName) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT permission, address FROM worlds.world_permissions WHERE world_name = $1 \
+         ORDER BY permission, address",
+    )
+    .bind(world.key())
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// A NAME transfer ends the grants its previous holder issued: the grantees
+/// are refused as soon as the authority names the new holder, while
+/// `worlds.owner` still names the old one, and the owner reconcile drops the
+/// rows. A grant the new holder issues applies.
+#[tokio::test]
+async fn a_name_transfer_ends_the_previous_owners_grants() {
+    let Some(f) = fixture().await else { return };
+    let world = world_name();
+    let w = world.display();
+    let (old, new) = (Wallet::random(), Wallet::random());
+    let (deployer, streamer, guest) = (Wallet::random(), Wallet::random(), Wallet::random());
+    f.names.set(&old.address, world.label());
+    post_entity(
+        &f.app,
+        &deployment(&old, &world, "Before", "0,0", &["0,0"]).await,
+        200,
+    )
+    .await;
+    sqlx::query("UPDATE worlds.worlds SET access_type = 'allow-list' WHERE name = $1")
+        .bind(world.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let grant = |permission: &str, to: &Wallet| {
+        format!(
+            "/world/{w}/permissions/{permission}/{}",
+            to.address.as_str()
+        )
+    };
+    for (permission, to) in [
+        ("deployment", &deployer),
+        ("streaming", &streamer),
+        ("access", &guest),
+    ] {
+        expect(
+            &f.app,
+            Case::new("put", grant(permission, to)).signed(&old).await,
+            204,
+        )
+        .await;
+    }
+    let policy = &f.state.policy;
+    let holds = async |permission, who: &Wallet| {
+        policy
+            .has_world_wide_permission(&world, permission, &who.address)
+            .await
+            .unwrap()
+    };
+    assert!(holds(Permission::Deployment, &deployer).await);
+    assert!(holds(Permission::Streaming, &streamer).await);
+    post_entity(
+        &f.app,
+        &deployment(&deployer, &world, "Granted", "0,0", &["0,0"]).await,
+        200,
+    )
+    .await;
+
+    f.names.forget(&old.address);
+    f.names.set(&new.address, world.label());
+    f.market.graph.names.clear();
+    f.market.graph.name_owner.clear();
+
+    // Before any write records the new holder.
+    assert_eq!(
+        stored_owner(&f.pool, &world).await.as_deref(),
+        Some(old.address.as_str())
+    );
+    let body = post_entity(
+        &f.app,
+        &deployment(&deployer, &world, "Stale", "0,0", &["0,0"]).await,
+        400,
+    )
+    .await;
+    assert_eq!(body["message"], no_permission(world.display()));
+    assert!(!holds(Permission::Deployment, &deployer).await);
+    assert!(!holds(Permission::Streaming, &streamer).await);
+    assert!(
+        !policy
+            .has_permission_covering(
+                &world,
+                Permission::Deployment,
+                &deployer.address,
+                &parcels(&["0,0"])
+            )
+            .await
+            .unwrap()
+    );
+    assert!(!matches!(
+        policy.can_stream(&world, &streamer.address, None).await,
+        crate::shared::identity::PermissionDecision::Allowed
+    ));
+    let now = chrono::Utc::now().naive_utc();
+    assert_eq!(
+        policy
+            .can_access(&world, &guest.address, None, None, None, now)
+            .await
+            .unwrap(),
+        crate::policy::Access::NotAllowed
+    );
+    assert_eq!(stored_grants(&f.pool, &world).await.len(), 3);
+
+    let report = super::owners::reconcile_owners(&f.state).await.unwrap();
+    assert!(report.updated >= 1, "{report:?}");
+    assert_eq!(
+        stored_owner(&f.pool, &world).await.as_deref(),
+        Some(new.address.as_str())
+    );
+    assert_eq!(stored_grants(&f.pool, &world).await, Vec::new());
+    post_entity(
+        &f.app,
+        &deployment(&deployer, &world, "Dropped", "0,0", &["0,0"]).await,
+        400,
+    )
+    .await;
+
+    expect(
+        &f.app,
+        Case::new("put", grant("deployment", &deployer))
+            .signed(&new)
+            .await,
+        204,
+    )
+    .await;
+    assert!(holds(Permission::Deployment, &deployer).await);
+    post_entity(
+        &f.app,
+        &deployment(&deployer, &world, "Regranted", "0,0", &["0,0"]).await,
+        200,
+    )
+    .await;
+}
+
+/// The new holder's first permission edit, and its first publish, each
+/// record it as the owner and drop the previous holder's grants before the
+/// reconcile runs, so the edit is not mixed with them.
+#[tokio::test]
+async fn a_new_holders_edit_or_publish_drops_the_previous_owners_grants() {
+    let Some(f) = fixture().await else { return };
+    for by_publish in [false, true] {
+        let world = world_name();
+        let w = world.display();
+        let (old, new) = (Wallet::random(), Wallet::random());
+        let (stale, fresh) = (Wallet::random(), Wallet::random());
+        f.names.set(&old.address, world.label());
+        post_entity(
+            &f.app,
+            &deployment(&old, &world, "Before", "0,0", &["0,0"]).await,
+            200,
+        )
+        .await;
+        let grant = |permission: &str, to: &Wallet| {
+            format!(
+                "/world/{w}/permissions/{permission}/{}",
+                to.address.as_str()
+            )
+        };
+        expect(
+            &f.app,
+            Case::new("put", grant("deployment", &stale))
+                .signed(&old)
+                .await,
+            204,
+        )
+        .await;
+
+        f.names.forget(&old.address);
+        f.names.set(&new.address, world.label());
+        f.market.graph.names.clear();
+        f.market.graph.name_owner.clear();
+
+        if by_publish {
+            post_entity(
+                &f.app,
+                &deployment(&new, &world, "After", "0,0", &["0,0"]).await,
+                200,
+            )
+            .await;
+            assert_eq!(stored_grants(&f.pool, &world).await, Vec::new());
+        }
+        expect(
+            &f.app,
+            Case::new("put", grant("streaming", &fresh))
+                .signed(&new)
+                .await,
+            204,
+        )
+        .await;
+        assert_eq!(
+            stored_owner(&f.pool, &world).await.as_deref(),
+            Some(new.address.as_str())
+        );
+        assert_eq!(
+            stored_grants(&f.pool, &world).await,
+            vec![("streaming".to_string(), fresh.address.as_str().to_string())]
+        );
+        assert!(
+            f.state
+                .policy
+                .has_world_wide_permission(&world, Permission::Streaming, &fresh.address)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !f.state
+                .policy
+                .has_world_wide_permission(&world, Permission::Deployment, &stale.address)
+                .await
+                .unwrap()
+        );
+    }
 }
 
 /// A world this node only mirrored becomes local on its owner's publish: the

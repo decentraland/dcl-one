@@ -1279,15 +1279,71 @@ impl Policy {
         }
     }
 
-    /// Whether `actor` holds `permission` world-wide (no parcel scoping).
-    pub async fn has_world_wide_permission(
+    /// Whether the grants stored for `world` still apply. They were issued
+    /// under `issuer`, the owner `worlds.owner` named when they were read,
+    /// and stand only while the name authority names that same holder: after
+    /// a NAME transfer the previous owner's grants stop at once, before any
+    /// write drops them (`core::store::drop_previous_owner_grants`). A row
+    /// without an owner has no recorded issuer and its grants stand, as do
+    /// those of a world no live authority answers for and of a name nobody
+    /// holds. `admission` reads the holder as admission does
+    /// ([`Self::admission_owner`]), else as [`Self::is_owner`] does, on
+    /// `conn` when given.
+    async fn grants_stand(
+        &self,
+        conn: Option<&mut sqlx::PgConnection>,
+        world: &WorldName,
+        issuer: Option<&str>,
+        admission: bool,
+    ) -> Result<bool, AuthorityNotEstablished> {
+        let Some(issuer) = issuer else {
+            return Ok(true);
+        };
+        if self.personal_worlds.owner_of(world).is_some()
+            || !self.ownable(world)
+            || !self.has_live_authority(world)
+        {
+            return Ok(true);
+        }
+        let holder = if admission {
+            self.admission_owner(world, None).await?
+        } else {
+            self.live_name_owner_using(conn, world).await?
+        };
+        Ok(holder.is_none_or(|holder| holder.as_str() == issuer))
+    }
+
+    /// [`Self::grants_stand`] for the grant predicates that answer a store
+    /// error only: an undetermined holder refuses the grant (their callers
+    /// asked the authority for the owner first and stopped on its fault).
+    async fn grant_stands(
+        &self,
+        conn: Option<&mut sqlx::PgConnection>,
+        world: &WorldName,
+        grant: Option<Option<String>>,
+    ) -> bool {
+        let Some(issuer) = grant else {
+            return false;
+        };
+        self.grants_stand(conn, world, issuer.as_deref(), false)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%world, %error, "world owner undetermined; grant not applied (fail-closed)");
+                false
+            })
+    }
+
+    /// The stored owner of `world` when `actor` holds `permission`
+    /// world-wide (no parcel scoping); `None` without such a grant.
+    async fn world_wide_grant(
         &self,
         world: &WorldName,
         permission: Permission,
         actor: &Address,
-    ) -> Result<bool, sqlx::Error> {
+    ) -> Result<Option<Option<String>>, sqlx::Error> {
         sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM worlds.world_permissions wp \
+            "SELECT w.owner FROM worlds.worlds w WHERE w.name = $1 AND EXISTS ( \
+               SELECT 1 FROM worlds.world_permissions wp \
                WHERE wp.world_name = $1 AND wp.permission = $2 AND wp.address = $3 \
                  AND NOT EXISTS (SELECT 1 FROM worlds.world_permission_parcels wpp \
                                   WHERE (wpp.world_name, wpp.permission, wpp.address) = (wp.world_name, wp.permission, wp.address)))",
@@ -1295,25 +1351,49 @@ impl Policy {
         .bind(world.key())
         .bind(permission.as_str())
         .bind(actor)
-        .fetch_one(&self.pool)
+        .fetch_optional(&self.pool)
         .await
     }
 
-    /// Whether `actor` belongs to a community on `world`'s allow-list
-    /// ([`COMMUNITY_MEMBERSHIP_SQL`]).
+    /// Whether `actor` holds `permission` world-wide (no parcel scoping),
+    /// granted by the world's current owner ([`Self::grants_stand`]).
+    pub async fn has_world_wide_permission(
+        &self,
+        world: &WorldName,
+        permission: Permission,
+        actor: &Address,
+    ) -> Result<bool, sqlx::Error> {
+        let grant = self.world_wide_grant(world, permission, actor).await?;
+        Ok(self.grant_stands(None, world, grant).await)
+    }
+
+    /// The stored owner of `world` when `actor` belongs to a community on
+    /// its allow-list ([`COMMUNITY_MEMBERSHIP_SQL`]); `None` otherwise.
+    async fn community_grant(
+        &self,
+        world: &WorldName,
+        actor: &Address,
+    ) -> Result<Option<Option<String>>, sqlx::Error> {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT w.owner FROM worlds.worlds w WHERE w.name = $1 AND EXISTS ( \
+               SELECT 1 FROM {COMMUNITY_MEMBERSHIP_SQL} AND c.id IN \
+               (SELECT community_id FROM worlds.world_access_communities WHERE world_name = $1))"
+        )))
+        .bind(world.key())
+        .bind(actor)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Whether `actor` belongs to a community on `world`'s allow-list, as
+    /// the world's current owner listed it ([`Self::grants_stand`]).
     pub async fn is_listed_community_member(
         &self,
         world: &WorldName,
         actor: &Address,
     ) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {COMMUNITY_MEMBERSHIP_SQL} AND c.id IN \
-               (SELECT community_id FROM worlds.world_access_communities WHERE world_name = $1))"
-        )))
-        .bind(world.key())
-        .bind(actor)
-        .fetch_one(&self.pool)
-        .await
+        let grant = self.community_grant(world, actor).await?;
+        Ok(self.grant_stands(None, world, grant).await)
     }
 
     /// The ids among `communities` `actor` is a member of, by the same rule.
@@ -1334,7 +1414,8 @@ impl Policy {
 
     /// Whether `actor` holds `permission` covering every parcel of `required`:
     /// world-wide, or parcel-scoped over the full set (an empty set is
-    /// covered by any grant). Both sides canonical `x,y`.
+    /// covered by any grant), granted by the world's current owner
+    /// ([`Self::grants_stand`]). Both sides canonical `x,y`.
     pub async fn has_permission_covering(
         &self,
         world: &WorldName,
@@ -1355,8 +1436,8 @@ impl Policy {
         actor: &Address,
         required: &ParcelSet,
     ) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(
-            "SELECT EXISTS ( \
+        let grant: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT w.owner FROM worlds.worlds w WHERE w.name = $1 AND EXISTS ( \
                SELECT 1 FROM worlds.world_permissions wp \
                LEFT JOIN worlds.world_permission_parcels wpp \
                  ON (wpp.world_name, wpp.permission, wpp.address) = (wp.world_name, wp.permission, wp.address) \
@@ -1369,8 +1450,9 @@ impl Policy {
         .bind(permission.as_str())
         .bind(actor)
         .bind(required.canonical())
-        .fetch_one(&mut *conn)
-        .await
+        .fetch_optional(&mut *conn)
+        .await?;
+        Ok(self.grant_stands(Some(conn), world, grant).await)
     }
 
     /// The deployed scenes of `world` whose footprint overlaps `parcels`.
@@ -1701,18 +1783,34 @@ impl Policy {
             AccessType::Unrestricted => Access::Allowed(AccessGrant::Unrestricted),
             AccessType::NftOwnership => Access::NotAllowed,
             AccessType::AllowList => {
+                // A list entry admits only as the current owner's. While
+                // the authority cannot answer, the stored owner's list
+                // applies, so admission stays available during an outage.
                 let listed = self
-                    .has_world_wide_permission(world, Permission::Access, actor)
+                    .world_wide_grant(world, Permission::Access, actor)
                     .await
                     .map_err(|e| store_unavailable("worlds.world_permissions", &e))?;
-                if listed {
-                    Access::Allowed(AccessGrant::AllowListed)
-                } else if self
-                    .is_listed_community_member(world, actor)
-                    .await
-                    .map_err(|e| store_unavailable("social.community_members", &e))?
-                {
-                    Access::Allowed(AccessGrant::Community)
+                let (grant, listed) = match listed {
+                    Some(issuer) => (AccessGrant::AllowListed, Some(issuer)),
+                    None => (
+                        AccessGrant::Community,
+                        self.community_grant(world, actor)
+                            .await
+                            .map_err(|e| store_unavailable("social.community_members", &e))?,
+                    ),
+                };
+                let stands = match &listed {
+                    Some(issuer) => self
+                        .grants_stand(None, world, issuer.as_deref(), true)
+                        .await
+                        .unwrap_or_else(|error| {
+                            tracing::warn!(%world, %error, "world owner undetermined; stored owner's allow-list applied");
+                            true
+                        }),
+                    None => false,
+                };
+                if stands {
+                    Access::Allowed(grant)
                 } else {
                     Access::NotAllowed
                 }
