@@ -1684,7 +1684,7 @@ impl WriteDeployer {
                 drop((claim, vfiles, uploads));
                 // A client's retry can meet the pointers its first copy holds
                 // in another process, about to be stored. Not a partial upload's:
-                // it holds the entity's lock, so no other copy is being stored.
+                // it holds the entity's lock, so no other partial copy is being stored.
                 if reason == "ttl"
                     && ttl_anchor_ms.is_none()
                     && let Some(stored) = self.await_deployed_elsewhere(entity_id).await
