@@ -1364,7 +1364,8 @@ the start-up itself (`library/explorer-core/engine/startupWatch.ts`, on its boot
   start (`{ __bevy_ready, error }`: the GPU refused, `engine_run` failing), is recorded by boot.js
   (`window.__bevyBootFailure`) with the error's text.
 - **Panic**: one before the first frame, or within `ENGINE_PANIC_WINDOW_MS` of the launch while the
-  world is not reached, is shown as is, before the failure it causes. Only the watch reads it.
+  world is not reached, is shown as is, before the failure it causes. One stashed by the time of the
+  launch stops the launch. One stashed later does not stop a sign-in retried on the running engine.
 - **Stall**: a boot whose loader reports nothing for `ENGINE_BOOT_STALL_MS` while the page is shown
   (every chunk of the download is a report, whether or not its size is known), and a launched engine
   with no first frame (`window.__engineFirstFrame`, set on its first heartbeat) within
@@ -1374,7 +1375,8 @@ the start-up itself (`library/explorer-core/engine/startupWatch.ts`, on its boot
 - **Older cached `boot.js`**: it counts no reports and tells no first frame. The progress it shows
   then stands for movement, and only a panic is looked for after the launch.
 - **Over another error**: it replaces one the player could dismiss (`World not found`, a runtime
-  crash), and none of those replaces it (`preferFatalError`).
+  crash), and none of those replaces it (`preferFatalError`). A runtime crash in turn replaces a
+  dialog that is no crash (`World not found`, `HUD not connected`).
 - Tests: `library/explorer-core/test/startupWatch.test.ts`, `library/explorer-core/test/preferFatalError.test.ts`,
   `library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx`,
   `library/ui/apps/hud/test/engineBootModule.test.tsx`, `src/test/bootStartupFailure.test.ts`,

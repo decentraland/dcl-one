@@ -3,7 +3,7 @@
 // is left to say so: the host records the failure itself (window.__bevyBootFailure), which the
 // session's start-up watch turns into the crash screen. Before, the loading bar stayed up for ever.
 
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { render } from '@testing-library/react'
 import { EngineRpc } from '@explorer-core/engine/engineRpc'
 
@@ -24,10 +24,15 @@ function bootScript(): HTMLScriptElement {
 }
 
 describe('the engine boot module', () => {
+  // The host injects the boot module once per page.
+  beforeAll(() => {
+    render(<EngineHost rpc={new EngineRpc()} />)
+  })
+
   it('is a start-up failure when it, or a module it imports, cannot be downloaded', () => {
     const rpc = new EngineRpc()
-    render(<EngineHost rpc={rpc} />)
-    expect(rpc.bootFailure()).toBeNull()
+    rpc.setWindow(window)
+    delete page.__bevyBootFailure
 
     bootScript().dispatchEvent(new Event('error'))
 
@@ -39,7 +44,6 @@ describe('the engine boot module', () => {
     rpc.setWindow(window)
     delete page.__bevyBootFailure
     delete page.__bevyLoadProgress
-    // the same page: the boot module was injected once, by the test above
     bootScript().dispatchEvent(new Event('load'))
     expect(rpc.bootFailure()).toMatch(/did not run/)
   })

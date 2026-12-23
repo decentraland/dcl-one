@@ -5,7 +5,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, waitFor } from '@testing-library/react'
-import { ENGINE_BOOT_STALL_MS, ENGINE_FIRST_FRAME_MS } from '@explorer-core/engine/startupWatch'
+import { ENGINE_BOOT_STALL_MS, ENGINE_FIRST_FRAME_MS, ENGINE_PANIC_WINDOW_MS } from '@explorer-core/engine/startupWatch'
 import { FakeDriver, renderSession } from '../harness'
 
 /** An engine whose boot the page reports failed, as boot.js or the HUD's injection of it does. */
@@ -117,6 +117,47 @@ describe('a web engine that fails to start', () => {
       driver.panic = 'panicked at src/lib.rs:1:1'
     })
     await waitFor(() => expect(h.session().fatalError).toEqual({ message: 'panicked at src/lib.rs:1:1', source: 'launch' }))
+  })
+
+  it("signs in again on a link's page though the running engine has panicked since its start-up", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    window.history.replaceState(null, '', '/?position=10,20')
+    class RefusesOnce extends Launching {
+      launches = 0
+      launch(): void {
+        super.launch()
+        this.launches++
+        this.drawn = true
+      }
+      async loginGuest(): Promise<void> {
+        await super.loginGuest()
+        if (this.calls.filter((c) => c === 'loginGuest').length === 1) throw 'profile fetch failed'
+      }
+    }
+    const driver = new RefusesOnce()
+    const h = renderSession({ userId: null }, driver)
+    await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
+    act(() => h.session().login.exploreAsGuest())
+    await waitFor(() => expect(h.session().login.error).toBe('profile fetch failed'))
+    act(() => vi.advanceTimersByTime(ENGINE_PANIC_WINDOW_MS + 1000))
+    // an asset loader's: the engine goes on
+    driver.panic = 'panicked at src/loader.rs:1:1'
+
+    act(() => h.session().login.exploreAsGuest())
+
+    await waitFor(() => expect(driver.calls.filter((c) => c === 'loginGuest')).toHaveLength(2))
+    expect(h.session().fatalError).toBeNull()
+    expect(driver.launches).toBe(1)
+  })
+
+  it('shows a crash of the running engine over an error that is none', async () => {
+    window.history.replaceState(null, '', '/?simerror=realm')
+    const h = renderSession()
+    await waitFor(() => expect(h.session().fatalError).toMatchObject({ source: 'realm' }))
+    act(() => {
+      ;(window as Window & { __onEngineCrash?: (message: string, source: string) => void }).__onEngineCrash?.('engine stalled', 'watchdog')
+    })
+    expect(h.session().fatalError).toEqual({ message: 'engine stalled', source: 'runtime' })
   })
 
   it('shows nothing for a launched engine that drew its first frame', async () => {

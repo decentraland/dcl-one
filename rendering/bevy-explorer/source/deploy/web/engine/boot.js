@@ -151,11 +151,6 @@ publish()
   const floodCounts = new Map()
 
   const nowMs = () => (window.performance?.now ? performance.now() : Date.now())
-  const errMessage = (err) => {
-    if (!err) return 'Unknown error'
-    if (typeof err === 'string') return err
-    return err.message || err.stack || String(err)
-  }
 
   // A benchmark run that hangs or loses its GPU ends here, as a failure (exit code 101): without
   // this it waits for the harness's timeout, and with the device lost the engine's own end reports
@@ -523,13 +518,18 @@ window.__bevyExitFullscreen = () => {
 }
 
 // ---- boot: compile WASM + warm the GPU cache, then wait for the host to launch -------------------
+function errMessage(err) {
+  if (!err) return 'Unknown error'
+  if (typeof err === 'string') return err
+  return err.message || err.stack || String(err)
+}
+
 // The engine did not start. The watchdog is not armed before the first heartbeat, so the host shows
 // its start-up error for this.
 function bootFailed(e) {
   console.error('[boot] the engine did not start', e)
   window.reportEngineError?.(e, 'boot')
-  const why = typeof e === 'string' ? e : e?.message || String(e)
-  window.__bevyBootFailure ??= { message: `The engine could not start: ${why}` }
+  window.__bevyBootFailure ??= { message: `The engine could not start: ${errMessage(e)}` }
 }
 
 initEngine()

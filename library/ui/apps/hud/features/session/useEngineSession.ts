@@ -2722,10 +2722,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           // the engine and the world itself are fine, so it opens as an ordinary dialog (issue #1233).
           // With the HUD hidden (?hud=0, or a substituted ui scene) there are no panels to explain.
           if (bootMode().hideHud) break
-          setFatalError((prev) => prev ?? {
-            message: 'The HUD could not reach the explorer bridge, so panels may stay empty. Restarting usually fixes it.',
-            source: 'bridge'
-          })
+          setFatalError((prev) =>
+            preferFatalError(prev, {
+              message: 'The HUD could not reach the explorer bridge, so panels may stay empty. Restarting usually fixes it.',
+              source: 'bridge'
+            })
+          )
           break
         case 'profile': {
           if (profileSubmit.current && (!msg.profile || msg.profile.address.toLowerCase() === profileSubmit.current.address)) break
@@ -3663,7 +3665,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       __onScenePolicyMissing?: (message: string) => void
     }
     w.__onEngineCrash = (message) => {
-      setFatalError((prev) => prev ?? { message: message || 'The engine stopped responding.', source: 'runtime' })
+      setFatalError((prev) => preferFatalError(prev, { message: message || 'The engine stopped responding.', source: 'runtime' }))
     }
     w.__onScenePolicyMissing = (message) => showToast(message, { tone: 'error' })
     return () => {
@@ -4786,13 +4788,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       })
   }, [])
 
-  // Boots the engine (once per page). False when it has panicked already or launch threw; a panic that
-  // surfaces a moment after it returned is the start-up watch's to report (the boot poll above).
+  // Boots the engine (once per page; true when it runs already). False when it panicked before its
+  // launch or launch threw; a panic that surfaces a moment after it returned is the start-up watch's
+  // to report (the boot poll above).
   const launchEngine = useCallback(
     (driver: NonNullable<typeof driverRef.current>, realm: string, position?: string, host?: LaunchHostOptions): boolean => {
+      // A sign-in retried to a link's destination finds the engine running, and a panic stashed since
+      // its launch did not end it.
+      if (launchedRef.current) return true
       bootPollStop.current = false
-      // Nothing ran on this page before the start-up, so a panic stashed by now is the start-up's: the
-      // render worker can panic after the last poll. The engine is dead, so there is nothing to launch.
+      // Nothing of the engine's ran before its start-up, so a panic stashed by now is the start-up's:
+      // the render worker can panic after the last poll. There is no engine left to launch.
       const stashed = driver.enginePanic?.()?.message
       if (stashed != null) {
         setFatalError((prev) => preferFatalError(prev, { message: stashed, source: 'launch' }))

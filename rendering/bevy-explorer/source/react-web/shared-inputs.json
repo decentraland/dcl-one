@@ -14014,7 +14014,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "94b474115ae00b1861ee629323ab6be1e099a8334c985d9714ad2b09a590a42c"
+      "sha256": "272db034f43135a35a7c0b0df14b7dbbc4634b2e10a26dc3537568f7125372df"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -14414,7 +14414,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootStartupFailure.test.ts",
-      "sha256": "f0bcc48c890d35bd728503782343f020e4e90e5ad93c081bebae3029c3bf95f3"
+      "sha256": "594b4579ce285733cb2f7e41df4be09c3971ef815e127a3f12bcc67d87d43826"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootUrlSync.test.ts",
@@ -18813,7 +18813,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "500ef9802281c20edc827dca821c9ee873f54c1796937e9ee6ca43619fffb7a7"
+      "sha256": "f009f464629d536d685fff6060f8dbdcfac852dfb19f1f20e8600c9a9303f051"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19265,7 +19265,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/engineBootModule.test.tsx",
-      "sha256": "2bb52d413b06d03eff638569b898bd02820d7f68a91f2e8c147e753cc6f4bc55"
+      "sha256": "3cd430bcffd4987c82500068a0032e273183d76ee0d1ef06dbd945a3921abd7c"
     },
     {
       "path": "library/ui/apps/hud/test/enginePreload.test.ts",
@@ -19565,7 +19565,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx",
-      "sha256": "ba1052044d55659c163790122076c4b2ab51ce1ca2a6792f89f872506e38eda4"
+      "sha256": "dcb3eb6a8ae075562217424046b317a6ec57a2b681f76ede8eccc4ec53ef7d2c"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/eventFixtures.ts",

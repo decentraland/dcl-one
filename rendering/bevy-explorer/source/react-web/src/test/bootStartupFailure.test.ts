@@ -92,6 +92,12 @@ describe('a boot that fails before the engine runs', () => {
     expect(page.__bevyBootFailure).toEqual({ message: 'The engine could not start: unknown option' })
   })
 
+  it('names no cause where the rejection gives none', async () => {
+    engine.init = () => Promise.reject()
+    await boot()
+    await vi.waitFor(() => expect(page.__bevyBootFailure).toEqual({ message: 'The engine could not start: Unknown error' }))
+  })
+
   it('says that it ran, or not when one of its own statements throws', async () => {
     engine.init = () => new Promise(() => undefined)
     await boot()
