@@ -99,19 +99,12 @@ impl CatalogSortBy {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CatalogSortDirection {
-    Asc,
-    Desc,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct CatalogFilters {
     pub first: Option<i64>,
     pub skip: Option<i64>,
     pub sort_by: Option<CatalogSortBy>,
     pub explicit_sort: bool,
-    pub sort_direction: Option<CatalogSortDirection>,
     pub only_listing: bool,
     pub only_minting: bool,
     pub category: Option<NftCategory>,
@@ -269,15 +262,6 @@ pub fn parse_catalog_filters(pairs: &[(String, String)]) -> Result<CatalogFilter
             .get_value("sortBy", SORT_BY_VALUES, Some("cheapest"))
             .and_then(|s| CatalogSortBy::parse(&s)),
         explicit_sort: p.get_value("sortBy", SORT_BY_VALUES, None).is_some(),
-        sort_direction: p
-            .get_value("sortDirection", &["asc", "desc"], Some("asc"))
-            .map(|s| {
-                if s == "desc" {
-                    CatalogSortDirection::Desc
-                } else {
-                    CatalogSortDirection::Asc
-                }
-            }),
         only_listing: p.get_boolean("onlyListing"),
         only_minting: p.get_boolean("onlyMinting"),
         category: p
@@ -2533,7 +2517,8 @@ fn build_where(
                 }
             }
             NftCategory::Emote => parts.push(format!("items.item_type = '{FRAGMENT_EMOTE_V1}'")),
-            _ => parts.push("TRUE".to_string()),
+            // LAND and NAMEs are not items.
+            _ => parts.push("FALSE".to_string()),
         }
     }
     if !f.rarities.is_empty() {
@@ -2593,6 +2578,12 @@ fn build_where(
         let p = b.bind_string(c.clone());
         parts.push(format!(
             "items.category = {p} AND items.item_type = '{FRAGMENT_EMOTE_V1}'"
+        ));
+    }
+    if let Some(shapes) = super::wire::body_shapes_for_genders(&f.emote_genders) {
+        let p = b.bind_strings(&shapes);
+        parts.push(format!(
+            "items.body_shapes @> {p} AND items.item_type = '{FRAGMENT_EMOTE_V1}'"
         ));
     }
     if f.emote_play_mode.len() == 1 {

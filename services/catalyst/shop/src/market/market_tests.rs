@@ -13027,6 +13027,79 @@ async fn rented_land_pages_apply_the_tenant_and_the_rental_days() {
     db.drop().await;
 }
 
+/// The emote gender narrows the catalogue, and a category the catalogue does
+/// not hold has no rows.
+#[tokio::test]
+async fn the_catalogue_applies_the_emote_gender_and_the_category() {
+    let graph = FakeGraph::new();
+    let url = serve_graph(graph).await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = &own.pool;
+    let contract = contract_of(&tag(), 1);
+    for (id, kind, shapes) in [
+        ("1", "emote_v1", vec!["BaseMale"]),
+        ("2", "emote_v1", vec!["BaseMale", "BaseFemale"]),
+        ("3", "wearable_v2", vec!["BaseMale", "BaseFemale"]),
+    ] {
+        seed_item_row(pool, &contract, id, CREATOR).await;
+        sqlx::query(
+            "UPDATE shop.items SET item_type=$3, body_shapes=$4, price=item_id, search_is_collection_approved=true,
+             search_is_store_minter=true WHERE contract_address=$1 AND item_id=$2::numeric",
+        )
+        .bind(&contract)
+        .bind(id)
+        .bind(kind)
+        .bind(shapes)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at)
+         SELECT m, n, 'test', timezone('UTC', now())
+         FROM unnest(ARRAY['collections', 'items']) m CROSS JOIN unnest(ARRAY['ethereum', 'matic']) n",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    super::owned_items::test_support::publish(
+        pool,
+        &super::chain_walk::ChainNet::ALL,
+        false,
+        Duration::ZERO,
+    )
+    .await;
+    super::trade_events::tests::publish_cursors(pool).await;
+    let app = || market_router(state.clone());
+    for version in [1, 2] {
+        for (query, expected) in [
+            ("", vec!["1", "2", "3"]),
+            ("&emoteGender=male", vec!["1", "2"]),
+            ("&emoteGender=female", vec!["2"]),
+            ("&emoteGender=unisex", vec!["2"]),
+            ("&category=wearable", vec!["3"]),
+            ("&category=ens", vec![]),
+            ("&category=parcel", vec![]),
+            ("&category=estate", vec![]),
+        ] {
+            let uri = format!("/v{version}/catalog?isOnSale=true{query}");
+            let (code, page) = get(app(), &uri).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {page}");
+            let ids: Vec<&str> = page["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["itemId"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, expected, "{uri}");
+            assert_eq!(page["total"], expected.len(), "{uri}");
+        }
+    }
+    own.drop().await;
+}
+
 /// The favorites hold item ids in lower case. A caller may send the contract
 /// with its checksum, in the path it signed or in the query.
 #[tokio::test]
