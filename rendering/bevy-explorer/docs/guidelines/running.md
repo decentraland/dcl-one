@@ -356,7 +356,9 @@ State, in every build:
   parcel whose scene refuses the player, a scene or world ban, since that scene is not loaded for
   them (`sceneState:"refused"`, no `sceneHash`, a `warning`); a failed or broken scene ends the
   wait at once with `settled:false` and a `warning` naming its state, and so does a frozen one
-  once its glTFs have loaded; the timeout (60 s by default, at most 300, counted from the command, a
+  once its glTFs have loaded. A scene that has stopped also reports `loadsAgain`: `true` when it
+  failed to download for a reason that may pass, so the lifecycle loads it again later as a new
+  instance while it is required (the `warning` says so), `false` otherwise; the timeout (60 s by default, at most 300, counted from the command, a
   realm change included) answers `settled:false` with a `warning` naming what it waited for; one
   that expires before the teleport request is answered (during a realm change, say) has no
   `sceneHash`. Without `--wait` it answers at once, and `--timeout-seconds` without `--wait` is an
@@ -366,7 +368,7 @@ State, in every build:
   `reloaded`, `sceneHash`, `sceneState`, `ticksWaited`, `renderedFrames`, `settleMs`, `settled`, a
   `hint` that the scene starts from scratch (its counters and scene-UI ids are new), and a
   `warning` when the wait expired or the new instance failed, broke or froze (`the scene is
-  frozen; it will not become ready`), with `settled:false`. A ready scene is `running`: past tick 5 with nothing blocking it (its
+  frozen; it will not become ready`), with `settled:false` and `loadsAgain` as for a teleport. A ready scene is `running`: past tick 5 with nothing blocking it (its
   glTFs loaded), which is when its content replaces its stand-ins and a teleport releases the
   player; until then it is `starting` or `blocked`. A teleport also releases the player onto a
   scene that will load no further (broken, or frozen with its glTFs loaded), which is the scene a
@@ -382,7 +384,8 @@ State, in every build:
   (`state` is `running`), the scene readiness the two `--wait` commands above wait for; a
   teleport's wait also needs the player landed. Every `null` has its reason in `unavailable`. Of
   every scene: counts by load stage (`spawned`, `definition`, `crdt`, `javascript`, `failed`,
-  `running`, `blocked`, `broken`), `gltf`, `preloads`, `texturePreloads`, `current` and
+  `running`, `blocked`, `broken`), `retrying` (the failed scenes whose failure may pass, which the
+  lifecycle loads again if they are still required when their wait is over), `gltf`, `preloads`, `texturePreloads`, `current` and
   `settleWaits` (the `--wait` commands still waiting). The scene's title (`name`), SDK version
   and tick are in `/current_scene_state`, which reads the scene once the player has landed.
   `firstRing` is the latest arrival (`/world_state`'s `arrivals`) whose first ring, the player's

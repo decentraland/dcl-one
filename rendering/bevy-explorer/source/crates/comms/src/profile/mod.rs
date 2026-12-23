@@ -186,7 +186,7 @@ enum ProfileTier {
     Full,
 }
 
-fn profile_is_guest(profile: &UserProfile) -> bool {
+pub(crate) fn profile_is_guest(profile: &UserProfile) -> bool {
     !profile.content.has_connected_web3.unwrap_or(false)
 }
 
@@ -1545,16 +1545,11 @@ fn request_missing_profiles(
                     let was_guest = profile_is_guest(&current);
                     let is_guest = profile_is_guest(data);
                     if was_guest != is_guest {
-                        if let Ok(mut global_crdt) = contexts.get_mut(player.context) {
-                            global_crdt.update_crdt(
-                                SceneComponentId::PLAYER_IDENTITY_DATA,
-                                CrdtType::LWW_ANY,
-                                player.scene_id,
-                                &PbPlayerIdentityData {
-                                    address: format!("{:#x}", player.address),
-                                    is_guest,
-                                },
-                            );
+                        // a player without a scene slot is not shown to scenes
+                        if let (Some(scene_id), Ok(mut global_crdt)) =
+                            (player.scene_id, contexts.get_mut(player.context))
+                        {
+                            global_crdt.write_player_identity(scene_id, player.address, is_guest);
                         }
                     }
                     commands
@@ -1585,16 +1580,11 @@ fn request_missing_profiles(
         };
 
         if let Some(data) = entry.profile() {
-            if let Ok(mut global_crdt) = contexts.get_mut(player.context) {
-                global_crdt.update_crdt(
-                    SceneComponentId::PLAYER_IDENTITY_DATA,
-                    CrdtType::LWW_ANY,
-                    player.scene_id,
-                    &PbPlayerIdentityData {
-                        address: format!("{:#x}", player.address),
-                        is_guest: profile_is_guest(data),
-                    },
-                );
+            // a player without a scene slot is not shown to scenes
+            if let (Some(scene_id), Ok(mut global_crdt)) =
+                (player.scene_id, contexts.get_mut(player.context))
+            {
+                global_crdt.write_player_identity(scene_id, player.address, profile_is_guest(data));
             }
             commands
                 .entity(ent)
@@ -1856,16 +1846,11 @@ pub fn process_profile_events(
                         was_guest != is_guest
                     });
                     if guest_changed {
-                        if let Ok(mut global_crdt) = contexts.get_mut(player.context) {
-                            global_crdt.update_crdt(
-                                SceneComponentId::PLAYER_IDENTITY_DATA,
-                                CrdtType::LWW_ANY,
-                                player.scene_id,
-                                &PbPlayerIdentityData {
-                                    address: format!("{:#x}", player.address),
-                                    is_guest,
-                                },
-                            );
+                        // a player without a scene slot is not shown to scenes
+                        if let (Some(scene_id), Ok(mut global_crdt)) =
+                            (player.scene_id, contexts.get_mut(player.context))
+                        {
+                            global_crdt.write_player_identity(scene_id, player.address, is_guest);
                         }
                     }
 

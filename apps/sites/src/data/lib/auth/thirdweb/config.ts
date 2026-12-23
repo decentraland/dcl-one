@@ -12,6 +12,8 @@ declare global {
       docsBase?: string;
       commitHash?: string;
       pulseServer?: string;
+      shopChainId?: string;
+      shopCreditsManager?: string;
       abgenCdn?: string;
       nodeNetworkId?: number;
       nodeLambdasUrl?: string;

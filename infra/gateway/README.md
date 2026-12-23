@@ -68,6 +68,20 @@ unlisted private gateway, without a peer address, or when the trusted proxy
 forwards no public address, relay requests get no burst limit and only the per-wallet daily quota applies;
 the API logs one warning naming `HTTP_TRUSTED_PROXY_CIDRS`.
 
+The relay groups IPv6 addresses by /64. Five /64s under one /48 can
+each use 30 requests in the same minute. A shared cap of 120 would
+deny 30 of those 150 requests even when every network stays within
+its allowance. Tips have separate source budgets of 120 per /64 and 480
+per /48 per minute. Place reports, trade creation and Archipelago
+socket limits use /64 keys.
+
+When a CDN forwards traffic through a load balancer to the gateway,
+list both trusted hops in `GATEWAY_TRUSTED_PROXY_CIDRS`.
+Nginx reads `X-Forwarded-For` recursively and writes the selected
+address to `X-Real-IP`. Check that the CDN preserves IPv6 in the
+forwarded chain and that the load balancer appends its peer. A
+separate CDN header is unnecessary when this chain is intact.
+
 Set `PUBLIC_URL` to the externally reachable node base URL, including its port and any deployment prefix. Without it, event responses use root-relative paths for local posters and the bundled default. Notices need a public base to include the bundled image. See [event client and deployment guidance](../../services/catalyst/docs/events.md).
 
 ```sh
@@ -152,12 +166,23 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   Two consecutive passes end that preference. If every ready replica has
   failing diagnostics, all HTTP-ready processes remain eligible. Cast stays
   on its single primary. These probes never trigger process restarts.
-- Sampling starts at most once per second. Each round waits up to one second
-  for DNS and 2.5 seconds for concurrent HTTP checks. The supervisor applies
-  the latest membership through graceful nginx reloads at least two seconds
-  apart. When the only change adds peers to pools that can still serve
-  traffic, it waits at least ten seconds after the last reload. Sampling
-  continues during both intervals.
+- Sampling rounds start at most once per second. Each round waits up to
+  one second for DNS and 2.5 seconds for HTTP checks. The first connector
+  must pass in two regular rounds. During handoff, if the old owner is
+  gone and exactly one candidate passes for the first time, the gateway
+  checks that candidate's `/health/connector` again. It waits up to 250 ms
+  within the same HTTP budget. Two successful HTTP requests can switch
+  owners in one reload. Catalyst rechecks the listener, restart and broker
+  state on each request. It can reuse a positive lease generation check for
+  200 ms. Registration verifies the generation again under lock.
+- If the extra check fails or times out, the candidate needs two regular
+  passes. A refusal in a regular round lets the gateway try the extra
+  check again on a later handoff. Late replies cannot qualify a candidate.
+  API, Cast and diagnostic checks keep their usual cadence.
+- The supervisor applies the latest membership through graceful nginx reloads
+  at least two seconds apart. When the only change adds peers to pools that
+  can still serve traffic, it waits at least ten seconds after the last
+  reload. Sampling continues during both intervals.
 - Buffered POST, PUT, PATCH and DELETE requests to the ordinary API pool
   select a replica after the gateway has received the entire body. The
   receiving worker applies the public route, limits and trusted headers.
@@ -270,6 +295,13 @@ response reflects the last applied nginx configuration. Compare with the
 expected image revision and deployment size. An unpublished revision
 prevents verification. This check covers the API pool only.
 
+Poll `GET /_gateway/rollout-status` to observe progress without counting
+an expected wait as a load balancer error. It returns HTTP 200 and JSON
+from the same nginx configuration. While the check is pending, `complete`
+is `false`, `commitHash` is `null` and `replicas` counts the admitted API
+addresses. Require `complete: true` and compare both the commit and replica
+count before accepting a release. Both endpoints set `Cache-Control: no-store`.
+
 ### Connector handoff
 
 Before setting `GATEWAY_CONNECTOR_UPSTREAMS`, deploy Catalyst with
@@ -307,6 +339,15 @@ peers and bound the handshake wait in the client.
 With a single destination the client must retry. Existing
 connections still require client reconnection when the owner exits.
 Cast uploads and slides remain pinned to `GATEWAY_PRIMARY_UPSTREAMS`.
+
+For each active gateway process, use the timestamps on `gateway revision`
+log entries. The supervisor logs each revision after nginx confirms it.
+After a nonzero connector count, measure from the first `connector=0`
+entry until the next nonzero count. Repeated zeros belong to the same
+interval. Exclude cold starts and intervals cut short by a restart, missing
+revisions or the edges of the log window. Report these durations separately
+from HTTP 5xx responses on WebSocket handshakes and the time clients take
+to reconnect after disconnection.
 
 On a planned withdrawal, measure the interval from readiness loss to the
 last new assignment at every gateway. Allow for probe intervals, discovery
@@ -416,3 +457,51 @@ to the private `gateway dispatch` line to identify the API replica that handled 
 The gateway generates the ID, replaces any client-supplied `X-Gateway-Dispatch-Id`
 on the private hop and removes the header before sending the request to an API.
 The private dispatch log omits the request path and query.
+
+## Profile pictures and community support
+
+Route the Social and Synapse hosts to this gateway and set Sites'
+`PUBLIC_CATALYST_URL` to the public node origin. Both hosts preserve
+`/profile-pictures/<wallet>`. The response redirects to the current
+portrait or the built-in placeholder. Never cache these redirects.
+The gateway does not provision DNS or certificates.
+
+The Help page checks the public gateway's health, content, Lambdas,
+Builder, Places and Events routes. The details link opens `/health`.
+Set `HELP_STATUS_SERVICES` to a JSON list of objects with a unique
+`name` and HTTPS `url` to override the probes. Set `HELP_STATUS_PAGE_URL`
+to an HTTPS dashboard to override the details link.
+
+For local `/discord` invites, register the site origin with hCaptcha.
+Give a dedicated bot permission to create invites in the intended
+Discord channel. Set these values on the Sites server only.
+
+- `HCAPTCHA_SITEKEY` is public. Supply its matching `HCAPTCHA_SECRET`
+  through the secret store.
+- `DISCORD_INVITE_CHANNEL_ID` is the numeric channel ID. Mount
+  `DISCORD_BOT_TOKEN` as a secret.
+
+With `PUBLIC_CATALYST_URL`, the Discord page redirects alias hosts to
+that origin before presenting a challenge. Without it, Sites uses the
+request host and the scheme forwarded by the gateway. Keep Sites behind
+a trusted proxy that replaces `X-Forwarded-Proto` and `X-Forwarded-For`.
+Restrict access to the Sites listener to the gateway. Express accepts the
+scheme from loopback and private network peers and keeps the original
+`Host` for React Router's origin check.
+
+The action for `/discord` and `/discord.data` allows a burst of five
+verifications per IPv4 or IPv6 /64, restoring one every two minutes.
+Solved challenges share a burst of ten Discord requests, restoring one
+every twelve seconds. Exhausted budgets return HTTP 429. Configure
+`CATALYST_DATABASE_URL` for shared limits. When the store is unavailable
+or takes longer than 250 ms, each Sites process uses its local budget.
+After 10,000 active networks, additional networks share 256 local
+buckets. The database still accounts for each network separately.
+
+Allow outbound HTTPS to `api.hcaptcha.com` and `discord.com`. The page
+loads the hCaptcha widget in the browser. An accepted challenge creates
+a single-use invite valid for ten minutes. Provider failures require a
+new challenge. Test with a private channel before enabling public traffic.
+Without the full configuration other hosts retain the public short link.
+On its destination, decentraland.org, the page reports unavailability to
+avoid a redirect loop.

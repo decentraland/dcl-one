@@ -366,6 +366,22 @@ pub struct SatelliteView {
     pub top_left_offset: Vector2,
 }
 
+/// What kind of realm the player is in, as the realm's own `/about` says: a realm that lists no
+/// scenes is a city, one that lists them a world, and a project being developed is local. The
+/// HUD decides travel by this, never by an address or the map the realm advertises
+/// (`SatelliteView`), which only says whether Genesis City's imagery is drawn.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum RealmKind {
+    /// Lists no scenes: they are resolved around the player, over Genesis City's parcel grid.
+    GenesisCity,
+    /// Lists its scenes up front.
+    World,
+    /// A project being developed (a `dcl start` server, or the web editor's preview).
+    Local,
+}
+
 /// A community whose chat channel the local user listens to.
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]

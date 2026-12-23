@@ -26,8 +26,23 @@ owner has to reclaim the NAME's ENS record in another transaction. The Shop
 doesn't send it yet, and an email account sends only what the Shop's screens
 confirm.
 
-The account qualifies while the switch is on and this browser holds its in-app
-session. Accounts whose wallet cannot send here never qualify.
+The account qualifies while the switch is on and this browser holds its
+sign-in:
+- its thirdweb in-app session;
+- or its Magic sign-in (Google, Apple, Discord, X), with
+  `dapps-shop-ethereum-by-magic` on too, and only while this browser holds no
+  thirdweb session at all. Another account's thirdweb session here doesn't say
+  which sign-in is the live one, so it rules Magic out.
+
+When this browser holds the account's thirdweb session, thirdweb signs. The
+wallet is picked when the buyer presses to confirm, and the whole purchase or
+offer is held to it: each signature asks only that wallet, and if it fails, the
+other one is never tried. Right before the wallet is asked, with
+nothing awaited in between, the attempt must still be within its time and its
+review still open, and the wallet and sign-in must be the same; otherwise the
+wallet is asked nothing. A change of wallet or sign-in while it signs drops the
+signature. Accounts whose wallet cannot send here never
+qualify.
 
 ## Why no server rule changes
 
@@ -96,3 +111,15 @@ it sends nothing.
 - The in-app wallet comes from `thirdweb`, pinned to one exact version. No bot
   updates it. A person bumps it by hand and checks it against its
   [pin test](../../apps/sites/src/features/shop/market/ethereum/thirdweb.pin.test.ts).
+- A Magic account signs through `magic-sdk`, at the version Sites signs in with:
+  - A client of its own is made per chain, as decentraland.org does, through
+    Decentraland's RPC for Magic. Magic's frame refuses RPCs it doesn't allow.
+  - Before each signature, Magic must still be logged in as the account, on
+    that chain.
+  - It is asked only to sign (`eth_signTransaction`), and the Shop broadcasts
+    what it signed, as with thirdweb. With the Magic account settings it was
+    tested with, it opened no window of its own for that. Whether it does
+    depends on those settings, not on the Shop's code.
+  - The Shop checks the bytes Magic signs, as it checks thirdweb's.
+  - Magic's own switch stays off until a purchase and an offer have gone
+    through with a Magic account.

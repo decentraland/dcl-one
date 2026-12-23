@@ -18,7 +18,7 @@ use common::{
     inputs::{BindingsData, HudPanel, InputIdentifier, SystemActionEvent},
     profile::SerializedProfile,
     rpc::{RpcResultSender, RpcStreamSender},
-    structs::{CurrentRealm, MicState, PermissionUsed},
+    structs::{CurrentRealm, MicState, PermissionUsed, PreviewMode},
 };
 use serde::{Deserialize, Serialize};
 use settings::SettingBridgePlugin;
@@ -39,6 +39,7 @@ impl Plugin for SystemBridgePlugin {
                 post_events,
                 handle_service_urls,
                 handle_satellite_view,
+                handle_realm_kind,
                 handle_exit,
                 world_access::handle_world_access,
             ),
@@ -195,6 +196,9 @@ pub enum SystemApi {
     GetWelcome(RpcResultSender<WelcomeState>),
     AcceptTerms(RpcResultSender<()>),
     GetSatelliteView(RpcResultSender<Option<SatelliteView>>),
+    /// What kind of realm the player is in: Genesis City, a World or a project being developed.
+    /// `None` until a realm has been set.
+    GetRealmKind(RpcResultSender<Option<RealmKind>>),
     /// A satellite map tile as base64-encoded JPEG bytes. The path is relative to the abgen
     /// CDN's `SatelliteMaps/` (`sections/<sx>%2C<sy>/<version>/<level>/<x>%2C<y>.ktx2`);
     /// `image_processing` validates it, fetches the tile and converts it.
@@ -398,6 +402,26 @@ fn handle_satellite_view(mut ev: EventReader<SystemApi>, realm: Res<CurrentRealm
                     .as_ref()
                     .and_then(|map| map.satellite_view.clone()),
             );
+        }
+    }
+}
+
+fn handle_realm_kind(
+    mut ev: EventReader<SystemApi>,
+    realm: Res<CurrentRealm>,
+    preview: Res<PreviewMode>,
+) {
+    for ev in ev.read() {
+        if let SystemApi::GetRealmKind(rpc_result_sender) = ev {
+            // a preview session develops a project, whatever its server's `about` lists
+            let kind = realm.kind().map(|kind| {
+                if preview.is_preview {
+                    RealmKind::Local
+                } else {
+                    kind
+                }
+            });
+            rpc_result_sender.send(kind);
         }
     }
 }
