@@ -602,15 +602,16 @@ async function fetchThumbnails(mapped: Kept[]): Promise<void> {
  *  read within a short wait come later, through onDraftsChanged. */
 export async function builderDrafts(ids: string[], kind: PreviewItemKind): Promise<Draft[]> {
   await loadBuilderCollections(ids)
-  const mapped = loaded.flatMap((c) => c.mapped.filter((m) => m.draft.kind === kind))
+  const ofKind = (): Kept[] => loaded.flatMap((c) => c.mapped.filter((m) => m.draft.kind === kind))
   const started = generation
   let waited = false
-  const all = fetchThumbnails(mapped).then(() => {
+  const all = fetchThumbnails(ofKind()).then(() => {
     if (waited && started === generation) for (const listener of draftsChangedListeners) listener()
   })
   await Promise.race([all, waitMs(THUMBNAIL_WAIT_MS)])
   waited = true
-  return mapped.map(withThumbnail)
+  // a refresh during the wait changed the list; the one read before it is out of date
+  return ofKind().map(withThumbnail)
 }
 
 const draftsChangedListeners: Array<() => void> = []

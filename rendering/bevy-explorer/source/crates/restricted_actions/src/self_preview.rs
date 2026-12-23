@@ -5,7 +5,7 @@
 
 mod builder;
 
-use bevy::prelude::*;
+use bevy::{asset::UntypedAssetLoadFailedEvent, prelude::*};
 use bevy_console::ConsoleCommand;
 use builder::PreviewCollections;
 use collectibles::{
@@ -23,7 +23,10 @@ use serde_json::json;
 use system_bridge::SystemApi;
 use wallet::Wallet;
 
-use crate::explorer_ui::{track_explorer_ui, ExplorerUiState};
+use crate::{
+    explorer_ui::{track_explorer_ui, ExplorerUiState},
+    smart_wearables::SmartWearables,
+};
 
 pub(crate) struct SelfPreviewPlugin;
 
@@ -77,6 +80,12 @@ impl Plugin for SelfPreviewPlugin {
                         .after(track_explorer_ui),
                     // a headless server shows no collectibles, so it registers no draft and signs nothing
                     (
+                        builder::note_failed_reads
+                            .run_if(resource_exists::<Events<UntypedAssetLoadFailedEvent>>)
+                            .before(builder::set_preview_collection),
+                        builder::note_failed_scenes
+                            .run_if(resource_exists::<SmartWearables>)
+                            .before(builder::set_preview_collection),
                         builder::set_preview_collection,
                         builder::drive_grants,
                         builder::answer_thumbnails,

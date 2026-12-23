@@ -14098,11 +14098,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/builderPreview.ts",
-      "sha256": "08ba673bb82e85bd804fe68820c369e6e3211560e2921b53d73f03695fb41453"
+      "sha256": "a57ba46684918377a76c86ca40b4ed50fd9fe33f065545df395ad8205e0f01a8"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/catalog.ts",
-      "sha256": "723d6570c174b8de47164b38e1d8b0b0058845662d1e1922d6a49cfcac027b9e"
+      "sha256": "dcfe5576a1f90f0f1d1451ec88ebbce47a1194a39b90d63583db1a33b2fd5d5b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/chat.ts",
@@ -14130,7 +14130,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/emotes.ts",
-      "sha256": "4a1aa0133b214e3b010341179229072a8399385ba36a91ba1115f85b9917899a"
+      "sha256": "61f93ea6674745c4028642a7fad517395f2074cb42e7b4a36de4d1ef17848e7f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/events.ts",
@@ -14450,7 +14450,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeBuilderPreview.test.ts",
-      "sha256": "34ba5a2819d019fb5fb5e62c5ea9aadd821def6221a7edc22b408b8bc8e32675"
+      "sha256": "569551066715273b7900854338aedde10fb436f0f1f33949f6055b7ea0c16a9c"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",

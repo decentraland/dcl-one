@@ -1528,6 +1528,8 @@ pub fn animate(
 
 struct SpawnedExtras {
     urn: EmoteUrn,
+    /// the glTF they came from: an edited draft keeps its urn and gets another
+    gltf: Option<AssetId<Gltf>>,
     scene: Option<(Entity, InstanceId)>,
     /// the prop is set up and shown: its clip has started
     scene_initialized: bool,
@@ -1549,6 +1551,7 @@ impl SpawnedExtras {
     pub fn new(urn: EmoteUrn) -> Self {
         Self {
             urn,
+            gltf: None,
             scene: None,
             scene_initialized: false,
             audio: None,
@@ -1557,6 +1560,20 @@ impl SpawnedExtras {
             material_wait_logged: false,
         }
     }
+}
+
+/// Takes `avatar`'s extras out when they came from another glTF than `gltf`, so an edited emote
+/// sets up its own prop and sound.
+fn take_stale_extras(
+    extras: &mut HashMap<Entity, SpawnedExtras>,
+    avatar: Entity,
+    gltf: AssetId<Gltf>,
+) -> Option<SpawnedExtras> {
+    let spawned = extras.get_mut(&avatar)?;
+    if *spawned.gltf.get_or_insert(gltf) == gltf {
+        return None;
+    }
+    extras.remove(&avatar)
 }
 
 /// Drop an emote's prop scene and audio emitter.
@@ -1802,7 +1819,10 @@ fn ensure_prop(
     let Ok(Some(props)) = emote.prop_scene(gltfs) else {
         return PropState::None;
     };
-    let Some(spawned) = extras.get_mut(&avatar) else {
+    let spawned = extras
+        .get_mut(&avatar)
+        .filter(|spawned| spawned.scene.is_some());
+    let Some(spawned) = spawned else {
         // a prop takes no part in its avatar's hover glow
         let wrapper = commands
             .spawn((
@@ -1814,9 +1834,12 @@ fn ensure_prop(
             ))
             .id();
         let scene = params.scene_spawner.spawn_as_child(props, wrapper);
-        let mut spawned = SpawnedExtras::new(urn.clone());
+        // the extras of a sound that started first take the prop
+        let spawned = extras
+            .entry(avatar)
+            .or_insert_with(|| SpawnedExtras::new(urn.clone()));
+        spawned.gltf = Some(emote.gltf.id());
         spawned.scene = Some((wrapper, scene));
-        extras.insert(avatar, spawned);
         return PropState::Spawned;
     };
     let Some((_, instance)) = spawned.scene else {
@@ -2253,6 +2276,9 @@ fn play_slot(
 ) -> Result<Played, Hold> {
     let (emote, clip, clip_duration) =
         resolve_playback(scene_clip, playback, bodyshape, emote_loader, gltfs, params)?;
+    if let Some(stale) = take_stale_extras(extras, avatar, emote.gltf.id()) {
+        despawn_extras(commands, &mut params.scene_spawner, stale);
+    }
 
     // extract props and prop anim
     let (prop_fresh, prop_player_and_clip) = match ensure_prop(
@@ -3006,6 +3032,23 @@ mod tests {
         graph::AnimationNodeIndex,
         transition::{advance_transitions, expire_completed_transitions},
     };
+
+    #[test]
+    fn extras_of_another_gltf_are_taken_out() {
+        let avatar = Entity::from_raw(1);
+        let urn = EmoteUrn::new("jump").unwrap();
+        let old: Handle<Gltf> = bevy::asset::weak_handle!("6f0d5a0e-0f0b-4c57-9a55-3b1f3c1d0003");
+        let new: Handle<Gltf> = bevy::asset::weak_handle!("6f0d5a0e-0f0b-4c57-9a55-3b1f3c1d0004");
+        let mut extras = HashMap::from([(avatar, SpawnedExtras::new(urn))]);
+        assert!(
+            take_stale_extras(&mut extras, avatar, old.id()).is_none(),
+            "extras started before their glTF was known take it"
+        );
+        assert!(take_stale_extras(&mut extras, avatar, old.id()).is_none());
+        let stale = take_stale_extras(&mut extras, avatar, new.id()).unwrap();
+        assert_eq!(stale.gltf, Some(old.id()));
+        assert!(extras.is_empty(), "the edited emote sets up its own");
+    }
 
     #[test]
     fn a_urn_whose_clip_changed_plays_the_new_clip_on_its_node() {

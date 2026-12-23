@@ -98,13 +98,14 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   session did not launch with is ignored. Each item is compared with the version last handed over;
   nothing changed sends nothing. A poll holds back an item naming a file hash no collection was
   handed before until a second poll lists it the same way, since a save stores the item before its
-  files; a nudge, sent once the files are stored, applies at once. The engine reads an item applied
-  with new files again on the next two refreshes, for an upload slower than the sightings that
-  applied it, and on the first nudge after it, for an upload slower than those: the first nudge
-  after the first load reads every item again, and a picture or a smart wearable scene that
-  failed then is read again too. A change is handed to the engine as the complete list again. The engine registers an
+  files; a nudge, sent once the files are stored, applies at once. The bridge asks the engine to read an item
+  applied with new files again on the next two refreshes, for an upload slower than the sightings
+  that applied it, and on the first nudge after it, for an upload slower than those; the first
+  nudge after the first load asks this of every item. The engine registers such an unchanged item
+  again only when a read of its files or its smart wearable scene failed, so a healthy draft is not
+  restarted or rebuilt. A change is handed to the engine as the complete list again. The engine registers an
   edited item under a new entity hash, as every registration, so every file gets a new asset path
-  and is read again, and keeps the previous version's files until the next edit, for a build still
+  and is read again, and keeps the previous version's files until the next registration, for a build still
   reading them; a smart wearable whose hash changed restarts, unless the player stopped it, and
   keeps its stored permission answers, which are kept under its scene id without the random part.
   The engine alone decides which drafts it takes out, and names their urns in its answer or its

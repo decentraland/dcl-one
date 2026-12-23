@@ -1,6 +1,9 @@
 use super::*;
 use crate::self_preview::test_ipfs as ipfs;
-use bevy::ecs::system::SystemState;
+use bevy::{
+    asset::{io::AssetReaderError, AssetLoadError, AssetPath},
+    ecs::system::SystemState,
+};
 use system_bridge::SelfPreviewOptions;
 
 const API: &str = "https://builder-api.example.test";
@@ -499,9 +502,11 @@ fn app(collection: Registered) -> App {
         .init_resource::<EventSenders>()
         .init_resource::<PreviewCollections>()
         .init_resource::<Told>()
+        .add_event::<UntypedAssetLoadFailedEvent>()
         .add_systems(
             Update,
             (
+                note_failed_reads,
                 set_preview_collection,
                 drive_grants,
                 |mut events: EventReader<CollectibleReplaced<Wearable>>, mut told: ResMut<Told>| {
@@ -856,6 +861,7 @@ fn diagnostics_hold_no_grant() {
         print: 0,
         hash: item_hash(id),
         retired: None,
+        failed: false,
     })
     .into();
     registered.updates = 2;
@@ -1164,4 +1170,48 @@ fn a_repeat_reads_again_only_the_items_it_names() {
     let mut drafts = system.get_mut(&mut world);
     apply_items(&mut entry, API, &mut drafts, |i| i.id == ITEM, &[]);
     assert_eq!(told(&world), before + 1);
+}
+
+#[test]
+fn a_repeat_registers_an_unchanged_draft_again_only_after_a_read_of_it_failed() {
+    let mut app = app(entry(
+        granted(),
+        CollectionState::Registered,
+        Some(grant(600)),
+    ));
+    let hash = |app: &mut App| state(app).collections[0].registered[0].hash().to_owned();
+    let repeat = |app: &mut App| {
+        let (sender, _) = RpcResultSender::channel();
+        let mut again = collection(vec![item()]);
+        again.reread = Some(vec![ITEM.to_owned()]);
+        app.world_mut()
+            .send_event(SystemApi::SetPreviewCollection(again, sender));
+        app.update();
+    };
+    app.update();
+    app.world_mut().resource_mut::<Told>().0.clear();
+    let first = hash(&mut app);
+    repeat(&mut app);
+    assert_eq!(
+        hash(&mut app),
+        first,
+        "a running smart wearable keeps its scene"
+    );
+    assert!(
+        app.world().resource::<Told>().0.is_empty(),
+        "nothing restarts"
+    );
+
+    let path = format!("$ipfs/$content_file/{first}/model.glb");
+    app.world_mut().send_event(UntypedAssetLoadFailedEvent {
+        id: AssetId::<Mesh>::default().untyped(),
+        path: AssetPath::from(path.clone()),
+        error: AssetLoadError::AssetReaderError(AssetReaderError::NotFound(path.into())),
+    });
+    repeat(&mut app);
+    assert_ne!(hash(&mut app), first);
+    assert_eq!(
+        app.world().resource::<Told>().0,
+        [builder_preview_urn(ITEM)]
+    );
 }

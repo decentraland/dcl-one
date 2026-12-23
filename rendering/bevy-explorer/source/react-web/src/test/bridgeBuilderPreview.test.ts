@@ -578,6 +578,7 @@ describe('refreshing a collection', () => {
     const page = ctxFor((ctx) => {
       modules.selfPreview.registerSelfPreview(ctx)
       modules.catalog.registerCatalog(ctx)
+      modules.emotes.registerEmotes(ctx)
     })
     await page.ask('hello')
     const updates = () => page.sent.filter((m) => m.kind === 'selfPreviewUpdate')
@@ -875,6 +876,50 @@ describe('refreshing a collection', () => {
     expect(registered.at(-2)?.collectionId).toBe(C2)
     expect(look.unequipped.flat()).toEqual([])
     expect((await modules.builder.builderDrafts([C1, C2], 'wearable')).map((d) => d.urn)).toEqual([URN_A])
+  })
+
+  /** Pictures that never arrive, so every list waits on the clock. */
+  const picturesHang = () => {
+    api.BevyApi.getPreviewThumbnail = async () => await new Promise<string>(() => {})
+  }
+  /** Ends the waits in `order` (indexes into the waits so far), each settling before the next. */
+  const endWaits = async (...order: number[]) => {
+    const waits = clock.waits.splice(0)
+    for (const at of order) {
+      waits[at]()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  }
+
+  it('answers a Backpack query with the list a refresh made while an older answer waited', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat'), wearable(ITEM_B, 'Shirt')])
+    picturesHang()
+    const query = s.page.ask('catalogQuery', { catalog: 'wearables', page: 0, pageSize: 10, requestId: 7 })
+    await vi.waitFor(() => expect(clock.waits).toHaveLength(1))
+    s.answer(listing(wearable(ITEM_A, 'Cap')))
+    await s.poll()
+    await vi.waitFor(() => expect(clock.waits).toHaveLength(2))
+    await endWaits(1, 0)
+    await query
+    await vi.waitFor(() => expect(s.page.sent.filter((m) => m.kind === 'catalogPage').length).toBeGreaterThan(0))
+    const last = s.page.sent.filter((m) => m.kind === 'catalogPage').at(-1)
+    expect(last).toMatchObject({ requestId: 7, items: [expect.objectContaining({ urn: URN_A, name: 'Cap' })] })
+    expect(last?.kind === 'catalogPage' ? last.items.map((w) => w.urn) : null).toEqual([URN_A])
+  })
+
+  it('sends the newest emote list when an older one finishes last', async () => {
+    const s = await session([emote(ITEM_E)])
+    picturesHang()
+    const list = s.page.ask('getEmotes')
+    await vi.waitFor(() => expect(clock.waits).toHaveLength(1))
+    s.answer(listing({ ...emote(ITEM_E), name: 'Bow Draft' }))
+    await s.poll()
+    await vi.waitFor(() => expect(clock.waits).toHaveLength(2))
+    await endWaits(1, 0)
+    await list
+    const lists = s.page.sent.filter((m) => m.kind === 'emotes')
+    const last = lists.at(-1)
+    expect(last?.kind === 'emotes' ? last.emotes.at(-1)?.name : null).toBe('Bow Draft')
   })
 
   it('never refreshes before the first load ends', async () => {

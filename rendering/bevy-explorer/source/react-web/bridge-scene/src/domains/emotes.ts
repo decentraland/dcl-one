@@ -161,8 +161,14 @@ export function registerEmotes(ctx: Ctx): void {
   })
 
   let asked = false
+  // a resend can finish before an older list; only the newest is sent
+  let lists = 0
   const sendEmotes = async (): Promise<void> => {
     asked = true
+    const run = ++lists
+    const send = (emotes: Emote[]): void => {
+      if (run === lists) ctx.send({ kind: 'emotes', emotes })
+    }
     const player = getPlayer()
     const base = await catalystBase()
 
@@ -190,7 +196,7 @@ export function registerEmotes(ctx: Ctx): void {
       previewUrns = await previewEmoteUrns()
       builderCollections = await previewBuilderCollections()
     } catch (e) {
-      ctx.send({ kind: 'emotes', emotes: baseEmotes })
+      send(baseEmotes)
       throw e
     }
     if (previewUrns != null || builderCollections != null) {
@@ -207,7 +213,7 @@ export function registerEmotes(ctx: Ctx): void {
         if (def == null) return []
         return [{ urn, name: def.name ?? baseEmoteName(urn), rarity: def.rarity ?? 'base', thumbnail: thumbnailUrl(base, urn), slot: slotByItem.get(urn) }]
       })
-      ctx.send({ kind: 'emotes', emotes: [...baseEmotes, ...drafts, ...previewed] })
+      send([...baseEmotes, ...drafts, ...previewed])
       if (failed.size > 0) throw new Error(`no answer for ${failed.size} preview emotes`)
       return
     }
@@ -234,7 +240,7 @@ export function registerEmotes(ctx: Ctx): void {
       seen.add(k)
       return true
     })
-    ctx.send({ kind: 'emotes', emotes })
+    send(emotes)
   }
   ctx.on('getEmotes', sendEmotes)
   // a list already sent is sent again with late draft pictures

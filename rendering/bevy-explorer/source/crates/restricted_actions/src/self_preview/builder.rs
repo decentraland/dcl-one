@@ -3,9 +3,10 @@
 //! grant with the session's identity, and registers each item as an off-chain `builder-preview`
 //! collectible whose files are read under a private prefix. No scene sees the grant.
 
+use crate::{portables::PortableScenesView, smart_wearables::SmartWearables};
 use alloy_core::primitives::Address;
 use bevy::{
-    asset::AsyncReadExt,
+    asset::{AsyncReadExt, UntypedAssetLoadFailedEvent},
     ecs::system::SystemParam,
     prelude::*,
     tasks::{IoTaskPool, Task},
@@ -33,8 +34,8 @@ use ipfs::{
 };
 use serde_json::{json, Value};
 use system_bridge::{
-    PreviewCollection, PreviewCollectionResult, PreviewFailureReason, PreviewItem, PreviewItemKind,
-    SelfPreviewEvent, SelfPreviewEventKind, SystemApi,
+    PortableState, PreviewCollection, PreviewCollectionResult, PreviewFailureReason, PreviewItem,
+    PreviewItemKind, SelfPreviewEvent, SelfPreviewEventKind, SystemApi,
 };
 use wallet::{
     preview_grant::{self, GrantError},
@@ -129,6 +130,9 @@ pub(super) struct Held {
     /// The hash of the registration before, kept until the next one: a build of it may still be
     /// reading its files, and dropping them under it would record a failure for the urn.
     retired: Option<String>,
+    /// Whether a read of this registration's files, or its smart wearable scene, failed; only
+    /// such an unchanged item is registered again on a repeat.
+    failed: bool,
 }
 
 impl Held {
@@ -467,8 +471,8 @@ impl Drafts<'_> {
 
 /// Makes the registered drafts `entry`'s kept items, read under its base: one the list no longer
 /// holds, or that no longer registers, is dropped, and one that changed is registered under a new
-/// hash. Whoever shows a changed one is told; so is whoever shows a kept one `reread` names, since
-/// an earlier read of its files may have failed. An item `elsewhere` holds stays registered.
+/// hash. Whoever shows a changed one is told; so is whoever shows a kept one `reread` names. An
+/// item `elsewhere` holds stays registered.
 /// Returns the urns taken out.
 fn apply_items(
     entry: &mut Registered,
@@ -522,6 +526,7 @@ fn apply_items(
                     print,
                     hash,
                     retired,
+                    failed: false,
                 });
             }
             Err(e) => {
@@ -830,6 +835,45 @@ impl PreviewCollections {
     }
 }
 
+/// Marks the drafts whose files failed to load; their path names the registration's hash.
+pub(super) fn note_failed_reads(
+    mut failed: EventReader<UntypedAssetLoadFailedEvent>,
+    mut state: ResMut<PreviewCollections>,
+) {
+    for event in failed.read() {
+        let path = event.path.to_string();
+        mark_failed(&mut state, |held| path.contains(&held.hash));
+    }
+}
+
+/// Marks the drafts whose smart wearable scene failed.
+pub(super) fn note_failed_scenes(
+    smart_wearables: Res<SmartWearables>,
+    view: PortableScenesView,
+    mut state: ResMut<PreviewCollections>,
+) {
+    mark_failed(&mut state, |held| {
+        held.kind == PreviewItemKind::Wearable
+            && smart_wearables
+                .model
+                .state_of(&builder_preview_urn(&held.id), |id| view.scene_state(id))
+                .is_some_and(|(state, _)| matches!(state, PortableState::Failed))
+    });
+}
+
+fn mark_failed(state: &mut PreviewCollections, failed: impl Fn(&Held) -> bool) {
+    for held in state
+        .collections
+        .iter_mut()
+        .flat_map(|entry| entry.registered.iter_mut())
+        .filter(|held| !held.failed)
+    {
+        if failed(held) {
+            held.failed = true;
+        }
+    }
+}
+
 pub(super) fn set_preview_collection(
     mut events: EventReader<SystemApi>,
     preview: Res<SelfPreview>,
@@ -894,13 +938,20 @@ pub(super) fn set_preview_collection(
         let entry = &mut state.collections[at];
         entry.items = items;
         if entry.live() {
-            // a repeat while the grant holds: no pre-check and no signature
+            // a repeat while the grant holds: no pre-check and no signature. Registering a healthy
+            // draft again would restart its smart wearable and rebuild whoever wears it
             let reread = collection.reread.as_deref().unwrap_or_default();
+            let failed: Vec<String> = entry
+                .registered
+                .iter()
+                .filter(|held| held.failed)
+                .map(|held| held.id.clone())
+                .collect();
             let dropped = apply_items(
                 entry,
                 &builder_api(),
                 &mut drafts,
-                |item| reread.contains(&item.id),
+                |item| reread.contains(&item.id) && failed.contains(&item.id),
                 &elsewhere,
             );
             sender.send(Ok(entry.registered_answer(dropped)));
