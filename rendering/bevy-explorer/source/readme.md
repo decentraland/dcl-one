@@ -380,10 +380,14 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `/drag_at <x1> <y1> <x2> <y2> [--button ...] [--normalized] [--frames N]` (press, move over `N`
   frames, release, which is always played; both positions inside the window; replies JSON `from`,
   `to`, `normalized`, `frames`, `button`, `screen`; it holds the mouse until it has replied, so
-  the other mouse commands fail meanwhile with `{"refused", "cause": {"holder": "drag_at"}}`; over
+  the other mouse commands fail meanwhile with `{"refused", "cause": {"holder": "drag_at"}}`, and
+  it is refused in turn while a `/click_at`, `/hud_click` or `/hud_fill` runs on the web, or a
+  `/hud_click` or `/hud_fill` has not replied natively, the cause naming that holder; over
   the world it is also the left-drag camera's gesture, `docs/guidelines/running.md`). Natively these and the HUD commands go through
   CEF and the window's own input, always real. On the web the page needs a DevTools client to make
-  them real (below); without one they fall back to DOM events and say `"input": "synthetic"`.
+  them real (below); without one they fall back to DOM events and say `"input": "synthetic"`: the
+  world still gets a `synthetic` drag's press, path and motion, but the browser grants it no
+  pointer lock.
 - Portables and smart wearables: `/portables`, `/stop_portable <hash>`, `/smart_wearables`,
   `/smart_wearable run|kill|restart <urn>` and the `, smart wearable` mark in `/live_scenes`
   ([Smart wearables and portables](#smart-wearables-and-portables)); a portable experience's map

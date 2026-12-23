@@ -138,7 +138,8 @@ A refusal fails the command (the web call rejects, the loopback answers `ok: fal
   `/hover_entity --clear`; an `up` with nothing held fails with `no press is held`;
 - natively, a `/drag_at` holds the mouse until it has replied: `{"refused", "cause": {"holder":
   "drag_at"}}`. `/drag_at` is refused in turn while a pointer command runs or holds a press. On
-  the web neither refuses the other (`running.md`, "Test commands");
+  the web neither refuses the other (`running.md`, "Test commands", which also lists the mouse
+  commands that refuse one another);
 - `--frames` over 1800, an unknown `--event` or `--button`, a button with no binding, or a
   button bound to a gamepad input;
 - neither an entity nor `--clear`, or an id that does not parse.

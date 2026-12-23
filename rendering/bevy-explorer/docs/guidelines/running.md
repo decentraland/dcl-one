@@ -854,18 +854,36 @@ The HUD and input:
   releases where the last delivered move left the pointer, and the command fails with the first
   error. The drag holds the mouse until it has replied: meanwhile `/drag_at`, `/click_at`,
   `/hud_click` and `/hud_fill` fail with `{"refused": "a drag is in progress (drag_at); retry
-  when it completes", "cause": {"holder": "drag_at"}}`; `/press_key` is never refused. Natively
+  when it completes", "cause": {"holder": "drag_at"}}`; `/press_key` is never refused. On the web
+  `/click_at`, `/hud_click` and `/hud_fill` hold the mouse the same way while they run (with a
+  test runner each waits for the runner's answers, and a fill holds it from its click to its
+  text): each of the four is refused until the holder has sent its last input, the refusal naming
+  it, as in `{"refused": "a fill is in progress (hud_fill); retry when it completes", "cause":
+  {"holder": "hud_fill"}}`. Natively
   the gate takes in the pointer commands too: `/hover_entity` and `/click_entity` are refused the
   same way during a drag, and `/drag_at` is refused, naming `hover_entity`, `click_entity` or
-  `click_entity --event down` as the holder, while one of them runs or holds a press. On the web
+  `click_entity --event down` as the holder, while one of them runs or holds a press. Natively
+  `/drag_at` is also refused while a `/hud_click` or `/hud_fill` has not replied, until the frame
+  after its reply (`{"refused": "a HUD command holds the mouse (hud_fill); retry when it has
+  replied", "cause": {"holder": "hud_fill"}}`), since that command clicks once the page has said
+  where its control is; `/click_at`, `/hud_click` and `/hud_fill` do not refuse one another
+  natively. On the web
   the page runs the drag and the engine the pointer commands, and neither refuses the other. It
   replies once the release has been played, JSON: `from` and `to` (`x`, `y` in pixels), `normalized`
   (`from`, `to`), `frames`, `button`, `screen` and, on the web, `input`. Without a DevTools
-  client the web's `synthetic` drag is the pointer and mouse events alone: the press moves no
-  focus and no `click` follows a release on the pressed element. A drag that starts over
-  the world is the left-drag camera's gesture too: with that setting on it turns the camera, as a
+  client the web's `synthetic` drag is the pointer and mouse events alone. Each carries what the
+  engine's window library reads from a real one: its offset on the element it lands on and, for
+  a move, its distance (`movementX`, `movementY`) and a coalesced copy of itself. So the world
+  gets the press where it was aimed, the cursor's path and the motion, and an entity's `PetDrag`
+  follows a `synthetic` drag too; a `synthetic` `/click_at` has the same offset. The press moves
+  no focus, no `click` follows a release on the pressed element, and the page gets no user
+  activation, so the browser refuses a `synthetic` press the pointer lock. A drag that starts over
+  the world is the left-drag camera's gesture too: with that setting on it starts the pan, as a
   person's drag does, unless the pan refuses the press (`/left_drag_state` reads the setting, the
-  phase and the last refusal); the reply does not say whether the camera turned.
+  phase and the last refusal or interruption); the reply does not say whether the camera turned.
+  On the web the pan lasts only while the browser grants the pointer lock it asks for: once the
+  browser refuses or drops the lock the pan ends, a few frames in, and `/left_drag_state` gives
+  `browser lock dropped, or refused for a mouse or key press`.
 - `/hover_entity <entity> [--bounds] [--frames N] [--timeout-frames N]`, `/hover_entity --clear`
   and `/click_entity <entity> [--bounds] [--button <action>] [--event click|down|up]
   [--timeout-frames N]`: hover or click a scene entity of the active scene by id through the

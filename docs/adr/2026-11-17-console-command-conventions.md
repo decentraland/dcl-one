@@ -43,7 +43,9 @@ does not have yet (durations, entity ids) is added here with its first command.
    (`reply::refusal`), the cause naming the holder. A single `/screenshot` and a
    `/screenshot --count` sequence share one capture gate. A `/drag_at` holds the mouse from its
    press to its reply, and the other mouse commands are refused meanwhile with the holder
-   `drag_at`. Frames a command produces in bulk are returned as paths, never inline: files
+   `drag_at`. It is refused in turn while another mouse command still owes input: on the web
+   `/click_at`, `/hud_click` and `/hud_fill` hold the mouse while they run, and natively a
+   `/hud_click` or `/hud_fill` does until it has replied; the cause names that holder. Frames a command produces in bulk are returned as paths, never inline: files
    natively, and on the web, which cannot write the host's disk, a memory store read one frame
    at a time.
 4. **Waiting.** A command asked to wait for its effect (`--wait`) waits inside the engine, bounded

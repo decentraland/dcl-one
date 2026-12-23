@@ -478,19 +478,37 @@ function requestTrustedInput(request: TrustedInputRequest): Promise<void> {
 
 // --- the web's input: trusted from a test runner, else DOM events as close to a user's as a page can make them ---
 
-// The command holding the mouse: a /drag_at, from before its press until its release has been
-// sent. Page commands run concurrently, so a click sent meanwhile would release the drag's button
-// where it clicked and leave the later moves without one.
-let mouseHolder: string | null = null
+// The command holding the mouse, from before its first input until its last has been sent: a
+// /drag_at, a /click_at, a /hud_click or a /hud_fill. Page commands run concurrently, and with a
+// test runner each waits for the runner's answers: a click sent during a drag would release the
+// drag's button where it clicked, and a drag's press sent between a fill's click and its text
+// would take the focus the text needs.
+type MouseHolder = 'drag_at' | 'click_at' | 'hud_click' | 'hud_fill'
+let mouseHolder: MouseHolder | null = null
 
-/** Throws the refusal a mouse command gets while a drag holds the mouse: gates, not queues
- *  (docs/adr/2026-11-17-console-command-conventions.md, rule 3). Worded as the engine words it
- *  natively (`console::reply::refusal`, and `InputScript::drag_refusal` in src/automation.rs). */
-function refuseWhileMouseHeld(): void {
-  if (mouseHolder == null) return
-  throw new Error(
-    JSON.stringify({ refused: `a drag is in progress (${mouseHolder}); retry when it completes`, cause: { holder: mouseHolder } })
-  )
+// What each holder is doing with the mouse, as its refusal names it.
+const MOUSE_WORK: Record<MouseHolder, string> = { drag_at: 'a drag', click_at: 'a click', hud_click: 'a click', hud_fill: 'a fill' }
+
+/** Runs a mouse command while it holds the mouse, and frees the mouse when it ends, however it
+ *  ends. Refused while another holds it, naming that holder: gates, not queues
+ *  (docs/adr/2026-11-17-console-command-conventions.md, rule 3). A drag's refusal is worded as the
+ *  engine words it natively (`console::reply::refusal`, and `InputScript::drag_refusal` in
+ *  src/automation.rs). */
+async function holdingMouse<T>(holder: MouseHolder, work: () => Promise<T>): Promise<T> {
+  if (mouseHolder != null) {
+    throw new Error(
+      JSON.stringify({
+        refused: `${MOUSE_WORK[mouseHolder]} is in progress (${mouseHolder}); retry when it completes`,
+        cause: { holder: mouseHolder }
+      })
+    )
+  }
+  mouseHolder = holder
+  try {
+    return await work()
+  } finally {
+    mouseHolder = null
+  }
 }
 
 function clickable(selector: Selector): { el: Element; control: Control } {
@@ -512,25 +530,40 @@ const MOUSE_BUTTONS: Record<MouseButtonName, { button: number; buttons: number }
   middle: { button: 1, buttons: 4 }
 }
 
+type Point = { x: number; y: number }
+
+// Gives a page-made event the `offsetX` and `offsetY` a real one has at `at`: the distance from
+// the padding edge of what it lands on. The engine's window library (winit) reads the cursor's
+// position on its canvas from them, and a page-made event's own are not a real one's: once it is
+// dispatched, Chrome on a display with a pixel ratio of 2 reports half the position, and an event
+// that is never dispatched (a move's coalesced copy) has no target to measure from.
+function placed<E extends MouseEvent>(event: E, target: Element, at: Point): E {
+  const box = target.getBoundingClientRect()
+  Object.defineProperty(event, 'offsetX', { value: at.x - box.left - target.clientLeft })
+  Object.defineProperty(event, 'offsetY', { value: at.y - box.top - target.clientTop })
+  return event
+}
+
 // What ends the click depends on the button: `click` for left, `auxclick` for middle, `contextmenu` for right.
 function dispatchClick(target: Element, x: number, y: number, which: MouseButtonName = 'left'): void {
   const { button, buttons } = MOUSE_BUTTONS[which]
   const mouse = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: 0 }
   const pointer = { ...mouse, pointerId: 1, pointerType: 'mouse', isPrimary: true }
   const Pointer = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent
-  target.dispatchEvent(new Pointer('pointerover', pointer))
-  target.dispatchEvent(new Pointer('pointerenter', { ...pointer, bubbles: false }))
-  target.dispatchEvent(new MouseEvent('mouseover', mouse))
-  target.dispatchEvent(new MouseEvent('mouseenter', { ...mouse, bubbles: false }))
-  target.dispatchEvent(new Pointer('pointermove', pointer))
-  target.dispatchEvent(new MouseEvent('mousemove', mouse))
-  target.dispatchEvent(new Pointer('pointerdown', { ...pointer, button, buttons }))
-  target.dispatchEvent(new MouseEvent('mousedown', { ...mouse, button, buttons }))
+  const send = (event: MouseEvent): boolean => target.dispatchEvent(placed(event, target, { x, y }))
+  send(new Pointer('pointerover', pointer))
+  send(new Pointer('pointerenter', { ...pointer, bubbles: false }))
+  send(new MouseEvent('mouseover', mouse))
+  send(new MouseEvent('mouseenter', { ...mouse, bubbles: false }))
+  send(new Pointer('pointermove', pointer))
+  send(new MouseEvent('mousemove', mouse))
+  send(new Pointer('pointerdown', { ...pointer, button, buttons }))
+  send(new MouseEvent('mousedown', { ...mouse, button, buttons }))
   // a real mousedown focuses what it lands on; a dispatched one does not
   const focusable = target.closest('button, a[href], input, select, textarea, summary, [tabindex], [contenteditable="true"]')
   if (focusable instanceof HTMLElement) focusable.focus()
-  target.dispatchEvent(new Pointer('pointerup', { ...pointer, button }))
-  target.dispatchEvent(new MouseEvent('mouseup', { ...mouse, button }))
+  send(new Pointer('pointerup', { ...pointer, button }))
+  send(new MouseEvent('mouseup', { ...mouse, button }))
   const up = { ...mouse, button, detail: 1 }
   const click = new MouseEvent(which === 'left' ? 'click' : which === 'middle' ? 'auxclick' : 'contextmenu', up)
   // `pressedWith` treats a nonzero-detail click with null sourceCapabilities as assistive technology.
@@ -541,19 +574,20 @@ function dispatchClick(target: Element, x: number, y: number, which: MouseButton
   if (which === 'left' && Capabilities != null) {
     Object.defineProperty(click, 'sourceCapabilities', { value: new Capabilities({ firesTouchEvents: false }) })
   }
-  target.dispatchEvent(click)
+  send(click)
 }
 
-export async function clickControl(selector: Selector): Promise<Control & { input: InputKind }> {
-  refuseWhileMouseHeld()
-  const { el, control } = clickable(selector)
-  const { x, y } = centreOf(control)
-  if (trustedInputAvailable()) {
-    await requestTrustedInput({ op: 'click', x, y, button: 'left' })
-    return { ...control, input: 'trusted' }
-  }
-  dispatchClick(el, x, y)
-  return { ...control, input: 'synthetic' }
+export function clickControl(selector: Selector): Promise<Control & { input: InputKind }> {
+  return holdingMouse('hud_click', async () => {
+    const { el, control } = clickable(selector)
+    const { x, y } = centreOf(control)
+    if (trustedInputAvailable()) {
+      await requestTrustedInput({ op: 'click', x, y, button: 'left' })
+      return { ...control, input: 'trusted' as const }
+    }
+    dispatchClick(el, x, y)
+    return { ...control, input: 'synthetic' as const }
+  })
 }
 
 // The input types that take typed text.
@@ -586,38 +620,40 @@ function selectContents(el: Element): void {
   selection?.addRange(range)
 }
 
-export async function fillControl(selector: Selector, text: string): Promise<Control & { input: InputKind }> {
-  refuseWhileMouseHeld()
-  const { el, control } = clickable(selector)
-  // before the click, which would toggle a checkbox it then refuses to fill
-  const problem = fillProblem(el)
-  if (problem) throw new Error(problem)
-  const { x, y } = centreOf(control)
-  if (trustedInputAvailable()) {
-    await requestTrustedInput({ op: 'click', x, y, button: 'left' })
-    // the click focuses the field, unless the page moved focus off it again
-    if (el instanceof HTMLElement && !el.contains(document.activeElement)) el.focus()
-    selectContents(el)
-    if (text === '') await pressKey('Delete')
-    else await requestTrustedInput({ op: 'insertText', text })
-    // what the field holds, as the page may have changed what was typed
-    const value = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : (el.textContent ?? '')
-    return { ...control, value, input: 'trusted' }
-  }
-  dispatchClick(el, x, y)
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-    // through the prototype's setter, so React's value tracking sees a change
-    const proto = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
-    const setValue = Object.getOwnPropertyDescriptor(proto, 'value')?.set
-    if (setValue) setValue.call(el, text)
-    else el.value = text
-  } else {
-    el.textContent = text
-  }
-  const Input = typeof InputEvent === 'function' ? InputEvent : Event
-  el.dispatchEvent(new Input('input', { bubbles: true, composed: true, data: text, inputType: 'insertText' } as InputEventInit))
-  el.dispatchEvent(new Event('change', { bubbles: true }))
-  return { ...control, value: text, input: 'synthetic' }
+// It holds the mouse to its last input: the text goes where the click put the focus.
+export function fillControl(selector: Selector, text: string): Promise<Control & { input: InputKind }> {
+  return holdingMouse('hud_fill', async () => {
+    const { el, control } = clickable(selector)
+    // before the click, which would toggle a checkbox it then refuses to fill
+    const problem = fillProblem(el)
+    if (problem) throw new Error(problem)
+    const { x, y } = centreOf(control)
+    if (trustedInputAvailable()) {
+      await requestTrustedInput({ op: 'click', x, y, button: 'left' })
+      // the click focuses the field, unless the page moved focus off it again
+      if (el instanceof HTMLElement && !el.contains(document.activeElement)) el.focus()
+      selectContents(el)
+      if (text === '') await pressKey('Delete')
+      else await requestTrustedInput({ op: 'insertText', text })
+      // what the field holds, as the page may have changed what was typed
+      const value = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : (el.textContent ?? '')
+      return { ...control, value, input: 'trusted' as const }
+    }
+    dispatchClick(el, x, y)
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      // through the prototype's setter, so React's value tracking sees a change
+      const proto = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
+      const setValue = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+      if (setValue) setValue.call(el, text)
+      else el.value = text
+    } else {
+      el.textContent = text
+    }
+    const Input = typeof InputEvent === 'function' ? InputEvent : Event
+    el.dispatchEvent(new Input('input', { bubbles: true, composed: true, data: text, inputType: 'insertText' } as InputEventInit))
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+    return { ...control, value: text, input: 'synthetic' as const }
+  })
 }
 
 /** What a key is to the browser: the DOM `key`, the Windows virtual key code a trusted key event
@@ -697,20 +733,19 @@ export async function pressKey(code: string, state?: 'down' | 'up'): Promise<Inp
   return 'synthetic'
 }
 
-export async function clickAt(x: number, y: number, button: MouseButtonName = 'left'): Promise<InputKind> {
-  refuseWhileMouseHeld()
-  // a trusted click lands on whatever is there, as a user's does (the world's canvas, say): no check
-  if (trustedInputAvailable()) {
-    await requestTrustedInput({ op: 'click', x, y, button })
-    return 'trusted'
-  }
-  const target = document.elementFromPoint(x, y)
-  if (target == null) throw new Error(`nothing at (${x}, ${y})`)
-  dispatchClick(target, x, y, button)
-  return 'synthetic'
+export function clickAt(x: number, y: number, button: MouseButtonName = 'left'): Promise<InputKind> {
+  return holdingMouse('click_at', async () => {
+    // a trusted click lands on whatever is there, as a user's does (the world's canvas, say): no check
+    if (trustedInputAvailable()) {
+      await requestTrustedInput({ op: 'click', x, y, button })
+      return 'trusted'
+    }
+    const target = document.elementFromPoint(x, y)
+    if (target == null) throw new Error(`nothing at (${x}, ${y})`)
+    dispatchClick(target, x, y, button)
+    return 'synthetic'
+  })
 }
-
-type Point = { x: number; y: number }
 
 /** How long a drag waits for the page's next animation frame. A hidden tab draws none, and the
  *  drag must still release and reply. */
@@ -739,62 +774,71 @@ function nextFrame(): Promise<boolean> {
 // One mouse event of a drag, dispatched on what is under the point: the pointer and mouse events
 // only. Unlike `dispatchClick`, the press moves no focus, and a release on the element that took
 // the press sends no `click`.
-function dispatchMouse(type: 'down' | 'move' | 'up', at: Point, which: MouseButtonName): void {
+//
+// A move also carries what the engine's window library reads from a pointer move on the web
+// (winit's `pointer_move_event` and `MouseDelta`): how far it came from `from` as `movementX` and
+// `movementY`, in whole pixels as the DOM holds them, and one coalesced event, a copy of itself.
+// Where the browser has `getCoalescedEvents()` that library takes a move's positions and
+// distances from that list alone, and a constructed event's list is empty unless it is given one:
+// without both, the canvas sees the cursor jump at the release and the world no motion at all.
+function dispatchMouse(type: 'down' | 'move' | 'up', at: Point, which: MouseButtonName, from: Point = at): void {
   const target = document.elementFromPoint(at.x, at.y)
   if (target == null) throw new Error(`nothing at (${at.x}, ${at.y})`)
   const { button, buttons } = MOUSE_BUTTONS[which]
   const held = type === 'up' ? 0 : buttons
-  const mouse = { bubbles: true, cancelable: true, composed: true, clientX: at.x, clientY: at.y, button: type === 'move' ? 0 : button, buttons: held }
+  const moved = type === 'move' ? { movementX: Math.round(at.x) - Math.round(from.x), movementY: Math.round(at.y) - Math.round(from.y) } : {}
+  const mouse = { bubbles: true, cancelable: true, composed: true, clientX: at.x, clientY: at.y, button: type === 'move' ? 0 : button, buttons: held, ...moved }
   // a pointer move changes no button: its `button` is -1
-  const pointer = { ...mouse, button: type === 'move' ? -1 : button, pointerId: 1, pointerType: 'mouse', isPrimary: true }
+  const pointer: PointerEventInit = { ...mouse, button: type === 'move' ? -1 : button, pointerId: 1, pointerType: 'mouse', isPrimary: true }
   const Pointer = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent
-  target.dispatchEvent(new Pointer(`pointer${type}`, pointer))
-  target.dispatchEvent(new MouseEvent(`mouse${type}`, mouse))
+  if (type === 'move' && typeof PointerEvent === 'function') {
+    pointer.coalescedEvents = [placed(new PointerEvent('pointermove', pointer), target, at)]
+  }
+  target.dispatchEvent(placed(new Pointer(`pointer${type}`, pointer), target, at))
+  target.dispatchEvent(placed(new MouseEvent(`mouse${type}`, mouse), target, at))
 }
 
 /**
  * Press at `from`, move to `to` over `frames` animation frames, one move a frame, and release.
- * It holds the mouse meanwhile: `/drag_at`, `/click_at`, `/hud_click` and `/hud_fill` are refused
- * until the release has been sent. The release is always sent once the press has been asked for,
- * where the last delivered move left the pointer, also when a move fails or the page stops
- * drawing frames (a hidden tab). The command then fails with the first error, whatever the
- * release answers.
+ * It holds the mouse meanwhile, as `/click_at`, `/hud_click` and `/hud_fill` do while they run:
+ * each of the four is refused until the one holding it has sent its last input. The release is
+ * always sent once the press has been asked for, where the last delivered move left the pointer,
+ * also when a move fails or the page stops drawing frames (a hidden tab). The command then fails
+ * with the first error, whatever the release answers.
  */
-export async function dragAt(from: Point, to: Point, frames: number, button: MouseButtonName = 'left'): Promise<InputKind> {
-  refuseWhileMouseHeld()
-  mouseHolder = 'drag_at'
-  const trusted = trustedInputAvailable()
-  const send = async (type: 'down' | 'move' | 'up', at: Point): Promise<void> =>
-    trusted ? requestTrustedInput({ op: 'mouse', type, x: at.x, y: at.y, button }) : dispatchMouse(type, at, button)
-  let at = from
-  let failure: { error: unknown } | null = null
-  try {
-    await send('down', from)
-    for (let frame = 1; frame <= frames; frame++) {
-      if (!(await nextFrame())) {
-        throw new Error(
-          `the page drew no frame within ${DRAG_FRAME_TIMEOUT_MS} ms (a hidden tab draws none): released after ${frame - 1} of ${frames} moves`
-        )
+export function dragAt(from: Point, to: Point, frames: number, button: MouseButtonName = 'left'): Promise<InputKind> {
+  return holdingMouse('drag_at', async () => {
+    const trusted = trustedInputAvailable()
+    const send = async (type: 'down' | 'move' | 'up', at: Point, last: Point): Promise<void> =>
+      trusted ? requestTrustedInput({ op: 'mouse', type, x: at.x, y: at.y, button }) : dispatchMouse(type, at, button, last)
+    let at = from
+    let failure: { error: unknown } | null = null
+    try {
+      await send('down', from, from)
+      for (let frame = 1; frame <= frames; frame++) {
+        if (!(await nextFrame())) {
+          throw new Error(
+            `the page drew no frame within ${DRAG_FRAME_TIMEOUT_MS} ms (a hidden tab draws none): released after ${frame - 1} of ${frames} moves`
+          )
+        }
+        const t = frame / frames
+        const next = { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t }
+        await send('move', next, at)
+        at = next
       }
-      const t = frame / frames
-      const next = { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t }
-      await send('move', next)
-      at = next
+      // the release in a frame of its own, when one comes
+      await nextFrame()
+    } catch (error) {
+      failure = { error }
     }
-    // the release in a frame of its own, when one comes
-    await nextFrame()
-  } catch (error) {
-    failure = { error }
-  }
-  try {
-    await send('up', at)
-  } catch (error) {
-    failure ??= { error }
-  } finally {
-    mouseHolder = null
-  }
-  if (failure != null) throw failure.error
-  return trusted ? 'trusted' : 'synthetic'
+    try {
+      await send('up', at, at)
+    } catch (error) {
+      failure ??= { error }
+    }
+    if (failure != null) throw failure.error
+    return trusted ? 'trusted' : 'synthetic'
+  })
 }
 
 // --- signing in through the HUD ---
@@ -1093,12 +1137,12 @@ export const PAGE_COMMANDS: Record<string, PageCommand> = {
   },
   '/hud_click': {
     args: [SELECTOR_ARG],
-    help: 'Click the HUD control a selector names, at its centre, if it is actionable: visible, enabled, not covered, no longer moving and no pointer lock taking the click. The selector is as /hud_read takes it. Refused while a /drag_at holds the mouse. The reply\'s "input" is "trusted" for a real click, delivered by the test runner driving the browser, and "synthetic" for DOM events',
+    help: 'Click the HUD control a selector names, at its centre, if it is actionable: visible, enabled, not covered, no longer moving and no pointer lock taking the click. The selector is as /hud_read takes it. Refused while another mouse command (/drag_at, /click_at, /hud_click or /hud_fill) is still running, with {"refused", "cause": {"holder"}} naming it. The reply\'s "input" is "trusted" for a real click, delivered by the test runner driving the browser, and "synthetic" for DOM events',
     run: async (rest) => JSON.stringify(await clickControl(parseSelector(rest)))
   },
   '/hud_fill': {
     args: [{ name: 'json', kind: 'json', optional: false, help: 'a JSON selector with the text to type' }],
-    help: 'Type into the HUD field a selector names: click it and replace its text. JSON {"name", "role", "index", "exact", "text"}. Refused while a /drag_at holds the mouse. The reply\'s "input" is "trusted" for real input from the test runner driving the browser, "synthetic" for DOM events',
+    help: 'Type into the HUD field a selector names: click it and replace its text. JSON {"name", "role", "index", "exact", "text"}. Refused while another mouse command (/drag_at, /click_at, /hud_click or /hud_fill) is still running, with {"refused", "cause": {"holder"}} naming it. The reply\'s "input" is "trusted" for real input from the test runner driving the browser, "synthetic" for DOM events',
     run: async (rest) => {
       const selector = parseSelector(rest)
       if (typeof selector.text !== 'string') throw new Error('expected JSON {"name": ..., "text": ...}')
@@ -1121,7 +1165,7 @@ export const PAGE_COMMANDS: Record<string, PageCommand> = {
       { name: 'x', kind: 'string', optional: false },
       { name: 'y', kind: 'string', optional: false }
     ],
-    help: 'Click at a page position, in CSS pixels from the top left (or, with --normalized, 0 to 1 of the page from the top left), as the mouse would: the HUD gets it where it is, the world elsewhere. Refused while a /drag_at holds the mouse. --button is left (the default), right or middle. Replies JSON {"x", "y"} in pixels, "normalized" {"x", "y"}, "button", the page\'s "screen" {"width", "height", "scale"} and "input": "trusted" when the test runner driving the browser clicked, "synthetic" for DOM events',
+    help: 'Click at a page position, in CSS pixels from the top left (or, with --normalized, 0 to 1 of the page from the top left), as the mouse would: the HUD gets it where it is, the world elsewhere. Refused while another mouse command (/drag_at, /click_at, /hud_click or /hud_fill) is still running, with {"refused", "cause": {"holder"}} naming it. --button is left (the default), right or middle. Replies JSON {"x", "y"} in pixels, "normalized" {"x", "y"}, "button", the page\'s "screen" {"width", "height", "scale"} and "input": "trusted" when the test runner driving the browser clicked, "synthetic" for DOM events',
     run: async (rest) => {
       const words = rest.trim().split(/\s+/)
       const { button, normalized } = mouseFlags(words, 2, '/click_at <x> <y> [--button b] [--normalized]', false)
@@ -1140,7 +1184,7 @@ export const PAGE_COMMANDS: Record<string, PageCommand> = {
       { name: 'x2', kind: 'string', optional: false },
       { name: 'y2', kind: 'string', optional: false }
     ],
-    help: `Drag the mouse: press at x1 y1, move to x2 y2 over --frames frames (one move an animation frame, ${DEFAULT_DRAG_FRAMES} by default, 1 to ${MAX_DRAG_FRAMES}) and release there. Positions are CSS pixels from the top left (or, with --normalized, 0 to 1 of the page from the top left), both inside the page. The HUD, scene UI, an entity's PetDrag and the left-drag camera (when its setting is on) get it as a person's drag. The release is always sent once the press has been, also when a move fails or the page draws no frame for a second (a hidden tab); the command then fails with the first error. The drag holds the mouse: until it has replied, /drag_at, /click_at, /hud_click and /hud_fill are refused with {"refused", "cause": {"holder": "drag_at"}}. --button is left (the default), right or middle. Replies JSON "from" and "to" {"x", "y"} in pixels, "normalized" {"from", "to"}, "frames", "button", the page's "screen" {"width", "height", "scale"} and "input": "trusted" when the test runner driving the browser dragged, "synthetic" for DOM events (the pointer and mouse events alone: no focus change and no click)`,
+    help: `Drag the mouse: press at x1 y1, move to x2 y2 over --frames frames (one move an animation frame, ${DEFAULT_DRAG_FRAMES} by default, 1 to ${MAX_DRAG_FRAMES}) and release there. Positions are CSS pixels from the top left (or, with --normalized, 0 to 1 of the page from the top left), both inside the page. The HUD, scene UI and an entity's PetDrag get it as a person's drag. Over the world, with the left-drag camera's setting on, it starts that camera's pan, which lasts while the browser grants the pointer lock (/left_drag_state says why a pan ended). The release is always sent once the press has been, also when a move fails or the page draws no frame for a second (a hidden tab); the command then fails with the first error. The drag holds the mouse, as /click_at, /hud_click and /hud_fill do while they run: each of the four is refused until the one holding it has sent its last input, with {"refused", "cause": {"holder"}} naming it (drag_at, click_at, hud_click or hud_fill). --button is left (the default), right or middle. Replies JSON "from" and "to" {"x", "y"} in pixels, "normalized" {"from", "to"}, "frames", "button", the page's "screen" {"width", "height", "scale"} and "input": "trusted" when the test runner driving the browser dragged, "synthetic" for DOM events: the pointer and mouse events alone, each with a real one's offset and each move with its distance and a coalesced copy, so the world gets the press where it was aimed, the cursor's path and the motion. A synthetic drag changes no focus, sends no click and gives the page no user activation, so the browser refuses it the pointer lock`,
     run: async (rest) => {
       const words = rest.trim().split(/\s+/)
       const usage = '/drag_at <x1> <y1> <x2> <y2> [--button b] [--normalized] [--frames n]'

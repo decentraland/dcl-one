@@ -1037,6 +1037,61 @@ describe('trusted input from a test runner', () => {
         expect(JSON.parse(await command('/click_at', '500 500'))).toMatchObject({ x: 500, y: 500 })
       })
 
+      it('is refused while a click or a fill is still running, naming the command that holds the mouse', async () => {
+        placeButton()
+        place(render('<input aria-label="Search">').firstElementChild!, 10, 80, 200, 30)
+        const held = (work: string, holder: string): string =>
+          JSON.stringify({ refused: `${work} is in progress (${holder}); retry when it completes`, cause: { holder } })
+        const done = (request: Sent): void => runnerWindow.__dclTrustedInputDone!(request.id, null)
+        // the runner has the input and has not answered yet
+        answer = () => false
+
+        const clickAtPoint = command('/click_at', '500 500')
+        await settle()
+        await expect(command('/drag_at', '0 0 40 0 --frames 2')).rejects.toThrow(held('a click', 'click_at'))
+        await expect(command('/hud_click', 'Backpack')).rejects.toThrow(held('a click', 'click_at'))
+        done(sent[0])
+        expect(JSON.parse(await clickAtPoint)).toMatchObject({ x: 500, y: 500 })
+
+        const click = command('/hud_click', 'Backpack')
+        await settle()
+        await expect(command('/drag_at', '0 0 40 0 --frames 2')).rejects.toThrow(held('a click', 'hud_click'))
+        await expect(command('/click_at', '500 500')).rejects.toThrow(held('a click', 'hud_click'))
+        done(sent[1])
+        expect(JSON.parse(await click)).toMatchObject({ name: 'Backpack' })
+
+        // a fill holds it from its click to its text: a press between them would take the focus
+        const fill = command('/hud_fill', '{"name":"Search","text":"x"}')
+        await settle()
+        done(sent[2])
+        await settle()
+        expect(sent.map((request) => request.op)).toEqual(['click', 'click', 'click', 'insertText'])
+        await expect(command('/drag_at', '0 0 40 0 --frames 2')).rejects.toThrow(held('a fill', 'hud_fill'))
+        await expect(command('/hud_fill', '{"name":"Search","text":"y"}')).rejects.toThrow(held('a fill', 'hud_fill'))
+        done(sent[3])
+        expect(JSON.parse(await fill)).toMatchObject({ name: 'Search', input: 'trusted' })
+
+        // the refused commands asked the runner for nothing, and the mouse is free for a drag
+        expect(sent).toHaveLength(4)
+        answer = () => null
+        const drag = command('/drag_at', '0 0 40 0 --frames 2')
+        for (let frame = 0; frame < 3; frame++) await drawFrame()
+        expect(JSON.parse(await drag)).toMatchObject({ to: { x: 40, y: 0 } })
+      })
+
+      it('frees the mouse when a click or a fill fails', async () => {
+        placeButton()
+        place(render('<input aria-label="Search">').firstElementChild!, 10, 80, 200, 30)
+        answer = () => 'Input.dispatchMouseEvent failed'
+        await expect(command('/click_at', '5 5')).rejects.toThrow('Input.dispatchMouseEvent failed')
+        await expect(command('/hud_click', 'Backpack')).rejects.toThrow('Input.dispatchMouseEvent failed')
+        await expect(command('/hud_fill', '{"name":"Search","text":"x"}')).rejects.toThrow('Input.dispatchMouseEvent failed')
+        // a command refused for what it was asked to click never held it
+        await expect(command('/hud_click', 'No such control')).rejects.toThrow('no HUD control matches')
+        answer = () => null
+        expect(JSON.parse(await command('/click_at', '5 5'))).toMatchObject({ x: 5, y: 5 })
+      })
+
       it('frees the mouse when the drag fails', async () => {
         answer = (request) => (request.type === 'move' ? 'Input.dispatchMouseEvent failed' : null)
         const drag = command('/drag_at', '0 0 40 0 --frames 4').catch((e: Error) => e.message)
@@ -1226,6 +1281,94 @@ describe('without a test runner', () => {
       'mousemove:right:1',
       'pointerup:right:0',
       'mouseup:right:0'
+    ])
+  })
+
+  it("gives each move of a drag what the engine's window library reads: its distance, and itself as its one coalesced event", async () => {
+    const root = render('<div id="pad"></div>')
+    const pad = place(root.firstElementChild!, 20, 10, 200, 100)
+    type Part = { x: number; y: number; dx: number; dy: number; buttons: number }
+    type Move = { type: string; dx: number; dy: number; offset: number[]; coalesced?: Part[] }
+    const moves: Move[] = []
+    pad.addEventListener('pointermove', (e) => {
+      const move = e as PointerEvent
+      moves.push({
+        type: move.type,
+        dx: move.movementX,
+        dy: move.movementY,
+        offset: [move.offsetX, move.offsetY],
+        coalesced: move.getCoalescedEvents().map((part) => ({ x: part.clientX, y: part.clientY, dx: part.movementX, dy: part.movementY, buttons: part.buttons }))
+      })
+    })
+    pad.addEventListener('mousemove', (e) => {
+      const move = e as MouseEvent
+      moves.push({ type: move.type, dx: move.movementX, dy: move.movementY, offset: [move.offsetX, move.offsetY] })
+    })
+    const ends: (string | number)[][] = []
+    for (const type of ['pointerdown', 'pointerup']) {
+      pad.addEventListener(type, (e) => {
+        const end = e as PointerEvent
+        ends.push([type, end.getCoalescedEvents().length, end.movementX, end.offsetX, end.offsetY])
+      })
+    }
+    // the copies a move is given, as given: the test DOM hands a listener copies of them
+    const given: number[][] = []
+    const RealPointerEvent = PointerEvent
+    vi.stubGlobal(
+      'PointerEvent',
+      class extends RealPointerEvent {
+        constructor(type: string, init?: PointerEventInit) {
+          super(type, init)
+          for (const part of init?.coalescedEvents ?? []) given.push([part.offsetX, part.offsetY])
+        }
+      }
+    )
+    try {
+      // 25 px right and 10 px down in 4 moves: whole pixels each, adding up to the whole way
+      await PAGE_COMMANDS['/drag_at'].run('30 20 55 30 --frames 4')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    const part = (x: number, y: number, dx: number, dy: number): Part => ({ x, y, dx, dy, buttons: 1 })
+    // the pad's corner is at (20, 10): an offset is the distance from it
+    expect(moves).toEqual([
+      { type: 'pointermove', dx: 6, dy: 3, offset: [16.25, 12.5], coalesced: [part(36.25, 22.5, 6, 3)] },
+      { type: 'mousemove', dx: 6, dy: 3, offset: [16.25, 12.5] },
+      { type: 'pointermove', dx: 7, dy: 2, offset: [22.5, 15], coalesced: [part(42.5, 25, 7, 2)] },
+      { type: 'mousemove', dx: 7, dy: 2, offset: [22.5, 15] },
+      { type: 'pointermove', dx: 6, dy: 3, offset: [28.75, 17.5], coalesced: [part(48.75, 27.5, 6, 3)] },
+      { type: 'mousemove', dx: 6, dy: 3, offset: [28.75, 17.5] },
+      { type: 'pointermove', dx: 6, dy: 2, offset: [35, 20], coalesced: [part(55, 30, 6, 2)] },
+      { type: 'mousemove', dx: 6, dy: 2, offset: [35, 20] }
+    ])
+    expect(given).toEqual([
+      [16.25, 12.5],
+      [22.5, 15],
+      [28.75, 17.5],
+      [35, 20]
+    ])
+    // the press and the release are no motion, and say where they are as a move does
+    expect(ends).toEqual([
+      ['pointerdown', 0, 0, 10, 10],
+      ['pointerup', 0, 0, 35, 20]
+    ])
+  })
+
+  it('gives the events of a click the offset a real one has: the distance from the corner of what it lands on', async () => {
+    const root = render('<div></div>')
+    const target = place(root.firstElementChild!, 20, 10, 200, 100)
+    const seen: (string | number)[][] = []
+    for (const type of ['pointermove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      target.addEventListener(type, (e) => seen.push([type, (e as MouseEvent).offsetX, (e as MouseEvent).offsetY]))
+    }
+    await PAGE_COMMANDS['/click_at'].run('25 30')
+    expect(seen).toEqual([
+      ['pointermove', 5, 20],
+      ['pointerdown', 5, 20],
+      ['mousedown', 5, 20],
+      ['pointerup', 5, 20],
+      ['mouseup', 5, 20],
+      ['click', 5, 20]
     ])
   })
 

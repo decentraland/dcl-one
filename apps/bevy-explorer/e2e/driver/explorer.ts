@@ -1404,7 +1404,9 @@ export class Explorer {
 
   /** A click at window pixels (as `/entity_screen_position` and `/hud_read` report them), or, with
    *  `normalized`, at 0 to 1 of the window from the top left. Rejects with `{"refused", "cause"}`
-   *  as the error's output while a drag holds the mouse (`cause.holder` `drag_at`). */
+   *  as the error's output while a drag holds the mouse (`cause.holder` `drag_at`) and, on the
+   *  web, while another click or a HUD `click` or `fill` is still running (`click_at`,
+   *  `hud_click`, `hud_fill`): send one mouse command at a time. */
   async clickAt(x: number, y: number, button: MouseButton = 'left', options: { normalized?: boolean } = {}): Promise<ClickAtReply> {
     const flags = `${button === 'left' ? '' : ` --button ${button}`}${options.normalized ? ' --normalized' : ''}`
     return this.json<ClickAtReply>(`/click_at ${x} ${y}${flags}`)
@@ -1416,7 +1418,10 @@ export class Explorer {
    *  resolves: `dragAt`, `clickAt` and the HUD's `click` and `fill` reject meanwhile with
    *  `{"refused", "cause"}` as the error's output (`cause.holder` `drag_at`), and natively so do
    *  `hoverEntity` and `clickEntity`, which refuse a drag in turn while they run or hold a press
-   *  (`cause.holder` `hover_entity`, `click_entity` or `click_entity --event down`). */
+   *  (`cause.holder` `hover_entity`, `click_entity` or `click_entity --event down`). A drag is
+   *  refused as well while a `clickAt` or the HUD's `click` or `fill` is still running on the
+   *  web, or the HUD's `click` or `fill` has not resolved natively (`cause.holder` `click_at`,
+   *  `hud_click` or `hud_fill`). */
   async dragAt(
     x1: number,
     y1: number,
