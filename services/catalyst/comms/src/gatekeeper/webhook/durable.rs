@@ -824,6 +824,7 @@ pub(in crate::gatekeeper) async fn ingress_end(
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "test assertions")]
 mod tests {
     use super::*;
+    use crate::gatekeeper::bus::InProcessBus;
     use crate::gatekeeper::{CommsState, Settings};
     use crate::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
     use std::sync::Arc;
@@ -3817,14 +3818,76 @@ mod tests {
         );
     }
 
+    fn published_room_event_ids(bus: &InProcessBus) -> Vec<String> {
+        use crate::protocol::bus::room_events::{RoomEvent, SUBJECT};
+        bus.published()
+            .into_iter()
+            .filter(|(subject, _)| subject == SUBJECT)
+            .map(|(_, bytes)| RoomEvent::decode(&bytes).unwrap().event_id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn recovery_does_not_republish_a_completed_room_handoff() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let bus = Arc::new(InProcessBus::new());
+        let first = Arc::new(lobby_state(pool.clone()).with_bus(bus.clone()));
+        let raw = raw_event(
+            "retry-metadata",
+            "world-checkpoint.dcl.eth",
+            "PA_retry",
+            true,
+            chrono::Utc::now().timestamp_millis(),
+            0,
+        );
+        // An independent effect can fail while the room handoff succeeds.
+        sqlx::query(
+            "ALTER TABLE social.livekit_webhook_effects ADD CONSTRAINT fail_metadata
+             CHECK (effect <> 'metadata' OR NOT completed)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            post(first, &raw).await,
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(published_room_event_ids(&bus), ["retry-metadata"]);
+
+        sqlx::query("ALTER TABLE social.livekit_webhook_effects DROP CONSTRAINT fail_metadata")
+            .execute(&pool)
+            .await
+            .unwrap();
+        make_due(&pool, "retry-metadata").await;
+        let next = Arc::new(lobby_state(replica(&pool).await).with_bus(bus.clone()));
+        super::super::recover(next.clone()).await.unwrap();
+        let attempts: i32 = sqlx::query_scalar(
+            "SELECT attempts FROM social.livekit_webhook_events
+             WHERE event_id='retry-metadata' AND completed",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert_eq!(post(next, &raw).await, axum::http::StatusCode::OK);
+        assert_eq!(published_room_event_ids(&bus), ["retry-metadata"]);
+    }
+
     #[tokio::test]
     async fn failed_handoff_checkpoint_retries_the_same_receivers_and_fact() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
+        let bus = Arc::new(InProcessBus::new());
         let store = receivers(&pool, false).await;
         sqlx::raw_sql("CREATE FUNCTION public.fail_handoff_test() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.effect='room_handoff' AND NEW.completed THEN RAISE EXCEPTION 'checkpoint unavailable'; END IF; RETURN NEW; END $$; CREATE TRIGGER fail_handoff_test BEFORE UPDATE ON social.livekit_webhook_effects FOR EACH ROW EXECUTE FUNCTION public.fail_handoff_test();").execute(&pool).await.unwrap();
-        let first = Arc::new(lobby_state(pool.clone()).with_room_event_store(store.clone()));
+        let first = Arc::new(
+            lobby_state(pool.clone())
+                .with_room_event_store(store.clone())
+                .with_bus(bus.clone()),
+        );
         let room = crate::rooms::worlds_service_world_room(
             &crate::world_identity::WorldName::parse("checkpoint.dcl.eth").unwrap(),
         );
@@ -3840,6 +3903,7 @@ mod tests {
             post(first, &raw).await,
             axum::http::StatusCode::INTERNAL_SERVER_ERROR
         );
+        assert!(published_room_event_ids(&bus).is_empty());
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.webhook_receiver_test")
                 .fetch_one(&pool)
@@ -3851,11 +3915,14 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let restarted = lobby_state(replica(&pool).await).with_room_event_store(store);
+        let restarted = lobby_state(replica(&pool).await)
+            .with_room_event_store(store)
+            .with_bus(bus.clone());
         make_due(&pool, "checkpoint").await;
         super::super::process_event(&restarted, "checkpoint")
             .await
             .unwrap();
+        assert_eq!(published_room_event_ids(&bus), ["checkpoint"]);
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.webhook_receiver_test")
                 .fetch_one(&pool)

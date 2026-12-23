@@ -149,3 +149,18 @@ it.each([390, 991, 992, 1023, 1024])("keeps content in place across sign-out and
     if (step < 2) await page.press(await page.center("#auth"));
   }
 }, 30_000);
+
+it.each([
+  [1535, "54px"],
+  [1536, "64px"],
+  [1920, "64px"],
+] as const)(
+  "sets both navigation margins at %i px",
+  async (width, padding) => {
+    await at(width);
+    expect(await page.evaluate(`(() => {
+      const nav = getComputedStyle(document.querySelector("header nav"));
+      return [nav.paddingLeft, nav.paddingRight];
+    })()`)).toEqual([padding, padding]);
+  },
+);

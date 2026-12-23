@@ -93,9 +93,6 @@ export type ProfileCopy = {
   private: string
   joinedCommunity: (name: string) => string
   viewCommunity: (name: string) => string
-  communityLinkCopied: string
-  communityLinkCopyFailed: string
-  copyCommunityLink: (name: string) => string
   /** A community card's member count, "1.3K Members". */
   communityMembers: (count: number) => string
   /** The badge of a community the member owns or moderates; a plain member's card has none. */
@@ -438,9 +435,6 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     private: 'Private',
     joinedCommunity: (name) => `Joined ${name}`,
     viewCommunity: (name) => `View ${name}`,
-    communityLinkCopied: 'Community link copied.',
-    communityLinkCopyFailed: "Couldn't copy the community link.",
-    copyCommunityLink: (name) => `Copy link to ${name}`,
     communityMembers: (count) => `${compactCount('en-US', count)} Members`,
     communityRole: { owner: 'Owner', moderator: 'Moderator' },
     placesEmptyTitle: "Nothing here yet, but that's easy to change",
@@ -809,9 +803,6 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     private: 'Privada',
     joinedCommunity: (name) => `Te uniste a ${name}`,
     viewCommunity: (name) => `Ver ${name}`,
-    communityLinkCopied: 'Enlace de la comunidad copiado.',
-    communityLinkCopyFailed: 'No se pudo copiar el enlace de la comunidad.',
-    copyCommunityLink: (name) => `Copiar el enlace de ${name}`,
     communityMembers: (count) =>
       `${compactCount('es-ES', count)} ${count === 1 ? 'miembro' : 'miembros'}`,
     communityRole: { owner: 'Propietario', moderator: 'Moderador' },
@@ -1189,9 +1180,6 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     private: 'Privée',
     joinedCommunity: (name) => `Membre de ${name}`,
     viewCommunity: (name) => `Voir ${name}`,
-    communityLinkCopied: 'Lien de la communauté copié.',
-    communityLinkCopyFailed: 'Impossible de copier le lien de la communauté.',
-    copyCommunityLink: (name) => `Copier le lien de ${name}`,
     communityMembers: (count) =>
       `${compactCount('fr-FR', count)} ${count < 2 ? 'membre' : 'membres'}`,
     communityRole: { owner: 'Propriétaire', moderator: 'Modérateur' },
@@ -1561,9 +1549,6 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     private: '私密',
     joinedCommunity: (name) => `已加入 ${name}`,
     viewCommunity: (name) => `查看 ${name}`,
-    communityLinkCopied: '已复制社区链接。',
-    communityLinkCopyFailed: '无法复制社区链接。',
-    copyCommunityLink: (name) => `复制 ${name} 的链接`,
     communityMembers: (count) => `${compactCount('zh-CN', count)} 位成员`,
     communityRole: { owner: '所有者', moderator: '版主' },
     placesEmptyTitle: '这里还什么都没有，但很容易改变',
@@ -1918,9 +1903,6 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     private: '비공개',
     joinedCommunity: (name) => `${name} 가입함`,
     viewCommunity: (name) => `${name} 보기`,
-    communityLinkCopied: '커뮤니티 링크를 복사했습니다.',
-    communityLinkCopyFailed: '커뮤니티 링크를 복사할 수 없습니다.',
-    copyCommunityLink: (name) => `${name} 링크 복사`,
     communityMembers: (count) => `멤버 ${compactCount('ko-KR', count)}명`,
     communityRole: { owner: '소유자', moderator: '모더레이터' },
     placesEmptyTitle: '아직 아무것도 없지만, 쉽게 바꿀 수 있어요',
@@ -2278,9 +2260,6 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     private: '非公開',
     joinedCommunity: (name) => `${name}に参加中`,
     viewCommunity: (name) => `${name}を表示`,
-    communityLinkCopied: 'コミュニティのリンクをコピーしました。',
-    communityLinkCopyFailed: 'コミュニティのリンクをコピーできませんでした。',
-    copyCommunityLink: (name) => `${name}のリンクをコピー`,
     communityMembers: (count) => `メンバー ${compactCount('ja-JP', count)} 人`,
     communityRole: { owner: 'オーナー', moderator: 'モデレーター' },
     placesEmptyTitle: 'まだ何もありませんが、すぐに変えられます',

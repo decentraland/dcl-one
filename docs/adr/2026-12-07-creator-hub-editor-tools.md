@@ -108,12 +108,11 @@ terrain is its first tool.
 
 A tool can be marked experimental. The editor then shows it only when the host lists its id in
 the `experimentalTools` config parameter. Creator Hub passes `dcl.terrain` when the creator
-turns on "Terrain tool" in the Experimental tab of its settings. Like the rest of that tab, the
-toggle is shown and honoured only in non-production builds. A change reloads the open editor.
-The inspector itself cannot tell a production host from another, so the host's list is the
-gate: a page that loads the published inspector with `experimentalTools` in its address gets
-the tool, as with any other config parameter. Nothing it saves needs the tool to open, play or
-deploy.
+turns on "Terrain tool" in the Experimental tab of its settings. The toggle is in every build,
+production releases included, and is off by default. A change reloads the open editor. The
+host's list is the only gate: a page that loads the published inspector with
+`experimentalTools` in its address gets the tool, as with any other config parameter. Nothing
+it saves needs the tool to open, play or deploy.
 
 The editor fixes this work needed apply with every tool off, since they are fixes of the editor
 itself: the Bevy editor's Stop puts the player back on the spawn point once the scene's models

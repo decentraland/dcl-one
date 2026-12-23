@@ -52,8 +52,9 @@ export function createOfferSigner(deps: OfferSignerDeps) {
       stillAllowed();
       throw new SendRefusedError(e instanceof SignInEndedError ? "capability" : "signer");
     }
-    if (!signature || signedBy.toLowerCase() !== self) throw new SendRefusedError("signer");
+    // Read again before the signature is: a wrong one is the wallet's only while the offer still holds, as in the catch.
     stillAllowed();
+    if (!signature || signedBy.toLowerCase() !== self) throw new SendRefusedError("signer");
     return signature;
   };
 }

@@ -41,7 +41,7 @@ type Phase =
   | { kind: "working"; step: AcceptStep | null; sent: boolean }
   | { kind: "pending"; step: AcceptStep; txHash: string }
   /** The wallet or the relay was asked and its answer was lost. */
-  | { kind: "unknown"; step: AcceptStep }
+  | { kind: "unknown"; wait?: string; step: AcceptStep }
   /** `retry`: the same offer can be accepted again. */
   | { kind: "error"; message: ReactNode; retry: boolean }
   /** The offer isn't the one shown any more, or not open: nothing was asked of the wallet. */
@@ -51,7 +51,7 @@ type Phase =
 /** How accepting it ended when it threw at `step`. */
 function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenRecord): Phase {
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown", step };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step };
   if (error instanceof OfferClosedError)
     return {
       kind: "gone",
@@ -366,6 +366,7 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
 
       {phase.kind === "unknown" ? (
         <PendingBody
+          wait={phase.wait}
           testId="shop-accept-unknown"
           text={
             phase.step === "accept" ? (

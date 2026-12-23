@@ -68,6 +68,20 @@ unlisted private gateway, without a peer address, or when the trusted proxy
 forwards no public address, relay requests get no burst limit and only the per-wallet daily quota applies;
 the API logs one warning naming `HTTP_TRUSTED_PROXY_CIDRS`.
 
+The relay groups IPv6 addresses by /64. Five /64s under one /48 can
+each use 30 requests in the same minute. A shared cap of 120 would
+deny 30 of those 150 requests even when every network stays within
+its allowance. Tips have separate source budgets of 120 per /64 and 480
+per /48 per minute. Place reports, trade creation and Archipelago
+socket limits use /64 keys.
+
+When a CDN forwards traffic through a load balancer to the gateway,
+list both trusted hops in `GATEWAY_TRUSTED_PROXY_CIDRS`.
+Nginx reads `X-Forwarded-For` recursively and writes the selected
+address to `X-Real-IP`. Check that the CDN preserves IPv6 in the
+forwarded chain and that the load balancer appends its peer. A
+separate CDN header is unnecessary when this chain is intact.
+
 Set `PUBLIC_URL` to the externally reachable node base URL, including its port and any deployment prefix. Without it, event responses use root-relative paths for local posters and the bundled default. Notices need a public base to include the bundled image. See [event client and deployment guidance](../../services/catalyst/docs/events.md).
 
 ```sh
@@ -443,3 +457,51 @@ to the private `gateway dispatch` line to identify the API replica that handled 
 The gateway generates the ID, replaces any client-supplied `X-Gateway-Dispatch-Id`
 on the private hop and removes the header before sending the request to an API.
 The private dispatch log omits the request path and query.
+
+## Profile pictures and community support
+
+Route the Social and Synapse hosts to this gateway and set Sites'
+`PUBLIC_CATALYST_URL` to the public node origin. Both hosts preserve
+`/profile-pictures/<wallet>`. The response redirects to the current
+portrait or the built-in placeholder. Never cache these redirects.
+The gateway does not provision DNS or certificates.
+
+The Help page checks the public gateway's health, content, Lambdas,
+Builder, Places and Events routes. The details link opens `/health`.
+Set `HELP_STATUS_SERVICES` to a JSON list of objects with a unique
+`name` and HTTPS `url` to override the probes. Set `HELP_STATUS_PAGE_URL`
+to an HTTPS dashboard to override the details link.
+
+For local `/discord` invites, register the site origin with hCaptcha.
+Give a dedicated bot permission to create invites in the intended
+Discord channel. Set these values on the Sites server only.
+
+- `HCAPTCHA_SITEKEY` is public. Supply its matching `HCAPTCHA_SECRET`
+  through the secret store.
+- `DISCORD_INVITE_CHANNEL_ID` is the numeric channel ID. Mount
+  `DISCORD_BOT_TOKEN` as a secret.
+
+With `PUBLIC_CATALYST_URL`, the Discord page redirects alias hosts to
+that origin before presenting a challenge. Without it, Sites uses the
+request host and the scheme forwarded by the gateway. Keep Sites behind
+a trusted proxy that replaces `X-Forwarded-Proto` and `X-Forwarded-For`.
+Restrict access to the Sites listener to the gateway. Express accepts the
+scheme from loopback and private network peers and keeps the original
+`Host` for React Router's origin check.
+
+The action for `/discord` and `/discord.data` allows a burst of five
+verifications per IPv4 or IPv6 /64, restoring one every two minutes.
+Solved challenges share a burst of ten Discord requests, restoring one
+every twelve seconds. Exhausted budgets return HTTP 429. Configure
+`CATALYST_DATABASE_URL` for shared limits. When the store is unavailable
+or takes longer than 250 ms, each Sites process uses its local budget.
+After 10,000 active networks, additional networks share 256 local
+buckets. The database still accounts for each network separately.
+
+Allow outbound HTTPS to `api.hcaptcha.com` and `discord.com`. The page
+loads the hCaptcha widget in the browser. An accepted challenge creates
+a single-use invite valid for ten minutes. Provider failures require a
+new challenge. Test with a private channel before enabling public traffic.
+Without the full configuration other hosts retain the public short link.
+On its destination, decentraland.org, the page reports unavailability to
+avoid a redirect loop.

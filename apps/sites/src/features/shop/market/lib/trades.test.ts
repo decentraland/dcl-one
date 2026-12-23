@@ -368,6 +368,27 @@ describe("cancelling a listing", () => {
     expect(wallet.sent).toHaveLength(0);
   });
 
+  it("blocks a new seller write until Retry-After without treating the first send as refused", async () => {
+    const contract = latestOffChainMarketplace(CHAIN.POLYGON)!;
+    restore = fakeChain({ contracts: { [contract.address]: { abi: MARKETPLACE_ABI, answer: () => 3n } } });
+    const provider = fakeWallet();
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ ok: false, error: "rate_limited" }), { status: 429, headers: { "Retry-After": "5" } }));
+    const send = () => sendMetaTransaction({ review: reviewAttempt(), provider, contract, kind: "offchain", functionData: "0x12", fetchImpl });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(1_700_000_000_000);
+      await expect(send()).rejects.toMatchObject({ notSent: false, refusal: { error: "rate_limited", retryAt: 1_700_000_005 } });
+      vi.advanceTimersByTime(4999);
+      await expect(send()).rejects.toMatchObject({ notSent: true, code: "rate_limited" });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      await expect(send()).rejects.toMatchObject({ notSent: false });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the relay's own word for a refusal: its error code, and when a spent quota frees up", async () => {
     const marketplace = latestOffChainMarketplace(CHAIN.POLYGON)!;
     restore = fakeChain({ contracts: { [marketplace.address]: { abi: MARKETPLACE_ABI, answer: () => 3n } } });
@@ -383,7 +404,9 @@ describe("cancelling a listing", () => {
     }
   });
 
-  it.each<[string, object, number]>([
+  it.each<[string, { error: string; not_sent?: boolean }, number]>([
+    ["is throttled", { error: "rate_limited" }, 0],
+    ["is explicitly throttled before broadcast", { error: "rate_limited", not_sent: true }, 0],
     ["sent nothing", { not_sent: true, error: "relay_disabled" }, 1],
     ["can't tell", { error: "relay_unknown" }, 0],
   ])("goes on to the wallet only when the relay says that it sent nothing: one that %s", async (_what, body, sends) => {
@@ -391,7 +414,7 @@ describe("cancelling a listing", () => {
     const wallet = fakeWallet();
     restore = fakeChain({ contracts: { [trade.contract]: { abi: MARKETPLACE_ABI, answer: () => 3n } } });
     const original = globalThis.fetch;
-    globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, message: "no", ...body }), { status: 503 })) as typeof fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, message: "no", ...body }), { status: body.error === "rate_limited" ? 429 : 503 })) as typeof fetch;
     try {
       const cancelled = await cancelTrade({ review: reviewAttempt(), provider: wallet, trade, wait: noWait }).then(() => true, () => false);
       expect([cancelled, wallet.sent.length]).toEqual([sends === 1, sends]);
