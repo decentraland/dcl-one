@@ -56,6 +56,30 @@ describe('when a phase is measured', () => {
     assert.deepEqual((await measure.end()).memory, { value: 2, peak: 2 })
   })
 
+  it('should still tell the last readings before the client stopped answering', async () => {
+    const readings = [400, 900, 700]
+    probe.sample = async () => {
+      if (readings.length === 0) throw new Error('the page crashed')
+      return { memory: readings.shift()! }
+    }
+    await measure.begin()
+    measure.hold()
+    await pause(60)
+    await assert.rejects(measure.end(), /the page crashed/)
+    assert.deepEqual(measure.taken(), { memory: { value: 700, peak: 900 } })
+  })
+
+  it('should not carry a failure or a reading into the next phase', async () => {
+    const sample = probe.sample
+    probe.sample = async () => {
+      throw new Error('a hiccup')
+    }
+    await measure.begin()
+    probe.sample = sample
+    await measure.begin()
+    assert.deepEqual((await measure.end()).memory, { value: 1, peak: 1 })
+  })
+
   it('should fail the phase when the client stops answering', async () => {
     probe.sample = async () => {
       throw new Error('the page crashed')

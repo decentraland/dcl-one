@@ -34,6 +34,14 @@ export interface PageMessage {
   text: string
 }
 
+/** What the page is drawn with. */
+export interface Display {
+  gpu: string
+  width: number
+  height: number
+  pixelRatio: number
+}
+
 export interface BrowserProcess {
   id: number
   /** `browser`, `renderer`, `GPU` or a helper. */
@@ -48,6 +56,7 @@ interface WebDriver {
   consoleMessages(): PageMessage[]
   screenshot(): Promise<Buffer>
   processes(): Promise<BrowserProcess[]>
+  display(): Promise<Display>
   resizeView(size: [number, number] | null, options?: { timeout?: number }): Promise<void>
   close(): Promise<void> | void
   readonly product?: string
@@ -132,6 +141,10 @@ export class WebConsole implements Console {
   /** The browser's processes. */
   processes(): Promise<BrowserProcess[]> {
     return this.#driver.processes()
+  }
+
+  display(): Promise<Display> {
+    return this.#driver.display()
   }
 
   /** Start Chrome on `url` and wait until the app frame answers console commands. */

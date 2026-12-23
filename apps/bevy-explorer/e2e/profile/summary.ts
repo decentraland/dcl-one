@@ -33,8 +33,8 @@ function table(rows: string[][]): string[] {
 /** The memory of each phase the run came back to, from visit to visit. */
 export function growthLines(phases: readonly Phase[]): string[] {
   const lines: string[] = []
-  for (const name of new Set(phases.filter(({ heldMs }) => heldMs).map((phase) => phase.name))) {
-    const visits = phases.filter((phase) => phase.name === name)
+  for (const name of new Set(phases.filter(({ heldMs, error }) => heldMs && !error).map((phase) => phase.name))) {
+    const visits = phases.filter((phase) => phase.name === name && !phase.error)
     for (const [key, what] of [['engineMiB', 'engine'], ['rendererMiB', 'page']] as const) {
       const values = visits.map(({ readings }) => readings?.[key]?.value ?? null)
       const grown = growth(values)
@@ -46,7 +46,7 @@ export function growthLines(phases: readonly Phase[]): string[] {
 }
 
 export function summary(record: RunRecord): string[] {
-  const { phases, load, invalid } = record
+  const { phases, settings, load, invalid, notes } = record
   const lines = table([COLUMNS.map(({ title }) => title), ...phases.map((phase) => COLUMNS.map(({ of }) => of(phase)))])
   const grown = growthLines(phases)
   if (grown.length > 0) lines.push('', 'Memory from visit to visit:', ...grown)
@@ -54,6 +54,8 @@ export function summary(record: RunRecord): string[] {
   lines.push('')
   if (sum('sceneFiles') > 0) lines.push(`${sum('sceneFilesConverted')} of ${sum('sceneFiles')} scene files came converted.`)
   if (!phases.some(({ readings }) => readings?.frameP50Ms?.value != null)) lines.push('No frame times: they need a hold of 30 s or more with the window in front.')
+  for (const note of notes) lines.push(`Not read: ${note}.`)
+  lines.push(`Drawn at ${settings.view.width}x${settings.view.height}, pixel ratio ${settings.view.pixelRatio}${settings.headless ? ', without a window' : ''}, by ${settings.gpu}.`)
   if (load.before !== null) lines.push(`System load for each core: ${load.before} at the start, ${load.after} at the end.`)
   for (const reason of invalid) lines.push(`NOT COMPARABLE: ${reason}.`)
   return lines

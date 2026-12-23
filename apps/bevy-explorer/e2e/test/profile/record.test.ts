@@ -16,8 +16,10 @@ function phase(name: string, values: Values = {}, more: Partial<Phase> = {}): Ph
 
 const visits = (name: string, ...engine: number[]): Phase[] => engine.map((engineMiB) => phase(name, { engineMiB }, { heldMs: 10_000 }))
 
+const SETTINGS: RunRecord['settings'] = { gpu: 'Fake GPU', view: { width: 1280, height: 700, pixelRatio: 2 }, headless: false, holdSeconds: null }
+
 function record(phases: Phase[], more: Partial<RunRecord> = {}): RunRecord {
-  return { ...makeRecord({ kind: 'measure', scenario: 'x', params: {}, startedAt: '', client: {} as RunRecord['client'], machine: machine(), load: { before: 0.2, after: 0.3 }, phases }), ...more }
+  return { ...makeRecord({ kind: 'measure', scenario: 'x', params: {}, startedAt: '', settings: SETTINGS, notes: [], client: {} as RunRecord['client'], machine: machine(), load: { before: 0.2, after: 0.3 }, phases }), ...more }
 }
 
 describe('when a run is judged comparable', () => {
@@ -50,6 +52,18 @@ describe('when a record is told in text', () => {
   it('should tell growth for what was visited often enough, and never call it a leak', () => {
     const lines = growthLines([...visits('at plaza', 400, 430, 440, 445, 450, 455), ...visits('at mall', 300, 310)])
     assert.deepEqual(lines, ['  at plaza, engine: 400 → 430 → 440 → 445 → 450 → 455 MiB; after 2 visits +15.0 over 4, +5.0 a visit'])
+  })
+
+  it('should leave a visit that failed out of the growth', () => {
+    const [failed] = visits('at plaza', 9_000)
+    const lines = growthLines([...visits('at plaza', 400, 430, 440, 445, 450), { ...failed!, error: 'the page crashed' }])
+    assert.deepEqual(lines, ['  at plaza, engine: 400 → 430 → 440 → 445 → 450 MiB; after 2 visits +10.0 over 3, +5.0 a visit'])
+  })
+
+  it('should tell what was not read, and how the page was drawn', () => {
+    const lines = summary(record([], { notes: ['the system did not answer'], settings: { ...SETTINGS, headless: true } }))
+    assert.ok(lines.includes('Not read: the system did not answer.'))
+    assert.ok(lines.includes('Drawn at 1280x700, pixel ratio 2, without a window, by Fake GPU.'))
   })
 
   it('should show what was not read as a dash', () => {

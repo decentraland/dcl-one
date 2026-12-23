@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { beforeEach, describe, it } from 'node:test'
 import type { BrowserProcess } from '../../driver/web.ts'
-import { browserMemory, parseFootprint, parsePairs, parseSmaps, processMemory } from '../../profile/process-memory.ts'
+import { browserMemory, type BrowserMemory, parseFootprint, parsePairs, parseSmaps, processMemory } from '../../profile/process-memory.ts'
 
 const MIB = 1024 * 1024
 
@@ -38,17 +38,44 @@ describe('when a process is measured on this system', () => {
 
 describe("when the browser's memory is measured", () => {
   let processes: BrowserProcess[]
+  let notes: string[]
+  let running: number[]
 
   beforeEach(() => {
     processes = [{ id: 1, type: 'browser' }, { id: 2, type: 'renderer' }, { id: 3, type: 'renderer' }, { id: 4, type: 'GPU' }]
+    notes = []
+    running = [1, 2, 3, 4]
   })
+
+  const measured = (memory: [number, number][] | Error): Promise<BrowserMemory> =>
+    browserMemory(
+      processes,
+      (problem) => notes.push(problem),
+      async () => {
+        if (memory instanceof Error) throw memory
+        return new Map(memory)
+      },
+      (pid) => running.includes(pid)
+    )
 
   it("should take the largest renderer for the page's", async () => {
-    const memory = await browserMemory(processes, async () => new Map([[1, 100], [2, 40], [3, 900], [4, 300]]))
-    assert.deepEqual(memory, { rendererMiB: 900, gpuProcessMiB: 300, browserMiB: 1340 })
+    assert.deepEqual(await measured([[1, 100], [2, 40], [3, 900], [4, 300]]), { rendererMiB: 900, gpuProcessMiB: 300, browserMiB: 1340 })
+    assert.deepEqual(notes, [])
   })
 
-  it('should give no number for a process that was not read', async () => {
-    assert.deepEqual(await browserMemory(processes, async () => new Map()), { rendererMiB: null, gpuProcessMiB: null, browserMiB: null })
+  it('should leave out a process that ended meanwhile', async () => {
+    running = [1, 3, 4]
+    assert.deepEqual(await measured([[1, 100], [3, 900], [4, 300]]), { rendererMiB: 900, gpuProcessMiB: 300, browserMiB: 1300 })
+    assert.deepEqual(notes, [])
+  })
+
+  it('should not tell too little when one that runs could not be read', async () => {
+    assert.deepEqual(await measured([[1, 100], [2, 40], [4, 300]]), { rendererMiB: null, gpuProcessMiB: 300, browserMiB: null })
+    assert.match(notes.join(), /of type renderer$/)
+  })
+
+  it('should go on without the numbers, and say why, when the reader fails', async () => {
+    assert.deepEqual(await measured(new Error('Command failed: footprint\nmore')), { rendererMiB: null, gpuProcessMiB: null, browserMiB: null })
+    assert.match(notes.join(), /Command failed: footprint$/)
   })
 })

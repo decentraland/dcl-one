@@ -83,12 +83,13 @@ the phase. What could not be read is `null`, and `-` in the table, never 0. Fram
 
 A phase that a run comes back to also gets a line on its growth. The first two visits are left out,
 because caches fill in them, and it needs three more. Growth is not a leak yet: compare it with the
-growth of a build you trust. On three tours of one build the engine's memory grew 2 to 3 MiB a visit,
-and the page's process 4 to 73, so look for a small growth in the engine's.
+growth of a build you trust. On three tours of one build with `--hold 10`, the engine's memory grew
+2 to 3 MiB a visit, and the page's process 4 to 73, so look for a small growth in the engine's.
 
-The results folder holds `run.json`, with everything read and what it was read on, and the printed
-`summary.txt`. `NOT COMPARABLE` means the world changed during the run: a scene was deployed again, the
-connection was lost or many files failed. Run it again.
+The results folder holds `run.json`, with everything read, the settings and the machine, and the
+printed `summary.txt`. A phase that fails, in a crash say, keeps its last readings. `NOT COMPARABLE`
+means the world changed during the run: a scene was deployed again, the connection was lost or many
+files failed. Run it again.
 
 One run is one sample. Two runs of the same build differ, so a difference between two single runs
 proves nothing. Close what else keeps the computer busy, and set side by side only runs that both

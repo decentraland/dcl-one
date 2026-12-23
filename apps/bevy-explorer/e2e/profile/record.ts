@@ -15,6 +15,15 @@ export interface RunRecord {
   scenario: string
   params: Record<string, string>
   startedAt: string
+  /** What changes the readings of one client on one machine. */
+  settings: {
+    gpu: string
+    /** The page's size and the screen's pixel ratio. */
+    view: { width: number; height: number; pixelRatio: number }
+    headless: boolean
+    /** How long every phase held; null for as long as the scenario says. */
+    holdSeconds: number | null
+  }
   client: ClientFacts & {
     /** A digest of the folder's engine files: two builds of one revision can differ. */
     engine?: string
@@ -25,6 +34,8 @@ export interface RunRecord {
   phases: Phase[]
   /** Why this run's readings can't be set beside another's. */
   invalid: string[]
+  /** What could not be read, and why. */
+  notes: string[]
   error?: string
 }
 

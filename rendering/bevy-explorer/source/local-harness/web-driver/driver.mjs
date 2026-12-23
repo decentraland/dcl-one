@@ -395,6 +395,14 @@ class Driver {
     return processInfo;
   }
 
+  /** What the page is drawn with: the GPU as Chrome names it, and the page's size and pixel ratio. */
+  async display() {
+    const { gpu } = await this.#pipe.send('SystemInfo.getInfo');
+    const expression = '({ width: innerWidth, height: innerHeight, pixelRatio: devicePixelRatio })';
+    const { result } = await this.#send('Runtime.evaluate', { expression, returnByValue: true }, this.#page);
+    return { gpu: gpu.auxAttributes?.glRenderer || gpu.devices[0]?.deviceString || 'unknown', ...result.value };
+  }
+
   #goneMessage({ error, code, signal } = {}) {
     if (error) return `could not start Chrome: ${error.message}`;
     const tail = this.#stderr.length ? `\n${this.#stderr.slice(-8).join('\n')}` : '';

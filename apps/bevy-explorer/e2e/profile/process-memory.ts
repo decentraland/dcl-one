@@ -3,6 +3,7 @@
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
+import { message } from '../driver/run-scenario.ts'
 import type { BrowserProcess } from '../driver/web.ts'
 
 const run = promisify(execFile)
@@ -40,7 +41,8 @@ export async function processMemory(pids: readonly number[], platform = process.
     return new Map((await Promise.allSettled(read)).flatMap((result) => (result.status === 'fulfilled' ? [result.value] : [])))
   }
   if (platform === 'win32') {
-    const script = `Get-Process -Id ${pids.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id) $($_.PrivateMemorySize64)" }`
+    // it exits with 1 when one of them is gone, though it told the others
+    const script = `Get-Process -Id ${pids.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id) $($_.PrivateMemorySize64)" }; exit 0`
     const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 20_000 })
     return parsePairs(stdout)
   }
@@ -55,15 +57,35 @@ export interface BrowserMemory {
   browserMiB: number | null
 }
 
-export async function browserMemory(processes: readonly BrowserProcess[], read = processMemory): Promise<BrowserMemory> {
-  const memory = await read(processes.map(({ id }) => id))
+/** Whether a process runs, readable or not. */
+function runs(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/** A process that runs but was not read makes what it belongs to unknown, not smaller; `note` is
+ *  told why. */
+export async function browserMemory(processes: readonly BrowserProcess[], note: (problem: string) => void = () => {}, read = processMemory, isRunning = runs): Promise<BrowserMemory> {
+  let memory: Map<number, number>
+  try {
+    memory = await read(processes.map(({ id }) => id))
+  } catch (error) {
+    note(`the system did not tell the memory of the browser's processes: ${message(error).split('\n')[0]}`)
+    return { rendererMiB: null, gpuProcessMiB: null, browserMiB: null }
+  }
+  const unread = processes.filter(({ id }) => !memory.has(id) && isRunning(id))
+  if (unread.length > 0) note(`the system did not tell the memory of the browser's processes of type ${[...new Set(unread.map(({ type }) => type))].join(', ')}`)
   const largest = (type: string): number | null => {
     const found = processes.filter((one) => one.type === type).flatMap(({ id }) => memory.get(id) ?? [])
-    return found.length > 0 ? Math.max(...found) : null
+    return found.length > 0 && !unread.some((one) => one.type === type) ? Math.max(...found) : null
   }
   return {
     rendererMiB: largest('renderer'),
     gpuProcessMiB: largest('GPU'),
-    browserMiB: memory.size > 0 ? [...memory.values()].reduce((sum, one) => sum + one, 0) : null
+    browserMiB: memory.size > 0 && unread.length === 0 ? [...memory.values()].reduce((sum, one) => sum + one, 0) : null
   }
 }

@@ -378,15 +378,16 @@ describe('when a run is measured', () => {
     }
     measure = {
       begin: async () => {
-        await wait(60)
+        await wait(200)
         calls.push('begin')
       },
       hold: () => void calls.push('hold'),
       end: async () => {
-        await wait(60)
+        await wait(200)
         calls.push('end')
         return { memory: { value: 5, peak: 9 } }
       },
+      taken: () => ({ memory: { value: 7, peak: 8 } }),
       stop: async () => void calls.push('stop')
     }
   })
@@ -399,8 +400,16 @@ describe('when a run is measured', () => {
 
   it('should keep the measuring out of a phase\'s time', async () => {
     const { phases } = await runScenario(stand(), engine.client, { measure })
-    assert.ok(phases[1]!.durationMs < 60, `${phases[1]!.durationMs} ms`)
+    assert.ok(phases[1]!.durationMs < 180, `${phases[1]!.durationMs} ms`)
     assert.equal(phases[1]!.heldMs, 20)
+  })
+
+  it('should keep what it read of a phase that failed, and all of the ones before', async () => {
+    const scenario = stand(async () => {
+      throw new Error('the page crashed')
+    })
+    const { phases } = await runScenario(scenario, engine.client, { measure })
+    assert.deepEqual(phases.map(({ readings }) => readings), [{ memory: { value: 5, peak: 9 } }, { memory: { value: 7, peak: 8 } }])
   })
 
   it('should keep the scene each arrival found', async () => {
