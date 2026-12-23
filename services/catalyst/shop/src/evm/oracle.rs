@@ -1,21 +1,12 @@
-use crate::shared::cache::TtlMap;
+use super::chain::ChainComponent;
 use alloy_primitives::{Address, Bytes, U256, address};
 use alloy_sol_types::SolCall;
 use alloy_sol_types::sol;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use super::errors::ApiError;
 use super::signer::DirectSigner;
 use crate::types::ManaWei;
-
-/// A feed's `decimals()` is immutable, so it is fetched once per (chain, aggregator).
-static FEED_DECIMALS: OnceLock<TtlMap<(u64, Address), u8>> = OnceLock::new();
-
-fn feed_decimals() -> &'static TtlMap<(u64, Address), u8> {
-    FEED_DECIMALS.get_or_init(|| TtlMap::new(Duration::from_secs(u64::MAX / 4)))
-}
 
 pub const MANA_USD_AGGREGATOR_POLYGON: Address =
     address!("0xA1CbF3Fe43BC3501e3Fc4b573e822c70e76A7512");
@@ -115,16 +106,29 @@ pub fn normalize_rate(
     })
 }
 
+/// Only the immutable decimals are shared. Each quote reads its own round.
+pub(super) async fn read_decimals(
+    chain: &ChainComponent,
+    chain_id: u64,
+    aggregator: Address,
+) -> Result<u8, ApiError> {
+    chain
+        .feed_decimals
+        .get_or_fetch_shared((chain_id, aggregator), || async {
+            let ret = chain
+                .eth_call(aggregator, &decimalsCall {}.abi_encode())
+                .await
+                .map_err(|e| ApiError::RelayerFailed(format!("eth_call failed: {e}")))?;
+            decode_decimals(&ret)
+        })
+        .await
+}
+
 pub async fn fetch_mana_usd_rate(
     signer: &DirectSigner,
     aggregator: Address,
 ) -> Result<ManaUsdRate, ApiError> {
-    let decimals = feed_decimals().get_or_fetch((signer.chain_id(), aggregator), || async {
-        let ret = signer
-            .eth_call(aggregator, Bytes::from(decimalsCall {}.abi_encode()))
-            .await?;
-        decode_decimals(&ret)
-    });
+    let decimals = read_decimals(signer.chain(), signer.chain_id(), aggregator);
     let round = signer.eth_call(aggregator, Bytes::from(latestRoundDataCall {}.abi_encode()));
     let (feed_decimals, round_ret) = tokio::try_join!(decimals, round)?;
     decode_round(feed_decimals, &round_ret)

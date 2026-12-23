@@ -58,54 +58,6 @@ where
     finish(pool, name, ctx, body().await).await
 }
 
-/// Like [`run`], for a pass whose units of work carry their own
-/// `checked_at` stamp: a pass that did not complete keeps its `started_at`
-/// while it is younger than `resume_window`, so the next one resumes it (the
-/// body receives that start and skips every unit stamped at or after it). A
-/// complete pass, or an incomplete one older than the window, starts afresh
-/// at `now`. `now` is the caller's clock, a parameter so tests can move it.
-pub async fn run_resumable<F, Fut>(
-    pool: &PgPool,
-    name: &str,
-    ctx: &JobContext,
-    now: NaiveDateTime,
-    resume_window: std::time::Duration,
-    body: F,
-) -> anyhow::Result<()>
-where
-    F: FnOnce(NaiveDateTime) -> Fut,
-    Fut: Future<Output = anyhow::Result<PassOutcome>>,
-{
-    let now = now
-        - chrono::Duration::nanoseconds(i64::from(now.and_utc().timestamp_subsec_nanos() % 1000));
-    let window = chrono::Duration::from_std(resume_window).unwrap_or(chrono::Duration::MAX);
-    let resume_after = now.checked_sub_signed(window).unwrap_or(NaiveDateTime::MIN);
-    let mut tx = pool.begin().await?;
-    let (started_at,): (NaiveDateTime,) = sqlx::query_as(
-        "INSERT INTO explore_api.mirror_passes AS p (mirror, started_at)
-         VALUES ($1, $2)
-         ON CONFLICT (mirror) DO UPDATE SET started_at = CASE
-             WHEN p.started_at IS NOT NULL
-              AND p.started_at >= $3
-              AND (p.completed_at IS NULL OR p.completed_at < p.started_at)
-             THEN p.started_at
-             ELSE EXCLUDED.started_at END
-         RETURNING started_at",
-    )
-    .bind(name)
-    .bind(now)
-    .bind(resume_after)
-    .fetch_one(&mut *tx)
-    .await
-    .with_context(|| format!("{name}: recording the pass start"))?;
-    commit(tx, ctx).await?;
-    if started_at < now {
-        ctx.progress(format!("{name}: resuming the pass started at {started_at}"));
-        tracing::info!(mirror = name, %started_at, "resuming an incomplete mirror pass");
-    }
-    finish(pool, name, ctx, body(started_at).await).await
-}
-
 async fn finish(
     pool: &PgPool,
     name: &str,
@@ -148,119 +100,6 @@ async fn finish(
             Err(err)
         }
     }
-}
-
-/// What a conditional GET of one upstream object answered.
-pub enum Conditional {
-    /// 304 to the validators sent.
-    NotModified,
-    /// 404, 403 or 410: the upstream does not hold the object (an S3 bucket
-    /// answers 403 for a missing key it may not list).
-    Missing(reqwest::StatusCode),
-    Fetched {
-        body: Vec<u8>,
-        etag: Option<String>,
-        last_modified: Option<String>,
-        content_type: Option<String>,
-    },
-}
-
-/// Where a conditional GET may go: through the SSRF guard (every upstream
-/// by default), or, for an operator's explicit opt-in to a private upstream
-/// (a render rig on the tailnet), unguarded on the shared pooled client, the
-/// relay's `CATALYRST_RPC_ALLOW_PRIVATE_UPSTREAM` rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reach {
-    Public,
-    PrivateAllowed,
-}
-
-/// A GET of one object through the SSRF guard (unless `reach` says the
-/// operator allowed a private upstream) and the body cap, with the
-/// validators of the copy held (`If-None-Match`, `If-Modified-Since`) when
-/// there is one. Any status other than 2xx, 304 and the missing ones is an
-/// error naming the host and path only.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the validators, cap, timeout and reach are per call"
-)]
-pub async fn fetch_conditional(
-    client: &crate::http::Outbound,
-    settings: &Settings,
-    url: &str,
-    etag: Option<&str>,
-    last_modified: Option<&str>,
-    cap: usize,
-    timeout: std::time::Duration,
-    reach: Reach,
-) -> anyhow::Result<Conditional> {
-    let mut headers = reqwest::header::HeaderMap::new();
-    if let Some(e) = etag.and_then(|e| reqwest::header::HeaderValue::from_str(e).ok()) {
-        headers.insert(reqwest::header::IF_NONE_MATCH, e);
-    }
-    if let Some(m) = last_modified.and_then(|m| reqwest::header::HeaderValue::from_str(m).ok()) {
-        headers.insert(reqwest::header::IF_MODIFIED_SINCE, m);
-    }
-    let resp = match reach {
-        Reach::Public => {
-            let target = settings.guarded_url(url)?;
-            client
-                .get(target)
-                .timeout(timeout)
-                .headers(headers)
-                .send()
-                .await
-                .with_context(|| format!("{}: request failed", shown(url)))?
-        }
-        Reach::PrivateAllowed => {
-            let target = reqwest::Url::parse(url).context("source is not a URL")?;
-            anyhow::ensure!(
-                matches!(target.scheme(), "http" | "https"),
-                "{}: only http(s) sources are allowed",
-                shown(url)
-            );
-            client
-                .raw()
-                .get(target)
-                .timeout(timeout)
-                .headers(headers)
-                .send()
-                .await
-                .map_err(|e| {
-                    anyhow::anyhow!("{}: request failed: {}", shown(url), e.without_url())
-                })?
-        }
-    };
-    let status = resp.status();
-    if status == reqwest::StatusCode::NOT_MODIFIED {
-        return Ok(Conditional::NotModified);
-    }
-    if matches!(status.as_u16(), 403 | 404 | 410) {
-        return Ok(Conditional::Missing(status));
-    }
-    if !status.is_success() {
-        anyhow::bail!("{} answered {status}", shown(url));
-    }
-    let header = |name: reqwest::header::HeaderName| {
-        resp.headers()
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string)
-    };
-    let (etag, last_modified, content_type) = (
-        header(ETAG),
-        header(reqwest::header::LAST_MODIFIED),
-        header(reqwest::header::CONTENT_TYPE),
-    );
-    let body = crate::http::read_body_capped(resp, cap)
-        .await
-        .with_context(|| format!("{}: reading the body", shown(url)))?;
-    Ok(Conditional::Fetched {
-        body,
-        etag,
-        last_modified,
-        content_type,
-    })
 }
 
 pub struct Fetched {
@@ -349,11 +188,27 @@ pub struct PassReport {
     pub age_secs: Option<i64>,
 }
 
+// Keep pass history for rollback without exposing a retired job's last
+// failure or growing age on either status endpoint.
+const RETIRED: &[&str] = &["satellite", "world-manifest"];
+
+/// The admin console expects whole rows with their original column names.
+pub async fn admin_rows(pool: &PgPool) -> sqlx::Result<Vec<Value>> {
+    sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM explore_api.mirror_passes t
+         WHERE mirror <> ALL($1) ORDER BY mirror",
+    )
+    .bind(RETIRED)
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn report(pool: &PgPool) -> sqlx::Result<Vec<PassReport>> {
     let rows: Vec<PassRow> = sqlx::query_as(
         "SELECT mirror, passes, items, cursor, started_at, completed_at, last_error
-         FROM explore_api.mirror_passes ORDER BY mirror",
+         FROM explore_api.mirror_passes WHERE mirror <> ALL($1) ORDER BY mirror",
     )
+    .bind(RETIRED)
     .fetch_all(pool)
     .await?;
     let now = chrono::Utc::now().naive_utc();
@@ -377,8 +232,7 @@ pub async fn report(pool: &PgPool) -> sqlx::Result<Vec<PassReport>> {
 /// `GET /mirrors`: the pass markers, plus the in-memory grid stamp the map
 /// routes serve from, the world manifest this process holds (`worldManifest`)
 /// and the last pass of the job that computes one (`worldManifestNative`,
-/// read from its marker: on a node that keeps the upstream copy it carries
-/// how the computed sets differ from the copy's).
+/// read from its marker).
 pub async fn status(State(state): State<Shared>) -> Response {
     match report(&state.pool).await {
         Ok(mirrors) => {

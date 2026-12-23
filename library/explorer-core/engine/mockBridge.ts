@@ -1005,7 +1005,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     // No engine in mock mode, so no real pose stream: walk a slow circle near Genesis
     // Plaza at the same ~20/s cadence the real bridge uses, so the minimap has something
     // to follow, centre on, and rotate with. Genesis City, so the DOM tile styles apply.
-    reply({ kind: 'realmInfo', realm: 'https://realm-provider.decentraland.org/main', satelliteView: GENESIS_SATELLITE_VIEW })
+    reply({ kind: 'realmInfo', realm: 'https://realm-provider.decentraland.org/main', satelliteView: GENESIS_SATELLITE_VIEW, realmKind: 'genesisCity' })
     // The real bridge resolves this per parcel from the live scene list; the mock circles
     // inside one scene, so a single push is the whole story.
     reply({ kind: 'sceneInfo', title: 'Genesis Plaza', scene: 'bafkreigenesisplazahash', parcel: { x: 0, y: 0 }, realm: 'main' })

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { keccak256, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,6 +8,9 @@ import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { parseAbi } from "viem";
 import { RpcError } from "../lib/rpc";
+import { REMOTE_FLAG, primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
+import { ethereumWalletNow, walletHeld } from "./capability";
 import { EthereumPurchaseStore, UNCONFIRMED_AFTER_MS } from "./purchase";
 import type { Turn } from "./lock";
 import { localRecordStore, type RecordStore, type SendRecord } from "./records";
@@ -33,8 +37,8 @@ describe("an email account's Ethereum purchase", () => {
   let lock: ReturnType<typeof queueLock>;
   let turn: Turn;
 
-  function store(purchase: EthereumPurchase = NAME, wait?: (ms: number) => Promise<void>) {
-    const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock, records, signer: async () => signer, capable: () => true });
+  function store(purchase: EthereumPurchase = NAME, wait?: (ms: number) => Promise<void>, held: (confirmed: object, account: string) => boolean = () => true) {
+    const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock, records, signer: async () => signer, held });
     const provider = { request: async () => Promise.reject(new Error("plain request")) };
     registerBoundSender(provider, (tx, intent, step, live) => send(signer.address, tx, intent, step, live), () => TEST_CHAIN);
     return new EthereumPurchaseStore(purchase, {
@@ -126,6 +130,92 @@ describe("an email account's Ethereum purchase", () => {
       });
       expect(chain.sent).toHaveLength(2);
       expect(s.snapshot().mustStayOpen).toBe(false);
+    });
+  });
+
+  describe("held to the wallet the account confirmed with", () => {
+    beforeEach(() => {
+      primeRemoteFlags({ [`dapps-${REMOTE_FLAG.ethereumByEmail}`]: true });
+      setThirdwebSession({ token: "example-session-1", address: signer.address });
+    });
+    afterEach(() => {
+      setThirdwebSession(null);
+      primeRemoteFlags(null);
+    });
+
+    it("should send it while the account's sign-in stays the one it confirmed with", async () => {
+      const s = store(NAME, undefined, walletHeld);
+      await s.refresh();
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
+      expect(chain.sent).toHaveLength(2);
+    });
+
+    it("should send nothing once the account signed in again after it confirmed, while it waited for its turn", async () => {
+      // The account's turn comes after it signed in again: what it confirmed was confirmed with the sign-in before.
+      turn = async (_account, _chainId, run) => {
+        setThirdwebSession({ token: "example-session-2", address: signer.address });
+        return run();
+      };
+      const s = store(NAME, undefined, walletHeld);
+      await s.refresh();
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "failed" });
+      expect(signer.signed).toEqual([]);
+      expect(chain.sent).toEqual([]);
+    });
+
+    it.each([
+      ["the wallet the account has", true],
+      ["a wallet the account had before it signed in again", false],
+    ])("should send what it confirmed with %s on the press, and nothing otherwise", async (_what, current) => {
+      // The wallet of the press, handed over by whoever read it there: the account may have signed in again since.
+      const pressed = ethereumWalletNow(signer.address);
+      if (!current) setThirdwebSession({ token: "example-session-2", address: signer.address });
+      const s = store(NAME, undefined, walletHeld);
+      await s.refresh();
+      await s.confirmWith(pressed);
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: current ? "complete" : "failed" });
+      expect(chain.sent).toHaveLength(current ? 2 : 0);
+      expect(signer.signed).toHaveLength(current ? 2 : 0);
+      expect(records.read(signer.address)).toHaveLength(current ? 2 : 0);
+    });
+
+    it("should send nothing it confirmed with no wallet", async () => {
+      const s = store(NAME, undefined, walletHeld);
+      await s.refresh();
+      await s.confirmWith(null);
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "failed" });
+      expect(signer.signed).toEqual([]);
+      expect(chain.sent).toEqual([]);
+    });
+
+    it.each([
+      ["the wallet the account has", true],
+      ["a wallet the account had before it signed in again", false],
+    ])("should send the steps left after a new fee confirmed with %s on its press, and nothing more otherwise", async (_what, current) => {
+      const s = store(NAME, undefined, walletHeld);
+      await s.refresh();
+      mined = () => {
+        chain.baseFee = 50_000_000_000n;
+        return { status: 1 };
+      };
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      // The new fee's own press reads the wallet there then; the account may sign in again before it is sent.
+      const pressed = ethereumWalletNow(signer.address);
+      if (!current) setThirdwebSession({ token: "example-session-2", address: signer.address });
+      await s.confirmFeeWith(pressed);
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: current ? "complete" : "failed" });
+      expect(chain.sent).toHaveLength(current ? 2 : 1);
+      expect(signer.signed).toHaveLength(current ? 2 : 1);
+      expect(records.read(signer.address).map((r) => r.step)).toEqual(current ? ["approve", "buy"] : ["approve"]);
     });
   });
 
@@ -1202,10 +1292,25 @@ describe("an email account's Ethereum purchase", () => {
       expect(chain.asked.slice(chain.asked.indexOf("eth_sendRawTransaction") + 1)).toEqual([]);
     });
 
+    it("should ask the wallet nothing once its store ended before it was asked", async () => {
+      const s = store();
+      const sign = signer.signTransaction;
+      signer.signTransaction = (tx, guard) => (s.end(), sign(tx, guard));
+      await s.refresh();
+      await s.confirm();
+      expect(signer.signed).toEqual([]);
+      expect(chain.sent).toEqual([]);
+      expect(records.read(signer.address)).toEqual([]);
+    });
+
     it("should drop what the wallet signs once its store ended, the same account back or not", async () => {
       const s = store();
       const sign = signer.signTransaction;
-      signer.signTransaction = (tx) => (s.end(), sign(tx));
+      signer.signTransaction = (tx, guard) =>
+        sign(tx, () => {
+          guard();
+          s.end();
+        });
       await s.refresh();
       await s.confirm();
       expect(signer.signed).toHaveLength(1);

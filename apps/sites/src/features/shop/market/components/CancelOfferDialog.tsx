@@ -1,7 +1,8 @@
 // from: marketplace@3bf3662f:webapp/src/modules/bid/sagas.ts (CANCEL_BID)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 // Cancelling an offer of one's own, in the purchase modal. A signed offer on Polygon is cancelled through the relay, with no
-// fee; when the relay sends nothing for want of capacity, a wallet that can send it may, and pay the fee. Any other is the
+// fee. When the relay refuses it in a way that shows nothing was sent, a wallet that can send it may, and pay the fee, unless
+// the relay's simulation of the call reverted (`relayRejectsCall`): the network would reject it too. Any other is the
 // wallet's to send. A cancellation that went out, or may have, is never sent again from this page. An email account's on
 // Ethereum has a dialog of its own (CancelEthereumOffer).
 
@@ -13,7 +14,7 @@ import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
+import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import type { Bid } from "@shop/market/lib/api";
 import { chainLabel, gasTokenSymbol, isPolygon, type ChainId } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
@@ -33,14 +34,16 @@ type Phase =
   /** The relay sent nothing: the bidder's wallet may send it and pay the fee. */
   | { kind: "pays" }
   | { kind: "pending"; txHash: string }
-  | { kind: "unknown" }
+  | { kind: "unknown"; wait?: string }
   | { kind: "error"; message: ReactNode; retry: boolean; closeLabel?: string }
   | { kind: "done"; txHash: string };
 
 /** How a cancellation that threw ended. `web3`: the wallet can send it itself. */
 function cancelFailure(error: unknown, bid: Bid, web3: boolean): Phase {
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
+  const throttle = relayThrottleText(error);
+  if (throttle) return { kind: "error", retry: true, message: throttle };
   // Paying for a call the network would reject would lose the fee.
   if (error instanceof MetaTransactionError && relayRejectsCall(error))
     return { kind: "error", retry: false, closeLabel: "Close", message: "The relay rejected the request, so nothing was sent." };
@@ -199,6 +202,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
 
       {phase.kind === "unknown" ? (
         <PendingBody
+          wait={phase.wait}
           testId="shop-cancel-offer-unknown"
           text={
             <>

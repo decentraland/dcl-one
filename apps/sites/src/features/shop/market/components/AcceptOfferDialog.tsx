@@ -21,7 +21,7 @@ import { useCollectionName } from "../../discovery/components/filterNames";
 import type { Bid } from "@shop/market/lib/api";
 import { LEGACY_BID, marketplaceForTrade, marketplaceVersion } from "@shop/market/lib/contracts";
 import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
-import { formatMana, parseTypedMana, typedManaProblem } from "@shop/model/money";
+import { formatMana, parseRetypedMana, retypedManaProblem } from "@shop/model/money";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { MetaTransactionError } from "../lib/metaTx";
@@ -41,7 +41,7 @@ type Phase =
   | { kind: "working"; step: AcceptStep | null; sent: boolean }
   | { kind: "pending"; step: AcceptStep; txHash: string }
   /** The wallet or the relay was asked and its answer was lost. */
-  | { kind: "unknown"; step: AcceptStep }
+  | { kind: "unknown"; wait?: string; step: AcceptStep }
   /** `retry`: the same offer can be accepted again. */
   | { kind: "error"; message: ReactNode; retry: boolean }
   /** The offer isn't the one shown any more, or not open: nothing was asked of the wallet. */
@@ -51,7 +51,7 @@ type Phase =
 /** How accepting it ended when it threw at `step`. */
 function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenRecord): Phase {
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown", step };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step };
   if (error instanceof OfferClosedError)
     return {
       kind: "gone",
@@ -127,9 +127,6 @@ function useAcceptBlock(token: TokenRecord, bid: Bid, moved: boolean): Block | n
   return signer;
 }
 
-/** The amount as the review shows it, such as `1,234.5`, may be typed back so: its thousands commas are dropped. */
-const ungrouped = (typed: string) => (/^\s*\d{1,3}(,\d{3})+(\.\d*)?\s*$/.test(typed) ? typed.replace(/,/g, "") : typed);
-
 /**
  * The last look at `bid` and what follows. Confirming it locks its token in the offers store before the wallet is asked, even
  * once this dialog closes, so nothing on the page sends a second acceptance while this one may still go out. The lock stays
@@ -175,7 +172,8 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
   if (!shown) return null;
 
   // The amount is typed again, and only that exact amount accepts it.
-  const confirmed = parseTypedMana(ungrouped(typed)) === price;
+  // The amount as the review shows it, such as `1,234.5`, may be typed back so.
+  const confirmed = parseRetypedMana(typed) === price;
 
   async function accept() {
     if (!provider || block || busy || !confirmed || !openedAs) return;
@@ -205,9 +203,13 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
       });
       // Confirmed: held for the page's life before anything else, which can't undo that.
       hold.sent();
-      // The account that sold it, which the wallet may have left during a long wait for the network.
-      patchManageCaches(qc, { address: openedAs, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
       setPhase({ kind: "done", txHash });
+      try {
+        // The account that sold it, which the wallet may have left during a long wait for the network.
+        patchManageCaches(qc, { address: openedAs, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
+      } catch {
+        // The sale is confirmed: a list of this page that can't be updated says nothing about it, and the reads below still go.
+      }
       void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       // The offer's MANA reaches the seller's wallet: the header's balances read it again.
@@ -324,7 +326,7 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
             autoComplete="off"
             value={typed}
             leadingIcon={<ShopManaMark network={manaNetworkOf(bid.chainId)} size={20} tip={false} />}
-            error={typedManaProblem(ungrouped(typed))}
+            error={retypedManaProblem(typed)}
             onChange={(event) => setTyped(event.target.value)}
           />
           <DialogCtas stack>
@@ -364,6 +366,7 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
 
       {phase.kind === "unknown" ? (
         <PendingBody
+          wait={phase.wait}
           testId="shop-accept-unknown"
           text={
             phase.step === "accept" ? (

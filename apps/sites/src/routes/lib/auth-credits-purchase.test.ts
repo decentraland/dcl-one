@@ -329,6 +329,18 @@ describe("when the build settles credits through its own CreditsManager", () => 
 
   afterEach(() => vi.unstubAllEnvs());
 
+  it.each([undefined, `0x${"44".repeat(20)}`])("refuses the build manager after a runtime override to %s", (manager) => {
+    vi.stubGlobal("window", { __DCL_PUBLIC__: { shopChainId: "137", shopCreditsManager: manager } });
+    try {
+      const check = (address: string) => checkCreditsMetaTransaction(aimedAt(address), BUYER, POLYGON, "eth_signTypedData_v4", NOW_SECONDS);
+      expect(() => check(OWN)).toThrow(RefusedDecentralandCall);
+      if (manager) expect(() => check(CREDITS_MANAGER)).toThrow(RefusedDecentralandCall);
+      expect(check(manager ?? CREDITS_MANAGER)?.functionName).toBe("useCredits");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("should read the purchase signed for the manager the build names", () => {
     expect(checkCreditsMetaTransaction(aimedAt(OWN), BUYER, POLYGON, "eth_signTypedData_v4", NOW_SECONDS)?.functionName).toBe("useCredits");
   });

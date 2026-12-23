@@ -1760,6 +1760,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "web-transport-quinn",
+ "zeroize",
 ]
 
 [[package]]
@@ -2187,6 +2188,7 @@ dependencies = [
  "dcl-metrics",
  "getrandom 0.4.4",
  "livekit",
+ "livekit-signaling",
  "prost",
  "prost-build",
  "protox",
