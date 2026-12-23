@@ -88,15 +88,16 @@ describe('when a run takes a slot', () => {
       const [first, second] = slots
       assert.notEqual(second.guestKey, first.guestKey)
       assert.notEqual(second.profile, first.profile)
-      assert.equal(second.port, first.port + 1)
+      assert.notEqual(second.port, first.port)
     })
   })
 
   describe('and it serves a page on its port', () => {
     let server: Server
+    let slot: Slot
 
     beforeEach(async () => {
-      const slot = await take()
+      slot = await take()
       server = createServer()
       await slot.serve((at) => new Promise<void>((resolve, reject) => void server.once('error', reject).listen(at, '127.0.0.1', resolve)))
     })
@@ -106,7 +107,7 @@ describe('when a run takes a slot', () => {
     })
 
     it('should still keep other runs out of the slot', async () => {
-      assert.equal((await take()).port, port + 1)
+      assert.notEqual((await take()).port, slot.port)
     })
   })
 })

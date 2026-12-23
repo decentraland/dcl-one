@@ -5,7 +5,8 @@ import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
-import { appUrl, hostRules, openDclDev, parseLiveSettings, readBuild, refusedUntil } from '../driver/dcl-dev.ts'
+import { ConsoleError, FakeConsole } from '../driver/console.ts'
+import { acceptOwnLink, appUrl, hostRules, openDclDev, parseLiveSettings, readBuild, refusedUntil } from '../driver/dcl-dev.ts'
 import type { Slot } from '../driver/slot.ts'
 
 const LIVE = { pulseServer: 'pulse.example.zone', abgenCdn: 'https://abgen-cdn.decentraland.org/dcl-dev' }
@@ -42,6 +43,38 @@ describe('when a build is opened from this machine', () => {
 
   it('should name no destination, which would keep the engine from starting before the sign-in', () => {
     assert.equal(link.searchParams.has('realm') || link.searchParams.has('position'), false)
+  })
+})
+
+describe('when the start screen warns about a link', () => {
+  let page: FakeConsole
+  let refusals: number
+
+  beforeEach(() => {
+    refusals = 0
+    page = new FakeConsole({
+      hud_wait: JSON.stringify({ found: true }),
+      hud_click: (line) => {
+        if (line.includes('Continue anyway') && refusals-- > 0) throw new ConsoleError(line, "the control can't be clicked: still moving")
+        return JSON.stringify({ input: 'trusted' })
+      }
+    })
+  })
+
+  it('should continue past it', async () => {
+    await acceptOwnLink(page)
+    assert.deepEqual(page.sent('hud_click').map((line) => /"name":"([^"]+)"/.exec(line)![1]), ['Advanced', 'Continue anyway'])
+  })
+
+  describe('and a click is refused because the button is still moving', () => {
+    beforeEach(() => {
+      refusals = 2
+    })
+
+    it('should click it again', async () => {
+      await acceptOwnLink(page)
+      assert.equal(page.sent('hud_click').filter((line) => line.includes('Continue anyway')).length, 3)
+    })
   })
 })
 
