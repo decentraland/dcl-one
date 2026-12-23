@@ -19,6 +19,7 @@ import { ItemDetailRoute } from "./ItemDetail";
 import { serverOffer } from "@shop/payment/fixtures";
 import { tokenAsset } from "@shop/model/asset";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
+import { soldCollections } from "@shop/market/lib/sendable";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { bindBuyNowTopUp, stashBuyNowTopUp, takeBuyNowReturn } from "../credits/returns";
@@ -1164,7 +1165,7 @@ describe("the token route (one existing copy)", () => {
   });
 
   describe("a web2 owner (an email account), holding no MANA", () => {
-    const owned = (onSale: boolean, chain: { chainId: number; network: string; category?: string } = { chainId: 137, network: "MATIC" }) => {
+    const owned = (onSale: boolean, chain: { chainId: number; network: string; category?: string; contractAddress?: string } = { chainId: 137, network: "MATIC" }) => {
       const nfts = catalogFixtures.defaultAnswers()["/v1/nfts"]!;
       const row = catalogFixtures.tokenNft(RESELLER, onSale);
       return { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [{ ...row, nft: { ...row.nft, ...chain } }], total: 1 } : nfts(url)) };
@@ -1202,6 +1203,27 @@ describe("the token route (one existing copy)", () => {
       expect(manage.textContent).toContain("You own this");
     });
 
+    it("takes what it listed on Ethereum off sale where it can send there, without editing its price", async () => {
+      capability.on = true;
+      onTestFinished(() => void (capability.on = false));
+      tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(true, { chainId: 1, network: "ETHEREUM" }) });
+      const manage = await screen.findByTestId("manage-actions");
+      expect(await within(manage).findByTestId("owner-remove")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/cancel`);
+      expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
+    });
+
+    it("leaves an older kind of listing on Ethereum to a web3 wallet", async () => {
+      capability.on = true;
+      onTestFinished(() => void (capability.on = false));
+      const row = catalogFixtures.tokenNft(RESELLER, true);
+      const nfts = catalogFixtures.defaultAnswers()["/v1/nfts"]!;
+      const legacy = { ...row, nft: { ...row.nft, chainId: 1, network: "ETHEREUM" }, order: { ...row.order!, tradeId: null } };
+      tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [legacy], total: 1 } : nfts(url)) } });
+      const manage = await screen.findByTestId("manage-actions");
+      expect(within(manage).getByTestId("owner-price")).toBeInTheDocument();
+      expect(within(manage).queryByTestId("owner-remove")).toBeNull();
+    });
+
     describe("while the web Shop lets email accounts trade their resales (dapps-shop-email-trading)", () => {
       const trading = { "dapps-shop-email-trading": true };
       beforeEach(() => {
@@ -1219,6 +1241,25 @@ describe("the token route (one existing copy)", () => {
         expect(within(manage).getByTestId("owner-transfer")).toBeInTheDocument();
         expect(within(manage).getByRole("link", { name: "Bids" })).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/bids`);
         expect(within(manage).queryByRole("link", { name: "Manage" })).toBeNull();
+      });
+
+      it("reaches the offers on its copy on Ethereum while it can send there, and no other of its Marketplace pages", async () => {
+        capability.on = true;
+        onTestFinished(() => void (capability.on = false));
+        tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false, { chainId: 1, network: "ETHEREUM", contractAddress: soldCollections(1)[2]! }), remoteFlags: trading });
+        const manage = await screen.findByTestId("manage-actions");
+        expect(await within(manage).findByText("Bids")).toHaveAttribute("href", expect.stringMatching(/\/bids$/));
+        expect(within(manage).queryByText("Manage")).toBeNull();
+      });
+
+      it("neither sells nor takes offers on a copy of an Ethereum collection it doesn't sell from", async () => {
+        capability.on = true;
+        onTestFinished(() => void (capability.on = false));
+        tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false, { chainId: 1, network: "ETHEREUM" }), remoteFlags: trading });
+        const manage = await screen.findByTestId("manage-actions");
+        expect(manage).toHaveTextContent("You own this");
+        expect(within(manage).queryByTestId("owner-resell")).toBeNull();
+        expect(within(manage).queryByText("Bids")).toBeNull();
       });
 
       it("edits a listed copy's price or takes it off sale", async () => {

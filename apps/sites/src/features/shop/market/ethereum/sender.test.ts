@@ -180,6 +180,78 @@ describe("the Ethereum purchase sender", () => {
       await send({ maxFeePerGas: 22_500_000_000n, maxPriorityFeePerGas: 1_125_000_002n });
       expect(signer.signed).toEqual([expect.objectContaining({ nonce: 4 })]);
     });
+
+    it("should still let another send of the account take that nonce when the lost tries can't be outbid", async () => {
+      // An eighth more than this tip is past the most a transfer may offer.
+      const lost = record(give(`0x${"e5".repeat(20)}`), { step: "buy", nonce: 4, sentAt: NOW - LOST_AFTER_MS, feePerGas: "30000000000", tipPerGas: "5500000000" });
+      records.write(signer.address, [lost]);
+      const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
+      await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
+      expect(signer.signed).toEqual([expect.objectContaining({ nonce: 4, maxPriorityFeePerGas: 1_000_000_000n })]);
+    });
+  });
+
+  describe("when an earlier transfer of the token to somebody else may still be mined above a step the network lost", () => {
+    const LAND = net.land.toLowerCase();
+    const TO = `0x${"d4".repeat(20)}`;
+    const give = (to = TO, tokenId = 7n): EthereumPurchaseIntent => ({
+      ...intentFor(signer.address, { kind: "transfer", contract: LAND, tokenId, to, fingerprint: null, record: false }, 0n),
+      approve: null,
+      fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 2_000_000_000n, gas: { approve: null, buy: 300_000n } },
+    });
+    const send = (intent = give(), over: Partial<SendRequest> = {}) => sender()(signer.address, requestOf(intent, "buy", over), confirmIntent(intent), "buy", LIVE);
+    /** An offer's cancel at 4, and the earlier transfer at 5, sent above it before the node lost the cancel. */
+    let cancel: SendRecord;
+    let earlier: SendRecord;
+    beforeEach(() => {
+      scriptCall(chain, LAND, ERC721_ABI, "ownerOf", signer.address);
+      cancel = record(give(), { purchase: `${TEST_CHAIN}:cancel:${TRADES}:0x${"ca".repeat(32)}`, step: "buy", hash: `0x${"ca".repeat(32)}`, nonce: 4, sentAt: NOW - LOST_AFTER_MS });
+      earlier = record(give(`0x${"e5".repeat(20)}`), { step: "buy", hash: `0x${"e5".repeat(32)}`, nonce: 5, sentAt: NOW - LOST_AFTER_MS, feePerGas: "20000000000", tipPerGas: "1000000001" });
+      records.write(signer.address, [cancel, earlier]);
+    });
+
+    it("should sign nothing at the lost step's nonce while the node still has the earlier one", async () => {
+      chain.known.add(earlier.hash);
+      await expect(send()).rejects.toMatchObject({ reason: "behind", another: earlier.hash, earlierTransfer: true });
+      expect(signer.signed).toEqual([]);
+    });
+
+    it("should sign nothing either when the node lost it too, and take its nonce once the one below is used, at an eighth more", async () => {
+      await expect(send()).rejects.toMatchObject({ reason: "behind", another: earlier.hash, earlierTransfer: true });
+      // The cancel goes through at 4: at 5, only one of the two can be mined.
+      mine(cancel.hash);
+      await expect(send(give(), { maxFeePerGas: 22_499_999_999n, maxPriorityFeePerGas: 1_125_000_002n })).rejects.toMatchObject({ reason: "fee" });
+      await expect(send(give(), { maxFeePerGas: 22_500_000_000n, maxPriorityFeePerGas: 1_125_000_001n })).rejects.toMatchObject({ reason: "fee" });
+      expect(signer.signed).toEqual([]);
+      await send(give(), { maxFeePerGas: 22_500_000_000n, maxPriorityFeePerGas: 1_125_000_002n });
+      expect(signer.signed).toEqual([expect.objectContaining({ nonce: 5 })]);
+    });
+
+    it("should hold it behind a dismissed one too: putting it away settles nothing", async () => {
+      records.write(signer.address, [cancel, { ...earlier, dismissed: true }]);
+      await expect(send()).rejects.toMatchObject({ reason: "behind", another: earlier.hash, earlierTransfer: true });
+      expect(signer.signed).toEqual([]);
+    });
+
+    it("should sign nothing when it can't tell what the node has", async () => {
+      chain.known = {
+        has: () => {
+          throw new RpcError("down", null);
+        },
+        add: () => {},
+      } as never;
+      await expect(send()).rejects.toMatchObject({ reason: "unreadable" });
+      expect(signer.signed).toEqual([]);
+    });
+
+    it("should still send another token, and a purchase, at the lost step's nonce", async () => {
+      chain.known.add(earlier.hash);
+      await send(give(TO, 8n));
+      const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
+      records.write(signer.address, [cancel, earlier]);
+      await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
+      expect(signer.signed.map((tx) => tx.nonce)).toEqual([4, 4]);
+    });
   });
 
   describe("when the account has other sends of its own", () => {
@@ -198,7 +270,7 @@ describe("the Ethereum purchase sender", () => {
       records.write(signer.address, [pending]);
       chain.known.add(pending.hash);
       chain.pendingNonce = pendingNonce;
-      await expect(send()).rejects.toMatchObject({ reason: "behind" });
+      await expect(send()).rejects.toMatchObject({ reason: "behind", another: pending.hash, earlierTransfer: false });
       expect(signer.signed).toEqual([]);
     });
 
@@ -647,6 +719,52 @@ describe("the Ethereum purchase sender", () => {
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "signer" });
       expect(recovered).toBe(1);
       expect(chain.sent).toEqual([]);
+    });
+  });
+
+  describe("when a transfer is signed", () => {
+    const LAND = net.land.toLowerCase();
+    const give = (): EthereumPurchaseIntent => ({
+      ...intentFor(signer.address, { kind: "transfer", contract: LAND, tokenId: 7n, to: `0x${"d4".repeat(20)}`, fingerprint: null, record: false }, 0n),
+      approve: null,
+      fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 2_000_000_000n, gas: { approve: null, buy: 300_000n } },
+    });
+    const send = () => {
+      const intent = give();
+      return sender()(signer.address, requestOf(intent, "buy"), confirmIntent(intent), "buy", LIVE);
+    };
+
+    it("should say the wallet failed when it signs something else, and read the token no more", async () => {
+      let signedAt = -1;
+      signer = testSigner((tx) => ((signedAt = chain.asked.length), { ...tx, gas: tx.gas + 1n }));
+      scriptCall(chain, LAND, ERC721_ABI, "ownerOf", signer.address);
+      await expect(send()).rejects.toMatchObject({ reason: "signer" });
+      expect(signedAt).toBeGreaterThan(0);
+      expect(chain.asked.slice(signedAt)).toEqual([]);
+      expect(chain.sent).toEqual([]);
+      expect(records.read(signer.address)).toEqual([]);
+    });
+
+    it("should drop the signature when the sign-in ends while the token is read again", async () => {
+      let signed = false;
+      const sign = signer.signTransaction;
+      signer.signTransaction = async (tx, guard) => {
+        const raw = await sign(tx, guard);
+        signed = true;
+        return raw;
+      };
+      scriptCall(chain, LAND, ERC721_ABI, "ownerOf", signer.address);
+      const key = `${LAND}:${toFunctionSelector(getAbiItem({ abi: ERC721_ABI, name: "ownerOf" }) as never)}`;
+      const owned = chain.calls.get(key) as Hex;
+      chain.calls.set(key, () => {
+        if (signed) holds = false;
+        return owned;
+      });
+      await expect(send()).rejects.toMatchObject({ reason: "capability" });
+      expect(signed).toBe(true);
+      expect(holds).toBe(false);
+      expect(chain.sent).toEqual([]);
+      expect(records.read(signer.address)).toEqual([]);
     });
   });
 

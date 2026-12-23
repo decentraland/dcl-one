@@ -14638,7 +14638,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHost.test.tsx",
-      "sha256": "77e0ed417900879e02249250a4e28281fd18e844ca8949c12b1f22e43424114d"
+      "sha256": "070ba4841aefb60fb019dd9c482dbc29e860b2bcd8723f21c808c90dd5b06366"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
@@ -15149,7 +15149,7 @@
     },
     {
       "path": "library/explorer-core/features/editorHost/host/host.ts",
-      "sha256": "835af3271c6fdbb3b773c4787f3c5d141ce28eb03f9cfd591c16a740f0e0a18f"
+      "sha256": "f441ab1993500977d5fc7f84c97555aa4c36a04c18a89d55f76b67cfd90d9e42"
     },
     {
       "path": "library/explorer-core/features/editorHost/host/sign.ts",
@@ -17937,7 +17937,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/editorHost/EditorHost.tsx",
-      "sha256": "34704b4788072bba5e16a6e98ba49707987605c7a0e4e598866fb9c9a36cab3e"
+      "sha256": "e03308ab7009786e20acb69bab63157b809c304c3e04fa20647532ea66235527"
     },
     {
       "path": "library/ui/apps/hud/features/editorHost/EditorOffered.ts",
@@ -18833,7 +18833,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "214266d59dff8a1eaa337d801be3e7291af6b4aaadfd7d88afca6c6358321622"
+      "sha256": "5fab3282611ae331d12c295d26719593a1c9b24d566fbd826c7058edda6232db"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19705,7 +19705,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
-      "sha256": "bfa04c38111eaccfafb66010606ef105ee192de580aa018412e7cdf9ef86107b"
+      "sha256": "85b18445a1eb2e48608f2b1747582a451ab01aa169b85f01ed639ebdf407dc91"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyFriendLocations.test.tsx",
@@ -20325,7 +20325,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumNotice.tsx",
-      "sha256": "30cca57191633587d2e657f641d44fe12d4806252fb2d9458f80968848620b85"
+      "sha256": "083aaf3722226279160e0aed7b4de951f7f1fe49060d03f1b7a6523c13eb3a91"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumPay.module.css",
@@ -20333,11 +20333,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "fc4e62f767b372c32c013a74bfd845abbc2f47332255e2e44a35a87289839569"
+      "sha256": "5c7500630b18b8e295992c2772e76b54de319a6c9bd9cde07fb7af36c48d64a4"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "570db5f36e406d9efcaaebfb92b63682f0c2326918d28611298aec66e52a842c"
+      "sha256": "d40d5fd553908fc3c154c91a334deaf5ae9312c1f47b361aa2626bfb32f32939"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
@@ -20829,7 +20829,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "a901d9f13db1a8c74a1bcc449b206f9ef87c9657dc02f52669f8968508bd1569"
+      "sha256": "6ccae1769aea0d74731fae87a246fdad2a2c736ae60fbd3013ec9d9288ed30ce"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -76090,6 +76090,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopEthereumChecks.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopEthereumFundsCheck.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopEthereumFundsCheck.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopEthereumFundsCheck.tsx",
       "kind": "test:runtime"
     },
     {

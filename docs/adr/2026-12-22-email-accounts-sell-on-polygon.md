@@ -29,7 +29,8 @@ never a fee to pay.
 
 Everything else stays with web3 wallets: an older kind of listing (an
 on-chain order), Ethereum, LAND, Estates, NAMEs, rentals and the cart. So do the in-world Shop, the desktop app and `/play`, which don't
-show these pages.
+show these pages. What an email account does on Ethereum, behind a switch of its
+own, is in [its own decision](2026-12-16-email-accounts-pay-on-ethereum.md).
 
 ## Where the switch holds
 

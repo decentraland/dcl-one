@@ -17,10 +17,10 @@ const READ_TIMEOUT_MS = 8_000;
  * `contract`: a contract lives there. Not an account that only borrows some code (EIP-7702): it still has its own key.
  * `refuses`: what is there can't receive this token. The safe transfer reverts and the plain one wouldn't, so it isn't the
  * token, nor who has it. `onOtherChain`: nothing is here, and a contract is on the other chain (`otherChain`), as a Safe deployed
- * on one chain only. False when either chain doesn't answer: it is only told. `contract` and `refuses` are null when the chain
- * didn't answer what each needs; one doesn't wait for the other.
+ * on one chain only; null when nothing is here and the other chain didn't answer, false when this one didn't. `contract` and
+ * `refuses` are null when the chain didn't answer what each needs; one doesn't wait for the other.
  */
-export type Recipient = { contract: boolean | null; refuses: boolean | null; onOtherChain: boolean };
+export type Recipient = { contract: boolean | null; refuses: boolean | null; onOtherChain: boolean | null };
 
 /** Ethereum's and Polygon's other chain, on mainnet and on the test networks. */
 export function otherChain(chainId: ChainId): ChainId {
@@ -31,12 +31,12 @@ export function otherChain(chainId: ChainId): ChainId {
 /** How long the other chain may take to answer. */
 const OTHER_CHAIN_TIMEOUT_MS = 5_000;
 
-/** Whether a contract is at `address` on the chain other than `chainId`. False too when that chain doesn't answer. */
-export async function isContractOnOtherChain(chainId: ChainId, address: string): Promise<boolean> {
+/** Whether a contract is at `address` on the chain other than `chainId`: null when that chain doesn't answer. */
+export async function isContractOnOtherChain(chainId: ChainId, address: string): Promise<boolean | null> {
   const other = otherChain(chainId);
   if (other === chainId) return false;
   const code = await bounded(rpc<unknown>(other, "eth_getCode", [address, "latest"]), OTHER_CHAIN_TIMEOUT_MS).catch(() => null);
-  return typeof code === "string" && /^0x([0-9a-fA-F]{2})*$/.test(code) && isContractCode(code);
+  return typeof code === "string" && /^0x([0-9a-fA-F]{2})*$/.test(code) ? isContractCode(code) : null;
 }
 
 export type TransferTerms = { chainId: ChainId; contractAddress: string; tokenId: string; from: string; to: string };
@@ -66,5 +66,5 @@ export async function readRecipient({ chainId, contractAddress, tokenId, from, t
   const read = typeof code === "string" && /^0x[0-9a-fA-F]*$/.test(code) ? code.toLowerCase() : null;
   // Only the safe call refused where the plain one goes says it is the recipient.
   const refuses = safe === true ? false : safe === false && plain !== null ? plain : null;
-  return { contract: read === null ? null : isContractCode(read), refuses, onOtherChain: read === "0x" && elsewhere };
+  return { contract: read === null ? null : isContractCode(read), refuses, onOtherChain: read === "0x" ? elsewhere : false };
 }

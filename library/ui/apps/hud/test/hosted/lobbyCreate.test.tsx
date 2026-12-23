@@ -207,6 +207,22 @@ describe('Create from the lobby', () => {
     await waitFor(() => expect(h.session().phase).toBe('world'))
   })
 
+  it("stays in the lobby when a travel of the HUD's own, left waiting in the scene, ends late", async () => {
+    const h = await startupLobby()
+    const host = editorHost(h)
+    await openScene(host)
+    await act(async () => trips[0].arrive())
+    act(() => loaded(h))
+    await waitFor(() => expect(h.session().phase).toBe('world'))
+    act(() => h.session().map.changeRealm('boedo.dcl.eth'))
+    const { travelId } = h.driver.last('changeRealm')!
+    await backToScenes(host)
+    expect(h.session().phase).toBe('lobby')
+    act(() => h.driver.emit({ kind: 'travelResult', travelId: travelId!, realm: 'boedo.dcl.eth', ok: true }))
+    expect(h.session().phase).toBe('lobby')
+    expect(h.session().create.open).toBe(true)
+  })
+
   it('signs out by loading the page again once a scene was opened, as the engine keeps the account with a realm loaded', async () => {
     const h = await startupLobby()
     const host = editorHost(h)

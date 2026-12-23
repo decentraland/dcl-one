@@ -735,6 +735,32 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   or 403 as forbidden access. The player is not moved out of a scene that refused them, as
   there. Other players' scene bans and
   the admins come from the room's metadata and count only while the room is connected, as there.
+- **A scene's stand-ins switch as a whole.** The far mesh combines the scene's models and
+  has no per-object correspondence. Both levels use the far mesh's height, so load order
+  cannot move the switch. The nearest occupied parcel keeps either end of a long scene
+  detailed on approach. The camera's field of view affects the selection, so zooming in
+  can reveal finer detail within the [streaming bands](../../../../docs/adr/2026-11-09-explorer-scene-streaming.md).
+  At the normal field of view and default bias of 1, the nominal switch lies between
+  half a parcel beyond the live ring and the near start ring.
+  A new pair selects at the nominal distance. After that the target holds on each
+  side by the larger of 5% of the current switch distance and the camera's horizontal
+  distance from its focus. A turn about a fixed focus can change the distance to the
+  nearest parcel by at most the diameter of that orbit. Measuring the final pose
+  includes pitch, shoulder offset and collision response. A pitched drone can reach
+  12.37 m horizontally even with a nominal 12 m arm. The orbit contribution stops
+  one metre short of the switch so the inner edge stays positive on short rings.
+  Without a player focus only the percentage applies.
+  Adjust the minimum per side in **Scene stand-ins** or with
+  `/scene_lod_state --hysteresis 5` for the session (0 to 99, zero disables both).
+  `LodHysteresis` holds the effective fraction separately from the renderer list.
+  A change invalidates the cached travel distance and keeps the intended target,
+  even mid-fade. Stopping inside the band lets the timed transition finish.
+  Groups without this component switch at their nominal thresholds.
+  Imposter baking keeps the original live scene as its source. The baker moves that
+  scene and its camera 2,000 m below the world. Stand-ins remain at world height on
+  separate roots, so even a fade or a cull cannot choose the bake's detail. They have
+  no SDK pointer events, editor entity IDs or avatar attachments. Revisit the bake
+  source, highlight mask and attachment tags before grouping live SDK entities.
 - **Scene message trust is enforced in the engine.** Room metadata rejects banned senders
   across the string bus, binary bus and topics. New rooms without metadata grant ordinary peer
   permissions. Preview and local scene development trust peers, as Unity Explorer does for

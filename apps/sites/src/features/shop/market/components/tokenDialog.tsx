@@ -85,7 +85,7 @@ export function CancelRejectedText({ token }: { token: Pick<DialogAsset, "catego
   return <>The network rejected it. <TokenNameText token={token} /> may have been sold or taken off sale already.</>;
 }
 
-export type Block = { text: ReactNode; action?: ReactNode };
+export type Block = { text: ReactNode; action?: ReactNode; closeLabel?: "Close" };
 
 /**
  * Why this account's wallet can't sign for `what` now, and what would let it; null when it can. `managed`: a web2 account's
@@ -146,7 +146,7 @@ export function BlockedBody({ asset, block, onClose, testId }: { asset: ReactNod
       <DialogWarning>{block.text}</DialogWarning>
       <DialogCtas stack>
         <DialogButton variant="secondary" onClick={onClose}>
-          {block.action ? "Cancel" : "Close"}
+          {block.closeLabel ?? (block.action ? "Cancel" : "Close")}
         </DialogButton>
         {block.action}
       </DialogCtas>

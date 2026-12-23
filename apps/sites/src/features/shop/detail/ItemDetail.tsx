@@ -14,7 +14,7 @@ import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { OfferEntry } from "../market/components/OfferEntry";
-import { useEmailTrading } from "../market/emailTrading";
+import { useEmailTrading, useTradesOnEthereum } from "../market/emailTrading";
 import { parseEvmAddress, shortAddress, sameAddress } from "@shop/model/address";
 import { parseManaWei, parseUsdCents, type ManaWei, type UsdCents } from "@shop/model/money";
 import { offerQuote, offerSettlementKey, type CartListingRef } from "@shop/model/purchase";
@@ -657,7 +657,9 @@ export default function ItemDetail() {
   const [activityTab, setActivityTab] = useState<ActivityTab>("listings");
   // Each purchase dialog keeps what it opened on (`reviewed`, the page's `reviewKey` then): see `reviewKey`.
   // An email account sells, re-prices and takes down its own Polygon wearable or emote here while the web Shop lets it
-  // (`dapps-shop-email-trading`), and accepts offers on it; the links of the token's other Marketplace pages stay a web3 wallet's.
+  // (`dapps-shop-email-trading`), and accepts offers on it, and on its token on Ethereum; the links of the token's other
+  // Marketplace pages stay a web3 wallet's.
+  const tradesOnEthereum = useTradesOnEthereum(isTokenRoute ? current : null);
   const emailTrades = useEmailTrading(isTokenRoute ? { chainId: current.chainId, category: current.category } : null) === "on";
   const [buyingOrder, setBuyingOrder] = useState<{ order: LegacyOrderRef; quoted: ManaWei | null; reviewed: string | null } | null>(null);
   // An order that went out (confirmed, or still confirming) has the page read again once its dialog closes, or the page
@@ -827,6 +829,9 @@ export default function ItemDetail() {
   // editing and taking a listing down are a web3 wallet's, and an email account's where it may trade (`emailTrades`).
   const canTransfer = marketplaceWeb3 || (marketplacePublic && relayedTransfer({ chainId: current.chainId, category: current.category }));
   const canSell = marketplaceWeb3 || emailTrades;
+  const canAccept = canSell || tradesOnEthereum;
+  // What an email account signed on Ethereum it takes down from its own address there (RemoveEthereumListing).
+  const canRemove = canSell || (sendsOnEthereum && !!listingRef.tradeId);
   const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
@@ -1086,14 +1091,14 @@ export default function ItemDetail() {
                           </div>
                         ) : null}
                         {canSell ? (
-                          <>
-                            <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
-                              {pdpText("itemDetail.editPrice")}
-                            </LinkButton>
-                            <LinkButton to={shopPath("tokenCancel", params2)} variant="dark" testId="owner-remove">
-                              {t("itemDetail.manageCancel")}
-                            </LinkButton>
-                          </>
+                          <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
+                            {pdpText("itemDetail.editPrice")}
+                          </LinkButton>
+                        ) : null}
+                        {canRemove ? (
+                          <LinkButton to={shopPath("tokenCancel", params2)} variant="dark" testId="owner-remove">
+                            {t("itemDetail.manageCancel")}
+                          </LinkButton>
                         ) : null}
                       </>
                     ) : (
@@ -1113,7 +1118,7 @@ export default function ItemDetail() {
                   ) : (
                     <p>{t("itemDetail.ownToken")}</p>
                   )}
-                  {marketplaceWeb3 || emailTrades ? (
+                  {canAccept ? (
                     <div className="shop-detail__manage-more">
                       <Link to={shopPath("tokenBids", params2)}>{t("itemDetail.bids")}</Link>
                       {marketplaceWeb3 ? <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link> : null}

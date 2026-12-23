@@ -279,7 +279,11 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
                 </DialogWarning>
               ) : at.data?.onOtherChain ? (
                 <DialogWarning testId="shop-transfer-other-chain" alert>
-                  There is a contract at this address on {chainLabel(otherChain(token.chainId))}, and none on {network}. What you send there can be lost.
+                  This address is a contract on {chainLabel(otherChain(token.chainId))}, but not on {network}. What you send to it on {network} can be lost.
+                </DialogWarning>
+              ) : at.data?.onOtherChain === null ? (
+                <DialogWarning testId="shop-transfer-other-chain-unread">
+                  We couldn&apos;t check whether this address is a contract on {chainLabel(otherChain(token.chainId))}. If it is, what you send to it on {network} can be lost.
                 </DialogWarning>
               ) : null}
               <DialogWarning testId="shop-transfer-warning">

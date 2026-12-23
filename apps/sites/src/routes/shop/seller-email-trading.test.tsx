@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { emptyBooks } from "./listing-test-setup";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, toFunctionSelector, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -104,6 +105,7 @@ beforeEach(() => {
     pending: { has: () => network === "late" && (advance(200_000), true) } as unknown as Set<string>,
     reverted: { has: () => network === "reverts" } as unknown as Set<string>,
     contracts: {
+      ...emptyBooks,
       [MARKET]: { abi: MARKETPLACE_ABI, answer: (fn) => (fn === "getNonce" && onNonce(), 0n) },
       [OLDER.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
@@ -561,8 +563,8 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect(alert).toHaveTextContent("The network rejected it. Neon Jacket may have been sold or taken off sale already.");
     expect(alert).not.toHaveTextContent(/still for sale|nothing was listed/i);
     expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
-    // Two reads of the attempt itself, and the page's own after it.
-    await waitFor(() => expect(token.reads).toBe(before + 3));
+    // Recheck the owner after the additional on-chain reads and refresh again after the rejection.
+    await waitFor(() => expect(token.reads).toBe(before + 4));
   });
 
   it("should not say its listing is still on when it couldn't read it on this attempt", async () => {
@@ -729,18 +731,49 @@ describe("when an email account takes its listing down on the web Shop", () => {
     expect(wallet.sent).toHaveLength(0);
   });
 
+  it.each(["throttled", "unavailable"])("reports a refused manual retry for an email account (%s)", async (reason) => {
+    const { wallet, host } = emailAccount();
+    const routes = [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)];
+    onRelay = () => { throw new TypeError("Failed to fetch"); };
+    mountShop({ path: page, who: "web2", wallet, host, routes });
+    await remove();
+    await screen.findByTestId("shop-remove-unknown");
+    cleanup();
+    onRelay = () => undefined;
+    relayOk = false;
+    refusal = reason === "throttled" ? throttled(true) : relayDown;
+    mountShop({ path: page, who: "web2", wallet, host, routes });
+    fireEvent.click(await within(await screen.findByTestId("shop-remove-blocked")).findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(dialog().getByRole("button", { name: "Remove listing" })).toBeEnabled());
+    await remove();
+    const error = await dialog().findByRole("alert");
+    expect(error).toHaveTextContent(reason === "throttled" ? "Too many fee-free requests." : "Removing it with no network fee isn't available right now.");
+    expect(error).toHaveTextContent("Check My items to see if it's still for sale.");
+    expect(screen.queryByTestId("shop-gasless-failed")).toBeNull();
+    expect(wallet.sent).toHaveLength(0);
+  });
+
   it("should send it to My items, not to a wallet's activity, when it can't tell whether the listing came down", async () => {
     const { wallet, host } = emailAccount();
     onRelay = () => {
       throw new TypeError("Failed to fetch");
     };
-    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)] });
+    const routes = [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)];
+    mountShop({ path: page, who: "web2", wallet, host, routes });
     await remove();
     const unknown = await screen.findByTestId("shop-remove-unknown");
     expect(unknown).toHaveTextContent("We couldn't tell whether the listing of Neon Jacket was taken down. Check My items before you try again.");
     expect(unknown).not.toHaveTextContent(/wallet/i);
     expect(screen.getByTestId("shop-remove")).toHaveTextContent("Check your listing");
     expect(within(unknown).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close", "Go to my items"]);
+    cleanup();
+    mountShop({ path: page, who: "web2", wallet, host, routes });
+    const hold = await screen.findByTestId("shop-remove-blocked");
+    expect(await within(hold).findByRole("button", { name: "Try again" })).toBeEnabled();
+    expect(hold).toHaveTextContent("We couldn't tell if an earlier request to remove this listing was sent.");
+    expect(hold).not.toHaveTextContent(/network fee/);
+    expect(signatures(wallet)).toEqual(["MetaTransaction"]);
+    expect(relayedCalls()).toEqual(["cancelSignature"]);
   });
 
   it("should say nothing of a wallet to unlock when its in-app wallet refuses to sign", async () => {

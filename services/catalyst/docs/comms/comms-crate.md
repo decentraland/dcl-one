@@ -188,7 +188,14 @@ activation remains absent. Public native packets and protobuf shapes are unchang
 
 `catalyst pulse` requires `DATABASE_URL` and an explicit audience matching serve's
 `ARCHIPELAGO_CONTROL_V4_AUDIENCE`; Pulse also accepts `PULSE_V4_AUDIENCE`, with
-conflicting values rejected. Apply the schema first. The dev launcher supplies the
+conflicting values rejected. It checks its whole environment first and exits on a wrong
+setting. Then it waits, retrying about every three seconds, while the database cannot
+be reached or another process holds the lease. It logs the reason when it changes and
+once a minute. Until it holds the lease and has committed its generation it binds
+neither `/metrics` nor a player port. A refused login, a missing database or table and
+a certificate error end the process, and so does losing the lease later. It reads its
+WebTransport certificate again after the wait. Apply the
+schema first. The dev launcher supplies the
 same local database/audience and waits for the schema-ready API. Stop admissions
 and upgrade all incompatible writers together: older binaries lack generation guards.
 Restore with writers stopped and admissions closed, then acquire a fresh UUID/epoch
