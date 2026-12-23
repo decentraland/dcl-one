@@ -14,6 +14,7 @@ use crate::pulse::messages::spec;
 use crate::pulse::realm_grids::RealmSpatialGrids;
 use crate::pulse::snapshot::{EmoteState, PeerSnapshotPublisher};
 
+mod join_burst;
 mod resync_metrics;
 mod scene_listener;
 mod staleness_metrics;

@@ -11,7 +11,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::pulse::transport::webtransport::quic::{
     Event as QuicEvent, Host as QuicHost, HostConfig as QuicConfig,
-    IDLE_TIMEOUT as QUIC_IDLE_TIMEOUT, SendOutcome, StreamCounters,
+    IDLE_TIMEOUT as QUIC_IDLE_TIMEOUT, SendOutcome, StreamCounters, StreamQueueLimits,
 };
 
 use crate::pulse::hardening::DisconnectReason;
@@ -27,6 +27,18 @@ use crate::pulse::transport::webtransport::framing::{
 };
 use crate::pulse::transport::{Event, Packet};
 
+/// More than twice what a player joining the most crowded realm the player limit allows is sent at
+/// once (`simulation/tests/join_burst.rs`): a client gets there by hardly reading for minutes.
+pub(crate) const MAX_SESSION_QUEUED_BYTES: usize = 8 * 1024 * 1024;
+/// For all sessions: 400 players who join one crowd in the same tick fit.
+const MAX_TOTAL_QUEUED_BYTES: usize = 128 * 1024 * 1024;
+const STREAM_QUEUE_LIMITS: StreamQueueLimits = StreamQueueLimits {
+    session: MAX_SESSION_QUEUED_BYTES,
+    total: MAX_TOTAL_QUEUED_BYTES,
+    // A code clients reconnect after: a new session starts from the current states.
+    close_code: DisconnectReason::Graceful as u32,
+};
+
 /// Cumulative counters of the WebTransport host, never reset: tests and the server each keep
 /// their own last reading. The drain samples are the exception, consumed by their one reader.
 #[derive(Debug)]
@@ -35,6 +47,8 @@ pub struct WtMetrics {
     pub datagrams_dropped_oversize: AtomicU64,
     pub messages_dropped_oversize: AtomicU64,
     pub peers_refused_full: AtomicU64,
+    /// Sessions closed because the reliable frames queued for them passed a limit.
+    pub sessions_backlogged: Arc<AtomicU64>,
     /// Payload bytes of packets handed to a session: datagrams when sent, reliable frames when
     /// their write to the stream completes.
     pub sent_bytes: Arc<AtomicU64>,
@@ -65,6 +79,7 @@ impl Default for WtMetrics {
             datagrams_dropped_oversize: AtomicU64::default(),
             messages_dropped_oversize: AtomicU64::default(),
             peers_refused_full: AtomicU64::default(),
+            sessions_backlogged: Arc::default(),
             sent_bytes: Arc::default(),
             sent_packets: Arc::default(),
             send_failures_rejected: AtomicU64::default(),
@@ -210,10 +225,12 @@ impl WtHost {
             cert_pem: config.cert_pem.clone(),
             key_pem: config.key_pem.clone(),
             idle_timeout: QUIC_IDLE_TIMEOUT,
+            stream_queue: STREAM_QUEUE_LIMITS,
             stream_counters: StreamCounters {
                 sent_bytes: metrics.sent_bytes.clone(),
                 sent_packets: metrics.sent_packets.clone(),
                 failures: metrics.stream_write_failures.clone(),
+                backlogged: metrics.sessions_backlogged.clone(),
             },
         })
         .map_err(|e| anyhow::anyhow!("webtransport host bind: {e}"))?;
@@ -871,6 +888,7 @@ mod tests {
             cert_pem: cert.cert.pem(),
             key_pem: cert.signing_key.serialize_pem(),
             idle_timeout: QUIC_IDLE_TIMEOUT,
+            stream_queue: STREAM_QUEUE_LIMITS,
             stream_counters: StreamCounters::default(),
         })
         .unwrap();

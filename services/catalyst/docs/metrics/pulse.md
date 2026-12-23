@@ -37,9 +37,10 @@ when it first decided to. `reason` is the disconnect code the client receives, o
 `packet_corrupted`, `ip_connection_limit_exceeded`, `scene_listener_ip_limit_exceeded`,
 `invalid_scene_listener_field`, `scene_listener_grant_rejected`.
 
-`graceful` is never counted. The server sends it only in two closes it does not count: a shutdown,
-and a WebTransport session that the WebTransport thread ends because it could not queue an
-application relay frame to the session's reliable stream. That session still counts as closed. A
+`graceful` is never counted. The server sends it only in closes it does not count: a shutdown, and
+a WebTransport session that the WebTransport thread ends, because it could not queue an application
+relay frame to the session's reliable stream or because the client left too much of that stream
+unread (`backlogged` below). That session still counts as closed. A
 connection the client or the transport ended also counts as closed but not as a disconnect. A
 refusal at connect time counts as a disconnect for a connection that was never opened. Several
 reasons can end either kind of connection: the pre-auth, IP limit and `server_full` reasons are also
@@ -80,12 +81,14 @@ not a new acceptance.
 `pulse_messages_ignored_total{transport,reason}` counts messages from a connected peer that the
 server dropped without a reply or a disconnect. `reason` is `unauthenticated`, `pending_disconnect`
 (the peer is already being ended), `relay_not_enabled`, `not_pending_auth`, `already_authenticated`,
-`wrong_channel`, `scene_content_rate`, `avatar_not_admitted`, `empty_message` or `input_rate`.
+`wrong_channel`, `scene_content_rate`, `avatar_not_admitted`, `empty_message`, `input_rate` or
+`resync_rate`.
 `not_pending_auth` is defensive and is expected to stay at 0: a handshake from a peer that is
 missing or being ended counts as `unauthenticated` or `pending_disconnect`, and a new one from an
 authenticated player counts as `already_authenticated`.
 An input burst over budget counts as `input_rate` for each dropped packet. Sustained overflow
 ends the connection and counts once under `pulse_disconnects_total{reason="input_rate_exceeded"}`.
+A `resync_rate` drop never ends the connection: the client asks again.
 
 `pulse_corrupted_packets_total{transport}` counts packets that failed to decode, malformed
 WebTransport input (a stream frame over the message cap but within twice it, or a datagram too short
@@ -101,7 +104,9 @@ the server; it is then counted and ends the connection at once.
 (an inbound datagram), `datagram_oversize` and `message_oversize` (outbound sends over their size
 cap, so a server-side problem, not client abuse), and `refused_full`, a session refused because
 the host was full, which also counts as `pulse_disconnects_total{reason="server_full"}`. These
-series are recorded once per base tick.
+series are recorded once per base tick. `backlogged` counts sessions closed because their client
+left the reliable stream unread: more than 8 MiB was queued for the session, or more than 128 MiB
+for all sessions and its queue was the longest. The client reconnects.
 
 ## Transport traffic
 
@@ -348,7 +353,7 @@ parts), `process_resident_memory_bytes` (the working set on Windows) and
 | `outgoing_drain_cycle_us` | `pulse_outgoing_drain_cycle_seconds{loop}` | replaced | Seconds, not microseconds, with the same non-empty-only rule; one series for the server's outbox flush and one for the WebTransport thread's queue. |
 | `wt_datagrams_dropped_stale_total` | `pulse_webtransport_drops_total{kind="datagram_stale"}` | replaced | |
 | `wt_datagrams_dropped_oversize_total` | `pulse_webtransport_drops_total{kind="datagram_oversize"}` | replaced | |
-| (none) | `pulse_webtransport_drops_total{kind="message_oversize"}` and `{kind="refused_full"}` | new | |
+| (none) | `pulse_webtransport_drops_total{kind="message_oversize"}`, `{kind="refused_full"}` and `{kind="backlogged"}` | new | |
 | `scene_listener_connected`, `scene_listener_forbidden_messages_dropped_total`, `scene_listener_visible_subjects_sum`, `scene_listener_visible_subjects_count` | `pulse_scene_listener_connected`, `pulse_scene_listener_forbidden_messages_dropped_total`, `pulse_scene_listener_visible_subjects` | same meaning | Same names with the `pulse_` prefix. The C# `_sum` and `_count` are the `_sum` and `_count` series of the summary `pulse_scene_listener_visible_subjects`, which also has quantiles and no buckets. |
 | `clusters`, `cluster_peers`, `cluster_size`, `cluster_size_max`, `cluster_passes_total`, `cluster_pass_duration_us_total`, `cluster_reassignments_total`, `cluster_takeovers_total` | `pulse_` plus the same name | same meaning | |
 | `cluster_recovery_retained_wallets` | `pulse_recovery_wallets` | replaced | Renamed. |

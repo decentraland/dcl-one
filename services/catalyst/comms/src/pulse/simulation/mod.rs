@@ -1564,6 +1564,13 @@ impl PeerSimulation {
         }
     }
 
+    /// Whether `observer` was sent `subject` and not yet that it left.
+    pub(crate) fn observes(&self, observer: u32, subject: u32) -> bool {
+        self.observer_views
+            .get(&observer)
+            .is_some_and(|views| views.contains_key(&subject))
+    }
+
     /// Forget the departing observer's view and return everyone who retained it as a subject.
     pub fn cleanup_observer_views(&mut self, peer_id: u32) -> Vec<u32> {
         self.observer_views.remove(&peer_id);

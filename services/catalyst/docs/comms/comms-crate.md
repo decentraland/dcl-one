@@ -440,6 +440,19 @@ replica 0 only), restarted on every exit, after `schema` has run:
 - `serve`: the same `MESSAGE_ROUTER_KEY`, and `MESSAGE_ROUTER_IDENTITY_PREFIX`
   `message-router-prd` on decentraland.org or `message-router-dev` elsewhere.
 
+## What Pulse keeps for a slow peer
+
+Reliable frames for a WebTransport client wait in memory until it reads them. One session may have
+8 MiB queued, more than twice what a player joining a realm with every other place taken is sent
+at once. All sessions together may have 128 MiB; past that the session with the longest queue is
+closed (`pulse/transport/webtransport/host.rs`, `STREAM_QUEUE_LIMITS`). A session closed for
+either reason loses its queue at once and gets the `graceful` code, after which clients reconnect
+to the current states.
+
+On either transport a peer may ask for 4,096 resyncs at once and 500 a second after that; the rest
+are dropped (`pulse/hardening.rs`, `RESYNC_BURST`). A request for a subject the peer was not sent
+is ignored.
+
 ## Statistics ownership and runtime
 
 Pulse owns the statistics stream: its native member table (below), the island topology and

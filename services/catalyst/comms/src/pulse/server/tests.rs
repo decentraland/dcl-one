@@ -490,20 +490,88 @@ fn player_state_caps_boundaries() {
     }
 }
 
+fn resync_msg(subject_id: u32, known_seq: u32) -> Vec<u8> {
+    client_msg(client_message::Message::Resync(ResyncRequest {
+        subject_id,
+        known_seq,
+    }))
+}
+
+/// `players` peers from 0, side by side in one realm and introduced to each other, and room for
+/// one more.
+fn crowd(players: u32) -> PulseServer {
+    let mut srv = PulseServer::with_config(players as usize + 1, 4, &[50], false);
+    for peer in 0..players {
+        authed(&mut srv, peer, &format!("wallet-{peer}"));
+        let teleport = client_msg(client_message::Message::Teleport(teleport_request(
+            0, "realm",
+        )));
+        srv.dispatch(peer, channel::RELIABLE, &teleport, 0, 1000);
+    }
+    srv.simulate(1050);
+    srv
+}
+
+/// The subjects whose full state `out` sends to `target`.
+fn full_states(out: &[OutgoingMessage], target: u32) -> Vec<u32> {
+    let mut subjects: Vec<u32> = out
+        .iter()
+        .filter(|m| m.target == target)
+        .filter_map(|m| match &m.message.message {
+            Some(server_message::Message::PlayerStateFull(full)) => Some(full.subject_id),
+            _ => None,
+        })
+        .collect();
+    subjects.sort_unstable();
+    subjects
+}
+
 #[test]
 fn resync_request_is_recorded_on_peer_state() {
-    let mut srv = PulseServer::new();
-    authed(&mut srv, 1, "0xobs");
-    let bytes = client_msg(client_message::Message::Resync(ResyncRequest {
-        subject_id: 9,
-        known_seq: 42,
-    }));
+    let mut srv = crowd(2);
     assert_eq!(
-        srv.dispatch(1, channel::RELIABLE, &bytes, 0, 0),
+        srv.dispatch(0, channel::RELIABLE, &resync_msg(1, 42), 0, 1100),
         Action::Applied
     );
-    let reqs = srv.peers[&1].resync_requests.as_ref().unwrap();
-    assert_eq!(reqs.get(&9), Some(&42));
+    let reqs = srv.peers[&0].resync_requests.as_ref().unwrap();
+    assert_eq!(reqs.get(&1), Some(&42));
+    assert_eq!(full_states(&srv.simulate(1150), 0), [1]);
+}
+
+#[test]
+fn a_resync_for_a_subject_the_peer_was_not_sent_is_not_kept() {
+    let mut srv = crowd(2);
+    authed(&mut srv, 2, "without-a-position");
+    for (peer, subjects) in [(2, 0..100), (0, 2..102)] {
+        for subject in subjects {
+            assert_eq!(
+                srv.dispatch(peer, channel::RELIABLE, &resync_msg(subject, 0), 0, 1100),
+                Action::Applied
+            );
+        }
+        let kept = srv.peers[&peer].resync_requests.as_ref();
+        assert_eq!(kept.map_or(0, HashMap::len), 0, "peer {peer}");
+    }
+}
+
+#[test]
+fn resyncs_past_their_budget_are_dropped_and_the_peer_stays() {
+    let mut srv = crowd(2);
+    let mut resync = |now| srv.dispatch(0, channel::RELIABLE, &resync_msg(1, 0), 0, now);
+    let mut accepted = 0;
+    while resync(2000) == Action::Applied {
+        accepted += 1;
+        assert!(accepted < 10_000, "no budget");
+    }
+    // One request for every other player the player limit lets into view.
+    assert!(accepted >= DEFAULT_MAX_PEERS - 1, "{accepted}");
+
+    assert_eq!(resync(2000), Action::Ignore);
+    assert!(srv.is_authenticated(0));
+    // A dropped request is asked again a second later, and there is budget for it by then.
+    let mut resync = |now| srv.dispatch(0, channel::RELIABLE, &resync_msg(1, 0), 0, now);
+    assert_eq!(resync(3000), Action::Applied);
+    assert_eq!(full_states(&srv.simulate(3050), 0), [1]);
 }
 
 #[test]

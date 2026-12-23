@@ -364,6 +364,92 @@ mod tests {
             assert_eq!(exhausted.kind(), ErrorKind::WouldBlock);
         });
     }
+
+    /// Reads the transport's events for a moment and returns whether `peer` left.
+    async fn left(transports: &mut Transports, peer: u32) -> bool {
+        let wait = Duration::from_millis(5);
+        matches!(
+            tokio::time::timeout(wait, transports.service()).await,
+            Ok(Ok(Some(Event::Disconnect { peer: left }))) if left as u32 == peer
+        )
+    }
+
+    #[test]
+    fn a_webtransport_client_that_stops_reading_is_disconnected_with_a_code_it_retries() {
+        const FRAME: usize = 4000;
+        let listening = testing::listen(2);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async move {
+            let (mut transports, connected) = testing::connect(listening, 2).await;
+            let (stopped, reading) = (connected[0].0, connected[1].0);
+            // Opens the reliable stream and never reads it. QUIC still answers for the client.
+            let (mut send, _unread) = connected[0].1.open_bi().await.unwrap();
+            send.write_all(&stream_frame(b"input")).await.unwrap();
+
+            let mut sent = 0;
+            while !left(&mut transports, stopped).await {
+                assert!(
+                    sent < 64 * 1024 * 1024,
+                    "{sent} bytes queued for a client that reads nothing"
+                );
+                for _ in 0..64 {
+                    transports
+                        .send(stopped, Packet::reliable(0, vec![7; FRAME]))
+                        .await
+                        .unwrap();
+                    sent += FRAME;
+                }
+            }
+
+            let closed = connected[0].1.closed().await;
+            assert!(
+                matches!(
+                    &closed,
+                    web_transport_quinn::SessionError::WebTransportError(
+                        web_transport_quinn::WebTransportError::Closed(code, _)
+                    ) if *code == DisconnectReason::Graceful.code()
+                ),
+                "{closed:?}"
+            );
+            let backlogged = &transports.wt_metrics().unwrap().sessions_backlogged;
+            assert_eq!(backlogged.load(Ordering::Relaxed), 1);
+            assert!(connected[1].1.close_reason().is_none());
+            assert!(!left(&mut transports, reading).await);
+        });
+    }
+
+    #[test]
+    fn a_webtransport_client_that_reads_late_gets_all_of_the_largest_join_in_order() {
+        // More than `joining_the_largest_crowd_takes_less_than_half_a_sessions_queue` measures.
+        const FRAMES: u32 = 1000;
+        const FRAME: usize = 4000;
+        let listening = testing::listen(1);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async move {
+            let (mut transports, connected) = testing::connect(listening, 1).await;
+            let peer = connected[0].0;
+            let (mut send, mut recv) = connected[0].1.open_bi().await.unwrap();
+            send.write_all(&stream_frame(b"input")).await.unwrap();
+            for number in 0..FRAMES {
+                let mut data = number.to_le_bytes().to_vec();
+                data.resize(FRAME, 7);
+                transports
+                    .send(peer, Packet::reliable(0, data))
+                    .await
+                    .unwrap();
+            }
+            for _ in 0..100 {
+                assert!(!left(&mut transports, peer).await);
+            }
+
+            let mut frame = vec![0; stream_frame(&[7; FRAME]).len()];
+            for number in 0..FRAMES {
+                recv.read_exact(&mut frame).await.unwrap();
+                let payload = &frame[frame.len() - FRAME..];
+                assert_eq!(payload[..4], number.to_le_bytes());
+            }
+        });
+    }
 }
 
 /// An ENet peer's id; ENet owns the slots below `enet_capacity`.

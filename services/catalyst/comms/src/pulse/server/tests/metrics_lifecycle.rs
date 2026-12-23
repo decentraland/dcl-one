@@ -564,6 +564,7 @@ fn webtransport_drops_record_deltas_across_flushes() {
         assert_eq!(atomics.datagrams_dropped_stale.load(Relaxed), 5);
 
         atomics.peers_refused_full.fetch_add(1, Relaxed);
+        atomics.sessions_backlogged.fetch_add(2, Relaxed);
         server.flush_metrics(&mut transports);
         let rendered = handle.render();
         assert_eq!(
@@ -572,6 +573,13 @@ fn webtransport_drops_record_deltas_across_flushes() {
                 "pulse_webtransport_drops_total{kind=\"refused_full\"}"
             ),
             1
+        );
+        assert_eq!(
+            reading(
+                &rendered,
+                "pulse_webtransport_drops_total{kind=\"backlogged\"}"
+            ),
+            2
         );
         assert_eq!(
             reading(&rendered, "pulse_disconnects_total{reason=\"server_full\"}"),
@@ -725,6 +733,7 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
     let scene_content = client_msg(client_message::Message::SceneContent(
         SceneContentRegistration::default(),
     ));
+    let resync = resync_msg(1, 0);
     let empty = ClientMessage { message: None }.encode_to_vec();
 
     type Setup = Box<dyn FnOnce(&mut PulseServer)>;
@@ -789,6 +798,15 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
             }),
             channel::RELIABLE,
             &scene_content,
+        ),
+        (
+            IgnoredReason::ResyncRate,
+            Box::new(|server| {
+                authenticated(server, 0);
+                while server.gameplay_limiter.try_accept_resync(1, 1000) {}
+            }),
+            channel::RELIABLE,
+            &resync,
         ),
         (
             IgnoredReason::AvatarNotAdmitted,

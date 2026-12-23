@@ -1186,8 +1186,15 @@ impl PulseServer {
                     Some(self.ignore(peer, IgnoredReason::SceneContentRate))
                 }
             }
+            // Dropped, not refused: a stall can cost a client every subject it observes at once.
+            client_message::Message::Resync(_) => {
+                if self.gameplay_limiter.try_accept_resync(peer, now) {
+                    None
+                } else {
+                    Some(self.ignore(peer, IgnoredReason::ResyncRate))
+                }
+            }
             client_message::Message::ProfileAnnouncement(_)
-            | client_message::Message::Resync(_)
             | client_message::Message::Handshake(_)
             | client_message::Message::SceneListenerHandshake(_)
             | client_message::Message::SceneListenerUpdate(_)
@@ -1314,7 +1321,10 @@ impl PulseServer {
                 Action::Applied
             }
             client_message::Message::Resync(r) => {
-                if let Some(state) = self.peers.get_mut(&peer) {
+                // The tick answers for a subject the peer observes and for no other.
+                if self.simulation.observes(peer, r.subject_id)
+                    && let Some(state) = self.peers.get_mut(&peer)
+                {
                     state.request_resync(r.subject_id, r.known_seq);
                 }
                 Action::Applied
