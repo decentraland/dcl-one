@@ -1068,9 +1068,21 @@ engine refuses a credits delegation until its parser accepts the claim's `Assign
   leaves the scene unavailable until an operator intervenes or the room drains. Only a
   **supervisor** exit of 78 triggers the fatal-exit cooldown and replacement path.
   Scenes on one node share its kernel, an accepted limit to revisit before hosting arbitrary creators' scenes.
-- Sizing: request 384 MiB and 0.25 CPU, limit 512 MiB, from a one-scene idle run on ARM64 (flat
-  300 to 370 MiB, about 0.11 core); a run with players is pending. One-scene pods pass
-  `--scene-threads 2` (`MULTIPLAYER_SCENE_THREADS`).
+- The controller requests 384 MiB and 250m CPU for the engine by default, limits memory to
+  512 MiB and leaves CPU uncapped. Each engine runs one scene with `--scene-threads 2`
+  (`MULTIPLAYER_SCENE_THREADS`). Allow another 32 MiB and 20m CPU for the supervisor,
+  which has a 64 MiB memory limit.
+- The [hosting trial](https://github.com/decentraland/dcl-one/issues/2779#issuecomment-7866792402)
+  keeps those requests and sets `MULTIPLAYER_MEMORY_LIMIT=1Gi` and `MULTIPLAYER_CPU_LIMIT=1`.
+  A scene exceeded 512 MiB during startup between samples. Check container termination reasons
+  alongside working set measurements when sizing for startup.
+- Check both restart counts and the last exit of each container. A supervisor exit of 75
+  reports `scene-broken` in the controller restart log. The engine can exit cleanly when
+  the supervisor closes its input. A clean engine exit alone cannot establish scene health.
+- Measure from the first non-server RTC join to the supervisor's first `scene-live`.
+  The trial targets p95 within 10 seconds on existing nodes and 60 seconds on newly provisioned
+  nodes, including image pull. Engines start on demand. Count joins that never reach live
+  separately and measure client readiness in the client.
 
 **Code.** The controller is the crate and binary `catalyst-multiplayer`
 (`services/catalyst/multiplayer`, not linked by `serve`), using `kube` and `k8s-openapi`; the
