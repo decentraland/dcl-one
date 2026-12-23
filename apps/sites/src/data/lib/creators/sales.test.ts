@@ -966,10 +966,8 @@ describe("a prepared order's cancellation, signed by the in-app wallet", () => {
     expect([signed.length, relay.mock.calls.length]).toEqual([1, 1])
     // A review that ended by the time the call is signed: the signed call is never posted, and counts as unsent.
     const ended = send(intentProvider(managed, confirmIntent(intent), () => true), buildCancelListingCall(order), () => false)
-    const failure = await ended.catch(error => error)
-    expect(failure).toBeInstanceOf(MetaTransactionError)
-    expect((failure as MetaTransactionError).cause).toBeInstanceOf(ReviewEndedError)
-    expect((failure as MetaTransactionError).indeterminate).toBe(false)
+    await expect(ended).rejects.toBeInstanceOf(MetaTransactionError)
+    await expect(ended).rejects.toMatchObject({ cause: expect.any(ReviewEndedError), indeterminate: false })
     expect([signed.length, relay.mock.calls.length]).toEqual([2, 1])
   })
 })
