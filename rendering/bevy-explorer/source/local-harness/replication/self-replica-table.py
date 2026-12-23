@@ -160,7 +160,9 @@ class Recording:
         self.g_extrap = np.array(G["extrap"], dtype=bool)[gkeep]
 
     def pulse(self, net=None):
-        pulse = ((net or self.header.get("net") or {}).get("pulse") or {})
+        """The delay and jitter of the sender's Pulse hop, ms: its own when the conditions set it apart."""
+        net = net or self.header.get("net") or {}
+        pulse = net.get("senderPulse") or net.get("pulse") or {}
         return float(pulse.get("oneWayMs") or 0.0), float(pulse.get("jitterMs") or 0.0)
 
 
@@ -408,16 +410,19 @@ def cell_table(cells):
 
 # ----------------------------------------------------------------------------------------- self-test
 
-def synthetic(path, delay, extrap_from=None):
+def synthetic(path, delay, extrap_from=None, uplink=40.0, own_hop=False):
     """A recording whose ghost plays the player exactly, `delay` s behind: stand 1 s, run 4 m/s along x
-    for 3 s, stand. The playhead is the player's time plus a 40 ms uplink."""
-    fps, ow = 60, 40.0
+    for 3 s, stand. The playhead is the player's time plus `uplink` ms. With `own_hop` the conditions set
+    the sender's hop apart and leave the observer's clean."""
+    fps, ow = 60, uplink
+    hop = {"oneWayMs": ow, "jitterMs": 0.0}
+    net = {"profile": "custom", "pulse": {"oneWayMs": 0.0, "jitterMs": 0.0} if own_hop else hop,
+           "senderPulse": hop if own_hop else None}
 
     def x(t):
         return 4.0 * min(max(t - 1.0, 0.0), 3.0)
 
-    lines = [{"type": "header", "format": "dcl-self-replica/2", "net": {"profile": "custom", "pulse": {"oneWayMs": ow,
-                                                                                                         "jitterMs": 0.0}}}]
+    lines = [{"type": "header", "format": "dcl-self-replica/2", "net": net}]
     for i in range(int(6 * fps)):
         t = i / fps
         frame = {"type": "frame", "i": i, "t": t, "player": {"pos": [x(t), 0.0, 0.0]}, "ghost": None, "io": {}}
@@ -437,9 +442,9 @@ def selftest():
     ok = True
     with tempfile.TemporaryDirectory() as d:
         checks = []
-        for delay in (0.15, 0.2):
-            p = os.path.join(d, f"custom__d{int(delay * 1000)}.jsonl")
-            synthetic(p, delay)
+        for delay, uplink, own_hop in ((0.15, 40.0, False), (0.2, 40.0, False), (0.2, 150.0, True)):
+            p = os.path.join(d, f"custom__d{int(delay * 1000)}_u{int(uplink)}.jsonl")
+            synthetic(p, delay, uplink=uplink, own_hop=own_hop)
             m = analyze(Recording(p))
             checks += [(f"L = {delay * 1000:.0f} ms", abs(m["L"] - delay * 1000) <= 2, m["L"]),
                        ("E P95 under 1 cm", m["e_p95"] < 1, m["e_p95"]),
