@@ -93,7 +93,9 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   handed before until a second poll lists it the same way, since a save stores the item before its
   files; a nudge, sent once the files are stored, applies at once. The engine reads an item applied
   with new files again on the next two refreshes, for an upload slower than the sightings that
-  applied it. A change is handed to the engine as the complete list again. The engine registers an
+  applied it, and on the first nudge after it, for an upload slower than those: the first nudge
+  after the first load reads every item again, and a picture or a smart wearable scene that
+  failed then is read again too. A change is handed to the engine as the complete list again. The engine registers an
   edited item under an entity hash derived from its content, so every file gets a new asset path
   and is read again, and keeps the previous version's files until the next edit, for a build still
   reading them; a smart wearable whose hash changed restarts, unless the player stopped it, and

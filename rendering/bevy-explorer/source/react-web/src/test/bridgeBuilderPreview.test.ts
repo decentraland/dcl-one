@@ -742,6 +742,33 @@ describe('refreshing a collection', () => {
     expect(registered).toHaveLength(4)
   })
 
+  it('reads a polled file again on the nudge that follows an upload slower than the rereads', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(listing(wearable(ITEM_A, 'Hat', 'hat', { 'model.glb': 'bafynew' })))
+    for (let n = 0; n < 4; n++) await s.poll()
+    // applied on the second sighting, then read again twice: all before the upload ended
+    expect(registered.map((c) => c.reread)).toEqual([undefined, undefined, [ITEM_A], [ITEM_A]])
+    await s.poll()
+    expect(registered).toHaveLength(4)
+    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
+    await vi.waitFor(() => expect(registered).toHaveLength(5))
+    expect(registered[4].reread).toEqual([ITEM_A])
+    // a nudge with nothing new after it reads nothing again
+    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(registered).toHaveLength(5)
+  })
+
+  it('polls nothing while no player is signed in', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    const calls = http.signedBody.mock.calls.length
+    account.player = null
+    now += s.builder.refreshTiming.intervalMs
+    for (const system of s.page.systems) system(0)
+    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
+    expect(http.signedBody.mock.calls.length).toBe(calls)
+  })
+
   it('runs one more refresh for a nudge that comes while one runs', async () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
     let release: (() => void) | null = null
@@ -758,7 +785,10 @@ describe('refreshing a collection', () => {
     await s.page.ask('builderCollectionChanged', { collectionId: C1 })
     await s.page.ask('builderCollectionChanged', { collectionId: C1 })
     release!()
-    await vi.waitFor(() => expect(registered).toHaveLength(2))
+    // the first nudge reads the first load's files again; the one more applies the edit
+    await vi.waitFor(() => expect(registered).toHaveLength(3))
+    expect(registered[1].reread).toEqual([ITEM_A])
+    expect(JSON.parse(registered[2].items[0].metadata).name).toBe('Cap')
     expect(http.signedBody.mock.calls.length).toBe(calls + 2)
   })
 

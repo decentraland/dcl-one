@@ -323,6 +323,7 @@ fn the_listing_has_a_header_and_one_line_per_entry() {
 
 #[test]
 fn a_wearable_replaced_under_a_new_hash_resolves_again_and_keeps_its_stop() {
+    let running = |_: &str| (PortableState::Running, None);
     let mut model = logged_in();
     equip(&mut model, &[HAT, CAPE]);
     let (hat, cape) = (normalize_urn(HAT), normalize_urn(CAPE));
@@ -331,19 +332,35 @@ fn a_wearable_replaced_under_a_new_hash_resolves_again_and_keeps_its_stop() {
     let before = model.entries[&hat].scene_id();
 
     assert!(
-        !model.replaced(&hat, Some("old")),
+        !model.replaced(&hat, Some("old"), running),
         "a recovery keeps the scene"
     );
     assert_eq!(model.entries[&hat].phase, ready("old"));
 
-    assert!(model.replaced(&hat, Some("new")));
+    assert!(model.replaced(&hat, Some("new"), running));
     assert_eq!(model.entries[&hat].phase, Phase::Loading);
     model.set_phase(&hat, ready("new"));
     assert_ne!(model.entries[&hat].scene_id(), before);
 
     assert!(model.stop(&cape));
-    assert!(model.replaced(&cape, None));
+    assert!(model.replaced(&cape, None, running));
     assert!(model.stopped.contains(&cape));
     assert!(!model.effective().values().any(|urn| *urn == cape));
-    assert!(!model.replaced("urn:unknown", Some("x")));
+    assert!(!model.replaced("urn:unknown", Some("x"), running));
+}
+
+#[test]
+fn a_wearable_replaced_under_the_same_hash_resolves_again_when_its_scene_failed() {
+    let mut model = logged_in();
+    equip(&mut model, &[HAT]);
+    let hat = normalize_urn(HAT);
+    model.set_phase(&hat, ready("same"));
+    let failed = |_: &str| {
+        (
+            PortableState::Failed,
+            Some("the scene failed to load".to_owned()),
+        )
+    };
+    assert!(model.replaced(&hat, Some("same"), failed));
+    assert_eq!(model.entries[&hat].phase, Phase::Loading);
 }

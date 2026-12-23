@@ -88,6 +88,9 @@ type Watch = {
   /** Items applied with new files, by the refreshes left that read them again: an upload slower
    *  than the sightings that applied them was read too early. */
   unconfirmed: Map<string, number>
+  /** Items the first load or a poll applied that no nudge followed yet: /create nudges once an
+   *  upload ends, however long it took, and that nudge reads them again. */
+  unnudged: Set<string>
 }
 
 const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
@@ -338,7 +341,8 @@ function newWatch(now: number, c: Loaded): Watch {
     unreachable: false,
     backoffMs: 0,
     held: new Map(),
-    unconfirmed: new Map()
+    unconfirmed: new Map(),
+    unnudged: new Set(c.sent.map((m) => m.item.id))
   }
   watch.next = now + intervalOf(watch, c)
   return watch
@@ -352,7 +356,8 @@ function intervalOf(watch: Watch, c: Loaded | undefined): number {
 /** Per frame: lists again the first loaded collection, in launch order, whose interval ran out. On
  *  the wall clock, so the first frame of a tab shown again polls at once. */
 export function pollBuilderCollections(): void {
-  if (!settled) return
+  // a listing needs the player's signature; signed out, every one would count as a miss
+  if (!settled || getPlayer()?.userId == null) return
   const now = Date.now()
   const due = loaded.find((c) => {
     const watch = watches.get(c.id)
@@ -365,7 +370,7 @@ export function pollBuilderCollections(): void {
 export function nudgeBuilderCollection(id: string): void {
   const watch = watches.get(id)
   // a builder that asked to slow down is asked again only when the backoff runs out
-  if (settled && watch != null && (watch.backoffMs === 0 || Date.now() >= watch.next)) void refresh(id, 'nudge')
+  if (settled && getPlayer()?.userId != null && watch != null && (watch.backoffMs === 0 || Date.now() >= watch.next)) void refresh(id, 'nudge')
 }
 
 // one refresh at a time across collections, so one that drops an item can first hear whether
@@ -459,7 +464,8 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
   const removed = current.mapped.filter((k) => !listedIds.has(k.item.id))
   const unsent = current.sent.some((m) => !listedIds.has(m.item.id))
   const appliedIds = new Set(applied.map((m) => m.item.id))
-  const reread = [...watch.unconfirmed.keys()].filter((itemId) => listedIds.has(itemId) && !appliedIds.has(itemId))
+  const due = why === 'nudge' && first ? [...watch.unconfirmed.keys(), ...watch.unnudged] : [...watch.unconfirmed.keys()]
+  const reread = [...new Set(due)].filter((itemId) => listedIds.has(itemId) && !appliedIds.has(itemId))
   if (applied.length === 0 && !unsent && reread.length === 0) return reached(watch)
 
   if (removed.length > 0 && first) {
@@ -490,6 +496,8 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
     else watch.unconfirmed.delete(itemId)
   }
   for (const itemId of withNewFiles) watch.unconfirmed.set(itemId, refreshTiming.rereads)
+  if (why === 'nudge' && first) watch.unnudged.clear()
+  else for (const itemId of withNewFiles) watch.unnudged.add(itemId)
   // the engine decides which drafts are gone: one another collection holds stays
   await unequip(dropped)
   if (started !== generation || !loaded.includes(current)) return
@@ -498,11 +506,15 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
   forget(dropped)
   const next: Loaded = { id, mapped: kept, sent: send }
   loaded = loaded.map((c) => (c === current ? next : c))
-  prime(next)
-  for (const key of thumbnails.keys()) {
+  const rereadIds = new Set(reread)
+  for (const [key, url] of thumbnails) {
     const itemId = key.slice(0, key.indexOf(':'))
-    if (appliedIds.has(itemId) || gone.some((k) => k.item.id === itemId)) thumbnails.delete(key)
+    // a picture read before its upload ended is read again with its files
+    if (appliedIds.has(itemId) || (rereadIds.has(itemId) && url == null) || gone.some((k) => k.item.id === itemId)) thumbnails.delete(key)
   }
+  // the new definitions keep the pictures already read, so the worn drafts keep theirs
+  for (const k of kept) withThumbnail(k)
+  prime(next)
   draftsChanged()
   const update: Update = {
     updated: applied.filter((m) => urns[m.item.id] != null).map((m) => m.draft.name),

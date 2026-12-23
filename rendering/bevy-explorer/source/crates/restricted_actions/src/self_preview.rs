@@ -47,6 +47,7 @@ impl Plugin for SelfPreviewPlugin {
                     ("Builder clock offset (seconds)", "clockOffset"),
                     ("File host", "fileHost"),
                     ("Registered items (wearables / emotes)", "registeredItems"),
+                    ("Draft updates applied", "draftUpdates"),
                     ("Private reads (ok / denied)", "privateReads"),
                     ("Preview wearable URNs", "wearables"),
                     ("Preview emote URNs", "emotes"),
