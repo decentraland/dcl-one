@@ -18,10 +18,10 @@ numbers; the table gives, per profile, the median of each over the scenarios.
   E P95    position error at the ghost's playhead, cm: the horizontal distance between the ghost and
            the player at the time the ghost plays. That time is the playhead the recording carries
            (`ghost.play.tSrc`, when the state reached the server model) less the uplink, fitted per
-           network segment inside [one-way delay, one-way delay + jitter] by the smallest median
-           distance while the player moves, and one recorded frame earlier when the player's send
-           carries the pose of the frame before (`tSent` decides). 95th percentile over the frames
-           kept (below).
+           network segment inside [one-way delay, one-way delay + jitter] (through a bottleneck,
+           inside the range of `tSrc - tSent`) by the smallest median distance while the player
+           moves, and one recorded frame earlier when the player's send carries the pose of the
+           frame before (`tSent` decides). 95th percentile over the frames kept (below).
   Extrap   extrapolating, % of moving frames: the share of frames whose playback is past the newest
            state (`ghost.play.extrapolating`), over the frames where the player moves at the
            playhead or the ghost moves (>= 0.5 m/s). A standing player sends nothing, so on a stand
@@ -160,8 +160,15 @@ class Recording:
         self.g_extrap = np.array(G["extrap"], dtype=bool)[gkeep]
 
     def pulse(self, net=None):
-        pulse = ((net or self.header.get("net") or {}).get("pulse") or {})
+        """The delay and jitter of the sender's Pulse hop, ms: its own when the conditions set it apart."""
+        net = net or self.header.get("net") or {}
+        pulse = net.get("senderPulse") or net.get("pulse") or {}
         return float(pulse.get("oneWayMs") or 0.0), float(pulse.get("jitterMs") or 0.0)
+
+    def bottleneck(self, net=None):
+        """Whether the sender's Pulse hop has a bottleneck, which holds a send past the hop's delay."""
+        net = net or self.header.get("net") or {}
+        return bool((net.get("senderPulse") or net.get("pulse") or {}).get("bottleneck"))
 
 
 def fit_shift(gt, go, src, sel):
@@ -197,13 +204,19 @@ def frame_back(tau, p_t, n):
 
 def playhead_tau(rec, src, gt, go, settled, src_masked, obs_masked):
     """The player's time the ghost plays at each ghost frame: `tSrc` less the uplink, fitted per network
-    segment inside [oneWayMs, oneWayMs + jitterMs], and STAGE_FRAMES recorded frames back when the
-    player's send carries the pose of the frame before (`tSent`, which holds no uplink, decides; without
-    it, the fit of the segment with the most moving frames)."""
+    segment inside [oneWayMs, oneWayMs + jitterMs], or through a bottleneck inside the range of the
+    segment's own `tSrc - tSent`, and STAGE_FRAMES recorded frames back when the player's send carries the
+    pose of the frame before (`tSent`, which holds no uplink, decides; without it, the fit of the segment
+    with the most moving frames)."""
     segs = [(0.0, *rec.pulse())]
     for n in rec.nets:
         segs.append((float(n["t"]), *rec.pulse(n.get("net"))))
     seg_of = np.searchsorted([s[0] for s in segs], gt, side="right") - 1
+    uplink = (rec.g_tsrc - rec.g_tsent) * 1000
+    for i, net in enumerate([None] + [n.get("net") for n in rec.nets]):
+        seen = uplink[(seg_of == i) & settled & np.isfinite(uplink)]
+        if rec.bottleneck(net) and seen.size:
+            segs[i] = (segs[i][0], float(seen.min()), float(np.ptp(seen)))
     u_hat = np.array([(segs[i][1] + segs[i][2] / 2) / 1000 for i in seg_of])
     votes = []
 
@@ -408,23 +421,28 @@ def cell_table(cells):
 
 # ----------------------------------------------------------------------------------------- self-test
 
-def synthetic(path, delay, extrap_from=None):
+def synthetic(path, delay, extrap_from=None, uplink=40.0, own_hop=False, queued=0.0):
     """A recording whose ghost plays the player exactly, `delay` s behind: stand 1 s, run 4 m/s along x
-    for 3 s, stand. The playhead is the player's time plus a 40 ms uplink."""
-    fps, ow = 60, 40.0
+    for 3 s, stand. The playhead is the player's time plus `uplink` ms. With `own_hop` the conditions set
+    the sender's hop apart and leave the observer's clean. With `queued` that hop has a bottleneck, which
+    holds each send that many ms more than its delay."""
+    fps, ow = 60, uplink
+    hop = {"oneWayMs": ow, "jitterMs": 0.0,
+           "bottleneck": {"rateKbps": 12.0, "queueMs": 300.0} if queued else None}
+    net = {"profile": "custom", "pulse": {"oneWayMs": 0.0, "jitterMs": 0.0} if own_hop else hop,
+           "senderPulse": hop if own_hop else None}
 
     def x(t):
         return 4.0 * min(max(t - 1.0, 0.0), 3.0)
 
-    lines = [{"type": "header", "format": "dcl-self-replica/2", "net": {"profile": "custom", "pulse": {"oneWayMs": ow,
-                                                                                                         "jitterMs": 0.0}}}]
+    lines = [{"type": "header", "format": "dcl-self-replica/2", "net": net}]
     for i in range(int(6 * fps)):
         t = i / fps
         frame = {"type": "frame", "i": i, "t": t, "player": {"pos": [x(t), 0.0, 0.0]}, "ghost": None, "io": {}}
         tau = t - delay
         if tau >= 0:
             frame["ghost"] = {"pos": [x(tau), 0.0, 0.0],
-                              "play": {"tSrc": tau + ow / 1000, "tSent": tau,
+                              "play": {"tSrc": tau + (ow + queued) / 1000, "tSent": tau,
                                        "extrapolating": extrap_from is not None and t >= extrap_from}}
         lines.append(frame)
     lines.append({"type": "footer", "frames": int(6 * fps), "dropped": 0})
@@ -437,9 +455,10 @@ def selftest():
     ok = True
     with tempfile.TemporaryDirectory() as d:
         checks = []
-        for delay in (0.15, 0.2):
-            p = os.path.join(d, f"custom__d{int(delay * 1000)}.jsonl")
-            synthetic(p, delay)
+        for delay, uplink, own_hop, queued in ((0.15, 40.0, False, 0.0), (0.2, 40.0, False, 0.0),
+                                               (0.2, 150.0, True, 0.0), (0.25, 30.0, True, 80.0)):
+            p = os.path.join(d, f"custom__d{int(delay * 1000)}_u{int(uplink)}_q{int(queued)}.jsonl")
+            synthetic(p, delay, uplink=uplink, own_hop=own_hop, queued=queued)
             m = analyze(Recording(p))
             checks += [(f"L = {delay * 1000:.0f} ms", abs(m["L"] - delay * 1000) <= 2, m["L"]),
                        ("E P95 under 1 cm", m["e_p95"] < 1, m["e_p95"]),

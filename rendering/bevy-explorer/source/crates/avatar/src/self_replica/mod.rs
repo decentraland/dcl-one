@@ -241,7 +241,11 @@ const INPUTS: &[DebugInput<'static>] = &[
         label: "Jitter shape",
         field: "net.pulse.jitterShape",
         command: "/net_impair current --jitter-shape {value}",
-        kind: DebugInputKind::Select(&[("Uniform, reorders", "uniform"), ("Non-reordering", "nr")]),
+        kind: DebugInputKind::Select(&[
+            ("Uniform, reorders", "uniform"),
+            ("Uniform, in order", "fifo"),
+            ("Non-reordering", "nr"),
+        ]),
     },
     DebugInput {
         label: "Loss (%)",
@@ -610,7 +614,8 @@ impl Run {
     }
 }
 
-/// `net` without its losses, on both paths and the sender's own Pulse hop.
+/// `net` without its random losses, on both paths and the sender's own Pulse hop; the queue of a
+/// bottleneck still drops what it has no room for.
 fn lossless(net: &Net) -> Net {
     Net {
         pulse: LinkSpec {
@@ -1124,12 +1129,12 @@ struct NetImpairCommand {
     /// One-way delay of each hop, milliseconds
     #[arg(long)]
     delay: Option<f64>,
-    /// How far the delay varies, milliseconds: the bound either way (`uniform`) or the standard
-    /// deviation (`nr`, at most a third of the delay)
+    /// How far the delay varies, milliseconds: the bound either way (`uniform`, `fifo`) or the
+    /// standard deviation (`nr`, at most a third of the delay)
     #[arg(long)]
     jitter: Option<f64>,
-    /// `uniform` (independent draws that can reorder) or `nr` (RFC 8868's non-reordering jitter:
-    /// a late send holds back the ones behind it)
+    /// `uniform` (independent draws that can reorder), `fifo` (the same draws, in the order sent) or
+    /// `nr` (RFC 8868's non-reordering jitter: a late send holds back the ones behind it)
     #[arg(long)]
     jitter_shape: Option<String>,
     /// The share of sends delayed further by an exponential tail

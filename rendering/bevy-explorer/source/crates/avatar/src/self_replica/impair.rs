@@ -144,30 +144,35 @@ fn millis(name: &str, value: Option<f64>) -> Result<Option<f64>, String> {
     }
 }
 
-/// The jitter shape a name gives: `uniform` or `nr` (non-reordering).
+/// The jitter shape a name gives: `uniform`, `fifo` or `nr` (non-reordering).
 pub(super) fn jitter_shape(name: &str) -> Result<Jitter, String> {
     match name.to_ascii_lowercase().as_str() {
         "uniform" => Ok(Jitter::Uniform),
+        "fifo" => Ok(Jitter::Fifo),
         "nr" | "non-reordering" => Ok(Jitter::NonReordering),
         other => Err(format!(
-            "jitter shape `{other}`: use uniform or nr (non-reordering)"
+            "jitter shape `{other}`: use uniform, fifo or nr (non-reordering)"
         )),
     }
 }
 
-/// The conditions `profile` names with `changes` made to them, checked.
+/// The conditions `profile` names with `changes` made to them, checked: a profile, or else a case
+/// of the shared case spec (`crate::link_cases`).
 pub(super) fn impairment(profile: &str, changes: &Changes) -> Result<Impairment, String> {
     let name = profile.to_ascii_lowercase();
-    let net = profiles()
-        .find(|(known, _)| *known == name)
-        .map(|(_, net)| net)
-        .ok_or_else(|| {
-            let names: Vec<&str> = profiles().map(|(name, _)| name).collect();
-            format!(
-                "profile `{profile}`: use one of {}, or current",
-                names.join(", ")
-            )
-        })?;
+    let net = match profiles().find(|(known, _)| *known == name) {
+        Some((_, net)) => net,
+        None => match crate::link_cases::find(&name) {
+            Some(case) => case.net()?,
+            None => {
+                let names: Vec<&str> = profiles().map(|(name, _)| name).collect();
+                return Err(format!(
+                    "profile `{profile}`: use one of {}, a case of cases.json, or current",
+                    names.join(", ")
+                ));
+            }
+        },
+    };
     Ok(Impairment {
         label: name,
         net: changed_net(net, changes)?,
@@ -287,13 +292,17 @@ fn check_non_reordering(path: &str, spec: &LinkSpec) -> Result<(), String> {
     Ok(())
 }
 
-/// `net` with its observer stall moved to start that long after `now_ms`, when the conditions
-/// take effect; a repeating stall repeats from there.
+/// `net` with its stalls, the observer's and the sender's, moved to start that long after
+/// `now_ms`, when the conditions take effect; a repeating stall repeats from there.
 pub(super) fn from_now(net: &Net, now_ms: f64) -> Net {
+    let shift =
+        |stall: Option<(f64, f64)>| stall.map(|(start, end)| (now_ms + start, now_ms + end));
     Net {
-        observer_stall: net
-            .observer_stall
-            .map(|(start, end)| (now_ms + start, now_ms + end)),
+        observer_stall: shift(net.observer_stall),
+        sender_pulse: net.sender_pulse.map(|spec| LinkSpec {
+            stall: shift(spec.stall),
+            ..spec
+        }),
         ..*net
     }
 }
@@ -304,6 +313,7 @@ fn spec_json(spec: &LinkSpec) -> serde_json::Value {
         "jitterMs": spec.jitter_ms,
         "jitterShape": match spec.jitter_shape {
             Jitter::Uniform => "uniform",
+            Jitter::Fifo => "fifo",
             Jitter::NonReordering => "nr",
         },
         "tail": spec.tail.map(|tail| json!({
@@ -315,6 +325,11 @@ fn spec_json(spec: &LinkSpec) -> serde_json::Value {
         "burst": spec.burst_len,
         "reorder": spec.reorder,
         "reorderMs": spec.reorder_delay_ms(),
+        "duplicate": spec.duplicate,
+        "bottleneck": spec.bottleneck.map(|bottleneck| json!({
+            "rateKbps": bottleneck.rate_kbps,
+            "queueMs": bottleneck.queue_ms,
+        })),
         // the shares as percentages, as the debug panel shows and sets them
         "lossPct": percent(spec.loss),
         "tailPct": percent(spec.tail.map_or(0.0, |tail| tail.share)),
@@ -476,7 +491,7 @@ mod tests {
             jitter_shape: Some("gauss".into()),
             ..Default::default()
         })
-        .contains("uniform or nr"));
+        .contains("uniform, fifo or nr"));
         assert!(refused(Changes {
             path: Some("websocket".into()),
             ..Default::default()
@@ -484,6 +499,7 @@ mod tests {
         .contains("both, pulse or livekit"));
         assert_eq!(jitter_shape("NR"), Ok(Jitter::NonReordering));
         assert_eq!(jitter_shape("uniform"), Ok(Jitter::Uniform));
+        assert_eq!(jitter_shape("fifo"), Ok(Jitter::Fifo));
     }
 
     /// each rig condition with jitter has a twin of the same delays, loss, stall and reorder
@@ -595,5 +611,27 @@ mod tests {
         let net = from_now(&Net::N4, 10_000.0);
         assert_eq!(net.observer_stall, Some((12_000.0, 12_500.0)));
         assert_eq!(from_now(&Net::N1, 10_000.0), Net::N1);
+        // a hold on the sender's hop too
+        let none = Changes::default();
+        let pause = impairment("pause-1.0", &none).unwrap().net;
+        let net = from_now(&pause, 10_000.0);
+        assert_eq!(net.sender_hop().stall, Some((13_500.0, 14_500.0)));
+    }
+
+    /// a name no profile has is a case of the shared spec, its hops set on their own; a case the
+    /// link model cannot run says why
+    #[test]
+    fn the_cases_of_the_spec_are_conditions_by_name() {
+        let none = Changes::default();
+        let net = impairment("mobile-4g-both", &none).unwrap().net;
+        assert_eq!(net.name, "mobile-4g-both");
+        assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.04, 2.0));
+        assert_eq!(net.livekit, LinkSpec::delay(0.0));
+        let net = impairment("bloat-up", &none).unwrap().net;
+        assert_eq!(net.pulse, LinkSpec::delay(5.0));
+        assert_eq!(net.sender_hop().one_way_ms, 250.0);
+        assert!(impairment("wifi-spike", &none)
+            .unwrap_err()
+            .contains("stall"));
     }
 }

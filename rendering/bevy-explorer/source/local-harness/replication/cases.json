@@ -1,0 +1,1097 @@
+{
+  "references": {
+    "local": {
+      "about": "Our own Pulse server on the measuring machine, both clients on the Locomotion Track: no network of its own under a case's",
+      "path_ms": 0,
+      "realm": "sdk7testscenes.dcl.eth",
+      "position": [20, 40]
+    },
+    "production": {
+      "about": "A deployed Pulse server, both clients in Genesis City: half the round trip of about 130 ms to it, on every hop under a case",
+      "path_ms": 64,
+      "position": [-115, -122]
+    }
+  },
+  "scripts": {
+    "s62": [
+      { "mark": "stand", "ms": 3000 },
+      { "mark": "jog-out", "keys": ["KeyW"], "ms": 4000 },
+      { "mark": "stop1", "ms": 2000 },
+      { "mark": "jog-back", "keys": ["KeyS"], "ms": 4000 },
+      { "mark": "stop2", "ms": 2000 },
+      { "mark": "run-out", "keys": ["ShiftLeft", "KeyW"], "ms": 3000 },
+      { "mark": "stop3", "ms": 2000 },
+      { "mark": "run-back", "keys": ["ShiftLeft", "KeyS"], "ms": 3000 },
+      { "mark": "stop4", "ms": 2000 },
+      { "mark": "walk-on", "tap": "ControlLeft" },
+      { "mark": "walk-out", "keys": ["KeyW"], "ms": 5000 },
+      { "mark": "stop5", "ms": 1500 },
+      { "mark": "walk-back", "keys": ["KeyS"], "ms": 5000 },
+      { "mark": "walk-off", "tap": "ControlLeft" },
+      { "mark": "stop6", "ms": 2000 },
+      { "mark": "reverse", "keys": ["KeyW"], "ms": 2500 },
+      { "keys": ["KeyS"], "ms": 2500 },
+      { "mark": "stop7", "ms": 2000 },
+      {
+        "mark": "zigzag",
+        "keys": ["KeyW"],
+        "during": [
+          { "keys": ["KeyA"], "ms": 600 },
+          { "keys": ["KeyD"], "ms": 600 },
+          { "keys": ["KeyA"], "ms": 600 },
+          { "keys": ["KeyD"], "ms": 600 },
+          { "keys": ["KeyA"], "ms": 600 },
+          { "keys": ["KeyD"], "ms": 600 }
+        ]
+      },
+      { "mark": "stop8", "ms": 1500 },
+      {
+        "mark": "zigzag-back",
+        "keys": ["KeyS"],
+        "during": [
+          { "keys": ["KeyA"], "ms": 600 },
+          { "keys": ["KeyD"], "ms": 600 },
+          { "keys": ["KeyA"], "ms": 600 },
+          { "keys": ["KeyD"], "ms": 600 },
+          { "keys": ["KeyA"], "ms": 600 },
+          { "keys": ["KeyD"], "ms": 600 }
+        ]
+      },
+      { "mark": "end", "ms": 3000 }
+    ],
+    "j4p": [
+      { "mark": "stand", "ms": 2500 },
+      {
+        "mark": "jog",
+        "keys": ["KeyW"],
+        "during": [{ "ms": 1000 }, { "mark": "hold", "hold": true }, { "ms": 3000 }]
+      },
+      { "mark": "stop", "ms": 700 }
+    ],
+    "aoi-exit": [
+      { "mark": "stand", "ms": 3000 },
+      { "mark": "out", "keys": ["ShiftLeft", "KeyS"], "until_farther_m": 225, "max_ms": 60000 },
+      { "mark": "outside", "ms": 10000 },
+      { "mark": "back", "keys": ["ShiftLeft", "KeyW"], "until_closer_m": 12, "max_ms": 60000 },
+      { "mark": "stop-back", "ms": 1000 },
+      { "mark": "run-out", "keys": ["ShiftLeft", "KeyW"], "ms": 3000 },
+      { "mark": "stop1", "ms": 2000 },
+      { "mark": "run-back", "keys": ["ShiftLeft", "KeyS"], "ms": 3000 },
+      { "mark": "stop2", "ms": 2000 },
+      { "mark": "jog-out", "keys": ["KeyW"], "ms": 3000 },
+      { "mark": "stop3", "ms": 2000 },
+      { "mark": "jog-back", "keys": ["KeyS"], "ms": 3000 },
+      { "mark": "end", "ms": 3000 }
+    ],
+    "shuttle": [
+      { "mark": "stand", "ms": 3000 },
+      {
+        "keys": ["ShiftLeft"],
+        "during": [
+          { "mark": "out1", "keys": ["KeyW"], "ms": 4000 },
+          { "mark": "back1", "keys": ["KeyS"], "ms": 4000 },
+          { "mark": "out2", "keys": ["KeyW"], "ms": 4000 },
+          { "mark": "back2", "keys": ["KeyS"], "ms": 4000 },
+          { "mark": "out3", "keys": ["KeyW"], "ms": 4000 },
+          { "mark": "back3", "keys": ["KeyS"], "ms": 4000 },
+          { "mark": "out4", "keys": ["KeyW"], "ms": 4000 },
+          { "mark": "back4", "keys": ["KeyS"], "ms": 4000 }
+        ]
+      },
+      { "mark": "end", "ms": 3000 }
+    ],
+    "shuttle-6": [
+      { "mark": "stand", "ms": 3000 },
+      { "mark": "out1", "move_to": { "x": 0, "z": 24, "ms": 4000 } },
+      { "mark": "back1", "move_to": { "x": 0, "z": 0, "ms": 4000 } },
+      { "mark": "out2", "move_to": { "x": 0, "z": 24, "ms": 4000 } },
+      { "mark": "back2", "move_to": { "x": 0, "z": 0, "ms": 4000 } },
+      { "mark": "out3", "move_to": { "x": 0, "z": 24, "ms": 4000 } },
+      { "mark": "back3", "move_to": { "x": 0, "z": 0, "ms": 4000 } },
+      { "mark": "out4", "move_to": { "x": 0, "z": 24, "ms": 4000 } },
+      { "mark": "back4", "move_to": { "x": 0, "z": 0, "ms": 4000 } },
+      { "mark": "end", "ms": 3000 }
+    ],
+    "startstop": [
+      { "mark": "stand", "ms": 2000 },
+      { "mark": "jog-burst", "keys": ["KeyW"], "ms": 1200 },
+      { "mark": "pause-150", "ms": 150 },
+      { "mark": "jog-burst", "keys": ["KeyW"], "ms": 1200 },
+      { "mark": "pause-300", "ms": 300 },
+      { "mark": "jog-burst", "keys": ["KeyW"], "ms": 1200 },
+      { "mark": "pause-600", "ms": 600 },
+      { "mark": "jog-burst", "keys": ["KeyW"], "ms": 1200 },
+      { "mark": "pause-1500", "ms": 1500 },
+      { "mark": "jog-burst", "keys": ["KeyW"], "ms": 1200 },
+      { "mark": "pause-150", "ms": 150 },
+      { "mark": "jog-burst", "keys": ["KeyW"], "ms": 1200 },
+      { "mark": "pause-300", "ms": 300 },
+      { "mark": "walk-on", "tap": "ControlLeft" },
+      { "mark": "walk-burst", "keys": ["KeyW"], "ms": 1200 },
+      { "mark": "pause-300", "ms": 300 },
+      { "mark": "walk-burst", "keys": ["KeyW"], "ms": 1200 },
+      { "mark": "pause-600", "ms": 600 },
+      { "tap": "ControlLeft" },
+      { "mark": "stand-end", "ms": 2000 }
+    ],
+    "reverse": [
+      { "mark": "stand", "ms": 2000 },
+      { "mark": "jog", "keys": ["KeyW"], "ms": 2000 },
+      { "mark": "reverse", "keys": ["KeyS"], "ms": 2000 },
+      { "mark": "reverse-back", "keys": ["KeyW"], "ms": 2000 },
+      { "mark": "stop", "ms": 1500 },
+      { "mark": "jog2", "keys": ["KeyW"], "ms": 1500 },
+      { "mark": "reverse-short", "keys": ["KeyS"], "ms": 600 },
+      { "mark": "reverse-short-back", "keys": ["KeyW"], "ms": 1500 },
+      { "mark": "stand-end", "ms": 2000 }
+    ],
+    "turn90": [
+      { "mark": "stand", "ms": 2000 },
+      { "mark": "jog", "keys": ["KeyW"], "ms": 2000 },
+      { "mark": "turn-right", "keys": ["KeyD"], "ms": 2000 },
+      { "mark": "turn-left", "keys": ["KeyW"], "ms": 1500 },
+      { "mark": "stop", "ms": 1500 },
+      { "mark": "jog2", "keys": ["KeyW"], "ms": 1500 },
+      { "mark": "turn-left2", "keys": ["KeyA"], "ms": 1500 },
+      { "mark": "stand-end", "ms": 2000 }
+    ],
+    "zigzag": [
+      { "mark": "stand", "ms": 2000 },
+      {
+        "mark": "zigzag-0.7",
+        "keys": ["KeyW"],
+        "during": [
+          { "keys": ["KeyA"], "ms": 700 },
+          { "keys": ["KeyD"], "ms": 700 },
+          { "keys": ["KeyA"], "ms": 700 },
+          { "keys": ["KeyD"], "ms": 700 },
+          { "keys": ["KeyA"], "ms": 700 },
+          { "keys": ["KeyD"], "ms": 700 },
+          { "keys": ["KeyA"], "ms": 700 },
+          { "keys": ["KeyD"], "ms": 100 }
+        ]
+      },
+      { "mark": "stop", "ms": 1500 },
+      {
+        "mark": "zigzag-0.35",
+        "keys": ["KeyW"],
+        "during": [
+          { "keys": ["KeyA"], "ms": 350 },
+          { "keys": ["KeyD"], "ms": 350 },
+          { "keys": ["KeyA"], "ms": 350 },
+          { "keys": ["KeyD"], "ms": 350 },
+          { "keys": ["KeyA"], "ms": 350 },
+          { "keys": ["KeyD"], "ms": 350 },
+          { "keys": ["KeyA"], "ms": 350 },
+          { "keys": ["KeyD"], "ms": 350 },
+          { "keys": ["KeyA"], "ms": 200 }
+        ]
+      },
+      { "mark": "stop", "ms": 1500 },
+      { "mark": "stand-end", "ms": 500 }
+    ],
+    "turn-stop": [
+      { "mark": "stand", "ms": 2000 },
+      { "mark": "jog", "keys": ["KeyW"], "ms": 2000 },
+      { "mark": "turn-then-stop", "keys": ["KeyD"], "ms": 300 },
+      { "mark": "stop-after-turn", "ms": 1500 },
+      { "mark": "jog2", "keys": ["KeyW"], "ms": 2000 },
+      { "mark": "reverse-then-stop", "keys": ["KeyS"], "ms": 250 },
+      { "mark": "stop-after-reverse", "ms": 1500 },
+      {
+        "mark": "jog3",
+        "keys": ["KeyW"],
+        "during": [{ "ms": 2000 }, { "mark": "diag-then-stop", "keys": ["KeyD"], "ms": 300 }]
+      },
+      { "mark": "stand-end", "ms": 2000 }
+    ],
+    "cold-start": [
+      { "mark": "stand-long", "ms": 8000 },
+      { "mark": "first-motion" },
+      { "mark": "jog", "keys": ["KeyW"], "ms": 3000 },
+      { "mark": "stand-rest", "ms": 6000 },
+      { "mark": "jog-after-rest", "keys": ["KeyW"], "ms": 3000 },
+      { "mark": "stand-end", "ms": 3000 }
+    ],
+    "stand": [
+      { "mark": "stand", "ms": 10000 }
+    ],
+    "walk": [
+      { "mark": "stand", "ms": 2000 },
+      { "mark": "walk-on", "tap": "ControlLeft" },
+      { "mark": "walk", "keys": ["KeyW"], "ms": 3000 },
+      { "mark": "walk-off", "tap": "ControlLeft" },
+      { "mark": "end", "ms": 2000 }
+    ],
+    "start-after-standing": [
+      { "mark": "stand", "ms": 5000 },
+      { "mark": "jog", "keys": ["KeyW"], "ms": 2000 },
+      { "mark": "end", "ms": 2000 }
+    ],
+    "jog-from-start": [
+      { "mark": "jog", "keys": ["KeyW"], "ms": 4000 },
+      { "mark": "end", "ms": 2000 }
+    ],
+    "walk-from-start": [
+      { "mark": "walk-on", "tap": "ControlLeft" },
+      { "mark": "walk", "keys": ["KeyW"], "ms": 4000 },
+      { "mark": "walk-off", "tap": "ControlLeft" },
+      { "mark": "end", "ms": 2000 }
+    ],
+    "jump-standing": [
+      { "mark": "stand", "ms": 2000 },
+      { "mark": "jump", "tap": "Space" },
+      { "ms": 2000 },
+      { "mark": "jump2", "tap": "Space" },
+      { "ms": 2000 }
+    ],
+    "jump-running": [
+      { "mark": "stand", "ms": 2000 },
+      {
+        "mark": "jog",
+        "keys": ["KeyW"],
+        "during": [
+          { "ms": 1000 },
+          { "mark": "jump", "tap": "Space" },
+          { "ms": 2000 },
+          { "mark": "jump2", "tap": "Space" },
+          { "ms": 2000 }
+        ]
+      },
+      { "mark": "end", "ms": 2000 }
+    ],
+    "double-jump": [
+      { "mark": "stand", "ms": 2000 },
+      { "mark": "jump", "tap": "Space" },
+      { "ms": 350 },
+      { "mark": "air-jump", "tap": "Space" },
+      { "ms": 3000 }
+    ],
+    "glide": [
+      { "mark": "stand", "ms": 2000 },
+      {
+        "mark": "jog",
+        "keys": ["KeyW"],
+        "during": [
+          { "ms": 1000 },
+          { "mark": "jump", "tap": "Space" },
+          { "ms": 350 },
+          { "mark": "air-jump", "tap": "Space" },
+          { "ms": 600 },
+          { "mark": "glide", "keys": ["Space"], "ms": 1800 },
+          { "mark": "glide-end", "ms": 1500 }
+        ]
+      },
+      { "mark": "end", "ms": 2000 }
+    ],
+    "turn-into-jump": [
+      { "mark": "stand", "ms": 2000 },
+      { "mark": "jog", "keys": ["KeyW"], "ms": 1000 },
+      { "mark": "turn-jump", "keys": ["KeyD"], "during": [{ "tap": "Space" }, { "ms": 550 }] },
+      { "mark": "turn-landing", "keys": ["KeyS"], "ms": 1450 },
+      { "mark": "end", "ms": 2000 }
+    ],
+    "teleport-run": [
+      { "mark": "stand", "ms": 3000 },
+      {
+        "mark": "jog",
+        "keys": ["KeyW"],
+        "during": [
+          { "ms": 2000 },
+          { "mark": "teleport", "move_to": { "x": 20, "z": 0, "ms": 0 } },
+          { "ms": 2000 },
+          { "mark": "teleport-back", "move_to": { "x": 0, "z": 0, "ms": 0 } },
+          { "ms": 2000 }
+        ]
+      },
+      { "mark": "end", "ms": 3000 }
+    ],
+    "ledge": [
+      { "mark": "stand", "ms": 3000 },
+      { "mark": "jog", "keys": ["KeyW"], "ms": 2500 },
+      { "mark": "end", "ms": 3000 }
+    ]
+  },
+  "cases": [
+    {
+      "name": "clean",
+      "about": "No impairment on any hop: the floor of every measure",
+      "layers": ["ci", "self-replica", "live"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "clean-mid",
+      "about": "No impairment, the observer in the middle tier",
+      "layers": ["ci", "on-request"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "mid",
+      "distance_m": 45,
+      "script": "s62",
+      "model_gap": "the models hold the tier fixed for a run; the server switches it by distance"
+    },
+    {
+      "name": "clean-far",
+      "about": "No impairment, the observer in the far tier",
+      "layers": ["ci", "live"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "far",
+      "distance_m": 158,
+      "script": "s62",
+      "model_gap": "the models hold the tier fixed for a run; the server switches it by distance"
+    },
+    {
+      "name": "u100-up",
+      "about": "Uniform jitter on the sender's uplink alone, reordering sends within the send interval",
+      "layers": ["ci", "on-request"],
+      "up": { "delay_ms": 100, "jitter_ms": 20 },
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "u150-up",
+      "about": "150 ± 30 ms on the sender's uplink alone: the server stamps each state on arrival",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 150, "jitter_ms": 30 },
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "fifo100-up",
+      "about": "100 ± 20 ms on the sender's uplink alone, the sends kept in order: a queue in the path, not a reordering one",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 100, "jitter_ms": 20, "jitter": "fifo" },
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "fifo150-up",
+      "about": "150 ± 30 ms on the sender's uplink alone, the sends kept in order",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 150, "jitter_ms": 30, "jitter": "fifo" },
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "j30-up",
+      "about": "30 ± 30 ms on the sender's uplink alone",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 30, "jitter_ms": 30 },
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "j30-up-far",
+      "about": "30 ± 30 ms on the sender's uplink alone, the observer in the far tier",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 30, "jitter_ms": 30 },
+      "down": {},
+      "livekit": {},
+      "tier": "far",
+      "distance_m": 158,
+      "script": "s62",
+      "model_gap": "the models hold the tier fixed for a run; the server switches it by distance"
+    },
+    {
+      "name": "j30-both",
+      "about": "30 ± 30 ms on both hops of both paths",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 30, "jitter_ms": 30 },
+      "down": { "delay_ms": 30, "jitter_ms": 30 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "j30-nr-both",
+      "about": "j30-both with the sends of every hop kept in order: what its reordering alone does is the difference",
+      "layers": ["ci", "on-request"],
+      "up": { "delay_ms": 30, "jitter_ms": 30, "jitter": "fifo" },
+      "down": { "delay_ms": 30, "jitter_ms": 30, "jitter": "fifo" },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "loss3-both",
+      "about": "3 % independent loss on both hops, what a fair connection loses",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 30, "loss_pct": 3 },
+      "down": { "delay_ms": 30, "loss_pct": 3 },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "loss10-up",
+      "about": "10 % independent loss on the sender's uplink alone: lost inputs are skipped by the server, the observer's decoder never resyncs",
+      "layers": ["ci", "on-request"],
+      "up": { "delay_ms": 30, "loss_pct": 10 },
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "wifi-spike",
+      "about": "A Wi-Fi scan or power-save spike: the observer's downlink stalls 300 ms every 8 ± 4 s",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 20, "jitter_ms": 5, "jitter": "nr" },
+      "down": {
+        "delay_ms": 20,
+        "jitter_ms": 5,
+        "jitter": "nr",
+        "stall": { "ms": 300, "every_ms": 8000, "spread_ms": 4000 }
+      },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62",
+      "model_gap": "the link model repeats a stall at a fixed period from a set start"
+    },
+    {
+      "name": "dl-burst",
+      "about": "5 % loss in bursts of three on the observer's downlink: the decoder resyncs",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 30 },
+      "down": { "delay_ms": 30, "loss_pct": 5, "burst": 3 },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "mobile-4g-both",
+      "about": "A mobile 4G connection on both clients",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 100, "jitter_ms": 12, "jitter": "nr", "loss_pct": 4, "burst": 2 },
+      "down": { "delay_ms": 100, "jitter_ms": 12, "jitter": "nr", "loss_pct": 4, "burst": 2 },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "home-wifi-both",
+      "about": "Home Wi-Fi on both clients",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 32, "jitter_ms": 7, "jitter": "nr", "loss_pct": 2, "burst": 2 },
+      "down": { "delay_ms": 32, "jitter_ms": 7, "jitter": "nr", "loss_pct": 2, "burst": 2 },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "handover-obs",
+      "about": "A mobile handover: the observer's downlink is out 1.5 s every 15 ± 3 s",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 40, "jitter_ms": 5, "jitter": "nr" },
+      "down": {
+        "delay_ms": 40,
+        "jitter_ms": 5,
+        "jitter": "nr",
+        "stall": { "ms": 1500, "every_ms": 15000, "spread_ms": 3000 }
+      },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62",
+      "model_gap": "the link model repeats a stall at a fixed period from a set start"
+    },
+    {
+      "name": "bloat-up",
+      "about": "Bufferbloat on the sender's uplink: a filling queue and a long delay tail",
+      "layers": ["ci", "live"],
+      "up": {
+        "delay_ms": 250,
+        "jitter_ms": 50,
+        "jitter": "nr",
+        "tail": { "pct": 10, "mean_ms": 200, "max_ms": 1000 }
+      },
+      "down": { "delay_ms": 5 },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "rate-up",
+      "about": "The sender's uplink through a 12 kbit/s bottleneck with a queue of 300 ms, over what the sender sends on a run, headers included: a burst waits at that rate",
+      "layers": ["ci", "on-request"],
+      "up": { "delay_ms": 30, "rate_kbps": 12, "queue_ms": 300 },
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "dup-reorder",
+      "about": "2 % of the sends arrive twice and 5 % come 120 ms late, behind the next one, on both hops",
+      "layers": ["ci", "on-request"],
+      "up": { "delay_ms": 30, "reorder_pct": 5, "reorder_ms": 120, "duplicate_pct": 2 },
+      "down": { "delay_ms": 30, "reorder_pct": 5, "reorder_ms": 120, "duplicate_pct": 2 },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "sender-stall-2s",
+      "about": "The sender's uplink is out 2 s every 15 ± 3 s, then releases what it held at once",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 40, "stall": { "ms": 2000, "every_ms": 15000, "spread_ms": 3000 } },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62",
+      "model_gap": "the link model repeats a stall at a fixed period from a set start, and the model server has no input rate bucket"
+    },
+    {
+      "name": "pause-0.5",
+      "about": "The sender's uplink held 0.5 s, 1 s into a jog, then released at once",
+      "layers": ["ci"],
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 500 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "pause-1.0",
+      "about": "The sender's uplink held 1 s, 1 s into a jog, then released at once",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 1000 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "pause-1.3",
+      "about": "The sender's uplink held 1.3 s, 1 s into a jog, then released at once",
+      "layers": ["ci"],
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 1300 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "pause-1.5",
+      "about": "The sender's uplink held 1.5 s, 1 s into a jog, then released at once",
+      "layers": ["ci"],
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 1500 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "pause-1.7",
+      "about": "The sender's uplink held 1.7 s, 1 s into a jog, then released at once",
+      "layers": ["ci"],
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 1700 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "pause-1.8",
+      "about": "The sender's uplink held 1.8 s, 1 s into a jog, then released at once",
+      "layers": ["ci"],
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 1800 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "pause-2.0",
+      "about": "The sender's uplink held 2 s, 1 s into a jog, then released at once",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 2000 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "pause-3.0",
+      "about": "The sender's uplink held 3 s, 1 s into a jog, then released at once",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 3000 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "aoi-exit",
+      "about": "The sender runs out past the server's 200 m area of interest, waits, and comes back",
+      "layers": ["on-request"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "far",
+      "distance_m": 158,
+      "script": "aoi-exit",
+      "model_gap": "the models hold the tier fixed for a run and have no area of interest"
+    },
+    {
+      "name": "shuttle",
+      "about": "No impairment, the sender sprinting 40 m back and forth at 10 m/s, the sprint held throughout: eight 4 s legs, seven turns with no stop",
+      "layers": ["ci", "live"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "shuttle"
+    },
+    {
+      "name": "shuttle-6",
+      "about": "No impairment, the sender moved 24 m back and forth at exactly 6 m/s: eight 4 s legs of one straight, without keys",
+      "layers": ["ci", "live"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "shuttle-6"
+    },
+    {
+      "name": "startstop",
+      "about": "jog bursts of 1.2 s with pauses of 0.15, 0.3, 0.6, 1.5, 0.15, 0.3 s, then walk bursts with 0.3 and 0.6 s",
+      "layers": ["ci", "self-replica"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "startstop"
+    },
+    {
+      "name": "reverse",
+      "about": "W 2 s, S 2 s, W 2 s (180° turns on the move); stop; W 1.5 s, S 0.6 s, W 1.5 s",
+      "layers": ["ci", "self-replica"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "reverse"
+    },
+    {
+      "name": "turn90",
+      "about": "W 2 s, D 2 s, W 1.5 s (90° turns on the run); stop; W 1.5 s, A 1.5 s",
+      "layers": ["ci", "self-replica"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "turn90"
+    },
+    {
+      "name": "zigzag",
+      "about": "W held, A and D swapped every 0.7 s for 5 s; stop; every 0.35 s for 3 s",
+      "layers": ["ci", "self-replica"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "zigzag"
+    },
+    {
+      "name": "turn-stop",
+      "about": "W 2 s then D 0.3 s and release; W 2 s then S 0.25 s and release; W 2 s then W+D 0.3 s and release",
+      "layers": ["ci", "self-replica"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "turn-stop"
+    },
+    {
+      "name": "cold-start",
+      "about": "stand 8 s (the observer has joined, nothing is sent), W 3 s, stand 6 s, W 3 s, stand 3 s",
+      "layers": ["ci", "self-replica"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "cold-start"
+    },
+    {
+      "name": "stand",
+      "about": "stand 10 s",
+      "layers": ["ci"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "stand"
+    },
+    {
+      "name": "walk",
+      "about": "stand, walk 3 s, stop",
+      "layers": ["ci"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "walk"
+    },
+    {
+      "name": "start-after-standing",
+      "about": "stand 5 s, jog 2 s, stop",
+      "layers": ["ci"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "start-after-standing"
+    },
+    {
+      "name": "jog-from-start",
+      "about": "jog from the first frame for 4 s, stop",
+      "layers": ["ci"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "jog-from-start"
+    },
+    {
+      "name": "walk-from-start",
+      "about": "walk from the first frame for 4 s, stop",
+      "layers": ["ci"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "walk-from-start"
+    },
+    {
+      "name": "jump-standing",
+      "about": "two jumps from standing",
+      "layers": ["ci", "live"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "jump-standing"
+    },
+    {
+      "name": "jump-running",
+      "about": "two jumps on a jog",
+      "layers": ["ci", "live"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "jump-running"
+    },
+    {
+      "name": "double-jump",
+      "about": "a jump from standing and an air jump near its top",
+      "layers": ["ci", "live"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "double-jump"
+    },
+    {
+      "name": "glide",
+      "about": "on a jog, a jump, an air jump, the glider open for 1.8 s and closed in the air",
+      "layers": ["ci", "live"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "glide"
+    },
+    {
+      "name": "turn-into-jump",
+      "about": "a jog that turns 90° as it jumps and 90° again near the landing",
+      "layers": ["ci"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "turn-into-jump"
+    },
+    {
+      "name": "teleport-run",
+      "about": "a jog, moved at once to 20 m east of where it began, and 2 s later to where it began, with the key held",
+      "layers": ["ci", "live"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "teleport-run",
+      "model_gap": "the rig's scripted sender sends no teleport; the self replica plays it"
+    },
+    {
+      "name": "ledge",
+      "about": "a jog west off the Locomotion Track's 4.7 m ledge and the fall from it",
+      "layers": ["live"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "start": { "at": [456, 4.7, 668], "look_at": [356, 4.7, 668] },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "ledge",
+      "model_gap": "the rig's ground is flat: it has no colliders to fall off"
+    },
+    {
+      "name": "real-realm",
+      "about": "Both clients on a deployed realm's own Pulse server and network path",
+      "layers": ["on-request"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "real_realm": true,
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62",
+      "model_gap": "the network and server are the deployment's own"
+    },
+    {
+      "name": "n0",
+      "about": "A clean path, 5 ms on each hop",
+      "layers": ["ci"],
+      "up": { "delay_ms": 5 },
+      "down": { "delay_ms": 5 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n1",
+      "about": "40 ± 10 ms on each hop",
+      "layers": ["ci"],
+      "up": { "delay_ms": 40, "jitter_ms": 10 },
+      "down": { "delay_ms": 40, "jitter_ms": 10 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n2",
+      "about": "Poor Wi-Fi: 80 ± 40 ms on each hop, some reordering, 2 % lost in bursts",
+      "layers": ["ci", "on-request"],
+      "up": { "delay_ms": 80, "jitter_ms": 40, "loss_pct": 2, "burst": 3, "reorder_pct": 5 },
+      "down": { "delay_ms": 80, "jitter_ms": 40, "loss_pct": 2, "burst": 3, "reorder_pct": 5 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n3",
+      "about": "30 ms on each hop, 10 % of unreliable sends lost on each",
+      "layers": ["ci", "live"],
+      "up": { "delay_ms": 30, "loss_pct": 10 },
+      "down": { "delay_ms": 30, "loss_pct": 10 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n4",
+      "about": "N1 with the observer's hop stalled once for 500 ms, 2 s in",
+      "layers": ["ci"],
+      "up": { "delay_ms": 40, "jitter_ms": 10 },
+      "down": { "delay_ms": 40, "jitter_ms": 10, "stall": { "ms": 500, "at_ms": 2000 } },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n5-livekit-late",
+      "about": "N1 with LiveKit 150 ms slower than Pulse over both hops",
+      "layers": ["ci"],
+      "up": { "delay_ms": 40, "jitter_ms": 10 },
+      "down": { "delay_ms": 40, "jitter_ms": 10 },
+      "livekit": { "delay_ms": 115, "jitter_ms": 10 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n5-pulse-late",
+      "about": "N1 with Pulse 150 ms slower than LiveKit over both hops",
+      "layers": ["ci"],
+      "up": { "delay_ms": 115, "jitter_ms": 10 },
+      "down": { "delay_ms": 115, "jitter_ms": 10 },
+      "livekit": { "delay_ms": 40, "jitter_ms": 10 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n6",
+      "about": "150 ± 30 ms on each hop",
+      "layers": ["ci"],
+      "up": { "delay_ms": 150, "jitter_ms": 30 },
+      "down": { "delay_ms": 150, "jitter_ms": 30 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n7",
+      "about": "Bufferbloat on each hop: a filling queue and a long delay tail",
+      "layers": ["ci"],
+      "up": {
+        "delay_ms": 250,
+        "jitter_ms": 50,
+        "jitter": "nr",
+        "tail": { "pct": 10, "mean_ms": 200, "max_ms": 1000 }
+      },
+      "down": {
+        "delay_ms": 250,
+        "jitter_ms": 50,
+        "jitter": "nr",
+        "tail": { "pct": 10, "mean_ms": 200, "max_ms": 1000 }
+      },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n8",
+      "about": "Congested Wi-Fi: 60 ± 20 ms on each hop and a fifth of the unreliable sends lost in bursts of four",
+      "layers": ["ci"],
+      "up": { "delay_ms": 60, "jitter_ms": 20, "loss_pct": 20, "burst": 4 },
+      "down": { "delay_ms": 60, "jitter_ms": 20, "loss_pct": 20, "burst": 4 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n9",
+      "about": "A mobile handover: N1 with the observer's hop out 2 s every 10 s, from 2 s in",
+      "layers": ["ci"],
+      "up": { "delay_ms": 40, "jitter_ms": 10 },
+      "down": {
+        "delay_ms": 40,
+        "jitter_ms": 10,
+        "stall": { "ms": 2000, "at_ms": 2000, "every_ms": 10000 }
+      },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n10",
+      "about": "Everything bad at once: N7's queue, N8's losses, N9's outages and a weak sender",
+      "layers": ["ci"],
+      "up": {
+        "delay_ms": 250,
+        "jitter_ms": 50,
+        "jitter": "nr",
+        "tail": { "pct": 10, "mean_ms": 200, "max_ms": 1000 },
+        "loss_pct": 20,
+        "burst": 4
+      },
+      "down": {
+        "delay_ms": 250,
+        "jitter_ms": 50,
+        "jitter": "nr",
+        "tail": { "pct": 10, "mean_ms": 200, "max_ms": 1000 },
+        "loss_pct": 20,
+        "burst": 4,
+        "stall": { "ms": 2000, "at_ms": 2000, "every_ms": 10000 }
+      },
+      "sender_fps": [10, 20],
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "weak-sender",
+      "about": "N1's network from a sender that renders 10 to 20 frames a second",
+      "layers": ["ci", "on-request"],
+      "up": { "delay_ms": 40, "jitter_ms": 10 },
+      "down": { "delay_ms": 40, "jitter_ms": 10 },
+      "sender_fps": [10, 20],
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "drifting-sender",
+      "about": "N0's clean path from a sender that sends every 133 ms, meeting the server's tick at three phases in turn",
+      "layers": ["ci", "on-request"],
+      "up": { "delay_ms": 5 },
+      "down": { "delay_ms": 5 },
+      "sender_fps": [17, 17],
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "gap-2s",
+      "about": "N1 with the observer's hop out once for 2 s, from 1.5 s in",
+      "layers": ["ci"],
+      "up": { "delay_ms": 40, "jitter_ms": 10 },
+      "down": { "delay_ms": 40, "jitter_ms": 10, "stall": { "ms": 2000, "at_ms": 1500 } },
+      "tier": "near",
+      "script": "scenarios"
+    }
+  ]
+}
