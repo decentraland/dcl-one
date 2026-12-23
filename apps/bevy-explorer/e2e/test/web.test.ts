@@ -58,6 +58,9 @@ describe('WebConsole', { skip: chrome ? false : 'no Chrome installed' }, () => {
     const gone = await WebConsole.launch({ url: server.url, chrome, headless: true, readyTimeoutMs: 60_000 })
     await gone.close()
     await assert.rejects(gone.run('/player_position'), ClientGoneError)
+    const started = Date.now()
+    await assert.rejects(new Explorer(gone).waitInWorld(60_000), ClientGoneError)
+    assert.ok(Date.now() - started < 10_000, `it waited ${Date.now() - started} ms`)
   })
 
   test('a HUD click is real input and changes the world state', async () => {
