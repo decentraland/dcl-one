@@ -178,6 +178,29 @@ token's offers page.
 - An offer with conditions of its own, one signed by a contract wallet and one
   of the older kind still need a web3 wallet.
 
+### Listing for sale
+
+A listing is signed, not sent, so it costs nothing. It needs
+`dapps-shop-email-trading` too, read again before the wallet signs. The dialog
+opens from the token's page.
+
+- The permission is the same one, asked for only when it is missing, before the
+  review of the listing.
+- The in-app wallet signs a listing on Ethereum only through the signer that
+  signs its offers there, with a check of its own: one token of a collection
+  the account sells from, for MANA paid to the account, for one use, until
+  exactly the date confirmed, on the newest marketplace. An Estate carries the
+  fingerprint of the parcels its page shows.
+- On the press, the token is read again: still the account's, not on sale, and
+  the marketplace still allowed. Otherwise nothing is signed. The date and the
+  switch hold until the listing is handed to the node.
+- When the node's answer to a signed listing is lost, the dialog says that it
+  may be on sale and signs no other.
+- A new price takes two steps: the listing is taken down, which is a
+  transaction, and the token is listed again. An account that stops after the
+  first keeps the token with no listing, and the dialog says that nobody can
+  buy it in between.
+
 ## Where its state lives
 
 A purchase holds its balances, fee, nonce and progress in one store per account

@@ -16,6 +16,7 @@ import { Link, useNavigate, useHref, useLinkClickHandler } from "react-router";
 import { QueryClientContext } from "@tanstack/react-query";
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
+import { pdpText } from "@shop/detail/lib/copy";
 import { landTokenId } from "@shop/land/contracts";
 import { EstateUpgradeWarning } from "../../land/LandSections";
 import { fetchNftResult, indexOutage, landData, landParcels, type LandNftData } from "@shop/land/api";
@@ -730,6 +731,8 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const buyChanged = buying && buyingFor !== orderReviewKey;
   // An email account buys it here too, and makes offers on it, from its own address, where it can send on Ethereum.
   const offersHere = useSendsOnEthereum(nft);
+  // And it puts its own up for sale, once it may sell.
+  const tradesHere = useTradesOnEthereum(nft);
   const onEthereum = useEthereumPay({
     token: web3 ? null : { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId },
     listing:
@@ -869,6 +872,11 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
           // An email account takes down what it signed, from its own address; the rest of the manage page is a web3 wallet's.
           <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="secondary">
             Remove listing
+          </LinkButton>
+        ) : isOwner && tradesHere && !order && !offersLocked ? (
+          // Not one the Rentals contract holds, a parcel inside an Estate or an Estate with no LAND: what can't take offers can't be sold.
+          <LinkButton to={shopPath("tokenSell", params)} testId="land-sell" variant="secondary">
+            {pdpText("itemDetail.resell")}
           </LinkButton>
         ) : null}
       </div>
