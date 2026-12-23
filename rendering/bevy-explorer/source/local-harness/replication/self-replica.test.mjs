@@ -17,7 +17,7 @@ const marksOf = (steps) => steps.flatMap((s) => [...(s.mark ? [s.mark] : []), ..
 test('--dry-run plays every script but the ones that wait for a distance', () => {
   const played = Object.keys(SPEC.scripts).filter((name) => !SCENARIOS[name].unplayed)
   assert.deepEqual(Object.keys(SPEC.scripts).filter((name) => !played.includes(name)), ['aoi-exit'])
-  const run = spawnSync(process.execPath, [SCRIPT, '--dry-run', '--scenarios', played.join(',')], { encoding: 'utf8' })
+  const run = spawnSync(process.execPath, [SCRIPT, '--dry-run', '--profiles', 'clean', '--scenarios', played.join(',')], { encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr)
   const { timelines } = JSON.parse(run.stdout)
   assert.deepEqual(Object.keys(timelines), played)
@@ -62,6 +62,12 @@ test('a case the self replica cannot run is refused before a browser opens', () 
   // a hold is timed by the script's hold step, so a script without one cannot aim it
   assert.match(refusal('--profiles', 'pause-1.0'), /hold step.*j4p/)
   assert.equal(refusal('--profiles', 'n4', '--scenarios', 'j4p'), undefined)
+  // one stall is aimed at the first motion, so a script that stays in place cannot aim it
+  for (const profile of ['n4', 'n4-nr', 'gap-2s']) {
+    for (const s of ['jump-standing', 'double-jump', 'stand']) assert.match(refusal('--profiles', profile, '--scenarios', s) ?? '', /first motion/, `${profile} ${s}`)
+    assert.equal(refusal('--profiles', profile, '--scenarios', 'jump-running'), undefined, profile)
+  }
+  assert.equal(refusal('--profiles', 'n9', '--scenarios', 'jump-standing'), undefined)
 })
 
 /** The commands a cell sends, from a console that answers as the engine does, on a clock with no waits. */
@@ -91,6 +97,10 @@ async function commandsOf(t, profile, scenario) {
     if (line.startsWith('/self_replica drain')) return lines.splice(0).join('\n')
     if (line === '/movement_state') return '{"actual":[0,0,0]}'
     if (line === '/world_state') return '{"position":[0,0,0]}'
+    if (line.startsWith('/move_player_to')) {
+      // the reply comes 50 ms after the move ends
+      await new Promise((done) => setTimeout(done, Number(line.split(' ')[4] ?? 0) * 1000 + 50))
+    }
     if (line.startsWith('/net_impair')) return JSON.stringify({ stall: net.down.stall ? [1, 2] : null })
     return '{}'
   } }
@@ -108,7 +118,14 @@ test('the replica is served at the tier of its case', async (t) => {
   }
 })
 
-test("a stall is aimed at the first motion and a hold at the script's start, whatever the script", async (t) => {
+test('the legs of a moved shuttle end on the clock, however late the replies come', async (t) => {
+  const legs = (await commandsOf(t, 'shuttle-6', 'shuttle-6')).filter(([, line]) => line.startsWith('/move_player_to'))
+  const ends = legs.map(([at, line]) => at + Number(line.split(' ')[4]) * 1000)
+  assert.equal(ends.length, 8)
+  ends.forEach((end, n) => assert(Math.abs(end - ends[0] - 4000 * n) <= 2, `leg ${n} ends at ${end - ends[0]}`))
+})
+
+test("a stall is aimed at the first motion and a hold at the script's start, whichever has the other's script", async (t) => {
   // when the conditions are set again, before (-) or at the first key, milliseconds
   const aimed = async (profile, scenario) => {
     const sent = await commandsOf(t, profile, scenario)

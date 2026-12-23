@@ -59,6 +59,12 @@ export function unrun(c) {
   if (SPEC.scripts[c.script] && unplayed(SPEC.scripts[c.script])) return unplayed(SPEC.scripts[c.script])
 }
 
+/** Whether a profile blocks a hop once, at a set time: `restall` aims it at the first motion. */
+const stallsOnce = (profile) => {
+  const c = caseOf(profile.replace(/-nr$/, '')) ?? caseOf(profile)
+  return !!c && [c.up, c.down].some((hop) => hop.stall && !hop.stall.every_ms)
+}
+
 const DIRECTIONS = ['KeyW', 'KeyA', 'KeyS', 'KeyD']
 const caseOf = (name) => SPEC.cases.find((c) => c.name === name)
 
@@ -77,10 +83,9 @@ async function play(steps, k) {
       if (s.tap) await k.tap(s.tap)
       for (const c of s.keys ?? []) await k.down(c)
       if (s.move_to) {
-        // the move's reply comes after its end, so the clock runs beside it
-        const move = k.moveTo(s.move_to)
         T += s.move_to.ms
-        await Promise.all([move, k.until(T)])
+        await k.moveTo(s.move_to, T)
+        await k.until(T)
       }
       if (s.during) await run(s.during)
       if (s.ms) { T += s.ms; await k.until(T) }
@@ -154,6 +159,8 @@ export function parseArgs(argv) {
   for (const s of o.scenarios) {
     if (!SCENARIOS[s]) throw new Error(`scenario ${s}: one of ${Object.keys(SCENARIOS).join(', ')}`)
     if (SCENARIOS[s].unplayed) throw new Error(`scenario ${s}: ${SCENARIOS[s].unplayed}`)
+    const still = !SCENARIOS[s].moves && o.profiles.find(stallsOnce)
+    if (still) throw new Error(`profile ${still}: its one stall is aimed at the first motion, and ${s} never leaves its place`)
     const held = o.profiles.find((p) => caseOf(p)?.hold && !SCENARIOS[s].holds)
     if (held) throw new Error(`profile ${held}: its hold needs a script with a hold step, and ${s} has none (its case plays ${caseOf(held).script})`)
   }
@@ -324,9 +331,11 @@ export async function runCell(driver, o, cell) {
       if (left > 20) await sleep(left - 15)
       while (now() < t0 + T) await sleep(1)
     },
-    // metres east and north of where the player stood when the script began, at that height
-    moveTo: async ({ x, z, ms }) => {
+    // metres east and north of where the player stood when the script began, at that height. The reply
+    // comes after the move's end, so a timed move takes what is left until `T`, and no lag adds up
+    moveTo: async ({ x, z, ms: planned }, T) => {
       const [x0, y0, z0] = origin
+      const ms = planned && Math.max(1, Math.round(t0 + T - now()))
       await con(`/move_player_to ${x0 + x} ${y0} ${z0 + z}${ms ? ` ${ms / 1000}` : ''}`, ms + 30_000)
     },
     // the model blocks the hop at the script's hold step, counted from when the conditions are set
