@@ -24,7 +24,7 @@ use crate::credits::packs::validate_sku;
 use crate::credits::receipts;
 use crate::credits::reconcile::ReconcileReport;
 use crate::credits::store::{AuditEntry, Credits};
-use crate::shared::notifications::SendFailure;
+use crate::shared::notifications::{KEY_REFUSED, SendFailure};
 use crate::subscriptions::delivery::{Outcome, outcome_after};
 
 pub fn router() -> Router<SharedState> {
@@ -102,9 +102,9 @@ async fn grant_credits(
     let idempotency_key = validate_idempotency_key(&b.idempotency_key)?;
     let actor = admin.audit_actor_description();
     let detail = json!({ "address": address, "amount": amount, "reason": reason, "idempotencyKey": idempotency_key });
-    let outcome = super::topup::operator_grant(
-        &state,
-        GrantRequest {
+    let outcome = state
+        .credits
+        .admin_grant_credits(GrantRequest {
             address: &address,
             amount: &amount,
             kind: "grant",
@@ -113,9 +113,8 @@ async fn grant_credits(
             idempotency_key: idempotency_key.as_deref(),
             detail: &detail,
             studio_name: None,
-        },
-    )
-    .await?;
+        })
+        .await?;
     Ok(Json(GrantOut {
         address,
         applied: outcome.applied,
@@ -504,6 +503,9 @@ async fn test_purchase_email(
                 receipts::redact_addresses(&error)
             )))
         }
+        Outcome::KeyRefused => Err(ApiError::bad_gateway(format!(
+            "the receipt was not sent: {KEY_REFUSED}"
+        ))),
     }
 }
 

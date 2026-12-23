@@ -27,8 +27,8 @@ export type EthereumPurchaseView = {
   review: Review | null;
   usd: ShopEthereumUsd;
   confirm(): Promise<boolean>;
-  /** `confirm`, held to the wallet the account had when it pressed (`EthereumPurchaseStore.confirmWith`). */
-  confirmWith(wallet: EthereumWallet | null): Promise<boolean>;
+  /** `confirm`, held to the wallet the account had when it pressed, and to the review it saw (`EthereumPurchaseStore.confirmWith`). */
+  confirmWith(wallet: EthereumWallet | null, reviewed?: Review | null, onUpdated?: () => void): Promise<boolean>;
   send: ShopEthereumSendState | null;
   /** For an offer's approval and a cancel: nothing is left to send. `send` is null meanwhile. */
   done: Done | null;

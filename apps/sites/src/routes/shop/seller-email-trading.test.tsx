@@ -829,6 +829,15 @@ describe("when an email account takes its listing down on the web Shop", () => {
     expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
   });
 
+  it("should cancel nothing it signed with a fingerprint, which only an Estate has", async () => {
+    const { wallet, host } = emailAccount();
+    const made = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, priceWei: 10n ** 18n, expiresAtMs: LISTED_UNTIL, fingerprint: `0x${"ab".repeat(32)}` });
+    wallet.signed.length = 0;
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), tradeReads({ ...made, id: "old-1", contract: MARKET } as Trade)] });
+    expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("The listing of Neon Jacket isn't the one you were looking at.");
+    expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
   it("should cancel nothing when its list shows another date than the one signed", async () => {
     const { wallet, host } = emailAccount();
     const row = jacket(wallet);

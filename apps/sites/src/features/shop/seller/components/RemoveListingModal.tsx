@@ -6,8 +6,8 @@
 // Polygon is cancelled through the relay, with no fee; when the relay sends nothing, the owner may send it and pay the fee.
 // An email account's listing on Ethereum is taken down from its own address: RemoveEthereumListing's.
 
-import { cancellationAttempt, type CancellationAttempt, CancellationBusy, matchesCancellation } from "../../market/store/cancellationAttempts";
-import { cancellationFailure, cancellationTarget, checkRemoval, RemovalCheckFailed, removeOnce, useRemovalBlock } from "./listingCancellation";
+import { cancellationAttempt, type CancellationAttempt, CancellationBusy, endedCancellation, matchesCancellation } from "../../market/store/cancellationAttempts";
+import { cancellationFailure, cancellationTarget, checkRemoval, inactiveListing, RemovalCheckFailed, removeOnce, useRemovalBlock } from "./listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { GeneralVerified } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -54,7 +54,7 @@ import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../mar
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { ActiveListings, useSellerListings } from "./ActiveListings";
-import { type RecoveryOrder, type SellerOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderKey, orderRef, sameListing, sameOrder } from "../../market/purchase/ownListing";
+import { type RecoveryOrder, type SellerOrder, fetchOwnListings, listingOf, liveOrders, orderKey, orderRef, sameListing, sameOrder, verifyOwnTrade } from "../../market/purchase/ownListing";
 import { ListingNotShownError, matchListing, sameSignedListing } from "../lib/emailResale";
 import { patchManageCaches } from "../lib/manage-cache";
 import { forResale, resaleEnded, resaleHolds, reviewResale } from "../lib/resaleAuthority";
@@ -75,6 +75,7 @@ type Phase =
   | { kind: "review"; revertedAttempt?: string }
   /** `answered`: the wallet signed it, and the network has to take it. */
   | { kind: "working"; answered: boolean }
+  | { kind: "inactive" }
   /** The relay sent nothing: the owner may send it and pay the fee. */
   | { kind: "pays"; replacement?: CancellationAttempt }
   | { kind: "pending"; txHash: string; repeated?: boolean; attempt?: string }
@@ -249,7 +250,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       }
       let txHash: string;
       if (listing.kind === "trade") {
-        const trade = await fetchOwnTrade(listing.id, token.owner, token);
+        const trade = await verifyOwnTrade(listing.id, token.owner, token);
         if (!trade || dead(listing.id) || (selected && !sameAddress(trade.contract, selected.marketplaceAddress))) throw new ListingGoneError();
         if (reviewed && resale && account) {
           // Read again only to confirm it is still the listing reviewed: that one, as prepared, is what is cancelled.
@@ -294,9 +295,13 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       const refused = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;
       const ended = resale !== null && refused && resaleEnded(resale) === "off" ? new EmailTradingOffError() : error;
       setReviewAgain(undefined);
+      // A missing trade ends this review only. A 404 cannot settle the stored attempt.
+      if (retry && listing.kind === "trade" && error instanceof TradeNotFoundError && error.tradeId === listing.id) {
+        return setPhase({ kind: "inactive" });
+      }
       if (error instanceof CancellationBusy) {
         const current = cancellationAttempt(target.key);
-        if (current?.status === "confirmed" || current?.status === "inactive") return setPhase({ kind: "review" });
+        if (endedCancellation(current)) return setPhase({ kind: "review" });
         // The watcher may have settled this receipt while the retry was checking the listing.
         if (retry?.status === "pending") {
           if (!current) return setPhase(rejectedRemoval(token));
@@ -321,6 +326,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   ) : null;
   const title: Record<Phase["kind"], string> = {
     review: "Remove listing",
+    inactive: "Remove listing",
     working: "Remove listing",
     pays: "Remove listing",
     pending: "Still confirming",
@@ -336,14 +342,14 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
     unknown: relaysOnly ? "We couldn't tell whether the listing was taken down." : "We couldn't tell whether the cancellation went out.",
     done: phase.kind === "done" && phase.remaining?.length ? `Listing removed. ${name} is still for sale.` : `Listing removed for ${name}.`,
   };
-  const asset = <TokenAsset token={token} price={token.isOnSale && !multiple && !recovery && !held?.removed ? listingLabel(token) : null} />;
+  const asset = <TokenAsset token={token} price={token.isOnSale && !multiple && !recovery && !held?.removed && phase.kind !== "inactive" ? listingLabel(token) : null} />;
   // A listing that went while the dialog was open: what it says then is how this removal ended, not that nothing is for sale.
   const choices = multiple && !fallback ? (
     <ActiveListings orders={orders} selected={choice && orderKey(choice)} onSelect={(id) => setChoice(orders.find((row) => orderKey(row) === id))} />
   ) : null;
   // A signed Polygon listing can use the relay even if another choice needs a network switch.
   const canReselect = phase.kind === "review" && !changed && !!provider && sameAddress(account, token.owner) && book.isSuccess;
-  const blocked = block !== null && (phase.kind === "review" || phase.kind === "pays") ? block : null;
+  const blocked = phase.kind === "inactive" ? { text: inactiveListing } : phase.kind === "review" || phase.kind === "pays" ? block : null;
 
   return (
     <DialogShell

@@ -46,7 +46,6 @@ pub(super) async fn ops_states(
         shop::credits::Sources {
             market: Some(sources.market.clone()),
             price: Some(sources.price.clone()),
-            economy: Some(sources.economy.clone()),
         },
         sources.eip1654.clone(),
     ));
