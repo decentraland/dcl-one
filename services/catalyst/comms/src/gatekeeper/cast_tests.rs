@@ -2494,7 +2494,11 @@ async fn scene_admins_list_promote_and_demote_presenters() {
 async fn a_creator_tool_streams_and_manages_presenters_as_the_scene_does() {
     use crate::gatekeeper::auth::CREATOR_TOOL_SIGNER;
     use crate::gatekeeper::auth::test_support::signed_delegated;
-    let Some(pool) = scratch().await else { return };
+    // Its own database: the two runs are compared answer for answer, so no
+    // other test's rows, locks or sweeps may slow one of them into a 500.
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
     let presenter = "/cast/presenters/0x1234567890abcdef1234567890abcdef12345678";
     let flow = [
         ("GET", "/cast/generate-stream-link"),
