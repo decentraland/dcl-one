@@ -5576,12 +5576,15 @@ a row can be claimed again while its first claim is still working.
   outcome, or as lost to another claim.
 - A send the provider did not accept (no connection, 429, 5xx) is retried after
   30 s, doubling to an hour, with no limit on attempts. One that went out without an
-  answer may have arrived, so from the fifth attempt it ends the row `failed`. What
-  ends a row that cannot be sent is its meaning: Social's ends `skipped` (`expired`)
+  answer may have arrived, so from the fifth attempt, whatever ended the others, it ends
+  the row `failed`. What ends a row that cannot be sent is its meaning: Social's ends
+  `skipped` (`expired`)
   once `social.notifications.created_at`, which no retry moves, is
   `NOTIFICATION_DELIVERY_MAX_AGE_SECS` old (7 days), or once the time its text names
-  has passed: 30 minutes for `events_starts_soon` and `events_started` (retried every
-  5 minutes at least), the end of the UTC day for `credits_reminder_usage_24_hours`,
+  has passed: the event's `startsAt` for `events_starts_soon` and its `endsAt` for
+  `events_started`, or 30 minutes after the notice when the metadata has no such time
+  (both retried every 5 minutes at least), the end of the UTC day for
+  `credits_reminder_usage_24_hours`,
   the end of the UTC week for the reminders of the week's goals, and a day for
   `credits_reminder_usage` and `worlds_missing_resources`. An availability alert ends
   `skipped` when `shop.item_availability_watch.on_sale` is false at its send, which

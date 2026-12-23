@@ -112,14 +112,15 @@ pub enum SendFailure {
     KeyRefused,
     /// Not accepted (no connection, 429, 5xx): retry later.
     Transient(String),
-    /// The message went out and no answer came back: it may have been accepted, so a row
-    /// sends it at most [`MAX_UNANSWERED_ATTEMPTS`] times.
+    /// The message went out and no answer came back: it may have been accepted, so it ends its
+    /// row once the row has [`MAX_UNANSWERED_ATTEMPTS`] attempts.
     Unanswered(String),
     /// The provider refused the message (any other 4xx): retrying cannot help.
     Permanent(String),
 }
 
-/// From this attempt on, a send without an answer ends its row.
+/// From this attempt on, a send without an answer ends its row. Every attempt counts, also one
+/// the provider did not accept: an outage that mixes both can end a row on its first such send.
 pub const MAX_UNANSWERED_ATTEMPTS: i32 = 5;
 
 /// What [`SendFailure::KeyRefused`] reads as in a row, a job error or a response.

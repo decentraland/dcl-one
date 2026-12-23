@@ -39,9 +39,8 @@ pub const PRUNE_BATCH: i64 = 1000;
 pub const EXPIRED: &str = "expired";
 /// `NOTIFICATION_DELIVERY_MAX_AGE_SECS`'s default: 7 days.
 pub const DEFAULT_MAX_AGE: Duration = Duration::from_secs(7 * 86_400);
-/// The limit of `events_starts_soon` (written an hour ahead) and `events_started`:
-/// later, the mail announces something past.
-pub const EVENT_MAX_AGE: Duration = Duration::from_secs(1800);
+/// The limit of an event reminder whose metadata does not tell when it stops being true.
+const EVENT_MAX_AGE: Duration = Duration::from_secs(1800);
 /// The longest wait between two tries of an event reminder.
 const EVENT_BACKOFF_MAX: Duration = Duration::from_secs(300);
 /// The smallest non-zero max age; shorter values would drop mail before a pass sends it.
@@ -579,14 +578,25 @@ fn is_event_reminder(kind: &str) -> bool {
     matches!(kind, "events_starts_soon" | "events_started")
 }
 
-/// From when a mail of `kind` written at `created` says something untrue; `None` for a text
-/// that names no time. The credits reminders are written on their UTC day (Shop's schedule).
-fn untrue_from(kind: &str, created: NaiveDateTime) -> Option<NaiveDateTime> {
+/// From when the mail of `row` says something untrue; `None` for a text that names no time.
+/// The credits reminders are written on their UTC day (Shop's schedule).
+fn untrue_from(row: &Claimed) -> Option<NaiveDateTime> {
+    let created = row.created_at;
+    let stored = |field: &str| {
+        let time = chrono::DateTime::parse_from_rfc3339(row.metadata.get(field)?.as_str()?);
+        time.ok().map(|time| time.naive_utc())
+    };
     let midnight_in = |days: u32| {
         created.date().and_time(NaiveTime::MIN) + chrono::Duration::days(i64::from(days))
     };
-    match kind {
-        _ if is_event_reminder(kind) => Some(created + EVENT_MAX_AGE),
+    match row.kind.as_str() {
+        "events_starts_soon" => Some(stored("startsAt").unwrap_or(created + EVENT_MAX_AGE)),
+        // An event without a duration ends as it starts.
+        "events_started" => Some(
+            stored("endsAt")
+                .filter(|end| Some(*end) > stored("startsAt"))
+                .unwrap_or(created + EVENT_MAX_AGE),
+        ),
         // "Expire tonight", "only 24hrs left".
         "credits_reminder_usage_24_hours" => Some(midnight_in(1)),
         // "Before the week resets (23:59 UTC Sunday)".
@@ -606,7 +616,7 @@ fn untrue_from(kind: &str, created: NaiveDateTime) -> Option<NaiveDateTime> {
 /// Whether the notice is past `max_age`, or its text is no longer true.
 fn too_old(row: &Claimed, now: NaiveDateTime, max_age: Option<Duration>) -> bool {
     max_age.is_some_and(|limit| age(row, now) >= limit)
-        || untrue_from(&row.kind, row.created_at).is_some_and(|end| now >= end)
+        || untrue_from(row).is_some_and(|end| now >= end)
 }
 
 #[cfg(test)]
@@ -699,7 +709,7 @@ mod tests {
     }
 
     #[test]
-    fn event_reminders_age_out_before_other_mail() {
+    fn event_reminders_without_times_age_out_before_other_mail() {
         let aged = |kind: &str, minutes: i64| Claimed {
             kind: kind.into(),
             created_at: now_utc() - chrono::Duration::minutes(minutes),
@@ -716,6 +726,44 @@ mod tests {
         assert!(!too_old(&sold(week - 5), now_utc(), Some(DEFAULT_MAX_AGE)));
         assert!(too_old(&sold(week), now_utc(), Some(DEFAULT_MAX_AGE)));
         assert!(!too_old(&sold(week), now_utc(), None));
+    }
+
+    /// The scan can write either notice late, so its own age says nothing of the event.
+    #[test]
+    fn an_event_reminder_ends_with_what_it_announces() {
+        let at = |text: &str| -> NaiveDateTime { text.parse().unwrap() };
+        let row = |kind: &str, metadata| Claimed {
+            kind: kind.into(),
+            created_at: at("2026-12-23T19:50:00"),
+            metadata,
+            ..claimed(1)
+        };
+        let timed = |ends: serde_json::Value| serde_json::json!({"startsAt": "2026-12-23T20:00:00.000Z", "endsAt": ends});
+        let two_hours = timed("2026-12-23T22:00:00.000Z".into());
+        let no_duration = timed("2026-12-23T20:00:00.000Z".into());
+        for (kind, metadata, first_untrue) in [
+            ("events_starts_soon", &two_hours, "2026-12-23T20:00:00"),
+            ("events_started", &two_hours, "2026-12-23T22:00:00"),
+            ("events_started", &no_duration, "2026-12-23T20:20:00"),
+            (
+                "events_started",
+                &timed(serde_json::Value::Null),
+                "2026-12-23T20:20:00",
+            ),
+        ] {
+            let row = row(kind, metadata.clone());
+            let end = at(first_untrue);
+            for max_age in [Some(DEFAULT_MAX_AGE), None] {
+                assert!(!too_old(&row, end - chrono::Duration::seconds(1), max_age));
+                assert!(too_old(&row, end, max_age), "{kind} {metadata}");
+            }
+        }
+        // Written an hour ahead, it is still true after half of it.
+        let on_time = Claimed {
+            created_at: at("2026-12-23T19:00:00"),
+            ..row("events_starts_soon", two_hours)
+        };
+        assert!(!too_old(&on_time, at("2026-12-23T19:59:00"), None));
     }
 
     #[test]
