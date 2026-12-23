@@ -36,7 +36,7 @@ import {
 } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, type PurchaseFailure } from "../../market/lib/tx";
-import { fetchTrade, TRADE_ASSET, type Trade } from "../../market/lib/trades";
+import { fetchTrade, plainListing, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
@@ -81,9 +81,10 @@ const STEP_TEXT: Record<OrderPhase, string> = {
   pending: "Waiting for the transaction to confirm…",
 };
 
+/** A plain listing's price in MANA (`plainListing`): null for a USD-pegged one and for a trade of any other shape. */
 export function tradeManaPrice(trade: Trade): ManaWei | null {
-  const leg = trade.received.find((a) => a.assetType === TRADE_ASSET.ERC20);
-  return leg && "amount" in leg ? (BigInt(leg.amount) as ManaWei) : null;
+  const leg = plainListing(trade)?.price;
+  return leg?.assetType === TRADE_ASSET.ERC20 ? (BigInt(leg.amount) as ManaWei) : null;
 }
 
 export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, onDone, onPending, loadTrade = fetchTrade, land, parcels, changed = false, watchMs }: LandTradeBuyProps) {
@@ -124,11 +125,13 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       ? "Reading the listing…"
       : price === null
         ? "This listing is not priced in MANA and cannot be bought here."
-        : !provider
-          ? "Connect a web3 wallet with MANA to buy this."
-          : wallet.accountMismatch
-            ? "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it."
-            : estate.blocked;
+        : land && !plainListing(current, land)
+          ? "This listing is for another item and cannot be bought here."
+          : !provider
+            ? "Connect a web3 wallet with MANA to buy this."
+            : wallet.accountMismatch
+              ? "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it."
+              : estate.blocked;
   const ready = !changed && !blocked && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   const shown = price ?? quoted;
@@ -157,6 +160,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
         provider,
         review: attempts.begin(),
         trade: current,
+        token: land,
         onPhase: (step) => setPhase({ kind: "working", step }),
         onSubmitted: (h) => {
           sent = h;

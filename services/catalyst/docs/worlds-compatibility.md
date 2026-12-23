@@ -149,8 +149,9 @@ A difference not listed here is a gap, not a decision.
   through and refuses a community fault with 401.
 - **Wallet deny list.** The mints read `DENY_LIST_URL` (or upstream's name
   `DENYLIST_JSON_URL`); `NODE_POSTURE=mirror` defaults it to
-  `https://config.decentraland.org/denylist.json`. Unset, nobody is
-  deny-listed; upstream requires it.
+  `https://config.decentraland.org/denylist.json`. The operator's own
+  entries win over it and also apply with the URL unset; upstream requires
+  the URL and has no such entries.
 - **Token claims.** The LiveKit token's `nbf` is the mint time minus the
   allowed clock skew (upstream `0`), and it carries the participant
   attribute `dcl.worldAuthorization`, the re-admission proof other
@@ -327,7 +328,8 @@ A difference not listed here is a gap, not a decision.
 - **Owner reconcile.** `worlds.owner` is rewritten from the name authority
   every `WORLDS_OWNER_RECONCILE_INTERVAL_SECS` (default 12 hours, as
   upstream) for worlds with a locally published scene, ENS worlds
-  included. A previous holder the world's access setting no longer admits
+  included. A pass that leaves most ENS or most DCL NAMEs unresolved runs again within
+  ten minutes. A previous holder the world's access setting no longer admits
   is removed from the world's live rooms, as it is when a new holder's
   publish replaces the stored owner.
 - **Grants end with the owner.** Deployment, streaming and access grants,
