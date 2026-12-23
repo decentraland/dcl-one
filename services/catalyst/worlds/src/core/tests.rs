@@ -5653,6 +5653,49 @@ async fn every_route_answers_its_contract() {
     assert_eq!(&bytes[..], b"{}");
 }
 
+#[tokio::test]
+async fn an_operator_block_is_stored_with_its_room_removal_or_not_at_all() {
+    let Some(database) = crate::db::scratch::OwnedDatabase::new(
+        "operator-block",
+        crate::db::scratch::Schema::Full,
+        2,
+    )
+    .await
+    else {
+        return;
+    };
+    let pool = &database.pool;
+    let (blocked, refused) = (Wallet::random().address, Wallet::random().address);
+    super::store::admin_block_wallet(pool, &blocked)
+        .await
+        .unwrap();
+    let queued: Vec<(String, String)> =
+        sqlx::query_as("SELECT cause_kind, wallet FROM social.livekit_removal_intents")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        queued,
+        [("block".to_string(), blocked.as_str().to_string())]
+    );
+
+    sqlx::query("ALTER TABLE social.livekit_removal_intents RENAME TO unavailable")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        super::store::admin_block_wallet(pool, &refused)
+            .await
+            .is_err()
+    );
+    let stored: Vec<String> = sqlx::query_scalar("SELECT wallet FROM worlds.blocked_wallets")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, [blocked.as_str()]);
+    database.drop().await;
+}
+
 const NEST: &str = "/worlds-content-server";
 
 /// A request to `route` on the `worlds-content-server.<domain>` host: the
