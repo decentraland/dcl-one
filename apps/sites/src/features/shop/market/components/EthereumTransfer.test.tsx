@@ -61,10 +61,12 @@ const show = (over: Partial<EthereumPurchaseView> = {}) => {
 const lastPurchase = () => hook.seen.at(-1) as Extract<EthereumPurchase, { kind: "transfer" }> | null;
 
 /** A NAME on Ethereum, `category` else, of an email account, with the transfer dialog open over it. */
-function open({ category = "ens", records = memoryRecords(), before }: { category?: "ens" | "parcel" | "wearable"; records?: ReturnType<typeof memoryRecords>; before?: (account: string) => void } = {}) {
+function open({ category = "ens", records = memoryRecords(), before, onSale = false }: { category?: "ens" | "parcel" | "wearable"; records?: ReturnType<typeof memoryRecords>; before?: (account: string) => void; onSale?: boolean } = {}) {
+  // A token of its own when it is on sale: the shop's reads of the other one are kept between tests.
+  const tokenId = onSale ? "67" : "66";
   const wallet = fakeWallet({ chainId: category === "wearable" ? 137 : 1 });
   before?.(wallet.address);
-  const token = nftRow({ tokenId: "66", name: category === "ens" ? "pepin" : "Thing", category, owner: wallet.address });
+  const token = nftRow({ tokenId, name: category === "ens" ? "pepin" : "Thing", category, owner: wallet.address, onSale: onSale ? { price: "1000000000000000000" } : null });
   setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [token], total: 1 } }) }], { signer: wallet.address }).client);
   onTestFinished(() => setShopClient(null));
   const host: ShopWalletHost = {
@@ -79,7 +81,7 @@ function open({ category = "ens", records = memoryRecords(), before }: { categor
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
         <ShopWalletProvider host={host}>
-          <TransferDialog contractAddress={contract} tokenId="66" onClose={onClose} env={env} />
+          <TransferDialog contractAddress={contract} tokenId={tokenId} onClose={onClose} env={env} />
         </ShopWalletProvider>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -125,6 +127,37 @@ describe("an email account's transfer on Ethereum", () => {
       hook.capable = false;
       open();
       expect(await screen.findByText(/needs a web3 wallet/)).toBeInTheDocument();
+    });
+
+    it("should hold a resumed transfer of a token now on sale, as the wallet's review does, and send nothing", async () => {
+      // A NAME's record went to OTHER before the reload; the NAME was listed since.
+      const kept = { kind: "transfer", chainId: TEST_CHAIN, contractAddress: BOOK.registrar.contract.toLowerCase(), tokenId: "67", to: OTHER, item: { name: "pepin.dcl.eth", kind: "NAME" } } as const;
+      const records = memoryRecords();
+      show({ review: { ...REVIEW, steps: ["transfer"] } as never, stillHeld: true, stillGiven: true });
+      open({
+        records,
+        onSale: true,
+        before: (account) =>
+          records.write(account, [{ purchase: purchaseKey(kept, TEST_CHAIN), step: "approve", attempt: "a", hash: `0x${"e4".repeat(32)}`, nonce: 3, maxFee: "1", sentAt: Date.now() - 60_000, outcome: "success", block: "99", settledAt: Date.now() - 50_000 } as never]),
+      });
+      const blocked = await screen.findByTestId("shop-transfer-blocked");
+      expect(blocked).toHaveTextContent("pepin.dcl.eth is on sale. Remove the listing to transfer it.");
+      expect(screen.queryByRole("button", { name: "Transfer" })).toBeNull();
+      expect(did.confirm).not.toHaveBeenCalled();
+    });
+
+    it("should still say what went when a try whose record went meets a listing", async () => {
+      const kept = { kind: "transfer", chainId: TEST_CHAIN, contractAddress: BOOK.registrar.contract.toLowerCase(), tokenId: "67", to: OTHER, item: { name: "pepin.dcl.eth", kind: "NAME" } } as const;
+      const records = memoryRecords();
+      show({ review: null, send: { kind: "failed", reason: "rejected", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }] }, stillHeld: true, stillGiven: true });
+      open({
+        records,
+        onSale: true,
+        before: (account) =>
+          records.write(account, [{ purchase: purchaseKey(kept, TEST_CHAIN), step: "approve", attempt: "a", hash: `0x${"e4".repeat(32)}`, nonce: 3, maxFee: "1", sentAt: Date.now() - 60_000, outcome: "success", block: "99", settledAt: Date.now() - 50_000 } as never]),
+      });
+      expect(await screen.findByText(/The NAME is still yours, but the other account already decides where it points\./)).toBeInTheDocument();
+      expect(screen.queryByTestId("shop-transfer-blocked")).toBeNull();
     });
 
     it("should open on the transfer this browser sent and hasn't seen end, after a reload", async () => {
@@ -223,6 +256,13 @@ describe("an email account's transfer on Ethereum", () => {
       expect(screen.queryByRole("link")).toBeNull();
     });
 
+    it("should say so too when the send itself was refused for it, with nothing of this try gone", async () => {
+      show({ review: null, waitsForAnother: { txUrl: null, earlierTransfer: true }, send: { kind: "failed", reason: "rejected", steps: [{ step: "record", state: "waiting" }, { step: "transfer", state: "waiting" }] } });
+      open();
+      await toAddress();
+      expect(await screen.findByRole("dialog", { name: "An earlier transfer of pepin.dcl.eth may still go through" })).toBeInTheDocument();
+    });
+
     it("should not say that nothing was sent once this try's record went: what that leaves is said instead", async () => {
       show({
         review: null,
@@ -260,6 +300,7 @@ describe("an email account's transfer on Ethereum", () => {
       ["too many lost tries", { send: { kind: "failed", reason: "rejected", cause: "too-many-tries", steps: [] } }],
       ["the token gone", { send: { kind: "failed", reason: "rejected", cause: "moved", steps: [] } }],
       ["an address that can't take it", { send: { kind: "failed", reason: "rejected", cause: "cannot-receive", steps: [] } }],
+      ["an Estate with no parcels", { send: { kind: "failed", reason: "rejected", cause: "estate-empty", steps: [] } }],
       ["a NAME no longer the account's", { send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed" }] }, stillHeld: false }],
       ["the token taken by an earlier transfer", { send: { kind: "failed", reason: "rejected", steps: [] }, wentTo: OTHER }],
     ])("should offer no new try when it was refused for %s", async (_, over) => {
@@ -268,6 +309,18 @@ describe("an email account's transfer on Ethereum", () => {
       await toAddress();
       expect(await screen.findByRole("button", { name: "Done" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    });
+
+    it("should stay open, and hold the page, while a step is on its way", async () => {
+      show({ review: null, send: { kind: "sending", steps: [{ step: "record", state: "sent" }, { step: "transfer", state: "waiting" }] }, mustStayOpen: true });
+      const { onClose } = open();
+      await toAddress();
+      await screen.findByRole("dialog", { name: /in progress/i });
+      for (const close of screen.queryAllByRole("button", { name: /close/i })) fireEvent.click(close);
+      expect(onClose).not.toHaveBeenCalled();
+      const leaving = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(leaving);
+      expect(leaving.defaultPrevented).toBe(true);
     });
 
     it("should say where it went, with its transaction", async () => {

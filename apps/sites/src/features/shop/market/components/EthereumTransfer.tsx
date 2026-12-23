@@ -18,7 +18,7 @@ import { useEthereumPurchase, type EthereumPurchaseEnv } from "../ethereum/useEt
 import type { EthereumPurchase } from "../ethereum/venue";
 import { otherChain } from "../purchase/recipient";
 import type { TokenRecord } from "./TokenAction";
-import { AddressCard, AddressName, DialogHint, FeeRow, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText } from "./tokenDialog";
+import { AddressCard, AddressName, BlockedBody, DialogHint, FeeRow, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, type Block } from "./tokenDialog";
 
 /** Failures the account saw with the dialog open: opening it again reviews the transfer again. */
 const seenFailures = new WeakSet<object>();
@@ -36,7 +36,11 @@ function addressChoice(addresses: readonly string[]) {
 /** Refused for what a new try would meet again: the address, the token gone from the account, the lost tries in the way. */
 const NO_NEW_TRY: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(["decentraland-contract", "too-many-tries", "moved", "cannot-receive", "estate-empty"]);
 
-export function EthereumTransfer({ token, to, onBack, onClose, env }: { token: TokenRecord; to: string; onBack(): void; onClose(): void; env?: EthereumPurchaseEnv }) {
+/**
+ * `block`: why the token can't be given now (the account doesn't hold it, it is on sale), as the dialog's address step says
+ * it. It holds a try of which nothing went yet, after a reload too, as it holds the wallet's review.
+ */
+export function EthereumTransfer({ token, to, onBack, onClose, env, block = null }: { token: TokenRecord; to: string; onBack(): void; onClose(): void; env?: EthereumPurchaseEnv; block?: Block | null }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { account } = useShopWallet();
@@ -99,6 +103,12 @@ export function EthereumTransfer({ token, to, onBack, onClose, env }: { token: T
     );
   // Nothing of this try went: a step that did (a NAME's record) is the failed screen's, with what it leaves.
   const nothingSent = view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"));
+  if (block && nothingSent && !view.mustStayOpen)
+    return (
+      <DialogShell title={`Transfer ${tokenKind(token)}`} subject={name} testId="shop-transfer" busy={false} onClose={onClose} phase="address" status="">
+        <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-transfer-blocked" />
+      </DialogShell>
+    );
   if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" forTransfer={name} onRetry={() => void view.refresh()} onClose={onClose} />;
   if (view.waitsForAnother && nothingSent)
     return (

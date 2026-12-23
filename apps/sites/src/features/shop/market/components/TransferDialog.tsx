@@ -223,6 +223,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
         }}
         onClose={onClose}
         env={env}
+        block={block}
       />
     );
 
