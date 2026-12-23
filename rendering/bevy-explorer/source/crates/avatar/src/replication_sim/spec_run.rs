@@ -965,8 +965,7 @@ mod tests {
     /// publish the old state again: the drawn player stops and dashes. Over the first 25 s the
     /// observer jumps on steady motion as often as those of the headed sessions whose sender had
     /// just connected, within the 55 % that the start's agreement allows: 62.5 a minute with a
-    /// jitter of 30 ms on both hops and 52.1 with the sender's uplink impaired. A sender without
-    /// step sounds, which registered the locomotion clips alone, gave 19.
+    /// jitter of 30 ms on both hops and 52.1 with the sender's uplink impaired.
     #[test]
     fn the_rig_starts_as_the_sessions_of_a_new_connection_do() {
         for (name, live) in [("j30-both", 62.5), ("u150-up", 52.1)] {

@@ -114,44 +114,9 @@ pub struct SourceFrame {
     /// ([`Locomotion`]).
     pub scene_speed: f32,
     /// The gait whose step the scene sounds on this frame, as a foot lands: a key script's player
-    /// alone steps ([`Locomotion`]).
-    pub step: Option<Steps>,
-}
-
-/// The step sounds of a gait of the movement scene (`movement-scene/src/sounds.ts`, `STEPS`): the
-/// scene plays one of the gait's files, drawn at random, on each step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Steps {
-    Walk,
-    Jog,
-    Run,
-}
-
-impl Steps {
-    /// The files' name and how many there are.
-    fn pool(self) -> (&'static str, usize) {
-        match self {
-            Self::Walk => ("walk", 8),
-            Self::Jog => ("light", 4),
-            Self::Run => ("run", 8),
-        }
-    }
-
-    /// The file that `draw`, in `[0, 1)`, picks of the gait's.
-    pub fn file(self, draw: f64) -> String {
-        let (name, files) = self.pool();
-        let file = (draw * files as f64) as usize + 1;
-        format!("avatar_footstep_{name}{file:02}")
-    }
-
-    /// The least time between two of the gait's steps, seconds.
-    fn interval(self) -> f32 {
-        match self {
-            Self::Walk => 0.37,
-            Self::Jog => 0.31,
-            Self::Run => 0.25,
-        }
-    }
+    /// alone steps ([`Locomotion`]). The scene's other sounds (jumps, landings, the glider) are not
+    /// modelled.
+    pub step: Option<Gait>,
 }
 
 /// The gait clip for a horizontal speed, at the velocity fallback's thresholds.
@@ -201,7 +166,7 @@ const SCENE_TRANSITION: f32 = 0.2;
 /// The gait a key script's keys ask of the movement scene: none without a direction key, the
 /// run while `Run` is held, else the walk while it is toggled on, else the jog.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Gait {
+pub enum Gait {
     #[default]
     Idle,
     Walk,
@@ -219,16 +184,31 @@ impl Gait {
     fn clip_speed(self) -> f32 {
         [0.0, WALK_CLIP_SPEED, JOG_CLIP_SPEED, RUN_CLIP_SPEED][self.index()]
     }
+
+    /// The gait's step files, by name and how many there are, and the least time between two of its
+    /// steps, seconds (`STEPS` of `movement-scene/src/sounds.ts`). Standing keys take the walk's.
+    fn steps(self) -> (&'static str, usize, f32) {
+        match self {
+            Self::Idle | Self::Walk => ("walk", 8, 0.37),
+            Self::Jog => ("light", 4, 0.31),
+            Self::Run => ("run", 8, 0.25),
+        }
+    }
+
+    /// The step file that `draw`, in `[0, 1)`, picks of the gait's.
+    pub fn step_file(self, draw: f64) -> String {
+        let (name, files, _) = self.steps();
+        let file = (draw * files as f64) as usize + 1;
+        format!("avatar_footstep_{name}{file:02}")
+    }
 }
 
-/// Where in the gait phase the feet land on the scene's Walk, Jog and Run, by their index in the
-/// locomotion tree, less one (`STEP_MARKS` of `movement-scene/src/sounds.ts` over the clips'
-/// lengths, Run's moved by its `GAIT_PHASE_OFFSET`).
-const STEP_MARKS: [[f32; 2]; 3] = [
-    [1.0 / 60.0, 31.0 / 60.0],
-    [3.0 / 40.0, 23.0 / 40.0],
-    [1.0 / 32.0 + 0.08, 17.0 / 32.0 + 0.08],
-];
+/// The frames, 60 a second, at which the feet land on the scene's Walk, Jog and Run, by their index
+/// in the locomotion tree, less one (`STEP_MARKS` of `movement-scene/src/sounds.ts`).
+const STEP_MARKS: [[f32; 2]; 3] = [[1.0, 31.0], [3.0, 23.0], [1.0, 17.0]];
+/// How far Run's normalized time stands from the gait phase, which is Walk's
+/// (`movement-scene/src/animation-parameters.ts`).
+const RUN_GAIT_PHASE_OFFSET: f32 = -0.08;
 /// Where the feet pass each other in the gait phase, and how far past it a start from Idle opens
 /// (`FEET_PASS` and `START_PAST_FEET_PASS` of `movement-scene/src/animation-parameters.ts`).
 const FEET_PASS: [f32; 2] = [0.286, 0.784];
@@ -267,7 +247,7 @@ struct Played {
     /// The cross-fade into the clip, seconds.
     transition: f32,
     /// The step that sounds, for a player on the ground.
-    step: Option<Steps>,
+    step: Option<Gait>,
 }
 
 impl Locomotion {
@@ -337,7 +317,7 @@ impl Locomotion {
         speed: f32,
         dt: f32,
         grounded: bool,
-    ) -> Option<Steps> {
+    ) -> Option<Gait> {
         if let Some(since) = &mut self.since_step {
             *since += dt;
         }
@@ -351,27 +331,27 @@ impl Locomotion {
         self.phase = (from + dt * speed / LOCOMOTION_LENGTHS[self.clip]).fract();
         let marks = STEP_MARKS.get(self.clip.checked_sub(1)?)?;
         let to = self.phase;
-        let crossed = |mark: f32| {
+        let offset = if self.clip == Gait::Run.index() {
+            RUN_GAIT_PHASE_OFFSET
+        } else {
+            0.0
+        };
+        let crossed = |frame: f32| {
+            let mark = frame / 60.0 / LOCOMOTION_LENGTHS[self.clip] - offset;
             if to < from {
                 mark > from || mark <= to
             } else {
                 mark > from && mark <= to
             }
         };
-        let steps = match gait {
-            Gait::Idle | Gait::Walk => Steps::Walk,
-            Gait::Jog => Steps::Jog,
-            Gait::Run => Steps::Run,
-        };
+        let (_, _, interval) = gait.steps();
         let sounds = grounded
             && self.blend > STEP_MOVE_BLEND
             && marks.iter().any(|mark| crossed(*mark))
-            && self
-                .since_step
-                .is_none_or(|since| since >= steps.interval());
+            && self.since_step.is_none_or(|since| since >= interval);
         sounds.then(|| {
             self.since_step = Some(0.0);
-            steps
+            gait
         })
     }
 }
@@ -851,6 +831,10 @@ impl Scenario {
         let last = self.frames.len() - 1;
         let mut frame = self.frames[i.min(last)].clone();
         frame.t = t;
+        if i > last {
+            // a step sounds once, not on each frame the last one stands for
+            frame.step = None;
+        }
         if self.live_frame_clock {
             let f = (t / SOURCE_FRAME).clamp(0.0, last as f64);
             let from = &self.frames[f.floor() as usize];
@@ -1378,7 +1362,51 @@ mod tests {
             env!("DCL_ONE_ROOT"),
             "/rendering/bevy-explorer/source/movement-scene/src/settings.ts"
         ));
+        const SOUNDS: &str = include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/movement-scene/src/sounds.ts"
+        ));
+        let marks = |gait: Gait| {
+            let [right, left] = STEP_MARKS[gait.index() - 1];
+            format!("[frames({right}), frames({left})],")
+        };
+        let steps = |gait: Gait| {
+            let (name, files, interval) = gait.steps();
+            format!("{{ sounds: pool('{name}', {files}), interval: {interval} }}")
+        };
         for (source, line) in [
+            (
+                PARAMETERS,
+                format!("const FEET_PASS = [{}, {}];", FEET_PASS[0], FEET_PASS[1]),
+            ),
+            (
+                PARAMETERS,
+                format!("const START_PAST_FEET_PASS = {START_PAST_FEET_PASS};"),
+            ),
+            (
+                PARAMETERS,
+                format!("= {{ [LOCOMOTION.run]: {RUN_GAIT_PHASE_OFFSET} }};"),
+            ),
+            (
+                SOUNDS,
+                format!("const STEP_MOVE_BLEND = {STEP_MOVE_BLEND:?};"),
+            ),
+            (
+                SOUNDS,
+                "avatar_footstep_${name}${String(i + 1).padStart(2, '0')}".into(),
+            ),
+            (SOUNDS, "const frames = (n: number) => n / 60;".into()),
+            (SOUNDS, format!("[LOCOMOTION.walk]: {}", marks(Gait::Walk))),
+            (SOUNDS, format!("[LOCOMOTION.jog]: {}", marks(Gait::Jog))),
+            (SOUNDS, format!("[LOCOMOTION.run]: {}", marks(Gait::Run))),
+            (
+                SOUNDS,
+                format!("WALK_STEPS: Steps = {};", steps(Gait::Walk)),
+            ),
+            (SOUNDS, "idle: WALK_STEPS,".into()),
+            (SOUNDS, "walk: WALK_STEPS,".into()),
+            (SOUNDS, format!("jog: {},", steps(Gait::Jog))),
+            (SOUNDS, format!("run: {},", steps(Gait::Run))),
             (
                 PARAMETERS,
                 format!("const MOVE_BLEND_RATE = {MOVE_BLEND_RATE};"),

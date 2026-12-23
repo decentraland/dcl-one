@@ -105,7 +105,7 @@ impl Sender {
         };
         let sounds: Vec<String> = frame
             .step
-            .map(|step| step.file(self.steps.draw()))
+            .map(|gait| gait.step_file(self.steps.draw()))
             .into_iter()
             .collect();
         let scene_anim = frame
@@ -228,9 +228,9 @@ mod tests {
                 "seed {seed}: {registered:?}"
             );
             let early = registered.iter().filter(|t| **t < 25.0).count();
-            assert!(early >= 9, "seed {seed}: {registered:?}");
+            assert!(early >= 12, "seed {seed}: {registered:?}");
             assert!(
-                registered.iter().all(|t| *t < 57.0),
+                registered.iter().all(|t| *t < 40.0),
                 "seed {seed}: {registered:?}"
             );
         }
@@ -241,11 +241,11 @@ mod tests {
     /// the player stands.
     #[test]
     fn a_key_scripts_player_steps_at_its_gaits_pace() {
-        use crate::replication_sim::source::{Held, Key, Steps};
+        use crate::replication_sim::source::{Gait, Held, Key};
         for (keys, walk, steps, every) in [
-            (vec![Key::Forward], false, Steps::Jog, 1.0 / 3.0),
-            (vec![Key::Run, Key::Forward], false, Steps::Run, 4.0 / 15.0),
-            (vec![Key::Forward], true, Steps::Walk, 0.5),
+            (vec![Key::Forward], false, Gait::Jog, 1.0 / 3.0),
+            (vec![Key::Run, Key::Forward], false, Gait::Run, 4.0 / 15.0),
+            (vec![Key::Forward], true, Gait::Walk, 0.5),
         ] {
             let held = |from, to, keys| Held {
                 from,
@@ -261,7 +261,7 @@ mod tests {
                     held(7.0, 9.0, vec![]),
                 ],
             );
-            let stepped: Vec<(f64, Steps)> = scenario
+            let stepped: Vec<(f64, Gait)> = scenario
                 .frames
                 .iter()
                 .filter_map(|frame| Some((frame.t, frame.step?)))
