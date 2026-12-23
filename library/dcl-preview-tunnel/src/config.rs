@@ -29,7 +29,9 @@ pub struct Config {
     pub body_timeout_secs: u64,
     /// Largest websocket message a visitor may send; one trunk frame carries it.
     pub ws_message_max_bytes: usize,
-    /// Visitor bytes one tunnel may hold in memory on their way to its agent.
+    /// Request body bytes one tunnel may hold in memory on their way to its
+    /// agent. Websocket messages have their own room, one full message for
+    /// each tunnel, so this never has to fit one.
     pub tunnel_buffer_max_bytes: usize,
     /// The same, across every tunnel of the relay.
     pub total_buffer_max_bytes: usize,

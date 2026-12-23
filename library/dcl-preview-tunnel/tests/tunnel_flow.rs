@@ -911,30 +911,59 @@ async fn a_websocket_message_over_the_limit_ends_its_channel_and_not_the_trunk()
     assert_eq!(response.status(), 200, "the trunk still serves the tunnel");
 }
 
+/// An agent that stops reading its trunk is dropped once a write to it has
+/// waited three ping intervals, so what is queued for it is not held for good.
 #[tokio::test]
-async fn a_websocket_message_the_tunnel_has_no_room_for_closes_the_socket() {
+async fn a_trunk_that_stops_reading_is_dropped() {
     let addr = spawn_service(Config {
-        tunnel_buffer_max_bytes: 4,
+        ping_secs: 1,
+        open_timeout_secs: 1,
         ..anonymous()
     })
     .await;
     let (mut trunk, id, _, _) = connect_agent(addr, plain_hello()).await;
-    let (mut socket, ch) = open_visitor_socket(addr, &id, &mut trunk).await;
-    socket
-        .send(Message::Binary(vec![1u8; 8].into()))
+    let (mut socket, _) = open_visitor_socket(addr, &id, &mut trunk).await;
+    // From here the agent keeps its trunk open and reads nothing. Far more
+    // than the connection buffers hold is sent its way, so a write stalls.
+    let flood = tokio::spawn(async move {
+        for _ in 0..64 {
+            if socket
+                .send(Message::Binary(vec![1u8; 1024 * 1024].into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        socket
+    });
+    let client = reqwest::Client::new();
+    let dropped = async {
+        loop {
+            let response = client
+                .get(format!("http://{addr}/t/{id}/about"))
+                .send()
+                .await
+                .unwrap();
+            if response.status() == 502 {
+                let text = response.text().await.unwrap();
+                assert!(text.contains("tunnel agent disconnected"), "{text}");
+                break;
+            }
+            assert_eq!(response.status(), 504, "the agent answers nothing");
+        }
+    };
+    tokio::time::timeout(HANG_GUARD, dropped)
         .await
+        .expect("the relay kept a trunk its agent had stopped reading");
+    // The visitor's socket ends with the trunk instead of waiting on it.
+    let mut socket = tokio::time::timeout(HANG_GUARD, flood)
+        .await
+        .expect("the visitor's socket was left waiting")
         .unwrap();
-    match tokio::time::timeout(HANG_GUARD, socket.next())
+    let closed = async { while let Some(Ok(_)) = socket.next().await {} };
+    tokio::time::timeout(HANG_GUARD, closed)
         .await
-        .unwrap()
-        .unwrap()
-        .unwrap()
-    {
-        Message::Close(Some(frame)) => assert_eq!(u16::from(frame.code), 1013),
-        other => panic!("expected a close frame, got {other:?}"),
-    }
-    match recv_control(&mut trunk).await {
-        Control::Close { ch: closed, .. } => assert_eq!(closed, ch),
-        other => panic!("expected the channel to close, got {other:?}"),
-    }
+        .expect("the visitor's socket was left open");
+    drop(trunk);
 }

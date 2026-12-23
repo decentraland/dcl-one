@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::time::Instant;
 
 const ID_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
@@ -58,8 +58,9 @@ impl AppState {
     }
 }
 
-/// Visitor bytes held in memory on their way to an agent, against a limit: a
-/// tunnel's own, which also counts against the relay's.
+/// Request body bytes held in memory on their way to an agent, against a
+/// limit: a tunnel's own, which also counts against the relay's.
+/// Websocket messages do not draw on it: see [`AgentConn::messages`].
 struct ByteBudget {
     limit: usize,
     used: AtomicUsize,
@@ -146,16 +147,22 @@ struct AgentConn {
     channels: Arc<Mutex<HashMap<u32, Channel>>>,
     next_ch: Arc<AtomicU32>,
     buffered: Arc<ByteBudget>,
+    /// Room for visitors' websocket messages on their way to the agent, in
+    /// bytes: one full message. It is apart from the bodies' budget, so
+    /// request bodies never take it, and a socket waits for it.
+    messages: Arc<Semaphore>,
 }
 
 enum TrunkOut {
     Control(Control),
-    /// The payload's share of the budget is held until the frame is written.
+    /// The payload's share of the bodies' budget, or of the room for
+    /// messages, is held until the frame is written.
     Data {
         ch: u32,
         binary: bool,
         payload: Bytes,
-        _held: Arc<Held>,
+        _held: Option<Arc<Held>>,
+        _room: Option<OwnedSemaphorePermit>,
     },
 }
 
@@ -246,6 +253,7 @@ async fn handle_trunk(mut socket: WebSocket, st: Arc<AppState>) {
         channels: Arc::new(Mutex::new(HashMap::new())),
         next_ch: Arc::new(AtomicU32::new(0)),
         buffered: ByteBudget::new(st.cfg.tunnel_buffer_max_bytes, Some(st.buffered.clone())),
+        messages: Arc::new(Semaphore::new(st.cfg.ws_message_max_bytes)),
     };
     let (id, resume_key, epoch) = match register(&st, conn.clone(), resume) {
         Ok(r) => r,
@@ -270,6 +278,10 @@ async fn handle_trunk(mut socket: WebSocket, st: Arc<AppState>) {
     }
     tracing::info!(id, agent, "tunnel agent connected");
     let ping = Duration::from_secs(st.cfg.ping_secs);
+    // An agent that stops reading is as gone as one that stops answering
+    // pings: a write it does not take in this long drops the trunk, and with
+    // it what is queued for it.
+    let write_deadline = ping * 3;
     let mut last_in = Instant::now();
     let mut ticker = tokio::time::interval_at(Instant::now() + ping, ping);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -278,16 +290,16 @@ async fn handle_trunk(mut socket: WebSocket, st: Arc<AppState>) {
         tokio::select! {
             out = rx.recv() => match out {
                 Some(TrunkOut::Control(c)) => {
-                    if sink.send(Message::Text(c.encode().into())).await.is_err() {
+                    let msg = Message::Text(c.encode().into());
+                    if !trunk_write(&mut sink, msg, write_deadline).await {
+                        tracing::warn!(id, "tunnel agent not reading, dropping trunk");
                         break;
                     }
                 }
                 Some(TrunkOut::Data { ch, binary, payload, .. }) => {
-                    if sink
-                        .send(Message::Binary(encode_data(ch, binary, &payload).into()))
-                        .await
-                        .is_err()
-                    {
+                    let msg = Message::Binary(encode_data(ch, binary, &payload).into());
+                    if !trunk_write(&mut sink, msg, write_deadline).await {
+                        tracing::warn!(id, "tunnel agent not reading, dropping trunk");
                         break;
                     }
                 }
@@ -322,7 +334,8 @@ async fn handle_trunk(mut socket: WebSocket, st: Arc<AppState>) {
                     tracing::warn!(id, "tunnel agent unresponsive, dropping trunk");
                     break;
                 }
-                if sink.send(Message::Text(Control::Ping.encode().into())).await.is_err() {
+                let msg = Message::Text(Control::Ping.encode().into());
+                if !trunk_write(&mut sink, msg, write_deadline).await {
                     break;
                 }
             }
@@ -330,6 +343,19 @@ async fn handle_trunk(mut socket: WebSocket, st: Arc<AppState>) {
     }
     tracing::info!(id, "tunnel agent disconnected");
     teardown(&st, &id, epoch, &conn);
+}
+
+/// Writes one message to the agent. False when the write fails or the agent
+/// does not take it within `deadline`.
+async fn trunk_write(
+    sink: &mut futures::stream::SplitSink<WebSocket, Message>,
+    msg: Message,
+    deadline: Duration,
+) -> bool {
+    matches!(
+        tokio::time::timeout(deadline, sink.send(msg)).await,
+        Ok(Ok(()))
+    )
 }
 
 fn register(
@@ -724,7 +750,8 @@ fn out_of_buffer() -> Response {
 }
 
 /// Reads a request body of at most `max` bytes, holding a share of the
-/// tunnel's budget for the memory it takes.
+/// tunnel's budget for the memory it takes. The share grows as the body
+/// arrives: a declared length bounds the buffer and claims nothing.
 async fn read_body(
     body: Body,
     declared: Option<usize>,
@@ -732,13 +759,7 @@ async fn read_body(
     held: &mut Held,
 ) -> Result<Bytes, Response> {
     let mut buf = Vec::new();
-    // A declared length is claimed whole, before any of the body is read.
-    if let Some(len) = declared.filter(|len| *len > 0) {
-        if !held.grow_to(len) {
-            return Err(out_of_buffer());
-        }
-        buf.reserve_exact(len);
-    }
+    let full = declared.map_or(max, |len| len.min(max));
     let mut chunks = body.into_data_stream();
     while let Some(chunk) = chunks.next().await {
         let Ok(chunk) = chunk else {
@@ -749,7 +770,7 @@ async fn read_body(
             return Err(too_large());
         }
         if needed > buf.capacity() {
-            let target = needed.max(buf.capacity().saturating_mul(2)).min(max);
+            let target = buf.capacity().saturating_mul(2).min(full).max(needed);
             if !held.grow_to(target) {
                 return Err(out_of_buffer());
             }
@@ -771,7 +792,8 @@ async fn send_body(conn: &AgentConn, ch: u32, body: Bytes, held: Held) -> bool {
             ch,
             binary: true,
             payload: body.slice(sent..end),
-            _held: held.clone(),
+            _held: Some(held.clone()),
+            _room: None,
         };
         if conn.tx.send(frame).await.is_err() {
             return false;
@@ -992,17 +1014,19 @@ async fn handle_public_ws(
         Some(sp) => upgrade.protocols([sp]),
         None => upgrade,
     };
+    let message_max = st.cfg.ws_message_max_bytes;
     // A failed upgrade drops the closure, and the slot with it.
     upgrade
-        .max_message_size(st.cfg.ws_message_max_bytes)
-        .max_frame_size(st.cfg.ws_message_max_bytes)
-        .on_upgrade(move |socket| pump_public_ws(socket, slot, events_rx))
+        .max_message_size(message_max)
+        .max_frame_size(message_max)
+        .on_upgrade(move |socket| pump_public_ws(socket, slot, events_rx, message_max))
 }
 
 async fn pump_public_ws(
     socket: WebSocket,
     mut slot: ChannelSlot,
     mut events_rx: mpsc::Receiver<ChanEvent>,
+    message_max: usize,
 ) {
     let conn = slot.conn.clone();
     let ch = slot.ch;
@@ -1052,21 +1076,24 @@ async fn pump_public_ws(
                         Message::Binary(bytes) => (true, bytes),
                         _ => continue,
                     };
-                    let mut held = Held::none(&conn.buffered);
-                    if !held.grow_to(payload.len()) {
-                        let _ = sink
-                            .send(Message::Close(Some(CloseFrame {
-                                code: 1013,
-                                reason: "the relay is at its memory limit".into(),
-                            })))
-                            .await;
-                        break;
-                    }
+                    // The socket is not read while its message waits for
+                    // room, which pushes back on the visitor as a full trunk
+                    // queue does. The wait ends with the trunk.
+                    let wanted = u32::try_from(payload.len().min(message_max)).unwrap_or(u32::MAX);
+                    let room = if wanted == 0 {
+                        None
+                    } else {
+                        tokio::select! {
+                            room = conn.messages.clone().acquire_many_owned(wanted) => room.ok(),
+                            () = conn.tx.closed() => break,
+                        }
+                    };
                     let frame = TrunkOut::Data {
                         ch,
                         binary,
                         payload,
-                        _held: Arc::new(held),
+                        _held: None,
+                        _room: room,
                     };
                     if conn.tx.send(frame).await.is_err() {
                         break;
@@ -1174,6 +1201,7 @@ mod tests {
             channels: Arc::new(Mutex::new(HashMap::new())),
             next_ch: Arc::new(AtomicU32::new(0)),
             buffered: ByteBudget::new(usize::MAX, None),
+            messages: Arc::new(Semaphore::new(0)),
         }
     }
 
@@ -1210,6 +1238,7 @@ mod tests {
             channels: Arc::new(Mutex::new(HashMap::new())),
             next_ch: Arc::new(AtomicU32::new(0)),
             buffered: ByteBudget::new(st.cfg.tunnel_buffer_max_bytes, Some(st.buffered.clone())),
+            messages: Arc::new(Semaphore::new(st.cfg.ws_message_max_bytes)),
         };
         (conn, rx)
     }
@@ -1257,15 +1286,12 @@ mod tests {
         let (one, mut one_rx) = budgeted_agent(&st);
         let (two, mut two_rx) = budgeted_agent(&st);
 
-        // A declared body that has not arrived yet already holds its share.
+        // A body that has arrived in part holds a share for that part.
         let waiting = tokio::spawn(handle_public_http(
             st.clone(),
             one.clone(),
             "/upload".into(),
-            upload(
-                Some(6),
-                Body::from_stream(futures::stream::pending::<Result<Bytes, std::io::Error>>()),
-            ),
+            upload(Some(8), stalled_after("abcdef")),
         ));
         while one.buffered.used.load(Ordering::Relaxed) != 6 {
             tokio::task::yield_now().await;
@@ -1313,6 +1339,175 @@ mod tests {
         ));
         assert_eq!(queued_body(&mut one_rx).await, b"abcdefgh");
         relayed.abort();
+    }
+
+    /// A body whose first bytes arrive and whose rest never does.
+    fn stalled_after(first: &'static str) -> Body {
+        Body::from_stream(
+            futures::stream::once(async move { Ok::<_, std::io::Error>(first) })
+                .chain(futures::stream::pending()),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_declared_body_that_has_not_arrived_holds_no_share() {
+        let st = Arc::new(AppState::new(Config {
+            body_max_bytes: 8,
+            tunnel_buffer_max_bytes: 8,
+            total_buffer_max_bytes: 8,
+            ..Config::default()
+        }));
+        let (conn, mut rx) = budgeted_agent(&st);
+        let waiting: Vec<_> = (0..4)
+            .map(|_| {
+                tokio::spawn(handle_public_http(
+                    st.clone(),
+                    conn.clone(),
+                    "/upload".into(),
+                    upload(
+                        Some(8),
+                        Body::from_stream(
+                            futures::stream::pending::<Result<Bytes, std::io::Error>>(),
+                        ),
+                    ),
+                ))
+            })
+            .collect();
+        while lock(&conn.channels).len() != 4 {
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(conn.buffered.used.load(Ordering::Relaxed), 0);
+
+        // The whole budget is still there for a body that does arrive.
+        let relayed = tokio::spawn(handle_public_http(
+            st.clone(),
+            conn.clone(),
+            "/upload".into(),
+            upload(Some(8), Body::from("abcdefgh")),
+        ));
+        assert_eq!(queued_body(&mut rx).await, b"abcdefgh");
+        relayed.abort();
+        for request in waiting {
+            request.abort();
+        }
+    }
+
+    /// A relay on a local port, whose state the test reads.
+    async fn serve(cfg: Config) -> (Arc<AppState>, std::net::SocketAddr) {
+        let st = Arc::new(AppState::new(cfg));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = router(st.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (st, addr)
+    }
+
+    type TestSocket = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+    use tokio_tungstenite::tungstenite::Message as TestMessage;
+
+    /// The agent's next message that is not a ping.
+    async fn from_relay(trunk: &mut TestSocket) -> TestMessage {
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(30), trunk.next())
+                .await
+                .expect("timed out waiting for the relay")
+                .expect("trunk ended")
+                .expect("trunk error");
+            match &msg {
+                TestMessage::Text(text) if Control::decode(text) == Some(Control::Ping) => {}
+                TestMessage::Ping(_) | TestMessage::Pong(_) => {}
+                _ => return msg,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_open_websocket_keeps_relaying_while_uploads_fill_the_body_budget() {
+        let (st, addr) = serve(Config {
+            allow_anonymous: true,
+            body_max_bytes: 8,
+            tunnel_buffer_max_bytes: 8,
+            total_buffer_max_bytes: 8,
+            ws_message_max_bytes: 8,
+            ..Config::default()
+        })
+        .await;
+        let (mut trunk, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/t/_connect"))
+            .await
+            .unwrap();
+        let hello = Control::Hello {
+            token: None,
+            resume: None,
+            agent: "test-agent/0".into(),
+        };
+        trunk
+            .send(TestMessage::Text(hello.encode().into()))
+            .await
+            .unwrap();
+        let id = match from_relay(&mut trunk).await {
+            TestMessage::Text(text) => match Control::decode(&text) {
+                Some(Control::Welcome { id, .. }) => id,
+                other => panic!("expected welcome, got {other:?}"),
+            },
+            other => panic!("expected welcome, got {other:?}"),
+        };
+        let visitor = tokio::spawn(tokio_tungstenite::connect_async(format!(
+            "ws://{addr}/t/{id}/mini-comms/room-1"
+        )));
+        let ch = match from_relay(&mut trunk).await {
+            TestMessage::Text(text) => match Control::decode(&text) {
+                Some(Control::Open { ch, .. }) => ch,
+                other => panic!("expected open, got {other:?}"),
+            },
+            other => panic!("expected open, got {other:?}"),
+        };
+        let ok = Control::OpenOk {
+            ch,
+            status: 101,
+            headers: None,
+            subprotocol: None,
+        };
+        trunk
+            .send(TestMessage::Text(ok.encode().into()))
+            .await
+            .unwrap();
+        let (mut visitor, _) = visitor.await.unwrap().unwrap();
+
+        // An upload that arrives and never ends fills the tunnel's budget.
+        let conn = lock(&st.agents)[&id].conn.clone().unwrap();
+        let stalled = tokio::spawn(handle_public_http(
+            st.clone(),
+            conn.clone(),
+            "/upload".into(),
+            upload(None, stalled_after("abcdefgh")),
+        ));
+        while conn.buffered.used.load(Ordering::Relaxed) != 8 {
+            tokio::task::yield_now().await;
+        }
+        let refused = status_of(&st, &conn, upload(Some(8), Body::from("abcdefgh"))).await;
+        assert_eq!(refused, StatusCode::SERVICE_UNAVAILABLE);
+
+        // The socket's messages still reach the agent, full-size ones too.
+        for round in 0..3u8 {
+            visitor
+                .send(TestMessage::Binary(vec![round; 8].into()))
+                .await
+                .unwrap();
+            match from_relay(&mut trunk).await {
+                TestMessage::Binary(bytes) => {
+                    let frame = protocol::decode_data(&bytes).unwrap();
+                    assert_eq!((frame.ch, frame.payload), (ch, vec![round; 8]));
+                }
+                other => panic!("expected the message, got {other:?}"),
+            }
+        }
+        assert_eq!(conn.buffered.used.load(Ordering::Relaxed), 8);
+        stalled.abort();
     }
 
     #[tokio::test]

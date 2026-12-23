@@ -1,7 +1,8 @@
 use crate::ux::{self, TrySteps, UserError};
 use anyhow::Result;
 use dcl_preview_tunnel_protocol::{
-    ChannelKind, Control, Resume, TRUNK_MESSAGE_MAX_BYTES, decode_data, encode_data, is_hop_by_hop,
+    ChannelKind, Control, DATA_HEADER_BYTES, Resume, TRUNK_MESSAGE_MAX_BYTES, decode_data,
+    encode_data, is_hop_by_hop,
 };
 use futures::{SinkExt, StreamExt};
 use rand::RngExt;
@@ -334,6 +335,16 @@ fn trunk_limits() -> WebSocketConfig {
         .max_frame_size(Some(TRUNK_MESSAGE_MAX_BYTES))
 }
 
+/// A message from the local preview crosses the trunk as one data frame, so
+/// it is read only up to what fits one trunk message beside the frame header.
+/// A larger one ends its own channel.
+fn local_ws_limits() -> WebSocketConfig {
+    let payload_max = TRUNK_MESSAGE_MAX_BYTES - DATA_HEADER_BYTES;
+    WebSocketConfig::default()
+        .max_message_size(Some(payload_max))
+        .max_frame_size(Some(payload_max))
+}
+
 fn forwarded_from_public_url(public_url: &str) -> Forwarded {
     match url::Url::parse(public_url) {
         Ok(u) => {
@@ -641,7 +652,9 @@ async fn run_ws_channel(
             request.headers_mut().insert(n, v);
         }
     }
-    let (socket, response) = match tokio_tungstenite::connect_async(request).await {
+    let connecting =
+        tokio_tungstenite::connect_async_with_config(request, Some(local_ws_limits()), false);
+    let (socket, response) = match connecting.await {
         Ok(ok) => ok,
         Err(e) => {
             let error = format!("local preview unreachable: {e}");
@@ -806,6 +819,17 @@ mod tests {
             ),
         ] {
             assert_eq!(normalize_trunk_url(raw).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn a_local_websocket_message_fits_one_trunk_message() {
+        let local = local_ws_limits();
+        let trunk = trunk_limits();
+        for limit in [local.max_message_size, local.max_frame_size] {
+            let largest = limit.expect("a limit is set");
+            let frame = encode_data(1, true, &vec![0u8; largest]);
+            assert_eq!(Some(frame.len()), trunk.max_message_size);
         }
     }
 

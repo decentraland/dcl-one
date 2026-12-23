@@ -64,7 +64,7 @@ const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "TUNNEL_BUFFER_MAX_BYTES",
-        "visitor bytes one tunnel may hold in memory on their way to its agent; past it requests get 503 (default 33554432, at least TUNNEL_BODY_MAX_BYTES)",
+        "request body bytes one tunnel may hold in memory on their way to its agent; past it requests with a body get 503 (default 33554432, at least TUNNEL_BODY_MAX_BYTES)",
     ),
     (
         "TUNNEL_TOTAL_BUFFER_MAX_BYTES",
