@@ -6,11 +6,12 @@
 import { encodeFunctionData } from "viem";
 
 import { manaToken, MARKETPLACE_ABI, marketplaceForTrade } from "@shop/market/lib/contracts";
+import { frozenCopy } from "@shop/market/lib/intentProvider";
 import { sameAddress } from "@shop/model/address";
 import { isPolygon } from "@shop/model/chain";
 import { parseManaWei } from "@shop/model/money";
 
-import { frozen, onChainTrade, signedBySigner, TRADE_ASSET, type Trade } from "../../market/lib/trades";
+import { onChainTrade, signedBySigner, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { fetchOwnTrade, sameToken, type SellerOrder } from "../../market/purchase/ownListing";
 import type { ReviewedListing } from "./resaleAuthority";
 
@@ -48,7 +49,7 @@ export async function matchListing(trade: Trade, order: SellerOrder, token: List
   if (priceWei === null || !sameAddress(paid.beneficiary, account) || parseManaWei(paid.amount) !== priceWei) return null;
   // What the contract holds is whole seconds: the row's date is the one signed when they are the same second.
   if (order.expiresAt === null || !Number.isSafeInteger(trade.checks.expiration) || wholeSeconds(trade.checks.expiration) !== wholeSeconds(order.expiresAt)) return null;
-  const kept = frozen(trade);
+  const kept = frozenCopy(trade);
   if (!(await signedBySigner(kept))) return null;
   const onChain = onChainTrade(kept, account.toLowerCase());
   return {
