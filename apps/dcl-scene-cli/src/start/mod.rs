@@ -1333,7 +1333,10 @@ fn build_router(state: Arc<AppState>, comms_state: Arc<crate::comms::CommsState>
                 .route("/deploy", get(deploy_page::route).post(deploy_page::start))
                 .route("/target", get(deploy_page::target_route))
                 .route("/target/address", post(deploy_page::target_address))
-                .route("/target/connect", post(deploy_page::target_connect))
+                .route(
+                    "/target/connect",
+                    post(deploy_page::target_connect).get(deploy_page::target_connect_page),
+                )
                 .route("/target/point", post(deploy_page::target_point))
                 .route("/target/entrance", post(deploy_page::target_entrance))
                 .route(

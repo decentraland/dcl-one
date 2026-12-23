@@ -173,8 +173,13 @@ pub(super) fn live_identity(st: &AppState) -> Option<deploy::DeployIdentity> {
 /// became of it. The proven address lands in the address slot.
 #[derive(Clone)]
 pub(super) struct Connect {
+    /// The request's id: the wait that started this hand-off is the only one
+    /// that may report its failure here.
+    id: String,
     url: String,
-    /// The digits the authorize page asks for, shown on this page only.
+    /// The digits the authorize page asks for. They are derived from the
+    /// link's own fields, so they tie an approval to this request; they do
+    /// not show the authorize page which app made it.
     code: String,
     state: ConnectState,
 }
@@ -1093,13 +1098,15 @@ pub(super) struct ConnectForm {
     token: String,
 }
 
-/// `POST /target/connect` — starts a Decentraland-account sign-in: the
-/// browser is bounced onto the authorize page (the configured target's own
-/// domain, or example.com) with a throwaway session key and this process's id in
-/// the query; a background task picks the signed delegation up from the
-/// single-read relay and remembers the address the signature proves. The
-/// authorize page signs only once the code this page shows is typed there,
-/// and the relay answers only this process's secret.
+/// `POST /target/connect` — starts a Decentraland-account sign-in and sends
+/// the browser to this preview's own `GET /target/connect`, which shows the
+/// code and links to the authorize page (the configured target's own domain,
+/// or example.com). The bar offers this button on every page, so the code has
+/// to be on the page the POST lands on, with or without scripts. A
+/// background task picks the signed delegation up from the single-read relay
+/// and remembers the address the signature proves. The authorize page asks
+/// for the code before it signs, and the relay answers only this process's
+/// secret.
 pub(super) async fn target_connect(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1131,6 +1138,17 @@ pub(super) async fn target_connect(
             "no sign-in site: set DCL_SCENE_CLI_TARGET_SERVER to a node that serves /auth/native",
         );
     };
+    begin_connect(&st, bases, &headers)
+}
+
+/// Mints one sign-in request against `bases`, leaves it pending in the
+/// connect slot (replacing an earlier one), starts the wait on its answer
+/// and answers with the redirect to the page that shows its code.
+fn begin_connect(
+    st: &Arc<AppState>,
+    bases: deploy_rights::AuthBases,
+    headers: &HeaderMap,
+) -> Response {
     let (ephemeral, ephemeral_key) = loop {
         let key = hex(&rand::random::<[u8; 32]>());
         if let Ok(w) = dcl_auth::Wallet::from_hex(&key) {
@@ -1147,8 +1165,9 @@ pub(super) async fn target_connect(
         "{}?id={id}&ephemeral={ephemeral}&expiration={expiration}&reader={reader}",
         bases.page
     );
-    *connect_slot(&st) = Some(Connect {
-        url: url.clone(),
+    *connect_slot(st) = Some(Connect {
+        id: id.clone(),
+        url,
         code: deploy_rights::confirmation_code(&id, &ephemeral, &expiration, &reader),
         state: ConnectState::Waiting,
     });
@@ -1161,7 +1180,93 @@ pub(super) async fn target_connect(
         ephemeral_key,
         expiration,
     );
-    Redirect::to(&url).into_response()
+    Redirect::to(&format!("{}/target/connect", forwarded_prefix(headers))).into_response()
+}
+
+/// `GET /target/connect` — the page a started sign-in lands on: the code the
+/// authorize page asks for and the link that opens it. It reloads itself
+/// while the sign-in is pending and hands over to `/target` once it is not.
+pub(super) async fn target_connect_page(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let prefix = forwarded_prefix(&headers);
+    let connect = connect_slot(&st).clone();
+    let Some(connect) = connect else {
+        return Redirect::to(&format!("{prefix}/target")).into_response();
+    };
+    deploy_document(
+        &st,
+        &headers,
+        "target sign-in",
+        &prefix,
+        "target",
+        &format!(
+            r#"<main class="dash"><section id="target" class="sec">{panel}</section></main><script>{CONNECT_SCRIPT}</script>"#,
+            panel = connect_panel(&connect, &prefix),
+        ),
+    )
+}
+
+/// The shared bar behaviour plus following the pending sign-in by reloading.
+const CONNECT_SCRIPT: &str = concat!(
+    include_str!("page_common.js"),
+    r#"(() => {
+  if (document.getElementById('connect-pending')) pageRefreshWhen((doc) => !doc.getElementById('connect-pending'), 300000);
+})();"#
+);
+
+/// The sign-in page's one panel: the pending request's code and link, or why
+/// the last request did not finish. Everything is in the markup, so it reads
+/// the same with scripts off; those browsers follow along by a timed reload.
+fn connect_panel(connect: &Connect, prefix: &str) -> String {
+    let back = format!(
+        r#"<a class="btn btn--secondary btn--md" href="{}">Back to Target</a>"#,
+        esc(&format!("{prefix}/target"))
+    );
+    match &connect.state {
+        ConnectState::Waiting => format!(
+            r#"<div class="panel ui-card" id="connect-pending" data-request="{id_esc}"><h2>Sign in with Decentraland</h2>
+          <span class="note">Open the authorize page and enter this code there: <strong id="connect-code">{code_esc}</strong></span>
+          <span class="note">Enter it only on the page this link opens. This page follows along once you authorize.</span>
+          <span><a class="btn btn--primary btn--md" id="connect-open" href="{url_esc}" target="_blank" rel="noopener">Open the authorize page</a> {back}</span>
+          <noscript><meta http-equiv="refresh" content="3"></noscript></div>"#,
+            id_esc = esc(&connect.id),
+            code_esc = esc(&spaced_code(&connect.code)),
+            url_esc = esc(&connect.url),
+        ),
+        ConnectState::Failed(why) => warn(
+            "The sign-in did not finish",
+            format!(
+                "{} \u{2014} the bar's Connect button starts another. {back}",
+                esc(why)
+            ),
+        ),
+    }
+}
+
+/// The six digits in two groups, the way the authorize page's field hints.
+fn spaced_code(code: &str) -> String {
+    match code.is_char_boundary(3) && code.len() > 3 {
+        true => format!("{} {}", &code[..3], &code[3..]),
+        false => code.to_string(),
+    }
+}
+
+/// Records how the wait on request `id` ended. An approval clears whatever
+/// is pending, since the account is now connected. A failure is written only
+/// while `id` is still the pending request: a wait that outlived its request
+/// must not end the newer one that replaced it.
+fn settle_connect(st: &AppState, id: &str, outcome: Result<(), String>) {
+    let mut slot = connect_slot(st);
+    match outcome {
+        Ok(()) => *slot = None,
+        Err(why) => {
+            if let Some(c) = slot.as_mut().filter(|c| c.id == id) {
+                c.state = ConnectState::Failed(why);
+            }
+        }
+    }
 }
 
 /// Waits on the relay for the approval: success stores the proven address
@@ -1204,14 +1309,7 @@ fn spawn_connect_poll(
             tokio::time::sleep(delay.min(deadline.saturating_duration_since(Instant::now()))).await;
             delay = delay.saturating_mul(2).min(Duration::from_secs(5));
         };
-        match outcome {
-            Ok(()) => *connect_slot(&st) = None,
-            Err(why) => {
-                if let Some(c) = connect_slot(&st).as_mut() {
-                    c.state = ConnectState::Failed(why);
-                }
-            }
-        }
+        settle_connect(&st, &id, outcome);
     });
 }
 
@@ -2413,16 +2511,18 @@ fn account_row(rights: Option<&Rights>, connect: Option<&Connect>) -> String {
     }
     match connect {
         Some(Connect {
+            id,
             url,
             code,
             state: ConnectState::Waiting,
         }) => {
             format!(
-                r#"<div class="jn2__noterow tgt__addr" id="connect-pending"><span class="knob__k">Account</span>
-          <span class="note">Authorize the connection on the page that opened: it asks for the code <strong id="connect-code">{code_esc}</strong>. This page follows along. <a class="btn btn--secondary btn--md knob__go" href="{url_esc}" target="_blank" rel="noopener">Reopen the authorize page</a></span>
+                r#"<div class="jn2__noterow tgt__addr" id="connect-pending" data-request="{id_esc}"><span class="knob__k">Account</span>
+          <span class="note">A sign-in is waiting: open the authorize page and enter the code <strong id="connect-code">{code_esc}</strong> there. This page follows along. <a class="btn btn--secondary btn--md knob__go" href="{url_esc}" target="_blank" rel="noopener">Open the authorize page</a></span>
           <noscript><meta http-equiv="refresh" content="3"></noscript></div>"#,
+                id_esc = esc(id),
                 url_esc = esc(url),
-                code_esc = esc(&format!("{} {}", &code[..3], &code[3..])),
+                code_esc = esc(&spaced_code(code)),
             )
         }
         Some(Connect {

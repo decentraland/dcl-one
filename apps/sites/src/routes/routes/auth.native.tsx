@@ -33,6 +33,13 @@ function readParams(search: string): Params | null {
   });
 }
 
+// An app released before the confirmation code sends a complete link without `reader`. Starting again from that app
+// builds the same link, so the page says to update instead.
+function fromOutdatedApp(search: string): boolean {
+  const p = new URLSearchParams(search);
+  return !p.get("reader") && Boolean(p.get("id") && p.get("ephemeral") && p.get("expiration"));
+}
+
 async function signWithBrowserSession(
   signer: string,
   message: string,
@@ -118,9 +125,11 @@ export default function AuthNativeRoute() {
   const [error, setError] = useState<string | null>(null);
   const [inShell, setInShell] = useState(false);
   const [typedCode, setTypedCode] = useState("");
+  const [outdatedApp, setOutdatedApp] = useState(false);
 
   useEffect(() => {
     setParams(readParams(window.location.search));
+    setOutdatedApp(fromOutdatedApp(window.location.search));
     setInShell(isDesktopShell());
   }, []);
 
@@ -130,10 +139,12 @@ export default function AuthNativeRoute() {
   );
 
   // The app that started this request shows these digits; nothing is signed until the person has copied them here.
+  const typedDigits = typedCode.replace(/\D/g, "");
   const codeMatches = useMemo(
-    () => params != null && typedCode.replace(/\D/g, "") === nativeConfirmationCode(params),
-    [params, typedCode],
+    () => params != null && typedDigits === nativeConfirmationCode(params),
+    [params, typedDigits],
   );
+  const codeIsWrong = typedDigits.length >= 6 && !codeMatches;
 
   async function onApprove() {
     if (!params || !auth.address || step === "signing" || !codeMatches) return;
@@ -166,6 +177,19 @@ export default function AuthNativeRoute() {
   }
 
   if (params === undefined) return null;
+
+  if (params === null && outdatedApp) {
+    return (
+      <div style={card}>
+        <h2>Update the app</h2>
+        <p style={subtle}>
+          This sign-in link comes from an app version that is no longer supported, so starting
+          again from it will not work. Update the app or the scene CLI to its latest version, then
+          start the sign-in from there.
+        </p>
+      </div>
+    );
+  }
 
   if (params === null) {
     return (
@@ -248,6 +272,12 @@ export default function AuthNativeRoute() {
         Only continue if you started this sign-in yourself, in an app open on this device. Never
         enter a code someone sent you.
       </p>
+      {codeIsWrong && (
+        <p style={{ ...subtle, color: "#ff5c77" }} role="alert">
+          That code does not match this request. Check the code the app shows now: starting the
+          sign-in again in the app changes it, and this tab then belongs to the earlier request.
+        </p>
+      )}
       {error && (
         <p style={{ ...subtle, color: "#ff5c77" }} role="alert">
           {error}

@@ -203,7 +203,9 @@ pub(super) fn relay_reader(secret: &str) -> String {
 }
 
 /// The six digits the authorize page asks for before it signs. They depend
-/// on the whole request, so they approve this process's request only.
+/// on the whole request, so a code matches one request only. Every input is
+/// in the link, so the digits do not show the page which app made the
+/// request: they make the person read them off the app they started.
 pub(super) fn confirmation_code(
     id: &str,
     ephemeral: &str,

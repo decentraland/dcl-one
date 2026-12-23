@@ -38,7 +38,9 @@ export function nativeReaderHash(secret: string): string {
 
 /**
  * The six digits the requesting app shows and the approval page asks for. They depend on every field of the request,
- * so a code read off one app approves only that app's request.
+ * so a code matches one request only. Every input is in the link, so whoever made a link can compute its code: the
+ * digits do not prove which app is asking. They make the person read a code off the app they started themselves, and
+ * the approval page's own text asks for exactly that.
  */
 export function nativeConfirmationCode(request: NativeRequest): string {
   const digest = hashHex(

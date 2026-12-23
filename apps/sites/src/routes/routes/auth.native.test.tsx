@@ -74,6 +74,21 @@ describe("when a signed-in person opens a native sign-in request", () => {
     expect(fetchRelay).not.toHaveBeenCalled();
   });
 
+  it("should say that a complete code does not match, and stop saying it once it does", async () => {
+    const fields = request();
+    const code = nativeConfirmationCode(fields);
+    open(fields);
+    await screen.findByRole("button", { name: "Authorize" });
+    const input = screen.getByLabelText("Enter the code the app shows");
+
+    fireEvent.change(input, { target: { value: wrongCode(code).slice(0, 5) } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.change(input, { target: { value: wrongCode(code) } });
+    expect(screen.getByRole("alert").textContent).toContain("That code does not match this request");
+    fireEvent.change(input, { target: { value: code } });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("should sign and address the answer to the requester once the code matches", async () => {
     const fields = request();
     const code = nativeConfirmationCode(fields);
@@ -112,11 +127,20 @@ describe("when a signed-in person opens a native sign-in request", () => {
     expect(screen.queryByRole("button", { name: "Authorize" })).toBeNull();
   });
 
-  it("should refuse a link that names no reader", async () => {
+  it("should tell an app that sends no reader to update instead of to start again", async () => {
     const { reader: _reader, ...fields } = request();
     open(fields);
 
-    expect(await screen.findByText("Invalid request")).toBeTruthy();
+    expect(await screen.findByText("Update the app")).toBeTruthy();
+    expect(screen.queryByText("Invalid request")).toBeNull();
     expect(screen.queryByRole("button", { name: "Authorize" })).toBeNull();
+  });
+
+  it("should call a link that misses more than the reader invalid", async () => {
+    const { reader: _reader, ephemeral: _ephemeral, ...fields } = request();
+    open(fields);
+
+    expect(await screen.findByText("Invalid request")).toBeTruthy();
+    expect(screen.queryByText("Update the app")).toBeNull();
   });
 });
