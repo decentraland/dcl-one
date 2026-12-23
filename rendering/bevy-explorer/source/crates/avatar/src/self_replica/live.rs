@@ -379,7 +379,7 @@ mod tests {
         for _ in 0..frames {
             let now = real_secs(app);
             let first_update = app.world().resource::<Time<Real>>().first_update().unwrap();
-            if (now / FRAME.as_secs_f64()).round() as usize % 6 == 0 {
+            if ((now / FRAME.as_secs_f64()).round() as usize).is_multiple_of(6) {
                 for &player in peers {
                     let sent = now - DOWNLINK;
                     app.world_mut().send_event(PlayerPositionEvent {
