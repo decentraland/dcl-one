@@ -11,7 +11,7 @@ import {
 } from '/shared/types/ipc';
 
 import { MAIN_WINDOW_ID } from '../mainWindow';
-import { deleteUnusedLevelFiles } from './level-files';
+import { deleteUnusedBlocksFiles } from './blocks-files';
 import { getWindow } from './window';
 
 /**
@@ -127,7 +127,7 @@ export function startProjectWatcher(projectPath: string): void {
 
   // The editor is opening: no undo history yet that could bring an old block back.
   try {
-    deleteUnusedLevelFiles(projectPath);
+    deleteUnusedBlocksFiles(projectPath);
   } catch (error) {
     log.warn('[ProjectWatcher] Could not delete the unused Blocks files', error);
   }

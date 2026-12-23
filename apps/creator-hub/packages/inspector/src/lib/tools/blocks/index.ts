@@ -1,20 +1,20 @@
 import { TbBox } from 'react-icons/tb';
 
-import { LevelPanel } from '../../../components/EditorTools/LevelPanel';
+import { BlocksPanel } from '../../../components/EditorTools/BlocksPanel';
 import { EDITOR_TOOL_API_VERSION } from '../manifest';
 import type { EditorTool } from '../types';
-import { LEVEL_DIR, isBlockPath } from './block';
-import type { LevelAction, LevelState } from './session';
-import { GLTF, TRANSFORM, startLevelSession } from './session';
+import { BLOCKS_DIR, isBlockPath } from './block';
+import type { BlocksAction, BlocksState } from './session';
+import { GLTF, TRANSFORM, startBlocksSession } from './session';
 
-export const levelTool: EditorTool<LevelState, LevelAction> = {
+export const blocksTool: EditorTool<BlocksState, BlocksAction> = {
   manifest: {
-    id: 'dcl.level',
+    id: 'dcl.blocks',
     name: 'Blocks',
     version: '0.6.0',
     apiVersion: EDITOR_TOOL_API_VERSION,
     permissions: {
-      files: [`${LEVEL_DIR}/**`],
+      files: [`${BLOCKS_DIR}/**`],
       // A block placed from a custom item has its model in that item's folder.
       // The scene's images can become textures.
       readFiles: ['assets/**', 'custom/**'],
@@ -25,11 +25,11 @@ export const levelTool: EditorTool<LevelState, LevelAction> = {
   label: 'Blocks',
   icon: TbBox,
   experimental: true,
-  activate: startLevelSession,
+  activate: startBlocksSession,
   editModel: {
     label: 'Edit shape',
     applies: isBlockPath,
     action: entity => ({ type: 'select', entity }),
   },
-  Overlay: LevelPanel,
+  Overlay: BlocksPanel,
 };

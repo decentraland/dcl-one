@@ -756,7 +756,7 @@
           "toggle": "Terrain tool",
           "help": "Adds a Terrain button to the scene editor toolbar, to sculpt the ground of your scene. The terrain is saved as ordinary models, so it shows in every Decentraland client. Open scenes reload when you change this."
         },
-        "experimental_level_editor": {
+        "experimental_blocks": {
           "toggle": "Blocks tool",
           "help": "Adds a Blocks button to the scene editor toolbar, to draw boxes, ramps and stairs and shape them by pulling their faces. The blocks are saved as ordinary models, so they show in every Decentraland client. Open scenes reload when you change this."
         },

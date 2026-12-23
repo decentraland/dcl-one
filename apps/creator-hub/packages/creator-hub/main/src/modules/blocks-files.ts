@@ -6,8 +6,8 @@ import fs from 'fs';
 import path from 'path';
 import log from 'electron-log/main';
 
-const LEVEL_DIR = 'assets/blocks';
-const LEVEL_FILE = /-[0-9a-f]{16}\.(glb|png|jpg)$/;
+const BLOCKS_DIR = 'assets/blocks';
+const BLOCKS_FILE = /-[0-9a-f]{16}\.(glb|png|jpg)$/;
 const TEXT_FILE = /\.(tsx?|jsx?|mjs|cjs|json|composite)$/i;
 const SECTION_START = '# Creator Hub: unused Blocks files, listed only while it deploys';
 const SECTION_END = '# End of unused Blocks files';
@@ -27,10 +27,10 @@ function sceneFiles(dir: string, folder = ''): string[] {
  * a hash of their content, so a mention of the name anywhere counts. A texture stays while a model
  * that stays names it.
  */
-export function unusedLevelFiles(dir: string): string[] {
-  if (!fs.existsSync(path.join(dir, LEVEL_DIR))) return [];
+export function unusedBlocksFiles(dir: string): string[] {
+  if (!fs.existsSync(path.join(dir, BLOCKS_DIR))) return [];
   const files = sceneFiles(dir);
-  const written = files.filter(file => file.startsWith(`${LEVEL_DIR}/`) && LEVEL_FILE.test(file));
+  const written = files.filter(file => file.startsWith(`${BLOCKS_DIR}/`) && BLOCKS_FILE.test(file));
   if (written.length === 0) return [];
   const used = new Set<string>();
   const keepNamedBy = (file: string) => {
@@ -48,15 +48,15 @@ export function unusedLevelFiles(dir: string): string[] {
 const SETTLED_MS = 60_000;
 
 /** Delete the unused files. Only while no undo history can bring one back. */
-export function deleteUnusedLevelFiles(dir: string): void {
-  for (const file of unusedLevelFiles(dir)) {
+export function deleteUnusedBlocksFiles(dir: string): void {
+  for (const file of unusedBlocksFiles(dir)) {
     const full = path.join(dir, file);
     if (Date.now() - fs.statSync(full).mtimeMs > SETTLED_MS) fs.rmSync(full);
   }
 }
 
 /** Take the list of unused files out of the scene's `.dclignore`, as a crashed deploy left it. */
-export function clearUnusedLevelFiles(dir: string): void {
+export function clearUnusedBlocksFiles(dir: string): void {
   const dclignore = path.join(dir, '.dclignore');
   if (!fs.existsSync(dclignore)) return;
   const content = fs.readFileSync(dclignore, 'utf8');
@@ -68,9 +68,9 @@ export function clearUnusedLevelFiles(dir: string): void {
 }
 
 /** List the unused files in the scene's `.dclignore`, which has to exist, and return them. */
-export function ignoreUnusedLevelFiles(dir: string): string[] {
-  clearUnusedLevelFiles(dir);
-  const unused = unusedLevelFiles(dir);
+export function ignoreUnusedBlocksFiles(dir: string): string[] {
+  clearUnusedBlocksFiles(dir);
+  const unused = unusedBlocksFiles(dir);
   if (unused.length === 0) return [];
   const dclignore = path.join(dir, '.dclignore');
   const content = fs.readFileSync(dclignore, 'utf8');
@@ -97,7 +97,7 @@ function textFilesStamp(dir: string): string {
  * So when a file that can name one was saved meanwhile, the collection is dropped with `discard`
  * and done again with nothing left out. Not being able to tell what is unused leaves nothing out.
  */
-export async function withoutUnusedLevelFiles<T>(
+export async function withoutUnusedBlocksFiles<T>(
   dir: string,
   collect: () => Promise<T>,
   discard: (collected: T) => Promise<unknown>,
@@ -106,18 +106,18 @@ export async function withoutUnusedLevelFiles<T>(
   let left: string[] = [];
   try {
     before = textFilesStamp(dir);
-    left = ignoreUnusedLevelFiles(dir);
+    left = ignoreUnusedBlocksFiles(dir);
   } catch (error) {
-    log.warn('[LevelFiles] Could not leave out the unused files', { dir, error });
+    log.warn('[BlocksFiles] Could not leave out the unused files', { dir, error });
   }
   let collected: T;
   try {
     collected = await collect();
   } finally {
-    restoreLevelFiles(dir);
+    restoreBlocksFiles(dir);
   }
   if (left.length === 0 || !savedSince(dir, before)) return collected;
-  log.info('[LevelFiles] The scene was saved while it was collected; collecting it again');
+  log.info('[BlocksFiles] The scene was saved while it was collected; collecting it again');
   await discard(collected);
   return collect();
 }
@@ -130,11 +130,11 @@ function savedSince(dir: string, stamp: string): boolean {
   }
 }
 
-/** `clearUnusedLevelFiles` for callers that go on without it. */
-export function restoreLevelFiles(dir: string): void {
+/** `clearUnusedBlocksFiles` for callers that go on without it. */
+export function restoreBlocksFiles(dir: string): void {
   try {
-    clearUnusedLevelFiles(dir);
+    clearUnusedBlocksFiles(dir);
   } catch (error) {
-    log.warn('[LevelFiles] Could not restore .dclignore', { dir, error });
+    log.warn('[BlocksFiles] Could not restore .dclignore', { dir, error });
   }
 }

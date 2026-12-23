@@ -1,7 +1,7 @@
 import type { ToolContext } from '../types';
 import { fitTexture, readImageInfo, textureProblem } from '../terrain/image';
 import { BUILTIN_TEXTURES, starterTextureBytes } from '../terrain/layers';
-import { LEVEL_DIR, baseName, imageType, textureName } from './block';
+import { BLOCKS_DIR, baseName, imageType, textureName } from './block';
 
 /** A texture to put on a face: one the editor ships, an image of the scene, or a file picked. */
 export type TextureChoice =
@@ -14,7 +14,7 @@ export function createTextures(files: ToolContext['files']) {
   const loaded = new Map<string, { bytes: Uint8Array; url: string; path: string }>();
 
   /** `path` is where the scene has the file; a new one is saved in the blocks' folder. */
-  const keep = (name: string, bytes: Uint8Array, path = `${LEVEL_DIR}/${name}`) => {
+  const keep = (name: string, bytes: Uint8Array, path = `${BLOCKS_DIR}/${name}`) => {
     if (loaded.has(name)) return;
     const blob = new Blob([bytes as BlobPart], { type: imageType(name) });
     loaded.set(name, { bytes, url: URL.createObjectURL(blob), path });
@@ -58,10 +58,10 @@ export function createTextures(files: ToolContext['files']) {
     /** The files a model saved in `assets/blocks` needs beside it that aren't there. */
     async missing(names: string[]): Promise<Record<string, Uint8Array>> {
       if (names.length === 0) return {};
-      const there = new Set(await files.list(LEVEL_DIR));
+      const there = new Set(await files.list(BLOCKS_DIR));
       const out: Record<string, Uint8Array> = {};
       for (const name of names) {
-        const path = `${LEVEL_DIR}/${name}`;
+        const path = `${BLOCKS_DIR}/${name}`;
         const texture = loaded.get(name);
         if (texture && !there.has(path)) out[path] = texture.bytes;
       }

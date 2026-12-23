@@ -39,9 +39,9 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
     [settings, updateSettings],
   );
 
-  const handleLevelEditorChange = useCallback(
+  const handleBlocksChange = useCallback(
     (checked: boolean) => {
-      updateSettings({ ...settings, experimentalLevelEditor: checked });
+      updateSettings({ ...settings, experimentalBlocks: checked });
     },
     [settings, updateSettings],
   );
@@ -123,15 +123,15 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
       </div>
       <div className="SettingsToggleField">
         <ToggleRow
-          checked={!!settings.experimentalLevelEditor}
-          label={t('modal.app_settings.fields.experimental_level_editor.toggle')}
-          onChange={handleLevelEditorChange}
+          checked={!!settings.experimentalBlocks}
+          label={t('modal.app_settings.fields.experimental_blocks.toggle')}
+          onChange={handleBlocksChange}
         />
         <Text
           variant="body2"
           className="SettingsHint"
         >
-          {t('modal.app_settings.fields.experimental_level_editor.help')}
+          {t('modal.app_settings.fields.experimental_blocks.help')}
         </Text>
       </div>
       {/* Dev/QA only: shown solely in non-production builds, so unreleased smart items can be tested

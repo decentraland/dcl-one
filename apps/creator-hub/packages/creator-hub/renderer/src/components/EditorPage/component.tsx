@@ -809,7 +809,7 @@ export function EditorPage() {
     useDevAssetCatalog: IS_NON_PRODUCTION_BUILD && !!settings.useDevAssetCatalog,
     experimentalTools: [
       ...(settings.experimentalTerrain ? ['dcl.terrain'] : []),
-      ...(settings.experimentalLevelEditor ? ['dcl.level'] : []),
+      ...(settings.experimentalBlocks ? ['dcl.blocks'] : []),
     ],
   });
 

@@ -8,7 +8,7 @@ import type { EcsEdit, ToolContext, ToolSession } from '../types';
 import { bevelEdges, edgesOfFace } from './bevel';
 import type { Block } from './block';
 import {
-  LEVEL_DIR,
+  BLOCKS_DIR,
   bakeBlock,
   blockMesh,
   blockPath,
@@ -17,7 +17,7 @@ import {
   canonicalBlock,
   colliderMesh,
   isBlockPath,
-  isLevelFile,
+  isBlocksFile,
   outlineMesh,
   readBlock,
 } from './block';
@@ -39,7 +39,7 @@ import { LEVEL, ceilTo, footingOn, holeFloors, meetGround } from './footing';
 import { closestOnSegment, movedAlong, partAt, samePart } from './handles';
 import type { Budget, SceneLayout } from './limits';
 import { outsideParcels, outsideScene, sceneBudget } from './limits';
-import type { LevelMode } from './modes';
+import type { BlocksMode } from './modes';
 import { TASKS, taskOf } from './modes';
 import type { Placement } from './place';
 import { closestOnAxis, point, toLocal, toScene, vec } from './place';
@@ -71,7 +71,7 @@ import type { TextureChoice } from './textures';
 import { createTextures } from './textures';
 import { pathLength, railingSolids, trimPath, trimSolid } from './trims';
 
-export type { LevelMode };
+export type { BlocksMode };
 
 export const TRANSFORM = 'core::Transform';
 export const GLTF = 'core::GltfContainer';
@@ -103,7 +103,7 @@ const ORANGE: [number, number, number] = [1, 0.22, 0];
 const BLUE: [number, number, number] = [0, 0.13, 1];
 
 /** How the next bevel, trim, railing or row of copies comes out, in metres. */
-export type LevelOptions = {
+export type BlocksOptions = {
   /** Bevels are round rather than flat. */
   round: boolean;
   /** How far a trim stands out. */
@@ -117,8 +117,8 @@ export type LevelOptions = {
   gap: number;
 };
 
-export type LevelState = {
-  mode: LevelMode;
+export type BlocksState = {
+  mode: BlocksMode;
   /** The viewport draws live meshes; without them there is nothing to edit with. */
   supported: boolean;
   grid: number;
@@ -145,19 +145,19 @@ export type LevelState = {
   sceneImages: string[];
   /** The colours the scene's blocks have, the most used first. */
   colors: string[];
-  options: LevelOptions;
+  options: BlocksOptions;
   /** A new look goes on the whole block rather than on the selected face. */
   whole: boolean;
   busy: boolean;
   error: string | null;
 };
 
-export type LevelAction =
-  | { type: 'mode'; mode: LevelMode }
+export type BlocksAction =
+  | { type: 'mode'; mode: BlocksMode }
   | { type: 'grid'; grid: number }
   | { type: 'snapping'; on: boolean }
   | { type: 'whole'; on: boolean }
-  | { type: 'options'; options: Partial<LevelOptions> }
+  | { type: 'options'; options: Partial<BlocksOptions> }
   /** `whole` changes every face of the block. */
   | { type: 'color'; color: string; whole: boolean }
   | { type: 'texture'; texture: TextureChoice | null; whole: boolean }
@@ -204,11 +204,11 @@ const NAMES: Record<ShapeKind, string> = {
   cylinder: 'Cylinder',
   arch: 'Arch',
 };
-const isShape = (mode: LevelMode): mode is ShapeKind => mode in NAMES;
-const climbs = (mode: LevelMode) => mode === 'ramp' || mode === 'stairs';
+const isShape = (mode: BlocksMode): mode is ShapeKind => mode in NAMES;
+const climbs = (mode: BlocksMode) => mode === 'ramp' || mode === 'stairs';
 /** The modes where a press only picks. */
-const picks = (mode: LevelMode) => mode === 'paint' || mode === 'combine';
-const partKind = (mode: LevelMode) =>
+const picks = (mode: BlocksMode) => mode === 'paint' || mode === 'combine';
+const partKind = (mode: BlocksMode) =>
   mode === 'corner' ? mode : mode === 'edge' || mode === 'bevel' ? 'edge' : null;
 /** A corner's handle, as an edge too short to see the direction of. */
 const dotAt = ([x, y, z]: Vec3): [Vec3, Vec3] => [
@@ -224,15 +224,15 @@ const at = (x: number, y: number, z: number): TransformType => ({
   parent: 0 as Entity,
 });
 
-export async function startLevelSession(
+export async function startBlocksSession(
   ctx: ToolContext,
   combiner = createCombiner(),
-): Promise<ToolSession<LevelState, LevelAction>> {
+): Promise<ToolSession<BlocksState, BlocksAction>> {
   const { surface } = ctx;
-  const listeners = new Set<(state: LevelState) => void>();
+  const listeners = new Set<(state: BlocksState) => void>();
   const canPreview = () => !!surface && (surface.preview ?? 'mesh') === 'mesh';
   const textures = createTextures(ctx.files);
-  let state: LevelState = {
+  let state: BlocksState = {
     mode: 'box',
     supported: canPreview(),
     grid: 0.25,
@@ -332,7 +332,7 @@ export async function startLevelSession(
     parts = [];
   };
 
-  const setState = (patch: Partial<LevelState>) => {
+  const setState = (patch: Partial<BlocksState>) => {
     const b = picked();
     const at = pickedFace();
     state = {
@@ -383,7 +383,7 @@ export async function startLevelSession(
         colors.set(color, (colors.get(color) ?? 0) + 1);
       }
       for (const name of blockTextures(block)) images.add(name);
-      if (isLevelFile(src)) models.add(src);
+      if (isBlocksFile(src)) models.add(src);
     }
     usage.materials = looks.size;
     usage.textures = images.size;
@@ -414,7 +414,7 @@ export async function startLevelSession(
     const at = pickedFace();
     if (!b || !at) {
       for (const id of ['edges', 'dots', 'face', 'others'])
-        surface.setPreviewMesh(`level:${id}`, null);
+        surface.setPreviewMesh(`blocks:${id}`, null);
       return;
     }
     const place = placer(b);
@@ -440,13 +440,16 @@ export async function startLevelSession(
       const other = blocks.get(key);
       return other ? other.block.shapes.flatMap(s => edgesOf(other, s.solid)) : [];
     });
-    surface.setPreviewMesh('level:edges', edges.length ? outlineMesh(edges, ORANGE, width) : null);
-    surface.setPreviewMesh('level:dots', dots.length ? outlineMesh(dots, BLUE, width * 5) : null);
+    surface.setPreviewMesh('blocks:edges', edges.length ? outlineMesh(edges, ORANGE, width) : null);
+    surface.setPreviewMesh('blocks:dots', dots.length ? outlineMesh(dots, BLUE, width * 5) : null);
     surface.setPreviewMesh(
-      'level:face',
+      'blocks:face',
       around.length ? outlineMesh(around, ORANGE, width * (kind === 'corner' ? 6 : 3)) : null,
     );
-    surface.setPreviewMesh('level:others', more.length ? outlineMesh(more, BLUE, width * 3) : null);
+    surface.setPreviewMesh(
+      'blocks:others',
+      more.length ? outlineMesh(more, BLUE, width * 3) : null,
+    );
   };
 
   /** Previews drawn, each with the save (if any) whose model takes its place. */
@@ -454,7 +457,7 @@ export async function startLevelSession(
 
   const showPreview = (b: SceneBlock, block: Block) => {
     previews.set(b.key, Symbol());
-    surface?.setPreviewMesh(`level:${b.key}`, blockPreview(block, placer(b), textures.of));
+    surface?.setPreviewMesh(`blocks:${b.key}`, blockPreview(block, placer(b), textures.of));
     if (b.entity !== null) surface?.setEntitiesHidden([b.entity], true);
   };
 
@@ -463,7 +466,7 @@ export async function startLevelSession(
     const entity = blocks.get(key)?.entity;
     // Shown first: for a moment both stand in the same place, rather than neither.
     if (entity !== null && entity !== undefined) surface?.setEntitiesHidden([entity], false);
-    surface?.setPreviewMesh(`level:${key}`, null);
+    surface?.setPreviewMesh(`blocks:${key}`, null);
   };
 
   /** Resolves once the viewport shows an entity's model, or has had the time to. */
@@ -548,7 +551,7 @@ export async function startLevelSession(
     for (const key of [...blocks.keys()]) {
       // A new block with its first save still queued has no entity yet.
       if (seen.has(key) || blocks.get(key)?.entity === null) continue;
-      surface?.setPreviewMesh(`level:${key}`, null);
+      surface?.setPreviewMesh(`blocks:${key}`, null);
       previews.delete(key);
       blocks.delete(key);
       others.delete(key);
@@ -799,12 +802,12 @@ export async function startLevelSession(
   const drawShape = (notice: string | null = null) => {
     const now = drawnBlock();
     if (!drawn || !now) {
-      surface?.setPreviewMesh('level:new', null);
+      surface?.setPreviewMesh('blocks:new', null);
       setState({ readout: null, drawing: drawn?.phase ?? null, notice });
       return;
     }
     const { b, size, rise, below } = now;
-    surface?.setPreviewMesh('level:new', blockPreview(b.block, placer(b)));
+    surface?.setPreviewMesh('blocks:new', blockPreview(b.block, placer(b)));
     const tall = drawn.phase === 'height' ? `, ${metres(size.y)} m high` : '';
     const slope = climbs(state.mode) ? steepness(size, rise) : 0;
     const steep = slope > WALKABLE_DEGREES + 0.5;
@@ -1178,7 +1181,7 @@ export async function startLevelSession(
     const place = cut && placer(cut.hit.b);
     const width = Math.max(0.01, cut ? 2 * lineWidth(place!(cut.point)) : 0);
     surface?.setPreviewMesh(
-      'level:cut',
+      'blocks:cut',
       lines.length
         ? outlineMesh(
             lines.map(([p, q]) => [place!(p), place!(q)]),
@@ -1217,7 +1220,7 @@ export async function startLevelSession(
     if (!making) return;
     making = null;
     refused = false;
-    surface?.setPreviewMesh('level:new', null);
+    surface?.setPreviewMesh('blocks:new', null);
     setState({ readout: null });
   };
 
@@ -1237,7 +1240,7 @@ export async function startLevelSession(
     refused = !!next?.notice;
     if (next?.id === making!.made?.id && (next?.notice ?? null) === state.notice) return;
     making!.made = next;
-    surface?.setPreviewMesh('level:new', next && previewOf(next.blocks));
+    surface?.setPreviewMesh('blocks:new', next && previewOf(next.blocks));
     setState({ readout: next?.readout ?? null, notice: next?.notice ?? null });
   };
 
@@ -1446,7 +1449,7 @@ export async function startLevelSession(
 
   /** Add copies of a block to the scene as one undo step. They share its model. */
   const addCopies = async (b: SceneBlock, copies: SceneBlock[]) => {
-    const preview = `level:copies-${nextKey++}`;
+    const preview = `blocks:copies-${nextKey++}`;
     surface?.setPreviewMesh(preview, previewOf(copies));
     const known = new Set([...blocks.values()].map(o => o.entity));
     await enqueue(async () => {
@@ -1751,7 +1754,7 @@ export async function startLevelSession(
     shownHover = hover?.id;
     const width = hover ? lineWidth(hover.edges[0][0]) : 0;
     const thick = width * (state.mode === 'corner' && hover?.edges.length === 1 ? 6 : 1.3);
-    surface?.setPreviewMesh('level:hover', hover ? outlineMesh(hover.edges, BLUE, thick) : null);
+    surface?.setPreviewMesh('blocks:hover', hover ? outlineMesh(hover.edges, BLUE, thick) : null);
   }
 
   const onPointer = (event: ToolPointerEvent) => {
@@ -1827,7 +1830,7 @@ export async function startLevelSession(
     return false;
   };
 
-  function setMode(mode: LevelMode) {
+  function setMode(mode: BlocksMode) {
     cancelShape();
     cancelMaking();
     endDrag(false);
@@ -1850,7 +1853,7 @@ export async function startLevelSession(
     const listed = await Promise.all(['assets', 'custom'].map(ctx.files.list));
     const published = (path: string) =>
       !/\.(ts|tsx|md)$/.test(path) && !path.startsWith('assets/terrain/src/');
-    otherFiles = listed.flat().filter(path => published(path) && !isLevelFile(path)).length;
+    otherFiles = listed.flat().filter(path => published(path) && !isBlocksFile(path)).length;
     measure();
   };
 
@@ -1921,7 +1924,7 @@ export async function startLevelSession(
         }
         case 'listImages': {
           const paths = await ctx.files.list('assets');
-          const images = paths.filter(p => IMAGE_FILE.test(p) && !p.startsWith(`${LEVEL_DIR}/`));
+          const images = paths.filter(p => IMAGE_FILE.test(p) && !p.startsWith(`${BLOCKS_DIR}/`));
           const own = [...new Set([...blocks.values()].flatMap(b => blockTextures(b.block)))];
           const shown = own.map(name => textures.of(name)?.path).filter(path => path !== undefined);
           return setState({ sceneImages: [...new Set([...shown, ...images.sort()])] });

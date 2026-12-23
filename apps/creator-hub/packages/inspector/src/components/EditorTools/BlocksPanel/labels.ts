@@ -1,10 +1,10 @@
-import type { Budget } from '../../../lib/tools/level/limits';
-import type { LevelMode } from '../../../lib/tools/level/modes';
-import { taskOf } from '../../../lib/tools/level/modes';
-import type { LevelState } from '../../../lib/tools/level/session';
+import type { Budget } from '../../../lib/tools/blocks/limits';
+import type { BlocksMode } from '../../../lib/tools/blocks/modes';
+import { taskOf } from '../../../lib/tools/blocks/modes';
+import type { BlocksState } from '../../../lib/tools/blocks/session';
 
 const DRAW = 'Drag on the ground or on a block';
-const START: Record<LevelMode, string> = {
+const START: Record<BlocksMode, string> = {
   box: `${DRAW} to draw a box.`,
   ramp: `${DRAW}. It rises the way you drag.`,
   stairs: `${DRAW}. They rise the way you drag.`,
@@ -26,7 +26,7 @@ const START: Record<LevelMode, string> = {
 };
 
 /** What to do next, in one line. */
-export const nextStep = (state: LevelState): string => {
+export const nextStep = (state: BlocksState): string => {
   const { mode, drawing, selected, blocks } = state;
   if (drawing === 'footprint') return 'Drag to size it, then let go.';
   if (drawing === 'height') return 'Move up for the height, then click. Esc cancels.';
@@ -46,7 +46,7 @@ export const nextStep = (state: LevelState): string => {
 };
 
 /** The one thing worth saying at the pointer right now, if anything. */
-export const cursorText = ({ mode, drawing, readout }: LevelState): string | null => {
+export const cursorText = ({ mode, drawing, readout }: BlocksState): string | null => {
   if (!readout) return null;
   if (drawing === 'height') return `${readout} · click`;
   return mode === 'cut' ? `${readout} · click to cut` : readout;
@@ -64,7 +64,7 @@ const COUNTS: Array<{ key: keyof Budget; label: string; what: string }> = [
 const levelOf = (share: number) => (share > 1 ? 'over' : share >= 0.8 ? 'near' : 'ok');
 
 /** Each count of the scene budget, and the one nearest its limit. */
-export const budgetOf = ({ usage, budget }: Pick<LevelState, 'usage' | 'budget'>) => {
+export const budgetOf = ({ usage, budget }: Pick<BlocksState, 'usage' | 'budget'>) => {
   const counts = COUNTS.map(count => {
     const [used, limit] = [usage[count.key], budget[count.key]];
     const share = used / Math.max(1, limit);

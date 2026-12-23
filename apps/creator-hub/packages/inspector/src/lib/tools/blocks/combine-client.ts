@@ -1,6 +1,6 @@
 import type { CombineRequest, Combined } from './combine';
 
-const WORKER_FILE = 'level-worker.js';
+const WORKER_FILE = 'blocks-worker.js';
 
 export type Combiner = {
   combine(request: CombineRequest): Promise<Combined>;

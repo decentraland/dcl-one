@@ -116,7 +116,7 @@ terrain is its first tool.
 
 A tool can be marked experimental. The editor then shows it only when the host lists its id in
 the `experimentalTools` config parameter. Creator Hub passes `dcl.terrain` when the creator
-turns on "Terrain tool" in the Experimental tab of its settings, and `dcl.level` for "Blocks
+turns on "Terrain tool" in the Experimental tab of its settings, and `dcl.blocks` for "Blocks
 tool". Each toggle is in every build, production releases included, and is off by default. A
 change reloads the open editor. The host's list is the only gate: a page that loads the published
 inspector with `experimentalTools` in its address gets the tool, as with any other config
@@ -366,7 +366,7 @@ The tools' pictures (presets, textures) are files beside the bundle
 
 ### Blocks
 
-The Blocks tool (`dcl.level`) draws boxes, ramps, stairs, cylinders and arches. A creator reshapes
+The Blocks tool (`dcl.blocks`) draws boxes, ramps, stairs, cylinders and arches. A creator reshapes
 them by moving or extruding faces, moving edges and corners, framing a smaller face inside one
 (inset), cutting a line all the way around (loop cut) and cutting edges off (bevel), and combines
 blocks: cut one out of another, join them, or keep their overlap. Railings, trims, rows of copies
@@ -393,10 +393,9 @@ and mirrored copies add blocks along a line or beside one that is there.
 - **Source and output are one file.** A block is an entity with a `GltfContainer` on
   `assets/blocks/block-<hash>.glb`. The model holds the drawn mesh, a collider and, in its `extras`,
   the source: corners, faces, and for each face its openings, material, texture placement and
-  shading. The source has a version (3), and version 2, from before openings and shading, still
-  opens. So copying the model, by a duplicate or a custom item, copies what is needed to edit it.
-  The name is a hash of the block, so identical blocks share a file. An edit writes a new file and
-  points only the edited entity at it.
+  shading. The source has a version (1). So copying the model, by a duplicate or a custom item,
+  copies what is needed to edit it. The name is a hash of the block, so identical blocks share a
+  file. An edit writes a new file and points only the edited entity at it.
 - **Textures are files beside the models**, `assets/blocks/<name>-<hash>.<png|jpg>`, shared by
   every block that shows them, with the terrain tool's rules for images. A face keeps its
   texture's size in metres and place while it moves.
@@ -411,7 +410,7 @@ and mirrored copies add blocks along a line or beside one that is there.
   face each result triangle came from. The tool puts those triangles back together into whole
   faces, with openings where they have holes, and gives each the material and texture placement
   of its source face, so the result is edited like any other block. The library runs in a worker
-  (`level-worker.js`) that starts with the first combine; nothing else loads it. Its licence
+  (`blocks-worker.js`) that starts with the first combine; nothing else loads it. Its licence
   ships beside the worker (`public/LICENSE.manifold-3d`).
 - **Smooth shading** is a setting of each face: an angle in degrees, up to which its corners are
   shaded round with the faces beside it. Cylinders, arches and round bevels start with it on. It

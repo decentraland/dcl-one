@@ -93,13 +93,10 @@ describe('when saving a block as a model', () => {
     expect(readBlock(new Uint8Array(40))).toBeNull();
   });
 
-  it('should read a file saved before faces could have openings', () => {
-    const block = twoColours();
-    const text = Buffer.from(bakeBlock(block)).toString('latin1');
-    expect(text).toContain('"version":3');
-    const old = Buffer.from(text.replace('"version":3', '"version":2'), 'latin1');
-    expect(readBlock(new Uint8Array(old))).toEqual(block);
-    const newer = Buffer.from(text.replace('"version":3', '"version":4'), 'latin1');
+  it('should find no block in a file of another version', () => {
+    const text = Buffer.from(bakeBlock(twoColours())).toString('latin1');
+    expect(text).toContain('"version":1');
+    const newer = Buffer.from(text.replace('"version":1', '"version":2'), 'latin1');
     expect(readBlock(new Uint8Array(newer))).toBeNull();
   });
 

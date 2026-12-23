@@ -6,7 +6,7 @@ import type { ShapeKind } from './shapes';
  * copies.
  * `paint` picks a face to change its look, and `combine` picks whole blocks.
  */
-export type LevelMode =
+export type BlocksMode =
   | ShapeKind
   | 'railing'
   | 'trim'
@@ -22,10 +22,10 @@ export type LevelMode =
   | 'repeat'
   | 'mirror';
 
-export type LevelTask = 'draw' | 'shape' | 'copy' | 'paint' | 'combine';
+export type BlocksTask = 'draw' | 'shape' | 'copy' | 'paint' | 'combine';
 
 /** What each task of the tool can do, in the order of its tiles and number keys. */
-export const TASKS: Record<LevelTask, LevelMode[]> = {
+export const TASKS: Record<BlocksTask, BlocksMode[]> = {
   draw: ['box', 'ramp', 'stairs', 'cylinder', 'arch', 'railing', 'trim'],
   shape: ['push', 'extrude', 'inset', 'edge', 'corner', 'cut', 'bevel'],
   copy: ['repeat', 'mirror'],
@@ -33,5 +33,5 @@ export const TASKS: Record<LevelTask, LevelMode[]> = {
   combine: ['combine'],
 };
 
-export const taskOf = (mode: LevelMode): LevelTask =>
-  (Object.keys(TASKS) as LevelTask[]).find(task => TASKS[task].includes(mode))!;
+export const taskOf = (mode: BlocksMode): BlocksTask =>
+  (Object.keys(TASKS) as BlocksTask[]).find(task => TASKS[task].includes(mode))!;

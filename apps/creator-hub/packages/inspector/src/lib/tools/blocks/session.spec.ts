@@ -12,12 +12,12 @@ import { duplicateEntity } from '../../sdk/operations/duplicate-entity';
 import { removeEntity } from '../../sdk/operations/remove-entity';
 import type { ToolDataLayer } from '../context';
 import { createToolContext } from '../context';
-import { levelTool } from './index';
+import { blocksTool } from './index';
 import { bakeBlock, canonicalBlock, readBlock } from './block';
 import { combineShapes } from './combine';
 import type { Combiner } from './combine-client';
-import type { LevelMode } from './modes';
-import { GLTF, TRANSFORM, startLevelSession } from './session';
+import type { BlocksMode } from './modes';
+import { GLTF, TRANSFORM, startBlocksSession } from './session';
 import { volume } from './solid';
 import { plainMaterial } from './surface';
 
@@ -45,10 +45,10 @@ describe('the Blocks session', () => {
   let key: ((event: ToolKeyEvent) => boolean | void) | null;
   let importAsset: ReturnType<typeof vi.fn>;
   let removeFiles: ReturnType<typeof vi.fn>;
-  let open: () => ReturnType<typeof startLevelSession>;
+  let open: () => ReturnType<typeof startBlocksSession>;
   let shown: Array<() => void>;
   let surface: { [K in keyof RendererToolSurface]: any };
-  let session: Awaited<ReturnType<typeof startLevelSession>>;
+  let session: Awaited<ReturnType<typeof startBlocksSession>>;
 
   const gltf = () => engine.getComponent(GLTF) as any;
   const models = () =>
@@ -124,9 +124,9 @@ describe('the Blocks session', () => {
       for (const path of filePaths) files.delete(path);
     });
     open = () =>
-      startLevelSession(
+      startBlocksSession(
         createToolContext({
-          manifest: levelTool.manifest,
+          manifest: blocksTool.manifest,
           engine,
           operations: {
             addChild: addChild(engine),
@@ -198,7 +198,7 @@ describe('the Blocks session', () => {
     const [{ entity }] = models();
     const removed = () =>
       surface.setPreviewMesh.mock.calls.some(
-        ([id, mesh]: any[]) => id.startsWith('level:block') && mesh === null,
+        ([id, mesh]: any[]) => id.startsWith('blocks:block') && mesh === null,
       );
     expect(removed()).toBe(false);
     shown[0]();
@@ -271,7 +271,7 @@ describe('the Blocks session', () => {
     send('down', EYE, [5, 2, 4.5]);
     send('move', EYE, [5, 3, 4.5]);
     const preview = surface.setPreviewMesh.mock.calls
-      .filter(([id]: any[]) => id.startsWith('level:block'))
+      .filter(([id]: any[]) => id.startsWith('blocks:block'))
       .at(-1);
     expect(preview[1].parts[0].texturePath).toBe(`assets/custom/my_item/${name}`);
     send('up', EYE, [5, 3, 4.5]);
@@ -468,7 +468,7 @@ describe('the Blocks session', () => {
     // Beside the front left upright edge, half way up.
     send('move', EYE, [4.1, 1.05, 4]);
     expect(state().readout).toBe('1 + 1 m');
-    expect(surface.setPreviewMesh.mock.calls.at(-1)).toEqual(['level:cut', expect.anything()]);
+    expect(surface.setPreviewMesh.mock.calls.at(-1)).toEqual(['blocks:cut', expect.anything()]);
     click([4.1, 1.05, 4]);
     await session.settled!();
     expect(solidOf().faces).toHaveLength(10);
@@ -518,9 +518,9 @@ describe('the Blocks session', () => {
     const cursor = () => surface.setCursor.mock.calls.at(-1)?.[0] ?? null;
     const hover = () =>
       surface.setPreviewMesh.mock.calls
-        .filter(([id]: [string]) => id === 'level:hover')
+        .filter(([id]: [string]) => id === 'blocks:hover')
         .at(-1)?.[1];
-    const mode = (next: LevelMode) => session.perform({ type: 'mode', mode: next });
+    const mode = (next: BlocksMode) => session.perform({ type: 'mode', mode: next });
     const aimAt = (to: number[], shift = false) => {
       send('move', EYE, to, shift);
       return cursor();

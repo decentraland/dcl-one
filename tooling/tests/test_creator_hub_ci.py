@@ -78,7 +78,7 @@ class SelectionTest(unittest.TestCase):
             {
                 'test/e2e/Transform.spec.ts',
                 'test/e2e/Terrain.spec.ts',
-                'test/e2e/Level.spec.ts',
+                'test/e2e/Blocks.spec.ts',
             },
         )
 

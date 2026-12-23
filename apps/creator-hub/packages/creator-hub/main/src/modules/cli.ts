@@ -35,7 +35,7 @@ import {
   spawnsMultiplayerServer,
   usesRealmServer,
 } from './realm-server-logs';
-import { restoreLevelFiles, withoutUnusedLevelFiles } from './level-files';
+import { restoreBlocksFiles, withoutUnusedBlocksFiles } from './blocks-files';
 import {
   addDependencyOverrides,
   clearTemplateDescription,
@@ -388,7 +388,7 @@ async function getServerMode(path: string): Promise<'none' | 'realm' | 'own'> {
 async function doStart(path: string, opts: StartOptions, generation: number): Promise<string> {
   const { retry = true } = opts;
   // A deploy that crashed may have left block files out of what the preview serves.
-  restoreLevelFiles(path);
+  restoreBlocksFiles(path);
   const stopped = () => stopGeneration(path) !== generation;
 
   // The scene-level landscapeTerrain opt-out overrides the preview preference
@@ -624,7 +624,7 @@ export async function legacyDeploy({
   }
   excludeEditorFiles(path);
   const port = await getAvailablePort();
-  const process = await withoutUnusedLevelFiles(
+  const process = await withoutUnusedBlocksFiles(
     path,
     async () => {
       const deploying = run('@dcl/sdk-commands', 'sdk-commands', {
@@ -801,7 +801,7 @@ async function startDeploy({
   const port = await getAvailablePort();
   const deployToken = support.deployResource && support.deployToken ? randomUUID() : undefined;
 
-  const { stop } = await withoutUnusedLevelFiles(
+  const { stop } = await withoutUnusedBlocksFiles(
     path,
     () =>
       runDeployCommand(

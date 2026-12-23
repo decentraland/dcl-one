@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { TbBan, TbEraser, TbPhoto } from 'react-icons/tb';
 
-import type { LevelAction } from '../../../lib/tools/level/session';
-import { SMOOTH_DEGREES } from '../../../lib/tools/level/shapes';
-import type { TextureChoice } from '../../../lib/tools/level/textures';
+import type { BlocksAction } from '../../../lib/tools/blocks/session';
+import { SMOOTH_DEGREES } from '../../../lib/tools/blocks/shapes';
+import type { TextureChoice } from '../../../lib/tools/blocks/textures';
 import { BUILTIN_TEXTURES } from '../../../lib/tools/terrain/layers';
 import { Button } from '../../Button';
 import { CheckboxField, ColorPicker, Dropdown } from '../../ui';
@@ -13,7 +13,7 @@ import { Hint } from '../shared/Hint';
 import type { Props, Selected } from './cards';
 
 import overlay from '../shared/Overlay.module.css';
-import styles from './LevelPanel.module.css';
+import styles from './BlocksPanel.module.css';
 
 /** How long the colour rests before it is saved: one undo step per colour, not per pixel. */
 const COLOR_DELAY_MS = 400;
@@ -102,7 +102,7 @@ export const Look: React.FC<Props & { selected: Selected }> = ({ state, perform,
   useEffect(() => {
     void performRef.current({ type: 'listImages' });
   }, [material.texture]);
-  const set = (patch: Extract<LevelAction, { type: 'uv' }>['uv']) =>
+  const set = (patch: Extract<BlocksAction, { type: 'uv' }>['uv']) =>
     void perform({ type: 'uv', uv: patch, whole });
 
   return (

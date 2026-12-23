@@ -18,7 +18,7 @@ const TOOLS = {
   Copy: ['Repeat', 'Mirror'],
 };
 
-class LevelPageObject {
+class BlocksPageObject {
   /** Open Blocks from the toolbar and wait for its controls over the viewport. */
   async open() {
     await actUntil(
@@ -100,4 +100,4 @@ class LevelPageObject {
   }
 }
 
-export const Level = new LevelPageObject();
+export const Blocks = new BlocksPageObject();

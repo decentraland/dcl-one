@@ -24,10 +24,10 @@ import {
   TbTriangle,
 } from 'react-icons/tb';
 
-import type { CombineKind } from '../../../lib/tools/level/combine';
-import type { LevelMode } from '../../../lib/tools/level/modes';
-import type { LevelAction, LevelOptions, LevelState } from '../../../lib/tools/level/session';
-import { GRID_SIZES } from '../../../lib/tools/level/session';
+import type { CombineKind } from '../../../lib/tools/blocks/combine';
+import type { BlocksMode } from '../../../lib/tools/blocks/modes';
+import type { BlocksAction, BlocksOptions, BlocksState } from '../../../lib/tools/blocks/session';
+import { GRID_SIZES } from '../../../lib/tools/blocks/session';
 import type { ToolPanelProps } from '../../../lib/tools/types';
 import { CheckboxField } from '../../ui';
 import { CommitRange, Segmented } from '../TerrainPanel/controls';
@@ -35,14 +35,14 @@ import { Hint } from '../shared/Hint';
 import { usePreview } from '../shared/preview';
 
 import overlay from '../shared/Overlay.module.css';
-import styles from './LevelPanel.module.css';
+import styles from './BlocksPanel.module.css';
 
-export type Props = ToolPanelProps<LevelState, LevelAction>;
-export type Selected = NonNullable<LevelState['selected']>;
+export type Props = ToolPanelProps<BlocksState, BlocksAction>;
+export type Selected = NonNullable<BlocksState['selected']>;
 
 type Tile = { label: string; icon: React.ReactNode; line: string };
 
-const MODE_TILES: Record<Exclude<LevelMode, 'paint' | 'combine'>, Tile> = {
+const MODE_TILES: Record<Exclude<BlocksMode, 'paint' | 'combine'>, Tile> = {
   box: { label: 'Box', icon: <TbBox />, line: 'Walls, floors and steps' },
   ramp: { label: 'Ramp', icon: <TbTriangle />, line: 'A slope to walk up' },
   stairs: { label: 'Stairs', icon: <TbStairs />, line: 'Steps players walk up smoothly' },
@@ -94,7 +94,7 @@ const MODE_TILES: Record<Exclude<LevelMode, 'paint' | 'combine'>, Tile> = {
 };
 
 /** The ways to work in one task, with their number keys. */
-export const ModeTiles: React.FC<Props & { label: string; modes: LevelMode[] }> = ({
+export const ModeTiles: React.FC<Props & { label: string; modes: BlocksMode[] }> = ({
   state,
   perform,
   label,
@@ -118,7 +118,7 @@ export const ModeTiles: React.FC<Props & { label: string; modes: LevelMode[] }> 
             aria-label={tile.label}
             className={`${overlay.tile} ${styles.tile}`}
             {...hover({
-              id: `level-${mode}`,
+              id: `blocks-${mode}`,
               art: <span className={styles.previewIcon}>{tile.icon}</span>,
               line: tile.line,
             })}
@@ -134,7 +134,7 @@ export const ModeTiles: React.FC<Props & { label: string; modes: LevelMode[] }> 
   );
 };
 
-const COMBINE_TILES: Array<Tile & { action: LevelAction; id: CombineKind | 'merge' }> = [
+const COMBINE_TILES: Array<Tile & { action: BlocksAction; id: CombineKind | 'merge' }> = [
   {
     id: 'subtract',
     label: 'Cut out',
@@ -180,7 +180,7 @@ export const CombineTiles: React.FC<Props> = ({ state, perform }) => {
           className={`${overlay.tile} ${styles.tile}`}
           disabled={!state.selected?.others || state.busy}
           {...hover({
-            id: `level-${id}`,
+            id: `blocks-${id}`,
             art: <span className={styles.previewIcon}>{icon}</span>,
             line,
           })}
@@ -225,7 +225,7 @@ export const Snapping: React.FC<Props> = ({ state, perform }) => (
 
 /** The sizes and choices of what the mode makes next. */
 export const ModeOptions: React.FC<Props> = ({ state: { mode, options }, perform }) => {
-  const set = (patch: Partial<LevelOptions>) => void perform({ type: 'options', options: patch });
+  const set = (patch: Partial<BlocksOptions>) => void perform({ type: 'options', options: patch });
   const size = (key: 'trimDepth' | 'railingHeight' | 'railingSpacing' | 'gap', label: string) => {
     const [min, max, step] = SIZES[key];
     return (

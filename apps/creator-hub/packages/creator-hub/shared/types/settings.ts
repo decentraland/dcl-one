@@ -93,7 +93,7 @@ export type AppSettings = {
   experimentalTerrain?: boolean;
   // Experimental: the scene editor's Blocks tool. Shown, honored and absent like
   // `experimentalTerrain`.
-  experimentalLevelEditor?: boolean;
+  experimentalBlocks?: boolean;
   // Dev/QA only: open the Bevy web preview in dcl.dev/play instead of the client sdk-commands
   // opens (decentraland.org/bevy-web). Shown and honored only in non-production builds, like
   // `useDevAssetCatalog`. Not in DEFAULT_CONFIG: absent reads as off.

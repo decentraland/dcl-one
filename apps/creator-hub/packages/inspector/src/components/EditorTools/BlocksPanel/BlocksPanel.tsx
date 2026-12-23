@@ -9,8 +9,8 @@ import {
 } from 'react-icons/tb';
 
 import { deactivateTool } from '../../../lib/tools/active';
-import type { LevelMode, LevelTask } from '../../../lib/tools/level/modes';
-import { TASKS, taskOf } from '../../../lib/tools/level/modes';
+import type { BlocksMode, BlocksTask } from '../../../lib/tools/blocks/modes';
+import { TASKS, taskOf } from '../../../lib/tools/blocks/modes';
 import { CheckboxField } from '../../ui';
 import { CardBody } from '../TerrainPanel/cards';
 import { MoreSection, openSections } from '../shared/more';
@@ -24,9 +24,9 @@ import { budgetOf, cursorText, nextStep } from './labels';
 import { Look, PaintTarget, Shading, Textures } from './PaintCard';
 
 import overlay from '../shared/Overlay.module.css';
-import styles from './LevelPanel.module.css';
+import styles from './BlocksPanel.module.css';
 
-const TOOLS: Array<{ task: LevelTask; label: string; title: string; icon: React.ReactNode }> = [
+const TOOLS: Array<{ task: BlocksTask; label: string; title: string; icon: React.ReactNode }> = [
   {
     task: 'draw',
     label: 'Draw',
@@ -60,7 +60,7 @@ const TOOLS: Array<{ task: LevelTask; label: string; title: string; icon: React.
 ];
 
 /** What the tiles of a task with several modes choose. */
-const MODE_LABELS: Partial<Record<LevelTask, string>> = {
+const MODE_LABELS: Partial<Record<BlocksTask, string>> = {
   draw: 'Shape to draw',
   shape: 'Way to edit',
   copy: 'Way to copy',
@@ -105,7 +105,7 @@ const BudgetList: React.FC<{ counts: ReturnType<typeof budgetOf>['counts'] }> = 
   </div>
 );
 
-export const LevelPanel: React.FC<Props> = ({ state, perform }) => {
+export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
   const { selected, mode } = state;
   const task = taskOf(mode);
   const [host, setHost] = useState<HTMLElement | null>(null);
@@ -119,7 +119,7 @@ export const LevelPanel: React.FC<Props> = ({ state, perform }) => {
   const slow = useLasting(state.busy, SLOW_SAVE_MS);
   const { counts, worst } = budgetOf(state);
   /** The mode each task was last in, to come back to. */
-  const last = useRef<Partial<Record<LevelTask, LevelMode>>>({});
+  const last = useRef<Partial<Record<BlocksTask, BlocksMode>>>({});
   last.current[task] = mode;
   const props = { state, perform };
   const tool = TOOLS.find(t => t.task === task)!;
@@ -127,7 +127,7 @@ export const LevelPanel: React.FC<Props> = ({ state, perform }) => {
 
   const modeLabel = MODE_LABELS[task];
 
-  const section = `level:${task}`;
+  const section = `blocks:${task}`;
   const moreOpen = openSections.has(section);
   const more = (changed: boolean, children: React.ReactNode) => (
     <MoreSection

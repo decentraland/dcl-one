@@ -33,13 +33,11 @@ export type Shape = { solid: Solid; stairs?: Rise };
 /** Usually one shape; merging blocks gives one entity several, which may touch or overlap. */
 export type Block = { shapes: Shape[]; materials: Record<string, BlockMaterial> };
 
-export const LEVEL_DIR = 'assets/blocks';
+export const BLOCKS_DIR = 'assets/blocks';
 
 export const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
-const EXTRAS_KEY = 'dclLevel';
-const SOURCE_VERSION = 3;
-/** 2 had no openings in faces and no smooth faces; it reads the same otherwise. */
-const READABLE_VERSIONS = [2, SOURCE_VERSION];
+const EXTRAS_KEY = 'dclBlocks';
+const SOURCE_VERSION = 1;
 const RISES: Rise[] = ['x+', 'x-', 'z+', 'z-'];
 
 type BlockMesh = {
@@ -252,7 +250,7 @@ function readShape(shape: any, materials: Record<string, unknown>): Shape | null
 export function readBlock(bytes: Uint8Array): Block | null {
   const extras = readGlbJson(bytes)?.extras as Record<string, any> | undefined;
   const source = extras?.[EXTRAS_KEY];
-  if (!source || !READABLE_VERSIONS.includes(source.version)) return null;
+  if (source?.version !== SOURCE_VERSION) return null;
   const { shapes, materials } = source;
   if (!Array.isArray(shapes) || !shapes.length || !materials || typeof materials !== 'object') {
     return null;
@@ -268,7 +266,7 @@ async function digest(bytes: Uint8Array): Promise<string> {
 
 /** A name for a model file that only the same bytes get, so a saved file never changes. */
 export const blockPath = async (bytes: Uint8Array) =>
-  `${LEVEL_DIR}/block-${await digest(bytes)}.glb`;
+  `${BLOCKS_DIR}/block-${await digest(bytes)}.glb`;
 
 /** A texture's file name: the image's own, and a mark only the same bytes get. */
 export async function textureName(name: string, bytes: Uint8Array, format: 'png' | 'jpg') {
@@ -286,8 +284,8 @@ export async function textureName(name: string, bytes: Uint8Array, format: 'png'
 export const isBlockPath = (src: string) => /(^|\/)block-[0-9a-f]{16}\.glb$/.test(src);
 
 /** Whether the Blocks tool wrote the file: a block's model or a texture. */
-export const isLevelFile = (path: string) =>
-  path.startsWith(`${LEVEL_DIR}/`) && /-[0-9a-f]{16}\.(glb|png|jpg)$/.test(path);
+export const isBlocksFile = (path: string) =>
+  path.startsWith(`${BLOCKS_DIR}/`) && /-[0-9a-f]{16}\.(glb|png|jpg)$/.test(path);
 
 /** Edges as thin square bars: thinner than the viewports draw lines. */
 export function outlineMesh(

@@ -475,7 +475,7 @@ export interface RendererAnimation {
 }
 
 // ---------------------------------------------------------------------------
-// Tool surface: the generic viewport pieces editor tools (terrain, level editing)
+// Tool surface: the generic viewport pieces editor tools (terrain, blocks)
 // build on. Tool-agnostic by design: the renderer reports pointer rays and draws
 // what it is handed; the tool computes its own hits against its own data.
 // Everything is plain data so an out-of-process renderer can implement it.

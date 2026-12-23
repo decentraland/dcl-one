@@ -4,12 +4,12 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  clearUnusedLevelFiles,
-  deleteUnusedLevelFiles,
-  ignoreUnusedLevelFiles,
-  unusedLevelFiles,
-  withoutUnusedLevelFiles,
-} from '../src/modules/level-files';
+  clearUnusedBlocksFiles,
+  deleteUnusedBlocksFiles,
+  ignoreUnusedBlocksFiles,
+  unusedBlocksFiles,
+  withoutUnusedBlocksFiles,
+} from '../src/modules/blocks-files';
 
 const hash = (n: number) => String(n).padStart(16, '0');
 const block = (n: number) => `assets/blocks/block-${hash(n)}.glb`;
@@ -23,7 +23,7 @@ const write = (file: string, content = '') => {
 const dclignore = () => fs.readFileSync(path.join(dir, '.dclignore'), 'utf8');
 
 beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-level-files-'));
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-blocks-files-'));
   write('.dclignore', '.*\n*.md');
   write('assets/scene/main.composite', `{"src":"${block(1)}"}`);
   write('src/index.ts', `const door = '${block(2)}'`);
@@ -42,36 +42,36 @@ afterEach(() => {
 
 describe('when a scene has Blocks files', () => {
   it('should find those no composite, code, item or kept block names', () => {
-    expect(unusedLevelFiles(dir).sort()).toEqual([block(4), texture(2)]);
+    expect(unusedBlocksFiles(dir).sort()).toEqual([block(4), texture(2)]);
   });
 
   it('should list them in .dclignore, once, and leave the creator’s lines as they were', () => {
-    ignoreUnusedLevelFiles(dir);
+    ignoreUnusedBlocksFiles(dir);
     const listed = dclignore();
     expect(listed).toContain(`${block(4)}\n`);
     expect(listed).toContain(`${texture(2)}\n`);
     expect(listed).not.toContain(block(1));
 
-    ignoreUnusedLevelFiles(dir);
+    ignoreUnusedBlocksFiles(dir);
     expect(dclignore()).toBe(listed);
 
-    clearUnusedLevelFiles(dir);
+    clearUnusedBlocksFiles(dir);
     expect(dclignore()).toBe('.*\n*.md\n');
   });
 
   it('should delete the unused ones, but none written just now', () => {
     const old = new Date(Date.now() - 3_600_000);
     for (const file of [block(1), block(4)]) fs.utimesSync(path.join(dir, file), old, old);
-    deleteUnusedLevelFiles(dir);
+    deleteUnusedBlocksFiles(dir);
     const left = fs.readdirSync(path.join(dir, 'assets/blocks')).map(f => `assets/blocks/${f}`);
     expect(left).not.toContain(block(4));
     expect(left).toEqual(expect.arrayContaining([block(1), block(2), block(3), texture(2)]));
   });
 
   it('should keep lines written after the list', () => {
-    ignoreUnusedLevelFiles(dir);
+    ignoreUnusedBlocksFiles(dir);
     fs.appendFileSync(path.join(dir, '.dclignore'), 'notes\n');
-    clearUnusedLevelFiles(dir);
+    clearUnusedBlocksFiles(dir);
     expect(dclignore()).toBe('.*\n*.md\nnotes\n');
   });
 });
@@ -79,7 +79,7 @@ describe('when a scene has Blocks files', () => {
 describe('when a scene has none', () => {
   it('should leave .dclignore alone', () => {
     fs.rmSync(path.join(dir, 'assets/blocks'), { recursive: true });
-    ignoreUnusedLevelFiles(dir);
+    ignoreUnusedBlocksFiles(dir);
     expect(dclignore()).toBe('.*\n*.md');
   });
 });
@@ -91,7 +91,7 @@ describe('when a deploy collects the files of a scene', () => {
 
   it('should leave the unused ones out only while it collects', async () => {
     const collect = vi.fn(async () => ignored());
-    await expect(withoutUnusedLevelFiles(dir, collect, discard)).resolves.toBe(true);
+    await expect(withoutUnusedBlocksFiles(dir, collect, discard)).resolves.toBe(true);
     expect(collect).toHaveBeenCalledTimes(1);
     expect(discard).not.toHaveBeenCalled();
     expect(ignored()).toBe(false);
@@ -103,19 +103,23 @@ describe('when a deploy collects the files of a scene', () => {
       if (without) write('assets/scene/main.composite', `{"src":"${block(4)}"}`);
       return without ? 'first' : 'second';
     });
-    await expect(withoutUnusedLevelFiles(dir, collect, discard)).resolves.toBe('second');
+    await expect(withoutUnusedBlocksFiles(dir, collect, discard)).resolves.toBe('second');
     expect(discard).toHaveBeenCalledWith('first');
     expect(collect).toHaveBeenCalledTimes(2);
   });
 
   it('should collect once when the build writes its own output', async () => {
     const collect = vi.fn(async () => write('bin/index.js', 'built'));
-    await withoutUnusedLevelFiles(dir, collect, discard);
+    await withoutUnusedBlocksFiles(dir, collect, discard);
     expect(collect).toHaveBeenCalledTimes(1);
   });
 
   it('should restore .dclignore when the collection fails', async () => {
-    const failing = withoutUnusedLevelFiles(dir, () => Promise.reject(new Error('build')), discard);
+    const failing = withoutUnusedBlocksFiles(
+      dir,
+      () => Promise.reject(new Error('build')),
+      discard,
+    );
     await expect(failing).rejects.toThrow('build');
     expect(ignored()).toBe(false);
   });

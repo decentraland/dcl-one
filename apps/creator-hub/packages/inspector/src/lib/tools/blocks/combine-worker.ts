@@ -1,5 +1,5 @@
 /**
- * The entry of `public/level-worker.js`: it combines shapes off the page, so the page never
+ * The entry of `public/blocks-worker.js`: it combines shapes off the page, so the page never
  * carries the library that does it.
  */
 import Module from 'manifold-3d';
