@@ -162,7 +162,10 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
     if (kept) setPhase((now) => (now.kind === "address" ? { kind: "ethereum", to: kept.to } : now));
   }, [byEmail, account, token, env]);
   const pays = phase.kind === "pays";
-  const moved = useKeptScreen(keep, phase.kind !== "address" && phase.kind !== "review" && !pays);
+  // A wallet's send stays on screen for the account that made it. An email account's transfer on Ethereum doesn't: another
+  // account in the same dialog starts over, with its own records and none of this one's recipient or review, and what this
+  // one sent stays in its records, to come back to it.
+  const moved = useKeptScreen(keep, phase.kind !== "address" && phase.kind !== "review" && phase.kind !== "ethereum" && !pays);
   const attempts = useReviewAttempts(moved);
   const block = useTransferBlock(token, relayed, !relayed || pays, byEmail);
   const name = tokenName(token);

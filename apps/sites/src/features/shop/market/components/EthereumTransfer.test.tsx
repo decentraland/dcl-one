@@ -79,14 +79,18 @@ function open({ category = "ens", records = memoryRecords(), before, onSale = fa
   const wallet = fakeWallet({ chainId: chainId ?? (category === "wearable" ? 137 : 1) });
   before?.(wallet.address);
   // LAND's own registry: the Shop sends only what the signing guard knows (`isSendable`).
-  const token = nftRow({ tokenId, name: category === "ens" ? "pepin" : "Thing", category, owner: wallet.address, onSale: onSale ? { price: "1000000000000000000" } : null, ...(category === "parcel" ? { contract: landNetwork(1).land } : category === "estate" ? { contract: landNetwork(1).estate } : {}), ...(chainId ? { chainId } : {}) });
-  setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [token], total: 1 } }) }], { signer: wallet.address }).client);
-  onTestFinished(() => setShopClient(null));
-  const host: ShopWalletHost = {
-    identity: { signer: wallet.address, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
-    walletKind: "managed",
-    provider: () => wallet,
+  const shopOf = (owner: string) => {
+    const token = nftRow({ tokenId, name: category === "ens" ? "pepin" : "Thing", category, owner, onSale: onSale ? { price: "1000000000000000000" } : null, ...(category === "parcel" ? { contract: landNetwork(1).land } : category === "estate" ? { contract: landNetwork(1).estate } : {}), ...(chainId ? { chainId } : {}) });
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [token], total: 1 } }) }], { signer: owner }).client);
   };
+  shopOf(wallet.address);
+  onTestFinished(() => setShopClient(null));
+  const hostOf = (signer: ReturnType<typeof fakeWallet>): ShopWalletHost => ({
+    identity: { signer: signer.address, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
+    walletKind: "managed",
+    provider: () => signer,
+  });
+  let host = hostOf(wallet);
   const onClose = vi.fn();
   const env = { chainId: TEST_CHAIN, records } as unknown as EthereumPurchaseEnv;
   const contract = category === "ens" ? BOOK.registrar.contract : category === "parcel" ? landNetwork(1).land : category === "estate" ? landNetwork(1).estate : BOOK.collection;
@@ -101,8 +105,21 @@ function open({ category = "ens", records = memoryRecords(), before, onSale = fa
     </QueryClientProvider>
   );
   const { unmount, rerender } = render(dialog());
-  // Renders it again, as a change of the hook's state would.
-  return { wallet, onClose, contract, unmount, rerender: () => rerender(dialog()) };
+  // Renders it again, as a change of the hook's state would; `switchTo`, with another account signed in.
+  return {
+    wallet,
+    onClose,
+    contract,
+    unmount,
+    rerender: () => rerender(dialog()),
+    // The page's token read again with `other` as its owner, as the person who switched accounts would have it.
+    switchTo: (other: ReturnType<typeof fakeWallet>) => {
+      shopOf(other.address);
+      void client.invalidateQueries({ queryKey: ["token"] });
+      host = hostOf(other);
+      rerender(dialog());
+    },
+  };
 }
 /** Enters `to` and goes on from the address step. */
 async function toAddress(to = TO) {
@@ -560,6 +577,52 @@ describe("an email account's transfer on Ethereum", () => {
       const done = await screen.findByTestId("shop-transfer-done");
       expect(done).toHaveTextContent(/pepin\.dcl\.eth is on its way to 0xc3c3…c3c3/i);
       expect(within(done).getByRole("link", { name: /View transaction/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
+    });
+
+    describe("when another account signs in with the dialog open", () => {
+      const other = fakeWallet({ key: `0x${"22".repeat(32)}`, chainId: 1 });
+      const elsewhere = `0x${"e6".repeat(20)}`;
+      const keptOf = (to: string) => ({ kind: "transfer", chainId: TEST_CHAIN, contractAddress: BOOK.registrar.contract.toLowerCase(), tokenId: "66", to, item: { name: "pepin.dcl.eth", kind: "NAME" } }) as const;
+      const sentTo = (to: string, hash: string) => ({ purchase: purchaseKey(keptOf(to), TEST_CHAIN), step: "buy" as const, attempt: hash.slice(2, 6), hash: hash as `0x${string}`, nonce: 4, maxFee: "1", sentAt: Date.now() });
+
+      it("should start over at the address, with nothing of the first one's recipient, before anything was sent", async () => {
+        const dialog = open();
+        await toAddress();
+        expect(await screen.findByTestId("shop-transfer-confirm")).toHaveTextContent(/0xc3c3/i);
+        dialog.switchTo(other);
+        expect(((await screen.findByPlaceholderText("0x...", {}, { timeout: 2000 })) as HTMLInputElement).value).toBe("");
+        expect(screen.queryByTestId("shop-transfer-confirm")).toBeNull();
+        expect(screen.queryByText(/0xc3c3/i)).toBeNull();
+      });
+
+      it("should resume the other account's own transfer, not the first one's", async () => {
+        const records = memoryRecords();
+        const dialog = open({ records });
+        await toAddress();
+        await waitFor(() => expect(lastPurchase()).toMatchObject({ to: TO }));
+        records.write(other.address, [sentTo(elsewhere, `0x${"bb".repeat(32)}`)]);
+        dialog.switchTo(other);
+        await waitFor(() => expect(lastPurchase()).toMatchObject({ to: elsewhere }), { timeout: 2000 });
+        expect(screen.queryByText(/0xc3c3/i)).toBeNull();
+      });
+
+      it("should keep the first account's transfer on its way to itself: not shown to the other, back once it is", async () => {
+        const records = memoryRecords();
+        const sending = { review: null, send: { kind: "sending", steps: [{ step: "transfer", state: "sent" }] }, txUrl: "https://etherscan.io/tx/0xab", mustStayOpen: true } as const;
+        show(sending);
+        const dialog = open({ records, before: (account) => records.write(account, [sentTo(TO, `0x${"ab".repeat(32)}`)]) });
+        expect(await screen.findByRole("dialog", { name: "Transfer in progress" })).toBeInTheDocument();
+        // The other account has nothing of this NAME: its screen is its own address step.
+        show({ review: null, funds: "checking" });
+        dialog.switchTo(other);
+        expect(((await screen.findByPlaceholderText("0x...", {}, { timeout: 2000 })) as HTMLInputElement).value).toBe("");
+        expect(screen.queryByRole("dialog", { name: "Transfer in progress" })).toBeNull();
+        // Back to the first account: its transfer is still on its way.
+        show(sending);
+        dialog.switchTo(dialog.wallet);
+        expect(await screen.findByRole("dialog", { name: "Transfer in progress" }, { timeout: 2000 })).toBeInTheDocument();
+        expect(lastPurchase()).toMatchObject({ to: TO });
+      });
     });
 
     it("should keep what was sent on screen when the switch goes off while it goes", async () => {
