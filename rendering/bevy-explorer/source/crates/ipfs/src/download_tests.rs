@@ -79,6 +79,7 @@ fn asset(
         server.url(path),
         None,
         owner.map(str::to_owned),
+        false,
     ))
 }
 
@@ -89,6 +90,7 @@ fn shared(io: &Arc<IpfsIo>, server: &Server, path: &str, owner: &str) -> SharedR
         path.into(),
         server.url(path),
         Some(owner.to_owned()),
+        false,
     );
     if let Some(task) = task {
         IoTaskPool::get().spawn_compat(task).detach();
@@ -470,7 +472,7 @@ async fn a_stale_upgrade_cannot_revive_a_download_after_its_last_reader_left() {
         let mut old_result = old.result();
         drop(old);
         let (new, task) = io.share_download(CacheKey::Url("same".into()), 2, "same".into(),
-            server.url("same"), Some("next-scene".into()));
+            server.url("same"), Some("next-scene".into()), false);
         IoTaskPool::get().spawn_compat(task.expect("a generation with zero readers is terminal")).detach();
         assert!(!Arc::ptr_eq(&new.download, &stale));
         // A stale lookup can still hold the task handle when the last real reader goes.
@@ -559,6 +561,7 @@ async fn shared_downloads_keep_arrival_order_when_workers_poll_in_reverse() {
                 name.into(),
                 server.url(name),
                 Some("scene".into()),
+                false,
             )
         };
         let (_first_reader, first) = share("first");
@@ -639,7 +642,7 @@ async fn a_failed_download_says_whether_asking_again_may_pass() {
         drop(closed);
         let error = io
             .clone()
-            .download(1, "refused".into(), url, None, None)
+            .download(1, "refused".into(), url, None, None, false)
             .await
             .err()
             .expect("nothing answers");
@@ -692,7 +695,7 @@ async fn fail_shared(
     key: CacheKey,
     status: &str,
 ) -> AssetReaderError {
-    let (reader, task) = io.share_download(key, 1, path.into(), server.url(path), None);
+    let (reader, task) = io.share_download(key, 1, path.into(), server.url(path), None, false);
     IoTaskPool::get().spawn_compat(task.unwrap()).detach();
     server.reply(path, &status_only(status)).await;
     let mut result = reader.result();
@@ -1047,7 +1050,7 @@ async fn download_x(
     path: &str,
     key: CacheKey,
 ) -> Result<SharedBytes, AssetReaderError> {
-    let (reader, task) = io.share_download(key, 1, path.into(), server.url(path), None);
+    let (reader, task) = io.share_download(key, 1, path.into(), server.url(path), None, false);
     IoTaskPool::get().spawn_compat(task.unwrap()).detach();
     server.reply(path, OK).await;
     let mut result = reader.result();
@@ -1296,4 +1299,156 @@ fn a_prefix_load_keeps_its_length_in_its_asset_path() {
         IpfsPath::new_from_url("https://example.org/a.gif", "image").prefix_len(),
         None
     );
+}
+
+fn preview_ipfs() -> Arc<IpfsIo> {
+    IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+    Arc::new(IpfsIo::new(
+        true,
+        Box::new(FileAssetReader::new("assets")),
+        None,
+        Default::default(),
+        1,
+        #[cfg(feature = "ipfs_debug")]
+        tokio::sync::mpsc::unbounded_channel().0,
+    ))
+}
+
+/// The asset path of `file` under [`SCENE`]: as an image is loaded (`load_image_variant`), or
+/// as any other file is.
+fn scene_file(file: &str, image: bool) -> PathBuf {
+    let path = IpfsPath::new(IpfsType::new_content_file(
+        SCENE.to_owned(),
+        file.to_owned(),
+    ));
+    PathBuf::from(&if image {
+        path.with_keyvalue(IpfsKey::Variant, "cc-lll-s-r".to_owned())
+    } else {
+        path
+    })
+}
+
+/// A read of `path` that must fail without a request reaching `server`.
+async fn read_refused(io: &Arc<IpfsIo>, server: &Server, path: &Path) -> AssetReaderError {
+    tokio::select! {
+        read = timeout(LIMIT, io.read(path)) => match read.expect("the read did not finish") {
+            Ok(_) => panic!("{path:?} was read"),
+            Err(e) => e,
+        },
+        _ = server.0.accept() => panic!("{path:?} went to HTTP"),
+    }
+}
+
+async fn read_served(io: &Arc<IpfsIo>, server: &Server, path: &Path, route: &str) -> Vec<u8> {
+    let read = async {
+        let mut reader = io.read(path).await.unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await.unwrap();
+        bytes
+    };
+    let (bytes, ()) = timeout(LIMIT, async { tokio::join!(read, server.reply(route, OK)) })
+        .await
+        .expect("the server should receive the request");
+    bytes
+}
+
+#[tokio::test]
+async fn only_an_image_loads_from_a_url_its_entity_does_not_deploy() {
+    let server = Server::start().await;
+    let io = ipfs();
+    loopback_realm(&io, &server).await;
+
+    // a model, a sound or a font is a file the entity deploys
+    for url in [
+        server.url("probe.glb"),
+        server.url("probe.mp3"),
+        "https://unlisted.example/probe.glb".to_owned(),
+    ] {
+        let error = read_refused(&io, &server, &scene_file(&url, false)).await;
+        assert!(
+            matches!(error, AssetReaderError::NotFound(_)),
+            "{url}: {error:?}"
+        );
+    }
+    let colliders = PathBuf::from(
+        &IpfsPath::new(IpfsType::new_content_file(
+            SCENE.to_owned(),
+            server.url("probe.glb"),
+        ))
+        .with_keyvalue(IpfsKey::Part, ipfs_path::COLLIDERS_PART.to_owned()),
+    );
+    read_refused(&io, &server, &colliders).await;
+    assert_eq!(io.request_metrics.attempts.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn an_image_url_cannot_name_this_machine_or_its_network() {
+    let server = Server::start().await;
+    let io = ipfs();
+    loopback_realm(&io, &server).await;
+    let port = server.0.local_addr().unwrap().port();
+
+    for url in [
+        server.url("probe.png"),
+        format!("http://localhost:{port}/probe.png"),
+        format!("http://[::1]:{port}/probe.png"),
+        "http://192.168.1.1/probe.png".to_owned(),
+        "http://169.254.169.254/latest/probe.png".to_owned(),
+        "file:///probe.png".to_owned(),
+    ] {
+        read_refused(&io, &server, &scene_file(&url, true)).await;
+    }
+    assert_eq!(io.request_metrics.attempts.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn preview_reads_an_image_url_on_the_local_network_but_follows_no_redirect_off_it() {
+    let server = Server::start().await;
+    let io = preview_ipfs();
+    loopback_realm(&io, &server).await;
+
+    let image = scene_file(&server.url("probe.png"), true);
+    assert_eq!(read_served(&io, &server, &image, "probe.png").await, b"x");
+    // still no file of the scene's
+    read_refused(&io, &server, &scene_file(&server.url("probe.glb"), false)).await;
+
+    let moved = scene_file(&server.url("moved.png"), true);
+    let redirect = b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let read = async {
+        match io.read(&moved).await {
+            Ok(_) => panic!("the redirect was followed"),
+            Err(e) => e,
+        }
+    };
+    let (error, ()) = timeout(LIMIT, async {
+        tokio::join!(read, server.reply("moved.png", redirect))
+    })
+    .await
+    .expect("a refused redirect fails the read at once");
+    assert!(
+        format!("{error:?}").contains("non-public address"),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_url_under_the_variants_base_is_the_engines_own() {
+    let server = Server::start().await;
+    let io = ipfs();
+    loopback_realm(&io, &server).await;
+    io.set_bevy_variants_base(Some(&server.url("")), "test");
+
+    // a LOD the client names under the base, loaded under the scene's hash
+    let lod = scene_file(&server.url("LOD/lods-bevy/lods/scene_1.glb"), false);
+    let bytes = read_served(&io, &server, &lod, "LOD/lods-bevy/lods/scene_1.glb").await;
+    assert_eq!(bytes, b"x");
+
+    // the base is a prefix of whole path segments of one host
+    let port = server.0.local_addr().unwrap().port();
+    for url in [
+        format!("http://127.0.0.1:{port}0/probe.glb"),
+        format!("http://127.0.0.1:{port}@unlisted.example/probe.glb"),
+    ] {
+        read_refused(&io, &server, &scene_file(&url, false)).await;
+    }
 }

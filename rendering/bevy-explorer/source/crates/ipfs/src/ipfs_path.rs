@@ -203,6 +203,27 @@ impl IpfsType {
         }
     }
 
+    /// The url `url_target` resolves a content file to when its entity's content map does not
+    /// hold it: one the file's name gives, not the entity's content server.
+    fn unlisted_url(&self, context: &IpfsContext) -> Option<&str> {
+        let IpfsType::ContentFile {
+            content_hash,
+            file_path,
+        } = self
+        else {
+            return None;
+        };
+        let listed = context
+            .entities
+            .get(content_hash)
+            .is_some_and(|entity| entity.collection.hash(file_path).is_some());
+        (!listed
+            && !context.require_content_map
+            && !common::structs::server_mode()
+            && is_url(file_path))
+        .then_some(file_path)
+    }
+
     // true when `hash` is the content's own id, taken from data a server gave us. The other
     // hashes are digests of the url, made here.
     fn hash_names_content(&self, context: &IpfsContext) -> bool {
@@ -733,6 +754,18 @@ impl IpfsPath {
             anyhow::anyhow!(e)
         })?;
         Ok(url.to_string())
+    }
+
+    /// The url this path is fetched from when it is a content file its entity does not deploy
+    /// (`IpfsType::unlisted_url`). `IpfsIo::read` decides whether it may be fetched.
+    pub fn unlisted_url(&self, context: &IpfsContext) -> Option<&str> {
+        self.ipfs_type.unlisted_url(context)
+    }
+
+    /// An image loaded on the path of its settings ([`image_variant`]): a scene's texture, or
+    /// one a glTF references by uri ([`gltf_image_path`]), whole.
+    pub fn is_image_variant(&self) -> bool {
+        self.key_values.keys().eq([&IpfsKey::Variant])
     }
 
     pub fn hash<'a>(&'a self, context: &'a IpfsContext) -> Option<String> {

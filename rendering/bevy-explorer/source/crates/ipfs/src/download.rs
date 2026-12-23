@@ -46,6 +46,23 @@ impl FetchPolicy {
 
 const MAX_ATTEMPTS: u32 = 4;
 
+/// The redirects of the entity url client: followed, but never onto an address its first url
+/// could not name either ([`common::util::assert_public_literal`]). The client's resolver vets
+/// the names; an address literal is dialled without it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn public_only_redirect(allow_private: bool) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        // a custom policy replaces reqwest's own cap of 10 hops
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        match common::util::assert_public_literal(attempt.url().as_str(), allow_private) {
+            Ok(()) => attempt.follow(),
+            Err(e) => attempt.error(e.to_string()),
+        }
+    })
+}
+
 /// The wait before asking again after a failure that may pass a moment later: longer each time.
 fn growing_wait(attempt: u32) -> Duration {
     Duration::from_millis(500 * u64::from(attempt))
@@ -86,6 +103,8 @@ fn send_broke(error: &anyhow::Error) -> bool {
 }
 
 impl IpfsIo {
+    /// `entity_url`: `remote` is a url an entity named (`IpfsIo::read`), which only the entity
+    /// url client may fetch ([`Self::download_client`]).
     pub(super) fn share_download(
         self: &Arc<Self>,
         key: CacheKey,
@@ -93,6 +112,7 @@ impl IpfsIo {
         path: PathBuf,
         remote: String,
         scene: Option<String>,
+        entity_url: bool,
     ) -> (
         SharedReader,
         Option<impl ConditionalSendFuture<Output = ()> + 'static>,
@@ -104,7 +124,19 @@ impl IpfsIo {
         } else {
             FetchPolicy::CONTENT
         };
-        self.share_download_with(key, token, path, remote, scene, policy)
+        self.share_download_with(key, token, path, remote, scene, policy, entity_url)
+    }
+
+    /// The client that sends a download: the entity url client for a url an entity named, which
+    /// reaches public addresses only (and the local network in preview). A browser resolves and
+    /// dials by itself.
+    fn download_client(&self, entity_url: bool) -> &reqwest::Client {
+        #[cfg(not(target_arch = "wasm32"))]
+        if entity_url {
+            return &self.entity_url_client;
+        }
+        let _ = entity_url;
+        &self.client
     }
 
     /// [`Self::share_download`] under its own timeouts and attempts. Readers that join an
@@ -117,6 +149,7 @@ impl IpfsIo {
         remote: String,
         scene: Option<String>,
         policy: FetchPolicy,
+        entity_url: bool,
     ) -> (
         SharedReader,
         Option<impl ConditionalSendFuture<Output = ()> + 'static>,
@@ -158,7 +191,7 @@ impl IpfsIo {
                 biased;
                 _ = cancelled => None,
                 result = io.request_metrics.measure(io.clone().download_inner(
-                    token, path, remote.clone(), Some(key), attempts, policy,
+                    token, path, remote.clone(), Some(key), attempts, policy, entity_url,
                 )) => Some(result),
             };
             // Another reader may already have started a new generation for the same URL.
@@ -190,6 +223,7 @@ impl IpfsIo {
         remote: String,
         cache_key: Option<CacheKey>,
         scene: Option<String>,
+        entity_url: bool,
     ) -> Result<SharedBytes, AssetReaderError> {
         let (_reader, attempts) = DownloadReaders::first(
             &self.request_slots,
@@ -205,6 +239,7 @@ impl IpfsIo {
                 cache_key,
                 attempts,
                 FetchPolicy::CONTENT,
+                entity_url,
             ))
             .await
     }
@@ -455,6 +490,7 @@ impl IpfsIo {
         cache_key: Option<CacheKey>,
         attempts: DownloadAttempts,
         policy: FetchPolicy,
+        entity_url: bool,
     ) -> Result<SharedBytes, AssetReaderError> {
         let start = web_time::Instant::now();
         let ipfs_io_read_state = IpfsIoReadState {
@@ -469,7 +505,7 @@ impl IpfsIo {
         // a request slot, granted nearest scene first
         let _deferred_in_flight = DeferredDropper::new(&IPFS_IN_FLIGHT);
         let mut no_cache = false;
-        let client = &self.client;
+        let client = self.download_client(entity_url);
         let request = client.get(&remote);
         #[cfg(target_arch = "wasm32")]
         let request = if skips_browser_cache(cache_key.as_ref()) {

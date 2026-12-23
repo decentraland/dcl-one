@@ -1272,6 +1272,10 @@ pub struct IpfsIo {
     #[cfg(not(target_arch = "wasm32"))]
     allowed_file_roots: std::sync::RwLock<Vec<PathBuf>>,
     client: reqwest::Client,
+    // Sends the request for a url an entity named in place of a file it deploys (`read`): it
+    // reaches public addresses only, and the local network in preview, redirects included.
+    #[cfg(not(target_arch = "wasm32"))]
+    entity_url_client: reqwest::Client,
     // downloads under way, by url (`share_download`)
     in_flight: InFlightDownloads,
     // urls that failed, answered from memory on a repeat request (`failed_remotes`)
@@ -1318,6 +1322,11 @@ impl IpfsIo {
                 .connect_timeout(Duration::from_secs(5))
                 .use_native_tls()
                 .user_agent("DCLExplorer/0.1")
+                .build()
+                .unwrap(),
+            #[cfg(not(target_arch = "wasm32"))]
+            entity_url_client: common::scene_http::scene_client_builder(is_preview)
+                .redirect(download::public_only_redirect(is_preview))
                 .build()
                 .unwrap(),
             in_flight: Default::default(),
@@ -2313,6 +2322,19 @@ pub enum ActiveEntitiesRequest {
 pub struct ActiveEntitiesResponse(Vec<EntityDefinitionJson>);
 
 impl IpfsIo {
+    /// Whether `url`, which an entity named in place of a file it deploys, may be fetched for
+    /// `ipfs_path`. Only an image may: a texture's source can be an external url, while a
+    /// model, a sound or any other file is one the entity deploys. The url must be http(s) and
+    /// name no address of this machine or its network (the local network is open to preview);
+    /// what a host name resolves to and where it redirects are the entity url client's to vet.
+    fn entity_url_permitted(&self, ipfs_path: &IpfsPath, url: &str) -> Result<(), anyhow::Error> {
+        anyhow::ensure!(
+            ipfs_path.is_image_variant() && ipfs_path::is_http_url(url),
+            "file not found in content map: {url:?} (only an image loads from a url)"
+        );
+        common::util::assert_public_literal(url, self.is_preview)
+    }
+
     /// Read an asset: a plain path from the default reader, an ipfs path from the cache or the
     /// remote (`download`).
     pub async fn read<'a>(
@@ -2371,6 +2393,23 @@ impl IpfsIo {
                 ipfs_io_read_state.send_cached(daft_buffer.len());
                 return Ok(Box::new(VecReader::new(daft_buffer)));
             }
+
+            // a content file its entity does not deploy names a url. One under the variants base
+            // is the engine's own (a LOD); any other is the entity's
+            let entity_url = {
+                let context = self.context.read().await;
+                ipfs_path
+                    .unlisted_url(&context)
+                    .filter(|url| !self.bevy_variants.serves(url))
+                    .map(|url| self.entity_url_permitted(&ipfs_path, url))
+            };
+            let entity_url = match entity_url {
+                Some(permitted) => {
+                    ipfs_io_read_state.send_failure(permitted.map_err(wrap_err))?;
+                    true
+                }
+                None => false,
+            };
 
             // a content file (scene, wearable or emote) abgen has a verified variant of reads as
             // what that variant decodes to (a texture's DDS)
@@ -2549,7 +2588,7 @@ impl IpfsIo {
             let Some(key) = cache_key else {
                 let data = self
                     .clone()
-                    .download(token, path.to_owned(), remote, None, scene)
+                    .download(token, path.to_owned(), remote, None, scene, entity_url)
                     .await?;
                 return Ok(Box::new(AsyncCursor::new(data)));
             };
@@ -2558,7 +2597,8 @@ impl IpfsIo {
             // download of its own behind everything requested since. By url, not by hash: a
             // name the hash check can't verify is shared unchecked, and a scene names its own
             // server
-            let (download, task) = self.share_download(key, token, path.to_owned(), remote, scene);
+            let (download, task) =
+                self.share_download(key, token, path.to_owned(), remote, scene, entity_url);
             let joined = task.is_none();
             if let Some(task) = task {
                 IoTaskPool::get().spawn_compat(task).detach();
@@ -3334,7 +3374,8 @@ mod tests {
                 "first".into(),
                 format!("http://{address}/first"),
                 None,
-                None
+                None,
+                false
             )
             .await
             .is_err());
