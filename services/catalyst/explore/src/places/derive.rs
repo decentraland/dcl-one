@@ -22,13 +22,12 @@
 //! `content.content_files` (the navmap thumbnail) and `content.local_entities`.
 //! Committed world edits queue targeted refreshes. A full reconciliation runs
 //! every `PLACES_DERIVE_INTERVAL_SECS`, and sooner when an operator asks
-//! ([`super::derive_control`]). A pass prunes missing scenes by their
-//! `fetched_at` stamp and missing local worlds by the set of projected ids.
-//! Unchanged local worlds retain their last write time. Rebuild: the same
-//! pass (every derived row is recomputed from its deployment; the operator's
-//! keys in `raw` and the moderation overlay survive). A derived row never
-//! overwrites a mirrored one on an id collision: the upstream is the
-//! authority for the rows it lists.
+//! ([`super::derive_control`]). A complete walk prunes missing scenes by
+//! `fetched_at`, sparing skipped IDs, and missing local worlds by the set of
+//! projected IDs. Operator rebuilds recompute both projections and rewrite
+//! every scene. Unchanged local worlds retain their last write time. The
+//! operator's keys in `raw` and the moderation overlay survive. On an ID
+//! collision a mirrored place takes precedence over a derived one.
 //!
 //! Every derived row records the entity it was derived from in
 //! `raw.entity_id`, which tells a pass a new place, a redeployment and an
@@ -41,7 +40,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
@@ -262,12 +261,33 @@ fn serve_identities(place: &mut DerivedPlace) {
     place.creator_address = creator;
 }
 
+// Both the compact wake probe and the metadata walk must agree on
+// eligibility, including local tombstones.
+macro_rules! active_scenes {
+    ($local:literal) => {
+        concat!(
+            " FROM content.deployments d
+              LEFT JOIN content.local_entities le ON le.entity_id = d.entity_id
+              WHERE d.entity_type = 'scene' AND d.deleter_deployment IS NULL
+                AND le.tombstoned_at IS NULL
+                AND (le.entity_id IS NOT NULL OR NOT ",
+            $local,
+            ")"
+        )
+    };
+}
+
+mod changes;
+
 /// Keyset, never OFFSET: an undeployment sets deleter_deployment mid-scan and
 /// shifts every later OFFSET window back a row, so a still-served scene goes
 /// unvisited and the prune then deletes it on its stale fetched_at. `$3`
 /// false walks every active scene, true only the local ones; a tombstoned
 /// local scene (unpublished) is never derived.
-pub const SELECT_SCENES: &str = r#"
+macro_rules! scene_page {
+    ($key:literal) => {
+        concat!(
+            r#"
     SELECT
         d.id,
         d.entity_id,
@@ -282,15 +302,20 @@ pub const SELECT_SCENES: &str = r#"
           LIMIT 1) AS thumbnail_hash,
         (SELECT cf.content_hash FROM content.content_files cf
           WHERE cf.deployment = d.id AND cf.key = 'scene.json'
-          LIMIT 1) AS scene_json_hash
-    FROM content.deployments d
-    LEFT JOIN content.local_entities le ON le.entity_id = d.entity_id
-    WHERE d.entity_type = 'scene' AND d.deleter_deployment IS NULL AND d.id > $2
-      AND (le.entity_id IS NOT NULL OR NOT $3)
-      AND le.tombstoned_at IS NULL
+          LIMIT 1) AS scene_json_hash"#,
+            active_scenes!("$3"),
+            " AND ",
+            $key,
+            r#"
     ORDER BY d.id
     LIMIT $1
-"#;
+"#
+        )
+    };
+}
+
+pub const SELECT_SCENES: &str = scene_page!("d.id > $2");
+const CHANGED_SCENES: &str = scene_page!("d.id = ANY($2::integer[])");
 
 /// Every raw key an operator writes outside this rebuild has to be named in the
 /// preservation object: the pass rebuilds `raw` wholesale from the deployment,
@@ -391,13 +416,97 @@ const INHERIT_CURATION: &str = r#"
     WHERE explore.place.id = u.id
 "#;
 
-/// The derived rows a pass did not stamp: `$1` the pass start.
-const PRUNE: &str =
-    "DELETE FROM explore.place WHERE raw->>'source' = 'content' AND fetched_at < $1";
+/// Both walks and wakes can retire only content rows older than the pass.
+/// A complete walk excludes skipped IDs across all pages. A wake restricts
+/// the delete to places that have lost their last deployment.
+macro_rules! prune {
+    (unseen) => {
+        prune!("NOT EXISTS (SELECT 1 FROM unnest($2::text[]) kept(id) WHERE kept.id = p.id)")
+    };
+    ($selection:tt, returning) => {
+        concat!(
+            prune!($selection),
+            " RETURNING id, base_position, title, raw->'positions' AS positions"
+        )
+    };
+    ($selection:literal) => {
+        concat!(
+            "DELETE FROM explore.place p WHERE raw->>'source' = 'content' AND fetched_at < $1 AND ",
+            $selection
+        )
+    };
+}
 
-/// [`PRUNE`] answering the pruned places, for the overwrite notice.
-const PRUNE_RETURNING: &str = "DELETE FROM explore.place WHERE raw->>'source' = 'content' AND fetched_at < $1 \
-     RETURNING id, base_position, title, raw->'positions' AS positions";
+const PRUNE: &str = prune!(unseen);
+const PRUNE_RETURNING: &str = prune!(unseen, returning);
+const PRUNE_DEPARTED: &str = prune!("p.id = ANY($2::text[])", returning);
+
+/// The projection already needs the stored document for scene metadata.
+/// Skip only exact matches on the deployment-owned keys. Overlay fields
+/// are preserved by the upsert. An old document with extra fields gets
+/// rewritten once to strip them. Bound the keep list even on imports.
+const MAX_KEPT: usize = 65_536;
+
+#[derive(sqlx::FromRow)]
+struct StoredScene {
+    id: String,
+    raw: Value,
+    categories: Vec<String>,
+    deployed_at: Option<NaiveDateTime>,
+    consistent: bool,
+}
+
+impl StoredScene {
+    fn matches(&self, place: &DerivedPlace) -> bool {
+        if !self.consistent
+            || self.deployed_at != place.deployed_at
+            || !same_scene(&self.raw, &place.raw)
+        {
+            return false;
+        }
+        // UPSERT keeps the entire previous list if the creator named no
+        // categories. Otherwise, only editorial tags may follow that prefix.
+        let Some(tags) = place.raw["categories"].as_array() else {
+            return false;
+        };
+        if tags.is_empty() {
+            return true;
+        }
+        let Some(editorial) = self.categories.get(tags.len()..) else {
+            return false;
+        };
+        tags.iter()
+            .zip(&self.categories)
+            .all(|(tag, stored)| tag == stored)
+            && editorial.len() <= 2
+            && editorial
+                .iter()
+                .all(|tag| matches!(tag.as_str(), "poi" | "featured"))
+            && (editorial.len() < 2 || editorial[0] != editorial[1])
+    }
+}
+
+fn same_scene(previous: &Value, current: &Value) -> bool {
+    const RETAINED: [&str; 8] = [
+        "ranking",
+        "exclude_from_ranking",
+        "highlighted_image",
+        "like_score",
+        "like_rate",
+        "created_at",
+        "disabled_at",
+        "disabled_reason",
+    ];
+    let (Some(old), Some(new)) = (previous.as_object(), current.as_object()) else {
+        return false;
+    };
+    new.iter().all(|(key, value)| {
+        old.get(key) == Some(value)
+            || (key == "created_at" && old.get(key).is_some_and(|v| !v.is_null()))
+    }) && old
+        .keys()
+        .all(|key| new.contains_key(key) || RETAINED.contains(&key.as_str()))
+}
 
 /// One `explore.place_world_local` row per unblocked world this node publishes
 /// itself (no mirror source and a local scene, `worlds::core::store::deploy_scene`;
@@ -625,9 +734,7 @@ async fn refresh_queued_worlds(
     // SKIP LOCKED applies only to the queue claim. Limit each lock wait in
     // this transaction, including table, projection and later row locks.
     // A timeout rolls back the marks so the next attempt can retry them.
-    let mut tx = pool
-        .begin_with("BEGIN; SET LOCAL lock_timeout = '1s'")
-        .await?;
+    let mut tx = changes::begin(pool).await?;
     let worlds: Vec<String> = sqlx::query_scalar(
         "DELETE FROM explore.world_place_updates WHERE world_name IN (
              SELECT world_name FROM explore.world_place_updates
@@ -786,7 +893,14 @@ fn record_poi_candidate(tagged: &mut Option<Vec<String>>, id: &str) {
 }
 
 // A busy writer defers POI sync while the catalogue pass still completes.
-type FullPass = Result<(PassSummary, Result<Option<super::poi::SyncSummary>>)>;
+type Published = (PassSummary, Result<Option<super::poi::SyncSummary>>);
+type FullPass = Result<Published>;
+
+// Only a scene wake can defer publication. A full walk must complete before
+// the job acknowledges a rebuild or advances its reconciliation deadline.
+fn require_pass<T>(pass: Option<T>) -> Result<T> {
+    pass.context("full catalogue walk deferred unexpectedly")
+}
 
 fn needs_poi_repair(previous: Option<&FullPass>) -> bool {
     !matches!(previous, Some(Ok((_, Ok(Some(_))))))
@@ -812,10 +926,7 @@ fn update_repair_deadline(
     needs_repair
 }
 
-/// One full pass as the job runs it: the derive pass, then the
-/// points-of-interest list applied ([`super::poi::sync_after_derive`]), since a newly
-/// derived row carries no `poi` until then. The sync's outcome is returned
-/// beside the pass: its failure leaves the pass's result standing.
+#[cfg(test)]
 async fn run_full_pass(
     pool: &PgPool,
     scope: DeriveScope,
@@ -825,25 +936,73 @@ async fn run_full_pass(
     full_repair: bool,
     poi_writer: &tokio::sync::Mutex<()>,
 ) -> FullPass {
-    let mut tagged = (!full_repair).then(Vec::new);
-    let pass = derive_catalogue(
+    reconcile(
+        pool,
+        scope,
+        content_public_url,
+        storage,
+        notices,
+        Repair::full(full_repair),
+        poi_writer,
+    )
+    .await
+    .and_then(require_pass)
+}
+
+struct Repair<'a> {
+    poi: bool,
+    rewrite: bool,
+    index: Option<&'a mut Option<changes::Index>>,
+    delta: Option<changes::Changes>,
+    fence: Option<&'a crate::jobs::Fence>,
+}
+
+impl Repair<'_> {
+    fn full(poi: bool) -> Self {
+        Self {
+            poi,
+            rewrite: true,
+            index: None,
+            delta: None,
+            fence: None,
+        }
+    }
+}
+
+/// Publish a full walk or a scene change, then apply POI categories.
+/// The catalogue result stands if the POI writer is busy or fails.
+async fn reconcile(
+    pool: &PgPool,
+    scope: DeriveScope,
+    content_public_url: &str,
+    storage: Option<&crate::storage::Storage>,
+    notices: Option<&Notices>,
+    repair: Repair<'_>,
+    poi_writer: &tokio::sync::Mutex<()>,
+) -> Result<Option<Published>> {
+    let mut tagged = (!repair.poi).then(Vec::new);
+    let Some(pass) = derive_catalogue(
         pool,
         scope,
         content_public_url,
         storage,
         notices,
         &mut tagged,
+        repair,
     )
-    .await?;
-    let Ok(_writer) = poi_writer.try_lock() else {
-        return Ok((pass, Ok(None)));
+    .await?
+    else {
+        return Ok(None);
     };
-    Ok((
+    let Ok(_writer) = poi_writer.try_lock() else {
+        return Ok(Some((pass, Ok(None))));
+    };
+    Ok(Some((
         pass,
         super::poi::sync_after_derive(pool, tagged.as_deref())
             .await
             .map(Some),
-    ))
+    )))
 }
 
 async fn run_once_with_storage(
@@ -853,9 +1012,20 @@ async fn run_once_with_storage(
     storage: Option<&crate::storage::Storage>,
     notices: Option<&Notices>,
 ) -> Result<PassSummary> {
-    derive_catalogue(pool, scope, content_public_url, storage, notices, &mut None).await
+    derive_catalogue(
+        pool,
+        scope,
+        content_public_url,
+        storage,
+        notices,
+        &mut None,
+        Repair::full(true),
+    )
+    .await
+    .and_then(require_pass)
 }
 
+/// A deferred wake returns `Ok(None)` with no catalogue or notice writes.
 async fn derive_catalogue(
     pool: &PgPool,
     scope: DeriveScope,
@@ -863,7 +1033,10 @@ async fn derive_catalogue(
     storage: Option<&crate::storage::Storage>,
     notices: Option<&Notices>,
     tagged: &mut Option<Vec<String>>,
-) -> Result<PassSummary> {
+    mut repair: Repair<'_>,
+) -> Result<Option<PassSummary>> {
+    let mut kept = Vec::new();
+    let mut scanned = changes::Index::default();
     let started: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC', clock_timestamp())")
         .fetch_one(pool)
         .await?;
@@ -871,12 +1044,22 @@ async fn derive_catalogue(
     let mut last_id = BEFORE_FIRST_SCENE;
     let mut derived = 0usize;
     loop {
-        let rows = sqlx::query(SELECT_SCENES)
-            .bind(PAGE)
-            .bind(last_id)
-            .bind(scope == DeriveScope::Local)
-            .fetch_all(pool)
-            .await?;
+        // Bound lock waits on both wake reads, releasing the transaction
+        // before storage I/O. Full walks keep their ordinary pooled reads.
+        let mut read = if repair.delta.is_some() {
+            Some(changes::begin(pool).await?)
+        } else {
+            None
+        };
+        let query = match &repair.delta {
+            Some(delta) => sqlx::query(CHANGED_SCENES).bind(PAGE).bind(&delta.added),
+            None => sqlx::query(SELECT_SCENES).bind(PAGE).bind(last_id),
+        }
+        .bind(scope == DeriveScope::Local);
+        let rows = match &mut read {
+            Some(tx) => query.fetch_all(&mut **tx).await?,
+            None => query.fetch_all(pool).await?,
+        };
         let fetched = crate::casts::len_i64(rows.len());
         let mut candidates = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -896,6 +1079,11 @@ async fn derive_catalogue(
                 content_public_url,
                 local,
             ) {
+                if let Some(delta) = &mut repair.delta {
+                    delta.next.record(last_id, Some(&place.id));
+                } else if repair.index.is_some() {
+                    scanned.record(last_id, Some(&place.id));
+                }
                 candidates.push((
                     place,
                     row.try_get::<String, _>("entity_id")?,
@@ -903,7 +1091,13 @@ async fn derive_catalogue(
                     meta,
                     deployed_at,
                 ));
-            } else if let Some(pass) = pass.as_mut() {
+            } else {
+                // A *new* rejection on a wake still defers to the full
+                // walk before we can prune a predecessor.
+                if repair.delta.is_none() && repair.index.is_some() {
+                    scanned.record(last_id, None);
+                }
+                let Some(pass) = pass.as_mut() else { continue };
                 let entity: String = row.try_get("entity_id")?;
                 pass.scene_failed(SceneError {
                     problem: Problem::Rejected,
@@ -920,30 +1114,57 @@ async fn derive_catalogue(
             .iter()
             .map(|(place, ..)| place.id.as_str())
             .collect();
-        // The upsert preserves POI, even when the scene moves. Include previously
-        // tagged rows in removal checks, including scenes retained after I/O errors.
-        let previous: Vec<(String, Value, bool)> = sqlx::query_as(
-            "SELECT id, raw, ('poi' = ANY(categories)) IS TRUE FROM explore.place WHERE id = ANY($1) AND raw->>'source' = 'content'",
+        // UPSERT retains non-null curation keys, but a missing or null
+        // value can be filled by a durable overlay. Inherited curation
+        // can leave those holes on an otherwise unchanged deployment.
+        let previous = sqlx::query_as::<_, StoredScene>(
+            "SELECT p.id, p.raw, p.categories, p.deployed_at,
+                (p.base_position IS NOT DISTINCT FROM p.raw->>'base_position'
+                 AND p.title IS NOT DISTINCT FROM p.raw->>'title'
+                 AND p.description IS NOT DISTINCT FROM p.raw->>'description'
+                 AND p.creator_address IS NOT DISTINCT FROM p.raw->>'creator_address'
+                 AND p.origin = CASE WHEN p.raw->>'local'='true' THEN 'local' ELSE 'upstream' END
+                 AND (r.place_id IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM jsonb_each(r.overlay) AS entry
+                    WHERE p.raw->>entry.key IS NULL AND p.raw->entry.key IS DISTINCT FROM entry.value
+                 ))
+                 AND (m.disabled IS NOT TRUE OR (
+                    p.raw ? 'disabled_at' AND (m.disabled_at IS NULL OR p.raw->>'disabled_at' IS NOT NULL)
+                    AND p.raw ? 'disabled_reason' AND (m.reason IS NULL OR p.raw->>'disabled_reason' IS NOT NULL)
+                 ))) AS consistent
+             FROM explore.place p
+             LEFT JOIN explore.place_ranking r ON r.place_id = p.id
+             LEFT JOIN explore.place_moderation m ON m.place_id = p.id
+             WHERE p.id = ANY($1) AND p.raw->>'source' = 'content'",
         )
-        .bind(&ids)
-        .fetch_all(pool)
-        .await?;
-        let mut cached = HashMap::with_capacity(previous.len());
-        for (id, raw, has_poi) in previous {
-            if has_poi {
-                record_poi_candidate(tagged, &id);
+        .bind(&ids);
+        let previous = match read {
+            Some(mut tx) => {
+                let rows = previous.fetch_all(&mut *tx).await?;
+                tx.commit().await?;
+                rows
             }
-            cached.insert(id, raw);
+            None => previous.fetch_all(pool).await?,
+        };
+        let mut cached = HashMap::with_capacity(previous.len());
+        for stored in previous {
+            if stored.categories.iter().any(|category| category == "poi") {
+                record_poi_candidate(tagged, &stored.id);
+            }
+            cached.insert(stored.id.clone(), stored);
         }
         let mut page = Vec::with_capacity(candidates.len());
         let mut failed = Vec::new();
         for (mut place, entity, hash, meta, deployed_at) in candidates {
             place.raw["entity_id"] = json!(entity);
             if let (Some(storage), Some(hash)) = (storage, hash) {
-                let previous = cached.get(&place.id).filter(|raw| {
-                    raw["scene_metadata_entity"].as_str() == Some(entity.as_str())
-                        && raw["scene_metadata_hash"].as_str() == Some(hash.as_str())
-                });
+                let previous = cached
+                    .get(&place.id)
+                    .map(|stored| &stored.raw)
+                    .filter(|raw| {
+                        raw["scene_metadata_entity"].as_str() == Some(entity.as_str())
+                            && raw["scene_metadata_hash"].as_str() == Some(hash.as_str())
+                    });
                 if let Some(previous) = previous {
                     for key in ["sdk", "metadata_creator"] {
                         place.raw[key] = previous[key].clone();
@@ -990,33 +1211,102 @@ async fn derive_catalogue(
         }
         // Preserve the last usable catalogue row on transient I/O failures; pruning still
         // removes deployments absent from this pass, and failed rows remain due next pass.
-        if !failed.is_empty() {
-            sqlx::query("UPDATE explore.place SET fetched_at = timezone('UTC', clock_timestamp()) WHERE id = ANY($1) AND raw->>'source' = 'content'")
-                .bind(&failed).execute(pool).await?;
+        if let Some(delta) = repair.delta.take() {
+            // One bounded transaction for the entire change. Never run the
+            // whole-catalogue prune or acknowledge a rebuild on a wake.
+            let Some(remove) = delta.removals().filter(|_| failed.is_empty()) else {
+                tracing::debug!(
+                    failed_reads = failed.len(),
+                    "scene changes need a complete reconciliation"
+                );
+                return Ok(None);
+            };
+            let mut tx = changes::begin(pool).await?;
+            write_page(&mut tx, page, pass.as_mut()).await?;
+            let deleted: Vec<Pruned> = sqlx::query_as(PRUNE_DEPARTED)
+                .bind(started)
+                .bind(&remove)
+                .fetch_all(&mut *tx)
+                .await?;
+            let pruned = deleted.len();
+            if let Some(pass) = pass.as_mut() {
+                pass.pruned(&mut tx, deleted).await?;
+                pass.finish(&mut tx).await?;
+            }
+            if !delta.current(&mut tx).await? {
+                tx.rollback().await?;
+                tracing::debug!("active scenes changed during refresh, waiting for reconciliation");
+                return Ok(None);
+            }
+            crate::jobs::check_fence(repair.fence, &mut tx).await?;
+            commit_with_notices(pool, tx, pass.as_mut()).await?;
+            if let Some(index) = repair.index {
+                *index = Some(delta.next);
+            }
+            return Ok(Some(PassSummary {
+                derived,
+                pruned: pruned as u64,
+            }));
         }
-        upsert_page(pool, page, pass.as_mut()).await?;
+        if !repair.rewrite && kept.len() < MAX_KEPT {
+            // Last duplicate in a page wins. Never skip its write if an
+            // earlier occurrence of the same ID could change the winner.
+            let mut once = std::collections::HashSet::new();
+            let unique = page.iter().all(|place| once.insert(&place.id));
+            if unique {
+                page.retain(|place| {
+                    if kept.len() < MAX_KEPT
+                        && cached
+                            .get(&place.id)
+                            .is_some_and(|previous| previous.matches(place))
+                    {
+                        kept.push(place.id.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+        }
+        if !page.is_empty() || !failed.is_empty() {
+            let mut tx = pool.begin().await?;
+            if !failed.is_empty() {
+                sqlx::query(
+                    "UPDATE explore.place SET fetched_at = timezone('UTC', clock_timestamp())
+                    WHERE id = ANY($1) AND raw->>'source' = 'content'",
+                )
+                .bind(&failed)
+                .execute(&mut *tx)
+                .await?;
+            }
+            write_page(&mut tx, page, pass.as_mut()).await?;
+            crate::jobs::check_fence(repair.fence, &mut tx).await?;
+            commit_with_notices(pool, tx, pass.as_mut()).await?;
+        }
         if fetched < PAGE {
             break;
         }
     }
-    let mut pruned = match pass.as_mut() {
-        None => sqlx::query(PRUNE)
+    let mut tx = pool.begin().await?;
+    let mut pruned = if let Some(pass) = pass.as_mut() {
+        let rows: Vec<Pruned> = sqlx::query_as(PRUNE_RETURNING)
             .bind(started)
-            .execute(pool)
+            .bind(&kept)
+            .fetch_all(&mut *tx)
+            .await?;
+        let n = u64::try_from(rows.len()).unwrap_or(u64::MAX);
+        pass.pruned(&mut tx, rows).await?;
+        n
+    } else {
+        sqlx::query(PRUNE)
+            .bind(started)
+            .bind(&kept)
+            .execute(&mut *tx)
             .await?
-            .rows_affected(),
-        Some(pass) => {
-            let mut tx = pool.begin().await?;
-            let rows: Vec<Pruned> = sqlx::query_as(PRUNE_RETURNING)
-                .bind(started)
-                .fetch_all(&mut *tx)
-                .await?;
-            let n = u64::try_from(rows.len()).unwrap_or(u64::MAX);
-            pass.pruned(&mut tx, rows).await?;
-            commit_with_notices(pool, tx, Some(pass)).await?;
-            n
-        }
+            .rows_affected()
     };
+    crate::jobs::check_fence(repair.fence, &mut tx).await?;
+    commit_with_notices(pool, tx, pass.as_mut()).await?;
     let mut tx = pool.begin().await?;
     lock_world_projection(&mut tx).await?;
     let projected = upsert_local_worlds(&mut tx, content_public_url, None, pass.as_mut()).await?;
@@ -1033,8 +1323,12 @@ async fn derive_catalogue(
     if let Some(pass) = pass.as_mut() {
         pass.finish(&mut tx).await?;
     }
+    crate::jobs::check_fence(repair.fence, &mut tx).await?;
     commit_with_notices(pool, tx, pass.as_mut()).await?;
-    Ok(PassSummary { derived, pruned })
+    if let Some(index) = repair.index {
+        *index = scanned.valid().then_some(scanned);
+    }
+    Ok(Some(PassSummary { derived, pruned }))
 }
 
 fn positions_of(p: &DerivedPlace) -> Vec<String> {
@@ -1049,12 +1343,27 @@ fn positions_of(p: &DerivedPlace) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// One transaction per page: a multi-row upsert, one overlap query for the fresh rows,
-/// and one batched curation update. Later duplicates of an id win, as they did row by row.
+#[cfg(test)]
 pub(super) async fn upsert_page(
     pool: &PgPool,
     page: Vec<DerivedPlace>,
     mut pass: Option<&mut PassNotices<'_>>,
+) -> Result<()> {
+    if page.is_empty() {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    write_page(&mut tx, page, pass.as_deref_mut()).await?;
+    commit_with_notices(pool, tx, pass).await?;
+    Ok(())
+}
+
+/// A multi-row upsert, one overlap query for the fresh rows and a batched
+/// curation update. The last occurrence of a duplicate ID wins.
+async fn write_page(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    page: Vec<DerivedPlace>,
+    pass: Option<&mut PassNotices<'_>>,
 ) -> Result<()> {
     let mut slot_of: HashMap<&str, usize> = HashMap::new();
     let mut order: Vec<usize> = Vec::with_capacity(page.len());
@@ -1071,7 +1380,6 @@ pub(super) async fn upsert_page(
     if rows.is_empty() {
         return Ok(());
     }
-    let mut tx = pool.begin().await?;
     let written: HashMap<String, (bool, Option<String>)> = sqlx::query(UPSERT)
         .bind(rows.iter().map(|p| p.id.clone()).collect::<Vec<_>>())
         .bind(
@@ -1102,7 +1410,7 @@ pub(super) async fn upsert_page(
                 .map(|p| if p.local { "local" } else { "upstream" })
                 .collect::<Vec<_>>(),
         )
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?
         .into_iter()
         .map(|r| {
@@ -1116,7 +1424,7 @@ pub(super) async fn upsert_page(
             )
         })
         .collect();
-    if let Some(pass) = pass.as_deref_mut() {
+    if let Some(pass) = pass {
         let changes = rows
             .iter()
             .filter_map(|p| {
@@ -1135,7 +1443,7 @@ pub(super) async fn upsert_page(
                 })
             })
             .collect();
-        pass.changes(&mut tx, changes).await?;
+        pass.changes(tx, changes).await?;
     }
     let inserted: HashMap<&str, bool> = written
         .iter()
@@ -1148,7 +1456,6 @@ pub(super) async fn upsert_page(
         .filter(|(_, positions)| !positions.is_empty())
         .collect();
     if fresh.is_empty() {
-        commit_with_notices(pool, tx, pass).await?;
         return Ok(());
     }
     let mut candidates: HashMap<String, Vec<(String, CurationCandidate)>> = HashMap::new();
@@ -1160,7 +1467,7 @@ pub(super) async fn upsert_page(
                 .map(|(_, positions)| Value::from(positions.clone()))
                 .collect::<Vec<Value>>(),
         )
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?;
     for r in found {
         let fresh_id: String = r.try_get("fresh_id").unwrap_or_default();
@@ -1224,10 +1531,9 @@ pub(super) async fn upsert_page(
                     .map(|(_, c)| c.exclude_from_ranking)
                     .collect::<Vec<_>>(),
             )
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
     }
-    commit_with_notices(pool, tx, pass).await?;
     Ok(())
 }
 
@@ -1359,6 +1665,42 @@ impl PollSchedule {
     }
 }
 
+// A committed scene update stands even when the separate POI pass fails.
+fn poi_progress(
+    ctx: &crate::jobs::JobContext,
+    result: Result<Option<super::poi::SyncSummary>>,
+) -> String {
+    match result {
+        Ok(Some(poi)) => format!(
+            ", poi category {} added, {} removed",
+            poi.added, poi.removed
+        ),
+        Ok(None) => ", poi sync deferred until the writer is available".to_owned(),
+        Err(error) => {
+            tracing::warn!(%error, "poi category sync after the place derive failed");
+            ctx.error(format!("poi category sync: {error}"));
+            ", poi sync failed".to_owned()
+        }
+    }
+}
+
+// A normal deferral leaves the POI schedule alone. Keep a pending repair
+// even when a subsequent wake succeeds. A database error can leave the
+// commit outcome uncertain, so retain the conservative repair on failure.
+fn finish_wake(
+    wakes: &mut changes::Wakes,
+    next: &tokio::sync::watch::Sender<Instant>,
+    full_poi_repair: &mut bool,
+    change: Result<Option<Published>>,
+) -> Result<Option<Published>> {
+    let Some(change) = change.transpose() else {
+        wakes.index = None;
+        return Ok(None);
+    };
+    *full_poi_repair |= update_repair_deadline(next, false, 0, &change);
+    change.map(Some)
+}
+
 /// Registers the periodic derive job (`places-derive`).
 pub fn spawn_job(
     jobs: &Jobs,
@@ -1374,7 +1716,9 @@ pub fn spawn_job(
         .periodic_cfg(PeriodicCfg::every(interval).with_error_backoff(Duration::from_secs(3600)));
     jobs.register_nested_lease(JOB_NAME, super::poi::JOB_NAME);
     let leases = jobs.leases().cloned();
+    let scenes = jobs.lazy_signal(crate::shared::notifications::wake::SCENE);
     jobs.spawn_leased(JOB_NAME, move |ctx| {
+        let scenes = scenes.clone();
         let leases = leases.clone();
         let (pool, url, storage, notices) = (
             pool.clone(),
@@ -1405,6 +1749,8 @@ pub fn spawn_job(
                 let mut polls = PollSchedule::new();
                 let mut requests = derive_control::Requests::new(full_pass.interval);
                 let mut failures: u32 = 0;
+                let mut wakes = changes::Wakes::default();
+                let mut first_walk = true;
                 let mut full_poi_repair = needs_poi_repair(None);
                 loop {
                     tokio::select! {
@@ -1412,21 +1758,22 @@ pub fn spawn_job(
                         _ = ctx.cancel.cancelled() => return Ok(()),
                         _ = &mut next_full => {
                             let requested = requests.begin(&pool).await;
-                            let result = run_full_pass(&pool, scope, &url, storage.as_deref(), notices.as_ref(), full_poi_repair, &poi_writer).await;
+                            wakes.index = None;
+                            let repair = Repair {
+                                poi: full_poi_repair,
+                                rewrite: requested.is_some() || first_walk,
+                                index: Some(&mut wakes.index),
+                                delta: None,
+                                fence: ctx.fence(),
+                            };
+                            let result = reconcile(&pool, scope, &url, storage.as_deref(), notices.as_ref(), repair, &poi_writer).await.and_then(require_pass);
                             full_poi_repair = update_repair_deadline(&next_repair, full_poi_repair, failures, &result);
                             let wait = match result {
                                 Ok((out, poi)) => {
                                     failures = 0;
                                     requests.finish(&pool, &ctx, requested).await;
-                                    let poi = match poi {
-                                        Ok(Some(poi)) => format!(", poi category {} added, {} removed", poi.added, poi.removed),
-                                        Ok(None) => ", poi sync deferred until the writer is available".to_owned(),
-                                        Err(error) => {
-                                            tracing::warn!(%error, "poi category sync after the place derive failed");
-                                            ctx.error(format!("poi category sync: {error}"));
-                                            String::new()
-                                        }
-                                    };
+                                    first_walk = false;
+                                    let poi = poi_progress(&ctx, poi);
                                     ctx.progress(format!("{} places derived, {} pruned{poi}", out.derived, out.pruned));
                                     full_pass.interval
                                 }
@@ -1450,6 +1797,34 @@ pub fn spawn_job(
                             };
                             ctx.pass_done();
                             next_full.as_mut().reset(tokio::time::Instant::now() + wait);
+                        }
+                        previous = wakes.wait(&scenes) => {
+                            // A hint never moves the scheduled walk or completes a rebuild.
+                            let probe = previous.changes(&pool, scope).await;
+                            let result: Result<_> = async {
+                                let Some(delta) = probe? else { return Ok(None) };
+                                let repair = Repair {
+                                    poi: false,
+                                    rewrite: false,
+                                    index: Some(&mut wakes.index),
+                                    delta: Some(delta),
+                                    fence: ctx.fence(),
+                                };
+                                let change = reconcile(&pool, scope, &url, storage.as_deref(), notices.as_ref(), repair, &poi_writer).await;
+                                finish_wake(&mut wakes, &next_repair, &mut full_poi_repair, change)
+                            }.await;
+                            wakes.probed(result.is_ok());
+                            match result {
+                                Ok(Some((out, poi))) => {
+                                    let poi = poi_progress(&ctx, poi);
+                                    ctx.progress(format!("{} changed scenes derived, {} pruned{poi}", out.derived, out.pruned));
+                                }
+                                Ok(None) => {}
+                                Err(error) => {
+                                    tracing::warn!(%error, "scene update deferred to reconciliation");
+                                    ctx.error(format!("scene update deferred to reconciliation: {error}"));
+                                }
+                            }
                         }
                         _ = tokio::time::sleep_until(polls.next_update.min(polls.next_request)) => {
                             let result = polls.poll(&pool, &url, notices.as_ref()).await;
@@ -2912,6 +3287,18 @@ mod tests {
         deleter: Option<i32>,
     ) -> i32 {
         let meta = json!({ "v": { "scene": { "base": base, "parcels": parcels }, "display": { "title": format!("scene {entity_id}") } } });
+        if deleter.is_none() {
+            sqlx::query(
+                "INSERT INTO content.active_pointers (pointer, entity_id, entity_type)
+                 SELECT unnest($1::text[]), $2, 'scene'
+                 ON CONFLICT (pointer) DO UPDATE SET entity_id = EXCLUDED.entity_id",
+            )
+            .bind(parcels.iter().map(|p| p.to_string()).collect::<Vec<_>>())
+            .bind(entity_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
         sqlx::query_scalar(
             "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata,
                  entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment)
@@ -2925,6 +3312,690 @@ mod tests {
         .fetch_one(pool)
         .await
         .unwrap()
+    }
+
+    /// A scene that replaces every deployment on its parcels, an unpublished
+    /// one included, like the deploy function.
+    async fn overwrite(pool: &PgPool, entity_id: &str, base: &str, parcels: &[&str]) -> i32 {
+        let id = scene(pool, entity_id, base, parcels, None).await;
+        sqlx::query(
+            "WITH replaced AS (
+                UPDATE content.deployments old SET deleter_deployment = new.id
+                FROM content.deployments new
+                WHERE new.id = $1 AND old.id <> new.id AND old.deleter_deployment IS NULL
+                  AND old.entity_pointers && new.entity_pointers
+                RETURNING old.entity_id)
+             DELETE FROM content.active_pointers WHERE entity_id IN (SELECT entity_id FROM replaced)",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        id
+    }
+
+    async fn unpublish(pool: &PgPool, entity_id: &str) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO content.local_entities (entity_id, signer, tombstoned_at)
+             VALUES ('{entity_id}', '0xabc', timezone('UTC', now()))
+             ON CONFLICT (entity_id) DO UPDATE SET tombstoned_at = EXCLUDED.tombstoned_at;
+             DELETE FROM content.active_pointers WHERE entity_id = '{entity_id}'"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn removals(pool: &PgPool) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM explore.place_removal_pending")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn walk(
+        pool: &PgPool,
+        index: &mut Option<changes::Index>,
+        delta: Option<changes::Changes>,
+        rewrite: bool,
+    ) -> Result<PassSummary> {
+        derive_catalogue(
+            pool,
+            DeriveScope::All,
+            "/content",
+            None,
+            None,
+            &mut None,
+            Repair {
+                rewrite,
+                poi: true,
+                index: Some(index),
+                delta,
+                fence: None,
+            },
+        )
+        .await
+        .and_then(require_pass)
+    }
+
+    async fn delta(pool: &PgPool, index: &Option<changes::Index>) -> changes::Changes {
+        index
+            .as_ref()
+            .unwrap()
+            .changes(pool, DeriveScope::All)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn assert_deferred_wake(
+        pool: &PgPool,
+        delta: changes::Changes,
+        storage: Option<&crate::storage::Storage>,
+    ) {
+        let mut wakes = changes::Wakes::default();
+        wakes.index = Some(changes::Index::default());
+        let cfg = notices();
+        let change = reconcile(
+            pool,
+            DeriveScope::All,
+            "/content",
+            storage,
+            Some(&cfg),
+            Repair {
+                poi: false,
+                rewrite: false,
+                index: Some(&mut wakes.index),
+                delta: Some(delta),
+                fence: None,
+            },
+            &tokio::sync::Mutex::new(()),
+        )
+        .await;
+        let (next, updates) = tokio::sync::watch::channel(Instant::now());
+        let mut repair = false;
+        let outcome = finish_wake(&mut wakes, &next, &mut repair, change).unwrap();
+        assert!(outcome.is_none());
+        assert!(wakes.index.is_none());
+        assert!(!repair);
+        assert!(!updates.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn scene_wake_lock_timeouts_surface_as_database_errors_before_publication() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let mut index = Some(changes::Index::default());
+        scene(&pool, "blocked", "1,1", &["1,1"], None).await;
+        for lock in [
+            "LOCK TABLE content.content_files IN ACCESS EXCLUSIVE MODE",
+            // Readers can proceed. The first upsert must time out.
+            "LOCK TABLE explore.place IN SHARE MODE",
+        ] {
+            let changes = delta(&pool, &index).await;
+            let mut held = pool.begin().await.unwrap();
+            sqlx::query(lock).execute(&mut *held).await.unwrap();
+            let error = tokio::time::timeout(
+                Duration::from_secs(8),
+                walk(&pool, &mut index, Some(changes), false),
+            )
+            .await
+            .expect("the wake must stop waiting for the lock")
+            .unwrap_err();
+            assert_eq!(
+                error
+                    .downcast_ref::<sqlx::Error>()
+                    .unwrap()
+                    .as_database_error()
+                    .unwrap()
+                    .code()
+                    .as_deref(),
+                Some("55P03")
+            );
+            held.rollback().await.unwrap();
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM explore.place")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap(),
+                0
+            );
+        }
+        let changes = delta(&pool, &index).await;
+        let summary = walk(&pool, &mut index, Some(changes), false).await.unwrap();
+        assert_eq!(summary.derived, 1);
+    }
+
+    #[test]
+    fn stored_categories_match_only_the_creator_prefix_and_unique_editorial_suffix() {
+        let mut scene = derive("0xabc", &[], None, &wrapped(), None, "/content", false).unwrap();
+        scene.raw["categories"] = json!(["art", "music"]);
+        let mut stored = StoredScene {
+            id: scene.id.clone(),
+            raw: scene.raw.clone(),
+            categories: vec![],
+            deployed_at: None,
+            consistent: true,
+        };
+        for (categories, matches) in [
+            ("art music", true),
+            ("art music poi featured", true),
+            ("art music featured poi", true),
+            ("art music poi poi", false),
+            ("art music other", false),
+            ("music art", false),
+            ("art", false),
+        ] {
+            stored.categories = categories.split_whitespace().map(String::from).collect();
+            assert_eq!(stored.matches(&scene), matches, "{categories}");
+        }
+        scene.raw["categories"] = json!([]);
+        stored.raw = scene.raw.clone();
+        assert!(stored.matches(&scene));
+    }
+
+    #[tokio::test]
+    async fn a_skipping_walk_repairs_missing_curation_once_and_preserves_non_null_values() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        scene(&pool, "curated", "1,1", &["1,1"], None).await;
+        let mut index = None;
+        walk(&pool, &mut index, None, true).await.unwrap();
+        // A predecessor can supply a null rank or image during inheritance.
+        sqlx::query(
+            r#"UPDATE explore.place SET disabled = true,
+            raw = raw || '{"ranking":null,"highlighted_image":null,"exclude_from_ranking":true}'"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(r#"INSERT INTO explore.place_ranking(place_id, overlay, set_by)
+            SELECT id, '{"ranking":4,"highlighted_image":"banner","exclude_from_ranking":false}', 'operator'
+            FROM explore.place"#).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO explore.place_moderation(place_id, disabled, disabled_at, reason, set_by)
+            SELECT id, true, '2026-01-01', 'hidden', 'operator' FROM explore.place",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        walk(&pool, &mut index, None, false).await.unwrap();
+        let (raw, version): (Value, String) =
+            sqlx::query_as("SELECT raw, ctid::text FROM explore.place")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(raw["ranking"], 4);
+        assert_eq!(raw["highlighted_image"], "banner");
+        assert_eq!(raw["exclude_from_ranking"], true);
+        assert_eq!(raw["disabled_at"], "2026-01-01T00:00:00.000Z");
+        assert_eq!(raw["disabled_reason"], "hidden");
+        let status = crate::catalogue_counts(&pool)
+            .await
+            .unwrap()
+            .places_fetched_at;
+        assert!(status.is_some());
+        walk(&pool, &mut index, None, false).await.unwrap();
+        assert_eq!(
+            crate::catalogue_counts(&pool)
+                .await
+                .unwrap()
+                .places_fetched_at,
+            status
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT ctid::text FROM explore.place")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            version
+        );
+    }
+
+    #[tokio::test]
+    async fn a_local_wake_uses_scene_storage_and_fences_rows_notices_and_full_prunes() {
+        let Some(pool) = crate::db::scratch::isolated_pool(5).await else {
+            return;
+        };
+        let leases = Arc::new(crate::jobs::Leases::new(pool.clone(), Default::default()));
+        let lease = leases.try_acquire(JOB_NAME).await.unwrap().unwrap();
+        let root = std::env::temp_dir().join(format!("scene-wake-{}", uuid::Uuid::new_v4()));
+        let storage = crate::storage::Storage::from_config(&root).await.unwrap();
+        let bytes = bytes::Bytes::from_static(br#"{"runtimeVersion":"7"}"#);
+        let hash = crate::auth::hash_bytes(&bytes);
+        storage.store(&hash, bytes).await.unwrap();
+        let mut index = Some(changes::Index::default());
+        let scope = DeriveScope::Local;
+        let cfg = notices();
+        scene(&pool, "remote", "2,2", &["2,2"], None).await;
+        let local = scene(&pool, "local", "1,1", &["1,1"], None).await;
+        sqlx::query(
+            "INSERT INTO content.local_entities(entity_id, signer) VALUES ('local','0xabc')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO content.content_files(deployment, content_hash, key) VALUES ($1, $2, 'scene.json')")
+            .bind(local).bind(&hash).execute(&pool).await.unwrap();
+        let delta = index
+            .as_ref()
+            .unwrap()
+            .changes(&pool, scope)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delta.added, [local]);
+        let writer = tokio::sync::Mutex::new(());
+        let busy = writer.lock().await;
+        let result = reconcile(
+            &pool,
+            scope,
+            "/content",
+            Some(&storage),
+            Some(&cfg),
+            Repair {
+                poi: false,
+                rewrite: false,
+                index: Some(&mut index),
+                delta: Some(delta),
+                fence: Some(lease.fence()),
+            },
+            &writer,
+        )
+        .await;
+        drop(busy);
+        assert!(matches!(result, Ok(Some((_, Ok(None))))));
+        let id = super::super::parcel_place_id("1,1");
+        assert_eq!(queued(&pool).await, [("new".into(), id)]);
+        let row = || {
+            sqlx::query_as::<_, (String, String, String)>(
+                "SELECT origin, raw->>'sdk', ctid::text FROM explore.place",
+            )
+            .fetch_one(&pool)
+        };
+        let (origin, sdk, version) = row().await.unwrap();
+        assert_eq!((origin.as_str(), sdk.as_str()), ("local", "7"));
+        reconcile(
+            &pool,
+            scope,
+            "/content",
+            Some(&storage),
+            Some(&cfg),
+            Repair {
+                poi: true,
+                rewrite: false,
+                index: Some(&mut index),
+                delta: None,
+                fence: Some(lease.fence()),
+            },
+            &writer,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .1
+        .unwrap();
+        assert_eq!(row().await.unwrap().2, version);
+
+        sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE name = $1")
+            .bind(JOB_NAME)
+            .execute(&pool)
+            .await
+            .unwrap();
+        supersede(&pool, local, None).await;
+        let next = scene(&pool, "next", "3,3", &["3,3"], None).await;
+        sqlx::query(
+            "INSERT INTO content.local_entities(entity_id, signer) VALUES ('next','0xabc')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let delta = index
+            .as_ref()
+            .unwrap()
+            .changes(&pool, scope)
+            .await
+            .unwrap()
+            .unwrap();
+        for (delta, retire) in [(Some(delta), false), (None, true), (None, false)] {
+            let error = derive_catalogue(
+                &pool,
+                scope,
+                "/content",
+                Some(&storage),
+                Some(&cfg),
+                &mut None,
+                Repair {
+                    poi: false,
+                    rewrite: false,
+                    index: Some(&mut index),
+                    delta,
+                    fence: Some(lease.fence()),
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(error.is::<crate::jobs::FenceError>(), "{error}");
+            assert_eq!(queued(&pool).await.len(), 1);
+            assert_eq!(row().await.unwrap().2, version);
+            // On the final walk there is no page write before the prune.
+            if retire {
+                supersede(&pool, next, None).await;
+            }
+        }
+        lease.release().await;
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_scene_wake_commits_before_a_poi_error_and_reports_it_without_a_full_walk() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let jobs = Jobs::new()
+            .with_wake_pool(pool.clone())
+            .with_first_pass_now(true);
+        // Finish the listener's initial catch-up before subscribing the job.
+        let ready = jobs.lazy_signal("test-places-ready");
+        tokio::time::timeout(Duration::from_secs(10), ready.notified())
+            .await
+            .unwrap();
+        spawn_job(
+            &jobs,
+            pool.clone(),
+            DeriveScope::All,
+            Duration::from_secs(3600),
+            "/content".into(),
+            None,
+            None,
+        );
+        let report = || {
+            jobs.report()
+                .into_iter()
+                .find(|job| job.name == JOB_NAME)
+                .unwrap()
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while report().passes == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(report().last_error.is_none());
+            sqlx::query("ALTER TABLE explore_api.lists_local RENAME TO unavailable_lists")
+                .execute(&pool)
+                .await
+                .unwrap();
+            scene(&pool, "hint", "3,3", &["3,3"], None).await;
+            crate::jobs::notify(&pool, crate::shared::notifications::wake::SCENE).await;
+            while report().last_error.is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let outcome = report();
+        assert_eq!(outcome.passes, 1);
+        assert!(
+            outcome
+                .last_error
+                .unwrap()
+                .starts_with("poi category sync:")
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT raw->>'entity_id' FROM explore.place")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "hint"
+        );
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn scene_changes_keep_unrelated_rows_and_recheck_the_source() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        // Existing invalid metadata must not suppress future updates.
+        let rejected = scene(&pool, "rejected", "0,0", &["0,0"], None).await;
+        sqlx::query("UPDATE content.deployments SET entity_metadata='{}' WHERE id=$1")
+            .bind(rejected)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let original = scene(&pool, "first", "1,1", &["1,1"], None).await;
+        scene(&pool, "untouched", "2,2", &["2,2"], None).await;
+        let mut index = None;
+        walk(&pool, &mut index, None, true).await.unwrap();
+        let kept = || {
+            sqlx::query_scalar::<_, String>(
+                "SELECT ctid::text FROM explore.place WHERE base_position='2,2'",
+            )
+            .fetch_one(&pool)
+        };
+        let stamp = kept().await.unwrap();
+        let count =
+            || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM explore.place").fetch_one(&pool);
+        assert!(
+            index
+                .as_ref()
+                .unwrap()
+                .changes(&pool, DeriveScope::All)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let next = scene(&pool, "replacement", "1,1", &["1,1"], None).await;
+        sqlx::query("UPDATE content.deployments SET deleter_deployment=$1 WHERE id=$2")
+            .bind(next)
+            .bind(original)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let changes = delta(&pool, &index).await;
+        assert_eq!(changes.added, [next]);
+        let out = walk(&pool, &mut index, Some(changes), false).await.unwrap();
+        assert_eq!((out.derived, out.pruned), (1, 0));
+        assert_eq!(count().await.unwrap(), 2);
+        assert_eq!(kept().await.unwrap(), stamp);
+        // A removal alone: the scene that took the base never derives.
+        let taken = scene(&pool, "taken", "4,4", &["4,4", "1,1"], None).await;
+        sqlx::query("UPDATE content.deployments SET deleter_deployment=$1 WHERE id=ANY($2)")
+            .bind(taken)
+            .bind([next, taken])
+            .execute(&pool)
+            .await
+            .unwrap();
+        let changes = delta(&pool, &index).await;
+        scene(&pool, "race", "3,3", &["3,3", "1,1"], None).await;
+        assert_deferred_wake(&pool, changes, None).await;
+        assert!(queued(&pool).await.is_empty());
+        assert_eq!(count().await.unwrap(), 2);
+        let changes = delta(&pool, &index).await;
+        let out = walk(&pool, &mut index, Some(changes), false).await.unwrap();
+        assert_eq!((out.derived, out.pruned), (1, 1));
+        assert_eq!(count().await.unwrap(), 2);
+        let published: Vec<String> =
+            sqlx::query_scalar("SELECT raw->>'entity_id' FROM explore.place ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert!(published.contains(&"race".to_string()));
+        assert_eq!(kept().await.unwrap(), stamp);
+        walk(&pool, &mut index, None, true).await.unwrap();
+        assert_ne!(kept().await.unwrap(), stamp);
+        let rebuilt: Vec<String> =
+            sqlx::query_scalar("SELECT raw->>'entity_id' FROM explore.place ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rebuilt, published);
+    }
+
+    /// Removing the place would queue the cleanup that ends the scene's
+    /// admins and bans before a quick redeploy.
+    #[tokio::test]
+    async fn a_wake_leaves_an_unpublished_scene_to_the_walk() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        scene(&pool, "gone", "1,1", &["1,1"], None).await;
+        scene(&pool, "kept", "2,2", &["2,2"], None).await;
+        let mut index = None;
+        walk(&pool, &mut index, None, false).await.unwrap();
+        unpublish(&pool, "gone").await;
+        let probe = index.as_ref().unwrap().changes(&pool, DeriveScope::All);
+        assert!(probe.await.unwrap().is_none());
+        // Another scene published in the same wake does not remove it either.
+        let added = scene(&pool, "added", "3,3", &["3,3"], None).await;
+        let changes = delta(&pool, &index).await;
+        assert_eq!(changes.added, [added]);
+        let out = walk(&pool, &mut index, Some(changes), false).await.unwrap();
+        assert_eq!((out.derived, out.pruned), (1, 0));
+        assert_eq!(removals(&pool).await, 0);
+        let out = walk(&pool, &mut index, None, false).await.unwrap();
+        assert_eq!(out.pruned, 1);
+        assert_eq!(removals(&pool).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_wake_removes_an_unpublished_place_once_its_base_is_taken() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        scene(&pool, "gone", "1,1", &["1,1"], None).await;
+        let mut index = None;
+        walk(&pool, &mut index, None, false).await.unwrap();
+        unpublish(&pool, "gone").await;
+        scene(&pool, "unrelated", "3,3", &["3,3"], None).await;
+        let changes = delta(&pool, &index).await;
+        walk(&pool, &mut index, Some(changes), false).await.unwrap();
+        // The index still knows the place after an unrelated wake.
+        overwrite(&pool, "taker", "1,2", &["1,2", "1,1"]).await;
+        let changes = delta(&pool, &index).await;
+        let out = walk(&pool, &mut index, Some(changes), false).await.unwrap();
+        assert_eq!((out.derived, out.pruned), (1, 1));
+        assert_eq!(removals(&pool).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_place_with_an_empty_base_waits_for_the_walk() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        scene(&pool, "split", "1,1", &["1,1", "1,2"], None).await;
+        scene(&pool, "first", "5,5", &["5,5"], None).await;
+        let mut index = None;
+        walk(&pool, &mut index, None, false).await.unwrap();
+        let waits = async |index: &Option<changes::Index>| {
+            let probe = index.as_ref().unwrap().changes(&pool, DeriveScope::All);
+            assert!(probe.await.unwrap().is_none());
+        };
+        // Replaced on its other parcel only.
+        overwrite(&pool, "part", "1,2", &["1,2"]).await;
+        waits(&index).await;
+        // The owner fills the base again before the walk.
+        scene(&pool, "rest", "1,1", &["1,1"], None).await;
+        let changes = delta(&pool, &index).await;
+        let out = walk(&pool, &mut index, Some(changes), false).await.unwrap();
+        assert_eq!((out.derived, out.pruned), (2, 0));
+        // Replaced at the same base by a scene unpublished before the probe.
+        overwrite(&pool, "second", "5,5", &["5,5"]).await;
+        unpublish(&pool, "second").await;
+        waits(&index).await;
+        assert_eq!(removals(&pool).await, 0);
+        let out = walk(&pool, &mut index, None, false).await.unwrap();
+        assert_eq!(out.pruned, 1);
+        assert_eq!(removals(&pool).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_redeploy_after_an_unpublish_keeps_the_place() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        scene(&pool, "first", "1,1", &["1,1"], None).await;
+        let mut index = None;
+        walk(&pool, &mut index, None, false).await.unwrap();
+        unpublish(&pool, "first").await;
+        let probe = index.as_ref().unwrap().changes(&pool, DeriveScope::All);
+        assert!(probe.await.unwrap().is_none());
+        let second = overwrite(&pool, "second", "1,1", &["1,1"]).await;
+        let changes = delta(&pool, &index).await;
+        assert_eq!(changes.added, [second]);
+        let out = walk(&pool, &mut index, Some(changes), false).await.unwrap();
+        assert_eq!((out.derived, out.pruned), (1, 0));
+        let out = walk(&pool, &mut index, None, false).await.unwrap();
+        assert_eq!(out.pruned, 0);
+        let state: (i64, i64, String) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM explore.place_removal_pending), count(*), max(raw->>'entity_id')
+             FROM explore.place",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, (0, 1, "second".into()));
+    }
+
+    #[tokio::test]
+    async fn reconciliation_retains_unchanged_pages_and_prunes_only_absent_scenes() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        sqlx::query("INSERT INTO content.deployments (deployer_address,version,entity_type,entity_id,
+             entity_metadata,entity_timestamp,entity_pointers,local_timestamp,auth_chain)
+             SELECT 'address','v3','scene','id'||i,json_build_object('scene', json_build_object('base',i||',1')),
+                    now(),ARRAY[i||',1'],now(),'[]' FROM generate_series(1,1002) i")
+            .execute(&pool).await.unwrap();
+        let mut index = None;
+        walk(&pool, &mut index, None, true).await.unwrap();
+        sqlx::query("UPDATE explore.place SET highlighted=true,raw=raw||'{\"ranking\":42}'::jsonb WHERE base_position='2,1'")
+            .execute(&pool).await.unwrap();
+        sqlx::query("UPDATE content.deployments SET deleter_deployment=id WHERE entity_id='id1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let since: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC',clock_timestamp())")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let summary = walk(&pool, &mut index, None, false).await.unwrap();
+        assert_eq!(summary.pruned, 1);
+        let rows:(i64,i64,i64)=sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE fetched_at >= $1),count(*) FILTER(WHERE highlighted AND raw->>'ranking'='42') FROM explore.place")
+            .bind(since).fetch_one(&pool).await.unwrap();
+        assert_eq!(rows, (1001, 0, 1));
+        // Even with a current document, the searchable columns may need repair.
+        sqlx::query(
+            "UPDATE explore.place SET title='stale', origin='local' WHERE base_position='2,1'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        walk(&pool, &mut index, None, false).await.unwrap();
+        let repaired: bool = sqlx::query_scalar(
+            "SELECT title IS NULL AND origin='upstream' AND highlighted AND raw->>'ranking'='42'
+             FROM explore.place WHERE base_position='2,1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(repaired);
+        // A second live deployment for the same base requires the ordered
+        // reconciliation to choose the winner.
+        scene(&pool, "duplicate", "2,1", &["2,1"], None).await;
+        let changes = delta(&pool, &index).await;
+        assert_deferred_wake(&pool, changes, None).await;
+        assert!(queued(&pool).await.is_empty());
+        walk(&pool, &mut index, None, false).await.unwrap();
+        assert!(index.is_none());
+        let winner: String = sqlx::query_scalar(
+            "SELECT raw->>'entity_id' FROM explore.place WHERE base_position='2,1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(winner, "duplicate");
     }
 
     #[tokio::test]
@@ -3434,6 +4505,53 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn scene_wakes_defer_world_pruning_and_rebuilds_spare_unchanged_worlds() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "world_scene_wake",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        world(pool, "keep.dcl.eth", None, "unrestricted").await;
+        world(pool, "drop.dcl.eth", None, "unrestricted").await;
+        scene(pool, "scene1", "1,1", &["1,1"], None).await;
+        let mut index = None;
+        let first = walk(pool, &mut index, None, true).await.unwrap();
+        assert_eq!((first.derived, first.pruned), (3, 0));
+        let versions = || {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT w.xmin::text, p.xmin::text
+                 FROM explore.place_world_local w CROSS JOIN explore.place p
+                 WHERE w.id = 'keep.dcl.eth' AND p.base_position = '1,1'",
+            )
+            .fetch_one(pool)
+        };
+        let original = versions().await.unwrap();
+
+        sqlx::query("DELETE FROM worlds.world_scenes WHERE world_name = 'drop.dcl.eth'")
+            .execute(pool)
+            .await
+            .unwrap();
+        scene(pool, "scene2", "2,2", &["2,2"], None).await;
+        let changes = delta(pool, &index).await;
+        let wake = walk(pool, &mut index, Some(changes), false).await.unwrap();
+        assert_eq!((wake.derived, wake.pruned), (1, 0));
+        let full = walk(pool, &mut index, None, false).await.unwrap();
+        assert_eq!((full.derived, full.pruned), (3, 1));
+        assert_eq!(versions().await.unwrap(), original);
+
+        walk(pool, &mut index, None, true).await.unwrap();
+        let rebuilt = versions().await.unwrap();
+        assert_eq!(rebuilt.0, original.0);
+        assert_ne!(rebuilt.1, original.1);
+        db.drop().await;
     }
 
     #[tokio::test]
@@ -4110,6 +5228,8 @@ mod tests {
         let storage = crate::storage::Storage::from_config(&root).await.unwrap();
         scene(&pool, "bafyfine", "3,3", &["3,3"], None).await;
         pass(&pool, Some(&cfg)).await;
+        let mut index = None;
+        walk(&pool, &mut index, None, false).await.unwrap();
         let broken = scene(&pool, "bafybroken", "4,4", &["4,4"], None).await;
         let bytes = bytes::Bytes::from_static(br#"{"runtimeVersion":"7"}"#);
         let hash = crate::auth::hash_bytes(&bytes);
@@ -4119,6 +5239,8 @@ mod tests {
         let path = storage.file_path(&hash).await.unwrap().unwrap();
         tokio::fs::remove_file(&path).await.unwrap();
         tokio::fs::create_dir(&path).await.unwrap();
+        assert_deferred_wake(&pool, delta(&pool, &index).await, Some(&storage)).await;
+        assert_eq!(queued(&pool).await.len(), 1);
         for _ in 0..2 {
             run_once_with_storage(
                 &pool,

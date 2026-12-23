@@ -21,6 +21,13 @@ import { sameEthereumWallet, type EthereumWallet } from "./capability";
 import { createWalletSigner } from "./wallets";
 import { intentPurchaseKey, purchaseKey, tradeSignatureKeys, venueOf, type EthereumPurchase } from "./venue";
 
+// What happens while the sender checks a signature: viem's own recovery, after a hook a test may set.
+const recovering = vi.hoisted(() => ({ hook: null as null | (() => void) }));
+vi.mock("viem", async (original) => {
+  const viem = await original<typeof import("viem")>();
+  return { ...viem, recoverTransactionAddress: (async (...args) => (recovering.hook?.(), viem.recoverTransactionAddress(...args))) as typeof viem.recoverTransactionAddress };
+});
+
 const NOW = 1_800_000_000_000;
 const net = landNetwork(TEST_CHAIN);
 const MANA = manaToken(TEST_CHAIN).address.toLowerCase();
@@ -98,7 +105,10 @@ describe("the Ethereum purchase sender", () => {
     scriptCall(chain, net.nameRegistrar, registrarAbi, "available", true);
   });
 
-  afterEach(() => restore());
+  afterEach(() => {
+    restore();
+    recovering.hook = null;
+  });
 
   const record = (intent: EthereumPurchaseIntent, overrides: Partial<SendRecord>): SendRecord => ({
     purchase: intentPurchaseKey(intent),
@@ -574,6 +584,36 @@ describe("the Ethereum purchase sender", () => {
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "signer" });
       expect(chain.sent).toEqual([]);
       expect(records.read(signer.address)).toEqual([]);
+    });
+
+    it("should say the sign-in ended, not that the wallet failed, when it ended while the wallet signed", async () => {
+      const wrong = testSigner((tx) => ({ ...tx, gas: tx.gas + 1n }));
+      // The guard passes, then the account's sign-in goes before the wallet answers.
+      signer = { ...wrong, signTransaction: (tx: Parameters<typeof wrong.signTransaction>[0], guard: () => void) => wrong.signTransaction(tx, () => (guard(), (holds = false))) };
+      const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "capability" });
+      expect(chain.sent).toEqual([]);
+      expect(records.read(signer.address)).toEqual([]);
+    });
+
+    it("should say the sign-in ended, not that the wallet failed, when it ended while the signature was checked", async () => {
+      // The same transaction, signed by another key: it is read whole, and its signer is recovered.
+      signer = { ...signer, signTransaction: testSigner().signTransaction };
+      recovering.hook = () => void (holds = false);
+      const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "capability" });
+      expect(chain.sent).toEqual([]);
+      expect(records.read(signer.address)).toEqual([]);
+    });
+
+    it("should say the wallet failed when another key signed it and nothing else changed", async () => {
+      signer = { ...signer, signTransaction: testSigner().signTransaction };
+      let recovered = 0;
+      recovering.hook = () => void recovered++;
+      const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "signer" });
+      expect(recovered).toBe(1);
+      expect(chain.sent).toEqual([]);
     });
   });
 

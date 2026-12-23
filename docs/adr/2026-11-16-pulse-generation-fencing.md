@@ -54,3 +54,44 @@ contract requires coordinated client/server upgrade; protobuf and native packets
 are unchanged. The HTTP client takes an immutable root capability and refuses late
 responses or cached admission after local loss. Its production activation is not
 provided by this change; the mounted authority endpoint enforces the binding.
+
+## Amendment on 2026-12-22
+
+A Pulse keeps its unfinished takeovers in memory, so the Pulse that replaces it never asks for
+them. Their stored receipts then kept those wallets out of nearby chat and voice for good.
+
+The connector's island subscriber now finishes them from the receipt. It does so only when the
+audience has a registered generation and no registration names the receipt's source. Every Pulse
+commits a fresh UUID before it starts and none is reused, so that source cannot return. Every
+attempt starts with that check, under the generation share lock. The transaction that records a
+final removal does not repeat it, because a replaced source stays replaced.
+
+Nothing is discarded on that evidence. The predecessor is still removed from its own room. With a
+self-hosted LiveKit the full token quarantine always applies to a removal the replaced Pulse
+left unconfirmed, because a receipt does not name its successor's room. One already confirmed is
+retired without it. Only a confirmed receipt is retired. A removal with an unknown outcome is
+repeated only as the next amendment allows.
+
+## Second amendment on 2026-12-22: repeat an unknown removal of a replaced Pulse
+
+Status: accepted. It reverses "an unknown outcome is never repeated" for one case.
+
+The rule exists because an unknown removal can still arrive. LiveKit names a participant only by
+room and wallet, so a late removal could evict the wallet's new session from that same room. That
+needs a new credential for the room, and a replaced Pulse's room never gets one:
+
+- Each Pulse process puts a fresh UUID in its cluster IDs, so a later Pulse never names that room.
+- Every island credential needs the registered Pulse's grant for its own cluster.
+
+A late removal can then only repeat what the new one does. So once the receipt's Pulse is replaced
+and its removal is 30 seconds old, which is past its request timeout, the connector records the
+attempt as `superseded` and sends another. The new attempt has a higher cutoff and needs its own
+positive answer. The unknown attempt never raises the token floor.
+
+A repeated first removal waits the usual quarantine and is followed by a final one. A repeated
+final removal does not wait again: the quarantine ended before the first final removal was sent,
+and no credential for that room can have been issued since.
+
+Two cases stay closed. An unknown removal of the current Pulse can still meet a new session in the
+same room; it is freed when that Pulse is replaced. A ban removal does not record which Pulse named
+its room, so nothing proves that the room is retired.

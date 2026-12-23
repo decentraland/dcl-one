@@ -1,5 +1,5 @@
-//! The shared cache probe compares all manifest fields. A mirror can change
-//! metadata without changing the blob. Each reader retains its own deadline.
+//! The shared cache probe compares all manifest fields. Metadata can change
+//! without changing the blob. Each reader retains its own deadline.
 use std::time::Duration;
 
 use anyhow::Context;

@@ -10,7 +10,7 @@ import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
 import { type GotoTarget, randomParcel, worldOfRealm, worldOfRealmReport } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
-import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, ShopSection, WorldAccessVerdict } from '@explorer-core/engine/generated'
+import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, RealmKind, SatelliteView, SceneBanScope, ShopRefusal, ShopSection, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type PreviewStageTheme, type SituationalReaction } from '@explorer-core/engine/protocol'
 import { clickButton, screenViewed, sessionId, track, trackPreAuth } from '@explorer-core/lib/analytics'
@@ -71,7 +71,7 @@ import { communityChannel, communityIdOf } from '@explorer-core/engine/community
 import { mentionName, mentionsName } from '@explorer-core/engine/mention'
 import { PREF, getPref, setPref } from '@explorer-core/lib/prefs'
 import { chosenStagePreset, knownStagePresets } from '@explorer-core/engine/lobbyStage'
-import { PARCEL_METERS, isGenesisSatelliteView } from '@explorer-core/features/map/atlas'
+import { PARCEL_METERS, isGenesisRealm } from '@explorer-core/features/map/atlas'
 import { EDITOR_BUILD } from '@explorer-core/features/editorHost/config'
 import { editorEntry } from '@explorer-core/features/editorHost/source'
 import { hudActsOn, type EditorHudMode } from '@explorer-core/features/editorHost/hudMode'
@@ -681,10 +681,15 @@ export interface MinimapState {
    *  animates it from a RAF loop, and routing 20 updates/s through React state would
    *  re-render the whole HUD tree for a transform the DOM can apply directly. */
   pose: { current: PlayerPose }
-  /** The satellite map the realm advertises, null when it has none. Only Genesis City
-   *  advertises GENESIS_SATELLITE_VIEW; anywhere else (Worlds, local scenes) the minimap forces
-   *  the engine-rendered Camera style and hides the style picker. */
+  /** The satellite map the realm advertises, null when it has none. Genesis City's imagery is
+   *  drawn only where one is advertised (see `drawsGenesisImagery`); an engine that reports no
+   *  `realmKind` also reads Genesis City from it. */
   satelliteView: SatelliteView | null
+  /** The kind of realm the engine reports. Without Genesis City's imagery (a World, a local
+   *  scene, a node that advertises no map) the minimap forces the engine-rendered Camera style
+   *  and hides the style picker. Null until a realm is set, undefined from an engine that
+   *  reports none (see `isGenesisRealm`). */
+  realmKind?: RealmKind | null
   /** Title of the scene the player is standing in, for the header. Empty on an undeployed
    *  parcel (the header falls back to "Empty parcel"). Updates as the player crosses into
    *  another scene — unlike the entry overlay's title, which never does. */
@@ -2180,6 +2185,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // Minimap pose: a ref, not state — see MinimapState.pose for why.
   const poseRef = useRef<PlayerPose>({ x: 0, z: 0, yaw: 0, camYaw: 0 })
   const [satelliteView, setSatelliteView] = useState<SatelliteView | null>(null)
+  const [realmKind, setRealmKind] = useState<RealmKind | null | undefined>(undefined)
   const [sceneTitle, setSceneTitle] = useState('')
   // Kept as its key, so a scene report for the same place leaves the minimap's state as it was.
   const [donatePlaceKey, setDonatePlaceKey] = useState<string | null>(null)
@@ -3232,11 +3238,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'realmInfo':
           setSatelliteView(msg.satelliteView)
+          setRealmKind(msg.realmKind)
           {
             const world = worldOfRealmReport(msg.baseUrl ?? '', msg.realm)
             setRealmWorld(world)
             // from the report the minimap reads Genesis City from, so the two cannot disagree
-            setLinkRealm(msg.preview === true ? null : isGenesisSatelliteView(msg.satelliteView) ? DEFAULT_REALM : world)
+            setLinkRealm(msg.preview === true ? null : isGenesisRealm(msg) ? DEFAULT_REALM : world)
           }
           setArrivedRealm(null)
           break
@@ -3784,7 +3791,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const headed = headedTo === DEFAULT_REALM ? 'genesis' : headedWorld != null ? 'world' : null
   const reported = headed == null && travellingTo == null
   const world = headed === 'world' ? headedWorld : reported ? realmWorld : null
-  const genesis = headed != null ? headed === 'genesis' : reported && isGenesisSatelliteView(satelliteView)
+  const genesis = headed != null ? headed === 'genesis' : reported && isGenesisRealm({ realmKind, satelliteView })
   hereRef.current = { kind: genesis ? 'genesis' : world != null ? 'world' : 'other', realm: world, parcel: mapParcel, heading: travellingTo }
   const goto = useCallback(
     async (target: GotoTarget, local: boolean) => {
@@ -4524,10 +4531,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   }, [])
   const teleportToPlace = useCallback(
     (x: number, y: number) => {
-      if (!isGenesisSatelliteView(satelliteView)) travel({ kind: 'teleport', realm: DEFAULT_REALM, x, y })
+      if (!isGenesisRealm({ realmKind, satelliteView })) travel({ kind: 'teleport', realm: DEFAULT_REALM, x, y })
       else teleport(x, y)
     },
-    [satelliteView, teleport, travel]
+    [realmKind, satelliteView, teleport, travel]
   )
   // The in-world lobby: open it over the world (closing other pages), and travel from it the
   // way any in-world pick does — a runtime realm change or teleport, then close.
@@ -6626,6 +6633,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     () => ({
       pose: poseRef,
       satelliteView,
+      realmKind,
       sceneTitle,
       restrictions: mic.sceneBlocked ? [NEARBY_VOICE_RESTRICTION] : [],
       sceneBan,
@@ -6635,7 +6643,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       cameraReady: minimapCameraReady,
       reloadScene
     }),
-    [satelliteView, sceneTitle, mic.sceneBlocked, sceneBan, donatePlaceKey, linkRealm, setMinimapConfig, minimapCameraReady, reloadScene]
+    [satelliteView, realmKind, sceneTitle, mic.sceneBlocked, sceneBan, donatePlaceKey, linkRealm, setMinimapConfig, minimapCameraReady, reloadScene]
   )
   // Where this host has an in-world Shop the HUD may open: not while the scene editor holds the Shop's surface.
   const editorHoldsShop = EDITOR_BUILD && !hudActsOn(editorMode, 'Shop')

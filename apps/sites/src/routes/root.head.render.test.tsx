@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { act } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { webScrollbarClassName } from "@dcl/one-ui";
-import { createRoutesStub } from "react-router";
+import { createRoutesStub, Link, Outlet } from "react-router";
+import { configuredCreditsManager, shopChainEnvironment } from "@web-core/shop-chain-env";
 import { describe, expect, it, vi } from "vitest";
 
 import { Layout, RouteHeadScripts } from "./root";
@@ -107,4 +108,49 @@ describe("root document head", () => {
     expect(container.querySelector("script")?.textContent).toBe("/*cart*/");
     consoleError.mockRestore();
   });
+});
+
+it("publishes the deployment settlement in the play document", () => {
+  const Stub = createRoutesStub([{ id: "root", path: "*", Component: () => <Layout>{null}</Layout> }]);
+  const root = { shopChainId: "80002", shopCreditsManager: `0x${"a1".repeat(20)}` };
+  const html = renderToString(<Stub initialEntries={["/play/"]} hydrationData={{ loaderData: { root } }} />);
+  const head = html.slice(html.indexOf("<head>"), html.indexOf("</head>")).replaceAll("&quot;", '"');
+  const config = head.match(/window\.__DCL_PUBLIC__=(\{[^<]*?\})/)?.[1];
+  expect(JSON.parse(config ?? "{}")).toMatchObject(root);
+});
+
+it("keeps the deployed chain when navigating from an unmatched document to Shop", async () => {
+  const manager = `0x${"a1".repeat(20)}`;
+  vi.stubEnv("VITE_SHOP_CHAIN_ID", "137");
+  vi.stubEnv("SHOP_CHAIN_ID", "80002");
+  vi.stubEnv("SHOP_CREDITS_MANAGER", manager);
+  const loader = vi.fn(() => ({ shopChainId: "80002", shopCreditsManager: manager }));
+  const Stub = createRoutesStub([{
+    id: "root", path: "/", loader, Component: Outlet,
+    ErrorBoundary: ({ error }) => {
+      expect(error).toMatchObject({ status: 404 });
+      const link = <Link to="/shop">Shop</Link>;
+      return typeof window === "undefined" ? <Layout>{link}</Layout> : link;
+    },
+    children: [{ path: "shop", Component: () => <p>Chain {shopChainEnvironment().settlementChainId}</p> }],
+  }]);
+  const page = <Stub initialEntries={["/missing/page"]} />;
+  try {
+    vi.stubGlobal("window", undefined);
+    const html = renderToString(page);
+    expect(loader).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+    const config = html.replaceAll("&quot;", '"').match(/window\.__DCL_PUBLIC__=(\{[^<]*?\})/)?.[1];
+    window.__DCL_PUBLIC__ = JSON.parse(config ?? "{}");
+    const client = render(page);
+    fireEvent.click(client.getByRole("link", { name: "Shop" }));
+    expect(await client.findByText("Chain 80002")).toBeTruthy();
+    expect(loader).toHaveBeenCalledOnce();
+    expect(configuredCreditsManager(80002)).toBe(manager);
+    client.unmount();
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    delete window.__DCL_PUBLIC__;
+  }
 });

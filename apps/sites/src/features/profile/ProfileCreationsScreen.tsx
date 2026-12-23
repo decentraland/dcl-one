@@ -109,6 +109,6 @@ export function ProfileCreationsScreen({ profile, own }: ProfileCreationsScreenP
         });
 
   return (
-    <CollectiblesPanel filters={filters} aside={viewAll} panel={panel} state={state} panelRef={focus.panelRef} />
+    <CollectiblesPanel creations filters={filters} aside={viewAll} panel={panel} state={state} panelRef={focus.panelRef} />
   );
 }
