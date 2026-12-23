@@ -798,6 +798,23 @@ class ReadinessTest(unittest.TestCase):
                 self.assertIn("upstream primary { zone primary 64k; server unix:/tmp/gateway/status.sock;", rendered)
                 self.assertIn("proxy_pass http://primary;", rendered)
 
+    def test_a_file_server_that_cannot_start_is_retried(self):
+        dead, live = Mock(pid=1), Mock(pid=2)
+        dead.poll.return_value, live.poll.return_value = 1, None
+        log = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder, patch.object(health.sys, "stderr", log), \
+                patch.object(health.os, "killpg") as killpg, patch.object(health.subprocess, "Popen") as popen:
+            popen.side_effect = [dead, BlockingIOError("no process left"), BlockingIOError("no process left"), live]
+            files = health.FileServer(["nginx"], Path(folder) / "files.sock")
+            for _ in range(4):
+                files.ensure()
+            self.assertIs(files.process, live)
+            self.assertEqual(popen.call_count, 4)
+            # A process id can be reused, so the dead group is killed once.
+            killpg.assert_called_once_with(1, signal.SIGKILL)
+        self.assertEqual(log.getvalue().count("exited; restarting it"), 1)
+        self.assertEqual(log.getvalue().count("did not start; retrying: no process left"), 1)
+
     def test_worker_alert_rearms_after_old_workers_exit(self):
         with patch.object(health, "worker_count", side_effect=[2, 10, 15, 16, None, 17, 2, 18]), \
                 patch.object(health.sys, "stderr", io.StringIO()) as log:

@@ -57,6 +57,12 @@ STORAGE_TOO_LARGE = {"error": "Payload Too Large",
 # budget (reads and trusted callers are not counted): each body is buffered in
 # the gateway's temp space before the service answers.
 STORAGE_UPLOADS_PER_ADDRESS = 10
+# File downloads in flight, on average per nginx worker: the workers share one count. Each
+# takes two of a worker's 1,024 connection slots, so while nginx spreads them evenly,
+# downloads waiting on a hung mount leave half of the slots to other requests.
+FILE_CONNECTIONS_PER_WORKER = 256
+# File downloads one address may have in flight. The Explorer asks for at most 64 at once.
+FILE_CONNECTIONS_PER_ADDRESS = 128
 # Uploads one address may have in flight on a deploy route: each holds a
 # connection to the app (content deploys stream through) or a body in the
 # gateway's temp space (worlds deploys are buffered). Above upstream
@@ -758,20 +764,46 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         # API's cache policy only after a successful open. The app answers every
         # Range it supports itself; one it does not (multi-range, `bytes=-`)
         # gets the whole file, as upstream.
-        storage = (f'internal; alias {cfg["content_dir"]}/; sendfile on; etag off;\n'
-                   'max_ranges 0;\n'
+        # Keep the API's headers in variables. Asking the file server replaces $upstream_http_*.
+        storage = ('internal;\n'
                    'if ($upstream_http_x_accel_redirect = "") { return 404; }\n'
-                   'add_header Cache-Control $upstream_http_x_storage_cache_control;\n'
-                   'add_header ETag $upstream_http_etag always;\n'
-                   'add_header Access-Control-Expose-Headers $upstream_http_access_control_expose_headers always;\n'
+                   'set $storage_handoff 1;\n'
+                   'set $storage_cache_control $upstream_http_x_storage_cache_control;\n'
+                   'set $storage_etag $upstream_http_etag;\n'
+                   'set $storage_exposed $upstream_http_access_control_expose_headers;\n'
+                   'set $storage_policy $upstream_http_content_security_policy;\n'
+                   'add_header Cache-Control $storage_cache_control;\n'
+                   'add_header ETag $storage_etag always;\n'
+                   'add_header Access-Control-Expose-Headers $storage_exposed always;\n'
                    'add_header Access-Control-Allow-Origin "*" always;\n'
-                   'add_header Content-Security-Policy $upstream_http_content_security_policy always;\n'
-                   + security_headers)
+                   'add_header Content-Security-Policy $storage_policy always;\n'
+                   + security_headers + "\n")
+        if active:
+            # Workers of a separate nginx read the files, so a mount that hangs in open()
+            # or read() can't block the workers that serve every other request.
+            upstreams += (f"upstream files {{ zone files 64k; server unix:{folder}/files.sock "
+                          f"max_conns={FILE_CONNECTIONS_PER_WORKER * (os.cpu_count() or 1)}; }}\n")
+            storage += f"limit_conn downloads {FILE_CONNECTIONS_PER_ADDRESS}; limit_conn_status 503;\n"
+            storage += """proxy_pass http://files/;
+                proxy_pass_request_headers off; proxy_pass_request_body off;
+                proxy_set_header If-Modified-Since $http_if_modified_since;
+                proxy_set_header If-Unmodified-Since $http_if_unmodified_since;
+                proxy_set_header If-Match $http_if_match;
+                proxy_set_header If-None-Match $http_if_none_match;
+                proxy_hide_header Content-Type;
+                proxy_buffer_size 32k; proxy_buffers 4 32k; proxy_busy_buffers_size 32k;
+                proxy_read_timeout 30s;
+                proxy_next_upstream off;
+                proxy_intercept_errors on;
+                error_page 502 503 504 = @storage_unavailable;"""
+        else:
+            storage += read_files(cfg)
         # Only a response authorized by the API can reach a mounted file.
         # A missing file here means the gateway could not complete the handoff.
         storage += "\nerror_page 403 404 500 = @storage_unavailable;"
         locations += location("@storage_unavailable", """
-            if ($upstream_http_x_accel_redirect = "") { return 404; }
+            uninitialized_variable_warn off;
+            if ($storage_handoff = "") { return 404; }
             add_header Retry-After 5 always;
             add_header Cache-Control no-store always;
             add_header Access-Control-Allow-Origin "*" always;
@@ -954,6 +986,7 @@ http {{
     limit_req_zone $binary_remote_addr zone=read:10m rate={read_rate}r/s;
     limit_req_zone $binary_remote_addr zone=webhook:10m rate={WEBHOOK_RATE}r/s;
     limit_req_zone $content_limit_key zone=content:10m rate=100r/s;
+    limit_conn_zone $content_limit_key zone=downloads:10m;
     limit_req_zone $storage_limit_key zone=storage:10m rate=100r/s;
     limit_req_zone $binary_remote_addr zone=deploy:10m rate=5r/s;
     limit_req_status 429;
@@ -1128,6 +1161,36 @@ def check_table(table):
         raise ValueError(f"root-aliases.nix has no {CAMERA_REEL_ALIAS} alias")
 
 
+def read_files(cfg):
+    return f'alias {cfg["content_dir"]}/; sendfile on; etag off; max_ranges 0;'
+
+
+def render_files(cfg, *, folder=RUNTIME):
+    """The nginx that only reads the content tree, for the gateway beside it."""
+    return f"""
+worker_processes auto;
+pid {folder}/files.pid;
+error_log /dev/stderr warn;
+events {{ worker_connections 1024; }}
+http {{
+    access_log off;
+    server_tokens off;
+    client_body_temp_path {folder}/client;
+    proxy_temp_path {folder}/proxy;
+    fastcgi_temp_path {folder}/fastcgi;
+    uwsgi_temp_path {folder}/uwsgi;
+    scgi_temp_path {folder}/scgi;
+    # The gateway limits its slow clients. This side must not cut them first.
+    send_timeout 1h;
+    server {{
+        listen unix:{folder}/files.sock;
+        keepalive_timeout 0;
+        location / {{ {read_files(cfg)} }}
+    }}
+}}
+"""
+
+
 def primary_warning(cfg):
     """What to tell the operator when several API servers are named and no primary is.
 
@@ -1168,11 +1231,17 @@ def main(folder=RUNTIME):
     conf.write_text(text)
     command = [args.nginx, "-p", str(folder), "-c", str(conf)]
     subprocess.run([*command, "-t"], check=True)
+    files = None
+    if cfg["active"] and cfg["content_dir"]:
+        files_conf = folder / "files.conf"
+        files_conf.write_text(render_files(cfg, folder=folder))
+        files = [args.nginx, "-p", str(folder), "-c", str(files_conf)]
+        subprocess.run([*files, "-t"], check=True)
     if not args.check:
         if cfg["active"]:
             from readiness import supervise
             return supervise(cfg, command, conf, lambda peers, revision, draining:
-                             render(table, cfg, args.mime, peers, revision, folder=folder, draining=draining))
+                             render(table, cfg, args.mime, peers, revision, folder=folder, draining=draining), files)
         os.execv(args.nginx, [*command, "-g", "daemon off;"])
 
 
