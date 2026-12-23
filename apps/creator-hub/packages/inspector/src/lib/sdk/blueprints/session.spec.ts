@@ -1,0 +1,529 @@
+import type { Entity } from '@dcl/ecs';
+
+import { createEngineContext } from '../../data-layer/host/utils/engine';
+import type { EditorComponents, SdkComponents } from '../components';
+import { EditorComponentNames } from '../components';
+import { createOperations } from '../operations';
+import { ROOT } from '../tree';
+import { findCopies, isInsideCopy } from './copies';
+import type { BlueprintFile } from './format';
+import { createBlueprintSession } from './session';
+
+function createDataLayer(files = new Map<string, Uint8Array>()) {
+  return {
+    files,
+    getFilesSizes: vi.fn(async ({ path }: { path: string }) => ({
+      files: [...files]
+        .filter(([name]) => name.startsWith(`${path}/`))
+        .map(([name, content]) => ({ path: name, size: content.length })),
+    })),
+    getFilesList: vi.fn(async ({ paths }: { paths: string[] }) => ({
+      files: paths.map(path => ({
+        path,
+        content: files.get(path) ?? new Uint8Array(),
+        success: files.has(path),
+        error: '',
+      })),
+    })),
+    importAsset: vi.fn(async ({ content }: { content: Map<string, Uint8Array> }) => {
+      for (const [path, file] of content) files.set(path, file);
+      return {};
+    }),
+  };
+}
+
+type Files = Map<string, Uint8Array>;
+
+function openScene(files?: Files, engine = createEngineContext().engine) {
+  const dataLayer = createDataLayer(files);
+  const operations = createOperations(engine);
+  const get = <T>(name: string) => engine.getComponent(name) as T;
+  const components = {
+    Transform: get<SdkComponents['Transform']>('core::Transform'),
+    Name: get<SdkComponents['Name']>('core-schema::Name'),
+    MeshRenderer: get<SdkComponents['MeshRenderer']>('core::MeshRenderer'),
+    TextShape: get<SdkComponents['TextShape']>('core::TextShape'),
+    Billboard: get<SdkComponents['Billboard']>('core::Billboard'),
+    SyncComponents: get<SdkComponents['SyncComponents']>('core-schema::Sync-Components'),
+    NetworkEntity: get<SdkComponents['NetworkEntity']>('core-schema::Network-Entity'),
+    Actions: get<EditorComponents['Actions']>(EditorComponentNames.Actions),
+    Triggers: get<EditorComponents['Triggers']>(EditorComponentNames.Triggers),
+    Script: get<EditorComponents['Script']>(EditorComponentNames.Script),
+    Nodes: get<EditorComponents['Nodes']>(EditorComponentNames.Nodes),
+    Link: get<EditorComponents['BlueprintInstance']>(EditorComponentNames.BlueprintInstance),
+  };
+  if (!components.Nodes.has(ROOT)) {
+    components.Nodes.create(ROOT, { value: [{ entity: ROOT, children: [] }] });
+  }
+  const session = createBlueprintSession({ engine, operations }, dataLayer as never);
+  return { engine, dataLayer, operations, session, ...components };
+}
+
+type Scene = ReturnType<typeof openScene>;
+
+/** A door with a handle, whose script names the handle and whose trigger opens the door. */
+function addDoor({ operations, Transform, TextShape, Script, Actions, Triggers }: Scene) {
+  const door = operations.addChild(ROOT, 'Door');
+  const handle = operations.addChild(door, 'Handle');
+  Transform.getMutable(door).position = { x: 4, y: 0, z: 4 };
+  Transform.getMutable(handle).position = { x: 1, y: 1, z: 0 };
+  TextShape.create(handle, { text: 'Pull', fontSize: 3 });
+  const layout = JSON.stringify({
+    params: { handle: { type: 'entity', value: handle }, speed: { type: 'number', value: 1 } },
+    actions: [],
+  });
+  Script.create(door, { value: [{ path: 'assets/scripts/Door.ts', priority: 0, layout }] });
+  Actions.create(door, { id: 71, value: [{ name: 'Open', type: 'delete', jsonPayload: '{}' }] });
+  Triggers.create(handle, {
+    value: [{ type: 'on_click', conditions: [], actions: [{ id: 71, name: 'Open' }] }],
+  });
+  return { door, handle };
+}
+
+const inputsOf = ({ Script }: Scene, entity: Entity) =>
+  JSON.parse(Script.get(entity).value[0].layout!).params;
+const childOf = ({ Nodes }: Scene, entity: Entity, index = 0) =>
+  Nodes.get(ROOT).value.find(node => node.entity === entity)!.children[index] as Entity;
+
+const pathOf = (scene: Scene, id: string) => scene.session.getState().blueprints.get(id)!.path;
+
+/** Changes a blueprint's file as another program would. */
+function editFile(files: Files, path: string, edit: (file: BlueprintFile) => void) {
+  const file = JSON.parse(new TextDecoder().decode(files.get(path))) as BlueprintFile;
+  edit(file);
+  files.set(path, new TextEncoder().encode(JSON.stringify(file)));
+}
+
+const dataOf = <T>(file: BlueprintFile, component: string) =>
+  file.composite.components.find(({ name }) => name === component)!.data as Record<
+    string,
+    { json: T }
+  >;
+
+const setText = (files: Files, path: string, part: number, text: string) =>
+  editFile(files, path, file => {
+    dataOf<{ text: string }>(file, 'core::TextShape')[part].json.text = text;
+  });
+
+/** The scene as it is after it was saved and opened again. */
+function reopen({ engine, dataLayer }: Scene): Scene {
+  const next = createEngineContext().engine;
+  for (const component of engine.componentsIter()) {
+    for (const [entity, value] of engine.getEntitiesWith(component)) {
+      const same = next.getComponent(component.componentName) as Scene['Transform'];
+      if ('createOrReplace' in same) {
+        same.createOrReplace(entity, JSON.parse(JSON.stringify(value)));
+      }
+    }
+  }
+  return openScene(dataLayer.files, next);
+}
+
+describe('blueprints', () => {
+  let scene: Scene;
+  let door: Entity;
+  let handle: Entity;
+  let top: Entity;
+  let id: string;
+
+  beforeEach(async () => {
+    scene = openScene();
+    await scene.session.load();
+    ({ door, handle } = addDoor(scene));
+    await scene.operations.dispatch();
+    top = await scene.session.create([door], 'Red Door');
+    id = scene.Link.get(top).blueprint;
+  });
+
+  const placeAt = (x: number) => scene.session.place(id, { x, y: 0, z: 0 });
+
+  describe('when one is created', () => {
+    it('should write its file and leave the entities as they were', () => {
+      expect([...scene.dataLayer.files.keys()]).toEqual([
+        'assets/blueprints/red-door/blueprint.json',
+      ]);
+      expect(top).toBe(door);
+      expect(scene.Transform.get(door).position).toEqual({ x: 4, y: 0, z: 4 });
+      expect(scene.Name.get(door).value).toBe('Door');
+      expect(scene.Link.get(door)).toMatchObject({
+        parts: [
+          { part: 512, entity: door },
+          { part: 513, entity: handle },
+        ],
+        overrides: [],
+      });
+    });
+
+    it('should not take another folder’s place', async () => {
+      await scene.session.create([scene.operations.addChild(ROOT, 'Other')], 'Red door!');
+      expect([...scene.dataLayer.files.keys()]).toContain(
+        'assets/blueprints/red-door-2/blueprint.json',
+      );
+    });
+
+    it('should keep on the first copy what a part names outside', async () => {
+      const lamp = scene.operations.addChild(ROOT, 'Lamp');
+      scene.Billboard.create(lamp, { targetEntity: door });
+      scene.Triggers.create(lamp, {
+        value: [{ type: 'on_click', conditions: [], actions: [{ id: 71, name: 'Open' }] }],
+      });
+      const first = await scene.session.create([lamp], 'Lamp');
+      const second = scene.session.place(scene.Link.get(first).blueprint, { x: 0, y: 0, z: 0 });
+      expect(scene.Billboard.get(first).targetEntity).toBe(door);
+      expect(scene.Billboard.get(second).targetEntity).toBeUndefined();
+      expect(scene.Triggers.get(second).value[0].actions).toEqual([]);
+      expect(
+        scene.Link.get(first)
+          .overrides.map(({ component }) => component)
+          .sort(),
+      ).toEqual(['asset-packs::Triggers', 'core::Billboard']);
+    });
+
+    it('should hold several entities under a new one, where they were', async () => {
+      const [a, b] = ['A', 'B'].map(name => scene.operations.addChild(ROOT, name));
+      scene.Transform.getMutable(a).position = { x: 2, y: 0, z: 0 };
+      scene.Transform.getMutable(b).position = { x: 6, y: 0, z: 0 };
+      const group = await scene.session.create([a, b], 'Pair');
+      expect(scene.Transform.get(group).position).toMatchObject({ x: 4, y: 0, z: 0 });
+      expect(scene.Transform.get(a)).toMatchObject({ parent: group, position: { x: -2 } });
+      expect(scene.Link.get(group).overrides).toEqual([]);
+      expect(scene.Nodes.get(ROOT).value.find(node => node.entity === group)!.children).toEqual([
+        a,
+        b,
+      ]);
+    });
+
+    it('should refuse a part of a copy', async () => {
+      await expect(scene.session.create([handle], 'Handle')).rejects.toThrow();
+    });
+  });
+
+  describe('when a copy is placed', () => {
+    it('should have its own entities, which name each other', () => {
+      const copy = placeAt(9);
+      const copyHandle = childOf(scene, copy);
+      expect(copyHandle).not.toBe(handle);
+      expect(inputsOf(scene, copy).handle.value).toBe(copyHandle);
+      const { id: actionsId } = scene.Actions.get(copy);
+      expect(actionsId).not.toBe(71);
+      expect(scene.Triggers.get(copyHandle).value[0].actions).toEqual([
+        { id: actionsId, name: 'Open' },
+      ]);
+      expect(scene.Transform.get(copy).position).toEqual({ x: 9, y: 0, z: 0 });
+      expect(scene.Name.get(copyHandle).value).toBe('Handle_2');
+    });
+
+    it('should not let its parts be told apart from the outside', () => {
+      const copy = placeAt(9);
+      expect(isInsideCopy(scene.engine, copy)).toBe(false);
+      expect(isInsideCopy(scene.engine, childOf(scene, copy))).toBe(true);
+    });
+  });
+
+  describe('when a value of a copy changes', () => {
+    let copy: Entity;
+
+    beforeEach(async () => {
+      copy = placeAt(9);
+      await scene.operations.dispatch();
+    });
+
+    it('should note the property and nothing else', async () => {
+      scene.TextShape.getMutable(childOf(scene, copy)).text = 'Push';
+      await scene.operations.dispatch();
+      expect(scene.Link.get(copy).overrides).toEqual([
+        { part: 513, component: 'core::TextShape', path: ['text'] },
+      ]);
+    });
+
+    it('should note one input of a script', async () => {
+      const [script] = scene.Script.get(copy).value;
+      const layout = JSON.parse(script.layout!);
+      layout.params.speed.value = 5;
+      scene.Script.createOrReplace(copy, {
+        value: [{ ...script, layout: JSON.stringify(layout) }],
+      });
+      await scene.operations.dispatch();
+      expect(scene.Link.get(copy).overrides).toEqual([
+        {
+          part: 512,
+          component: 'asset-packs::Script',
+          path: ['value', 'script:assets/scripts/Door.ts', 'layout', 'params', 'speed', 'value'],
+        },
+      ]);
+    });
+
+    it('should forget it once the value is back', async () => {
+      const text = scene.TextShape.getMutable(childOf(scene, copy));
+      text.text = 'Push';
+      await scene.operations.dispatch();
+      scene.TextShape.getMutable(childOf(scene, copy)).text = 'Pull';
+      await scene.operations.dispatch();
+      expect(scene.Link.get(copy).overrides).toEqual([]);
+    });
+
+    it('should not note where the copy stands or what it is called', async () => {
+      scene.Transform.getMutable(copy).position = { x: 1, y: 2, z: 3 };
+      scene.Name.getMutable(copy).value = 'Front door';
+      await scene.operations.dispatch();
+      expect(scene.Link.get(copy).overrides).toEqual([]);
+    });
+
+    it('should note a component that was added or removed', async () => {
+      scene.MeshRenderer.create(copy, { mesh: { $case: 'box', box: { uvs: [] } } });
+      scene.TextShape.deleteFrom(childOf(scene, copy));
+      await scene.operations.dispatch();
+      expect(scene.Link.get(copy).overrides).toEqual([
+        { part: 512, component: 'core::MeshRenderer', path: [] },
+        { part: 513, component: 'core::TextShape', path: [] },
+      ]);
+    });
+
+    it('should give the blueprint’s value back on reset', async () => {
+      scene.TextShape.getMutable(childOf(scene, copy)).text = 'Push';
+      scene.TextShape.getMutable(childOf(scene, copy)).fontSize = 9;
+      await scene.operations.dispatch();
+      const [override] = scene.Link.get(copy).overrides;
+      await scene.session.reset(copy, override as never);
+      expect(scene.TextShape.get(childOf(scene, copy))).toMatchObject({
+        text: 'Pull',
+        fontSize: 9,
+      });
+      await scene.session.reset(copy);
+      expect(scene.TextShape.get(childOf(scene, copy)).fontSize).toBe(3);
+      expect(scene.Link.get(copy).overrides).toEqual([]);
+    });
+
+    it('should make it the blueprint’s on apply', async () => {
+      scene.TextShape.getMutable(childOf(scene, copy)).text = 'Push';
+      await scene.operations.dispatch();
+      await scene.session.applyToBlueprint(copy);
+      expect(scene.TextShape.get(handle).text).toBe('Push');
+      expect(scene.Link.get(copy).overrides).toEqual([]);
+      expect(findCopies(scene.engine).map(item => scene.session.getStatus(item))).toEqual([
+        'ok',
+        'ok',
+      ]);
+    });
+  });
+
+  describe('when its file changes', () => {
+    it('should update twenty copies, and keep what one of them changed', async () => {
+      const copies = Array.from({ length: 19 }, (_, index) => placeAt(index));
+      await scene.operations.dispatch();
+      scene.TextShape.getMutable(childOf(scene, copies[4])).fontSize = 8;
+      await scene.operations.dispatch();
+      const handles = copies.map(copy => childOf(scene, copy));
+      editFile(scene.dataLayer.files, pathOf(scene, id), file => {
+        const text = dataOf<{ text: string; fontSize: number }>(file, 'core::TextShape')[513];
+        text.json = { ...text.json, text: 'Knock', fontSize: 5 };
+      });
+
+      const again = reopen(scene);
+      await again.session.load();
+
+      expect(copies.map(copy => childOf(again, copy))).toEqual(handles);
+      expect(handles.map(entity => again.TextShape.get(entity).text)).toEqual(
+        Array(19).fill('Knock'),
+      );
+      expect(handles.map(entity => again.TextShape.get(entity).fontSize)).toEqual(
+        handles.map((_, index) => (index === 4 ? 8 : 5)),
+      );
+      expect(copies.map((copy, index) => again.Transform.get(copy).position.x === index)).toEqual(
+        Array(19).fill(true),
+      );
+    });
+
+    it('should add and remove parts', async () => {
+      const copy = placeAt(9);
+      const oldHandle = childOf(scene, copy);
+      await scene.operations.dispatch();
+      editFile(scene.dataLayer.files, pathOf(scene, id), file => {
+        for (const { name, data } of file.composite.components) {
+          if (name === 'inspector::Nodes') {
+            data[0] = {
+              json: {
+                value: [
+                  { entity: 0, children: [512] },
+                  { entity: 512, children: [514] },
+                  { entity: 514, children: [] },
+                ],
+              },
+            };
+          } else delete data[513];
+        }
+        const transform = { position: { x: 0, y: 3, z: 0 }, parent: 512 };
+        dataOf(file, 'core::Transform')[514] = { json: transform };
+        dataOf(file, 'core-schema::Name')[514] = { json: { value: 'Bell' } };
+        file.nextPart = 515;
+      });
+      await scene.session.load();
+
+      expect(scene.Transform.has(oldHandle)).toBe(false);
+      const bell = childOf(scene, copy);
+      expect(scene.Name.get(bell).value).toMatch(/^Bell/);
+      expect(scene.Transform.get(bell)).toMatchObject({ parent: copy, position: { y: 3 } });
+      expect(scene.Link.get(copy).parts).toEqual([
+        { part: 512, entity: copy },
+        { part: 514, entity: bell },
+      ]);
+    });
+
+    it('should keep the changes that an editor without blueprints made', async () => {
+      const copy = placeAt(9);
+      await scene.operations.dispatch();
+      const again = reopen(scene);
+      again.TextShape.getMutable(childOf(again, copy)).text = 'Old editor';
+      await again.session.load();
+      setText(again.dataLayer.files, pathOf(again, id), 513, 'New');
+      await again.session.load();
+      expect(again.TextShape.get(childOf(again, copy)).text).toBe('Old editor');
+      expect(again.TextShape.get(handle).text).toBe('New');
+    });
+
+    it('should leave a copy that lost a part until it is updated', async () => {
+      const copy = placeAt(9);
+      const extra = scene.operations.addChild(copy, 'Extra');
+      scene.operations.removeEntity(childOf(scene, copy));
+      await scene.operations.dispatch();
+      setText(scene.dataLayer.files, pathOf(scene, id), 513, 'New');
+      await scene.session.load();
+      const status = () => scene.session.getStatus({ top: copy, link: scene.Link.get(copy) });
+      expect(status()).toBe('changed');
+
+      await scene.session.update(copy);
+      expect(status()).toBe('ok');
+      expect(scene.TextShape.get(childOf(scene, copy)).text).toBe('New');
+      expect(scene.Transform.get(extra).parent).toBe(ROOT);
+    });
+
+    it('should not bring an undone version back', async () => {
+      const path = pathOf(scene, id);
+      const before = scene.dataLayer.files.get(path)!;
+      setText(scene.dataLayer.files, path, 513, 'New');
+      await scene.session.load();
+      scene.dataLayer.files.set(path, before);
+      const writes = scene.dataLayer.importAsset.mock.calls.length;
+      await scene.session.loadAfterHistory();
+      await scene.session.load();
+      expect(scene.dataLayer.importAsset).toHaveBeenCalledTimes(writes);
+      expect(scene.TextShape.get(handle).text).toBe('New');
+      expect(scene.session.getStatus({ top, link: scene.Link.get(top) })).toBe('outdated');
+    });
+
+    it('should report a file that can’t be read and keep its copies', async () => {
+      const path = pathOf(scene, id);
+      scene.dataLayer.files.set(path, new TextEncoder().encode('{'));
+      await scene.session.load();
+      expect(scene.session.getState().problems).toMatchObject([{ path }]);
+      expect(scene.session.getStatus({ top, link: scene.Link.get(top) })).toBe('missing');
+      expect(scene.TextShape.get(handle).text).toBe('Pull');
+    });
+  });
+
+  describe('when a blueprint is inside another', () => {
+    let room: Entity;
+    let roomId: string;
+
+    beforeEach(async () => {
+      const wall = scene.operations.addChild(ROOT, 'Wall');
+      const inner = scene.session.place(id, { x: 1, y: 0, z: 0 }, wall);
+      scene.TextShape.getMutable(childOf(scene, inner)).fontSize = 7;
+      await scene.operations.dispatch();
+      room = await scene.session.create([wall], 'Room');
+      roomId = scene.Link.get(room).blueprint;
+    });
+
+    it('should update both from the file of the inner one', async () => {
+      const second = scene.session.place(roomId, { x: 20, y: 0, z: 0 });
+      await scene.operations.dispatch();
+      setText(scene.dataLayer.files, pathOf(scene, id), 513, 'Ring');
+      await scene.session.load();
+      for (const copy of [room, second]) {
+        const innerHandle = childOf(scene, childOf(scene, copy));
+        expect(scene.TextShape.get(innerHandle)).toMatchObject({ text: 'Ring', fontSize: 7 });
+        expect(scene.session.getStatus({ top: copy, link: scene.Link.get(copy) })).toBe('ok');
+      }
+      const file = new TextDecoder().decode(scene.dataLayer.files.get(pathOf(scene, roomId)));
+      expect(file).toContain('Ring');
+    });
+
+    it('should note a change inside on the outer copy only', async () => {
+      const inner = childOf(scene, room);
+      const before = structuredClone(scene.Link.get(inner));
+      scene.TextShape.getMutable(childOf(scene, inner)).text = 'Mine';
+      await scene.operations.dispatch();
+      expect(scene.Link.get(room).overrides).toMatchObject([{ path: ['text'] }]);
+      expect(scene.Link.get(inner)).toEqual(before);
+    });
+
+    it('should give the inner copy its changes when the outer one is unlinked', async () => {
+      const inner = childOf(scene, room);
+      scene.TextShape.getMutable(childOf(scene, inner)).text = 'Mine';
+      await scene.operations.dispatch();
+      await scene.session.unlink(room);
+      expect(scene.Link.has(room)).toBe(false);
+      expect(scene.Link.get(inner).overrides.map(({ path }) => path)).toEqual([
+        ['fontSize'],
+        ['text'],
+      ]);
+    });
+
+    it('should leave blueprints that contain each other as they are', async () => {
+      editFile(scene.dataLayer.files, pathOf(scene, id), file => {
+        const { components } = file.composite;
+        components.push({
+          name: EditorComponentNames.BlueprintInstance,
+          jsonSchema: scene.Link.schema.jsonSchema,
+          data: {
+            513: {
+              json: {
+                blueprint: roomId,
+                revision: '',
+                parts: [{ part: 512, entity: 513 }],
+                overrides: [],
+              },
+            },
+          },
+        });
+      });
+      await scene.session.load();
+      expect([...scene.session.getState().loops].sort()).toEqual([id, roomId].sort());
+    });
+  });
+
+  describe('when a script of a blueprint gets a new input', () => {
+    it('should give it to the blueprint and to every copy', async () => {
+      const copy = placeAt(9);
+      await scene.operations.dispatch();
+      const source = `export class Door {
+        constructor(public src: string, public entity: Entity, public handle: Entity, public sound: string = 'creak', public speed: number = 1) {}
+        start() {}
+      }`;
+      scene.dataLayer.files.set('assets/scripts/Door.ts', new TextEncoder().encode(source));
+      const again = reopen(scene);
+      await again.session.load();
+      for (const entity of [door, copy]) {
+        expect(Object.keys(inputsOf(again, entity))).toEqual(['handle', 'sound', 'speed']);
+        expect(inputsOf(again, entity).handle.value).toBe(childOf(again, entity));
+        expect(again.Link.get(entity).overrides).toEqual([]);
+      }
+    });
+  });
+
+  describe('when a copy is duplicated', () => {
+    it('should make another copy with the same changes', async () => {
+      scene.TextShape.getMutable(handle).text = 'Push';
+      await scene.operations.dispatch();
+      const duplicate = scene.operations.duplicateEntity(top);
+      await scene.operations.dispatch();
+      const link = scene.Link.get(duplicate);
+      expect(link.parts).toEqual([
+        { part: 512, entity: duplicate },
+        { part: 513, entity: childOf(scene, duplicate) },
+      ]);
+      expect(link.overrides).toEqual(scene.Link.get(top).overrides);
+      expect(scene.session.getStatus({ top: duplicate, link })).toBe('ok');
+    });
+  });
+});

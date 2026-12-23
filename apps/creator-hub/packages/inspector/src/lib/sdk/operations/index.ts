@@ -4,6 +4,7 @@ import { selectInspectorPreferences, updateCanSave } from '../../../redux/app';
 import { store } from '../../../redux/store';
 import { refreshUndoRedoState } from '../../../redux/data-layer';
 import { notifySceneEdited } from '../../rpc/scene/scene-edit-notifier';
+import { notifyBeforeDispatch } from './before-dispatch';
 import removeEntity from './remove-entity';
 import updateValue from './update-value';
 import addChild from './add-child';
@@ -57,6 +58,7 @@ export function createOperations(engine: IEngine) {
       if (dirty && selectInspectorPreferences(store.getState())?.autosaveEnabled !== false) {
         notifySceneEdited();
       }
+      notifyBeforeDispatch(engine);
       await engine.update(1);
       store.dispatch(refreshUndoRedoState());
     },
