@@ -105,3 +105,7 @@ class InFlightTests(unittest.TestCase):
         for args in (flags[:2], flags[2:], (*flags, "--ttl-ms", "5"),
                      ("--wait-ms", "-1", *flags[2:]), (*flags[:2], "--clock-skew-ms", "-1")):
             self.assertEqual(run(*args).returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

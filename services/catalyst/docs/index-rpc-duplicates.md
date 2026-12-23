@@ -131,16 +131,20 @@ The replay considers only successful first attempts. Failed calls, retries
 and accepted windows cannot supply a result. It chooses one leader per
 exact filter and inclusive range, ordered by observed start time, then
 process and sequence. A request starting at or after the recorded finish
-becomes the next leader. Each other request counts once in the first
-applicable category.
+becomes the next leader, even when the skew bound could hide an overlap.
+Each other request counts once in the first applicable category.
 
 | Field | Interpretation |
 | --- | --- |
 | `same_replica` | Same replica label, even across a restart |
-| `uncertain_timing` | Start is within the skew bound plus 1 ms of either end of the active read, including ties |
+| `uncertain_timing` | Start is within the skew bound plus 1 ms after the leader's start or before its recorded finish, including ties |
 | `differing_log_counts` | Decoded row counts differ, which warrants checking the providers and chain history |
 | `over_wait_limit` | Remaining time plus the skew bound and 2 ms for rounded timestamps and duration exceeds the wait |
 | `peer_candidates` | A different replica could have waited for the leader under these assumptions |
+
+`peer_candidates` is an estimate, not a bound. Excluding reads near either end
+usually makes it low. It can also be high, because a request counted as the
+next leader might in reality have joined the read before it.
 
 Check sequence gaps, observation drops and clock synchronization first.
 Rerun across plausible wait and skew bounds. The model uses observed leader
