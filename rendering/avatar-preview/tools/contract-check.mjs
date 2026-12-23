@@ -140,6 +140,8 @@ const finish = async (code) => {
 };
 process.on('SIGINT', () => finish(130));
 process.on('SIGTERM', () => finish(143));
+// an error of the check's own must not leave the browser open
+process.on('uncaughtException', (error) => { console.error(error); void finish(1); });
 
 let targets;
 for (let i = 0; i < 40 && !targets; i++) {
