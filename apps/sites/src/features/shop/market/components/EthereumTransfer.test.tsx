@@ -17,11 +17,12 @@ import { purchaseKey } from "../ethereum/venue";
 import { nftRow } from "../fixtures";
 import { fakeShop, fakeWallet } from "../testing";
 
-const hook = vi.hoisted(() => ({ capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[] }));
+const hook = vi.hoisted(() => ({ capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[], options: undefined as unknown }));
 vi.mock("../ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable }));
 vi.mock("../ethereum/useEthereumPurchase", () => ({
-  useEthereumPurchase: (purchase: unknown) => {
+  useEthereumPurchase: (purchase: unknown, _env: unknown, options?: unknown) => {
     hook.seen.push(purchase);
+    hook.options = options;
     return hook.view;
   },
 }));
@@ -82,16 +83,19 @@ function open({ category = "ens", records = memoryRecords(), before, onSale = fa
   const onClose = vi.fn();
   const env = { chainId: TEST_CHAIN, records } as unknown as EthereumPurchaseEnv;
   const contract = category === "ens" ? BOOK.registrar.contract : category === "parcel" ? landNetwork(1).land : category === "estate" ? landNetwork(1).estate : BOOK.collection;
-  const { unmount } = render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const dialog = () => (
+    <QueryClientProvider client={client}>
       <MemoryRouter>
         <ShopWalletProvider host={host}>
           <TransferDialog contractAddress={contract} tokenId={tokenId} onClose={onClose} env={env} />
         </ShopWalletProvider>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { wallet, onClose, contract, unmount };
+  const { unmount, rerender } = render(dialog());
+  // Renders it again, as a change of the hook's state would.
+  return { wallet, onClose, contract, unmount, rerender: () => rerender(dialog()) };
 }
 /** Enters `to` and goes on from the address step. */
 async function toAddress(to = TO) {
@@ -459,6 +463,20 @@ describe("an email account's transfer on Ethereum", () => {
       const done = await screen.findByTestId("shop-transfer-done");
       expect(done).toHaveTextContent(/pepin\.dcl\.eth is on its way to 0xc3c3…c3c3/i);
       expect(within(done).getByRole("link", { name: /View transaction/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
+    });
+
+    it("should keep what was sent on screen when the switch goes off while it goes", async () => {
+      show({ review: null, send: { kind: "sending", steps: [{ step: "transfer", state: "sent" }] }, txUrl: "https://etherscan.io/tx/0xb", mustStayOpen: true });
+      const dialog = open();
+      await toAddress();
+      expect(await screen.findByRole("dialog", { name: "Transfer in progress" })).toBeInTheDocument();
+      // The hook keeps a purchase sent while it was mounted (`staysOnceSent`); the dialog asks it to.
+      expect(hook.options).toEqual({ staysOnceSent: true });
+      // The switch goes off: the page asks for a wallet now, and what was sent is still what the dialog shows.
+      hook.capable = false;
+      dialog.rerender();
+      expect(await screen.findByRole("dialog", { name: "Transfer in progress" })).toBeInTheDocument();
+      expect(screen.getAllByRole("link").some((link) => link.getAttribute("href") === "https://etherscan.io/tx/0xb")).toBe(true);
     });
 
     it("should review it again when the dialog opens again over a failure that was seen", async () => {

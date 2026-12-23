@@ -85,7 +85,8 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [token.chainId, token.contractAddress, token.tokenId, recipient, isEstate, fingerprint],
   );
-  const view = useEthereumPurchase(purchase, env);
+  // What was sent stays on screen if the switch goes off while it goes (`staysOnceSent`): it can't be signed again.
+  const view = useEthereumPurchase(purchase, env, { staysOnceSent: true });
   // Read before its fingerprint, an Estate's transfer has no review yet: it is made once the Estate is read, and so is what
   // opening the dialog reads again (`readOnFingerprint`). Not while the store still reads what was sent (`funds` is
   // "checking" until its first read ends): a transfer already on its way would come back as a new review.
