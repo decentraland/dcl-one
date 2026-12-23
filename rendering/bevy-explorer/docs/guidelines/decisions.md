@@ -2080,6 +2080,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     threshold here. Neither client has a clip for it: it is drawn as a jump.
   - The stun is sent for as long as the first two hard landing clips play, so for at least the
     0.5 s of the first one, however short a scene makes the hard landing.
+  - A touchdown out of a long fall, a slide or an opening glider is sent when the movement scene
+    leaves that clip, a tick or two after the engine's own touchdown, and the player is sent still
+    falling until then. Both clients end a fall at the first state on the ground, so a stun sent
+    after it would not start the hard landing.
   - The clip of getting up after a hard landing is not played for a player without scene clips:
     the stun ends in the gait. Nor are the movement scene's fall, slide and hard landing sounds.
 - **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the

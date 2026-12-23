@@ -4,7 +4,8 @@
 // Not here: emotes (the engine plays them) and states that no parameter of the scene starts.
 import { AnimatorController, Condition, Transition, Tree } from './animator';
 
-// The engine reads jumps, the glide and the stun for its jump timing and network state from these exact file names
+// The engine reads jumps, the glide, the long fall, the slide and the stun for its jump timing and network state from
+// these exact file names, and plays the long fall, the slide and the hard landing on other players by them
 // (crates/common/src/movement_clip.rs), so a renamed clip is renamed there too.
 const ANIM = 'assets/animations/';
 export const LOCOMOTION = { idle: ANIM + 'Idle.glb', walk: ANIM + 'Walk.glb', jog: ANIM + 'Jog.glb', run: ANIM + 'Run.glb' };

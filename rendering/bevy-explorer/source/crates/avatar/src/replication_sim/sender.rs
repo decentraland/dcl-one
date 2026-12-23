@@ -59,6 +59,7 @@ fn clip_file(motion: ClipMotion, clip: Clip) -> String {
         ClipMotion::GlideOpening => "Gliding_AvatarStartRig",
         ClipMotion::Gliding => "Gliding_AvatarForwardRig",
         ClipMotion::GlideClosing => "Gliding_AvatarEndRig",
+        ClipMotion::LongFall => "Long_Fall_Loop",
         ClipMotion::Slide => "Slide",
         ClipMotion::Stunned => "Hard_Landing_Enter",
         ClipMotion::None => clip.scene_name(),
@@ -152,6 +153,7 @@ mod tests {
             ClipMotion::GlideOpening,
             ClipMotion::Gliding,
             ClipMotion::GlideClosing,
+            ClipMotion::LongFall,
             ClipMotion::Slide,
             ClipMotion::Stunned,
         ] {

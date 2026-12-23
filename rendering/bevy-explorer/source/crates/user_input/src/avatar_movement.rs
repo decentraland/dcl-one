@@ -19,6 +19,7 @@ use common::{
         EMOTE_TRANSITION_SECONDS,
     },
 };
+use comms::global_crdt::scene_anim_urn;
 use dcl_component::{
     proto_components::{
         common::Vector3,
@@ -177,11 +178,11 @@ fn update_priority_scene(
 /// clients send those states and no clip.
 fn find_movement_scene_clips(
     mut commands: Commands,
-    started: Query<&RendererSceneContext, Added<RendererSceneContext>>,
+    started: Query<(Entity, &RendererSceneContext), Added<RendererSceneContext>>,
     portables: Res<PortableScenes>,
     ipfas: IpfsAssetServer,
 ) {
-    for scene in &started {
+    for (entity, scene) in &started {
         if !is_startup_portable(scene, &portables) {
             continue;
         }
@@ -191,7 +192,7 @@ fn find_movement_scene_clips(
             IpfsPath::new(file).hash(&ipfs_ctx)
         });
         if let Some(clips) = clips {
-            commands.insert_resource(clips);
+            commands.entity(entity).try_insert(clips);
         }
     }
 }
@@ -277,10 +278,7 @@ fn update_scene_driven_animation(
 
         // The `-false` suffix is a fixed part of the scene-emote URN format here;
         // loop behavior is carried separately in SceneDrivenAnimationRequest.r#loop.
-        let urn = format!(
-            "urn:decentraland:off-chain:scene-emote:{}-{}-false",
-            ctx.hash, content_hash
-        );
+        let urn = scene_anim_urn(&ctx.hash, &content_hash);
         Some(SceneDrivenAnimationRequest {
             src: anim.src.clone(),
             urn,
@@ -2067,8 +2065,10 @@ mod tests {
                 .unwrap()
                 .is_portable = true;
             app.update();
-            let clips = app.world().get_resource::<MovementSceneClips>();
-            assert_eq!(clips.is_some(), found);
+            assert_eq!(
+                app.world().get::<MovementSceneClips>(scene).is_some(),
+                found
+            );
         }
     }
 

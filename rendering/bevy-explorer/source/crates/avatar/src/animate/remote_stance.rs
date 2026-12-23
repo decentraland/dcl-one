@@ -1,23 +1,27 @@
 //! The fall and the hard landing of a remote player who sends them as movement fields and no scene
 //! clip, drawn with the clips of the local player's own movement scene.
 
-use bevy::prelude::Resource;
+use bevy::prelude::{warn, Component};
 use collectibles::EmoteUrn;
-use common::structs::MoveKind;
+use common::{
+    movement_clip::{HARD_LANDING_ENTER_CLIP, HARD_LANDING_LOOP_CLIP, LONG_FALL_CLIP, SLIDE_CLIP},
+    structs::MoveKind,
+};
 use comms::global_crdt::scene_anim_urn;
 
 use super::{ActiveEmote, ActiveEmoteSource, EmotePlayback};
 use crate::remote_timeline::legacy_animation::Stance;
 
-/// The transition into each clip, seconds, as the movement scene plays it.
-const LONG_FALL_TRANSITION: f32 = 0.337;
+/// The transition into each clip, seconds, as the movement scene plays it. The slide's is also the
+/// one back from it to the long fall.
+const LONG_FALL_TRANSITION: f32 = 0.2245;
 const SLIDE_TRANSITION: f32 = 1.0 / 7.0;
 const HARD_LANDING_TRANSITION: f32 = 0.0585;
 const HARD_LANDING_LOOP_TRANSITION: f32 = 0.15;
 
-/// The movement scene's clips for the stances. Absent until a movement scene that has them all
-/// runs: the avatars then keep the engine's own clips.
-#[derive(Resource, Clone, Debug, PartialEq)]
+/// The movement scene's clips for the stances, on the scene's own entity. While no scene has them,
+/// the avatars keep the engine's own clips.
+#[derive(Component, Clone, Debug, PartialEq)]
 pub struct MovementSceneClips {
     long_fall: EmoteUrn,
     slide: EmoteUrn,
@@ -27,20 +31,30 @@ pub struct MovementSceneClips {
 
 impl MovementSceneClips {
     /// The clips of the scene `scene_hash`, whose content hash for a file `content_hash` gives.
-    /// `None` when the scene lacks one of them.
+    /// `None` when the scene lacks one of them, with a warning when it has another.
     pub fn resolve(
         scene_hash: &str,
         content_hash: impl Fn(&str) -> Option<String>,
     ) -> Option<Self> {
-        let clip = |name: &str| {
+        let clips = [
+            LONG_FALL_CLIP,
+            SLIDE_CLIP,
+            HARD_LANDING_ENTER_CLIP,
+            HARD_LANDING_LOOP_CLIP,
+        ]
+        .map(|name| {
             let file = content_hash(&format!("assets/animations/{name}.glb"))?;
             EmoteUrn::new(&scene_anim_urn(scene_hash, &file)).ok()
-        };
+        });
+        if clips.iter().any(Option::is_some) && clips.iter().any(Option::is_none) {
+            warn!("movement scene {scene_hash} lacks some of the fall and hard landing clips");
+        }
+        let [long_fall, slide, hard_landing_enter, hard_landing_loop] = clips;
         Some(Self {
-            long_fall: clip("Long_Fall_Loop")?,
-            slide: clip("Slide")?,
-            hard_landing_enter: clip("Hard_Landing_Enter")?,
-            hard_landing_loop: clip("Hard_Landing_Loop")?,
+            long_fall: long_fall?,
+            slide: slide?,
+            hard_landing_enter: hard_landing_enter?,
+            hard_landing_loop: hard_landing_loop?,
         })
     }
 
@@ -64,7 +78,11 @@ impl MovementSceneClips {
             Stance::LongFall => (
                 &self.long_fall,
                 true,
-                LONG_FALL_TRANSITION,
+                if active.urn == self.slide {
+                    SLIDE_TRANSITION
+                } else {
+                    LONG_FALL_TRANSITION
+                },
                 MoveKind::LongFalling,
             ),
             Stance::Slide => (&self.slide, true, SLIDE_TRANSITION, MoveKind::Falling),
@@ -80,6 +98,21 @@ impl MovementSceneClips {
                 HARD_LANDING_TRANSITION,
                 MoveKind::Idle,
             ),
+        };
+        // Without its loop the hard landing holds the end of its start.
+        let fallback = if *urn == self.hard_landing_loop {
+            ActiveEmote {
+                playback: EmotePlayback {
+                    urn: self.hard_landing_enter.clone(),
+                    finished: true,
+                    ..Default::default()
+                },
+                transition_seconds: HARD_LANDING_TRANSITION,
+                fallback: Some(Box::new(fallback)),
+                ..Default::default()
+            }
+        } else {
+            fallback
         };
         let emote = ActiveEmote {
             playback: EmotePlayback {
@@ -131,7 +164,7 @@ mod tests {
             .add_event::<EmoteLifecycleEvent>()
             .add_systems(Update, animate);
         if let Some(clips) = clips {
-            app.insert_resource(clips);
+            app.world_mut().spawn(clips);
         }
         let avatar = app
             .world_mut()
@@ -230,6 +263,40 @@ mod tests {
         assert_eq!(active(&app, avatar).urn, *URN_IDLE);
     }
 
+    /// A loop that cannot be played leaves the avatar at the end of the hard landing's start.
+    #[test]
+    fn a_hard_landing_without_its_loop_does_not_start_again() {
+        let clips = clips();
+        let (mut app, avatar) = falling_app(Some(clips.clone()));
+        show(&mut app, avatar, Some(Stance::LongFall), false);
+        show(&mut app, avatar, Some(Stance::Stunned), true);
+        let mut landing = app.world_mut().get_mut::<ActiveEmote>(avatar).unwrap();
+        landing.playback.finished = true;
+        for _ in 0..3 {
+            step(&mut app);
+            let mut shown = app.world_mut().get_mut::<ActiveEmote>(avatar).unwrap();
+            assert_eq!(shown.urn, clips.hard_landing_loop);
+            // the play system puts the fallback in the place of a clip that fails
+            *shown = *shown.fallback.take().unwrap();
+            assert_eq!(shown.urn, clips.hard_landing_enter);
+            assert!(shown.finished && !shown.repeat);
+        }
+    }
+
+    #[test]
+    fn each_fall_clip_blends_in_as_the_movement_scene_plays_it() {
+        let (mut app, avatar) = falling_app(Some(clips()));
+        for (stance, seconds) in [
+            (Stance::LongFall, 0.2245),
+            (Stance::Slide, 1.0 / 7.0),
+            (Stance::LongFall, 1.0 / 7.0),
+        ] {
+            app.world_mut().get_mut::<RemoteStance>(avatar).unwrap().0 = Some(stance);
+            step(&mut app);
+            assert_eq!(active(&app, avatar).transition_seconds, seconds);
+        }
+    }
+
     /// The jump clip's falling pose lies past its start: a fall that ends in it, or on the ground,
     /// joins it there instead of playing the take-off.
     #[test]
@@ -261,6 +328,20 @@ mod tests {
             show(&mut app, avatar, Some(stance), false);
             assert_eq!(active(&app, avatar).urn, *URN_JUMP, "{stance:?}");
         }
+    }
+
+    #[test]
+    fn the_clips_go_with_their_scene() {
+        let (mut app, avatar) = falling_app(Some(clips()));
+        show(&mut app, avatar, Some(Stance::LongFall), false);
+        assert_ne!(active(&app, avatar).urn, *URN_JUMP);
+        let mut scenes = app
+            .world_mut()
+            .query_filtered::<Entity, With<MovementSceneClips>>();
+        let scene = scenes.single(app.world()).unwrap();
+        app.world_mut().despawn(scene);
+        step(&mut app);
+        assert_eq!(active(&app, avatar).urn, *URN_JUMP);
     }
 
     #[test]

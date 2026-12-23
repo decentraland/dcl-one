@@ -59,6 +59,7 @@ pub(crate) struct Point {
     pub(crate) jump_count: u32,
     pub(crate) announced: Announced,
     pub(crate) fall: SentFall,
+    pub(crate) glide_opening: bool,
     pub(crate) movement_blend: Option<f32>,
     /// The velocity is how the body moves, the ground it stands on included (see
     /// [`Pose::full_velocity`](super::Pose)).
@@ -202,6 +203,7 @@ impl SampleBuffer {
                 pose.jump_count = before.jump_count;
                 pose.announced = before.announced;
                 pose.fall = before.fall;
+                pose.glide_opening = before.glide_opening;
                 pose.movement_blend = before.movement_blend;
             }
         }
@@ -340,6 +342,7 @@ impl SampleBuffer {
                 jump_count: sample.pose.jump_count,
                 announced: sample.pose.announced,
                 fall: sample.pose.fall,
+                glide_opening: sample.pose.glide_opening,
                 movement_blend: sample.pose.movement_blend,
                 full_velocity: sample.pose.full_velocity,
                 snap: false,

@@ -62,6 +62,8 @@ pub(crate) struct Pose {
     pub(crate) jump_count: u32,
     pub(crate) announced: legacy_animation::Announced,
     pub(crate) fall: SentFall,
+    /// The sender's glider is opening and does not carry it yet.
+    pub(crate) glide_opening: bool,
     /// The sender's `movement_blend`, 0 to 3 over idle, walk, jog and run. `None` where the
     /// state carries none.
     pub(crate) movement_blend: Option<f32>,

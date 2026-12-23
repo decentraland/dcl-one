@@ -59,7 +59,10 @@ use comms::{
     },
     pulse::{plugin::SilenceProbe, PulseSampleKind},
 };
-use dcl_component::{transform_and_parent::DclTransformAndParent, SceneEntityId};
+use dcl_component::{
+    proto_components::kernel::comms::rfc4::movement::GlideState,
+    transform_and_parent::DclTransformAndParent, SceneEntityId,
+};
 use scene_runner::update_world::mesh_collider::{slide_avatar, ColliderId, SceneColliderData};
 
 use bevy_console::ConsoleCommand;
@@ -701,6 +704,7 @@ impl Received {
                         _ => Announced::None,
                     },
                     fall: ev.fall,
+                    glide_opening: ev.glide_state == GlideState::OpeningProp,
                     movement_blend: Some(ev.movement_blend),
                     full_velocity: animated,
                     half_step: ev.precision,
@@ -1157,7 +1161,7 @@ fn sample_remote_poses(
 fn apply_locomotion(dynamic_state: &mut AvatarDynamicState, locomotion: &Locomotion) {
     dynamic_state.jump_time = locomotion.take_off.unwrap_or(-1.0);
     dynamic_state.ground_height = if locomotion.grounded { 0.0 } else { 1.0 };
-    match locomotion.announced {
+    match locomotion.drawn() {
         Announced::DoubleJump => dynamic_state.move_kind = MoveKind::DoubleJump,
         Announced::Glide => dynamic_state.move_kind = MoveKind::Glide,
         Announced::Jump | Announced::None => {
@@ -2684,14 +2688,14 @@ mod tests {
     /// every 100 ms from its join on. The local player's movement scene runs.
     fn clips_played(sent: &[rfc4::Movement]) -> Vec<String> {
         let (mut app, avatar) = app_with_avatar(FRAME);
+        app.world_mut().spawn(
+            MovementSceneClips::resolve("bafyown", |path| {
+                let file = path.rsplit('/').next()?.strip_suffix(".glb")?;
+                Some(file.replace('_', "").to_lowercase())
+            })
+            .expect("the movement scene has the clips"),
+        );
         app.insert_resource(PulseCarriesSceneAnimation(true))
-            .insert_resource(
-                MovementSceneClips::resolve("bafyown", |path| {
-                    let file = path.rsplit('/').next()?.strip_suffix(".glb")?;
-                    Some(file.replace('_', "").to_lowercase())
-                })
-                .expect("the movement scene has the clips"),
-            )
             .add_event::<EmoteLifecycleEvent>()
             .add_systems(PostUpdate, animate);
         app.world_mut()
@@ -2808,6 +2812,27 @@ mod tests {
         assert_eq!(
             clips_played(&sent),
             ["idle_male", "jump", "bafyown/slide", "jump"]
+        );
+    }
+
+    /// The sender keeps its jump count at 2 until it lands: the fall after a slide does not play
+    /// the air jump again.
+    #[test]
+    fn a_slide_after_an_air_jump_ends_in_a_plain_fall() {
+        let mut sent = vec![fallen(14.0, 0.0); 3];
+        for (k, blend) in [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]
+            .into_iter()
+            .enumerate()
+        {
+            sent.push(rfc4::Movement {
+                slide_blend_value: blend,
+                jump_count: 2,
+                ..fallen(13.5 - 0.5 * k as f32, 5.0)
+            });
+        }
+        assert_eq!(
+            clips_played(&sent),
+            ["idle_male", "double_jump", "bafyown/slide", "jump"]
         );
     }
 

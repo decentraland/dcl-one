@@ -763,8 +763,6 @@ pub struct SentFall {
     pub long_fall: bool,
     /// The hard landing holds the avatar in place.
     pub stunned: bool,
-    /// The glider is opening and does not carry the avatar yet.
-    pub glide_opening: bool,
 }
 
 /// A positional update for a foreign player from the Pulse-decoded movement stream, with the
@@ -1065,7 +1063,6 @@ pub fn position_event(
             falling: m.is_falling,
             long_fall: m.is_long_fall,
             stunned: m.is_stunned,
-            glide_opening: m.glide_state() == rfc4::movement::GlideState::OpeningProp,
         },
         movement_blend: m.movement_blend_value,
         teleport,
@@ -2130,17 +2127,6 @@ mod tests {
                 ..Default::default()
             }
         );
-        for (glide, glide_opening) in [
-            (rfc4::movement::GlideState::OpeningProp, true),
-            (rfc4::movement::GlideState::Gliding, false),
-            (rfc4::movement::GlideState::ClosingProp, false),
-        ] {
-            let sent = fall(rfc4::Movement {
-                glide_state: glide as i32,
-                ..Default::default()
-            });
-            assert_eq!(sent.glide_opening, glide_opening, "{glide:?}");
-        }
     }
 
     /// A speaker fully to one side is placed at three quarters of the way, not the edge, by

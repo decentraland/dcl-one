@@ -1081,7 +1081,7 @@ pub fn animate(
         Without<FrozenPose>,
     >,
     #[cfg(feature = "explorer")] remotes: Query<(&RemoteGait, &RemoteStance)>,
-    #[cfg(feature = "explorer")] movement_scene: Option<Res<remote_stance::MovementSceneClips>>,
+    #[cfg(feature = "explorer")] movement_scenes: Query<&remote_stance::MovementSceneClips>,
     time: Res<Time>,
     player: Query<(&PrimaryUser, Option<&PlayerModifiers>)>,
     mut lifecycle: EventWriter<EmoteLifecycleEvent>,
@@ -1093,6 +1093,8 @@ pub fn animate(
         .unwrap_or((-20.0, 1.25));
     let gravity = gravity.min(-0.1);
     let jump_height = jump_height.max(0.1);
+    #[cfg(feature = "explorer")]
+    let movement_scene = movement_scenes.iter().next();
 
     for (
         avatar_ent,
@@ -1295,13 +1297,11 @@ pub fn animate(
             .ok()
             .and_then(|(_, stance)| stance.0)
             .filter(|_| scene_anim.is_none())
-            .zip(movement_scene.as_deref());
+            .zip(movement_scene);
         #[cfg(feature = "explorer")]
         let left_fall = stance.is_none()
             && scene_anim.is_none()
-            && movement_scene
-                .as_ref()
-                .is_some_and(|clips| clips.is_falling_in(&active_emote));
+            && movement_scene.is_some_and(|clips| clips.is_falling_in(&active_emote));
         #[cfg(not(feature = "explorer"))]
         let left_fall = false;
         let (velocity_emote, velocity_move_kind) =

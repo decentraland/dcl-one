@@ -67,6 +67,8 @@ pub(crate) struct Locomotion {
     stunned: bool,
     /// The glider was opening at the newest point reached.
     glide_opening: bool,
+    /// A long fall or a slide has shown over the announced air jump, whose clip is over with it.
+    air_jump_over: bool,
     /// The sender's `movement_blend` (0 idle, 1 walk, 2 jog, 3 run) at the playhead, between the
     /// two points around it; held at its value on leaving the ground while airborne. `None`
     /// where the points carry none.
@@ -74,9 +76,21 @@ pub(crate) struct Locomotion {
 }
 
 impl Locomotion {
+    /// What to draw of the announcement: a fall drawn over an air jump ends it, so what is left of
+    /// that fall is a plain one.
+    pub(crate) fn drawn(&self) -> Announced {
+        if self.air_jump_over && self.stance().is_none() {
+            Announced::None
+        } else {
+            self.announced
+        }
+    }
+
     pub(crate) fn stance(&self) -> Option<Stance> {
         if self.stunned {
             Some(Stance::Stunned)
+        } else if self.grounded {
+            None
         } else if self.sliding {
             Some(Stance::Slide)
         } else {
@@ -149,7 +163,10 @@ impl Locomotion {
                 && fall.stunned
                 && take_off.is_none()
                 && (self.stunned || self.long_fall || self.glide_opening),
-            glide_opening: !point.grounded && fall.glide_opening,
+            glide_opening: !point.grounded && point.glide_opening,
+            air_jump_over: point.announced == Announced::DoubleJump
+                && point.jump_count <= self.jump_count
+                && (self.air_jump_over || self.stance().is_some()),
             movement_blend: self.movement_blend,
         }
     }
@@ -281,6 +298,7 @@ mod tests {
             jump_count: 0,
             announced,
             fall: SentFall::default(),
+            glide_opening: false,
             movement_blend: None,
             full_velocity: false,
             snap: false,
@@ -591,13 +609,18 @@ mod tests {
                 ..point(1.0 + 0.1 * k as f64, grounded, announced, 0.0)
             })
             .collect();
+        shown_at(&points)
+            .iter()
+            .map(|shown| shown.stance())
+            .collect()
+    }
+
+    /// The state shown as the playhead reaches each of `points`.
+    fn shown_at(points: &[Point]) -> Vec<Locomotion> {
         let mut sampler = StateSampler::default();
         points
             .iter()
-            .map(|p| {
-                let shown = sampler.advance(&points, &step(p.s), 0.1, p.s);
-                shown.unwrap().stance()
-            })
+            .map(|p| sampler.advance(points, &step(p.s), 0.1, p.s).unwrap())
             .collect()
     }
 
@@ -606,7 +629,6 @@ mod tests {
         falling: true,
         long_fall: false,
         stunned: false,
-        glide_opening: false,
     };
     const LONG_FALL: SentFall = SentFall {
         long_fall: true,
@@ -733,19 +755,74 @@ mod tests {
     #[test]
     fn a_stun_shows_only_after_a_long_fall_or_an_opening_glider() {
         let landed = (true, Announced::None, STUN);
-        let opening = SentFall {
-            glide_opening: true,
-            ..STAND
-        };
         for (before, shown) in [
             ((false, Announced::None, FALL), None),
             ((false, Announced::Glide, STAND), None),
-            ((false, Announced::Glide, opening), Some(Stance::Stunned)),
             ((true, Announced::None, STAND), None),
         ] {
             assert_eq!(stances(&[before, landed]), [None, shown], "{before:?}");
         }
+        for (glide_opening, shown) in [(false, None), (true, Some(Stance::Stunned))] {
+            let points = [
+                Point {
+                    glide_opening,
+                    ..point(1.0, false, Announced::Glide, 0.0)
+                },
+                Point {
+                    fall: STUN,
+                    ..point(1.1, true, Announced::None, 0.0)
+                },
+            ];
+            assert_eq!(shown_at(&points)[1].stance(), shown, "{glide_opening}");
+        }
         // first seen stunned
         assert_eq!(stances(&[landed, landed]), [None, None]);
+    }
+
+    /// A fall drawn over an air jump ends it: what is left of the fall is a plain one, until the
+    /// sender jumps again.
+    #[test]
+    fn a_long_fall_or_a_slide_ends_the_air_jump_it_covers() {
+        for covering in [LONG_FALL, slide(1.0)] {
+            let in_air = |k: u32, jump_count, fall| Point {
+                jump_count,
+                fall,
+                ..point(1.0 + 0.1 * f64::from(k), false, Announced::DoubleJump, 0.0)
+            };
+            let points = [
+                in_air(0, 2, STAND),
+                in_air(1, 2, FALL),
+                in_air(2, 2, covering),
+                in_air(3, 2, FALL),
+                in_air(4, 2, FALL),
+                in_air(5, 3, STAND),
+            ];
+            let (jump, fall) = (Announced::DoubleJump, Announced::None);
+            assert_eq!(
+                shown_at(&points)
+                    .iter()
+                    .map(Locomotion::drawn)
+                    .collect::<Vec<_>>(),
+                [jump, jump, jump, fall, fall, jump],
+                "{covering:?}"
+            );
+        }
+    }
+
+    /// Whatever sets the avatar on the ground ends the fall drawn on it.
+    #[test]
+    fn no_fall_shows_on_the_ground() {
+        let fallen = Point {
+            fall: LONG_FALL,
+            ..point(1.0, false, Announced::None, 0.0)
+        };
+        let shown = shown_at(&[fallen])[0];
+        assert_eq!(shown.stance(), Some(Stance::LongFall));
+        let landed = Locomotion {
+            grounded: true,
+            sliding: true,
+            ..shown
+        };
+        assert_eq!(landed.stance(), None);
     }
 }
