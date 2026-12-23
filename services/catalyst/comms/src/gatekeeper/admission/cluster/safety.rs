@@ -393,8 +393,16 @@ impl SafetyStore {
         pulse_floor: u64,
     ) -> Result<Option<Dispatch>, GatewayError> {
         let lease = self.lock(wallet).await?;
-        self.begin_receipt(lease, gateway, wallet, source, operation, pulse_floor)
-            .await
+        self.begin_receipt(
+            lease,
+            gateway,
+            wallet,
+            source,
+            operation,
+            pulse_floor,
+            false,
+        )
+        .await
     }
 
     /// The same attempt for a receipt whose Pulse was replaced, checked in its transaction.
@@ -413,10 +421,24 @@ impl SafetyStore {
                 Some(SourceRule::Superseded { audience, source }),
             )
             .await?;
-        self.begin_receipt(lease, Some(gateway), &due.wallet, source, &due.operation, 0)
-            .await
+        self.begin_receipt(
+            lease,
+            Some(gateway),
+            &due.wallet,
+            source,
+            &due.operation,
+            0,
+            true,
+        )
+        .await
     }
 
+    /// `room_retired` is proven by the caller's lock: no later credential can name the room, so
+    /// a removal that may still arrive there can only repeat what a new one does.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per receipt fact its two callers prove differently"
+    )]
     async fn begin_receipt(
         &self,
         mut lease: SafetyLease,
@@ -425,6 +447,7 @@ impl SafetyStore {
         source: &str,
         operation: &PendingTakeover,
         pulse_floor: u64,
+        room_retired: bool,
     ) -> Result<Option<Dispatch>, GatewayError> {
         let row=sqlx::query("SELECT latest_dispatch,predecessor_session,predecessor_cluster,predecessor_realm,acknowledged,retired_by_source FROM social.island_takeover_receipts WHERE wallet=$1 AND source_incarnation=$2 AND takeover_id=$3")
             .bind(wallet).bind(source).bind(&operation.takeover_id).fetch_optional(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?.ok_or(GatewayError::Unknown)?;
@@ -439,10 +462,14 @@ impl SafetyStore {
         let latest: Option<Uuid> = row.get("latest_dispatch");
         if let Some(id) = latest {
             let current = Self::dispatch(&mut lease.tx, id).await?;
-            if !matches!(
-                current.state,
-                DispatchState::Rejected | DispatchState::SettledLate
-            ) {
+            let repeats = match current.state {
+                DispatchState::Rejected | DispatchState::SettledLate => true,
+                DispatchState::Dispatched if room_retired => {
+                    Self::replace_uncertain(&mut lease.tx, id).await?
+                }
+                _ => false,
+            };
+            if !repeats {
                 lease.commit().await?;
                 return Ok(Some(current));
             }
@@ -472,6 +499,18 @@ impl SafetyStore {
         lease.commit().await?;
         Ok(result)
     }
+
+    /// Frees the wallet's one active attempt from a removal nobody still waits for. It never
+    /// raises the token floor.
+    async fn replace_uncertain(
+        tx: &mut Transaction<'static, Postgres>,
+        id: Uuid,
+    ) -> Result<bool, GatewayError> {
+        let replaced = sqlx::query("UPDATE social.island_cleanup_dispatches SET state='superseded',settled_at=timezone('UTC',clock_timestamp()) WHERE dispatch_id=$1 AND purpose='pulse_takeover' AND state='dispatched' AND created_at<=timezone('UTC',clock_timestamp())-$2*interval '1 second'")
+            .bind(id).bind(UNCERTAIN_AFTER_SECONDS).execute(&mut **tx).await.map_err(|_|GatewayError::Unknown)?;
+        Ok(replaced.rows_affected() == 1)
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "one argument per dispatch row field"
@@ -874,8 +913,8 @@ impl SafetyStore {
         limit: i64,
     ) -> Result<Vec<DueTakeover>, GatewayError> {
         type Row = (String, String, String, String, String, String, String);
-        let rows: Vec<Row> = sqlx::query_as("WITH due AS (SELECT r.wallet,r.source_incarnation,r.takeover_id FROM social.island_takeover_receipts r LEFT JOIN social.island_cleanup_dispatches d ON d.dispatch_id=r.latest_dispatch AND d.wallet=r.wallet WHERE NOT r.acknowledged AND r.retired_by_source IS NULL AND r.next_attempt_at<=timezone('UTC',clock_timestamp()) AND (r.claim_until IS NULL OR r.claim_until<=timezone('UTC',clock_timestamp())) AND (d.dispatch_id IS NULL OR d.state IN ('confirmed','rejected','settled_late') OR (d.state='quarantine' AND ($3 OR d.quarantine_until<=timezone('UTC',clock_timestamp())))) AND (EXISTS(SELECT 1 FROM social.pulse_authority_generation WHERE deployment_audience=$2) AND NOT EXISTS(SELECT 1 FROM social.pulse_authority_generation g WHERE g.source_incarnation::text=r.source_incarnation))=$3 ORDER BY r.next_attempt_at,r.wallet,r.source_incarnation,r.takeover_id FOR UPDATE OF r SKIP LOCKED LIMIT $4) UPDATE social.island_takeover_receipts r SET claim_id=$1,claim_until=timezone('UTC',clock_timestamp())+interval '15 seconds',next_attempt_at=timezone('UTC',clock_timestamp())+interval '1 second' FROM due WHERE r.wallet=due.wallet AND r.source_incarnation=due.source_incarnation AND r.takeover_id=due.takeover_id RETURNING r.wallet,r.source_incarnation,r.last_successor_session,r.takeover_id,r.predecessor_session,r.predecessor_cluster,r.predecessor_realm")
-            .bind(Uuid::new_v4()).bind(audience).bind(superseded).bind(limit)
+        let rows: Vec<Row> = sqlx::query_as("WITH due AS (SELECT r.wallet,r.source_incarnation,r.takeover_id FROM social.island_takeover_receipts r LEFT JOIN social.island_cleanup_dispatches d ON d.dispatch_id=r.latest_dispatch AND d.wallet=r.wallet WHERE NOT r.acknowledged AND r.retired_by_source IS NULL AND r.next_attempt_at<=timezone('UTC',clock_timestamp()) AND (r.claim_until IS NULL OR r.claim_until<=timezone('UTC',clock_timestamp())) AND (d.dispatch_id IS NULL OR d.state IN ('confirmed','rejected','settled_late') OR (d.state='quarantine' AND ($3 OR d.quarantine_until<=timezone('UTC',clock_timestamp()))) OR ($3 AND d.state='dispatched' AND d.created_at<=timezone('UTC',clock_timestamp())-$5*interval '1 second')) AND (EXISTS(SELECT 1 FROM social.pulse_authority_generation WHERE deployment_audience=$2) AND NOT EXISTS(SELECT 1 FROM social.pulse_authority_generation g WHERE g.source_incarnation::text=r.source_incarnation))=$3 ORDER BY r.next_attempt_at,r.wallet,r.source_incarnation,r.takeover_id FOR UPDATE OF r SKIP LOCKED LIMIT $4) UPDATE social.island_takeover_receipts r SET claim_id=$1,claim_until=timezone('UTC',clock_timestamp())+interval '15 seconds',next_attempt_at=timezone('UTC',clock_timestamp())+interval '1 second' FROM due WHERE r.wallet=due.wallet AND r.source_incarnation=due.source_incarnation AND r.takeover_id=due.takeover_id RETURNING r.wallet,r.source_incarnation,r.last_successor_session,r.takeover_id,r.predecessor_session,r.predecessor_cluster,r.predecessor_realm")
+            .bind(Uuid::new_v4()).bind(audience).bind(superseded).bind(limit).bind(UNCERTAIN_AFTER_SECONDS)
             .fetch_all(&self.pool).await.map_err(|_|GatewayError::Unknown)?;
         Ok(rows
             .into_iter()
@@ -1116,8 +1155,9 @@ impl SafetyStore {
             sqlx::query("WITH due AS (SELECT r.wallet,r.source_incarnation,r.takeover_id FROM social.island_takeover_receipts r JOIN social.island_cleanup_dispatches d ON d.wallet=r.wallet AND d.dispatch_id=r.latest_dispatch JOIN social.island_admission_fences f ON f.wallet=r.wallet WHERE r.wallet=$1 AND (r.acknowledged OR r.retired_by_source IS NOT NULL) AND d.state='confirmed' AND d.settled_at IS NOT NULL AND f.token_floor>=d.cutoff AND d.cutoff+$2<floor(extract(epoch FROM timezone('UTC',clock_timestamp()))) AND d.settled_at+$2*interval '1 second'<timezone('UTC',clock_timestamp()) ORDER BY r.created_at,r.source_incarnation,r.takeover_id FOR UPDATE OF r SKIP LOCKED LIMIT 64) DELETE FROM social.island_takeover_receipts r USING due WHERE r.wallet=due.wallet AND r.source_incarnation=due.source_incarnation AND r.takeover_id=due.takeover_id")
                 .bind(&wallet).bind(SETTLED_RETENTION_SECONDS).execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
             // A known rejection never advanced a floor and had no remote
-            // effect. Superseded attempts are positively settled, while the
-            // immutable logical receipt/newer attempt retains the obligation.
+            // effect. Superseded attempts are positively settled, or uncertain in
+            // a replaced Pulse's room, while the immutable logical
+            // receipt/newer attempt retains the obligation.
             // Confirmed attempts additionally require their durable floor.
             sqlx::query("WITH due AS (SELECT d.dispatch_id FROM social.island_cleanup_dispatches d JOIN social.island_admission_fences f ON f.wallet=d.wallet WHERE d.wallet=$1 AND d.state IN ('confirmed','rejected','superseded') AND d.settled_at IS NOT NULL AND (d.state<>'confirmed' OR f.token_floor>=d.cutoff) AND d.cutoff+$2<floor(extract(epoch FROM timezone('UTC',clock_timestamp()))) AND d.settled_at+$2*interval '1 second'<timezone('UTC',clock_timestamp()) AND NOT EXISTS(SELECT 1 FROM social.island_takeover_receipts r WHERE r.latest_dispatch=d.dispatch_id) ORDER BY d.settled_at,d.dispatch_id FOR UPDATE OF d SKIP LOCKED LIMIT 64) DELETE FROM social.island_cleanup_dispatches d USING due WHERE d.dispatch_id=due.dispatch_id")
                 .bind(&wallet).bind(SETTLED_RETENTION_SECONDS).execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
@@ -1138,13 +1178,18 @@ impl SafetyStore {
 const UNCERTAIN_AFTER_SECONDS: i64 = 30;
 
 /// The wallets kept out of nearby chat, read from shared rows: every replica reports the same.
+/// A replaced Pulse's uncertain removal is sent again, so it counts as superseded.
 pub(crate) async fn sample_held(pool: &PgPool) -> Result<(), sqlx::Error> {
     let mut tx = crate::gatekeeper::webhook::durable::begin(pool).await?;
     let (superseded, superseded_age, uncertain, uncertain_age): (i64, f64, i64, f64) = sqlx::query_as(
         "WITH uncertain AS MATERIALIZED (
-             SELECT wallet, created_at FROM social.island_cleanup_dispatches
-             WHERE state = 'dispatched'
-               AND created_at <= timezone('UTC', clock_timestamp()) - $1 * interval '1 second'),
+             SELECT d.wallet, d.created_at FROM social.island_cleanup_dispatches d
+             WHERE d.state = 'dispatched'
+               AND d.created_at <= timezone('UTC', clock_timestamp()) - $1 * interval '1 second'
+               AND (d.pulse_source IS NULL
+                    OR NOT EXISTS (SELECT 1 FROM social.pulse_authority_generation)
+                    OR EXISTS (SELECT 1 FROM social.pulse_authority_generation g
+                               WHERE g.source_incarnation::text = d.pulse_source))),
          superseded AS (
              SELECT r.wallet, r.created_at FROM social.island_takeover_receipts r
              LEFT JOIN social.island_cleanup_dispatches d
@@ -2102,7 +2147,7 @@ mod durable_tests {
             .execute(&store.pool)
             .await
             .unwrap();
-        sample(["2", "3600.", "1", "7200."]).await;
+        sample(["3", "3600.", "0", "0"]).await;
         teardown(store, admin, name).await;
     }
 

@@ -286,7 +286,7 @@ handshake success and latency, upgrade 429 and 503 responses, and pending-handsh
 - LiveKit-configured workers run `comms-livekit-ban-removal` and `comms-streaming-key-listener` under separate leases in `comms-media-maintenance`. A failed batch releases its lease and backs off. The local stream hint queue wakes the lease holder. A new holder and a reconnected listener recheck active keys in pages of twenty.
 - If a stream key page cannot be read, the worker retains a full recheck request. An unleased worker retries that request after ten seconds. A successor starts from the first page on acquisition.
 - Gatekeeper checks World secret windows on admission. Its `comms-secret-attempts-sweep` handler in `expiry-dispatch` uses its own fleet lease to reclaim expired windows and Pulse password admissions every five minutes. API-only replicas remain outside that lease.
-- The lease poll defaults to 15 seconds plus jitter. An interrupted ban-removal claim can last 60 seconds and a stream cleanup claim five minutes. Unknown island removal dispatches retain their admission barrier. Voice expiry can discover surviving SQL rows. A process lost after deleting those rows can leave a LiveKit room without a pending teardown.
+- The lease poll defaults to 15 seconds plus jitter. An interrupted ban-removal claim can last 60 seconds and a stream cleanup claim five minutes. Unknown island removal dispatches retain their admission barrier; only one of a replaced Pulse is sent again. Voice expiry can discover surviving SQL rows. A process lost after deleting those rows can leave a LiveKit room without a pending teardown.
 - The gateway's subdomain-prefix mapping sends `archipelago-ea-stats.<domain>` to `/archipelago-ea-stats/*` and `archipelago-ea-ws-connector.<domain>` to `/archipelago-ea-ws-connector/*`. Route both connector hosts and WebSockets to the primary. Additional host aliases require explicit proxy mappings. The complete standalone mounts sit outside shared path normalization and CORS; root content `/status` remains unchanged. Existing `/ws` and `/archipelago-ea-stats/ws` entrypoints remain, with `/archipelago-ea-ws-connector/ws` available at the connector mount. No public Pulse listener is added. Shared-root `/stats/*` aliases, including `/stats/health`, remain available at the root and are excluded from the standalone Stats mount. Optional WebSocket subprotocol names are echoed in offered order; they never select authentication or enable extended control fields.
 - Key separation: only the gatekeeper holds the LiveKit secret (the message router asks it for a token); the dormant relay implementation requires a room-authority answer and has no production activation; the multiplayer controller holds the authoritative key and no LiveKit secret; scene pods hold no key, only their pod identity token in the supervisor container.
 - Configured legacy ownership uses `ARCHIPELAGO_CONTROL_V4_AUDIENCE`. Pulse accepts that audience or `PULSE_V4_AUDIENCE` for its shared NATS control-position bridge; conflicting values fail startup. Neither setting enables public V4 authentication.
@@ -852,7 +852,8 @@ separately bounds arithmetic, waits for the floor plus its one-second clock allo
 refuses waits of 60 seconds or more. Signing chooses the greater of the Pulse/durable wallet
 floor and current Unix time less that allowance. A positively settled Cloud removal must
 finish before the cutoff minus the allowance; otherwise only that known-settled operation
-may obtain fresh authority and a higher cutoff. Unknown outcomes never gain a retry.
+may obtain fresh authority and a higher cutoff. Unknown outcomes never gain a retry while
+their Pulse is registered.
 
 Gatekeeper owns three typed shared PostgreSQL relations: permanent wallet admission
 fences/generations/floors, immutable per-RPC cleanup attempts and logical Pulse takeover
@@ -868,9 +869,11 @@ operation or completion. Lift/delete/claim expiry and room closure do not delete
 
 The cap of 10,000 counts outstanding logical obligations, not permanent fence rows or
 all historical attempts. Unknown timeout, cancellation or disconnect stays admission-closed
-across gatekeeper restart and never retries or expires. Confirmed takeover work replays its
-original completion/cutoff until fresh authoritative acknowledgment, without repeating
-removal; its confirmed durable floor survives acknowledgment and compaction. Maintenance
+across gatekeeper restart and never expires. Only a takeover of a replaced Pulse sends it again,
+30 seconds later, because no credential can name that Pulse's room any more. Confirmed
+takeover work replays its original completion/cutoff until fresh authoritative
+acknowledgment, without repeating removal; its confirmed durable floor survives
+acknowledgment and compaction. Maintenance
 visits at most 16 wallets/pass and deletes at most 64 eligible receipts plus 64 attempts per
 wallet while preserving floors, unknown and unacknowledged work. These bounds limit
 mutations, not candidate scans or latency. A strict definite rejection can prepare a new
@@ -881,8 +884,8 @@ before anything was written. A read timeout, a reset or a 5xx stays unknown. Typ
 room-missing can permit ensuring the room and rechecking; creation is never completion.
 Positively settled self-hosted quarantine requires a full maximum 60-second issuer lifetime
 plus 60-second verifier leeway and 2-second safety allowance, including a fresh process's
-monotonic observation, before a separately recorded final removal. Unknown final work stays
-closed.
+monotonic observation, before a separately recorded final removal. Unknown final work follows
+the same rule as other unknown removals.
 
 Internal admission stamps carry exact wallet/session/realm/cluster/source/version, Pulse
 floor, durable generation/floor and chosen credential `nbf` through existing assignment JSON

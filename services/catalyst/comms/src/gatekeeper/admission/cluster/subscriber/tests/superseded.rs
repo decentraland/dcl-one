@@ -85,6 +85,15 @@ impl Deployment {
         }
     }
 
+    /// The process that sent the wallet's last removal can no longer settle it.
+    async fn outlast_the_sender(&self, wallet: &str) {
+        sqlx::query("UPDATE social.island_cleanup_dispatches SET created_at=timezone('UTC',now())-interval '31 seconds' WHERE wallet=$1 AND state='dispatched'")
+            .bind(wallet)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
     async fn states(&self, wallet: &str) -> Vec<String> {
         sqlx::query_scalar("SELECT state FROM social.island_cleanup_dispatches WHERE wallet=$1 ORDER BY fence_generation")
             .bind(wallet)
@@ -235,7 +244,7 @@ async fn a_livekit_that_refused_connections_is_asked_again_once_it_is_back() {
 }
 
 #[tokio::test]
-async fn every_known_unfinished_state_finishes_and_an_unknown_removal_never_repeats() {
+async fn every_unfinished_state_finishes_and_an_unknown_removal_waits_until_it_is_uncertain() {
     let d = Deployment::new().await;
     let old = d.start_pulse().await;
     let (store, h) = d.connector(true);
@@ -300,7 +309,16 @@ async fn every_known_unfinished_state_finishes_and_an_unknown_removal_never_repe
             "{mode}"
         );
     }
-    assert_eq!(d.states(&wallet("unknown")).await, ["dispatched"]);
+    let unknown = wallet("unknown");
+    assert_eq!(d.states(&unknown).await, ["dispatched"]);
+    d.outlast_the_sender(&unknown).await;
+    d.tick(&h).await;
+    assert_eq!(d.states(&unknown).await, ["superseded", "quarantine"]);
+    assert!(store.snapshot(&unknown).await.is_err());
+    d.pass_quarantine(&store).await;
+    d.tick(&h).await;
+    assert!(store.snapshot(&unknown).await.is_ok());
+    assert_eq!(d.retired_by(&unknown).await, Some(new));
     d.close().await;
 }
 
@@ -336,6 +354,116 @@ async fn a_late_removal_never_reaches_the_new_session() {
     let removals = h.gateway.removals();
     assert_eq!(removals.len(), 2, "nothing is removed after the credential");
     assert!(removals.iter().all(|removal| removal.room == OLD_ROOM));
+    d.close().await;
+}
+
+#[tokio::test]
+async fn an_unknown_final_removal_of_a_replaced_pulse_is_sent_again() {
+    let d = Deployment::new().await;
+    let old = d.start_pulse().await;
+    let (store, h) = d.connector(true);
+    d.prepare(&store, &d.wallet, &old).await;
+    let new = d.start_pulse().await;
+    d.tick(&h).await;
+    d.pass_quarantine(&store).await;
+    h.gateway
+        .remove_errors
+        .lock()
+        .push_back(GatewayError::Unknown);
+    d.tick(&h).await;
+    assert!(store.snapshot(&d.wallet).await.is_err());
+
+    d.outlast_the_sender(&d.wallet).await;
+    d.tick(&h).await;
+    assert_eq!(h.gateway.removals().len(), 3);
+    assert_eq!(d.retired_by(&d.wallet).await, Some(new));
+    assert!(store.snapshot(&d.wallet).await.is_ok());
+    d.close().await;
+}
+
+#[tokio::test]
+async fn an_answer_that_comes_after_the_resend_changes_nothing() {
+    let d = Deployment::new().await;
+    let old = d.start_pulse().await;
+    let (store, h) = d.connector(true);
+    d.prepare(&store, &d.wallet, &old).await;
+    let first = store
+        .begin_takeover(&d.wallet, &old, &retained_operation(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    d.outlast_the_sender(&d.wallet).await;
+    let new = d.start_pulse().await;
+    d.tick(&h).await;
+    d.pass_quarantine(&store).await;
+    d.tick(&h).await;
+    let floor = store.snapshot(&d.wallet).await.unwrap().token_floor;
+    assert!(
+        floor > first.cutoff,
+        "new credentials outlive the old cutoff"
+    );
+
+    assert!(
+        !store
+            .settle(first.dispatch_id, Settlement::Confirmed)
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.snapshot(&d.wallet).await.unwrap().token_floor, floor);
+    d.assign(&h, &new, "new", vec![]);
+    h.connect(&d.wallet, SESSION_B).await;
+    assert_admitted(&h, "island-new");
+    let removals = h.gateway.removals();
+    assert!(removals.iter().all(|removal| removal.room == OLD_ROOM));
+    d.close().await;
+}
+
+#[tokio::test]
+async fn an_unknown_removal_of_the_current_pulse_or_a_ban_never_repeats() {
+    let d = Deployment::new().await;
+    let old = d.start_pulse().await;
+    let (store, h) = d.connector(true);
+    let banned = format!("banned-{}", d.wallet);
+    let mut lease = store.lock(&banned).await.unwrap();
+    store
+        .insert_dispatch(
+            &mut lease,
+            &banned,
+            OLD_ROOM,
+            &banned,
+            0,
+            None,
+            "island_enforcement",
+            None,
+            None,
+            Some(("platform", "root", "target", uuid::Uuid::new_v4())),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    lease.commit().await.unwrap();
+    d.start_pulse().await;
+    let current = d.start_pulse().await;
+    assert_ne!(old, current);
+    d.assign(&h, &current, "old", vec![retained_operation()]);
+    h.gateway
+        .remove_errors
+        .lock()
+        .push_back(GatewayError::Unknown);
+    h.connect(&d.wallet, SESSION_B).await;
+    for wallet in [&banned, &d.wallet] {
+        d.outlast_the_sender(wallet).await;
+    }
+    for _ in 0..2 {
+        d.tick(&h).await;
+        h.connect(&d.wallet, SESSION_B).await;
+    }
+    assert_eq!(h.gateway.removals().len(), 1);
+    for wallet in [&banned, &d.wallet] {
+        assert_eq!(d.states(wallet).await, ["dispatched"]);
+        assert!(store.snapshot(wallet).await.is_err());
+    }
+    assert!(h.gateway.minted().is_empty());
     d.close().await;
 }
 
