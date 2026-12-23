@@ -1641,7 +1641,7 @@ fn send_to_loopback(
     if gated != run.loss_gated {
         run.loss_gated = gated;
         let net = run.applied_net();
-        run.loopback.set_net(&net);
+        run.loopback.set_loss(&net);
     }
     let now_ms = run.now_ms(&real);
     if let Some(offset_east) = run.pending_offset.take() {
@@ -3177,6 +3177,37 @@ mod tests {
         press(&mut app, false);
         walk_from(&mut app, player, 0.5, 10.0 - SPEED * held_from as f32);
         assert_eq!(lost(&app).0, shift_lost);
+    }
+
+    /// with `shift-loss` on and its `fields` mode, a press or a release of Shift switches the
+    /// losses alone: an input sent after it waits in the queue behind the earlier ones
+    #[test]
+    fn shift_leaves_the_queue_of_the_path_as_it_is() {
+        let (mut app, player) = app();
+        app.init_resource::<ButtonInput<KeyCode>>();
+        // slower than the player sends, so its inputs wait
+        let slow = LinkSpec {
+            bottleneck: Some(comms::link_sim::Bottleneck {
+                rate_kbps: 3.0,
+                queue_ms: 60_000.0,
+            }),
+            ..LinkSpec::delay(20.0)
+        };
+        start_run(&mut app, Net::both("slow", slow), 1.0);
+        set(&mut app, "shift-loss", "on").unwrap();
+        for step in 0..6 {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            if step % 2 == 0 {
+                keys.release(KeyCode::ShiftLeft);
+            } else {
+                keys.press(KeyCode::ShiftLeft);
+            }
+            walk_from(&mut app, player, 1.0, 0.0);
+        }
+        let run = app.world().resource::<SelfReplica>().run.as_ref().unwrap();
+        let up = run.loopback.stats().pulse_up;
+        assert!(up.sent > up.delivered + 5, "no backlog: {up:?}");
+        assert_eq!(up.dropped_stale, 0, "{up:?}");
     }
 
     /// the panel's numbers change the current conditions one parameter at a time, as the label

@@ -367,6 +367,17 @@ impl Loopback {
             .send(now_ms, Delivery::ReliableOrdered, request);
     }
 
+    /// Take the loss shares of `net`, the network in force with other losses, from the next
+    /// transmission on. The queues and the order of the links carry over.
+    pub fn set_loss(&mut self, net: &Net) {
+        let hops = hops(net, self.seed);
+        self.inputs.set_loss(hops.inputs.loss);
+        self.down.set_loss(hops.down.loss);
+        self.resyncs.set_loss(hops.resyncs.loss);
+        self.livekit_up.set_loss(hops.livekit_up.loss);
+        self.livekit_down.set_loss(hops.livekit_down.loss);
+    }
+
     /// Change the network from the next transmission on; sends on their way keep their arrival.
     pub fn set_net(&mut self, net: &Net) {
         let hops = hops(net, self.seed);
@@ -872,6 +883,40 @@ mod tests {
         // the first packet crossed the sender's hop before the change and the observer's after it;
         // the second crossed both slow hops
         assert_eq!(at, vec![100.0, 201.0]);
+    }
+
+    /// each link runs under the conditions of its own hop: as the loopback starts, after a change
+    /// of network, and after a change of its losses
+    #[test]
+    fn each_link_takes_the_conditions_of_its_hop() {
+        let net = |ms: f64, loss: f64| {
+            let hop = |ms: f64| LinkSpec {
+                loss,
+                ..LinkSpec::delay(ms)
+            };
+            Net {
+                sender_pulse: Some(hop(ms + 1.0)),
+                observer_up: Some(hop(ms + 2.0)),
+                livekit: hop(ms + 3.0),
+                observer_stall: Some(Stall::once(ms, 2.0 * ms)),
+                ..Net::both("apart", hop(ms))
+            }
+        };
+        let check = |loopback: &Loopback, net: &Net| {
+            let hops = hops(net, 7);
+            assert_eq!(*loopback.inputs.spec(), hops.inputs);
+            assert_eq!(*loopback.down.spec(), hops.down);
+            assert_eq!(*loopback.resyncs.spec(), hops.resyncs);
+            assert_eq!(*loopback.livekit_up.spec(), hops.livekit_up);
+            assert_eq!(*loopback.livekit_down.spec(), hops.livekit_down);
+        };
+        let first = net(10.0, 0.1);
+        let mut loopback = Loopback::new(&first, Tier::Near, 7, WALLET, Instant::now());
+        check(&loopback, &first);
+        loopback.set_net(&net(50.0, 0.2));
+        check(&loopback, &net(50.0, 0.2));
+        loopback.set_loss(&net(50.0, 0.0));
+        check(&loopback, &net(50.0, 0.0));
     }
 
     /// Run the loopback for `secs` with seed `seed`, as [`run`] does, and give what reached the

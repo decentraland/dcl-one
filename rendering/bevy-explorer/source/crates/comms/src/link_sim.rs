@@ -481,12 +481,26 @@ impl<T> Link<T> {
     /// Change the conditions from the next transmission on. Sends already on their way keep the
     /// arrival they were given, a stall of the earlier conditions included, and delay none made
     /// from now on, which may overtake them whatever the jitter; a reliable channel still delivers
-    /// in order. The bottleneck starts with an empty queue and the loss chain outside a burst.
+    /// in order. The bottleneck starts with an empty queue and the loss chain outside a burst, with
+    /// no probes due for an earlier loss. [`Self::set_loss`] changes the losses alone.
     pub fn set_spec(&mut self, spec: LinkSpec) {
         self.spec = spec;
         self.losing = false;
+        self.probe_at = None;
         self.clump_floor_ms = f64::NEG_INFINITY;
         self.busy_until_ms = f64::NEG_INFINITY;
+    }
+
+    /// Change the share of sends lost from the next transmission on, starting outside a burst. The
+    /// path stays the same one: its queue and the order of its sends carry over.
+    pub fn set_loss(&mut self, loss: f64) {
+        self.spec.loss = loss;
+        self.losing = false;
+    }
+
+    /// The conditions in force.
+    pub fn spec(&self) -> &LinkSpec {
+        &self.spec
     }
 
     pub fn stats(&self) -> LinkStats {
@@ -1732,6 +1746,84 @@ mod tests {
         link.set_spec(LinkSpec::delay(100.0));
         link.send(1.0, Delivery::Unreliable, 1);
         assert_eq!(link.deliver(f64::INFINITY), vec![(10.0, 0), (101.0, 1)]);
+    }
+
+    /// new conditions start outside a burst of losses, and send no probes for a loss of the
+    /// earlier ones
+    #[test]
+    fn a_new_spec_starts_its_own_loss_chain() {
+        let bursts = |loss| LinkSpec {
+            loss,
+            burst_len: 1000.0,
+            ..LinkSpec::delay(10.0)
+        };
+        let mut link = Link::new(bursts(0.5), 1);
+        let mut sent = 0;
+        while link.stats().lost == 0 {
+            link.send(f64::from(sent), Delivery::Unreliable, sent);
+            sent += 1;
+        }
+        link.set_spec(bursts(0.001));
+        for n in sent..sent + 100 {
+            link.send(f64::from(n), Delivery::Unreliable, n);
+        }
+        assert_eq!(link.stats().lost, 1);
+
+        let web = LinkSpec {
+            webtransport: true,
+            ..LinkSpec::delay(10.0)
+        };
+        let mut link = Link::new(web, 1);
+        link.send_lost(0.0);
+        link.set_spec(web);
+        link.send(10_000.0, Delivery::Unreliable, 0);
+        assert_eq!(link.stats().probes, 0);
+    }
+
+    /// a change of the loss share ends the burst and leaves the queue, the order and the draws of
+    /// the path as they were
+    #[test]
+    fn a_new_loss_share_changes_the_losses_alone() {
+        let spec = LinkSpec {
+            jitter_ms: 80.0,
+            jitter_shape: Jitter::Fifo,
+            bottleneck: Some(Bottleneck {
+                rate_kbps: 12.0,
+                queue_ms: 300.0,
+            }),
+            ..LinkSpec::delay(100.0)
+        };
+        let deliveries = |switched: bool| {
+            let mut link = Link::new(spec, 4);
+            for n in 0..200u32 {
+                if switched && n % 7 == 0 {
+                    link.set_loss(0.5);
+                    link.set_loss(0.0);
+                }
+                link.send(f64::from(n) * 30.0, Delivery::UnreliableSequenced, n);
+            }
+            let delivered = link.deliver(f64::INFINITY);
+            (delivered, link.stats())
+        };
+        assert!(deliveries(false).1.queue_dropped > 0);
+        assert_eq!(deliveries(true), deliveries(false));
+
+        let mut link = Link::new(
+            LinkSpec {
+                loss: 0.5,
+                burst_len: 1000.0,
+                ..LinkSpec::delay(10.0)
+            },
+            1,
+        );
+        while link.stats().lost == 0 {
+            link.send(0.0, Delivery::Unreliable, 0);
+        }
+        link.set_loss(0.001);
+        for _ in 0..100 {
+            link.send(0.0, Delivery::Unreliable, 0);
+        }
+        assert_eq!(link.stats().lost, 1);
     }
 
     /// a repeating stall holds what is sent inside each of its repeats and releases it at that
