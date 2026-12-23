@@ -31,8 +31,8 @@
 //!   server and the fastest downlink after its player sent it) and `tSent` (null: when the other
 //!   client sent is not known here). `io` counts the `movements`, `teleports` and `anims` that
 //!   reached the ghost; `sent` and `sentAnims` stay 0.
-//! - `footer`: `wallAtZero`, the wall clock at `t` = 0 from the lower envelope of every frame's
-//!   `wz` (null without a frame); no `links`.
+//! - `footer`: `wallAtZero`, the wall clock at `t` = 0: the lowest `wz` of the first two seconds
+//!   (null without a frame); no `links`.
 
 use bevy::prelude::*;
 use common::structs::MoveKind;

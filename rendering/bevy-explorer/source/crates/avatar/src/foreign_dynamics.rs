@@ -154,7 +154,6 @@ impl Plugin for PlayerMovementPlugin {
                 }],
             });
         remote_playback::add_remote_playback_console(app);
-        crate::self_replica::live::add_live_record(app);
         add_playback_systems(app);
         // The scenes' colliders are only in the Explorer. Without them a run-on past the newest
         // state goes through whatever is in its way.

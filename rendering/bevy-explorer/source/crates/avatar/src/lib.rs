@@ -194,6 +194,7 @@ pub struct AvatarCorePlugin;
 impl Plugin for AvatarCorePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(PlayerMovementPlugin);
+        app.add_plugins(self_replica::live::LiveRecordPlugin);
         app.add_plugins(EmoteReportPlugin);
         app.add_plugins(AvatarColliderCorePlugin);
         app.add_plugins(AttachCorePlugin);

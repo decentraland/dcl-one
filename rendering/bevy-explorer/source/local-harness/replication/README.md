@@ -142,19 +142,19 @@ Two players through the deployed Pulse server, one watching the other. This is d
 In preview (the page opened with `?preview` too, or `--preview` on a native or headless client),
 `/live_record` records what steps 3 and 4 read by eye:
 
-1. In A and in B, `/live_record start <the other's wallet>` (without a wallet it takes the first
-   remote player drawn).
-2. Play the scenarios, running `/live_record drain` in each until it replies nothing, at least
-   every ten minutes: past that the oldest lines are dropped, and the footer's `dropped` counts
-   them.
+1. In A and in B, `/live_record start <the other's wallet>` (without a wallet it takes
+   a remote player already drawn, the lowest wallet of several, or else the first one to come).
+2. Play the scenarios, running `/live_record drain` in each until it replies nothing, before
+   36,000 lines wait (ten minutes at 60 fps, four at 144): past that the oldest are dropped, and
+   the footer's `dropped` counts them.
 3. `/live_record stop` in each, then drain what is left.
 
 Each recording has one JSON object a line, in the self replica's format: `player` is the client's
 own player and `ghost` the other one as this client draws it. A's `player` against B's `ghost` is
 what B saw of A. The two are laid over each other by the footer's `wallAtZero`, the wall clock at
 the recording's `t` = 0, which is one clock only when both clients run on one machine. The fields
-are documented in `crates/avatar/src/self_replica/record.rs`. The recorder is off until its start
-and costs a frame nothing then.
+are documented in `crates/avatar/src/self_replica/record.rs`. The recorder is off until its
+start.
 
 Live latency includes the uplink, the server and the downlink, and varies by session more than by
 run.

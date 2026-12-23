@@ -5,8 +5,9 @@
 //!
 //! The two recordings are laid over each other by the wall clock at their `t` = 0. Each frame reads
 //! it by reading the real clock and the wall clock together, so how long the frame took to that
-//! point does not count, and [`WallZero`] takes the lower envelope of what the frames read: a
-//! reading interrupted between the two clocks comes out late, never early.
+//! point does not count, and [`WallZero`] keeps the lowest of the first frames' readings: one
+//! interrupted between the two clocks comes out late. None comes out early, except by the
+//! millisecond a browser's wall clock is cut to.
 
 use bevy::platform::time::Instant;
 use common::{structs::PlayerAddress, util::AsH160};
@@ -15,20 +16,20 @@ use super::*;
 
 /// What records while it runs, as a second `start`'s refusal names it.
 const HOLDER: &str = "live_record start";
-/// The wall clock is kept as the lowest reading of each stretch this long, seconds.
+/// The wall clock at zero is the lowest reading of a recording's first stretch, this long, seconds.
 const WALL_WINDOW_SECS: f64 = 2.0;
 
 /// Adds `/live_record`, in preview (and the editor) only, to every client that plays remote
 /// players, a headless one too.
-pub(crate) fn add_live_record(app: &mut App) {
-    app.init_resource::<LiveRecorder>()
-        .add_event::<PlayerTeleported>()
-        .add_preview_console_command::<LiveRecordCommand, _>(live_record_command)
-        .add_systems(Last, record_live_frame.run_if(recording));
-}
+pub(crate) struct LiveRecordPlugin;
 
-fn recording(recorder: Res<LiveRecorder>) -> bool {
-    recorder.run.is_some()
+impl Plugin for LiveRecordPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<LiveRecorder>()
+            .add_event::<PlayerTeleported>()
+            .add_preview_console_command::<LiveRecordCommand, _>(live_record_command)
+            .add_systems(Last, record_live_frame);
+    }
 }
 
 #[derive(Resource, Default)]
@@ -41,7 +42,8 @@ struct LiveRecorder {
 struct LiveRun {
     /// Real seconds at the start: zero on the recording's clock.
     start_real: f64,
-    /// The remote player recorded: the one asked for, else the first one drawn.
+    /// The remote player recorded: the one asked for, else one drawn at the start, the lowest
+    /// wallet of several, else the first one drawn after it.
     peer: Option<Address>,
     /// The movement scene's clips by urn, named by their files, from the player's requests.
     clip_names: HashMap<String, String>,
@@ -50,52 +52,20 @@ struct LiveRun {
     wall: WallZero,
 }
 
-/// The wall clock at a recording's `t` = 0, unix seconds, from what its frames read of it.
+/// The wall clock at a recording's `t` = 0, unix seconds: the lowest reading of its first
+/// [`WALL_WINDOW_SECS`]. The two clocks drift apart by a tenth of a millisecond at most in that
+/// time, and a wall clock corrected later does not count.
 #[derive(Default)]
-struct WallZero {
-    /// The `t` the last window started at.
-    window_start: f64,
-    /// The lowest reading of each window, and its `t`.
-    lowest: Vec<(f64, f64)>,
-}
+struct WallZero(Option<f64>);
 
 impl WallZero {
     fn observe(&mut self, t: f64, wz: f64) {
-        match self.lowest.last_mut() {
-            Some(lowest) if t - self.window_start < WALL_WINDOW_SECS => {
-                if wz < lowest.1 {
-                    *lowest = (t, wz);
-                }
-            }
-            _ => {
-                self.window_start = t;
-                self.lowest.push((t, wz));
-            }
+        if self
+            .0
+            .is_none_or(|lowest| t < WALL_WINDOW_SECS && wz < lowest)
+        {
+            self.0 = Some(wz);
         }
-    }
-
-    /// The readings' lower envelope at `t` = 0: the line fitted through the windows' lowest
-    /// readings, as the two clocks may drift apart, moved down until none is under it.
-    fn at_zero(&self) -> Option<f64> {
-        let &(_, base) = self.lowest.first()?;
-        let points = || self.lowest.iter().map(|&(t, wz)| (t, wz - base));
-        let n = self.lowest.len() as f64;
-        let mean_t = points().map(|p| p.0).sum::<f64>() / n;
-        let mean_wz = points().map(|p| p.1).sum::<f64>() / n;
-        let spread: f64 = points().map(|p| (p.0 - mean_t).powi(2)).sum();
-        let slope = if spread > 0.0 {
-            points()
-                .map(|p| (p.0 - mean_t) * (p.1 - mean_wz))
-                .sum::<f64>()
-                / spread
-        } else {
-            0.0
-        };
-        // every line of this slope through a reading, at zero: the lowest is under them all
-        points()
-            .map(|(t, wz)| wz - slope * t)
-            .min_by(f64::total_cmp)
-            .map(|zero| base + zero)
     }
 }
 
@@ -163,7 +133,7 @@ fn stop(recorder: &mut LiveRecorder) -> Value {
     let Some(run) = recorder.run.take() else {
         return json!({ "stopped": false });
     };
-    let wall_at_zero = run.wall.at_zero().map(|wall| record::round(wall, 6));
+    let wall_at_zero = run.wall.0.map(|wall| record::round(wall, 6));
     recorder
         .recording
         .end(json!({ "wallAtZero": wall_at_zero }));
@@ -172,12 +142,12 @@ fn stop(recorder: &mut LiveRecorder) -> Value {
 
 /// Record this client's own player and one remote player as this client draws it, frame by frame,
 /// for a run between two live clients. `start` takes the remote player's wallet; without one it
-/// records the first remote player drawn. It is refused while a recording runs. `drain` replies the
-/// oldest of the recording's lines not yet drained (JSON Lines, the header first), at most
-/// `--max-lines` of them: drain until the reply is empty. About ten minutes of lines wait at
-/// most; past that the oldest go, and the footer counts them. `stop` ends the recording with its
-/// footer; what is left of it stays for `drain` until the next start. In preview (and the editor)
-/// only
+/// records a remote player already drawn, the lowest wallet of several, or else the first one to
+/// come. It is refused while a recording runs. `drain` replies the oldest of the recording's lines
+/// not yet drained (JSON Lines, the header first), at most `--max-lines` of them: drain until the
+/// reply is empty. 36,000 lines wait at most, ten minutes at 60 fps; past that the oldest go, and
+/// the footer counts them. `stop` ends the recording with its footer; what is left of it stays for
+/// `drain` until the next start. In preview (and the editor) only
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/live_record")]
 struct LiveRecordCommand {
@@ -230,7 +200,7 @@ type Drawn = (
     Option<&'static AvatarAnimPlayer>,
 );
 
-/// Record the player and the remote player as this frame draws them.
+/// Record the player and the remote player as this frame draws them, while a recording runs.
 #[allow(clippy::too_many_arguments)]
 fn record_live_frame(
     mut recorder: ResMut<LiveRecorder>,
@@ -245,6 +215,10 @@ fn record_live_frame(
 ) {
     let LiveRecorder { run, recording } = &mut *recorder;
     let Some(run) = run.as_mut() else {
+        // what came before a start is not the recording's
+        positions.clear();
+        anims.clear();
+        teleports.clear();
         return;
     };
     let t = real.elapsed_secs_f64() - run.start_real;
@@ -333,7 +307,8 @@ mod tests {
     const DOWNLINK: f64 = 0.03;
     const PEER: Address = Address::repeat_byte(0xaa);
 
-    /// A client's movement plugin alone, which a headless client has too, with its own player.
+    /// A client's movement and recorder plugins alone, which a headless client has too, with its
+    /// own player.
     fn app(is_preview: bool) -> App {
         let mut app = App::new();
         let mut wallet = Wallet::default();
@@ -353,7 +328,7 @@ mod tests {
         .insert_resource(wallet)
         .add_event::<PlayerPositionEvent>()
         .add_event::<PlayerSceneAnimEvent>()
-        .add_plugins(PlayerMovementPlugin);
+        .add_plugins((PlayerMovementPlugin, LiveRecordPlugin));
         app.world_mut().spawn((
             PrimaryUser::default(),
             Transform::default(),
@@ -577,6 +552,20 @@ mod tests {
         assert_eq!(ok(&mut app, &["drain"]), "");
     }
 
+    /// what happened in the frame before a start is not in the recording
+    #[test]
+    fn a_recording_starts_without_the_frame_before_it() {
+        let mut app = app(true);
+        app.world_mut().send_event(PlayerTeleported {
+            position: Vec3::new(8.0, 0.0, -8.0),
+        });
+        app.update();
+        ok(&mut app, &["start"]);
+        play(&mut app, &[], 3);
+        let lines = drain_all(&mut app);
+        assert!(lines.iter().all(|line| line["type"] != "teleport"));
+    }
+
     /// drained in parts while it records, a recording has every line once, in order
     #[test]
     fn drains_neither_lose_nor_repeat_a_line() {
@@ -699,30 +688,28 @@ mod tests {
         }
     }
 
-    /// the wall clock at zero is the lower envelope of the readings: late ones do not move it, and
-    /// clocks that drift apart are followed back to zero
+    /// the wall clock at zero is the lowest of the first readings: late ones do not move it, nor
+    /// does a wall clock that drifts or is corrected later, however long the recording
     #[test]
-    fn the_wall_clock_at_zero_is_the_readings_lower_envelope() {
+    fn the_wall_clock_at_zero_is_the_lowest_of_the_first_readings() {
         const WALL: f64 = 1.8e9;
-        assert_eq!(WallZero::default().at_zero(), None);
-        for drift in [0.0, 5e-5, -5e-5] {
+        for (drift, step) in [
+            (0.0, 0.0),
+            (5e-5, 0.0),
+            (-5e-5, 0.0),
+            (0.0, 0.1),
+            (0.0, -0.1),
+        ] {
             let mut wall = WallZero::default();
+            assert_eq!(wall.0, None);
             for i in 0..3600 {
                 let t = i as f64 / 60.0;
-                let late = if i % 7 == 0 {
-                    0.0
-                } else {
-                    0.004 * (i % 5) as f64
-                };
-                wall.observe(t, WALL + drift * t + late);
+                let late = 0.004 * ((i + 1) % 5) as f64;
+                let stepped = if t > 30.0 { step } else { 0.0 };
+                wall.observe(t, WALL + drift * t + late + stepped);
+                let error = wall.0.unwrap() - WALL;
+                assert!(i < 5 || error.abs() < 1.1e-4, "{drift} {step} {t}: {error}");
             }
-            let zero = wall.at_zero().unwrap();
-            assert!((zero - WALL).abs() < 1e-4, "{drift}: {}", zero - WALL);
         }
-        let mut short = WallZero::default();
-        for late in [0.003, 0.001, 0.002] {
-            short.observe(late, WALL + late);
-        }
-        assert!((short.at_zero().unwrap() - WALL - 0.001).abs() < 1e-6);
     }
 }
