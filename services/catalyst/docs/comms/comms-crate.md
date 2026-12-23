@@ -247,9 +247,12 @@ a socket must send its challenge request within `CHALLENGE_REQUEST_TIMEOUT` (def
 within `HANDSHAKE_TIMEOUT` (default 60 s, as the pinned upstream ws-connector) of the challenge;
 the challenge names the host of the archipelago socket the node advertises (`COMMS_FIXED_ADAPTER`, `COMMS_ADAPTER`) as
 `dcl-archipelago:<host>:<nonce>`, and is `dcl-<nonce>` when neither advertises one, the two name different hosts, or
-one of them cannot be read (a socket with no scheme is read as `wss://`); the choice is logged at startup. A client
+one of them cannot be read (a socket with no scheme is read as `wss://`, and one leading `v3:` is dropped as clients
+drop it); the choice is logged at startup, as a warning when an archipelago adapter is advertised and no host is named. A client
 that dialed another host (an alias, or the previously advertised one) does not sign the named challenge: it reads the
-realm's `/about` again, dials the socket advertised there, and otherwise retries every 30 s. So advertise the
+realm's `/about` again and retries about every 30 s (24 to 36 s), dialing the archipelago socket advertised there; only the
+first address that differs is dialed at once. A realm that by then selects another kind of adapter is not followed
+until the client enters the realm again. So advertise the
 host clients dial, not an alias of it, and to move the advertised host keep the old one routed to the primary until
 connected clients have moved;
 `WS_MAX_SOCKETS_PER_IP` (default 64, 0 unlimited) limits sockets per attributable client

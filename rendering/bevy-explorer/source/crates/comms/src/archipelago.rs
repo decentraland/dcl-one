@@ -18,6 +18,7 @@ use common::{
     structs::{CurrentRealm, WorldHold},
     util::{TaskCompat, TaskExt},
 };
+use ipfs::IpfsAssetServer;
 use wallet::Wallet;
 
 use crate::{
@@ -576,7 +577,8 @@ fn reconnect_websocket(
             }
             warn!(?entity, kind = ?error.kind, "archipelago disconnected");
             let now = time.elapsed_secs_f64();
-            let told = error.retry_after.is_some();
+            // The wait after a challenge for another host is this client's own choice.
+            let told = error.retry_after.is_some() && !another_host;
             recovery.fail(now, error);
             if !told {
                 // A server that ends takes every client's socket with it: spread their return.
@@ -586,11 +588,14 @@ fn reconnect_websocket(
     }
 }
 
-/// Seconds before a socket whose challenge named another host is dialed again.
+/// Seconds before a socket whose challenge named another host is dialed again, give or take the
+/// retry jitter.
 const CHALLENGE_HOST_RETRY_SECS: f64 = 30.0;
 
 /// On a realm socket whose challenge named another host: the realm's `/about` is read again
-/// before the next dial, in case it now advertises another socket.
+/// before the next dial, in case it now advertises another archipelago socket. A realm that now
+/// selects another kind of adapter is not followed: this socket keeps being dialed every
+/// [`CHALLENGE_HOST_RETRY_SECS`] until the realm is entered again.
 #[derive(Component, Default)]
 struct RereadAdapter(Option<Task<Option<String>>>);
 
@@ -603,24 +608,17 @@ fn reread_adapter(
         &mut RoomRecovery,
     )>,
     realm: Res<CurrentRealm>,
-    ipfs: Option<Res<ipfs::IpfsResource>>,
+    ipfs: IpfsAssetServer,
     time: Res<Time>,
 ) {
     for (entity, mut transport, mut reread, mut recovery) in &mut owners {
         let Some(task) = reread.0.as_mut() else {
-            match ipfs.as_ref() {
-                Some(ipfs) => {
-                    reread.0 = Some(
-                        IoTaskPool::get().spawn_compat(advertised_archipelago_socket(
-                            realm.about_url.clone(),
-                            ipfs.client(),
-                        )),
-                    );
-                }
-                None => {
-                    commands.entity(entity).try_remove::<RereadAdapter>();
-                }
-            }
+            reread.0 = Some(
+                IoTaskPool::get().spawn_compat(advertised_archipelago_socket(
+                    realm.about_url.clone(),
+                    ipfs.ipfs().client(),
+                )),
+            );
             continue;
         };
         let Some(advertised) = task.complete() else {
@@ -628,26 +626,17 @@ fn reread_adapter(
         };
         commands.entity(entity).try_remove::<RereadAdapter>();
         if let Some(address) = advertised.filter(|address| *address != transport.address) {
-            info!("the realm advertises another archipelago socket, dialing it");
             transport.address = address;
-            recovery.retry.due = time.elapsed_secs_f64();
+            // Only the first address to differ is dialed at once: a realm whose advertised
+            // socket keeps changing is dialed no more often than one that keeps the same one.
+            if recovery.retry.attempts <= 1 {
+                info!("the realm advertises another archipelago socket, dialing it");
+                recovery.retry.due = time.elapsed_secs_f64();
+            } else {
+                info!("the realm advertises another archipelago socket, dialing it after the wait");
+            }
         }
     }
-}
-
-#[derive(serde::Deserialize)]
-struct AdvertisedAbout {
-    #[serde(default)]
-    comms: Option<AdvertisedComms>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AdvertisedComms {
-    #[serde(default)]
-    adapter: Option<String>,
-    #[serde(default)]
-    fixed_adapter: Option<String>,
 }
 
 /// The archipelago socket the realm at `about_url` advertises now, if it advertises one.
@@ -664,17 +653,13 @@ async fn advertised_archipelago_socket(
     if !response.status().is_success() {
         return None;
     }
-    let comms = response.json::<AdvertisedAbout>().await.ok()?.comms?;
-    archipelago_socket(comms.adapter.as_deref(), comms.fixed_adapter.as_deref())
+    archipelago_socket(&response.json::<ipfs::ServerAbout>().await.ok()?)
 }
 
-/// The socket address of the adapter a realm's `about` selects (as `process_realm_change`
-/// selects it), when that adapter is an archipelago one.
-fn archipelago_socket(adapter: Option<&str>, fixed_adapter: Option<&str>) -> Option<String> {
-    let adapter = adapter
-        .map(|adapter| adapter.strip_prefix("v3:").unwrap_or(adapter))
-        .or(fixed_adapter)?;
-    match parse_adapter(adapter) {
+/// The socket address of the adapter a realm's `about` selects, when that adapter is an
+/// archipelago one.
+fn archipelago_socket(about: &ipfs::ServerAbout) -> Option<String> {
+    match parse_adapter(about.comms.as_ref()?.selected_adapter()?) {
         Ok((AdapterKind::Archipelago, address)) => Some(address),
         _ => None,
     }
@@ -1090,6 +1075,21 @@ mod tests {
             .add_event::<RpcCallEvent>();
         #[cfg(feature = "livekit")]
         app.add_event::<crate::livekit::StartLivekit>();
+        // What `reread_adapter` reads `/about` with.
+        IoTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .insert_resource(ipfs::IpfsResource {
+                inner: std::sync::Arc::new(ipfs::IpfsIo::new(
+                    false,
+                    Box::new(bevy::asset::io::memory::MemoryAssetReader {
+                        root: Default::default(),
+                    }),
+                    None,
+                    Default::default(),
+                    1,
+                    tokio::sync::mpsc::unbounded_channel().0,
+                )),
+            });
         app.world_mut().spawn(GlobalCrdtState::new(None));
         app
     }
@@ -1707,8 +1707,28 @@ mod tests {
             });
     }
 
-    /// A challenge for another host ends the attempt, not the realm's island: the socket is
-    /// dialed again after a pause. A challenge that is not one stays a final refusal.
+    /// A `RereadAdapter` whose read of `/about` has finished with `advertised`.
+    fn reread(advertised: Option<&str>) -> RereadAdapter {
+        let advertised = advertised.map(str::to_owned);
+        let task = IoTaskPool::get_or_init(bevy::tasks::TaskPool::default)
+            .spawn(async move { advertised });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !task.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(task.is_finished());
+        RereadAdapter(Some(task))
+    }
+
+    /// The earliest and the latest time a wait of [`CHALLENGE_HOST_RETRY_SECS`] from 0 can end.
+    const CHALLENGE_HOST_RETRY_RANGE: (f64, f64) = (
+        CHALLENGE_HOST_RETRY_SECS * (1.0 - crate::pulse::reconnect::JITTER),
+        CHALLENGE_HOST_RETRY_SECS * (1.0 + crate::pulse::reconnect::JITTER),
+    );
+
+    /// A challenge for another host ends the attempt, not the realm's island: `/about` is read
+    /// again and the socket is dialed after a pause. A challenge that is not one stays a final
+    /// refusal.
     #[test]
     fn a_challenge_for_another_host_is_retried_after_a_pause() {
         let mut app = island_app();
@@ -1725,8 +1745,10 @@ mod tests {
 
         let recovery = app.world().get::<RoomRecovery>(another).unwrap();
         assert_eq!(recovery.failure, Some(FailureKind::Transient));
-        assert!(!recovery.can_retry(CHALLENGE_HOST_RETRY_SECS - 0.1));
-        assert!(recovery.can_retry(CHALLENGE_HOST_RETRY_SECS));
+        assert!(!recovery.can_retry(CHALLENGE_HOST_RETRY_RANGE.0 - 0.1));
+        assert!(recovery.can_retry(CHALLENGE_HOST_RETRY_RANGE.1 + 0.1));
+        let reread = app.world().get::<RereadAdapter>(another);
+        assert!(reread.is_some_and(|reread| reread.0.is_some()));
         assert!(app.world().get::<ArchipelagoConnection>(another).is_none());
         assert!(app
             .world()
@@ -1744,17 +1766,6 @@ mod tests {
     /// After a challenge for another host, the socket the realm advertises now is the one dialed.
     #[test]
     fn the_socket_the_realm_now_advertises_replaces_the_dialed_one() {
-        let finished = |advertised: Option<&str>| {
-            let advertised = advertised.map(str::to_owned);
-            let task = IoTaskPool::get_or_init(bevy::tasks::TaskPool::default)
-                .spawn(async move { advertised });
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while !task.is_finished() && std::time::Instant::now() < deadline {
-                std::thread::yield_now();
-            }
-            assert!(task.is_finished());
-            RereadAdapter(Some(task))
-        };
         let waiting = || {
             let mut recovery = RoomRecovery::default();
             let mut error = AdmissionError::new(FailureKind::Transient);
@@ -1773,7 +1784,7 @@ mod tests {
         ] {
             app.world_mut()
                 .entity_mut(entity)
-                .insert((waiting(), finished(advertised)));
+                .insert((waiting(), reread(advertised)));
         }
 
         app.update();
@@ -1791,6 +1802,45 @@ mod tests {
             );
             assert!(app.world().get::<RereadAdapter>(entity).is_none());
         }
+    }
+
+    /// A realm whose advertised socket changes with every read is dialed at once only the first
+    /// time: each later change waits like an unchanged address does.
+    #[test]
+    fn a_second_changed_address_in_a_row_waits_before_it_is_dialed() {
+        let mut app = island_app();
+        let owner = owner(app.world_mut(), 7);
+        let due = |app: &App| app.world().get::<RoomRecovery>(owner).unwrap().retry.due;
+        let address = |app: &App| {
+            let transport = app.world().get::<ArchipelagoTransport>(owner).unwrap();
+            transport.address.clone()
+        };
+
+        ended(&mut app, owner, ChallengeNamesAnotherHost.into());
+        app.update();
+        assert!(due(&app) >= CHALLENGE_HOST_RETRY_RANGE.0);
+        app.world_mut()
+            .entity_mut(owner)
+            .insert(reread(Some("wss://first.example/ws")));
+        app.update();
+        assert_eq!(address(&app), "wss://first.example/ws");
+        assert_eq!(
+            due(&app),
+            0.0,
+            "the first changed address is dialed at once"
+        );
+
+        ended(&mut app, owner, ChallengeNamesAnotherHost.into());
+        app.update();
+        let wait = due(&app);
+        assert!(wait >= CHALLENGE_HOST_RETRY_RANGE.0);
+        app.world_mut()
+            .entity_mut(owner)
+            .insert(reread(Some("wss://second.example/ws")));
+        app.update();
+        assert_eq!(address(&app), "wss://second.example/ws");
+        assert_eq!(due(&app), wait, "the second one waits");
+        assert!(app.world().get::<RereadAdapter>(owner).is_none());
     }
 
     #[test]
@@ -1816,12 +1866,24 @@ mod tests {
             (None, Some("offline:offline"), None),
             (None, None, None),
         ] {
+            // As a realm's `/about` carries them.
+            let about = serde_json::from_value::<ipfs::ServerAbout>(json!({
+                "comms": {
+                    "healthy": true,
+                    "protocol": "v3",
+                    "adapter": adapter,
+                    "fixedAdapter": fixed_adapter,
+                },
+            }))
+            .unwrap();
             assert_eq!(
-                archipelago_socket(adapter, fixed_adapter).as_deref(),
+                archipelago_socket(&about).as_deref(),
                 socket,
                 "{adapter:?} {fixed_adapter:?}"
             );
         }
+        let no_comms = serde_json::from_value::<ipfs::ServerAbout>(json!({})).unwrap();
+        assert_eq!(archipelago_socket(&no_comms), None);
     }
 
     /// Pulse's `DuplicateSession` puts the open socket in identity conflict: it closes, and is not

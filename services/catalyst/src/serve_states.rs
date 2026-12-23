@@ -491,11 +491,21 @@ pub(super) async fn comms_states(
         island_changed_dedup_ms: config.worlds.island_changed_dedup_ms,
         commit_hash: config.node.commit_hash.clone(),
     });
+    let advertises_archipelago = [
+        config.explore.comms_fixed_adapter.as_deref(),
+        Some(config.explore.comms_adapter.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .any(archipelago::config::is_archipelago_adapter);
     match &archipelago_settings.auth.challenge_host {
         Some(host) => tracing::info!(%host, "the /ws challenge names the advertised host"),
-        None => tracing::info!(
-            "the /ws challenge names no host: no single archipelago socket is advertised"
+        None if advertises_archipelago => tracing::warn!(
+            "the /ws challenge names no host: the advertised archipelago adapters name different hosts, or the socket of one cannot be read"
         ),
+        None => {
+            tracing::info!("the /ws challenge names no host: no archipelago adapter is advertised")
+        }
     }
 
     let social_directory = Arc::new(

@@ -104,12 +104,18 @@ pub fn advertised_challenge_host<'a>(
     named
 }
 
+/// Whether `adapter` is an archipelago one, its socket readable or not.
+pub fn is_archipelago_adapter(adapter: &str) -> bool {
+    !matches!(archipelago_adapter_host(adapter), Ok(None))
+}
+
 /// `host[:port]` of the socket URL in an archipelago adapter (`archipelago:<ws url>`, with
-/// any `fixed-adapter:` or repeated `archipelago:` prefix), the port only when it is not the
-/// scheme's default. As clients read it, a socket with no scheme is a `wss://` one. `Ok(None)`
+/// any `fixed-adapter:` or repeated `archipelago:` prefix, after one leading `v3:` that clients
+/// drop), the port only when it is not the scheme's default. As clients read it, a socket with no scheme is a `wss://` one. `Ok(None)`
 /// for any other adapter, `Err` for an archipelago adapter whose socket URL cannot be read.
 fn archipelago_adapter_host(adapter: &str) -> Result<Option<String>, ()> {
-    let mut adapter = adapter.trim();
+    let adapter = adapter.trim();
+    let mut adapter = adapter.strip_prefix("v3:").unwrap_or(adapter);
     let address = loop {
         match adapter.split_once(':') {
             Some(("fixed-adapter", rest)) => adapter = rest,
@@ -380,6 +386,19 @@ mod tests {
                 None,
             ),
             (vec!["archipelago:wss://b.example/ws", "archipelago:"], None),
+            // One leading `v3:` is dropped, as clients drop it.
+            (
+                vec!["v3:archipelago:wss://realm.example/ws"],
+                Some("realm.example"),
+            ),
+            (
+                vec![
+                    "fixed-adapter:archipelago:wss://a.example/ws",
+                    "v3:archipelago:wss://b.example/ws",
+                ],
+                None,
+            ),
+            (vec!["v3:v3:archipelago:wss://realm.example/ws"], None),
             (vec!["livekit:wss://sfu.example?access_token=t"], None),
             (vec!["ws-room:wss://realm.example/ws"], None),
             (vec!["offline:offline"], None),
@@ -390,6 +409,14 @@ mod tests {
                 host,
                 "{adapters:?}"
             );
+        }
+        for (adapter, archipelago) in [
+            ("v3:archipelago:wss://realm.example/ws", true),
+            ("archipelago:https://realm.example/ws", true),
+            ("archipelago:", true),
+            ("offline:offline", false),
+        ] {
+            assert_eq!(is_archipelago_adapter(adapter), archipelago, "{adapter}");
         }
         let mut raw = raw(0, 0);
         raw.challenge_host = Some("realm.example".into());
