@@ -326,8 +326,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   } : null;
   const prior = replaces && sameAddress(account, token.owner) ? cancellationTarget(token, current, active.find((order) => sameListing(orderRef(order), current))?.marketplaceAddress) : null;
   const held = useRemovalBlock(token, prior, manage);
-  if ((phase.kind === "pending" || phase.kind === "unknown") && phase.step === "cancel" && prior && (held?.removed || (phase.kind === "pending" && !held))) {
-    setPhase({ kind: "form" });
+  if ((phase.kind === "pending" || phase.kind === "unknown") && phase.step === "cancel" && prior) {
+    if (held?.removed) setPhase({ kind: "form" });
+    else if (phase.kind === "pending" && !held) {
+      setPhase({ kind: "error", headline: "We couldn't change its price.", retry: true, message: <CancelRejectedText token={token} /> });
+    }
   }
   const block: Block | null = signer ?? emailBlock ?? held ?? bookBlock ?? (estate.empty ? { text: estate.empty } : null);
   const network = manaNetworkOf(chainId);

@@ -2,7 +2,7 @@
 import "@/features/shop/test-setup";
 import { cancellationTarget, useRemovalBlock } from "@/features/shop/seller/components/listingCancellation";
 import { withCancellation } from "@/features/shop/market/store/cancellationAttempts";
-import { emptyBooks, earlierPolygon, emptyOrder } from "./listing-test-setup";
+import { signedMarket, emptyBooks, earlierPolygon, emptyOrder } from "./listing-test-setup";
 import { act, renderHook, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { reviewAttempt } from "@shop/model/review";
 import { decodeFunctionData, parseAbi, toFunctionSelector, type Hex } from "viem";
@@ -58,12 +58,21 @@ function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}, market: (
   restoreChain = fakeChain({
     contracts: {
       ...emptyBooks,
-      [MARKET]: { abi: MARKETPLACE_ABI, answer: market },
+      [MARKET]: { abi: signedMarket, answer: (fn) => fn === "cancelledSignatures" ? false : market() },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
       [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
     },
     ...over,
   });
+}
+
+function pendingRemoval() {
+  const hash = `0x${"e".repeat(64)}`;
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  onTestFinished(() => void clock.mockRestore());
+  setChain({ pending: { has: () => { clock.mockReturnValue(now + 200_000); return true; } } as unknown as Set<string> });
+  return hash;
 }
 
 afterEach(() => {
@@ -407,6 +416,22 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect(await screen.findByTestId("shop-sell-unknown")).toHaveTextContent("We couldn't tell whether the current listing of Neon Jacket was taken down");
     expect(dialog().queryByRole("button", { name: /try again|sell|fee/i })).toBeNull();
     expect([wallet.sent.length, signatures(wallet), posted.length]).toEqual([0, ["MetaTransaction"], 0]);
+  });
+
+  it("explains a late cancellation revert during a price change without publishing", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    const routes = await repriced(wallet, [publish(posted)]);
+    const hash = pendingRemoval();
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await sell("3");
+    await screen.findByTestId("shop-sell-pending");
+    setChain({ reverted: new Set([hash]) });
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.getByTestId("shop-sell").textContent).toContain("The network rejected it.");
+    expect([relayed.length, posted.length]).toEqual([1, 0]);
   });
 
   it("updates an open price change after the cancellation settles without listing again", async () => {
@@ -1023,7 +1048,7 @@ describe("Remove from sale", () => {
     expect([relayed.length, wallet.sent.length]).toEqual([1, 0]);
   });
 
-  it.each(["pay", "decline", "rejected"])("shows the outcome of an explicit removal retry (%s)", async (result) => {
+  it.each(["pay", "decline", "rejected", "offline before paying"])("shows the outcome of an explicit removal retry (%s)", async (result) => {
     const wallet = fakeWallet();
     const routes = await listing(wallet);
     relayOk = false;
@@ -1046,10 +1071,12 @@ describe("Remove from sale", () => {
     }
     const fee = await screen.findByTestId("shop-gasless-failed");
     expect(fee).toHaveTextContent("This request couldn't be sent without a network fee.");
+    if (result === "offline before paying") setChain({ contracts: {} });
     if (result === "decline") wallet.failNext("eth_sendTransaction", Object.assign(new Error("user rejected"), { code: 4001 }));
     fireEvent.click(within(fee).getByRole("button", { name: "Pay the fee and remove" }));
-    if (result === "decline") {
+    if (result === "decline" || result === "offline before paying") {
       const error = await dialog().findByRole("alert");
+      if (result === "offline before paying") expect(error).not.toHaveTextContent("You cancelled");
       expect(error).toHaveTextContent("Check My items to see if it's still for sale.");
       expect(error).not.toHaveTextContent("Neon Jacket is still for sale.");
       expect(wallet.sent).toHaveLength(0);
@@ -1093,15 +1120,110 @@ describe("Remove from sale", () => {
     cleanup();
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
     onTestFinished(() => void vi.useRealTimers());
-    let cancelled = false;
-    setChain({ contracts: { [MARKET]: { abi: parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"]), answer: () => cancelled } } });
+    setChain({ contracts: {} });
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     const blocked = await screen.findByTestId("shop-remove-blocked");
     expect(await within(blocked).findByRole("button", { name: "Try again" })).toBeEnabled();
-    cancelled = true;
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(blocked).toHaveTextContent("earlier request");
+    setChain({ contracts: { [MARKET]: { abi: signedMarket, answer: () => true } } });
     await act(() => vi.advanceTimersByTimeAsync(5000));
     await waitFor(() => expect(blocked).toHaveTextContent("This listing was removed."));
     expect([relayed.length, wallet.sent.length]).toEqual([1, 0]);
+  });
+
+  it.each(["all failed", "one failed", "one confirmed"])("checks every signature before retrying (%s)", async (result) => {
+    const wallet = fakeWallet();
+    const routes = await listing(wallet);
+    relayOk = false;
+    refusal = () => Promise.reject(new TypeError("no response"));
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await remove();
+    await screen.findByTestId("shop-remove-unknown");
+    cleanup();
+    const signed = wallet.signed.length;
+    let reads = 0;
+    setChain({ contracts: { [MARKET]: { abi: signedMarket, answer: (fn) => {
+      if (fn !== "cancelledSignatures") return 0n;
+      if (++reads === 1 || result === "all failed") throw new Error("offline");
+      return result === "one confirmed";
+    } } } });
+    relayOk = true;
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    fireEvent.click(await within(await screen.findByTestId("shop-remove-blocked")).findByRole("button", { name: "Try again" }));
+    await remove();
+
+    if (result === "one confirmed") expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("This listing was removed.");
+    else {
+      const alert = await dialog().findByRole("alert");
+      expect(alert).toHaveTextContent("We couldn't confirm the removal. Check My items to see if it's still for sale.");
+      expect(alert).not.toHaveTextContent("You cancelled");
+    }
+    expect(reads).toBeGreaterThan(1);
+    expect([wallet.signed.length, relayed.length, wallet.sent.length]).toEqual([signed, 1, 0]);
+  });
+
+  it.each(["first", "replacement", "before retry", "poll wins", "poll wins on replacement", "another tab"])("handles a late removal outcome (%s)", async (which) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const wallet = fakeWallet();
+    const routes: FakeRoute[] = await listing(wallet);
+    const open = () => mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    const replacement = which === "replacement" || which === "poll wins on replacement" || which === "another tab";
+    if (replacement) {
+      relayOk = false;
+      refusal = () => Promise.reject(new TypeError("no response"));
+      open();
+      await remove();
+      await screen.findByTestId("shop-remove-unknown");
+      cleanup();
+      relayOk = true;
+    }
+    const hash = pendingRemoval();
+    open();
+    if (replacement) fireEvent.click(await within(await screen.findByTestId("shop-remove-blocked")).findByRole("button", { name: "Try again" }));
+    await remove();
+    await screen.findByTestId("shop-remove-pending");
+    if (which === "another tab") {
+      const key = Object.keys(localStorage).find((key) => key.startsWith("dcl-shop-cancellation:"))!;
+      const other = JSON.stringify({ status: "unknown", attempt: "other", repeated: true });
+      act(() => {
+        localStorage.setItem(key, other);
+        window.dispatchEvent(new StorageEvent("storage", { key, newValue: other }));
+      });
+      const block = await screen.findByTestId("shop-remove-blocked");
+      expect(await within(block).findByRole("button", { name: "Try again" })).toBeEnabled();
+      expect(block).toHaveTextContent("earlier request");
+      expect(block).not.toHaveTextContent("network rejected");
+      expect(relayed).toHaveLength(2);
+      return;
+    }
+    setChain({ reverted: new Set([hash]) });
+    if (which === "before retry" || which.startsWith("poll wins")) {
+      cleanup();
+      const book = routes[1]!;
+      let finish!: () => void;
+      const ready = new Promise<void>((resolve) => { finish = resolve; });
+      let delay = false;
+      routes[1] = { ...book, reply: async (req) => {
+        if (delay) await ready;
+        return book.reply(req);
+      } };
+      open();
+      fireEvent.click(await within(await screen.findByTestId("shop-remove-blocked")).findByRole("button", { name: "Try again" }));
+      delay = which.startsWith("poll wins");
+      await remove();
+      if (delay) await act(() => vi.advanceTimersByTimeAsync(5000));
+      await act(async () => { finish(); });
+    } else await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.getByTestId("shop-remove").textContent).toContain("The network rejected it.");
+    expect(dialog().queryByRole("link", { name: "View transaction" })).toBeNull();
+    expect(dialog().getByRole("button", { name: "Try again" })).toBeEnabled();
+    if (replacement) {
+      expect(screen.getByTestId("shop-remove")).toHaveTextContent("Your last try didn't remove the listing.");
+      expect(screen.getByTestId("shop-remove")).toHaveTextContent("earlier request");
+    }
+    expect([relayed.length, wallet.sent.length]).toEqual([replacement ? 2 : 1, 0]);
   });
 
   it.each(["confirmed", "reverted", "before retry", "while open"])("recovers a pending removal without another send (%s)", async (result) => {
@@ -1109,11 +1231,7 @@ describe("Remove from sale", () => {
     onTestFinished(() => void vi.useRealTimers());
     const wallet = fakeWallet();
     const routes = await listing(wallet);
-    const hash = `0x${"e".repeat(64)}`;
-    const now = Date.now();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-    onTestFinished(() => void clock.mockRestore());
-    setChain({ pending: { has: () => { clock.mockReturnValue(now + 200_000); return true; } } as unknown as Set<string> });
+    const hash = pendingRemoval();
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     await remove();
     await screen.findByTestId("shop-remove-pending");

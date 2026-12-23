@@ -6,8 +6,8 @@
 // Polygon is cancelled through the relay, with no fee; when the relay sends nothing, the owner may send it and pay the fee.
 // An email account's listing on Ethereum is taken down from its own address: RemoveEthereumListing's.
 
-import { type CancellationAttempt, CancellationBusy, endedCancellation, matchesCancellation } from "../../market/store/cancellationAttempts";
-import { cancellationFailure, cancellationTarget, checkRemoval, removeOnce, useRemovalBlock } from "./listingCancellation";
+import { cancellationAttempt, type CancellationAttempt, CancellationBusy, matchesCancellation } from "../../market/store/cancellationAttempts";
+import { cancellationFailure, cancellationTarget, checkRemoval, RemovalCheckFailed, removeOnce, useRemovalBlock } from "./listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { GeneralVerified } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -72,15 +72,19 @@ class EmailTradingOffError extends Error {
 }
 
 type Phase =
-  | { kind: "review" }
+  | { kind: "review"; revertedAttempt?: string }
   /** `answered`: the wallet signed it, and the network has to take it. */
   | { kind: "working"; answered: boolean }
   /** The relay sent nothing: the owner may send it and pay the fee. */
   | { kind: "pays"; replacement?: CancellationAttempt }
-  | { kind: "pending"; txHash: string; repeated?: boolean }
+  | { kind: "pending"; txHash: string; repeated?: boolean; attempt?: string }
   | { kind: "unknown"; wait?: string }
   | { kind: "error"; message: ReactNode; retry: boolean; repeated?: boolean }
   | { kind: "done"; txHash: string; remaining: SellerOrder[] | null };
+
+function rejectedRemoval(token: TokenRecord): Phase {
+  return { kind: "error", retry: true, message: <CancelRejectedText token={token} /> };
+}
 
 /**
  * How a cancellation that threw ended (`guardStep`). Only the relay's word that it sent nothing opens the paid one, and
@@ -94,7 +98,7 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly: boolean, 
       <TokenNameText token={token} /> is still for sale.
     </>
   );
-  const rejected: Phase = { kind: "error", retry: true, message: <CancelRejectedText token={token} /> };
+  if (error instanceof RemovalCheckFailed) return { kind: "error", retry: true, message: stillOnSale };
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
   if (error instanceof EmailTradingOffError) return { kind: "error", retry: false, message: <>Removing listings from this account isn&apos;t available right now. {stillOnSale}</> };
@@ -102,12 +106,12 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly: boolean, 
   const throttle = relayThrottleText(error);
   if (throttle) return { kind: "error", retry: true, message: relaysOnly || replacement ? <>{throttle} {stillOnSale}</> : throttle };
   // The relay's word that it would fail on chain reads as the network's own.
-  if ((relaysOnly || replacement) && callRejected(error)) return rejected;
+  if ((relaysOnly || replacement) && callRejected(error)) return rejectedRemoval(token);
   if (error instanceof MetaTransactionError && relaysOnly) return { kind: "error", retry: true, message: <>Removing it with no network fee isn&apos;t available right now. {stillOnSale}</> };
   if (error instanceof MetaTransactionError) return { kind: "pays", replacement };
   if (declined(error)) return { kind: "error", retry: true, message: <>You cancelled the request in your wallet. {stillOnSale}</> };
   // What a contract rejects is most often a listing already sold or removed: paying for another try would lose the fee.
-  if (isTxReverted(error)) return rejected;
+  if (isTxReverted(error)) return rejectedRemoval(token);
   if (error instanceof ListingGoneError || error instanceof TradeNotFoundError) return { kind: "error", retry: false, message: "This listing is already gone." };
   if (noFundsForFee(error)) return { kind: "error", retry: true, message: <>You don&apos;t have enough {gasTokenSymbol(token.chainId)} for the network fee. {stillOnSale}</> };
   return { kind: "error", retry: true, message: <>{(relaysOnly ? inAppFailureText : friendlyError)(error, "Try again in a moment.")} {stillOnSale}</> };
@@ -179,14 +183,19 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   } : null;
   const target = listing && sameAddress(account, token.owner) ? cancellationTarget(token, listing, selected?.marketplaceAddress) : null;
   const held = useRemovalBlock(token, target);
-  if ((phase.kind === "pending" || phase.kind === "unknown") && target && (held?.removed || (phase.kind === "pending" && !held))) {
+  if ((phase.kind === "pending" || phase.kind === "unknown") && target && held?.removed) {
     setPhase({ kind: "review" });
+  } else if (phase.kind === "pending" && target) {
+    if (!held) setPhase(rejectedRemoval(token));
+    // Only the same attempt losing its hash proves a revert. A different tab can have a new unanswered request.
+    else if (held.retry?.status === "unknown") setPhase({ kind: "review", revertedAttempt: phase.attempt });
   }
   const [reviewAgain, setReviewAgain] = useState<CancellationAttempt>();
   const reviewedAttempt = phase.kind === "pays" ? phase.replacement : reviewAgain;
   const retry = reviewedAttempt && matchesCancellation(held?.retry ?? null, reviewedAttempt) ? reviewedAttempt : undefined;
   const hold = held?.retry ? (retry ? null : {
     ...held,
+    text: phase.kind === "review" && phase.revertedAttempt === held.retry.attempt ? <>Your last try didn&apos;t remove the listing. <CancelRejectedText token={token} /> {held.text}</> : held.text,
     action: <>{held.action}<DialogButton variant="primary" onClick={() => { setReviewAgain(held.retry); setPhase({ kind: "review" }); }}>Try again</DialogButton></>,
   }) : held;
   // A receipt in another tab can release the earlier attempt while the fee question is open.
@@ -233,7 +242,11 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       const order = verified?.find((row) => selected && sameOrder(row, selected));
       if (verified && !order) throw new ListingGoneError();
 
-      if (retry && await checkRemoval(token, target, retry) !== "waiting") return setPhase({ kind: "review" });
+      if (retry) {
+        const outcome = await checkRemoval(token, target, retry);
+        if (outcome === "confirmed") return setPhase({ kind: "review" });
+        if (outcome === "reverted") return setPhase(retry.repeated ? { kind: "review", revertedAttempt: retry.attempt } : rejectedRemoval(token));
+      }
       let txHash: string;
       if (listing.kind === "trade") {
         const trade = await fetchOwnTrade(listing.id, token.owner, token);
@@ -281,9 +294,22 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       const refused = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;
       const ended = resale !== null && refused && resaleEnded(resale) === "off" ? new EmailTradingOffError() : error;
       setReviewAgain(undefined);
-      if (error instanceof CancellationBusy && endedCancellation(target.key)) return setPhase({ kind: "review" });
+      if (error instanceof CancellationBusy) {
+        const current = cancellationAttempt(target.key);
+        if (current?.status === "confirmed" || current?.status === "inactive") return setPhase({ kind: "review" });
+        // The watcher may have settled this receipt while the retry was checking the listing.
+        if (retry?.status === "pending") {
+          if (!current) return setPhase(rejectedRemoval(token));
+          if (current.status === "unknown" && current.attempt === retry.attempt) return setPhase({ kind: "review", revertedAttempt: retry.attempt });
+        }
+      }
       const failure = cancelFailure(ended, token, relaysOnly, retry);
-      setPhase(retry && (failure.kind === "error" || failure.kind === "pending") ? { ...failure, repeated: true } : failure);
+      if (retry && failure.kind === "pending") {
+        const sent = cancellationAttempt(target.key);
+        const attempt = sent?.status === "pending" && sent.hash === failure.txHash ? sent.attempt : undefined;
+        return setPhase({ ...failure, repeated: true, attempt });
+      }
+      setPhase(retry && failure.kind === "error" ? { ...failure, repeated: true } : failure);
     }
   }
 
