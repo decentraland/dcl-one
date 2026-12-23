@@ -157,8 +157,8 @@ pub(crate) struct Case {
     /// A key of [`Spec::scripts`], or [`SCENARIOS`].
     pub script: String,
     /// Both clients on a deployed realm's own server and network rather than a local one.
-    #[serde(default, rename = "real_realm")]
-    pub _real_realm: bool,
+    #[serde(default)]
+    pub real_realm: bool,
     /// What the rig and the self replica cannot model of the case; absent when they model it all.
     #[serde(rename = "model_gap")]
     pub _model_gap: Option<String>,
@@ -294,6 +294,7 @@ impl Hop {
         Ok(LinkSpec {
             one_way_ms: self.delay_ms,
             path_ms: 0.0,
+            onward_ms: 0.0,
             jitter_ms: self.jitter_ms,
             jitter_shape: self.jitter,
             tail,
@@ -367,12 +368,6 @@ impl Case {
         self.script != SCENARIOS
     }
 
-    /// Whether the models run the live rig's hosts under the case's network ([`Self::hosts`]).
-    #[cfg(test)]
-    pub(crate) fn hosts(&self) -> bool {
-        self.hosts.unwrap_or(self.live())
-    }
-
     /// The case's conditions as the link model runs them, or what the model lacks to: a case the
     /// live tools play as they play it ([`Self::net_live`]) on a server of no path, a case of the
     /// models' own as the rig's cells run it.
@@ -402,11 +397,14 @@ impl Case {
     /// it, over `path` milliseconds to the server.
     fn played(&'static self, live: bool, path: f64) -> Result<Net, String> {
         let fail = |what: String| format!("case `{}`: {what}", self.name);
+        if self.real_realm {
+            return Err(fail("a deployed realm's own network and server".into()));
+        }
         // up, the path comes after the client's own network and any stall of it; down, before
         // it, so a stall of the observer's network holds a send only once it has crossed the path
-        // and releases it after the hop's own delay ([`LinkSpec::path_ms`])
+        // and releases it after the hop's own delay ([`LinkSpec::path_ms`], [`LinkSpec::onward_ms`])
         let up_over_path = |spec: LinkSpec| LinkSpec {
-            one_way_ms: spec.one_way_ms + path,
+            onward_ms: path,
             ..spec
         };
         let down_over_path = |spec: LinkSpec| LinkSpec {
@@ -530,6 +528,7 @@ mod tests {
         let net = find("dl-burst").unwrap().net().unwrap().with_hosts(false);
         assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.05, 3.0));
         assert_eq!(net.sender_hop(), LinkSpec::delay(30.0));
+        assert!(find("real-realm").unwrap().net().is_err());
         assert!(find("N9").is_some());
     }
 
@@ -571,7 +570,6 @@ mod tests {
     #[test]
     fn the_live_cases_run_the_live_hosts() {
         let clean = find("clean").unwrap();
-        assert!(clean.hosts());
         let net = clean.net().unwrap();
         assert_eq!(net.sender_hop().host, Some(link_sim::HostPath::BROWSER));
         assert!(net.sender_hop().webtransport && net.pulse.webtransport);
@@ -593,16 +591,15 @@ mod tests {
             }
         );
         let n1 = find("n1").unwrap();
-        assert!(!n1.hosts());
         assert_eq!(n1.net().unwrap().pulse.host, None);
         assert!(!n1.net().unwrap().pulse.webtransport);
         for case in &spec().cases {
-            assert_eq!(
-                case.hosts(),
-                case.hosts.unwrap_or(case.script != SCENARIOS),
-                "{}",
-                case.name
-            );
+            let Ok(net) = case.net() else {
+                continue;
+            };
+            let hosts = case.hosts.unwrap_or(case.script != SCENARIOS);
+            assert_eq!(net.pulse.webtransport, hosts, "{}", case.name);
+            assert_eq!(net.sender_hop().host.is_some(), hosts, "{}", case.name);
         }
     }
 
@@ -725,7 +722,7 @@ mod tests {
             );
             let live = layers.contains(&Layer::Live) || layers.contains(&Layer::OnRequest);
             assert!(
-                !case._real_realm || live && !layers.contains(&Layer::Ci),
+                !case.real_realm || live && !layers.contains(&Layer::Ci),
                 "{}: a deployed realm in the rig",
                 case.name
             );
@@ -786,7 +783,7 @@ mod tests {
             (64.0, 30.0, 0.1)
         );
         let up = live.sender_hop();
-        assert_eq!((up.path_ms, up.one_way_ms, up.loss), (0.0, 94.0, 0.1));
+        assert_eq!((up.onward_ms, up.one_way_ms, up.loss), (64.0, 30.0, 0.1));
         assert_eq!(live.livekit, ahead(64.0));
         assert_eq!(live.observer_up, Some(LinkSpec::delay(64.0)));
         for case in &spec().cases {
@@ -802,8 +799,8 @@ mod tests {
                     case.name
                 );
                 assert_eq!(
-                    (up.path_ms, up.one_way_ms),
-                    (0.0, case.up.delay_ms + path),
+                    (up.onward_ms, up.one_way_ms),
+                    (path, case.up.delay_ms),
                     "{}",
                     case.name
                 );
@@ -871,8 +868,9 @@ mod tests {
         let case = find("shuttle").unwrap();
         assert_eq!(case.script, "shuttle");
         // a case the live tools play: clean but for the live rig's hosts
-        assert!(case.hosts());
-        let net = case.net().unwrap().with_hosts(false);
+        let net = case.net().unwrap();
+        assert_eq!(net.sender_hop().host, Some(link_sim::HostPath::BROWSER));
+        let net = net.with_hosts(false);
         assert_eq!(
             (net.pulse, net.sender_hop()),
             (LinkSpec::delay(0.0), LinkSpec::delay(0.0))

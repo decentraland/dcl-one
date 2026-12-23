@@ -83,6 +83,8 @@ fn deliver(
                     anims.write(event);
                 }
             }
+            // its observer keeps one tier and its sender the input budget
+            Arrival::Left => panic!("the rig's observer lost sight of the source"),
         }
     }
 }

@@ -83,5 +83,3 @@ naga_oil = { workspace = true }
 tokio = { workspace = true }
 # decodes the half-float readback of the GPU shader tests
 half = { workspace = true }
-# reads and writes the Pulse messages of the server model's conformance test
-prost = { workspace = true }

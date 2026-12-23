@@ -7,9 +7,9 @@
 //! The rig's two clients write one recording:
 //! - `header`: `format`, `clock` (`rig`: seconds on the rig's virtual clock), `tickMs`, `seed`,
 //!   `tier`, `offsetEast` (0), `overPulse` (the source's clips go in its Pulse inputs), `net`
-//!   (`name`; `pulse`, the sender's hop up to the server, and `observer`, the observer's hop
-//!   down, each `oneWayMs`, `pathMs` (the path ahead of a stall, [`LinkSpec::path_ms`]) and
-//!   `jitterMs`) and `rig` (`cell`, `scenario`, `fps`, `warmUp`).
+//!   (`name`; `pulse`, the observer's hop down, and `senderPulse`, the sender's up to the server,
+//!   as the self replica names them, each `oneWayMs`, `pathMs` (the path to the server,
+//!   [`LinkSpec::server_path_ms`]) and `jitterMs`) and `rig` (`cell`, `scenario`, `fps`, `warmUp`).
 //! - `frame`, one at each of the source's frames and each of the observer's, in time order, one
 //!   line where the two fall together: `player`, the source (`pos` in metres, `yaw` in degrees about
 //!   up, zero facing north, as the self replica records them), on every line, straight between
@@ -63,7 +63,7 @@ fn dir_of(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
 const SAME_INSTANT: f64 = 1e-9;
 
 fn hop(spec: &LinkSpec) -> Value {
-    json!({ "oneWayMs": spec.one_way_ms, "pathMs": spec.path_ms, "jitterMs": spec.jitter_ms })
+    json!({ "oneWayMs": spec.one_way_ms, "pathMs": spec.server_path_ms(), "jitterMs": spec.jitter_ms })
 }
 
 fn vec3(v: bevy::math::Vec3) -> Value {
@@ -136,8 +136,8 @@ pub(super) fn lines(
         "overPulse": scenario.clips_over_pulse,
         "net": {
             "name": net.name,
-            "pulse": hop(&net.sender_hop()),
-            "observer": hop(&net.pulse),
+            "pulse": hop(&net.pulse),
+            "senderPulse": hop(&net.sender_hop()),
         },
         "rig": {
             "cell": cell,

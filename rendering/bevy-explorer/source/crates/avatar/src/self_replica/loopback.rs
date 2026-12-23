@@ -44,6 +44,9 @@ pub enum Arrival {
     },
     /// A scene-driven animation packet of the source, as LiveKit delivers it.
     SceneAnim(rfc4::SceneDrivenAnimation),
+    /// The server said the source left the observer's sight: the client shows it no more until it
+    /// joins again.
+    Left,
 }
 
 /// What each hop did with its sends.
@@ -77,25 +80,26 @@ struct Hops {
 fn hops(net: &Net, seed: u64) -> Hops {
     let placed = |stall: Option<Stall>, hop: u64| {
         stall.map(|stall| Stall {
-            seed: stall.seed ^ seed.wrapping_mul(2).wrapping_add(hop),
+            // the hops count from 1: a stall seed of 0 draws a first stall at the very start
+            seed: stall.seed ^ seed.wrapping_mul(4).wrapping_add(hop),
             ..stall
         })
     };
     let observer = |spec: LinkSpec| LinkSpec {
-        stall: placed(net.observer_stall, 1),
+        stall: placed(net.observer_stall, 2),
         ..spec
     };
     let sender = net.sender_hop();
     let observer_up = net.observer_up.map_or_else(
         || observer(net.pulse),
         |up| LinkSpec {
-            stall: placed(up.stall, 1),
+            stall: placed(up.stall, 2),
             ..up
         },
     );
     Hops {
         inputs: LinkSpec {
-            stall: placed(sender.stall, 0),
+            stall: placed(sender.stall, 1),
             ..sender
         },
         down: observer(net.pulse),
@@ -295,6 +299,12 @@ impl Loopback {
     /// ([`Server::observe_from`]). `None` keeps the tier the network was made with.
     pub fn observe_east(&mut self, east: Option<f32>) {
         self.observer_east = east;
+    }
+
+    /// The tier the server sends the observer the sender at now, `None` while it is out of the
+    /// observer's sight ([`Server::tier_now`]).
+    pub fn tier_now(&self) -> Option<Tier> {
+        self.server.tier_now()
     }
 
     /// From now on, lose every delta that stops the subject on its way down to the observer, as
@@ -555,6 +565,7 @@ impl Loopback {
                     // the observer sends what it handles this frame at once, as it reads it, in
                     // time order with the retries below
                     PulseEvent::Resync(request) => self.send_request(read_ms, arrived_ms, request),
+                    PulseEvent::Left { .. } => arrivals.push((at_ms, Arrival::Left)),
                     _ => {}
                 }
             }
@@ -721,7 +732,7 @@ mod tests {
                         .scene_driven_animation
                         .and_then(|animation| animation.content_hash),
                 )),
-                Arrival::SceneAnim(_) => None,
+                Arrival::SceneAnim(_) | Arrival::Left => None,
             })
             .collect();
         assert_eq!(
@@ -782,7 +793,7 @@ mod tests {
                         Some((animation.content_hash?, animation.sound_content_hashes))
                     }),
                 )),
-                Arrival::SceneAnim(_) => None,
+                Arrival::SceneAnim(_) | Arrival::Left => None,
             })
             .collect();
         assert_eq!(
@@ -881,6 +892,7 @@ mod tests {
                         receipt.seq, receipt.kind, movement.position_x
                     ),
                     Arrival::SceneAnim(anim) => format!("{at} a {}", anim.sequence()),
+                    Arrival::Left => format!("{at} l"),
                 });
             }
             if t % 100.0 == 0.0 {
@@ -1080,6 +1092,10 @@ mod tests {
         assert!(down.is_empty());
         assert!(!inputs.is_empty());
         assert_ne!(inputs, stalls(&wifi, 3)[0]);
+        // a run of seed 0 places its first stall like any other, not at the very start
+        for (net, link) in [(&wifi, 0), (&outage, 3)] {
+            assert!(stalls(net, 0)[link][0].0 > 100.0, "{}", net.name);
+        }
     }
 
     /// The self replica's sender stamps each send with its frame's start, the clock the live
@@ -1217,7 +1233,7 @@ mod tests {
     /// tick, the deltas reach the observer at one phase of its frame and the wait shows that
     /// phase. Without the hosts a request leaves on the frame that read the delta.
     #[test]
-    fn the_web_clients_requests_leave_on_its_next_frame() {
+    fn the_web_clients_requests_leave_as_its_frame_reads_the_delta() {
         let requests = |net: &Net| {
             let mut loopback = run_frames(net, 60.0, DRIFTING);
             assert!(

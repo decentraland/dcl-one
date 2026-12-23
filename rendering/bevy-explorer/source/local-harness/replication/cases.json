@@ -334,7 +334,8 @@
       "livekit": {},
       "tier": "mid",
       "distance_m": 45,
-      "script": "s62"
+      "script": "s62",
+      "model_gap": "the rig and the recorder hold the tier fixed for a run; the server switches it by distance"
     },
     {
       "name": "clean-far",
@@ -345,7 +346,8 @@
       "livekit": {},
       "tier": "far",
       "distance_m": 158,
-      "script": "s62"
+      "script": "s62",
+      "model_gap": "the rig and the recorder hold the tier fixed for a run; the server switches it by distance"
     },
     {
       "name": "u100-up",
@@ -412,7 +414,7 @@
       "tier": "far",
       "distance_m": 158,
       "script": "s62",
-      "model_gap": "the models hold the tier fixed for a run; the server switches it by distance"
+      "model_gap": "the rig and the recorder hold the tier fixed for a run; the server switches it by distance"
     },
     {
       "name": "j30-both",
@@ -674,7 +676,7 @@
       "tier": "far",
       "distance_m": 158,
       "script": "aoi-exit",
-      "model_gap": "the models hold the tier fixed for a run and have no area of interest"
+      "model_gap": "the rig and the recorder hold the tier fixed for a run and place no observer, so the subject never leaves its area of interest"
     },
     {
       "name": "shuttle",

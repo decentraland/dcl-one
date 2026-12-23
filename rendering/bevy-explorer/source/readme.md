@@ -458,7 +458,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `frame` per rendered frame with each side's position, yaw, velocity, movement state, selected
   clip and clip weights, and the ghost's playback delay, playhead, the time the player sent what
   it plays (`tSent`), rate, hard resets and extrapolation; a `net` line when the conditions
-  change; a `playback` line when `/remote_playback` changes the settings; a `teleport` line when the player is moved at once; a `footer` on stop).
+  change; a `playback` line when `/remote_playback` changes the settings; a `teleport` line when the player is moved at once; a `left` line when the player leaves the sight of the
+  `--observer-east` observer or is disconnected, which removes the ghost until the player is back in sight; a `footer` on stop).
   `/self_replica status` replies JSON (`running`, `net`, `ghost`, `recording`, `links`), and
   `/self_replica stop` removes the ghost.
   `/self_replica hide-avatar on|off` stops drawing the player's avatar; it changes neither input

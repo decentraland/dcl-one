@@ -856,8 +856,8 @@ const DRIFTING_SENDER: Net = Net {
 };
 
 /// 150 ± 30 ms on the sender's Pulse hop alone. The Pulse server places each state at
-/// the time its sender sampled it, so the uplink's jitter no longer
-/// misplaces the states in time against their velocities, as it does for a sender that sends no
+/// the time its sender sampled it, so the uplink's jitter does not
+/// misplace the states in time against their velocities, as it does for a sender that sends no
 /// sample time ([`the_senders_time_takes_the_uplink_jitter_out_of_the_drawn_velocity`]).
 const U150_UP: Net = Net {
     name: "N6 uplink: 150±30 ms on the sender's hop alone",
