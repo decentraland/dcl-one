@@ -36,6 +36,8 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 const CLOSE_TIMEOUT_MS = 5_000;
 const POLL_MS = 100;
 const PRESENT_TIMEOUT_MS = 5_000;
+/** How long after a frame went away the news of a crash may come. */
+const CRASH_NEWS_MS = 2_000;
 /** A frame's viewport, as JSON. */
 const VIEWPORT = 'JSON.stringify([window.innerWidth, window.innerHeight])';
 /** Resolves with true once the frame has run two animation frames. */
@@ -51,8 +53,19 @@ const FRAME_TARGETS = new Set(['page', 'iframe']);
 // What a console command fails with when the document it runs in is replaced or closed before it
 // answers, as a click that loads the page again does.
 export const APP_GONE = 'the app frame went away before it answered: its document was replaced or closed';
+/** What a command, or the wait for the page, fails with once the page or the app frame crashed. */
+export const PAGE_CRASHED = 'the page crashed';
+const BROWSER_EXITED = 'Chrome exited';
+const DRIVER_CLOSED = 'the driver is closed';
+/** Whether a command failed with this `message` because the client is gone, so no later one can
+ *  answer: the page crashed, or the browser exited or was closed. */
+export function isClientGone(message) {
+  return message === PAGE_CRASHED || message === DRIVER_CLOSED || message.startsWith(BROWSER_EXITED);
+}
+// What a call fails with when its target goes away first: Chrome leaves such a call unanswered.
+const TARGET_GONE = 'the target went away';
 // How Chrome answers a call into a context that has just been destroyed.
-const CONTEXT_GONE = /context was destroyed|target navigated or closed|cannot find context/i;
+const CONTEXT_GONE = /context was destroyed|target navigated or closed|cannot find context|the target went away/i;
 
 // Chrome as the benchmark runner finds it (local-harness/benchmark/src/chrome.rs `find`).
 function chromeCandidates(env) {
@@ -285,11 +298,20 @@ class Pipe {
     const message = { id, method, params };
     if (sessionId) message.sessionId = sessionId;
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, { method, resolve, reject });
+      this.#pending.set(id, { method, sessionId, resolve, reject });
       this.output.write(`${JSON.stringify(message)}\0`, (error) => {
         if (error && this.#pending.delete(id)) reject(error);
       });
     });
+  }
+
+  /** Reject what waits for an answer from one session. */
+  drop(sessionId, reason) {
+    for (const [id, call] of this.#pending) {
+      if (call.sessionId !== sessionId) continue;
+      this.#pending.delete(id);
+      call.reject(new Error(reason));
+    }
   }
 
   /** Chrome is gone: reject what waits for it, and everything after. */
@@ -311,6 +333,8 @@ class Driver {
   #stderr = [];
   #sessions = new Map();
   #contexts = new Map();
+  // how many contexts of the page's origin were made so far
+  #documents = 0;
   // what waits for a context to go away, by the context's key
   #ends = new Map();
   #page = null;
@@ -360,12 +384,14 @@ class Driver {
   #goneMessage({ error, code, signal } = {}) {
     if (error) return `could not start Chrome: ${error.message}`;
     const tail = this.#stderr.length ? `\n${this.#stderr.slice(-8).join('\n')}` : '';
-    return `Chrome exited (${signal ?? `code ${code}`}) before it was done${tail}`;
+    return `${BROWSER_EXITED} (${signal ?? `code ${code}`}) before it was done${tail}`;
   }
 
   // --- the browser ---
 
   #send(method, params, session) {
+    // Chrome does not answer a crashed target's calls
+    if (session?.crashed) return Promise.reject(new Error(PAGE_CRASHED));
     return this.#pipe.send(method, params, session?.id);
   }
 
@@ -413,14 +439,17 @@ class Driver {
         break;
       case 'Target.detachedFromTarget':
         this.#sessions.delete(params.sessionId);
-        for (const [key, context] of this.#contexts) {
-          if (context.session.id === params.sessionId) this.#forget(key);
-        }
+        this.#forgetSession(params.sessionId);
+        this.#pipe.drop(params.sessionId, TARGET_GONE);
         break;
       case 'Runtime.executionContextCreated': {
         const session = this.#sessions.get(sessionId);
         const { id, origin, auxData = {} } = params.context;
         if (session) {
+          if (origin === this.#origin) {
+            session.app = true;
+            this.#documents++;
+          }
           this.#contexts.set(`${sessionId}:${id}`, {
             session,
             id,
@@ -435,9 +464,7 @@ class Driver {
         this.#forget(`${sessionId}:${params.executionContextId}`);
         break;
       case 'Runtime.executionContextsCleared':
-        for (const [key, context] of this.#contexts) {
-          if (context.session.id === sessionId) this.#forget(key);
-        }
+        this.#forgetSession(sessionId);
         break;
       case 'Runtime.consoleAPICalled':
         this.#log(sessionId, params.type, params.args.map(argumentText).join(' '));
@@ -454,6 +481,7 @@ class Driver {
       }
       case 'Inspector.targetCrashed':
         this.#log(sessionId, 'crash', 'the target crashed');
+        this.#crashed(sessionId);
         break;
       case 'Runtime.bindingCalled': {
         if (params.name !== BINDING) break;
@@ -465,6 +493,29 @@ class Driver {
         break;
       }
     }
+  }
+
+  #crashed(sessionId) {
+    const session = this.#sessions.get(sessionId);
+    if (!session) return;
+    session.crashed = true;
+    this.#forgetSession(sessionId, PAGE_CRASHED);
+    this.#pipe.drop(sessionId, PAGE_CRASHED);
+  }
+
+  // Whether the page, or a frame of its origin, is up but crashed. A frame of another origin (a
+  // video's) may crash without taking the client with it.
+  get #isCrashed() {
+    return [...this.#sessions.values()].some((session) => session.crashed && (session === this.#page || session.app));
+  }
+
+  // Whether a frame that has just gone went in a crash: Chrome says so after it says that the
+  // frame went. A new document says that it did not.
+  async #wentInCrash() {
+    const documents = this.#documents;
+    const deadline = Date.now() + CRASH_NEWS_MS;
+    while (!this.#isCrashed && this.#documents === documents && Date.now() < deadline) await sleep(POLL_MS);
+    return this.#isCrashed;
   }
 
   #attached(parentId, { sessionId, targetInfo, waitingForDebugger }) {
@@ -576,24 +627,31 @@ class Driver {
 
   // --- the app frame: ready and console commands ---
 
-  #forget(key) {
+  #forget(key, reason = APP_GONE) {
     this.#contexts.delete(key);
     const ends = this.#ends.get(key);
     this.#ends.delete(key);
-    for (const end of ends ?? []) end();
+    for (const end of ends ?? []) end(reason);
   }
 
-  // A rejection with APP_GONE once `context` goes away. Chrome may never answer a call into an
-  // out-of-process frame whose target detaches, so a command must not wait on that answer alone.
+  #forgetSession(sessionId, reason) {
+    for (const [key, context] of this.#contexts) {
+      if (context.session.id === sessionId) this.#forget(key, reason);
+    }
+  }
+
+  // A rejection with APP_GONE, or PAGE_CRASHED, once `context` goes away. Chrome may never answer a
+  // call into an out-of-process frame whose target detaches, so a command must not wait on that
+  // answer alone.
   #gone(context) {
     const key = `${context.session.id}:${context.id}`;
     let end;
     const promise = new Promise((_, reject) => {
-      end = () => reject(new Error(APP_GONE));
+      end = (reason) => reject(new Error(reason));
     });
     promise.catch(() => {});
     if (!this.#contexts.has(key)) {
-      end();
+      end(context.session.crashed ? PAGE_CRASHED : APP_GONE);
       return { promise, cancel: () => {} };
     }
     if (!this.#ends.has(key)) this.#ends.set(key, new Set());
@@ -630,7 +688,7 @@ class Driver {
    *  `window.__dclTrustedInput`, and the page has drawn that document (`#presented`): input
    *  can then be aimed at it. With `startScreen`, the page's own commands
    *  (`window.__dclPageCommands`) do in place of the console, so `/hud_login` can run before the
-   *  engine starts. */
+   *  engine starts. Rejects with PAGE_CRASHED at once when the page has crashed. */
   async ready({ timeout = DEFAULT_TIMEOUT_MS, startScreen = false } = {}) {
     const deadline = Date.now() + timeout;
     const exited = this.#exit.then((info) => {
@@ -638,7 +696,9 @@ class Driver {
     });
     exited.catch(() => {});
     for (;;) {
-      const app = await Promise.race([this.#findApp({ startScreen }), exited]);
+      // a frame that is up but busy, or gone, may not answer in time
+      const found = within(this.#findApp({ startScreen }), Math.max(1, deadline - Date.now()), () => 'no answer').catch(() => null);
+      const app = await Promise.race([found, exited]);
       if (app) {
         const left = Math.max(1, deadline - Date.now());
         await within(
@@ -648,6 +708,7 @@ class Driver {
         );
         return;
       }
+      if (this.#isCrashed) throw new Error(PAGE_CRASHED);
       if (Date.now() >= deadline) {
         const seen = [...this.#contexts.values()]
           .filter((context) => context.isDefault)
@@ -701,6 +762,8 @@ class Driver {
         Math.max(1, timeout - (Date.now() - started)),
         () => `\`${line}\` did not finish within ${timeout} ms`
       );
+    } catch (error) {
+      throw error.message === APP_GONE && (await this.#wentInCrash()) ? new Error(PAGE_CRASHED) : error;
     } finally {
       gone.cancel();
     }
@@ -877,7 +940,7 @@ class Driver {
         this.#kill();
         await exitedWithin(CLOSE_TIMEOUT_MS);
       }
-      this.#pipe.fail(new Error('the driver is closed'));
+      this.#pipe.fail(new Error(DRIVER_CLOSED));
       for (const stream of this.#proc.stdio) stream?.destroy();
       if (this.#keepProfile) return;
       try {

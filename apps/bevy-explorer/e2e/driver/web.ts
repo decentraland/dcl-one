@@ -1,7 +1,7 @@
 // The web transport: the #194 web driver runs Chrome over the DevTools pipe and runs each line as
 // `window.engine_console_command(line)` in the app frame, with real input for the HUD commands.
 import { pathToFileURL } from 'node:url'
-import { type Console, ConsoleError, normalizeLine } from './console.ts'
+import { ClientGoneError, type Console, ConsoleError, normalizeLine } from './console.ts'
 import { WEB_DRIVER } from './paths.ts'
 
 export interface WebLaunchOptions {
@@ -53,6 +53,8 @@ export function consoleLine(message: { at: number; target: string; kind: string;
 interface WebDriverModule {
   /** What `console` rejects with when the command's document is replaced or closed first. */
   readonly APP_GONE: string
+  /** Whether a command failed with this message because the client is gone. */
+  isClientGone(message: string): boolean
   launch(options: { url: string; chrome?: string; headless?: boolean; args?: string[]; windowSize?: [number, number]; profile?: string }): Promise<WebDriver>
   findChrome(env?: NodeJS.ProcessEnv): string | undefined
 }
@@ -140,7 +142,9 @@ export class WebConsole implements Console {
       return await this.#driver.console(normalized, { timeout: this.commandTimeoutMs })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      if (message === (await webDriverModule()).APP_GONE) throw new DocumentGoneError(normalized, message)
+      const { APP_GONE, isClientGone } = await webDriverModule()
+      if (message === APP_GONE) throw new DocumentGoneError(normalized, message)
+      if (isClientGone(message)) throw new ClientGoneError(normalized, message)
       throw new ConsoleError(normalized, message)
     }
   }

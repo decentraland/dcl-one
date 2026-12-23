@@ -1,5 +1,6 @@
 // Polling waits. Every wait in a spec is bounded, names what it waits for, and reports the last
 // value it saw, as explorer-automation's waits do.
+import { ClientGoneError } from './console.ts'
 
 export interface UntilOptions {
   timeoutMs: number
@@ -30,7 +31,7 @@ export function sleep(ms: number): Promise<void> {
 
 /** Poll `read` until `done(value)` is true; resolve with that value. The poll runs at once, then
  *  every `intervalMs` (500 by default); a throwing `read` is retried until the deadline, when its
- *  last error is rethrown. */
+ *  last error is rethrown. A `ClientGoneError` is rethrown at once: nothing can answer any more. */
 export async function until<T>(read: () => Promise<T> | T, done: (value: T) => boolean, options: UntilOptions): Promise<T> {
   const { timeoutMs, intervalMs = 500, what } = options
   const deadline = Date.now() + timeoutMs
@@ -43,6 +44,7 @@ export async function until<T>(read: () => Promise<T> | T, done: (value: T) => b
       lastError = undefined
       if (done(value)) return value
     } catch (error) {
+      if (error instanceof ClientGoneError) throw error
       lastError = error
     }
     const left = deadline - Date.now()

@@ -12,7 +12,7 @@
 // its types stripped as each request is served) need a Node with module.stripTypeScriptTypes.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import * as nodeModule from 'node:module';
@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { APP_GONE, acceptsBinding, findChrome, launch, redact, secretsOf } from './driver.mjs';
+import { APP_GONE, PAGE_CRASHED, acceptsBinding, findChrome, isClientGone, launch, redact, secretsOf } from './driver.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(HERE, 'fixture');
@@ -212,6 +212,17 @@ const KEY = {
   control: { code: 'ControlLeft', key: 'Control', keyCode: 17, location: 1 },
   shift: { code: 'ShiftLeft', key: 'Shift', keyCode: 16, location: 1 }
 };
+
+// Kill the renderers of the one browser that uses `profile`, as running out of memory does.
+function crashRenderers(profile) {
+  const pids = execFileSync('ps', ['-axo', 'pid=,args='], { encoding: 'utf8' })
+    .split('\n')
+    .filter((line) => line.includes('--type=renderer') && line.includes(`--user-data-dir=${profile}`))
+    .map((line) => Number.parseInt(line, 10))
+    .filter((pid) => pid !== process.pid);
+  assert.ok(pids.length > 0, 'this browser has a renderer');
+  for (const pid of pids) process.kill(pid, 'SIGKILL');
+}
 
 // The events an action causes.
 async function during(driver, action) {
@@ -495,6 +506,21 @@ describe('a frame of another origin', { skip: noChrome }, () => {
   });
 });
 
+describe('ready', { skip: noChrome }, () => {
+  test('keeps its timeout while the page is too busy to answer', { timeout: 120_000 }, async () => {
+    const server = await serve({ isolated: true });
+    const driver = await launch({ url: `${server.url}/?mode=protocol&busy=8000`, chrome });
+    try {
+      const started = Date.now();
+      await assert.rejects(driver.ready({ timeout: 500 }), /within 500 ms/);
+      assert.ok(Date.now() - started < 4_000, `it waited ${Date.now() - started} ms`);
+    } finally {
+      await driver.close();
+      await server.close();
+    }
+  });
+});
+
 describe('the command line', () => {
   function run(args, input = '') {
     return new Promise((resolve) => {
@@ -564,6 +590,33 @@ for (const isolated of [true, false]) {
       assert.ok(Date.now() - started < 15_000, `it waited ${Date.now() - started} ms`);
       const state = await json(page.driver, '/fixture_state');
       assert.equal(state.crossOriginIsolated, isolated);
+    });
+  });
+
+  describe(`a page that crashed, ${kind}`, { skip: noChrome || (process.platform === 'win32' && 'no ps to find the renderers with') }, () => {
+    test('fails the command that was running and every later one at once, with PAGE_CRASHED', { timeout: 120_000 }, async () => {
+      const server = await serve({ isolated });
+      const profile = mkdtempSync(path.join(tmpdir(), 'dcl-web-driver-crash-'));
+      const driver = await launch({ url: `${server.url}/?mode=protocol`, chrome, profile });
+      try {
+        await driver.ready({ timeout: 60_000 });
+        const started = Date.now();
+        const running = assert.rejects(driver.console('/fixture_hang', { timeout: 60_000 }), { message: PAGE_CRASHED });
+        // a command sent before the kill is in the page by the time the next one has answered
+        await driver.console('/fixture_state');
+        crashRenderers(profile);
+        await running;
+        await assert.rejects(driver.ready({ timeout: 60_000 }), { message: PAGE_CRASHED });
+        await assert.rejects(driver.console('/fixture_state', { timeout: 60_000 }), { message: PAGE_CRASHED });
+        await assert.rejects(driver.screenshot(), { message: PAGE_CRASHED });
+        assert.ok(Date.now() - started < 15_000, `it waited ${Date.now() - started} ms`);
+        assert.ok(driver.consoleMessages().some((message) => message.kind === 'crash'));
+        assert.ok(isClientGone(PAGE_CRASHED) && !isClientGone(APP_GONE));
+      } finally {
+        await driver.close();
+        await server.close();
+        rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      }
     });
   });
 }

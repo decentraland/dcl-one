@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import { ClientGoneError } from '../driver/console.ts'
 import { TimeoutError, until } from '../driver/wait.ts'
 
 describe('until', () => {
@@ -29,6 +30,16 @@ describe('until', () => {
       assert.match(error.message, /waiting for the grid to be ready/)
       return true
     })
+  })
+
+  test('stops at the first read that says the client is gone', async () => {
+    let reads = 0
+    const read = async (): Promise<never> => {
+      reads += 1
+      throw new ClientGoneError('/world_state', 'the page crashed')
+    }
+    await assert.rejects(until(read, () => true, { timeoutMs: 60_000, intervalMs: 5, what: 'the world' }), ClientGoneError)
+    assert.equal(reads, 1)
   })
 
   test("rethrows the read's last error when the ceiling passes on one", async () => {

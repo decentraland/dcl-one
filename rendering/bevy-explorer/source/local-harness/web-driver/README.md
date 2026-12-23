@@ -55,7 +55,9 @@ a frame of the page's origin with both `window.engine_console_command` and
 `window.__dclTrustedInput` (with `{ startScreen: true }`, the page's commands do in place of the
 console), and for the page to draw it (see "Wire protocol"); it rejects when its
 `timeout` (default 120 s) passes first. A page that never draws, such as a minimised headed window,
-makes `ready()` reject at that timeout. `frameTargets()` lists the page and the out-of-process
+makes `ready()` reject at that timeout. When the page or the app frame crashes, `ready()`,
+`console()` and `screenshot()` reject at once with `PAGE_CRASHED`; `isClientGone(message)` tells
+that, an exited browser and a closed driver from a failure a later command can recover from. `frameTargets()` lists the page and the out-of-process
 iframes.
 `DCL_WEB_DRIVER_DEBUG=1` logs what the driver ignores or cannot answer.
 
