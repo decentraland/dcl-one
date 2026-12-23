@@ -2313,7 +2313,7 @@ struct ActiveEntitiesPointersRequest {
 }
 
 /// The most pointers or ids one `POST /entities/active` request may name: the content server
-/// refuses a longer list with a 400 (its `maxItems`), so a caller with more splits them.
+/// refuses a longer list with a 400 (its `maxItems`), so a caller with more sends the rest later.
 pub const MAX_ACTIVE_ENTITY_POINTERS: usize = 1000;
 
 pub enum ActiveEntitiesRequest {
