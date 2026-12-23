@@ -452,11 +452,20 @@ fn reason_of(error: &GrantError) -> PreviewFailureReason {
     }
 }
 
+/// The node refuses a signed request stamped further than this from its own clock.
+const SIGNATURE_SKEW: i64 = 60;
+
 /// What the pre-check's status means; `Ok(true)` reads files unsigned. The bridge listed the
-/// collection first, so a 404 from Decentraland's builders is the missing grant route.
-fn precheck_outcome(status: u16, builder_api: &str) -> Result<bool, PreviewFailureReason> {
+/// collection first, so a 404 from Decentraland's builders is the missing grant route. A 401 with
+/// the builder's clock out of the signature's window is the device clock, not the account.
+fn precheck_outcome(
+    status: u16,
+    builder_api: &str,
+    offset: Option<i64>,
+) -> Result<bool, PreviewFailureReason> {
     match status {
         200..=299 => Ok(false),
+        401 if offset.is_some_and(|o| o.abs() > SIGNATURE_SKEW) => Err(PreviewFailureReason::Clock),
         401 | 403 => Err(PreviewFailureReason::NoAccess),
         404 | 405 if upstream(builder_api) => Ok(true),
         404 => Err(PreviewFailureReason::NotFound),
@@ -509,7 +518,7 @@ async fn obtain(
         {
             offset = clock_offset(date, local_seconds()).or(offset);
         }
-        if precheck_outcome(response.discard().as_u16(), &builder_api)? {
+        if precheck_outcome(response.discard().as_u16(), &builder_api, offset)? {
             return Ok(Granted {
                 base_url: builder_unsigned_base(&builder_api),
                 grant: None,

@@ -56,8 +56,10 @@ const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filt
 const record = (value: unknown): Record<string, unknown> =>
   value != null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 
-/** Why a collection's listing failed, from its status (0: no answer). */
-export function listingFailure(status: number): SelfPreviewFailure['reason'] {
+/** Why a collection's listing failed, from its status (0: no answer) and body. */
+export function listingFailure(status: number, body = ''): SelfPreviewFailure['reason'] {
+  // the builder refuses a signature stamped too far from its own clock
+  if (status === 401 && body.includes('Expired signature')) return 'clock'
   if (status === 401 || status === 403) return 'no-access'
   if (status === 404) return 'not-found'
   return 'unavailable'
@@ -193,7 +195,7 @@ async function loadOne(builder: string, id: string, started: number): Promise<Lo
   try {
     listed = await listItems(builder, id)
   } catch (e) {
-    return { collectionId: id, reason: listingFailure(statusOf(e)) }
+    return { collectionId: id, reason: listingFailure(statusOf(e), e instanceof HttpError ? e.body : '') }
   }
   const mapped = listed.flatMap((raw) => mapItem(raw) ?? [])
   if (started !== generation) return null
