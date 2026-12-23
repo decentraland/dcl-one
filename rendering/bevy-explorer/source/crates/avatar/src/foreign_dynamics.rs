@@ -2519,7 +2519,6 @@ mod tests {
                     velocity_y: changed(from.velocity_y, to.velocity_y),
                     velocity_z: changed(from.velocity_z, to.velocity_z),
                     movement_blend: changed(from.movement_blend, to.movement_blend),
-                    slide_blend: changed(from.slide_blend, to.slide_blend),
                     state_flags: changed(from.state_flags, to.state_flags),
                     jump_count: (from.jump_count != to.jump_count).then_some(to.jump_count),
                     glide_state: (from.glide_state != to.glide_state).then_some(to.glide_state),
@@ -2527,6 +2526,21 @@ mod tests {
                 },
             )),
         }
+    }
+
+    /// The same at the nearest tier, the only one that carries the slide blend.
+    fn near_delta(
+        from: (u32, &pulse::PlayerState),
+        to: (u32, &pulse::PlayerState),
+        server_tick: u32,
+    ) -> pulse::ServerMessage {
+        let mut message = far_delta(from, to, server_tick);
+        if let Some(pulse::server_message::Message::PlayerStateDelta(delta)) = &mut message.message
+        {
+            delta.slide_blend =
+                (from.1.slide_blend != to.1.slide_blend).then_some(to.1.slide_blend);
+        }
+        message
     }
 
     /// A player who joined standing runs on at the far tier: steadily, then speeding up and
@@ -2687,6 +2701,11 @@ mod tests {
     /// The clips one remote avatar plays, in order, while `sent` reaches it over Pulse, a state
     /// every 100 ms from its join on. The local player's movement scene runs.
     fn clips_played(sent: &[rfc4::Movement]) -> Vec<String> {
+        clips_played_far_from(sent, sent.len())
+    }
+
+    /// The same, with the states from index `far` on sent at a far tier.
+    fn clips_played_far_from(sent: &[rfc4::Movement], far: usize) -> Vec<String> {
         let (mut app, avatar) = app_with_avatar(FRAME);
         app.world_mut().spawn(
             MovementSceneClips::resolve("bafyown", |path| {
@@ -2711,7 +2730,10 @@ mod tests {
             let state = from_movement(movement, &grid).unwrap();
             let (seq, s) = (1 + k as u32, SERVER_AHEAD + 0.5 + 0.1 * k as f64);
             let message = match &held {
-                Some((from_seq, from)) => far_delta((*from_seq, from), (seq, &state), tick(s)),
+                Some((from_seq, from)) => {
+                    let delta = if k < far { near_delta } else { far_delta };
+                    delta((*from_seq, from), (seq, &state), tick(s))
+                }
                 None => joined_message(&state, tick(s)),
             };
             let received = s - SERVER_AHEAD + 0.05;
@@ -2812,6 +2834,41 @@ mod tests {
         assert_eq!(
             clips_played(&sent),
             ["idle_male", "jump", "bafyown/slide", "jump"]
+        );
+    }
+
+    /// The server sends the slide blend at its nearest tier alone, so the end of a slide that
+    /// leaves that tier never arrives: the landing ends it, and the next fall shows as itself.
+    #[test]
+    fn a_slide_that_ends_far_away_does_not_show_in_the_next_fall() {
+        let mut sent = vec![fallen(20.0, 0.0); 3];
+        for (k, blend) in [0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0].into_iter().enumerate() {
+            sent.push(rfc4::Movement {
+                slide_blend_value: blend,
+                ..fallen(19.5 - 0.5 * k as f32, 5.0)
+            });
+        }
+        let far = 8;
+        assert_eq!(sent[far - 1].slide_blend_value, 1.0);
+        assert_eq!(sent[far].slide_blend_value, 0.0);
+        sent.extend(vec![fallen(16.0, 0.0); 5]);
+        sent.extend(fall_to(4.0, 12.0, 10));
+        sent.extend(vec![
+            rfc4::Movement {
+                is_stunned: true,
+                ..fallen(4.0, 0.0)
+            };
+            4
+        ]);
+        let mut played = clips_played_far_from(&sent, far);
+        played.retain(|clip| clip.starts_with("bafyown/"));
+        assert_eq!(
+            played,
+            [
+                "bafyown/slide",
+                "bafyown/longfallloop",
+                "bafyown/hardlandingenter"
+            ]
         );
     }
 

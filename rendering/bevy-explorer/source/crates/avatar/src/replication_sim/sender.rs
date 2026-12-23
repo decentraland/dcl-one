@@ -6,7 +6,7 @@
 use alloy_core::primitives::Address;
 use bevy::prelude::*;
 use common::{
-    movement_clip::ClipMotion,
+    movement_clip::{ClipMotion, HARD_LANDING_ENTER_CLIP, LONG_FALL_CLIP, SLIDE_CLIP},
     structs::{
         AvatarDynamicState, HeadSync, LocomotionSpeeds, PointAtSync, SceneDrivenAnimationRequest,
     },
@@ -59,9 +59,9 @@ fn clip_file(motion: ClipMotion, clip: Clip) -> String {
         ClipMotion::GlideOpening => "Gliding_AvatarStartRig",
         ClipMotion::Gliding => "Gliding_AvatarForwardRig",
         ClipMotion::GlideClosing => "Gliding_AvatarEndRig",
-        ClipMotion::LongFall => "Long_Fall_Loop",
-        ClipMotion::Slide => "Slide",
-        ClipMotion::Stunned => "Hard_Landing_Enter",
+        ClipMotion::LongFall => LONG_FALL_CLIP,
+        ClipMotion::Slide => SLIDE_CLIP,
+        ClipMotion::Stunned => HARD_LANDING_ENTER_CLIP,
         ClipMotion::None => clip.scene_name(),
     };
     format!("assets/animations/{stem}.glb")

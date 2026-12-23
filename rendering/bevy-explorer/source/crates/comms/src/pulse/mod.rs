@@ -651,6 +651,11 @@ impl SubjectState {
     /// accessors); absent fields carry forward. Discrete fields (parcel, flags, glide, jump) are
     /// plain; position/velocity/head/point-at are quantized.
     fn apply_delta(&mut self, delta: &pulse::PlayerStateDeltaTier0) {
+        // Only the server's nearest tier carries the slide blend, so the end of a slide may never
+        // arrive. A player who has stood on the ground since slides no more.
+        if flag(self.state_flags, pulse::PlayerAnimationFlags::Grounded) {
+            self.slide_blend = 0.0;
+        }
         if let Some(parcel) = delta.parcel_index {
             self.parcel_index = parcel;
         }

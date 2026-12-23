@@ -216,8 +216,13 @@ impl PositionSender {
             dynamics.velocity.y
         };
         // A held fall can end in a jump, with no landing clip and the feet already off the ground.
-        // Receivers start a jump when the count rises, so the landing goes out first, at 0.
-        if last_anim.fall_held && !fall_held && (touched_down || motion.jumps() > 0) {
+        // Receivers start a jump when the count rises, so the landing goes out first, at 0. An air
+        // jump and a glider need none: they raise the count to 2 from the air.
+        if last_anim.fall_held
+            && !fall_held
+            && motion.jumps() < 2
+            && (touched_down || motion.jumps() == 1)
+        {
             last_anim.landing_until = f64::INFINITY;
         }
         last_anim.fall_held = fall_held;
@@ -767,6 +772,32 @@ pub(crate) mod tests {
                 let after = f64::from(jump - 2) / f64::from(fps);
                 assert!((0.0499..0.09).contains(&after), "{case}: {after}");
             }
+        }
+    }
+
+    /// An air jump off a steep face, and a glider that opens over an edge, end the held fall in
+    /// the air: neither has landed.
+    #[test]
+    fn a_held_fall_that_goes_on_in_the_air_sends_no_landing() {
+        let air_jump = sent_over(60, "bafyscene", |frame| match frame {
+            ..2 => (0.17, -5.0, "Slide"),
+            _ => (
+                0.17 + 8.9 / 60.0 * (frame - 1) as f32,
+                8.9,
+                "DoubleJump_Base",
+            ),
+        });
+        let jumped = air_jump.iter().find(|(frame, _)| *frame >= 2).unwrap();
+        assert_eq!((jumped.0, jumped.1.jump_count), (2, 2));
+        let glider = sent_over(60, "bafyscene", |frame| {
+            let height = if frame < 2 { 0.15 } else { 5.0 };
+            (height, -2.0, "Gliding_AvatarStartRig")
+        });
+        for (frame, sent) in air_jump.iter().chain(&glider) {
+            assert!(
+                !sent.is_grounded && sent.jump_count > 0,
+                "{frame}: {sent:?}"
+            );
         }
     }
 

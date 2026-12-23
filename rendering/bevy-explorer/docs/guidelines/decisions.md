@@ -2073,6 +2073,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The slide blend is sent as 0 or 1, not the eased value. A received blend shows the slide clip
     from 0.6 and gives the fall back below 0.4, the movement scene's own thresholds, instead of
     mixing the two clips.
+  - The Pulse server sends the slide blend only at its nearest tier, within 30 m by default. A
+    slide that starts farther away shows as a fall. One that starts nearer and ends farther away
+    shows until the player lands, since its end is not sent.
   - unity-explorer reads no sliding state from Pulse and resets a remote player's slide blend
     without one, so it shows a slide sent to it as a fall.
   - The long jump is sent for a counted jump that rises faster than 9 m/s, unity-explorer's

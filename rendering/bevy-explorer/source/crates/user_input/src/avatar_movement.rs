@@ -34,7 +34,7 @@ use dcl_types::interface::{ComponentPosition, CrdtType};
 use input_manager::{InputManager, InputPriority};
 use ipfs::{
     ipfs_path::{IpfsPath, IpfsType},
-    IpfsAssetServer,
+    IpfsAssetServer, IpfsContext,
 };
 
 use scene_runner::{
@@ -174,6 +174,12 @@ fn update_priority_scene(
     }
 }
 
+/// The content hash of `file` in the scene `scene_hash`, by the scene's content map.
+fn scene_file_hash(scene_hash: &str, file: &str, ipfs: &IpfsContext) -> Option<String> {
+    let file = IpfsType::new_content_file(scene_hash.to_owned(), file.to_lowercase());
+    IpfsPath::new(file).hash(ipfs)
+}
+
 /// Gives the movement scene's fall, slide and hard landing clips to the remote avatars whose
 /// clients send those states and no clip.
 fn find_movement_scene_clips(
@@ -188,8 +194,7 @@ fn find_movement_scene_clips(
         }
         let ipfs_ctx = ipfas.ipfs().context.blocking_read();
         let clips = MovementSceneClips::resolve(&scene.hash, |file| {
-            let file = IpfsType::new_content_file(scene.hash.to_string(), file.to_lowercase());
-            IpfsPath::new(file).hash(&ipfs_ctx)
+            scene_file_hash(&scene.hash, file, &ipfs_ctx)
         });
         if let Some(clips) = clips {
             commands.entity(entity).try_insert(clips);
@@ -237,12 +242,8 @@ fn update_scene_driven_animation(
             return None;
         }
         let ctx = scenes.get(scene_ent).ok()?;
-        let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
-            ctx.hash.to_string(),
-            anim.src.to_lowercase(),
-        ));
         let ipfs_ctx = ipfas.ipfs().context.blocking_read();
-        let Some(content_hash) = ipfs_path.hash(&ipfs_ctx) else {
+        let Some(content_hash) = scene_file_hash(&ctx.hash, &anim.src, &ipfs_ctx) else {
             if logged_failures.insert(anim.src.clone()) {
                 warn!(
                     "scene-driven movement animation path not found in scene content map: {}",
@@ -258,11 +259,7 @@ fn update_scene_driven_animation(
             .sounds
             .iter()
             .filter_map(|sound_src| {
-                let sound_path = IpfsPath::new(IpfsType::new_content_file(
-                    ctx.hash.to_string(),
-                    sound_src.to_lowercase(),
-                ));
-                match sound_path.hash(&ipfs_ctx) {
+                match scene_file_hash(&ctx.hash, sound_src, &ipfs_ctx) {
                     Some(h) => Some(h),
                     None => {
                         if logged_failures.insert(sound_src.clone()) {
