@@ -183,10 +183,12 @@ pub(crate) enum Sent {
 /// A packet on its way.
 struct Waiting<T> {
     index: u64,
+    /// The profile it was sent under, as [`Path::begun`] counted it.
+    begun: u64,
     /// When it left the bottleneck, and the delay it drew.
     left_ms: f64,
     delay_ms: f64,
-    /// It overtakes nothing and nothing in order overtakes it.
+    /// Of the packets sent under its profile, it overtakes none and none in order overtakes it.
     ordered: bool,
     /// Its arrival on its own, and once it has waited for those it may not overtake.
     alone_ms: f64,
@@ -211,7 +213,7 @@ pub(crate) struct Path<T> {
     holds: Vec<(f64, f64)>,
     /// When the bottleneck is done with what it took.
     free_ms: f64,
-    /// The latest arrival of an ordered packet.
+    /// The latest arrival of an ordered packet of this profile.
     floor_ms: f64,
     next_index: u64,
     waiting: Vec<Waiting<T>>,
@@ -255,7 +257,8 @@ impl<T: Clone> Path<T> {
 
     /// Puts `profile` in force from `now_ms`: its stalls count from now, and its draws depend on
     /// the seed and on how many profiles came before, not on the traffic so far. Packets on their
-    /// way keep their arrival; a hold ends for those sent from now on.
+    /// way keep their arrival; a hold ends for those sent from now on, and they may overtake the
+    /// earlier ones whatever the jitter.
     pub fn begin(&mut self, now_ms: f64, profile: LinkProfile) {
         let mut seeds = Seeded::new(self.seed.wrapping_add(self.begun));
         self.begun += 1;
@@ -267,6 +270,7 @@ impl<T: Clone> Path<T> {
         self.stalls.clear();
         self.holds.clear();
         self.free_ms = f64::NEG_INFINITY;
+        self.floor_ms = f64::NEG_INFINITY;
     }
 
     /// One packet with a payload of `bytes` enters the path. Packets come in time order.
@@ -340,6 +344,7 @@ impl<T: Clone> Path<T> {
         }
         self.waiting.push(Waiting {
             index: self.next_index,
+            begun: self.begun,
             left_ms,
             delay_ms,
             ordered,
@@ -356,9 +361,13 @@ impl<T: Clone> Path<T> {
     pub fn hold(&mut self, from_ms: f64, to_ms: f64) {
         self.holds.push((from_ms, to_ms));
         let window = from_ms..to_ms;
-        // `waiting` is in the order sent
+        // `waiting` is in the order sent, so the packets of one profile are together
         let mut floor_ms = f64::NEG_INFINITY;
+        let mut begun = None;
         for packet in &mut self.waiting {
+            if begun.replace(packet.begun) != Some(packet.begun) {
+                floor_ms = f64::NEG_INFINITY;
+            }
             if window.contains(&packet.left_ms) || window.contains(&packet.alone_ms) {
                 packet.alone_ms = to_ms + packet.delay_ms;
                 packet.due_ms = packet.alone_ms;
@@ -368,7 +377,9 @@ impl<T: Clone> Path<T> {
                 floor_ms = packet.due_ms;
             }
         }
-        self.floor_ms = self.floor_ms.max(floor_ms);
+        if begun == Some(self.begun) {
+            self.floor_ms = self.floor_ms.max(floor_ms);
+        }
     }
 
     /// When the next packet arrives.
@@ -747,14 +758,45 @@ mod tests {
 
     #[test]
     fn a_new_profile_ends_a_hold_for_what_comes_later() {
-        let mut path = Path::new(1);
-        path.begin(0.0, LinkProfile::default());
-        path.hold(0.0, 1000.0);
-        path.send(10.0, BYTES, 0);
-        path.begin(20.0, LinkProfile::default());
-        path.send(30.0, BYTES, 1);
-        assert_eq!(path.arrived(30.0), vec![(30.0, 1)]);
-        assert_eq!(path.arrived(1000.0), vec![(1000.0, 0)]);
+        for jitter in [Jitter::Uniform, Jitter::Fifo, Jitter::Nr] {
+            let profile = LinkProfile {
+                jitter,
+                ..LinkProfile::default()
+            };
+            let mut path = Path::new(1);
+            path.begin(0.0, profile);
+            path.hold(0.0, 1000.0);
+            path.send(10.0, BYTES, 0);
+            path.begin(20.0, profile);
+            path.send(30.0, BYTES, 1);
+            assert_eq!(path.arrived(30.0), vec![(30.0, 1)], "{jitter:?}");
+            assert_eq!(path.arrived(1000.0), vec![(1000.0, 0)], "{jitter:?}");
+        }
+    }
+
+    #[test]
+    fn packets_of_a_slow_profile_do_not_delay_those_of_the_next() {
+        for jitter in [Jitter::Uniform, Jitter::Fifo, Jitter::Nr] {
+            let profile = |delay_ms| LinkProfile {
+                delay_ms,
+                jitter,
+                ..LinkProfile::default()
+            };
+            let mut path = Path::new(1);
+            path.begin(0.0, profile(1000.0));
+            path.send(0.0, BYTES, 0);
+            path.begin(20.0, profile(10.0));
+            path.send(30.0, BYTES, 1);
+            assert_eq!(path.next_ms(), Some(40.0), "{jitter:?}");
+            // a hold keeps the order inside each profile, not between them
+            path.hold(35.0, 100.0);
+            path.send(120.0, BYTES, 2);
+            assert_eq!(
+                path.arrived(2000.0),
+                vec![(110.0, 1), (130.0, 2), (1000.0, 0)],
+                "{jitter:?}"
+            );
+        }
     }
 
     #[test]

@@ -352,7 +352,8 @@ A stall and a `hold` lose nothing: what is sent meanwhile, and what is on its wa
 arrive meanwhile, crosses together at the end. `Fault::Stall` is the other thing, an outage that
 drops what it gets. The two directions draw from streams of their own, and a profile draws the
 same fates for the same seed whatever passed before it was set. Conditions count from the moment
-the profile is set; `hold` starts a given time after the call.
+the profile is set, and its packets may overtake those sent under the profile before, whatever the
+jitter; `hold` starts a given time after the call.
 
 `tests/fixtures/link_conformance.json` holds the loss, burst, reordering and delays that a set of
 profiles must show, computed from these definitions. The relay's model is tested against it on a
