@@ -213,5 +213,10 @@ def land():
     sequence(source, 'let served = source.chain_id().await.context("eth_chainId")?.value;',
              'ensure!( served == expected,')
     publication = source.split('async fn run_pass_to_publication(', 1)[1]
-    sequence(publication, 'check_chain(&source, &settings.network).await?;', 'begin_replay(',
+    check = 'check_chain(&source, &settings.network).await?;'
+    before = publication.partition(check)[0]
+    # Every write is awaited. The check itself runs in the body of the function.
+    if '.await' in before or before.count('{') != before.count('}') + 1:
+        raise ValueError('Review conditional or late guard: ' + check)
+    sequence(publication, check, 'begin_replay(',
              'ensure_cursor(', 'check_cursor_block(', 'sync_range(')

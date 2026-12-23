@@ -248,6 +248,10 @@ pub fn hex_to_i64(s: &str) -> Option<i64> {
     i64::from_str_radix(quantity_digits(s)?, 16).ok()
 }
 
+pub(crate) fn hex_to_u64(s: &str) -> Option<u64> {
+    u64::from_str_radix(quantity_digits(s)?, 16).ok()
+}
+
 /// The public RPC caps a filtered `eth_getLogs` at ten thousand rows but names
 /// a range that would fit; following that hint is what keeps a full history
 /// scan to tens of requests instead of thousands of fixed-width windows.
@@ -558,8 +562,7 @@ impl<'a> Rpc<'a> {
         let v = self.call("eth_blockNumber", json!([])).await?;
         v.get("result")
             .and_then(Value::as_str)
-            .and_then(quantity_digits)
-            .and_then(|digits| u64::from_str_radix(digits, 16).ok())
+            .and_then(hex_to_u64)
             .ok_or_else(|| RpcError::Rpc(format!("eth_blockNumber returned {v}")))
     }
 
@@ -1064,5 +1067,9 @@ mod tests {
     fn hex_block_numbers_parse() {
         assert_eq!(hex_to_i64("0x589fce"), Some(5_808_078));
         assert_eq!(hex_to_i64("0x0"), Some(0));
+        assert_eq!(hex_to_u64("0xffffffffffffffff"), Some(u64::MAX));
+        for malformed in ["0x0x1", "0x+1", "0x-1", "1", "0x", "0x10000000000000000"] {
+            assert_eq!(hex_to_u64(malformed), None, "{malformed}");
+        }
     }
 }

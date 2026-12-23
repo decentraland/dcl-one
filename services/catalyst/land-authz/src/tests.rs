@@ -2098,7 +2098,8 @@ fn add_land(block: u64, index: u32, estate: &str, land: &str) -> Log {
 /// holding more than `cap` logs with the public endpoints' hint (the range
 /// that fits) and a range wider than `max_span` blocks without a hint.
 struct FakeChain {
-    chain_id: AtomicU64,
+    /// The `eth_chainId` answer.
+    chain_id: Mutex<Value>,
     identity_calls: AtomicUsize,
     head: AtomicU64,
     head_step: AtomicU64,
@@ -2142,7 +2143,7 @@ struct FakeChain {
 impl FakeChain {
     fn new(head: u64, logs: Vec<Log>, cap: usize, max_span: u64) -> Arc<Self> {
         Arc::new(Self {
-            chain_id: AtomicU64::new(1),
+            chain_id: Mutex::new(json!("0x1")),
             identity_calls: AtomicUsize::new(0),
             head: AtomicU64::new(head),
             head_step: AtomicU64::new(0),
@@ -2278,10 +2279,7 @@ async fn rpc(
 
         Some("eth_chainId") => {
             chain.identity_calls.fetch_add(1, Ordering::SeqCst);
-            match chain.chain_id.load(Ordering::SeqCst) {
-                0 => reply(Value::Null).into_response(),
-                id => reply(json!(format!("0x{id:x}"))).into_response(),
-            }
+            reply(chain.chain_id.lock().clone()).into_response()
         }
         Some("eth_blockNumber") => {
             let hold = {
@@ -2551,7 +2549,7 @@ async fn only_the_scheduled_walk_records_a_verified_head_even_when_caught_up_or_
 }
 
 #[tokio::test]
-async fn an_endpoint_on_another_chain_leaves_the_index_untouched() {
+async fn an_endpoint_on_another_or_an_unreadable_chain_leaves_the_index_untouched() {
     let Some(db) = ScratchDb::create().await else {
         return;
     };
@@ -2582,6 +2580,26 @@ async fn an_endpoint_on_another_chain_leaves_the_index_untouched() {
         .await
         .unwrap()
     };
+    // Neither a malformed quantity nor no answer names mainnet.
+    let refused = [
+        (json!("0xaa36a7"), "serves chain 11155111, not 1"),
+        (Value::Null, "eth_chainId returned"),
+        (json!("0x0x1"), "eth_chainId returned"),
+        (json!("0x+1"), "eth_chainId returned"),
+    ];
+    let empty = index().await;
+    for (id, refusal) in &refused {
+        *chain.chain_id.lock() = id.clone();
+        for replay_from in [None, Some(START)] {
+            let state = state(replay_from);
+            let error = indexer::run_job_pass(&state, &ctx).await.unwrap_err();
+            assert!(format!("{error:#}").contains(refusal), "{error:#}");
+            assert!(!state.replay_requested.load(Ordering::SeqCst));
+            assert!(cursor(&db.pool, NETWORK_MAINNET).await.unwrap().is_none());
+            assert_eq!(index().await, empty, "chain {id}, replay {replay_from:?}");
+        }
+    }
+    *chain.chain_id.lock() = json!("0x1");
     assert!(
         indexer::run_pass(&state(None), &ctx)
             .await
@@ -2594,16 +2612,13 @@ async fn an_endpoint_on_another_chain_leaves_the_index_untouched() {
     // The other chain also has the cursor's height, under another hash.
     chain.fork_from.store(START, Ordering::SeqCst);
     let logs_read = chain.calls.lock().len();
-    for (id, refusal) in [
-        (11_155_111, "serves chain 11155111, not 1"),
-        (0, "eth_chainId"),
-    ] {
-        chain.chain_id.store(id, Ordering::SeqCst);
+    for (id, refusal) in &refused {
+        *chain.chain_id.lock() = id.clone();
         for replay_from in [None, Some(START), Some(START + 100)] {
-            let error = indexer::run_job_pass(&state(replay_from), &ctx)
-                .await
-                .unwrap_err();
+            let state = state(replay_from);
+            let error = indexer::run_job_pass(&state, &ctx).await.unwrap_err();
             assert!(format!("{error:#}").contains(refusal), "{error:#}");
+            assert!(!state.replay_requested.load(Ordering::SeqCst));
             assert_eq!(
                 index().await,
                 published,
@@ -2619,7 +2634,7 @@ async fn an_endpoint_on_another_chain_leaves_the_index_untouched() {
     assert_eq!(heads, 0);
 
     // The index's own chain with that fork is a real reorg, and is undone.
-    chain.chain_id.store(1, Ordering::SeqCst);
+    *chain.chain_id.lock() = json!("0x1");
     let out = indexer::run_pass(&state(None), &ctx).await.unwrap();
     assert!(out.reorg_rewound_to.is_some());
     assert_ne!(index().await, published);

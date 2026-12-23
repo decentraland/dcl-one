@@ -194,7 +194,7 @@ impl LogSource for RpcSource<'_> {
         let chain = v
             .get("result")
             .and_then(Value::as_str)
-            .and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+            .and_then(crate::rpc::hex_to_u64)
             .ok_or_else(|| RpcError::Malformed(format!("eth_chainId returned {v}")))?;
         if let Some(recorder) = self.recorder {
             let _ = recorder.chain.set(chain);

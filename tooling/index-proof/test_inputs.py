@@ -52,6 +52,20 @@ class Review(unittest.TestCase):
                     with patch.object(Path, "read_text", mutated), self.assertRaisesRegex(ValueError, "Expected one"):
                         guards.lean()
 
+    def test_the_chain_check_is_unconditional_and_precedes_every_write(self):
+        path = staged.SERVICE / "land-authz/src/indexer.rs"
+        original = Path.read_text
+        source = original(path)
+        check = "check_chain(&source, &settings.network).await?;"
+        self.assertEqual(source.count(check), 1)
+        staged.land()
+        for edited in ["begin_replay(pool, settings, 0).await?;\n    " + check,
+                       "if settings.stop_block.is_none() {\n        " + check + "\n    }"]:
+            with self.subTest(edited=edited), \
+                    patch.object(Path, "read_text", lambda at: source.replace(check, edited) if at == path else original(at)), \
+                    self.assertRaisesRegex(ValueError, "guard"):
+                staged.land()
+
     def test_comments_are_removed_outside_literals(self):
         for literal in ['"// text"', r'"\\" ', r'"\"/* text"', 'r#"a" // text"#', 'br"\\"', "'\"'", r"'\''",
                         r"'\u{22}'", "b'/'", "&'a str"]:
