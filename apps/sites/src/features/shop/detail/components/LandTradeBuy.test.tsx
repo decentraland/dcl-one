@@ -14,7 +14,7 @@ import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana } from "../../market/purchase/executeOrder";
 import type { ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
-import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import { readEstateAsShown } from "@shop/land/estate";
 import { BOOK } from "@shop/payment/fixtures";
 import { lookAtPurchase } from "../../market/purchase/lookAtPurchase";
@@ -40,10 +40,19 @@ function QueryProbe() {
 }
 
 const PRICE = 10n ** 18n;
-/** A LAND listing priced in MANA on Polygon: only what the dialog reads of it. */
-const trade = { id: "trade-1", contract: `0x${"4".repeat(40)}`, chainId: 137, sent: [], received: [{ assetType: TRADE_ASSET.ERC20, amount: PRICE.toString() }] } as unknown as Trade;
 /** The LAND on sale, as its page keys it (contract in lowercase). */
 const LAND = { contractAddress: `0x${"ab".repeat(20)}`, tokenId: "77" };
+/** What a listing gives: that one token. */
+const sells = (token: { contractAddress: string; tokenId: string }) => [{ assetType: TRADE_ASSET.ERC721, ...token, extra: "" }];
+/** A LAND listing priced in MANA on Polygon: only what the dialog reads of it. */
+const trade = {
+  id: "trade-1",
+  type: "public_nft_order",
+  contract: `0x${"4".repeat(40)}`,
+  chainId: 137,
+  sent: sells(LAND),
+  received: [{ assetType: TRADE_ASSET.ERC20, contractAddress: manaToken(137).address, amount: PRICE.toString(), extra: "", beneficiary: BOOK.reseller }],
+} as unknown as Trade;
 const contract = LAND.contractAddress;
 const buyer = BOOK.buyer.toLowerCase();
 const SALE = `0x${"d".repeat(64)}`;
@@ -590,6 +599,27 @@ describe("LandTradeBuy on a trade that changes", () => {
   });
 });
 
+describe("LandTradeBuy on a trade that isn't this LAND for one MANA price", () => {
+  const [price] = trade.received;
+  it.each([
+    ["sells another token", { ...trade, sent: sells({ ...LAND, tokenId: "78" }) }, "This listing is for another item and cannot be bought here."],
+    ["sells a second token too", { ...trade, sent: [...sells(LAND), ...sells({ ...LAND, tokenId: "78" })] }, "This listing is not priced in MANA and cannot be bought here."],
+    ["receives a second price", { ...trade, received: [price, price] }, "This listing is not priced in MANA and cannot be bought here."],
+    ["is priced in another token", { ...trade, received: [{ ...price, contractAddress: `0x${"5e".repeat(20)}` }] }, "This listing is not priced in MANA and cannot be bought here."],
+  ])("says so and keeps Buy off when it %s", async (_what, listed, message) => {
+    vi.mocked(buyTradeWithMana).mockClear();
+    render(
+      <DemoShell demo={createDemo({ session: "web3" })} path="/shop/lands">
+        <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => listed as unknown as Trade} land={LAND} />
+      </DemoShell>,
+    );
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("order-buy"));
+    expect(buyTradeWithMana).not.toHaveBeenCalled();
+  });
+});
+
 describe("LandTradeBuy of an Estate", () => {
   it.each([
     ["is still being read", () => new Promise<never>(() => {}), "Reading this Estate's parcels…"],
@@ -601,7 +631,7 @@ describe("LandTradeBuy of an Estate", () => {
     const estate = landNetwork(1).estate;
     render(
       <DemoShell demo={createDemo({ session: "web3" })} path="/shop/lands">
-        <LandTradeBuy name="Riverside" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => trade} land={{ contractAddress: estate, tokenId: "7" }} parcels={parcels} />
+        <LandTradeBuy name="Riverside" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => ({ ...trade, sent: sells({ contractAddress: estate, tokenId: "7" }) }) as unknown as Trade} land={{ contractAddress: estate, tokenId: "7" }} parcels={parcels} />
       </DemoShell>,
     );
     expect(await screen.findByText(message)).toBeInTheDocument();

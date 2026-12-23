@@ -37,6 +37,22 @@ under another site, so the first rule stands on its own.
   `Clear-Site-Data`, `Strict-Transport-Security`, reporting and client-hint headers) are
   dropped, and a service worker script is served only under `/t/<id>/`.
 - Every relayed response carries `X-Content-Type-Options: nosniff`, replacing the agent's.
+- A request body is at most `TUNNEL_BODY_MAX_BYTES` (8 MiB) and a visitor's websocket
+  message at most `TUNNEL_WS_MESSAGE_MAX_BYTES` (1 MiB); a larger body gets `413`.
+- The relay holds a request body in memory until its agent has it, and counts its bytes
+  as they arrive. One tunnel holds at most `TUNNEL_BUFFER_MAX_BYTES` (32 MiB) of request
+  bodies at a time and the relay `TUNNEL_TOTAL_BUFFER_MAX_BYTES` (256 MiB) across its
+  tunnels. Past either, a request with a body gets `503` and can be retried.
+- Websocket messages on their way to an agent do not share that budget. Each tunnel has
+  room for one full message (`TUNNEL_WS_MESSAGE_MAX_BYTES`) beside it, and a visitor's
+  socket waits for room instead of closing, so uploads never disconnect a websocket.
+- These bounds count the bytes of a body that have arrived and whole websocket messages.
+  A message still arriving is held by its own socket, up to the message limit for each
+  open socket, of which a tunnel has at most `TUNNEL_MAX_CHANNELS`.
+- An agent that takes no trunk write for three ping intervals is dropped like one that
+  misses its pings, which frees what was queued for it.
+- A body crosses the trunk in frames of 64 KiB, and no trunk message is over 16 MiB,
+  the limit both the relay and `dcl-scene-cli` set on what they read.
 
 ## Limits
 

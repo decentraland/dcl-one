@@ -34,11 +34,19 @@ export type FilterSectionProps = {
   testId?: string
   children: ReactNode
 } & (
-  | { open: boolean; onToggle: () => void; onPick?: never; picked?: never }
+  | {
+      open: boolean
+      onToggle: () => void
+      /** Fills the header while a choice inside filters the list, so a closed section still says so. */
+      selected?: boolean
+      onPick?: never
+      picked?: never
+    }
   | {
       /** No toggle: the section stays open and its header has no chevron, as the design's Shop All and My Items. */
       open?: never
       onToggle?: never
+      selected?: never
       /** Makes that header a button that picks what it names (Shop All: every category), pressed while `picked`. */
       onPick?: () => void
       picked?: boolean
@@ -58,6 +66,7 @@ export function FilterSection({
   title,
   open,
   onToggle,
+  selected = false,
   onPick,
   picked = false,
   divider = false,
@@ -77,6 +86,7 @@ export function FilterSection({
               className={styles.head}
               aria-expanded={open}
               aria-controls={id}
+              data-selected={selected || undefined}
               onClick={onToggle}
               data-testid={testId}
             >
