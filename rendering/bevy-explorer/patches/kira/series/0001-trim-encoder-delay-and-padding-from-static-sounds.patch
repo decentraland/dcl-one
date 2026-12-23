@@ -1,33 +1,32 @@
 From 0000000000000000000000000000000000000000
 Subject: Trim encoder delay and padding from static sounds
-Date: 2026-12-23T15:49:22+00:00
+Date: 2026-12-23T16:45:27+00:00
 
 ---
 diff --git a/crates/kira/src/sound/static_sound/data/from_file.rs b/crates/kira/src/sound/static_sound/data/from_file.rs
-index 818b3ebd23bdc1852bdafb183a51788674a0ce52..4957a35cdba1b2d467a30d9e6c1a555aa5c94faa 100644
+index 818b3ebd23bdc1852bdafb183a51788674a0ce52..9e388d9feb9c1a42a57c6d795d7bea440cc8498d 100644
 --- a/crates/kira/src/sound/static_sound/data/from_file.rs
 +++ b/crates/kira/src/sound/static_sound/data/from_file.rs
-@@ -1,6 +1,9 @@
- use std::io::Cursor;
- 
--use symphonia::core::io::{MediaSource, MediaSourceStream};
-+use symphonia::core::{
-+	formats::FormatOptions,
-+	io::{MediaSource, MediaSourceStream},
-+};
- 
- use crate::sound::{
- 	static_sound::StaticSoundSettings, symphonia::load_frames_from_buffer_ref, FromFileError,
-@@ -41,7 +44,11 @@ impl StaticSoundData {
- 			.format(
- 				&Default::default(),
- 				mss,
--				&Default::default(),
-+				// trim the encoder's delay and padding, so a loop has no gap
-+				&FormatOptions {
-+					enable_gapless: true,
-+					..Default::default()
-+				},
- 				&Default::default(),
- 			)?
- 			.format;
+@@ -52,6 +52,8 @@ impl StaticSoundData {
+ 		let sample_rate = codec_params
+ 			.sample_rate
+ 			.ok_or(FromFileError::UnknownSampleRate)?;
++		let delay = codec_params.delay.unwrap_or(0) as usize;
++		let padding = codec_params.padding.unwrap_or(0) as usize;
+ 		let mut decoder = codecs.make(codec_params, &Default::default())?;
+ 		let mut frames = vec![];
+ 		loop {
+@@ -71,6 +73,13 @@ impl StaticSoundData {
+ 				},
+ 			}
+ 		}
++		// trim the encoder's delay and padding, so a loop has no gap. `enable_gapless` would also cut
++		// the sound at Symphonia's length, which is an estimate for an MP3 without a header
++		let end = frames.len().saturating_sub(padding);
++		if delay < end {
++			frames.truncate(end);
++			frames.drain(..delay);
++		}
+ 		Ok(Self {
+ 			sample_rate,
+ 			frames: frames.into(),

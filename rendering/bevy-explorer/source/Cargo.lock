@@ -8188,7 +8188,7 @@ dependencies = [
 [[package]]
 name = "kira"
 version = "0.9.6"
-source = "git+https://github.com/decentraland/dcl-one?rev=42d566c5d61e1534f9da125a56f68915101ed44e#42d566c5d61e1534f9da125a56f68915101ed44e"
+source = "git+https://github.com/decentraland/dcl-one?rev=a9e580ad83cff7007e37962e3760f2baa52c1e51#a9e580ad83cff7007e37962e3760f2baa52c1e51"
 dependencies = [
  "cpal",
  "glam 0.29.3",

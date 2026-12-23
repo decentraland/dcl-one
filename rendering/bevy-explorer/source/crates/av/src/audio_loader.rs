@@ -62,4 +62,13 @@ mod tests {
         let sound = StaticSoundData::from_cursor(Cursor::new(bytes)).unwrap();
         assert_eq!(sound.frames.len(), 500);
     }
+
+    /// `untagged_vbr.mp3` starts at a higher bitrate than its average and has no header that
+    /// gives its length, so a length estimated from its first frames is about half the real one.
+    #[test]
+    fn an_mp3_without_a_header_keeps_its_end() {
+        let bytes = include_bytes!("testdata/untagged_vbr.mp3");
+        let sound = StaticSoundData::from_cursor(Cursor::new(bytes)).unwrap();
+        assert_eq!(sound.frames.len(), 34560);
+    }
 }

@@ -122,10 +122,7 @@ Classes:
 - `a`, an audio clip: Ogg Vorbis with one channel, the average of the original's
   channels, at the original's sample rate. abgen keeps a variant only for a
   multichannel `.mp3` or `.ogg` when the encoded copy is smaller than the
-  original. A `.wav` or `.flac` original is
-  sample-exact, and the Explorer's decoder returns a short Ogg stream with the
-  encoder's padding after its last sample (see the Explorer rules), which would
-  put a gap in a seamless loop. It has no Brotli copy.
+  original, and makes none for a `.wav` or `.flac`. It has no Brotli copy.
 
 Excluded from variants: source maps, video and scene code.
 
@@ -182,12 +179,10 @@ Excluded from variants: source maps, video and scene code.
   with `OggS` and hands them to the audio loader of the original path, which
   probes the container from the bytes. A stream that fails to decode is dropped
   like any failed variant, and the clip reloads from the original. The audio
-  loader trims an MP3's encoder delay and padding, and cuts an Ogg stream's last
-  packet at the stream's end position when an earlier page gives a position. A
-  variant whose audio fits in one page therefore decodes with the encoder's
-  padding after its last sample. `.wav` and `.flac` files are not in the row
-  for that reason: such a clip decodes to exactly its own frames and loops
-  seamlessly, so it loads its original whatever the manifest lists. Only a content
+  loader trims the encoder delay and padding that a file records, in an MP3's
+  LAME tag or an Ogg stream's end position. `.wav` and `.flac` files are not in
+  the row: abgen makes no variant of them, and such a clip loads its original
+  whatever the manifest lists. Only a content
   file path resolves to a manifest entry: a clip requested by content hash
   (`$scene_content` paths, used for avatar movement sounds a scene has not
   preloaded) reads the original.
@@ -219,9 +214,9 @@ Excluded from variants: source maps, video and scene code.
   operator's choice.
 - On web the Explorer decodes the mono variant at load. The audio host plays
   one channel. abgen trims MP3 encoder delay and padding before encoding, and
-  the decoder trims both files, so a loop keeps its length unless the variant's
-  audio fits in one Ogg page. Of 60 Genesis Plaza variants, 54 decoded to
-  exactly the original's length and 6 short clips were up to 17 ms longer.
+  the audio loader trims what each file records, so a loop keeps its length: 60
+  of 60 Genesis Plaza variants decoded to exactly their original's trimmed
+  length.
 - The manifest names classes the Explorer does not take yet; adding one is a
   row in the client's table and the decoder it needs, not a schema change.
 - Measured savings and render-parity evidence belong in the task reports and the
