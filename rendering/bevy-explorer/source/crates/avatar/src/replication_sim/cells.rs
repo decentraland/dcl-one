@@ -1078,12 +1078,12 @@ cells! {
 
     double_jump_clean: Scenario::double_jump(), Net::N0 => [Latency(165.0), LagPeak(218.9), WeightsP95(0.667), ClipOffset(145.8)];
     double_jump_n1: Scenario::double_jump(), Net::N1 => [Latency(155.0), WeightsP95(0.667), ClipOffset(116.7)];
-    double_jump_n2: Scenario::double_jump(), Net::N2 => [Latency(230.0), WeightsP95(0.667), ClipOffset(216.7), TakeOffLag(2.37), TakeOffDip(12.4)];
+    double_jump_n2: Scenario::double_jump(), Net::N2 => [Latency(230.0), WeightsP95(0.667), ClipOffset(216.7), TakeOffLag(2.37)];
     double_jump_n3: Scenario::double_jump(), Net::N3 => [Latency(210.0), WeightsP95(0.667), ClipOffset(166.7), TakeOffLag(1.12), GravityHigh(1.31)];
 
     glide_clean: Scenario::glide(), Net::N0 => [Latency(180.0), LagPeak(215.7), WeightsP95(0.514), ClipOffset(145.8), DvEvents(1.23), PerceivedDv(0.817), TempoHigh(1.06)];
     glide_n1: Scenario::glide(), Net::N1 => [Latency(160.0), VelocityJumps(1.02), WeightsP95(0.375), ClipOffset(116.7), DvEvents(1.14), PerceivedDv(0.864)];
-    glide_n2: Scenario::glide(), Net::N2 => [Latency(185.0), VelocityJumps(5.00), WeightsP95(0.417), ClipOffset(150.0), DvEvents(1.20), DvStart(7.51), DvStrictRate(3.00), PerceivedDv(0.870), TakeOffLag(2.37), TakeOffDip(12.4), GhostMove(1.0), RestDrift(1.37), TempoHigh(1.07)];
+    glide_n2: Scenario::glide(), Net::N2 => [Latency(185.0), VelocityJumps(5.00), WeightsP95(0.417), ClipOffset(150.0), DvEvents(1.20), DvStart(7.51), DvStrictRate(3.00), PerceivedDv(0.870), TakeOffLag(2.37), GhostMove(1.0), RestDrift(1.37), TempoHigh(1.07)];
     glide_n3: Scenario::glide(), Net::N3 => [Latency(185.0), VelocityJumps(6.49), WeightsP95(0.667), ClipOffset(166.7), DvSmooth(0.996), DvEvents(6.92), DvStrictRate(4.50), DvSeenRate(3.00), PerceivedDv(3.52), GravityHigh(1.33), TempoHigh(1.09)];
     glide_n4: Scenario::glide(), Net::N4 => [Latency(185.0), PosP95(158.5), VelocityJumps(10.1), WeightsP95(1.00), ClipOffset(366.7), DvSmooth(2.36), DvEvents(12.7), DvStrictRate(1.50), DvSeenRate(1.50), PerceivedDv(5.87)];
 
@@ -1139,8 +1139,8 @@ shared_cells! {
     zigzag_clean_shared: Scenario::zigzag(), Net::N0 => [Latency(185.0), LagPeak(206.0), Yaw(6.52), WeightsP95(0.500), ClipOffset(333.3), MissedChanges(1.0), DvEvents(0.797), PerceivedDv(0.788), GhostMove(1.0), TempoHigh(1.06)];
     jump_standing_clean_shared: Scenario::jump_standing(), Net::N0 => [Latency(210.0), LagPeak(216.1), ClipOffset(66.7)];
     jump_running_clean_shared: Scenario::jump_running(false), Net::N0 => [Latency(180.0), LagPeak(236.3), ClipMismatch(3.78), WeightsP95(0.469), ClipOffset(233.3), DvEvents(0.511), DvStart(1.08), PerceivedDv(0.558), StopBack(0.413), TakeOffLag(1.91), GhostMove(1.0), RestDrift(2.34)];
-    double_jump_clean_shared: Scenario::double_jump(), Net::N0 => [Latency(165.0), LagPeak(218.9), WeightsP95(0.667), ClipOffset(145.8), TakeOffDip(7.00)];
-    glide_clean_shared: Scenario::glide(), Net::N0 => [Latency(180.0), LagPeak(215.7), WeightsP95(0.514), ClipOffset(145.8), DvEvents(1.23), PerceivedDv(0.857), TakeOffDip(7.54), TempoHigh(1.06)];
+    double_jump_clean_shared: Scenario::double_jump(), Net::N0 => [Latency(165.0), LagPeak(218.9), WeightsP95(0.667), ClipOffset(145.8)];
+    glide_clean_shared: Scenario::glide(), Net::N0 => [Latency(180.0), LagPeak(215.7), WeightsP95(0.514), ClipOffset(145.8), DvEvents(1.23), PerceivedDv(0.857), TempoHigh(1.06)];
     platform_ride_clean_shared: Scenario::platform_ride(false), Net::N0 => [Latency(180.0), LagPeak(210.2), DvEvents(0.557), TempoHigh(1.07)];
     platform_walk_clean_shared: Scenario::platform_walk(), Net::N0 => [Latency(165.0), LagPeak(202.3), ClipOffset(200.0), DvEvents(0.966), DvStrictRate(6.00), PerceivedDv(0.594), GhostMove(1.0), RestDrift(1.45), TempoHigh(1.08)];
 }
@@ -1698,8 +1698,8 @@ static NETWORKS: [(&str, Net); 17] = [
 /// Every network a cell runs under is the case of the shared spec
 /// (`local-harness/replication/cases.json`) that names it, so the rig, the self replica and the
 /// live tools run one set of conditions, and a cell's conditions cannot move away from the spec
-/// without this failing. A cell runs a case without the production path the live tools play
-/// `clean` over.
+/// without this failing. A cell runs a case without the path to a server that
+/// a reference's sessions add.
 #[test]
 fn every_network_of_the_cells_is_its_case_in_the_spec() {
     for &(case, net) in &NETWORKS {

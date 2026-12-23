@@ -201,7 +201,7 @@ def frame_back(tau, p_t, n):
 
 def playhead_tau(rec, src, gt, go, settled, src_masked, obs_masked):
     """The player's time the ghost plays at each ghost frame: `tSrc` less the uplink, fitted per network
-    segment inside [oneWayMs, oneWayMs + jitterMs], and STAGE_FRAMES recorded frames back when the
+    segment inside [pathMs + oneWayMs, pathMs + oneWayMs + jitterMs], and STAGE_FRAMES recorded frames back when the
     player's send carries the pose of the frame before (`tSent`, which holds no uplink, decides; without
     it, the fit of the segment with the most moving frames)."""
     segs = [(0.0, *rec.pulse())]
