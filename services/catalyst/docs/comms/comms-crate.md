@@ -561,10 +561,13 @@ content health and reports zero users regardless of Pulse activity.
 | Unset or blank | `offline:offline` | Offline, omit `fixedAdapter` | No Comms block or local probe |
 | Unset or blank | Connection address | Derive the adapter from the fixed address and include `fixedAdapter` | Comms block and local probe |
 | Connection address | Unset or blank | Advertise the primary address alone | No Comms block |
+| Connection address | `offline:offline` | Advertise the primary address and the offline fixed field | Offline adapter with a local probe |
 | `offline:offline` | Connection address | Offline, omit `fixedAdapter` | No Comms block or local probe |
 
 To restore a fixed connection after disabling multiplayer, remove the explicit
 offline setting. Keep any explicitly configured online addresses consistent.
+Avoid pairing an online primary with an offline fixed setting. Clients that
+read different fields can disagree about whether multiplayer is enabled.
 This switch controls Genesis discovery. Worlds use their own Comms settings
 and retain the SFU health check when the configured fixed address supports it.
 

@@ -46,6 +46,10 @@ one entry. A `?catalyst=` query cannot select a different deployment.
   it, entry depends on content health and the provider reports zero users.
   These settings control Genesis discovery. Worlds keep their own Comms
   policy and the SFU health check for a probeable fixed address.
+  When that check fails, root content can advertise an offline adapter.
+  The provider still advertises its configured address and can return 200
+  because its entry check uses Pulse and content health independently of
+  SFU reachability.
 - **Hot scenes.** Both the provider's `/hot-scenes` and the root Stats route
   read Genesis parcel activity from the serving deployment's Pulse population.
   World members and activity from other deployments are excluded. When the
