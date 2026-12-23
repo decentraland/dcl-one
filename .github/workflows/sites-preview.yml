@@ -161,9 +161,17 @@ jobs:
         id: upload
         working-directory: ${{ runner.temp }}/deploy
         run: |
-          corepack pnpm@12.21.0 dlx "$WRANGLER" preview --config wrangler.toml --name "$PREVIEW" --message "Pull request #$PR at ${SHA:0:7}" \
-            2>&1 | tee "$RUNNER_TEMP/upload.log"
-          url=$(grep -oE 'Preview URL: https://[^ ]+' "$RUNNER_TEMP/upload.log" | cut -d' ' -f3)
+          # Cloudflare now and then refuses an upload it accepts a moment later ("Script startup exceeded CPU time
+          # limit" for an unchanged Worker). Try three times before failing the job.
+          url=
+          for attempt in 1 2 3; do
+            corepack pnpm@12.21.0 dlx "$WRANGLER" preview --config wrangler.toml --name "$PREVIEW" --message "Pull request #$PR at ${SHA:0:7}" \
+              2>&1 | tee "$RUNNER_TEMP/upload.log"
+            url=$(grep -oE 'Preview URL: https://[^ ]+' "$RUNNER_TEMP/upload.log" | cut -d' ' -f3)
+            [ -z "$url" ] || break
+            echo "Upload attempt $attempt gave no address"
+            [ "$attempt" = 3 ] || sleep 20
+          done
           [ -n "$url" ] || { echo "Cloudflare gave the preview no address"; exit 1; }
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Website preview: $url" >> "$GITHUB_STEP_SUMMARY"
