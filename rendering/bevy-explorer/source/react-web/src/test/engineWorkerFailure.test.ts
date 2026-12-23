@@ -13,7 +13,7 @@ vi.mock('./pkg/webgpu_build.js', () => ({
   ...Object.fromEntries(
     ['engine_init', 'engine_spawn_worker', 'engine_console_command', 'engine_home_scene', 'engine_terms_accepted', 'engine_crash_event',
       'engine_set_pulse_certificate_hash', 'engine_set_perf_stream', 'engine_perf_take', 'engine_set_scene_loop_mode', 'gpu_cache_hash',
-      'report_pointer_lock', 'media_host_main', 'audio_host_main', 'livekit_host_main', 'engine_set_viewport_active', 'engine_set_page_focus',
+      'report_pointer_lock', 'media_host_main', 'audio_host_main', 'livekit_host_main', 'engine_set_viewport_fps_cap', 'engine_set_page_focus',
       'engine_set_hud_main_thread_cost'].map((name) => [name, vi.fn()])
   )
 }))

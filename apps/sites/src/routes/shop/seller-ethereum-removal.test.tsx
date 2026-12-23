@@ -17,6 +17,7 @@ import type { EthereumPurchase } from "@/features/shop/market/ethereum/venue";
 import { createManaListing, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
 import { fakeChain, fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
 import * as manageCache from "@/features/shop/seller/lib/manage-cache";
+import { clearPendingManaOrder, writePendingManaOrder } from "@/features/shop/mana/pendingManaOrder";
 import { mountShop } from "./market-test-harness";
 
 // The store is tested over a chain in market/ethereum/actions.test.ts. Here: what the page hands it, and what it shows of it.
@@ -62,6 +63,7 @@ afterEach(() => {
   restoreChain?.();
   primeRemoteFlags(null);
   setThirdwebSession(null);
+  localStorage.clear();
 });
 
 const nfts = (row: ReturnType<typeof nftRow>): FakeRoute => ({ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [row], total: 1 } }) });
@@ -199,6 +201,24 @@ describe("when an email account takes its listing on Ethereum down from its own 
     const dialog = await confirm();
     expect(dialog.getByText("7")).toBeInTheDocument();
     expect(dialog.queryByText("5")).toBeNull();
+  });
+
+  it.each([
+    ["read the fee again when an order of ETH ends before it is sent", false],
+    ["keep saying it was removed when an order of ETH ends after it", true],
+  ])("should %s", async (_, removed) => {
+    const wallet = account();
+    writePendingManaOrder(wallet.address, { orderId: "e-1", network: "ethereum", startedAt: Date.now() - 1_000, hint: null }, "ETH");
+    const view = mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet)), reads(await signedListing(wallet))]);
+    await confirm();
+    if (removed) {
+      show({ done: { kind: "unlisted", steps: [] } });
+      view.setHost({});
+      await screen.findByTestId("shop-remove-done");
+    }
+    did.refresh.mockClear();
+    act(() => clearPendingManaOrder(wallet.address, "e-1", "ETH"));
+    expect(did.refresh).toHaveBeenCalledTimes(removed ? 0 : 1);
   });
 
   it("should not call the token off sale while another listing of it is live", async () => {

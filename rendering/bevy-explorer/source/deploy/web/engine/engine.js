@@ -1,8 +1,9 @@
 // Engine logic - ES module
 // Handles WASM/WebGPU initialization and game execution
 
-import init, { engine_init, engine_start, engine_spawn_worker, engine_console_command, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode, gpu_cache_hash, report_pointer_lock, media_host_main, audio_host_main, livekit_host_main, engine_prepare_render, engine_set_viewport_active, engine_set_page_focus, engine_set_hud_main_thread_cost } from "./pkg/webgpu_build.js";
+import init, { engine_init, engine_start, engine_spawn_worker, engine_console_command, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode, gpu_cache_hash, report_pointer_lock, media_host_main, audio_host_main, livekit_host_main, engine_prepare_render, engine_set_viewport_fps_cap, engine_set_page_focus, engine_set_hud_main_thread_cost } from "./pkg/webgpu_build.js";
 import { createSandboxHost } from "./sandbox_host.js";
+import { installViewport } from "./render_frames.js";
 import { installContentCachePageFunctions, requestPersistentStorage } from "./content_cache.js";
 
 // Re-export for main.js
@@ -377,7 +378,7 @@ export function start(options = {}, onFailed) {
   };
   const runConsoleCommand = (line) => {
     const page = pageCommand(line);
-    if (!page) return engine_console_command(line);
+    if (!page) return runEngineCommand(line);
     // a command that throws rejects, as an engine command that fails does
     return new Promise((resolve) => resolve(page.command.run(page.rest)));
   };
@@ -473,20 +474,12 @@ export function start(options = {}, onFailed) {
   });
   engineWorker.onerror = workerCrashHandler("engine");
   engineWorker.addEventListener("message", workerMessageHandler("engine"));
+  const runEngineCommand = installViewport(window, renderWorker, engine_set_viewport_fps_cap, engine_console_command);
   // The console RPC is the host's "engine is up" signal (engineRpc.ts ready()); the engine
   // worker is ready once engine_run has returned, having wired the command channel.
   workerReady(engineWorker).then(() => {
     window.engine_console_command = runConsoleCommand;
   }, onFailed);
-
-  let viewportActive = true;
-  const updateViewport = () => engine_set_viewport_active(viewportActive && !document.hidden);
-  window.__bevySetViewportActive = (active) => {
-    viewportActive = active;
-    updateViewport();
-  };
-  document.addEventListener("visibilitychange", updateViewport);
-  updateViewport();
 
   // report `document.hasFocus()` to the engine on every change
   const updatePageFocus = () => engine_set_page_focus(document.hasFocus());

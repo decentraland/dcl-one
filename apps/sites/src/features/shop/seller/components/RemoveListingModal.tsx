@@ -6,8 +6,8 @@
 // Polygon is cancelled through the relay, with no fee; when the relay sends nothing, the owner may send it and pay the fee.
 // An email account's listing on Ethereum is taken down from its own address: RemoveEthereumListing's.
 
-import { type CancellationAttempt, matchesCancellation } from "../../market/store/cancellationAttempts";
-import { cancellationFailure, cancellationTarget, removeOnce, useRemovalBlock } from "./listingCancellation";
+import { type CancellationAttempt, CancellationBusy, endedCancellation, matchesCancellation } from "../../market/store/cancellationAttempts";
+import { cancellationFailure, cancellationTarget, checkRemoval, removeOnce, useRemovalBlock } from "./listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { GeneralVerified } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -44,7 +44,7 @@ import { ItemDetailRoute } from "../../detail/ItemDetail";
 import { listingLabel } from "../../market/components/AssetTile";
 import { EnsureQueryClient, useRelaysOnly, useShopProvider } from "../../market/components/kit";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
-import { BlockedBody, CancelRejectedText, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { BlockedBody, CancelRejectedText, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
@@ -179,6 +179,9 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   } : null;
   const target = listing && sameAddress(account, token.owner) ? cancellationTarget(token, listing, selected?.marketplaceAddress) : null;
   const held = useRemovalBlock(token, target);
+  if ((phase.kind === "pending" || phase.kind === "unknown") && target && (held?.removed || (phase.kind === "pending" && !held))) {
+    setPhase({ kind: "review" });
+  }
   const [reviewAgain, setReviewAgain] = useState<CancellationAttempt>();
   const reviewedAttempt = phase.kind === "pays" ? phase.replacement : reviewAgain;
   const retry = reviewedAttempt && matchesCancellation(held?.retry ?? null, reviewedAttempt) ? reviewedAttempt : undefined;
@@ -230,6 +233,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       const order = verified?.find((row) => selected && sameOrder(row, selected));
       if (verified && !order) throw new ListingGoneError();
 
+      if (retry && await checkRemoval(token, target, retry) !== "waiting") return setPhase({ kind: "review" });
       let txHash: string;
       if (listing.kind === "trade") {
         const trade = await fetchOwnTrade(listing.id, token.owner, token);
@@ -277,6 +281,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       const refused = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;
       const ended = resale !== null && refused && resaleEnded(resale) === "off" ? new EmailTradingOffError() : error;
       setReviewAgain(undefined);
+      if (error instanceof CancellationBusy && endedCancellation(target.key)) return setPhase({ kind: "review" });
       const failure = cancelFailure(ended, token, relaysOnly, retry);
       setPhase(retry && (failure.kind === "error" || failure.kind === "pending") ? { ...failure, repeated: true } : failure);
     }
@@ -447,13 +452,10 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   );
 }
 
-/** Which of the two takes it down is settled as the dialog opens for the account: one under way never turns into the other. */
 function RemoveListingBody(props: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; env?: EthereumPurchaseEnv }) {
-  const { wait, env, ...rest } = props;
-  const now = useRemovesOnEthereum(props.token);
-  const [onEthereum, setOnEthereum] = useState(now);
-  if (now && !onEthereum) setOnEthereum(true);
-  return now || onEthereum ? <RemoveEthereumListing {...rest} env={env} /> : <RemoveListing {...rest} wait={wait} />;
+  const { wait, env, keep: hold, ...rest } = props;
+  const { onEthereum, keep } = useEthereumScreen(useRemovesOnEthereum(props.token), hold);
+  return onEthereum ? <RemoveEthereumListing {...rest} keep={keep} env={env} /> : <RemoveListing {...rest} keep={keep} wait={wait} />;
 }
 
 export function RemoveListingDialog({ contractAddress, tokenId, onClose, wait, env }: { contractAddress: string; tokenId: string; onClose: () => void; wait?: WaitOptions; env?: EthereumPurchaseEnv }) {

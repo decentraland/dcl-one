@@ -8,7 +8,15 @@ const ENV_DOCS: &[(&str, &str)] = &[
     ("HTTP_SERVER_PORT", "listen port (default 5167)"),
     (
         "PUBLIC_BASE_URL",
-        "public URL prefix advertised in allocated tunnel URLs (default http://HOST:PORT)",
+        "public origin advertised in allocated tunnel URLs, a host of the relay's own: https://<tunnel-host>, no path (default http://HOST:PORT)",
+    ),
+    (
+        "TUNNEL_SITE_ORIGINS",
+        "comma-separated origins of your other sites; the relay refuses to start when PUBLIC_BASE_URL shares a host with one (default empty)",
+    ),
+    (
+        "PUBLIC_URL",
+        "a node's public URL, when set in the same environment; checked like TUNNEL_SITE_ORIGINS",
     ),
     (
         "TUNNEL_TOKENS",

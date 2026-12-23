@@ -5,7 +5,7 @@
 import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopCreatorBadge, ShopNameCardArt, cardRarity, shopModalIllustrationErrorUrl, shopModalIllustrationSuccessUrl, type ShopCardLinkProps } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { useLayoutEffect, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { accountLabel, accountName, shortAddress } from "@shop/model/address";
@@ -263,6 +263,24 @@ export function useKeptScreen(keep: TokenDialogSlot["keep"], on: boolean): boole
   const [openedAs] = useState(account);
   useLayoutEffect(() => keep(on ? { account: openedAs } : null), [keep, on, openedAs]);
   return account !== openedAs;
+}
+
+/**
+ * Which of a dialog's two screens an account gets, the one of its own Ethereum address (`here`) or the other, settled as it
+ * opens. The first may still take over once the page can tell, but never from a write under way or from how one ended.
+ */
+export function useEthereumScreen(here: boolean, hold: TokenDialogSlot["keep"]): { onEthereum: boolean; keep: TokenDialogSlot["keep"] } {
+  const [onEthereum, setOnEthereum] = useState(here);
+  const [held, setHeld] = useState(false);
+  const keep = useCallback<TokenDialogSlot["keep"]>(
+    (kept) => {
+      setHeld(kept !== null);
+      hold(kept);
+    },
+    [hold],
+  );
+  if (here && !onEthereum && !held) setOnEthereum(true);
+  return { onEthereum, keep };
 }
 
 /** A dialog over a token's page, once the token is read. Another token starts over, and so does another account (`useKeptScreen`). */
