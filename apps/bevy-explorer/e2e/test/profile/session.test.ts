@@ -281,6 +281,15 @@ describe('when a session is open', () => {
       assert.equal((value as string[]).length, 1)
     })
 
+    it("should give a panic with its stack, in the engine's own names", async () => {
+      session.close()
+      await run
+      engine = new FakeEngine()
+      open({ readable: (text) => text.replace('wasm-function[7]', 'loader::load') })
+      engine.say('panicked at a.rs:1\nStack:\n at wasm-function[7]')
+      assert.match((await ask({ ask: 'logs', pattern: 'loader::', last: 5 })).text, /panicked at a\.rs:1\nStack:\n at loader::load$/)
+    })
+
     it('should refuse a pattern it cannot read', async () => {
       assert.match((await ask({ ask: 'logs', pattern: '(', last: 1 })).text, /the pattern can't be read/)
     })

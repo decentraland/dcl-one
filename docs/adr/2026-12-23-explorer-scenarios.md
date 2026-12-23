@@ -13,7 +13,8 @@ It names no measurement. A command runs it: `perf check` says whether it passes,
 measures runs the same file.
 
 - **`phase` is the only place to measure.** `enter` and `travel` record phases of their own, so
-  loading is covered without the scenario saying so.
+  loading is covered without the scenario saying so. A trip made inside a phase is part of that one,
+  which dates the trip's moments.
 - **A target is either the live page or a build folder** served on loopback. Both use dcl.dev.
   The build's link names dcl.dev as its gateway and takes the Pulse server and the converted assets'
   address from the live page at each run. A missing one fails the run.
@@ -27,6 +28,18 @@ measures runs the same file.
   empty cache soon get a world with holes in it. A refused file fails the run and says when the limit
   ends. Each pair has a loopback port that is its page's address and its lock, so two runs never share
   a guest and an ended run never blocks the next one.
+- **A client can stay open between commands.** Finding out what is wrong takes many small steps, and a
+  launch for each costs half a minute and the state reached so far. `perf open` starts a process of its
+  own that runs one scenario without an end, and the other commands ask it for one step each. So a step
+  has what a scenario has, and `perf save` writes the steps as one. A step that fails is answered and
+  not saved. A panic is told and does not end it.
+- **Only its user can ask it.** A step is code that runs with the user's rights. Requests go over a
+  local socket in a folder of the user's and carry a key kept in a file only the user can read. A
+  network port was rejected, since any page or user of the computer could reach it.
+- **It never stays behind.** It ends after 30 minutes without a command, with its client or when it is
+  told to, and the next command says why. If its process is killed, its browser ends with it.
+- **It speaks to programs through the command line** (`--json`), so every agent and script can use it. A
+  server for one agent protocol was rejected: it would do the same for fewer callers.
 - **A loaded scenario that never ran is a failure,** since the test runner reports a file with no test
   in it as passed.
 
@@ -54,8 +67,13 @@ Measuring keeps to the same rule:
 - **Explaining is not measuring.** `perf explain` records a scenario with Chrome's profiler, which slows
   the client down. It gives shares of the slow frames and never a time to compare, and a report refuses
   its record. The profiler was chosen over the engine's own (`performance-profiler`), which needs a
-  build of its own and sees neither the browser nor the scenes. It reads the names in the build, so it
-  refuses one without them. The trace can hold credentials and is deleted unless it is asked for.
+  build of its own and sees neither the browser nor the scenes. It needs the names of the engine's functions,
+  so it refuses a build without them. The trace can hold credentials and is deleted unless it is asked for.
+- **An optimized engine's names are kept beside it.** `wasm-opt` drops them, which takes the
+  engine from 287 MB to 179 MB before compression. CI has it write them to a file apart, which leaves
+  the engine the same byte for byte, and keeps that as an artifact of the run that compiled the engine. The file begins with the engine's
+  revision and is refused for any other engine: by number alone, a wrong name looks like a right one.
+  Shipping the names, or a second build with them, was rejected for its size and its time.
 - **It judges one thing: the engine's memory kept, in pairs of launches.** `perf compare` launches two
   builds in turn and takes one number from each launch, for a metric named before the run. The verdict is
   the exact interval of the median difference (order statistics, at least 95 %), which needs six pairs and
@@ -75,7 +93,7 @@ automation account and the visual references.
 | Environment | Outcome | Evidence |
 | --- | --- | --- |
 | macOS, Chrome 159 | Works | The same scenario passes on the live page and on a CI build, with Pulse and the rooms connected |
-| Windows and Linux, Chrome | Expected to work, not run | The driver and the server are the ones the test suite runs there. The memory reader ran on Linux; on Windows only its parser is tested |
+| Windows and Linux, Chrome | Expected to work, not run | The driver and the server are the ones the test suite runs there. The memory reader ran on Linux; on Windows only its parser is tested, and an open client's named pipe was not tried |
 | `perf explain` | Run on macOS only | It names stalls planted on the engine's thread, the renderer's and a task pool's. Chrome's name for a wait for the GPU was only seen on macOS, so elsewhere it can read as the GPU process's own work |
 | Standalone client | Not covered | It has no page to serve or to patch. Scenarios don't name the browser, so a target can be added |
 | Avatar preview | Not covered | It has no world or sign-in. It keeps `rendering/avatar-preview/tools/contract-check.mjs` |

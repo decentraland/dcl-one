@@ -7,7 +7,7 @@ import { message, runScenario } from '../driver/run-scenario.ts'
 import { slotsDir } from '../driver/slot.ts'
 import { BootError, consoleLine } from '../driver/web.ts'
 import { TraceMeasure } from './explain-run.ts'
-import { namesCommand } from './engine-names.ts'
+import { nameStack, namesCommand, readEngineNames } from './engine-names.ts'
 import { gpuObjectsProbe } from './gpu-objects.ts'
 import { type ClientOptions, explainRun, keep, privateFolder, recorder, say, withClient } from './launch.ts'
 import { PhaseMeasure } from './measure.ts'
@@ -85,6 +85,8 @@ async function host(options: HostOptions): Promise<number> {
       const notes = new Set<string>()
       const note = (problem: string): void => void notes.add(problem)
       const traces = options.untraceable === undefined ? privateFolder() : ''
+      const { names = [] } = options.names ? await readEngineNames(options.names) : {}
+      const readable = (text: string): string => nameStack(text, names)
       const command = namesCommand(facts.version)
       const untraceable = options.untraceable && `they can't be explained: ${options.untraceable}${command ? `.\n  An optimized engine's names: ${command}` : ''}`
       const files = new Map<TraceMeasure, string>()
@@ -92,6 +94,7 @@ async function host(options: HostOptions): Promise<number> {
         client,
         out,
         untraceable,
+        readable,
         readings: (gpuObjects) => new PhaseMeasure([...memoryProbes(client, note), ...(gpuObjects ? [gpuObjectsProbe(client, note)] : [])]),
         trace() {
           const file = path.join(traces, `${files.size}.json.gz`)
@@ -106,7 +109,7 @@ async function host(options: HostOptions): Promise<number> {
             return { text: summary(record).join('\n'), value: { folder, ...record } }
           }
           const file = files.get(trace)!
-          const explained = await explainRun(trace, file, record.phases, options.names).finally(() => rm(file, { force: true }))
+          const explained = await explainRun(trace, file, record.phases, names).finally(() => rm(file, { force: true }))
           const text = explainedLines(explained, record).join('\n')
           await keep(folder, client, record, { 'explain.json': `${JSON.stringify(explained, null, 2)}\n`, 'summary.txt': `${text}\n` })
           return { text, value: { folder, ...explained } }
@@ -121,7 +124,7 @@ async function host(options: HostOptions): Promise<number> {
       if (result.error !== undefined) one.ended(message(result.error))
       const { phases } = result
       const record = toRecord({ kind: phases.length > 0 ? 'measure' : 'check', scenario: 'session', params: {}, startedAt: startedAt.toISOString(), holdSeconds: null, loadBefore, phases, notes: [...notes], error: result.error })
-      await keep(out, client, record, { ...result.files, 'console.txt': `${client.messages.all.map(consoleLine).join('\n')}\n` })
+      await keep(out, client, record, { ...result.files, 'console.txt': `${client.messages.all.map((said) => readable(consoleLine(said))).join('\n')}\n` })
       return { error: result.error, steps: one.steps.length }
     })
     // interrupted: its own exit follows

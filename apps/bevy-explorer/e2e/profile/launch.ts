@@ -117,9 +117,9 @@ export function privateFolder(): string {
 }
 
 /** What filled the slow frames of `phases`, which are all that `tracing` recorded. */
-export async function explainRun(tracing: TraceMeasure, file: string, phases: readonly Phase[], names?: string): Promise<Explained> {
+export async function explainRun(tracing: TraceMeasure, file: string, phases: readonly Phase[], names?: readonly string[]): Promise<Explained> {
   if (tracing.lost === undefined) throw new Error(`there is no trace: ${tracing.problem === undefined ? 'the run ended before its first phase' : message(tracing.problem)}`)
-  const explained = explain(await readTrace(file, names ? (await readEngineNames(names)).names : undefined), phases)
+  const explained = explain(await readTrace(file, names), phases)
   if (tracing.lost) explained.missing.push('events that Chrome dropped')
   return explained
 }

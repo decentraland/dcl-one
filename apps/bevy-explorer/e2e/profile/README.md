@@ -1,13 +1,19 @@
-# Explorer scenarios
+# Drive, check and profile the web Explorer
 
-A scenario is a short file that says what a player does: go somewhere, do something, check the
-result. With the web client on dcl.dev, `pnpm run perf check` says whether it passes,
-`pnpm run perf run` measures it, `pnpm run perf explain` names what filled its slow frames and
-`pnpm run perf compare` says whether one build keeps more memory than another. You need Node 24,
-Chrome and `pnpm install` in `apps/bevy-explorer/e2e`.
+There are two ways to use the client on dcl.dev, on the live page or a build of yours:
+
+- **Keep it open** and tell it one thing at a time: `pnpm run perf open`, then `go`, `do`, `look`,
+  `profile`. Use it to find out what happens. See [Keep a client open](#keep-a-client-open).
+- **Run a scenario**, a short file that says what a player does. `check` says whether it passes, `run`
+  measures it, `explain` names what filled its slow frames and `compare` says whether one build keeps
+  more memory than another. Use it for what has to be repeated.
+
+`save` turns the steps of an open client into a scenario. You need Node 24, Chrome and `pnpm install`
+in `apps/bevy-explorer/e2e`.
 
 ```sh
 pnpm run perf doctor                                     # can this computer measure?
+pnpm run perf open                                       # a client that stays open
 pnpm run perf check there-and-back                       # does it pass on the live page?
 pnpm run perf check there-and-back --app <build folder>  # and on your build?
 pnpm run perf run                                        # measure standing in Genesis Plaza
@@ -34,7 +40,47 @@ headers and loads no scene. A run can still be refused later: each of dcl.dev's 
 itself.
 
 A build folder is the CI artifact `bevy-explorer-web-<sha>` unpacked, or `apps/bevy-explorer/dist/web`
-after `make web`. The window has to stay visible: a hidden page pauses the engine.
+after `make web`. The window may be covered or minimised, but keep the display on.
+
+## Keep a client open
+
+```sh
+pnpm run perf open                       # or --app <build folder>
+pnpm run perf go flagtag.dcl.eth         # leaves the lobby the first time, travels from then on
+pnpm run perf look                       # a picture, the place, the players, the controls
+pnpm run perf do '/time 12'              # a console line
+pnpm run perf do 'explorer.position()'   # or JavaScript, with what a scenario has
+pnpm run perf profile start 'to the plaza'
+pnpm run perf go genesis
+pnpm run perf profile stop               # what it measured
+pnpm run perf save my-case.ts            # everything above that worked, as a scenario
+pnpm run perf close
+```
+
+| Command | What it does |
+| --- | --- |
+| `go <place>` | Goes to `genesis`, a world, a parcel such as `-71,-18` or a realm's address (`http://…`), and waits until everything around the player has loaded |
+| `do <line \| snippet \| ->` | A console line starts with `/`. Anything else is JavaScript with `explorer`, `travel`, `open`, `place`, `sleep`, `until`, `artifact` and `vars`, which keeps what you put in it from step to step. What it gives is printed, and a picture is written to a file. `-` reads a long one from the input |
+| `look` | A picture in the page's own pixels, where the player is, who else is there, how the engine does, and every control's role and name, as `explorer.hud.click({ role, name })` takes them |
+| `logs [pattern]` | The last 40 lines of the page and its workers that match; `--last` gives more. A panic comes with its stack, which `--names` makes readable on `main`'s build and the live page |
+| `profile start [name]`, `profile stop` | Measures what happens between the two. Frame times need 30 s or more. `--trace` records what fills the slow frames instead, for about 40 s in a busy place; `--gpu-objects` counts what the GPU holds |
+| `status` | What it is doing now and did last, and where its results are. It answers while a step runs |
+| `save <file>` | The steps that worked, as a scenario. A step with a credential is left out |
+
+A command that fails exits with code 1 and says why, and the client goes on. Lines that begin with `!`
+are errors the page told since the last command, each told once. `--json` gives the whole reply to a
+program: `ok`, `text`, `value` and `news`.
+
+- **One thing at a time.** A second command waits for the first. `do` gives up after 300 s, or
+  `--timeout`, but the client may still be at it.
+- **It ends by itself** after 30 minutes without a command (`--idle`), when the page crashes or when
+  dcl.dev refuses a file. The next command then says why. A panic does not end it.
+- **It outlives the shell that opened it.** `--session <name>` keeps more than one open.
+- **It can be told anything by you alone.** Other users of the computer can't reach it. A snippet runs
+  with your rights, as a scenario file does, so read one before you run it.
+
+A saved scenario waits only for what its steps wait for. Run `check` on it before you rely on it, and
+add what should be true: `assert` in a phase makes it a check of something.
 
 ## Write one
 
@@ -230,9 +276,18 @@ enter genesis plaza: 18 of 172 frames took over 50 ms, 1.6 s together
     12 %        4  renderer  bevy_render: prepare_assets > … > wgpu: WebQueue::write_texture
 ```
 
-It needs a build that names its functions: the CI build of a pull request that changes the engine, or
-`make web-dev` in `apps/bevy-explorer`. `main`'s build is optimized without the names, and a pull
-request that leaves the engine alone takes `main`'s.
+It needs the names of the engine's functions. The CI build of a pull request that changes the engine
+has them, and so has `make web-dev` in `apps/bevy-explorer`. `main`'s build, which players get and which a
+pull request that leaves the engine alone takes, is optimized without them. CI keeps them apart, as the
+artifact `bevy-explorer-names-<revision>` of the run that compiled the engine. `pnpm run perf open` prints
+the command that downloads it. Then `--names` explains `main`'s build and the live page too:
+
+```sh
+pnpm run perf explain --names engine-names.txt.gz
+```
+
+Names of another engine are refused, since each function is known by its number alone. An artifact of
+`main` is kept for 90 days.
 
 Each moment of a slow frame goes to what the frame was waiting for then, so its shares add up to all
 of it. The engine's thread and the renderer's work side by side, and the busier one set the frame's
@@ -254,8 +309,7 @@ length. While that one waited, the time goes to whoever worked for it.
 
 Read the shares, not the times: the profiler slows the client down, so `report` refuses these runs. A
 large share says where to look, not how much a fix would win. An optimized build moves small functions
-into their callers and a build from a pull request is not optimized, so small shares differ from what
-players get.
+into their callers, so in a build that is not optimized small shares differ from what players get.
 
 `explain.json` in the results folder holds the full names, every cause and the ten slowest frames of
 each phase. `--keep-trace` also keeps Chrome's trace, which opens in the Performance panel of its

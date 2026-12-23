@@ -3,6 +3,7 @@
 import { createReadStream } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { createGunzip } from 'node:zlib'
+import { plainName } from './function-name.ts'
 
 export interface EngineNames {
   /** The revision of the engine they belong to. */
@@ -40,6 +41,17 @@ export async function readEngineNames(file: string, { only }: { only?: 'revision
 /** Refuse the names of another engine: they would be wrong without looking so. */
 export function checkNames({ revision }: Pick<EngineNames, 'revision'>, version: string): void {
   if (!version.includes(revision)) throw new Error(`the names are those of the engine ${revision}, and this is ${version}`)
+}
+
+/** The engine's own file: a scene's runtime has functions of the same numbers. */
+export const ENGINE = /\/engine\/pkg\/webgpu_build_bg\.wasm/
+
+/** A stack that the page printed, with the engine's functions by their names. */
+export function nameStack(text: string, names: readonly string[]): string {
+  return text.replace(/\S+:wasm-function\[(\d+)\]:0x[0-9a-f]+/g, (place, index: string) => {
+    const name = ENGINE.test(place) ? names[Number(index)] : undefined
+    return name === undefined ? place : plainName(name)
+  })
 }
 
 /** How to get the names of the engine that says it is `version`. */

@@ -46,6 +46,8 @@ export interface SessionTools {
   trace(): TraceMeasure
   /** Why slow frames can't be explained on this build. */
   untraceable?: string
+  /** A line of the page with the engine's functions named, where it only had their numbers. */
+  readable?(text: string): string
   /** Keep the results of a profiled stretch, and give what they say. */
   results(folder: string, phase: Phase, startedAt: Date, trace?: TraceMeasure): Promise<{ text: string; value: unknown }>
 }
@@ -336,10 +338,13 @@ export class Session {
     } catch (error) {
       throw new Error(`the pattern can't be read: ${message(error)}`)
     }
-    const all = this.#tools.client.messages.all.map(consoleLine).filter((line) => !wanted || wanted.test(line))
+    const { client, readable = (text) => text } = this.#tools
+    const all = client.messages.all.map((said) => readable(consoleLine(said))).filter((line) => !wanted || wanted.test(line))
     const lines = all.slice(-last)
     const more = all.length > lines.length ? [`(the last ${lines.length} of ${all.length.toLocaleString('en-US')} lines)`] : []
-    return { text: [...more, ...lines.map((line) => firstLine(line, LONGEST_LINE))].join('\n') || 'no such line', value: lines }
+    // a panic comes with its stack
+    const shown = lines.map((line) => (PANIC.test(line) ? line : firstLine(line, LONGEST_LINE)))
+    return { text: [...more, ...shown].join('\n') || 'no such line', value: lines }
   }
 
   #news(): string[] {

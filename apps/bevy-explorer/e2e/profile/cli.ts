@@ -17,6 +17,7 @@ import { parseWindowSize } from '../driver/target.ts'
 import { BootError, findChrome } from '../driver/web.ts'
 import { comparedLines, comparePairs, type Launched, METRICS, pairLine, type Side } from './compare.ts'
 import { clientFindings, contentFinding, type Finding, findingLine, freeGiB, lobby, machineFindings } from './doctor.ts'
+import { readEngineNames } from './engine-names.ts'
 import { TraceMeasure, unexplainable } from './explain-run.ts'
 import { gpuObjectsProbe } from './gpu-objects.ts'
 import { type ClientOptions, explainRun, keep, privateFolder, recorder, resultsFolder, say, type Slots, UsageError, withClient } from './launch.ts'
@@ -267,7 +268,7 @@ async function launch(options: ScenarioCommand & { slots?: Slots }, scenario: Sc
     let error = result.error
     if (tracing) {
       try {
-        const explained = await explainRun(tracing, traceFile!, record.phases, options.names)
+        const explained = await explainRun(tracing, traceFile!, record.phases, options.names ? (await readEngineNames(options.names)).names : undefined)
         record.invalid.push(...explained.missing.map((part) => `the trace misses ${part}`))
         const text = `${explainedLines(explained, record).join('\n')}\n`
         Object.assign(result.files, { 'explain.json': `${JSON.stringify(explained, null, 2)}\n`, 'summary.txt': text })

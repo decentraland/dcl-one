@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { gzipSync } from 'node:zlib'
-import { checkNames, namesCommand, readEngineNames } from '../../profile/engine-names.ts'
+import { checkNames, namesCommand, nameStack, readEngineNames } from '../../profile/engine-names.ts'
 import { unexplainable } from '../../profile/explain-run.ts'
 
 const REVISION = 'a'.repeat(40)
@@ -47,6 +47,13 @@ describe("when an engine's function names are read", () => {
   it('should refuse the names of another engine', () => {
     checkNames({ revision: REVISION }, `bevy-web-${REVISION}`)
     assert.throws(() => checkNames({ revision: REVISION }, `bevy-web-${'b'.repeat(40)}`), /the names are those of the engine a{40}, and this is bevy-web-b{40}/)
+  })
+})
+
+describe('when the page prints a stack', () => {
+  it("should name the engine's functions, and no scene's", () => {
+    const stack = ['Error', '    at https://dcl.dev/play/engine/pkg/webgpu_build_bg.wasm:wasm-function[1]:0x50ea69e', '    at https://dcl.dev/play/engine/pkg-scene/dcl_scene_wasm_bg.wasm:wasm-function[1]:0x1', '    at https://dcl.dev/play/engine/pkg/webgpu_build_bg.wasm:wasm-function[9]:0x2']
+    assert.deepEqual(nameStack(stack.join('\n'), ['a', '<b[baac148a093b7208]::C as d::E>::run']).split('\n'), [stack[0], '    at b::C::run', stack[2], stack[3]])
   })
 })
 

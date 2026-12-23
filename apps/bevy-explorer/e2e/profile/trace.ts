@@ -4,6 +4,7 @@
 import { createReadStream } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { createGunzip } from 'node:zlib'
+import { ENGINE } from './engine-names.ts'
 
 /** What `trace` has to record for `readTrace`. */
 export const TRACE_CATEGORIES = ['devtools.timeline', 'disabled-by-default-v8.cpu_profiler', 'v8.wasm', 'gpu', 'gpu.dawn', '__metadata'] as const
@@ -70,9 +71,6 @@ export async function readTrace(file: string, names?: readonly string[]): Promis
   const lines = createInterface({ input: createReadStream(file).pipe(createGunzip()), crlfDelay: Infinity })
   return parseTrace(lines, names)
 }
-
-/** The engine's own file: a scene's runtime has functions of the same numbers. */
-const ENGINE = /\/engine\/pkg\/webgpu_build_bg\.wasm/
 
 export async function parseTrace(lines: AsyncIterable<string> | Iterable<string>, engineNames: readonly string[] = []): Promise<Trace> {
   const nameOf = (name: string, url: string): string => {

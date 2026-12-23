@@ -23,6 +23,8 @@
   and the forked crates as pinned commits of this repository; to change one, follow the
   [commands](docs/guidelines/bevy-fork.md#changing-bevy). `README.md` here covers how the rest
   of dcl-one consumes the build.
+- To drive, debug or profile the web build or the live page one command at a time, use
+  [explorer-debug](../../.claude/skills/explorer-debug/SKILL.md).
 - Validate a built Explorer through the [E2E driver](../../apps/bevy-explorer/e2e/README.md)
   without requiring user input. For desktop builds, use the authenticated loopback console
   to drive the client, query `/world_state`, and capture a rendered frame with `/screenshot`.

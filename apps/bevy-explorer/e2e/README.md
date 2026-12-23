@@ -230,8 +230,9 @@ and some poses held again when the crowd exceeds the limit. Ordinary demo avatar
 ## Scenarios on dcl.dev
 
 `pnpm run perf check <scenario>` runs what a player does (enter, travel, act) on the live dcl.dev
-client or on a web build, as a guest, and says whether it passes. It needs no account, no realm of
-its own and no GPU runner. [`profile/README.md`](profile/README.md) is its guide and the
+client or on a web build, as a guest, and says whether it passes. `pnpm run perf open` keeps such a
+client open, to drive, look at and profile one command at a time. They need no account, no realm of
+their own and no GPU runner. [`profile/README.md`](profile/README.md) is its guide and the
 [decision](../../../docs/adr/2026-12-23-explorer-scenarios.md) says why it is apart from the specs.
 
 ## Loading-time check
@@ -700,8 +701,8 @@ change on the left updates what is on the right in the same change, then runs th
 | How the engine logs a panic (`panicked at`) or a file it could not get (`failed to retrieve … status 429`) | `PANIC` and `REFUSED` in `driver/run-scenario.ts`, `test/run-scenario.test.ts` | `pnpm test` |
 | The replies a measured run reads: `/performance_state` (`engineMemoryMiB`, `entityCount`, `sampling`, `snapshot`, `cpuFrameTimes`), `/texture_cache_state`, `/content_request_state` (`success`, `cached`, `failed`, `bytes`), `/bevy_variants` (`loadsByKind`) | `profile/probes.ts`, `test/profile/probes.test.ts`; "Measure" in `profile/README.md` | `pnpm test`; `pnpm run perf run` |
 | What `/avatar_state all` says of another player: `kind`, `address`, `rendered.processed`, `emote.urn` | `profile/scenarios/meet.ts` | `pnpm run perf check meet` |
-| What `perf explain` finds the client's threads and waits by: `App::update`, `PipelinedRenderingPlugin::cleanup` and `renderer_extract` (Bevy), the `__bevy_compute_worker_main` export, `SceneReplies::wait` (`dcl_wasm`), `sandbox_worker*.js`; or whether a web build keeps its functions' names | `profile/explain.ts`, `profile/explain-run.ts`, `test/profile/explain.test.ts`; "Explain slow frames" in `profile/README.md` | `pnpm test`; `pnpm run perf explain --app <build>` |
-| `defineScenario`, what `enter`, `travel` or `phase` do, or the `perf` command line | `driver/scenario.ts`, `driver/run-scenario.ts`, `profile/cli.ts` and their tests; `profile/README.md` | `pnpm test` |
+| What `perf explain` finds the client's threads and waits by: `App::update`, `PipelinedRenderingPlugin::cleanup` and `renderer_extract` (Bevy), the `__bevy_compute_worker_main` export, `SceneReplies::wait` (`dcl_wasm`), `sandbox_worker*.js`; or whether a web build keeps its functions' names, or how `build-web.py` and the CI artifact `bevy-explorer-names-<revision>` keep them apart | `profile/explain.ts`, `profile/explain-run.ts`, `profile/engine-names.ts`, `test/profile/explain.test.ts`, `test/profile/engine-names.test.ts`; "Explain slow frames" in `profile/README.md` | `pnpm test`; `pnpm run perf explain --app <build>` |
+| `defineScenario`, what `enter`, `travel` or `phase` do, or the `perf` command line | `driver/scenario.ts`, `driver/run-scenario.ts`, `profile/cli.ts` and their tests; `profile/README.md`; `profile/session.ts` and what `profile/session-save.ts` writes; `.claude/skills/explorer-debug/SKILL.md` | `pnpm test` |
 | `scripts/drive.ts`: its flags, its stdin lines or its JSON lines | "Drive a scene by hand or by agent" above, the Explorer readme's "Agents and tests", `test/drive.test.ts` | `pnpm test` |
 | A path moved under `apps/bevy-explorer/e2e`, `local-harness/web-driver`, `tooling/bevy-e2e-*.py` or the workflow, or a new read outside this folder | The workflow's `paths` filters and the scenarios job's `sparse-checkout`, `tooling/bevy-ci.py` and `tooling/tests/test_bevy_ci.py`, the LFS patterns in `.gitattributes`, the links in this README | the tooling tests |
 | A file under `apps/bevy-explorer/src/play` (the Sites `/play` web host, which Sites compiles) | Nothing here: the suite drives `react-web`'s web artifact and reads none of that folder, and this workflow's `paths` filter excludes it. A change to the shared HUD it hosts (`library/ui/apps/hud`, `library/explorer-core`) follows the rows above | none |
