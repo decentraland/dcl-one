@@ -941,6 +941,9 @@ pub struct WorldPasswordRequest {
 pub enum WorldAccessEvent {
     #[serde(rename = "passwordRequest")]
     PasswordRequest(WorldPasswordRequest),
+    /// A direct World link has no HUD travel request to answer.
+    #[serde(rename = "entryRefused")]
+    EntryRefused { message: String },
     /// The prompt no longer needs an answer: the realm change it was for is over
     #[serde(rename = "cancelled")]
     Cancelled,

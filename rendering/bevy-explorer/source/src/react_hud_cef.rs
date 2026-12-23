@@ -55,15 +55,15 @@ mod automation;
 mod diagnostics;
 
 pub struct ReactHudCefPlugin {
-    /// The boot realm when it is an explicit destination. Injected into the page URL as ?realm= —
-    /// the page skips its post-login places picker for it (parity with ?realm= on web); the native
-    /// driver knows the engine is already there, so it keeps the realm rather than re-switching.
+    /// The explicit destination in the page's ?realm= parameter skips the places picker.
+    /// The engine may still be on main awaiting World admission. The HUD sends travel
+    /// only when it holds the destination for consent or welcome.
     pub server: Option<String>,
-    /// The engine holds `server` for consent or World admission. The injected realmHeld=1
-    /// tells the HUD to travel there after sign-in.
+    /// The engine is NOT on `server`: its rule does not trust that realm
+    /// (`DecentralandAppConfig::realm_awaits_consent`), so it holds the world on the home realm.
+    /// Injected as realmHeld=1: the page's launch gate asks about the realm, then travels there.
     pub realm_held: bool,
-    /// An explicit --position, injected as ?position= alongside the realm for consistency with the
-    /// web page URL. The page's native path doesn't read it: the engine already spawned there.
+    /// An explicit --position, injected as ?position= so a held trip keeps its parcel.
     pub position: Option<String>,
     /// --guest: injected into the page URL as ?guest=1, the page's own auto guest-login boot flag
     /// (parity with ?guest=1 on web).

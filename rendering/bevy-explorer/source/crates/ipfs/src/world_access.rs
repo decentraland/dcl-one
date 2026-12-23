@@ -36,6 +36,19 @@ pub struct Superseded {
 }
 
 impl Superseded {
+    // Drop the pending operation as soon as another entry takes over. In
+    // particular, a late wrong-password answer must not open another prompt.
+    pub(super) async fn while_current<T>(
+        &mut self,
+        operation: impl std::future::Future<Output = T>,
+    ) -> Result<T, RealmChangeError> {
+        tokio::select! {
+            biased;
+            reason = self.wait() => Err(RealmChangeError::Refused(reason)),
+            answer = operation => Ok(answer),
+        }
+    }
+
     pub fn is_superseded(&self) -> bool {
         self.latest.borrow().id != self.id
     }
@@ -62,38 +75,158 @@ pub fn world_name(realm: &str) -> Option<String> {
     world_name_on(realm, &base_domain::service(Service::WorldsServer))
 }
 
-/// A hosted World that has to pass admission. Only the configured Worlds service can
-/// validate credentials for this session. Recognize other Decentraland endpoints so an entry
-/// on a different deployment is refused, without sending credentials to its host.
-pub fn admission_world(realm: &str) -> Option<String> {
-    world_name(realm).or_else(|| {
-        base_domain::decentraland_domain(realm)?;
-        let url = url::Url::parse(realm).ok()?;
-        let path = url
-            .path()
-            .strip_prefix("/worlds-content-server")
-            .unwrap_or(url.path());
-        name_from_path(path)
-    })
+enum WorldRoute {
+    Local(String),
+    Other(String),
+    Invalid,
+}
+
+/// Even an invalid address must enter through the hold, so it can be refused.
+pub fn requires_admission(realm: &str) -> bool {
+    world_route(realm, &base_domain::service(Service::WorldsServer)).is_some()
+}
+
+pub(super) fn invalid_world_address(realm: &str) -> bool {
+    matches!(
+        world_route(realm, &base_domain::service(Service::WorldsServer)),
+        Some(WorldRoute::Invalid)
+    )
+}
+
+fn admission_world(realm: &str) -> Option<String> {
+    match world_route(realm, &base_domain::service(Service::WorldsServer))? {
+        WorldRoute::Local(name) | WorldRoute::Other(name) => Some(name),
+        WorldRoute::Invalid => None,
+    }
+}
+
+/// Only the known aliases of this deployment can be rewritten. In particular, a
+/// different test deployment under .zone is not the configured Worlds service.
+pub(super) fn local_alias(realm: &str) -> Option<String> {
+    let url = world_url(realm)?;
+    let domain = base_domain::decentraland_domain(url.as_str())?;
+    let service = base_domain::service(Service::WorldsServer);
+    // An HTTP spelling of a known alias can only select the configured HTTPS service.
+    if !(url.scheme() == "https" || (url.scheme() == "http" && service.starts_with("https://")))
+        || url.port().is_some()
+        || base_domain::decentraland_domain(&service) != Some(domain)
+        || !matches!(
+            url.host_str()?.strip_suffix(domain)?,
+            "worlds-content-server." | "gateway."
+        )
+    {
+        return None;
+    }
+    admission_world(realm)
+}
+
+/// A redirect cannot supply a World that was never checked, or carry one
+/// World's admission into a different World.
+pub(super) fn redirects_into_world(realm: &str, about: &str) -> bool {
+    match world_route(about, &base_domain::service(Service::WorldsServer)) {
+        None => false,
+        Some(WorldRoute::Local(name)) => world_name(realm).as_ref() != Some(&name),
+        Some(_) => true,
+    }
+}
+
+fn world_url(realm: &str) -> Option<url::Url> {
+    let mut url = url::Url::parse(realm).ok()?;
+    if let Some(host) = url.host_str()?.strip_suffix('.') {
+        let host = host.to_owned();
+        url.set_host(Some(&host)).ok()?;
+    }
+    // Compare the paths the gateway routes. Re-encode each segment separately
+    // so escaped unreserved bytes are literal but an escaped slash stays data.
+    if url.path().contains("//") || url.path().contains('%') {
+        let mut path = String::with_capacity(url.path().len());
+        for segment in url.path().split('/').filter(|segment| !segment.is_empty()) {
+            path.push('/');
+            let bytes = urlencoding::decode_binary(segment.as_bytes());
+            path.push_str(&urlencoding::encode_binary(&bytes));
+        }
+        url.set_path(&path);
+    }
+    Some(url)
+}
+
+// The Worlds service matches routes case-insensitively.
+fn strip_route<'a>(path: &'a str, route: &str) -> Option<&'a str> {
+    path.get(..route.len())?
+        .eq_ignore_ascii_case(route)
+        .then(|| &path[route.len()..])
 }
 
 /// [`world_name`] against the worlds server at `worlds`. A gateway serves a world both under the
 /// worlds server's path and at `/world/<name>` on its own origin, so either form names it.
 fn world_name_on(realm: &str, worlds: &str) -> Option<String> {
-    let realm = url::Url::parse(realm).ok()?;
-    let worlds = url::Url::parse(worlds).ok()?;
-    if realm.origin() != worlds.origin() {
+    match world_route(realm, worlds)? {
+        WorldRoute::Local(name) => Some(name),
+        _ => None,
+    }
+}
+
+/// A world name (`name.dcl.eth`, `name.eth`, in any case) is one path segment of the worlds
+/// server's routes: non-empty labels of letters, digits and `-`, ending in `.eth`.
+pub fn is_world_name(world: &str) -> bool {
+    world.to_ascii_lowercase().ends_with(".eth")
+        && world.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+fn world_route(realm: &str, worlds: &str) -> Option<WorldRoute> {
+    let realm = world_url(realm)?;
+    let worlds = world_url(worlds)?;
+    let local = realm.origin() == worlds.origin();
+    let official = base_domain::decentraland_domain(realm.as_str()).is_some();
+    if !local && !official {
         return None;
     }
     let path = realm.path();
-    path.strip_prefix(worlds.path().trim_end_matches('/'))
-        .and_then(name_from_path)
-        .or_else(|| name_from_path(path))
-}
-
-fn name_from_path(path: &str) -> Option<String> {
-    let name = path.strip_prefix("/world/")?.split('/').next()?;
-    (!name.is_empty()).then(|| name.to_ascii_lowercase())
+    // world_url has uppercased escape codes. Refuse ambiguous path boundaries
+    // before deciding whether this is an ordinary realm or a World.
+    if path.contains("%2F") || path.contains("%5C") || path.contains("%25") {
+        return Some(WorldRoute::Invalid);
+    }
+    let route = |path: &str, local: bool| {
+        if path.eq_ignore_ascii_case("/world") {
+            return Some(WorldRoute::Invalid);
+        }
+        let name = strip_route(path, "/world/")?.split('/').next()?;
+        Some(if !is_world_name(name) {
+            WorldRoute::Invalid
+        } else if local {
+            WorldRoute::Local(name.to_ascii_lowercase())
+        } else {
+            WorldRoute::Other(name.to_ascii_lowercase())
+        })
+    };
+    if local {
+        let prefix = worlds.path().trim_end_matches('/');
+        if let Some(world) = strip_route(path, prefix)
+            .and_then(|rest| route(rest, true))
+            .or_else(|| route(path, true))
+        {
+            return Some(world);
+        }
+    }
+    if !official {
+        return None;
+    }
+    // The gateway routes both the worlds and peer aliases to the root.
+    let path = ["/worlds", "/peer"]
+        .into_iter()
+        .filter_map(|prefix| strip_route(path, prefix))
+        .find(|rest| rest.starts_with('/'))
+        .unwrap_or(path);
+    route(
+        strip_route(path, "/worlds-content-server").unwrap_or(path),
+        false,
+    )
 }
 
 /// The validated password of the world being entered, for its signed comms login; `None` on
@@ -196,6 +329,9 @@ pub async fn world_entry(
     wallet: &Wallet,
     client: &reqwest::Client,
 ) -> Result<WorldEntry, String> {
+    if !is_world_name(world) {
+        return Err("invalid World name".to_owned());
+    }
     let worlds = base_domain::service(Service::WorldsServer);
     let permissions = client
         .get(format!("{worlds}/world/{world}/permissions"))
@@ -262,8 +398,9 @@ pub(super) async fn check_world_access(
     prompter: Option<&WorldPasswordPrompter>,
     superseded: &mut Superseded,
 ) -> Result<Option<String>, RealmChangeError> {
-    match world_entry(world, wallet, client)
-        .await
+    match superseded
+        .while_current(world_entry(world, wallet, client))
+        .await?
         .map_err(RealmChangeError::Load)?
     {
         WorldEntry::Open | WorldEntry::Listed => Ok(None),
@@ -274,14 +411,8 @@ pub(super) async fn check_world_access(
             check_world_password(
                 world,
                 known_secret,
+                prompter,
                 superseded,
-                |prompt| {
-                    prompter
-                        .ok_or("this world needs a password, and there is no way to ask for one")?
-                        .0
-                        .send(prompt)
-                        .map_err(|_| "this world needs a password to enter")
-                },
                 |password| async move {
                     validate_password(realm, world, &password, wallet, client).await?;
                     Ok(password)
@@ -295,50 +426,42 @@ pub(super) async fn check_world_access(
 async fn check_world_password<F>(
     world: &str,
     known_secret: Option<String>,
+    prompter: Option<&WorldPasswordPrompter>,
     superseded: &mut Superseded,
-    mut ask: impl FnMut(WorldPasswordPrompt) -> Result<(), &'static str>,
     mut validate: impl FnMut(String) -> F,
 ) -> Result<Option<String>, RealmChangeError>
 where
     F: Future<Output = Result<String, String>>,
 {
     if let Some(password) = known_secret {
-        if let Ok(password) = validate(password).await {
+        if let Ok(password) = superseded.while_current(validate(password)).await? {
             return Ok(Some(password));
         }
     }
+    let Some(prompter) = prompter else {
+        return Err(RealmChangeError::Refused(
+            "this world needs a password, and there is no way to ask for one".to_owned(),
+        ));
+    };
     let mut error = None;
-    // Keep the previous answer's check open until its re-ask is queued. The HUD then updates
-    // the same card. A check that ends without a re-ask withdraws the card.
-    let mut checking: Option<oneshot::Sender<()>> = None;
     loop {
         let (answer, answered) = oneshot::channel();
-        let (check, checked) = oneshot::channel();
-        let sent = ask(WorldPasswordPrompt {
+        let prompt = WorldPasswordPrompt {
             world: world.to_owned(),
             error: error.take(),
             answer,
-            checked,
-        });
-        drop(checking.take());
-        sent.map_err(|reason| RealmChangeError::Refused(reason.to_owned()))?;
-        let password = tokio::select! {
-            biased;
-            refusal = superseded.wait() => return Err(RealmChangeError::Refused(refusal)),
-            answer = answered => answer.ok().flatten(),
+        };
+        let password = match prompter.0.send(prompt) {
+            // Dropping the unanswered prompt withdraws it from the HUD.
+            Ok(()) => superseded.while_current(answered).await?.ok().flatten(),
+            Err(_) => None,
         };
         let Some(password) = password else {
             return Err(RealmChangeError::Refused(
                 "this world needs a password to enter".to_owned(),
             ));
         };
-        checking = Some(check);
-        let checked = tokio::select! {
-            biased;
-            refusal = superseded.wait() => return Err(RealmChangeError::Refused(refusal)),
-            checked = validate(password) => checked,
-        };
-        match checked {
+        match superseded.while_current(validate(password)).await? {
             Ok(password) => return Ok(Some(password)),
             Err(e) => error = Some(e),
         }
@@ -423,7 +546,7 @@ async fn validate_password(
         return Ok(());
     }
     if status == reqwest::StatusCode::FORBIDDEN {
-        return Err("Incorrect password. Please try again.".to_owned());
+        return Err("Incorrect password".to_owned());
     }
     let body = response.text().await.unwrap_or_default();
     Err(serde_json::from_str::<ErrorBody>(&body)
@@ -445,143 +568,6 @@ mod tests {
         community_entry, community_membership_uri, judge, world_name, world_name_on, Judged,
         WorldEntry, WorldPermissions,
     };
-
-    mod password_check {
-        use std::{
-            cell::RefCell,
-            future::pending,
-            pin::pin,
-            task::{Context, Poll, Waker},
-        };
-
-        use super::super::*;
-
-        fn realm_change() -> (watch::Sender<Issued>, Superseded) {
-            let (issued, latest) = watch::channel(Issued {
-                id: 1,
-                refusal: SUPERSEDED,
-            });
-            (issued, Superseded { latest, id: 1 })
-        }
-
-        #[test]
-        fn wrong_password_queues_the_reask_before_the_first_check_closes() {
-            let (_issued, mut superseded) = realm_change();
-            let first_check = RefCell::new(None::<oneshot::Receiver<()>>);
-            let retry_check = RefCell::new(None);
-            let mut check = pin!(check_world_password(
-                "club.dcl.eth",
-                None,
-                &mut superseded,
-                |prompt| {
-                    match prompt.error.as_deref() {
-                        None => {
-                            first_check.replace(Some(prompt.checked));
-                            prompt.answer.send(Some("wrong".to_owned())).unwrap();
-                        }
-                        Some("Incorrect password") => {
-                            assert_eq!(
-                                first_check.borrow_mut().as_mut().unwrap().try_recv(),
-                                Err(oneshot::error::TryRecvError::Empty),
-                                "the bridge must still see the first check as pending when the re-ask is queued",
-                            );
-                            retry_check.replace(Some(prompt.checked));
-                            prompt.answer.send(Some("correct".to_owned())).unwrap();
-                        }
-                        other => panic!("unexpected re-ask: {other:?}"),
-                    }
-                    Ok(())
-                },
-                |password| async move {
-                    if password == "correct" {
-                        Ok(password)
-                    } else {
-                        Err("Incorrect password".to_owned())
-                    }
-                },
-            ));
-            let mut cx = Context::from_waker(Waker::noop());
-            assert!(
-                matches!(check.as_mut().poll(&mut cx), Poll::Ready(Ok(Some(password))) if password == "correct")
-            );
-            assert_eq!(
-                first_check.borrow_mut().as_mut().unwrap().try_recv(),
-                Err(oneshot::error::TryRecvError::Closed),
-            );
-            assert_eq!(
-                retry_check.borrow_mut().as_mut().unwrap().try_recv(),
-                Err(oneshot::error::TryRecvError::Closed),
-            );
-        }
-
-        #[test]
-        fn superseding_an_answer_check_withdraws_it_without_a_reask() {
-            let (issued, mut superseded) = realm_change();
-            let checked = RefCell::new(None);
-            let mut check = pin!(check_world_password(
-                "club.dcl.eth",
-                None,
-                &mut superseded,
-                |prompt| {
-                    assert!(
-                        checked.replace(Some(prompt.checked)).is_none(),
-                        "prompt was re-asked"
-                    );
-                    prompt.answer.send(Some("answer".to_owned())).unwrap();
-                    Ok(())
-                },
-                |_| pending(),
-            ));
-            let mut cx = Context::from_waker(Waker::noop());
-            assert!(check.as_mut().poll(&mut cx).is_pending());
-            assert_eq!(
-                checked.borrow_mut().as_mut().unwrap().try_recv(),
-                Err(oneshot::error::TryRecvError::Empty),
-            );
-            issued.send_replace(Issued {
-                id: 2,
-                refusal: SUPERSEDED,
-            });
-            assert!(
-                matches!(check.as_mut().poll(&mut cx), Poll::Ready(Err(RealmChangeError::Refused(reason))) if reason == SUPERSEDED)
-            );
-            assert_eq!(
-                checked.borrow_mut().as_mut().unwrap().try_recv(),
-                Err(oneshot::error::TryRecvError::Closed),
-            );
-        }
-
-        #[test]
-        fn accepting_the_first_password_closes_its_check_without_a_reask() {
-            let (_issued, mut superseded) = realm_change();
-            let checked = RefCell::new(None);
-            let mut check = pin!(check_world_password(
-                "club.dcl.eth",
-                None,
-                &mut superseded,
-                |prompt| {
-                    assert!(
-                        checked.replace(Some(prompt.checked)).is_none(),
-                        "prompt was re-asked"
-                    );
-                    prompt.answer.send(Some("correct".to_owned())).unwrap();
-                    Ok(())
-                },
-                |password| async move {
-                    assert_eq!(password, "correct");
-                    Ok(password)
-                },
-            ));
-            let mut cx = Context::from_waker(Waker::noop());
-            assert!(
-                matches!(check.as_mut().poll(&mut cx), Poll::Ready(Ok(Some(password))) if password == "correct")
-            );
-            assert_eq!(
-                checked.borrow_mut().as_mut().unwrap().try_recv(),
-                Err(oneshot::error::TryRecvError::Closed),
-            );
-        }
-    }
 
     fn judged(record: &str, address: &str) -> Result<Judged, String> {
         judge(
@@ -722,6 +708,8 @@ mod tests {
             "https://dcl.example/world/boedo.dcl.eth",
             "https://dcl.example/world/boedo.dcl.eth/about",
             "https://DCL.example:443/world/boedo.dcl.eth",
+            "https://dcl.example//worlds-content-server//%77orld//boedo%2Edcl.eth",
+            "https://dcl.example./WoRlDs-CoNtEnT-SeRvEr/WORLD/Boedo.dcl.eth",
             "https://dcl.example/world/boedo.dcl.eth?realm=x#y",
         ] {
             assert_eq!(
@@ -749,12 +737,182 @@ mod tests {
         for realm in [
             "https://worlds-content-server.decentraland.org/world/club.dcl.eth",
             "https://gateway.decentraland.org/worlds-content-server/world/club.dcl.eth",
+            "https://gateway.decentraland.org/worlds/world/club.dcl.eth",
+            "https://gateway.decentraland.org//%77orlds//world//%63lub.dcl.eth",
+            "https://gateway.decentraland.org/peer/world/club.dcl.eth",
+            "https://gateway.decentraland.zone/peer/worlds-content-server/world/club.dcl.eth",
+            "https://gateway.decentraland.org./WORLDS-CONTENT-SERVER/World/Club.dcl.eth",
+            "https://worlds-content-server.decentraland.org/World/club.dcl.eth",
             "https://worlds-content-server.decentraland.zone/world/club.dcl.eth",
         ] {
             assert_eq!(admission_world(realm).as_deref(), Some("club.dcl.eth"));
         }
         assert!(admission_world("https://realm.example/world/club.dcl.eth").is_none());
         assert!(admission_world("https://realm-provider-ea.decentraland.org/main").is_none());
+    }
+
+    #[test]
+    fn a_wrong_password_reprompts_and_only_the_correct_answer_is_returned() {
+        use std::{
+            future::Future,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+        let (_sender, latest) = super::watch::channel(super::Issued {
+            id: 1,
+            refusal: super::SUPERSEDED,
+        });
+        let mut current = super::Superseded { id: 1, latest };
+        let (sender, mut prompts) = tokio::sync::mpsc::unbounded_channel();
+        let prompter = super::WorldPasswordPrompter(sender);
+        let mut check = pin!(super::check_world_password(
+            "club.dcl.eth",
+            None,
+            Some(&prompter),
+            &mut current,
+            |password| async move {
+                if password == "right" {
+                    Ok(password)
+                } else {
+                    Err("Incorrect password".to_owned())
+                }
+            },
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        for (error, answer) in [(None, "wrong"), (Some("Incorrect password"), "right")] {
+            assert!(check.as_mut().poll(&mut cx).is_pending());
+            let prompt = prompts.try_recv().unwrap();
+            assert_eq!(prompt.error.as_deref(), error);
+            prompt.answer.send(Some(answer.to_owned())).unwrap();
+        }
+        assert!(
+            matches!(check.as_mut().poll(&mut cx), Poll::Ready(Ok(Some(password))) if password == "right")
+        );
+        assert!(prompts.try_recv().is_err());
+    }
+
+    #[test]
+    fn cancellation_wins_over_a_ready_password_result() {
+        let (_sender, latest) = super::watch::channel(super::Issued {
+            id: 2,
+            refusal: super::SUPERSEDED,
+        });
+        let mut first = super::Superseded { id: 1, latest };
+        let result = async_std::task::block_on(
+            first.while_current(async { panic!("the superseded check ran") }),
+        );
+        assert!(
+            matches!(result, Err(super::RealmChangeError::Refused(reason)) if reason == super::SUPERSEDED)
+        );
+    }
+
+    #[test]
+    fn redirects_cannot_change_which_world_was_checked() {
+        let club = crate::map_realm_name("club.dcl.eth");
+        let about = format!("{club}/about");
+        let alternate =
+            "https://worlds-content-server.decentraland.org//%77orld//club%2edcl.eth/about";
+        assert!(!super::redirects_into_world(&club, &about));
+        assert!(!super::redirects_into_world(&club, alternate));
+        assert!(super::redirects_into_world(
+            "https://example.org",
+            alternate
+        ));
+        assert!(super::redirects_into_world(
+            &crate::map_realm_name("other.dcl.eth"),
+            alternate
+        ));
+        assert!(super::redirects_into_world("https://example.org", &about));
+        assert!(super::redirects_into_world(
+            &crate::map_realm_name("other.dcl.eth"),
+            &about
+        ));
+        assert!(super::redirects_into_world(
+            &club,
+            "https://worlds-content-server.decentraland.zone/World/club.dcl.eth/about"
+        ));
+        assert!(!super::redirects_into_world(
+            "https://example.org",
+            "https://example.org/main/about"
+        ));
+    }
+
+    #[test]
+    fn malformed_world_routes_are_refused_instead_of_becoming_regular_realms() {
+        for route in [
+            "world%2Fclub.dcl.eth",
+            "world/bad name",
+            "world/a..dcl.eth",
+            "world/.dcl.eth",
+            "world/no-suffix",
+            "world/",
+            "world//",
+        ] {
+            let address = format!("https://gateway.decentraland.org/{route}");
+            assert!(super::requires_admission(&address));
+            assert!(super::invalid_world_address(&address));
+            assert!(super::redirects_into_world("https://example.org", &address));
+        }
+        assert!(!super::requires_admission("https://example.org/main"));
+    }
+
+    #[test]
+    fn a_world_is_loaded_at_its_checked_address() {
+        let canonical = "https://worlds-content-server.decentraland.org/world/club.dcl.eth";
+        for realm in [
+            "Club.dcl.eth",
+            "https://worlds-content-server.decentraland.org//World/Club%2Edcl.eth/",
+            "https://worlds-content-server.decentraland.org/world/club.dcl.eth/about",
+            "https://worlds-content-server.decentraland.org/world/club.dcl.eth?x=1#entry",
+        ] {
+            assert_eq!(crate::map_realm_name(realm), canonical, "{realm}");
+        }
+    }
+
+    #[test]
+    fn only_local_world_aliases_map_to_the_configured_server() {
+        let canonical = crate::map_realm_name("club.dcl.eth");
+        for prefix in ["peer", "worlds"] {
+            assert_eq!(
+                crate::map_realm_name(&format!(
+                    "https://gateway.decentraland.org/{prefix}/world/club.dcl.eth"
+                )),
+                canonical
+            );
+        }
+        for realm in [
+            "https://gateway.decentraland.org/World/club.dcl.eth",
+            "http://gateway.decentraland.org/worlds/world/club.dcl.eth",
+            "http://worlds-content-server.decentraland.org/world/club.dcl.eth",
+            "https://gateway.decentraland.org//%70eer//world/club%2Edcl.eth",
+        ] {
+            assert_eq!(crate::map_realm_name(realm), canonical);
+        }
+        for realm in [
+            "https://test.decentraland.org/world/club.dcl.eth",
+            "https://gateway.decentraland.zone/world/club.dcl.eth",
+            "https://gateway.decentraland.org:8080/world/club.dcl.eth",
+            "http://gateway.decentraland.org:8080/world/club.dcl.eth/",
+            "http://gateway.decentraland.zone/world/club.dcl.eth/",
+        ] {
+            assert_eq!(crate::map_realm_name(realm), realm);
+            assert!(super::admission_world(realm).is_some());
+        }
+    }
+
+    #[test]
+    fn a_url_trusted_as_a_name_stays_on_the_configured_service() {
+        for realm in [
+            "http://gateway.decentraland.org:8080/world/club.dcl.eth",
+            "http://gateway.decentraland.zone/world/club.dcl.eth",
+            "http://other.example/club.dcl.eth",
+        ] {
+            assert!(common::trusted_realm::is_world_name(realm));
+            assert!(super::local_alias(realm).is_none());
+            let mapped = crate::map_realm_name(realm);
+            assert!(mapped.starts_with("https://worlds-content-server.decentraland.org/world/"));
+            assert!(super::invalid_world_address(&mapped));
+        }
     }
 
     #[test]

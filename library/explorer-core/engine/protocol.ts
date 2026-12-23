@@ -1306,10 +1306,15 @@ export interface SceneBanMessage {
   ban: SceneBanNotice
 }
 
-/** The engine no longer needs the password prompt answered: its realm change is over, or the
- *  answer it was checking was accepted. */
+/** The engine no longer needs the password prompt answered (its realm change is over). */
 export interface WorldPasswordWithdrawnMessage {
   kind: 'worldPasswordWithdrawn'
+}
+
+/** A direct World link was refused before the HUD made any travel request. */
+export interface WorldEntryRefusedMessage {
+  kind: 'worldEntryRefused'
+  message: string
 }
 
 /** The player's answer to the world password prompt (page → scene → SystemApi): the password, or
@@ -3123,6 +3128,7 @@ export type SceneToPage =
   | PermissionRulesMessage
   | WorldPasswordRequestMessage
   | WorldPasswordWithdrawnMessage
+  | WorldEntryRefusedMessage
   | ItemPurchaseRequestMessage
   | ShopRequestMessage
   | PlatformBanMessage

@@ -27,8 +27,9 @@ to `~/.local/share/cef` at runtime; on Linux the loader needs `LD_LIBRARY_PATH` 
 `CEF_PATH` takes a Windows path, and `just` runs from Git Bash (see [Platforms](platforms.md#native)).
 
 A `--realm` (or a `--deep-link`'s realm) that is not Decentraland's or the deployment's own asks
-first: the client holds the world on the home realm and the HUD shows its launch gate, where
-Continue travels to the realm and Exit quits. Trusted without asking: a world name; loopback on any
+first. The client waits on the home realm, or the default realm if home is a World.
+The HUD shows its launch gate, where Continue travels to the realm and Exit quits.
+The client trusts a world name and loopback on any
 scheme; over https only, the three named `decentraland.org` hosts, any host under
 `decentraland.zone` and a host under a custom `--base-domain`; and the realm provider, worlds server
 and catalyst the client resolved (`common::trusted_realm`); the HUD also looks the realm up in the
@@ -38,6 +39,18 @@ change the question: its override reaches the realm when Continue takes the play
 applies the same rule to `?realm=` before the engine loads, with no exemption a link could set. It
 reads the server list only from a catalyst the gate does not ask about itself: with an untrusted
 `baseDomain`, `gateway` or `catalyst` in the link nothing is fetched before the player answers.
+
+A hosted World link on web or interactive desktop starts on main with scene loading and
+realm comms held. The link allows up to 30 seconds for main to answer before trying the World.
+If entry is refused, the player stays on main when it connected. The travel error dialog
+shows why even with `?hud=0`. With no system scene the engine shows the reason in chat.
+If main also failed, there is no connected realm to return to and the loading timeout can
+show Connection Error.
+
+Password entry waits up to 30 seconds for a system scene to subscribe. A custom scene that
+does not subscribe can therefore delay refusal by 30 seconds. With no system scene, or a
+failed one, the request is refused immediately. Once the dialog opens there is no time limit
+on the player's answer.
 
 The gate can stop asking about a value. Behind Advanced, "Always allow" remembers each exact
 `name=value` pair on the gate, on this device, when the player continues with it ticked. The next
@@ -49,7 +62,7 @@ machine, since on another network someone else answers as that host. The pairs a
 stored values (the engine's `hud-prefs.json` on desktop), at most 50 of them, and Settings lists them
 in the Gameplay tab, where Forget All makes
 each ask again. On desktop the engine does not read the list: it still starts with the world held
-on the home realm for a `--realm` it does not trust, and the HUD then travels there without asking.
+on the same starting realm for a `--realm` it does not trust, and the HUD then travels there without asking.
 
 For an isolated native session, set `DCL_PROFILE_DIR` to an absolute directory before launching.
 Config, logs and content cache use that directory instead of the OS profile. Temporary

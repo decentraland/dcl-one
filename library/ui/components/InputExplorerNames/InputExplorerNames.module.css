@@ -152,12 +152,4 @@
     opacity: 0.3;
     cursor: not-allowed;
   }
-
-  @media (prefers-reduced-motion: reduce) {
-    .hud,
-    .hudArea,
-    .hudAction {
-      transition: none;
-    }
-  }
 }

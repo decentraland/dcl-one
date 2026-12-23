@@ -2878,7 +2878,7 @@ fn portable_names(csv: &str) -> Vec<String> {
         .unwrap_or("")
         .split(',')
         .map(|name| name.trim().to_lowercase())
-        .filter(|name| world_access::is_world_name(name))
+        .filter(|name| ipfs::world_access::is_world_name(name))
         .collect()
 }
 

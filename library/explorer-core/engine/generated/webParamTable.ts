@@ -18,7 +18,7 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "preview",
     "kind": "flag",
     "delivery": "launch",
-    "doc": "Scene preview mode: hot-reloading, no failed-asset backoff, plain-http fetches allowed, realm fixed"
+    "doc": "Scene preview mode enables hot reloading, disables failed-asset backoff, allows plain HTTP and fixes the realm. Hosted Worlds ignore preview to allow the entry check"
   },
   {
     "name": "baseDomain",
@@ -270,7 +270,7 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "holdWorld",
     "kind": "flag",
     "delivery": "host",
-    "doc": "Load no realm scenes and join no realm comms (Pulse still connects) until the first successful realm change request. For a lobby shown before entering the world. Set by the host page"
+    "doc": "The host page delays realm scenes and comms while Pulse connects. A lobby waits for a successful realm change. A World link also releases the hold on a final refusal"
   },
   {
     "name": "sessionId",

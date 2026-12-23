@@ -2888,8 +2888,9 @@ pub enum ReturnedToWorld {
 }
 
 /// Holds the world back for a lobby shown before it: the realm is resolved (so sign-in, profiles
-/// and wearables work) and system scenes run, but no realm scenes or realm comms load. Released
-/// by the first successful realm change request.
+/// and wearables work) and system scenes run, but no realm scenes or realm comms load.
+/// A successful change releases the hold. A refused link also releases it on the starting
+/// realm, unless a ban or a superseding request still holds entry.
 #[derive(Resource)]
 pub struct WorldHold;
 
@@ -3725,14 +3726,16 @@ pub struct WorldPasswordPrompt {
     /// Why the previous answer was refused; `None` on the first ask
     pub error: Option<String>,
     pub answer: tokio::sync::oneshot::Sender<Option<String>>,
-    /// Closes when the engine finishes checking the submitted answer.
-    pub checked: tokio::sync::oneshot::Receiver<()>,
 }
 
 /// Where world password prompts go, installed by whatever shows them (the system bridge). Without
 /// it a password-protected world can't be entered.
 #[derive(Resource, Clone)]
 pub struct WorldPasswordPrompter(pub tokio::sync::mpsc::UnboundedSender<WorldPasswordPrompt>);
+
+/// Keep a link refusal until the World access stream is ready on a cold launch.
+#[derive(Resource)]
+pub struct BootWorldRefusal(pub String);
 
 #[cfg(test)]
 mod tests {
