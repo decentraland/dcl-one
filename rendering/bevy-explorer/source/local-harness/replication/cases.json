@@ -540,9 +540,9 @@
     },
     {
       "name": "rate-up",
-      "about": "The sender's uplink through a 64 kbit/s bottleneck with a queue of 500 ms: what a stall or a burst leaves waits at that rate",
+      "about": "The sender's uplink through a 12 kbit/s bottleneck with a queue of 300 ms, over what the sender sends on a run, headers included: a burst waits at that rate",
       "layers": ["ci", "on-request"],
-      "up": { "delay_ms": 30, "rate_kbps": 64, "queue_ms": 500 },
+      "up": { "delay_ms": 30, "rate_kbps": 12, "queue_ms": 300 },
       "down": {},
       "livekit": {},
       "tier": "near",
