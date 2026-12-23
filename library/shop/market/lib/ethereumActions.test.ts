@@ -115,7 +115,7 @@ describe.each(Object.keys(ETHEREUM_ACTIONS) as EthereumActionName[])("the action
   const entry = ETHEREUM_ACTIONS[name];
 
   it("should send its one call, to its contract, with no ETH", () => {
-    expect(actionCall(rows.good, CHAIN_ID, ACCOUNT)).toEqual({ to: entry.contract(rows.good.args), data: rows.call, value: 0n });
+    expect(actionCall(rows.good, CHAIN_ID, ACCOUNT)).toEqual({ to: entry.contract(rows.good.args as never), data: rows.call, value: 0n });
     expect(rows.call.slice(0, 10)).toBe(entry.selector);
     expect(actionGasCeiling(rows.good)).toBeGreaterThan(0n);
   });
