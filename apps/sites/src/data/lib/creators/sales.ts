@@ -4,7 +4,7 @@
 // SellCollectionModal + PutForSaleOffchainModal.
 import { Network, TradeAssetType, TradeType, type Trade, type TradeCreation } from '@dcl/schemas'
 import { marketplaceForTrade } from '@shop/market/lib/contracts'
-import { confirmIntent, type ConfirmedIntent } from '@shop/market/lib/intentProvider'
+import { confirmIntent, frozenCopy, type ConfirmedIntent } from '@shop/market/lib/intentProvider'
 import type { OnChainTrade } from '@shop/market/lib/sendIntent'
 import type { ListingIntent, TradeCancelIntent } from '@shop/market/lib/signingIntent'
 import { ContractName, getCollectionContract, getContract } from './chain/contracts'
@@ -190,7 +190,7 @@ export function withSalesEnabled(collection: Collection, chainId: number): Colle
   return { ...collection, minters: [...collection.minters, minter] }
 }
 
-export type SellFailureReason = 'rejected' | 'wallet' | 'sold_out' | 'not_published' | 'not_listed' | 'generic'
+export type SellFailureReason = 'rejected' | 'wallet' | 'sold_out' | 'not_published' | 'not_listed' | 'review_ended' | 'generic'
 
 export class SellItemError extends Error {
   reason: SellFailureReason
@@ -408,14 +408,6 @@ export class ListingChangedError extends Error {
   }
 }
 
-/** A copy of `value` frozen all the way down: what the creator confirms can't change under it. */
-function frozen<T>(value: T): T {
-  if (Array.isArray(value)) return Object.freeze(value.map(frozen)) as T
-  if (typeof value === 'object' && value !== null)
-    return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, field]) => [key, frozen(field)]))) as T
-  return value
-}
-
 /**
  * Whether `trade` is exactly the order of `listing` the page shows `address`: its id, on `chainId`'s marketplace the
  * listing names, the one item of the collection, at the price kind and amount shown, signed by `address` for that
@@ -489,7 +481,7 @@ export async function prepareOrderCancel(
     throw error
   }
   if (!(await isShownOrder(trade, ref, listing, address, chainId))) throw new ListingChangedError()
-  return frozen({ trade, address: address.toLowerCase(), chainId })
+  return frozenCopy({ trade, address: address.toLowerCase(), chainId })
 }
 
 /** What the creator confirmed by taking `order` down: that one order, on the marketplace it was signed for, by its signer. */

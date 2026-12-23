@@ -19,6 +19,8 @@ import type { Trade } from "@/features/shop/market/lib/trades";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
+import { MetaTransactionError } from "@/features/shop/market/lib/metaTx";
+import { GaslessCancelFailedError } from "@/features/shop/market/lib/trades";
 import { cancellationMayBeSent, forgetSettled, movingListings, oldListingDown, type OldListing } from "@/features/shop/seller/lib/movingListings";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { StoryShell, testIdentity } from "./market-test-harness";
@@ -595,10 +597,31 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       const dialog = await mount("web2");
       await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
       fireEvent.click(listButton(dialog, 1));
-      expect(await within(dialog).findByRole("alert")).toHaveTextContent("The relay didn't answer.");
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("We couldn't confirm whether its old listing was removed.");
       expect(within(dialog).getByRole("checkbox", { name: "Include Neon Jacket" })).toBeDisabled();
       expect(within(dialog).getByRole("button", { name: "List 0 items" })).toBeDisabled();
       expect(importListing).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["a limit", "quota_reached", { error: "quota_reached", quota: 5 }, "You've used all 5 fee-free transactions this account gets in 24 hours. Try again later."],
+      ["no limit", "relay_disabled", { error: "relay_disabled" }, "We couldn't remove its old listing right now, so nothing changed. Try again in a moment."],
+    ])("lets a row be listed again once the relay says it sent nothing, naming %s", async (_, code, refusal, why) => {
+      importable([listing("o1", "Neon Jacket")]);
+      vi.mocked(prepareImportRow).mockImplementation(async (item) => read(item.oldTradeId));
+      vi.mocked(importListing).mockImplementationOnce(async (_item, _price, opts) => {
+        opts.onCancellation?.("may-be-sent");
+        opts.onCancellation?.("not-sent");
+        throw new GaslessCancelFailedError(new MetaTransactionError("The relay answered 503", code, 503, true, refusal, true));
+      });
+      const dialog = await mount("web2");
+      await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
+      fireEvent.click(listButton(dialog, 1));
+      expect(await within(dialog).findByText(why)).toBeInTheDocument();
+      expect(movingListings(fakeWallet().address)).toEqual([]);
+      await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
+      fireEvent.click(listButton(dialog, 1));
+      await waitFor(() => expect(importListing).toHaveBeenCalledTimes(2));
     });
 
     describe("and a row whose cancellation may have gone out", () => {

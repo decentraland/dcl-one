@@ -6,6 +6,7 @@
 // USD-pegged resale order keeps settling in MANA at a current quote. The refusal comes BEFORE the old
 // listing is cancelled, so a refused import never leaves an item unlisted.
 
+import { frozenCopy } from "@shop/market/lib/intentProvider";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { isShopApiError } from "@shop/api/client";
 import { type ShopClient } from "@shop/api/shop";
@@ -21,7 +22,6 @@ import {
   createPrimaryUsdPeggedListing,
   ensureMinter,
   fetchTrade,
-  frozen,
   hasApproval,
   isMarketplaceMinter,
   postTrade,
@@ -32,6 +32,7 @@ import {
   type TradeCreation,
 } from "../../market/lib/trades";
 import { declined, TxRevertedError, type WaitOptions } from "../../market/lib/tx";
+import { relayRefused } from "../../market/purchase/outcome";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
 /** How long an imported listing stays up: six months from the seller's confirmation. */
@@ -160,9 +161,10 @@ export async function postListingWithRetry(
 export type CancellationStep = "may-be-sent" | "not-sent" | "confirmed";
 
 /** `provider`, unchanged in what it is asked and answers, telling what that says of a cancellation sent through it. */
-function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void): { provider: Eip1193Provider; ended(e: unknown): void } {
+function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void): { provider: Eip1193Provider; onPosted(): void; ended(e: unknown): void } {
   let signatures = 0;
   let sends = 0;
+  let posted = false;
   const request: Eip1193Provider["request"] = async (args) => {
     if (args.method === "eth_sendTransaction") {
       // The wallet sends this one itself, so it counts from the moment it is asked.
@@ -184,6 +186,7 @@ function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void
     return answer;
   };
   return {
+    onPosted: () => void (posted = true),
     provider: new Proxy(provider, {
       get(target, key, receiver) {
         if (key === "request") return request;
@@ -191,9 +194,11 @@ function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void
         return typeof value === "function" ? (value.bind(target) as unknown) : value;
       },
     }),
-    // A receipt that says it reverted, of the only one there was. Any other error says nothing of what went out.
+    // Of the only one there was: a receipt that says it reverted, a signature the relay was never handed, or the relay's word
+    // that it sent nothing. Any other error says nothing of what went out.
     ended(e) {
-      if (signatures + sends === 1 && e instanceof TxRevertedError) on("not-sent");
+      if (signatures + sends !== 1) return;
+      if (e instanceof TxRevertedError || (signatures === 1 && (!posted || relayRefused(e)))) on("not-sent");
     },
   };
 }
@@ -242,7 +247,7 @@ export async function prepareImportRow(item: ImportItem, account: string): Promi
     throw e;
   }
   if (!isPolygon(old.chainId) || !isTheRow(old, item) || !sameAddress(old.signer, account) || !(await signedBySigner(old))) throw new OldListingChangedError();
-  return frozen(old);
+  return frozenCopy(old);
 }
 
 /** The old listing was taken down but the new one did not post: the item is now unlisted. */
@@ -334,12 +339,12 @@ export async function importListing(
       opts.onPhase?.({ step: "cancelling" });
       // Watched outside the cancellation's own binding: what it tells is what the bound signer did.
       const watch = watched(opts.prepared?.provider ?? opts.provider, (step) => opts.onCancellation?.(step));
-      const cancelled = cancelTrade({ provider: watch.provider, review: opts.review, trade: old, mode: opts.relayOnly ? "gasless-only" : "auto", wait: opts.wait });
+      const cancelled = cancelTrade({ provider: watch.provider, review: opts.review, trade: old, mode: opts.relayOnly ? "gasless-only" : "auto", wait: opts.wait, onPosted: watch.onPosted });
       opts.onPhase?.({ step: "confirming-cancel" });
       try {
         await cancelled;
       } catch (e) {
-        // A relay-only cancellation wraps what happened to it: a revert there still says nothing went out.
+        // A relay-only cancellation wraps what happened to it, which may still say that nothing went out.
         watch.ended(e instanceof GaslessCancelFailedError ? e.original : e);
         throw e;
       }

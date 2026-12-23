@@ -171,13 +171,6 @@ export function tradeTypedData(trade: Omit<TradeCreation, "signature">, marketpl
   return { domain: tradeDomain(marketplace), types: OFFCHAIN_MARKETPLACE_TYPES, primaryType: "Trade", message: generateTradeValues(trade) };
 }
 
-/** A copy of `value` frozen all the way down: what an account confirms can't change under it. */
-export function frozen<T>(value: T): T {
-  if (Array.isArray(value)) return Object.freeze(value.map(frozen)) as T;
-  if (typeof value === "object" && value !== null) return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, field]) => [key, frozen(field)]))) as T;
-  return value;
-}
-
 /**
  * Whether `trade` was signed by its signer, for the marketplace it names on its own chain (an older one deployed there
  * included): the same terms with another signature, or for another marketplace or chain, are not. False on anything it

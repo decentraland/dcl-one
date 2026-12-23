@@ -13,11 +13,11 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
 import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
-import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { confirmIntent, frozenCopy, intentProvider } from "@shop/market/lib/intentProvider";
 import { ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import type { Bid } from "@shop/market/lib/api";
 import { ensureManaAllowance } from "../lib/mana";
-import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, frozen, postTrade, signedBySigner, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
+import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, signedBySigner, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
 import { readContract } from "../lib/rpc";
 import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { signedInAs } from "@/data/lib/auth/typed-data";
@@ -424,7 +424,7 @@ export async function prepareOfferCancel(bid: Bid, account: string): Promise<Tra
     throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
   });
   if (!(await isExactOffer(trade, bid, account))) throw new OfferChangedError();
-  return frozen(trade);
+  return frozenCopy(trade);
 }
 
 /**

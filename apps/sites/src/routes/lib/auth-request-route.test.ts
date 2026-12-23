@@ -82,7 +82,7 @@ describe("routeTransaction relays the Explorer's tips and gifts", () => {
 });
 
 describe("routeTransaction never relays a trade's cancellation", () => {
-  // An in-app account's cancellation is signed only for what a Shop screen confirmed, never for an in-world request.
+  // Transactions only (`eth_sendTransaction`): a cancellation asked for in-world is never signed by the in-app account here.
   const cancel = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[]] });
 
   it("hands it to the wallet when it names a marketplace, which an email or social account refuses to send", async () => {

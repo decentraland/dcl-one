@@ -84,7 +84,8 @@ export function UpdatePriceFlow({ item, collection, listing, session, onClose }:
       return
     }
     setStage('update')
-    setReason(failure)
+    // The old order is down and its review is over (signed in anew, say): no retry under it can list the new one.
+    setReason(terms.current && review.current?.live() === false ? 'review_ended' : failure)
     setView('error')
   }
 

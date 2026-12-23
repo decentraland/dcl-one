@@ -69,7 +69,7 @@ const NONE: ReadonlySet<number> = new Set();
 const INTENT_KINDS: ReadonlySet<string> = new Set<ConfirmableIntent["kind"]>(["listing", "bid", "transfer", "operatorGrant", "tradeCancel", "purchase", "name", "ethereumPurchase"]);
 
 /** A private copy of `value`, frozen all the way down: what the screen confirmed can't change after it. */
-function frozenCopy<T>(value: T): T {
+export function frozenCopy<T>(value: T): T {
   if (Array.isArray(value)) return Object.freeze(value.map(frozenCopy)) as T;
   if (typeof value === "object" && value !== null) {
     return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, field]) => [key, frozenCopy(field)]))) as T;

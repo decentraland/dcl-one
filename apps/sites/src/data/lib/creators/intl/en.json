@@ -521,6 +521,7 @@
       "description_sold_out": "Every unit of this item has already been minted, so it can’t be put on sale.",
       "try_again": "Try again",
       "description_not_listed": "This item is no longer on sale, so there is nothing to change. Refresh the page to see its current status.",
+      "description_review_ended": "Your item is no longer on sale: the old price was removed, but the new one wasn’t listed. Close this and put the item on sale again.",
       "title_send": "We couldn’t send your items",
       "description_send": "Something went wrong while sending your items. Please try again.",
       "title_senders": "We couldn’t update the senders",

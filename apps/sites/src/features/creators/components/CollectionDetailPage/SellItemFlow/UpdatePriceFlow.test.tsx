@@ -222,6 +222,18 @@ describe('UpdatePriceFlow', () => {
       expect(asked).toBe(2)
     })
 
+    it('should offer no retry once the old order is down and its review is over, saying how to go on', async () => {
+      let live = true
+      prepared = { kind: 'ready', order: ORDER, review: { live: () => live } }
+      renderFlow('managed')
+      await submitPrice('80')
+      await act(async () => last(update.mutate)[0].onCancelled?.({ beneficiary: ADDRESS, expiresAt: NO_EXPIRATION }))
+      live = false
+      await act(async () => last(update.mutate)[1].onError?.(new Error('ended')))
+      expect(screen.getByTestId('sale-error-modal-description')).toHaveTextContent(/no longer on sale.*put the item on sale again/i)
+      expect(screen.queryByTestId('sale-error-retry')).not.toBeInTheDocument()
+    })
+
     it.each<['unread' | 'changed', string, string]>([
       ['unread', 'prepared-order-retry', 'couldn’t check this listing'],
       ['changed', 'prepared-order-refresh', 'This listing changed']

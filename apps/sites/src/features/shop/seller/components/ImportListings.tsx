@@ -20,7 +20,9 @@ import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import type { ChainId } from "@shop/model/chain";
 import { liveWhile } from "@shop/model/review";
 import { signedInAs } from "@/data/lib/auth/typed-data";
-import { onChainTrade, primaryListingUses, randomSalt, usdCentsToUsdWei, type Trade } from "../../market/lib/trades";
+import { relayLimitText } from "@shop/checkout/lib/errors";
+import { relayRefused } from "../../market/purchase/outcome";
+import { GaslessCancelFailedError, onChainTrade, primaryListingUses, randomSalt, usdCentsToUsdWei, type Trade } from "../../market/lib/trades";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { LoadFailure, Loading, useRelaysOnly, useShopAccountKind, useShopProvider, useSignsInApp, useWalletBlock, writeFailureText } from "../../market/components/kit";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
@@ -66,6 +68,18 @@ const UNREAD_ROW = "We couldn't check this listing.";
 const UNSURE_ROW = "We couldn't confirm whether its old listing was removed. If it's still for sale, remove it from sale in Create, then put it on sale in My Store.";
 /** A row whose old listing came down in another attempt (another tab's, or one this dialog doesn't know): nothing is sent for it. */
 const DOWN_ELSEWHERE_ROW = "Its old listing was already removed. If it isn't in the Shop yet, put it on sale in My Store.";
+
+const HOLD_TEXT: Record<string, string> = { down: DOWN_ELSEWHERE_ROW, unsure: UNSURE_ROW };
+/** The relay took nothing, for no limit it names: the old listing is as it was. */
+const UNSENT_ROW = "We couldn't remove its old listing right now, so nothing changed. Try again in a moment.";
+
+/** What a row says of a failure with its old listing still up. An email account has no wallet to check. */
+function rowFailureText(e: unknown, inApp: boolean, mayBeSent: boolean): string {
+  const cause = e instanceof GaslessCancelFailedError ? e.original : e;
+  if (inApp && mayBeSent) return UNSURE_ROW;
+  if (inApp && relayRefused(cause)) return relayLimitText(cause) ?? UNSENT_ROW;
+  return writeFailureText(cause);
+}
 
 /**
  * An email account's old listings, each read and matched to its row as the dialog opens, before anything is confirmed:
@@ -156,22 +170,23 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
     });
   }, [account]);
   const down = useMemo(() => new Set([...observed, ...moving.filter((m) => m.state === "removed").map((m) => m.id)]), [observed, moving]);
-  const downElsewhere = (c: ImportItem) => down.has(c.oldTradeId) && !removed[c.oldTradeId] && outcomes[c.oldTradeId]?.state !== "done" && outcomes[c.oldTradeId]?.state !== "working";
-  const held = (c: ImportItem) => !!unsure[c.oldTradeId] || pending.has(c.oldTradeId) || downElsewhere(c);
+  // Why nothing more is sent for a row, for its checkbox, its words and what the run takes: its old listing came down in
+  // another attempt, or its cancellation may have gone out.
+  const holds = useMemo(() => {
+    const hold = ({ oldTradeId: id }: ImportItem): "down" | "unsure" | null => {
+      const state = outcomes[id]?.state;
+      if (down.has(id) && !removed[id] && state !== "done" && state !== "working") return "down";
+      return unsure[id] || pending.has(id) ? "unsure" : null;
+    };
+    return new Map(creations.map((c) => [c.oldTradeId, hold(c)]));
+  }, [creations, outcomes, down, removed, unsure, pending]);
+  const held = (c: ImportItem) => !!holds.get(c.oldTradeId);
   const [again, setAgain] = useState(0);
   const prepared = usePreparedRows(inApp, creations, account, again);
 
   const chosen = useMemo(
-    () =>
-      creations.filter(
-        (c) =>
-          selected[c.oldTradeId] &&
-          outcomes[c.oldTradeId]?.state !== "done" &&
-          !unsure[c.oldTradeId] &&
-          !pending.has(c.oldTradeId) &&
-          !(down.has(c.oldTradeId) && !removed[c.oldTradeId]),
-      ),
-    [creations, selected, outcomes, unsure, pending, down, removed],
+    () => creations.filter((c) => selected[c.oldTradeId] && outcomes[c.oldTradeId]?.state !== "done" && !holds.get(c.oldTradeId)),
+    [creations, selected, outcomes, holds],
   );
   // An email account lists only rows whose old listing was read and matched (or is known to be down already).
   const preparedRow = (c: ImportItem) => (removed[c.oldTradeId] ? null : (prepared?.rows[c.oldTradeId] ?? null));
@@ -275,7 +290,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
         const gone = !!removed[item.oldTradeId] || e instanceof RelistFailedError;
         if (gone) setRemoved((r) => ({ ...r, [item.oldTradeId]: true }));
         else if (inApp && mayBeSent) setUnsure((u) => ({ ...u, [item.oldTradeId]: true }));
-        const message = gone ? RELIST_FAILED_MESSAGE : writeFailureText(e);
+        const message = gone ? RELIST_FAILED_MESSAGE : rowFailureText(e, inApp, mayBeSent);
         setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message } }));
         void reportShopFailure({ flow: "import_listings", error: e, chainId: item.chainId, account: accountKind });
       }
@@ -385,13 +400,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                                 ? "Checking your listing…"
                                 : outcome?.state === "failed"
                                   ? outcome.message
-                                  : downElsewhere(c)
-                                    ? DOWN_ELSEWHERE_ROW
-                                    : held(c)
-                                      ? UNSURE_ROW
-                                      : c.suggestedCredits === null
-                                    ? "Set a price"
-                                    : ""}
+                                  : (HOLD_TEXT[holds.get(c.oldTradeId) ?? ""] ?? (c.suggestedCredits === null ? "Set a price" : ""))}
                         </p>
                       );
                     })()}
