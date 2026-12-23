@@ -43,7 +43,7 @@ import {
   type FakeHandlers,
 } from "../fakes";
 import { getCouponManagerForTrade } from "../lib/marketplace";
-import { ASSET_TYPE, type ListingCoupon } from "./encoding";
+import { ASSET_TYPE, type ListingCoupon, type SignedTrade } from "./encoding";
 import { manaAllowance } from "@shop/checkout/lib/allowance";
 import { reviewCart, resolveLine, liveResolvers, partitionReservations, couponForTrade, classifyTrade, classifyStoreMint, isLineBuyable, tradeManaPrice, type ResolvedLine, type SettlementResolvers } from "./cart";
 import { createShopClient } from "@shop/api/shop";
@@ -325,6 +325,33 @@ describe("resolving a line for settlement against the offer the buyer confirmed"
     const repriced = resolvers({ store: async () => ({ priceWei: "1", available: 10 }) });
     mint.method = "mana";
     expect((await resolveLine(mint, storeMint(session), session, BOOK.buyer, repriced)).status).toBe("stale");
+  });
+
+  it("a trade settles only for one price in its network's MANA: another token, or a second leg, has no price here", async () => {
+    const OTHER_TOKEN = `0x${"5e".repeat(20)}`;
+    const wei = 23n * 10n ** 17n;
+    const leg = (contractAddress: string, assetType: number = ASSET_TYPE.ERC20) => ({ assetType, contractAddress, amount: wei.toString(), extra: "0x", beneficiary: BOOK.creator });
+    const quoted = creatorOrder(session);
+    const offer: PurchaseOffer = { ...quoted, quotes: quoted.quotes.map((q) => (q.method === "mana" ? { method: "mana" as const, amount: wei as ManaWei } : q)) };
+    const line = { ...cartWith([{ offer: quoted, tradeId: "trade-creator-1", name: "Order" }]).lines[0]!, method: "mana" as const };
+    const settles = (received: SignedTrade["received"]) => resolveLine(line, offer, session, BOOK.buyer, resolvers({ trade: async () => creatorTrade({ received }) }));
+    const stale = { status: "stale", lineId: line.id, detail: "price moved" };
+
+    // The listing as it is signed: one MANA leg at the quoted price.
+    expect(await settles([leg(BOOK.mana)])).toMatchObject({ status: "buyable" });
+    expect(tradeManaPrice(creatorTrade({ received: [leg(BOOK.mana.toUpperCase().replace("0X", "0x"))] }), undefined)).toBe(wei);
+    // The same amount of another ERC-20, or of USD named on another token.
+    expect(await settles([leg(OTHER_TOKEN)])).toEqual(stale);
+    expect(await settles([leg(OTHER_TOKEN, ASSET_TYPE.USD_PEGGED_MANA)])).toEqual(stale);
+    expect(tradeManaPrice(creatorTrade({ received: [leg(OTHER_TOKEN)] }), undefined)).toBeNull();
+    expect(classifyTrade(line, creatorTrade({ received: [leg(OTHER_TOKEN)] }))).toBe("unavailable");
+    // The quoted MANA leg with one more behind it.
+    expect(await settles([leg(BOOK.mana), leg(BOOK.mana)])).toEqual(stale);
+    expect(await settles([leg(BOOK.mana), leg(OTHER_TOKEN)])).toEqual(stale);
+    expect(tradeManaPrice(creatorTrade({ received: [leg(BOOK.mana), leg(BOOK.mana)] }), undefined)).toBeNull();
+    expect(classifyTrade(line, creatorTrade({ received: [leg(BOOK.mana), leg(BOOK.mana)] }))).toBe("unavailable");
+    // A leg that is no price at all.
+    expect(await settles([{ assetType: ASSET_TYPE.ERC721, contractAddress: BOOK.mana, tokenId: "1", extra: "0x" }])).toEqual(stale);
   });
 
   it("a line paid with Credits alone is held to its offer's MANA quote for a MANA price, whichever wallet signs it", async () => {
