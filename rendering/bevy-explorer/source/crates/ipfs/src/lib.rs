@@ -1792,25 +1792,7 @@ impl IpfsIo {
                     )
                     .await
                     .map_err(|e| fetch_error(e, "active-entities"))?;
-                    let active_entities: ActiveEntitiesResponse =
-                        serde_json::from_slice(&fetched.body).map_err(|e| anyhow!(e))?;
-                    let mut res = Vec::default();
-                    for entity in active_entities.0 {
-                        // return active entity struct
-                        res.push(EntityDefinition {
-                            id: entity.id.unwrap(),
-                            pointers: entity.pointers,
-                            metadata: entity.metadata,
-                            content: ContentMap::from_content(
-                                entity
-                                    .content
-                                    .into_iter()
-                                    .map(|ipfs| (ipfs.file, ipfs.hash)),
-                            ),
-                        });
-                    }
-
-                    Ok(res)
+                    active_entities_from_response(&fetched.body)
                 })
             }
             ActiveEntitiesRequest::Urns(paths) => {
@@ -2311,6 +2293,37 @@ pub enum ActiveEntitiesRequest {
 
 #[derive(Deserialize, Debug)]
 pub struct ActiveEntitiesResponse(Vec<EntityDefinitionJson>);
+
+/// The entities of an active-entities answer. An entity the server sent without an id is left
+/// out with a warning and its pointers go unanswered; the other entities of the answer stand.
+fn active_entities_from_response(body: &[u8]) -> Result<Vec<EntityDefinition>, anyhow::Error> {
+    let active_entities: ActiveEntitiesResponse =
+        serde_json::from_slice(body).map_err(|e| anyhow!(e))?;
+    Ok(active_entities
+        .0
+        .into_iter()
+        .filter_map(|entity| {
+            let Some(id) = entity.id else {
+                warn!(
+                    "active entity without an id left out, pointers {:?}",
+                    entity.pointers
+                );
+                return None;
+            };
+            Some(EntityDefinition {
+                id,
+                pointers: entity.pointers,
+                metadata: entity.metadata,
+                content: ContentMap::from_content(
+                    entity
+                        .content
+                        .into_iter()
+                        .map(|ipfs| (ipfs.file, ipfs.hash)),
+                ),
+            })
+        })
+        .collect())
+}
 
 impl IpfsIo {
     /// Read an asset: a plain path from the default reader, an ipfs path from the cache or the
@@ -2831,8 +2844,27 @@ fn file_url_path(remote: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        b64_split_at_key, ContentMap, EndpointConfig, IpfsContext, IpfsModifier, ServerAbout,
+        active_entities_from_response, b64_split_at_key, ContentMap, EndpointConfig, IpfsContext,
+        IpfsModifier, ServerAbout,
     };
+
+    #[test]
+    fn an_active_entity_without_an_id_is_left_out_and_the_others_stay() {
+        let body = br#"[
+            {"pointers":["urn:decentraland:matic:collections-v2:0xabc:0"],"content":[],"metadata":{}},
+            {"id":"bafy-hat","pointers":["urn:decentraland:matic:collections-v2:0xabc:1"],
+             "content":[{"file":"hat.glb","hash":"bafy-glb"}],"metadata":{}}
+        ]"#;
+
+        let entities = active_entities_from_response(body).expect("a valid answer");
+
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].id, "bafy-hat");
+        assert_eq!(
+            entities[0].pointers,
+            ["urn:decentraland:matic:collections-v2:0xabc:1"]
+        );
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn read_request_headers(stream: &std::net::TcpStream) {
