@@ -81,7 +81,7 @@ describe('when saving a block as a model', () => {
     const other = { ...block, shapes: [{ solid: pulled(block.shapes[0].solid, 0.25) }] };
     expect(await blockPath(bakeBlock(other))).not.toBe(path);
     expect(isBlockPath(path)).toBe(true);
-    expect(isBlockPath(path.replace('assets/level', 'assets/custom/my_item'))).toBe(true);
+    expect(isBlockPath(path.replace('assets/blocks', 'assets/custom/my_item'))).toBe(true);
     expect(isBlockPath('assets/scene/block.glb')).toBe(false);
   });
 

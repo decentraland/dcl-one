@@ -391,13 +391,13 @@ and mirrored copies add blocks along a line or beside one that is there.
   keeps its height over the ground, on the side where that leaves no gap, or sinks until none
   shows. Blocks stay where they are when the ground changes: other blocks may line up with them.
 - **Source and output are one file.** A block is an entity with a `GltfContainer` on
-  `assets/level/block-<hash>.glb`. The model holds the drawn mesh, a collider and, in its `extras`,
+  `assets/blocks/block-<hash>.glb`. The model holds the drawn mesh, a collider and, in its `extras`,
   the source: corners, faces, and for each face its openings, material, texture placement and
   shading. The source has a version (3), and version 2, from before openings and shading, still
   opens. So copying the model, by a duplicate or a custom item, copies what is needed to edit it.
   The name is a hash of the block, so identical blocks share a file. An edit writes a new file and
   points only the edited entity at it.
-- **Textures are files beside the models**, `assets/level/<name>-<hash>.<png|jpg>`, shared by
+- **Textures are files beside the models**, `assets/blocks/<name>-<hash>.<png|jpg>`, shared by
   every block that shows them, with the terrain tool's rules for images. A face keeps its
   texture's size in metres and place while it moves.
 - **Edits stay valid.** A move or extrusion that would give a face no area, turn the shape

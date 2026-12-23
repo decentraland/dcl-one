@@ -33,7 +33,7 @@ export type Shape = { solid: Solid; stairs?: Rise };
 /** Usually one shape; merging blocks gives one entity several, which may touch or overlap. */
 export type Block = { shapes: Shape[]; materials: Record<string, BlockMaterial> };
 
-export const LEVEL_DIR = 'assets/level';
+export const LEVEL_DIR = 'assets/blocks';
 
 export const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const EXTRAS_KEY = 'dclLevel';

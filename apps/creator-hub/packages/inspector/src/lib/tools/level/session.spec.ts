@@ -235,14 +235,14 @@ describe('the Blocks session', () => {
   it('should edit a block placed from a custom item, saving outside the item', async () => {
     await drawBox();
     const [{ entity, src }] = models();
-    const inItem = src.replace('assets/level', 'custom/my_item');
+    const inItem = src.replace('assets/blocks', 'custom/my_item');
     files.set(inItem, files.get(src)!);
     gltf().getMutable(entity).src = inItem;
     await engine.update(1);
     await session.settled!();
     await session.perform({ type: 'mode', mode: 'push' });
     await drag([5, 2, 4.5], [5, 3, 4.5]);
-    expect(models()[0].src).toMatch(/^assets\/level\/block-/);
+    expect(models()[0].src).toMatch(/^assets\/blocks\/block-/);
     expect(volumeOf(models()[0].src)).toBeCloseTo(6);
     expect(volumeOf(inItem)).toBeCloseTo(4);
   });

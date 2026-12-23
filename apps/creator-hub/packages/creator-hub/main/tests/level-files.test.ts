@@ -12,8 +12,8 @@ import {
 } from '../src/modules/level-files';
 
 const hash = (n: number) => String(n).padStart(16, '0');
-const block = (n: number) => `assets/level/block-${hash(n)}.glb`;
-const texture = (n: number) => `assets/level/brick-${hash(n)}.jpg`;
+const block = (n: number) => `assets/blocks/block-${hash(n)}.glb`;
+const texture = (n: number) => `assets/blocks/brick-${hash(n)}.jpg`;
 
 let dir: string;
 const write = (file: string, content = '') => {
@@ -29,7 +29,7 @@ beforeEach(() => {
   write('src/index.ts', `const door = '${block(2)}'`);
   write('custom/item/composite.json', `{"src":"${block(3)}"}`);
   write('bin/index.js', block(4));
-  write('assets/level/readme.txt');
+  write('assets/blocks/readme.txt');
   write(block(1), `glb ${path.basename(texture(1))}`);
   for (const n of [2, 3]) write(block(n));
   write(block(4), `glb ${path.basename(texture(2))}`);
@@ -63,7 +63,7 @@ describe('when a scene has Blocks files', () => {
     const old = new Date(Date.now() - 3_600_000);
     for (const file of [block(1), block(4)]) fs.utimesSync(path.join(dir, file), old, old);
     deleteUnusedLevelFiles(dir);
-    const left = fs.readdirSync(path.join(dir, 'assets/level')).map(f => `assets/level/${f}`);
+    const left = fs.readdirSync(path.join(dir, 'assets/blocks')).map(f => `assets/blocks/${f}`);
     expect(left).not.toContain(block(4));
     expect(left).toEqual(expect.arrayContaining([block(1), block(2), block(3), texture(2)]));
   });
@@ -78,7 +78,7 @@ describe('when a scene has Blocks files', () => {
 
 describe('when a scene has none', () => {
   it('should leave .dclignore alone', () => {
-    fs.rmSync(path.join(dir, 'assets/level'), { recursive: true });
+    fs.rmSync(path.join(dir, 'assets/blocks'), { recursive: true });
     ignoreUnusedLevelFiles(dir);
     expect(dclignore()).toBe('.*\n*.md');
   });

@@ -14,7 +14,7 @@ vi.mock('../../redux/data-layer', async original => ({
 }));
 
 describe('when a tool saves a file the list of assets does not have yet', () => {
-  const path = 'assets/level/block-1.glb';
+  const path = 'assets/blocks/block-1.glb';
 
   beforeEach(() =>
     dataLayerFor().importAsset({
@@ -26,7 +26,7 @@ describe('when a tool saves a file the list of assets does not have yet', () => 
 
   it('should count as a file of the scene', () => {
     expect(hasSceneFile(path, false)).toBe(true);
-    expect(hasSceneFile('assets/level/other.glb', false)).toBe(false);
+    expect(hasSceneFile('assets/blocks/other.glb', false)).toBe(false);
   });
 
   it('should go by the list once that has it', () => {

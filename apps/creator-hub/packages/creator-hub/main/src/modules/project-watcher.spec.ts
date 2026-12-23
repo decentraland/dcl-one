@@ -171,10 +171,10 @@ describe('startProjectWatcher', () => {
   });
 
   describe('when the project has a Blocks file that nothing shows', () => {
-    const old = 'assets/level/block-00000000000000aa.glb';
+    const old = 'assets/blocks/block-00000000000000aa.glb';
 
     beforeEach(() => {
-      fs.mkdirSync(path.join(project, 'assets/level'));
+      fs.mkdirSync(path.join(project, 'assets/blocks'));
       fs.writeFileSync(path.join(project, 'src/index.ts'), '');
       fs.writeFileSync(path.join(project, old), 'model');
       fs.utimesSync(path.join(project, old), 0, 0);

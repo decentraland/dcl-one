@@ -1,12 +1,12 @@
 // Keeps the Blocks tool's unused files out of a deploy. The editor saves every edit of a
-// block as a new model under `assets/level` and leaves the old one for undo, so a session of edits
+// block as a new model under `assets/blocks` and leaves the old one for undo, so a session of edits
 // holds many files no entity shows. They are deleted when the scene is next opened: by the editor,
 // or here under Bevy, whose scene host counts loading the scene as a step to undo.
 import fs from 'fs';
 import path from 'path';
 import log from 'electron-log/main';
 
-const LEVEL_DIR = 'assets/level';
+const LEVEL_DIR = 'assets/blocks';
 const LEVEL_FILE = /-[0-9a-f]{16}\.(glb|png|jpg)$/;
 const TEXT_FILE = /\.(tsx?|jsx?|mjs|cjs|json|composite)$/i;
 const SECTION_START = '# Creator Hub: unused Blocks files, listed only while it deploys';

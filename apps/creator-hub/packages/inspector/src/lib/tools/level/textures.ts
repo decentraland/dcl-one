@@ -53,7 +53,7 @@ export function createTextures(files: ToolContext['files']) {
       const texture = loaded.get(name);
       return texture ? { url: texture.url, path: `${LEVEL_DIR}/${name}` } : null;
     },
-    /** The files a model saved in `assets/level` needs beside it that aren't there. */
+    /** The files a model saved in `assets/blocks` needs beside it that aren't there. */
     async missing(names: string[]): Promise<Record<string, Uint8Array>> {
       if (names.length === 0) return {};
       const there = new Set(await files.list(LEVEL_DIR));
