@@ -169,6 +169,12 @@ pub struct RawSettings {
     pub allow_local_preview: bool,
     /// `REALM_NAME`: this node's Genesis City realm name (default `main`).
     pub realm_name: Option<String>,
+    /// `PUBLIC_URL`: the base URL clients reach this node at.
+    pub public_url: Option<String>,
+    /// `GATEWAY_DOMAIN`: the gateway's base domain, when this node knows it.
+    pub gateway_domain: Option<String>,
+    /// `GATEWAY_HOST_ALIASES`: the gateway's extra apex hosts.
+    pub gateway_host_aliases: Option<String>,
 }
 
 const BAN_REMOVAL_JOB: &str = "comms-livekit-ban-removal";
@@ -247,6 +253,9 @@ pub struct Settings {
     pub allow_local_preview: bool,
     /// This node's Genesis City realm name: never read as a world's label.
     pub realm_name: String,
+    /// The hosts a scene's signed realm must stand on, unless `PUBLIC_URL` is
+    /// unset or loopback (`moderation::context::realm_hosts`).
+    pub realm_hosts: Option<moderation::context::RealmHosts>,
 }
 
 /// Masks the moderator and gatekeeper tokens (the LiveKit secret is masked
@@ -453,6 +462,11 @@ impl Settings {
             commit_hash: raw.commit_hash,
             allow_local_preview: raw.allow_local_preview,
             realm_name,
+            realm_hosts: moderation::context::realm_hosts(
+                raw.public_url.as_deref(),
+                raw.gateway_domain.as_deref(),
+                raw.gateway_host_aliases.as_deref(),
+            )?,
         })
     }
 
@@ -487,6 +501,7 @@ impl Settings {
             commit_hash: None,
             allow_local_preview: false,
             realm_name: crate::world_identity::GENESIS_CITY_REALM.to_string(),
+            realm_hosts: None,
         }
     }
 }
