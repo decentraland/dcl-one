@@ -5,6 +5,7 @@ use catalyst::db::{
     scratch::{OwnedDatabase, Schema},
 };
 use sqlx::Connection;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[tokio::test]
 async fn expansion_preserves_an_old_writer_and_a_reconnecting_reader() {
@@ -81,23 +82,25 @@ async fn serve_preflight_refuses_read_only_sessions_on_a_current_layout() {
     db.drop().await;
 }
 
-/// Exercise the PR's actual common-schema upgrade with a live session using
-/// the incumbent reservation format. The base renderer comes from HEAD^1.
-#[tokio::test]
-async fn incumbent_and_candidate_share_relay_reservations_through_expansion() {
-    use catalyst::db::schema_migrate::{fresh_steps, parse_steps, record_steps};
-    let Some(base) = std::env::var_os("CATALYST_TEST_ROLLOUT_BASE") else {
+/// The base revision's rendered schema, when the run was given one.
+fn rollout_base() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("CATALYST_TEST_ROLLOUT_BASE");
+    if base.is_none() {
         assert!(
             std::env::var_os("CATALYST_TEST_ROLLOUT_REQUIRED").is_none(),
             "missing required CATALYST_TEST_ROLLOUT_BASE fixture"
         );
         eprintln!("skipping base upgrade because CATALYST_TEST_ROLLOUT_BASE is unset");
-        return;
-    };
-    let base = std::path::PathBuf::from(base);
+    }
+    base.map(Into::into)
+}
+
+/// A database with the layout of `base`, and that layout and its steps.
+async fn base_database(tag: &str, base: &std::path::Path) -> (OwnedDatabase, String, String) {
+    use catalyst::db::schema_migrate::{fresh_steps, parse_steps, record_steps};
     let prior = std::fs::read_to_string(base.join("schema.sql")).unwrap();
     let ledger = std::fs::read_to_string(base.join("migrations.sql")).unwrap();
-    let db = OwnedDatabase::new("relay_roll", Schema::Blank, 4)
+    let db = OwnedDatabase::new(tag, Schema::Blank, 4)
         .await
         .expect("set CATALYST_TEST_DATABASE_URL for the rollout check");
     let mut tx = db.pool.begin().await.unwrap();
@@ -113,6 +116,314 @@ async fn incumbent_and_candidate_share_relay_reservations_through_expansion() {
         status(&db.pool, &prior, &ledger).await.unwrap().exit_code(),
         0
     );
+    (db, prior, ledger)
+}
+
+/// What a write of the build already running meets: `(kind, relation, name)`
+/// to its definition. A column is `nullable` or not, and `defaulted`; without
+/// a default a NOT NULL one is `filled` when its table has a BEFORE INSERT row
+/// trigger, else `required`. A generated column is its expression. A foreign
+/// key without a referential action on delete or on update is also a
+/// `reference` of the table it points to, whose deletes or key updates it can
+/// fail; one with an action `carries` them on to its own table.
+type Contract = BTreeMap<(String, String, String), String>;
+
+async fn contract(pool: &sqlx::PgPool) -> Contract {
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "WITH tables AS (
+             SELECT c.oid, n.nspname || '.' || c.relname AS name
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.relkind IN ('r', 'p') AND n.nspname !~ '^(pg_|information_schema$)'
+         )
+         SELECT 'column', t.name, t.name || '.' || a.attname,
+                CASE WHEN a.attgenerated <> '' THEN
+                          (SELECT 'generated ' || CASE WHEN a.attnotnull THEN 'not null ' ELSE '' END
+                                  || pg_get_expr(d.adbin, d.adrelid)
+                           FROM pg_attrdef d WHERE d.adrelid = a.attrelid AND d.adnum = a.attnum)
+                     WHEN NOT a.attnotnull AND a.atthasdef THEN 'nullable defaulted'
+                     WHEN NOT a.attnotnull THEN 'nullable'
+                     WHEN a.atthasdef OR a.attidentity <> '' THEN 'defaulted'
+                     WHEN EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = t.oid
+                                    AND NOT g.tgisinternal AND g.tgtype & 7 = 7) THEN 'filled'
+                     ELSE 'required' END
+         FROM tables t JOIN pg_attribute a ON a.attrelid = t.oid
+         WHERE a.attnum > 0 AND NOT a.attisdropped
+         UNION ALL
+         SELECT CASE WHEN c.contype IN ('p', 'u') THEN 'unique' ELSE 'constraint' END,
+                t.name, t.name || '.' || c.conname, pg_get_constraintdef(c.oid)
+         FROM tables t JOIN pg_constraint c ON c.conrelid = t.oid
+         WHERE c.contype IN ('c', 'f', 'p', 'u', 'x')
+         UNION ALL
+         SELECT 'unique', t.name, t.name || '.' || x.relname, pg_get_indexdef(i.indexrelid)
+         FROM tables t JOIN pg_index i ON i.indrelid = t.oid JOIN pg_class x ON x.oid = i.indexrelid
+         WHERE i.indisunique AND NOT EXISTS (SELECT 1 FROM pg_constraint c
+                                             WHERE c.conindid = i.indexrelid AND c.contype IN ('p', 'u', 'x'))
+         UNION ALL
+         SELECT 'reference', t.name, o.name || '.' || c.conname, pg_get_constraintdef(c.oid)
+         FROM tables t JOIN pg_constraint c ON c.confrelid = t.oid JOIN tables o ON o.oid = c.conrelid
+         WHERE c.contype = 'f' AND c.conparentid = 0
+           AND (c.confdeltype IN ('a', 'r') OR c.confupdtype IN ('a', 'r'))
+         UNION ALL
+         SELECT 'carries', o.name, t.name, ''
+         FROM tables t JOIN pg_constraint c ON c.confrelid = t.oid JOIN tables o ON o.oid = c.conrelid
+         WHERE c.contype = 'f' AND NOT (c.confdeltype IN ('a', 'r') AND c.confupdtype IN ('a', 'r'))
+         UNION ALL
+         SELECT 'trigger', t.name, t.name || '.' || g.tgname, pg_get_triggerdef(g.oid)
+         FROM tables t JOIN pg_trigger g ON g.tgrelid = t.oid WHERE NOT g.tgisinternal
+         UNION ALL
+         SELECT 'function', '', n.nspname || '.' || p.proname,
+                string_agg(pg_get_functiondef(p.oid), ';' ORDER BY p.oid::regprocedure::text)
+         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE p.prokind IN ('f', 'p') AND n.nspname !~ '^(pg_|information_schema$)'
+         GROUP BY n.nspname, p.proname",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    rows.into_iter()
+        .map(|(kind, relation, name, state)| ((kind, relation, name), state))
+        .collect()
+}
+
+/// The `-- running build: <object> <reason>` lines of a layout and its steps.
+fn notes(sql: &str) -> BTreeSet<&str> {
+    sql.lines()
+        .filter_map(|line| line.trim().strip_prefix("-- running build: "))
+        .collect()
+}
+
+/// The notes `after` has and `before` has not: a note settles only the change
+/// it is written with.
+fn new_notes<'a>(before: &str, after: &'a str) -> Vec<&'a str> {
+    let old = notes(before);
+    let new = notes(after).into_iter();
+    new.filter(|note| !old.contains(note)).collect()
+}
+
+/// Why a column that was `was` (None: the running build does not know it) and
+/// is now `state` can fail a write of the running build; None when it can't.
+fn column_change(was: Option<&str>, state: &str) -> Option<&'static str> {
+    let generated = |state: &str| state.starts_with("generated ");
+    let nullable = |state: &str| state.starts_with("nullable");
+    let defaulted = |state: &str| state.ends_with("defaulted");
+    match was {
+        _ if generated(state) => Some("is generated by an expression every write runs"),
+        Some(was) if generated(was) => Some("is no longer generated"),
+        Some(was) if nullable(was) && !nullable(state) => Some("no longer takes NULL"),
+        Some(was) if defaulted(was) && !defaulted(state) => Some("lost its default"),
+        Some("filled") if state == "required" => Some("lost the trigger that fills it"),
+        None if state == "filled" => Some("has no default, so a trigger must fill it"),
+        _ => None,
+    }
+}
+
+/// What of `after` can fail a write the build of `before` makes. A new
+/// required column always does; the rest passes once one of `notes` names the
+/// object and says why that build keeps working.
+fn refused(before: &Contract, after: &Contract, notes: &[&str]) -> Vec<String> {
+    let known: BTreeSet<&str> = before.keys().map(|(_, r, _)| &**r).collect();
+    // The tables a delete or an update of the running build ends up in.
+    let mut reached = known.clone();
+    loop {
+        let carried = after.keys().filter(|(kind, table, from)| {
+            kind == "carries" && reached.contains(&**from) && !reached.contains(&**table)
+        });
+        let carried: Vec<&str> = carried.map(|(_, table, _)| &**table).collect();
+        if carried.is_empty() {
+            break;
+        }
+        reached.extend(carried);
+    }
+    let noted = |name: &str| {
+        notes.iter().any(|note| {
+            note.split_once(' ')
+                .is_some_and(|(object, reason)| object == name && !reason.trim().is_empty())
+        })
+    };
+    let mut out = Vec::new();
+    for (key @ (kind, relation, name), state) in after {
+        let was = before.get(key).map(String::as_str);
+        let met = if kind == "reference" {
+            &reached
+        } else {
+            &known
+        };
+        if was == Some(state) || kind == "carries" || !met.contains(&**relation) {
+            continue;
+        }
+        let why = match (&**kind, was, &**state) {
+            ("column", None, "required") => {
+                out.push(format!(
+                    "{name}: the running build does not know this column, so its inserts fail; \
+                     keep a default until no process runs that build"
+                ));
+                continue;
+            }
+            ("column", ..) => match column_change(was, state) {
+                Some(why) => why,
+                None => continue,
+            },
+            ("reference", ..) => {
+                "is a new or changed foreign key that can refuse the running build's deletes or key updates"
+            }
+            ("function", None, _) => continue,
+            ("function", ..) => "is a function the running build's statements may call, changed",
+            ("trigger", ..) => "is a new or changed trigger on the running build's writes",
+            _ => "is a new or changed rule on the running build's writes",
+        };
+        if !noted(name) {
+            out.push(format!("{name}: {why}"));
+        }
+    }
+    for key @ (kind, _, name) in before.keys() {
+        if kind == "unique" && !after.contains_key(key) && !noted(name) {
+            out.push(format!(
+                "{name}: is gone, and the running build may name its columns in ON CONFLICT"
+            ));
+        }
+    }
+    out
+}
+
+/// The build already running keeps serving while a migration commits and until
+/// the rollout ends. This change must not break its writes, or must say in
+/// writing why it does not.
+#[tokio::test]
+async fn a_schema_change_leaves_the_running_build_its_writes() {
+    let Some(base) = rollout_base() else {
+        return;
+    };
+    let (db, prior, ledger) = base_database("running_build", &base).await;
+    let before = contract(&db.pool).await;
+    migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL).await.unwrap();
+    let after = contract(&db.pool).await;
+    let (old, new) = (
+        format!("{prior}\n{ledger}"),
+        format!("{SCHEMA_SQL}\n{MIGRATIONS_SQL}"),
+    );
+    let refused = refused(&before, &after, &new_notes(&old, &new));
+    assert!(
+        refused.is_empty(),
+        "this change can break the build already running:\n  {}\nWhere that build keeps working, say why \
+         in the step or beside the object under schemas/, one line each:\n  \
+         -- running build: <object as named above> <reason>",
+        refused.join("\n  ")
+    );
+    db.drop().await;
+}
+
+/// Each kind of change the check refuses, what a note settles and what needs none.
+#[tokio::test]
+async fn the_running_build_check_refuses_what_breaks_a_write() {
+    let Some(db) = OwnedDatabase::new("running_rule", Schema::Blank, 2).await else {
+        assert_ne!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+        return;
+    };
+    sqlx::raw_sql(
+        "CREATE SCHEMA r;
+         CREATE TABLE r.t (id int PRIMARY KEY, a text, b text NOT NULL DEFAULT '', c int, d int DEFAULT 1,
+                           CONSTRAINT t_c_key UNIQUE (c));
+         CREATE UNIQUE INDEX t_id_c_uidx ON r.t (id, c);
+         CREATE TABLE r.filled (id int PRIMARY KEY);
+         CREATE FUNCTION r.f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+         CREATE TRIGGER fill BEFORE INSERT ON r.filled FOR EACH ROW EXECUTE FUNCTION r.f()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let before = contract(&db.pool).await;
+    let named = |after: &Contract, notes: &[&str]| -> BTreeSet<String> {
+        refused(&before, after, notes)
+            .iter()
+            .map(|line| line.split_once(':').unwrap().0.to_string())
+            .collect()
+    };
+
+    sqlx::raw_sql(
+        "ALTER TABLE r.t ADD COLUMN plain text, ADD COLUMN counted int NOT NULL DEFAULT 0;
+         CREATE INDEX t_a_idx ON r.t (a);
+         CREATE TABLE r.new (id int PRIMARY KEY, c int, x text NOT NULL CHECK (x <> ''),
+                             FOREIGN KEY (id, c) REFERENCES r.t (id, c) ON DELETE CASCADE ON UPDATE CASCADE);
+         CREATE TABLE r.apart (id int PRIMARY KEY);
+         CREATE TABLE r.apart_child (id int REFERENCES r.apart (id));
+         CREATE FUNCTION r.g() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let additive = named(&contract(&db.pool).await, &[]);
+    assert!(additive.is_empty(), "{additive:?}");
+
+    sqlx::raw_sql(
+        "ALTER TABLE r.t ADD COLUMN needed text NOT NULL DEFAULT '';
+         ALTER TABLE r.t ALTER COLUMN needed DROP DEFAULT, ALTER COLUMN b DROP DEFAULT, ALTER COLUMN a SET NOT NULL;
+         ALTER TABLE r.filled ADD COLUMN x text NOT NULL;
+         ALTER TABLE r.t ADD CONSTRAINT t_c_check CHECK (c > 0);
+         ALTER TABLE r.t DROP CONSTRAINT t_c_key;
+         CREATE UNIQUE INDEX t_a_key ON r.t (a);
+         CREATE UNIQUE INDEX t_b_uidx ON r.t (b);
+         CREATE TABLE r.child (b text REFERENCES r.t (b));
+         CREATE TABLE r.moved (id int REFERENCES r.t (id) ON DELETE CASCADE);
+         CREATE TABLE r.leaf (id int REFERENCES r.new (id) ON UPDATE CASCADE);
+         ALTER TABLE r.t ADD COLUMN made int GENERATED ALWAYS AS (c + 1) STORED, ALTER COLUMN d DROP DEFAULT;
+         CREATE OR REPLACE FUNCTION r.f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
+         CREATE TRIGGER late AFTER INSERT ON r.t FOR EACH ROW EXECUTE FUNCTION r.f()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let after = contract(&db.pool).await;
+    let breaking = [
+        "r.t.needed",
+        "r.t.a",
+        "r.t.b",
+        "r.t.d",
+        "r.t.made",
+        "r.t.t_b_uidx",
+        "r.child.child_b_fkey",
+        "r.moved.moved_id_fkey",
+        "r.leaf.leaf_id_fkey",
+        "r.filled.x",
+        "r.t.t_c_check",
+        "r.f",
+        "r.t.late",
+        "r.t.t_a_key",
+        "r.t.t_c_key",
+    ];
+    assert_eq!(
+        named(&after, &["r.t.t_c_check"]),
+        breaking.map(String::from).into(),
+        "a note without a reason settles nothing"
+    );
+    let notes = breaking.map(|name| format!("{name} the running build never writes it"));
+    assert_eq!(
+        named(&after, &notes.each_ref().map(String::as_str)),
+        [breaking[0].to_string()].into(),
+        "no note settles a new required column"
+    );
+    db.drop().await;
+}
+
+/// A note counts only in the change that writes it, and only on a line of its own.
+#[test]
+fn the_running_build_check_reads_the_notes_a_change_adds() {
+    let base = "CREATE TABLE r.t (id int);\n-- running build: r.t.old it was settled then\n";
+    let after = format!(
+        "{base}    -- running build: r.t.new every build writes it\n\
+         -- a running build: r.t.prose is not a note\nSELECT 1; -- running build: r.t.tail nor is this\n"
+    );
+    assert_eq!(new_notes(base, &after), ["r.t.new every build writes it"]);
+    assert!(new_notes(&after, &after).is_empty());
+}
+
+/// Exercise the PR's actual common-schema upgrade with a live session using
+/// the incumbent reservation format. The base renderer comes from HEAD^1.
+#[tokio::test]
+async fn incumbent_and_candidate_share_relay_reservations_through_expansion() {
+    let Some(base) = rollout_base() else {
+        return;
+    };
+    let (db, prior, ledger) = base_database("relay_roll", &base).await;
     // A legacy request can already be signed when the receipt columns and
     // trigger arrive. The old binary must still be able to claim that row.
     sqlx::query("INSERT INTO explore_api.auth_requests

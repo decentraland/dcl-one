@@ -983,22 +983,9 @@ mod tests {
         .abi_encode()
     }
 
-    /// The floor's reading of a call (`sale_price`): `None` for a non-sale, zero for trades it
-    /// refuses.
-    fn get_sale_price(full_data: &[u8], chain_id: u64, kind: SaleKind) -> Option<U256> {
-        match sale_price(full_data, chain_id, kind) {
-            SalePrice::NotASale => None,
-            SalePrice::Priced(price) => Some(price),
-            SalePrice::Unpriceable(_) => Some(U256::ZERO),
-        }
-    }
-
-    /// Why `sale_price` refuses a call's trades whatever the floor, or `None`.
-    fn unpriced_trades(full_data: &[u8], chain_id: u64, kind: SaleKind) -> Option<&'static str> {
-        match sale_price(full_data, chain_id, kind) {
-            SalePrice::Unpriceable(reason) => Some(reason),
-            SalePrice::NotASale | SalePrice::Priced(_) => None,
-        }
+    /// Whether `sale_price` refuses a call's trades whatever the floor, zero included.
+    fn unpriceable(price: SalePrice) -> bool {
+        matches!(price, SalePrice::Unpriceable(_))
     }
 
     /// A seller's listing on Polygon: a token for `received`, each amount in Polygon's MANA.
@@ -1213,10 +1200,13 @@ mod tests {
         // One level down the executeOrder is invisible to the price check, which
         // is why the relay refuses the nesting before it prices anything.
         let wrapped = wrap_split(wrap_split(order(5)));
-        assert_eq!(get_sale_price(&wrapped, 137, SaleKind::MarketplaceV2), None);
         assert_eq!(
-            get_sale_price(&wrap_split(order(5)), 137, SaleKind::MarketplaceV2),
-            Some(U256::from(5u64))
+            sale_price(&wrapped, 137, SaleKind::MarketplaceV2),
+            SalePrice::NotASale
+        );
+        assert_eq!(
+            sale_price(&wrap_split(order(5)), 137, SaleKind::MarketplaceV2),
+            SalePrice::Priced(U256::from(5u64))
         );
     }
 
@@ -1231,17 +1221,17 @@ mod tests {
         .abi_encode();
         for kind in [SaleKind::Marketplace, SaleKind::MarketplaceV2] {
             assert_eq!(
-                get_sale_price(&wrap_split(order(3)), 137, kind),
-                Some(U256::from(3u64))
+                sale_price(&wrap_split(order(3)), 137, kind),
+                SalePrice::Priced(U256::from(3u64))
             );
             assert_eq!(
-                get_sale_price(&wrap_split(estate.clone()), 137, kind),
-                Some(U256::from(7u64))
+                sale_price(&wrap_split(estate.clone()), 137, kind),
+                SalePrice::Priced(U256::from(7u64))
             );
             let cancel = function_selector("cancelOrder(address,uint256)").to_vec();
             assert_eq!(
-                get_sale_price(&wrap_split([cancel, vec![0; 64]].concat()), 137, kind),
-                None
+                sale_price(&wrap_split([cancel, vec![0; 64]].concat()), 137, kind),
+                SalePrice::NotASale
             );
         }
     }
@@ -1264,12 +1254,12 @@ mod tests {
         }
         .abi_encode();
         assert_eq!(
-            get_sale_price(&wrap_split(plain), 137, SaleKind::BidV2),
-            Some(U256::from(11u64))
+            sale_price(&wrap_split(plain), 137, SaleKind::BidV2),
+            SalePrice::Priced(U256::from(11u64))
         );
         assert_eq!(
-            get_sale_price(&wrap_split(fingerprinted), 137, SaleKind::BidV2),
-            Some(U256::from(12u64))
+            sale_price(&wrap_split(fingerprinted), 137, SaleKind::BidV2),
+            SalePrice::Priced(U256::from(12u64))
         );
         let setter = [
             function_selector("setRoyaltiesManager(address)").to_vec(),
@@ -1277,8 +1267,8 @@ mod tests {
         ]
         .concat();
         assert_eq!(
-            get_sale_price(&wrap_split(setter), 137, SaleKind::BidV2),
-            None
+            sale_price(&wrap_split(setter), 137, SaleKind::BidV2),
+            SalePrice::NotASale
         );
     }
 
@@ -1293,25 +1283,25 @@ mod tests {
             SaleKind::OffChainMarketplace,
         ] {
             assert_eq!(
-                get_sale_price(&wrap_split(unknown.clone()), 137, kind),
-                Some(U256::ZERO),
+                sale_price(&wrap_split(unknown.clone()), 137, kind),
+                SalePrice::Priced(U256::ZERO),
                 "{kind:?}"
             );
             assert_eq!(
-                get_sale_price(&wrap_split(vec![0x01]), 137, kind),
-                Some(U256::ZERO),
+                sale_price(&wrap_split(vec![0x01]), 137, kind),
+                SalePrice::Priced(U256::ZERO),
                 "{kind:?}"
             );
             assert_eq!(
-                get_sale_price(&[0x0c, 0x53, 0xc5, 0x1c, 0xff], 137, kind),
-                Some(U256::ZERO),
+                sale_price(&[0x0c, 0x53, 0xc5, 0x1c, 0xff], 137, kind),
+                SalePrice::Priced(U256::ZERO),
                 "{kind:?}"
             );
         }
         let broken_sale = [buyCall::SELECTOR.to_vec(), vec![0xff; 7]].concat();
         assert_eq!(
-            get_sale_price(&wrap_split(broken_sale), 137, SaleKind::CollectionStore),
-            Some(U256::ZERO)
+            sale_price(&wrap_split(broken_sale), 137, SaleKind::CollectionStore),
+            SalePrice::Priced(U256::ZERO)
         );
     }
 
@@ -1325,24 +1315,24 @@ mod tests {
         };
         let buy = |items: Vec<ItemToBuy>| wrap_split(buyCall { itemsToBuy: items }.abi_encode());
         assert_eq!(
-            get_sale_price(
+            sale_price(
                 &buy(vec![item(&[9, 4]), item(&[6])]),
                 137,
                 SaleKind::CollectionStore
             ),
-            Some(U256::from(4u64))
+            SalePrice::Priced(U256::from(4u64))
         );
         assert_eq!(
-            get_sale_price(
+            sale_price(
                 &buy(vec![item(&[9]), item(&[])]),
                 137,
                 SaleKind::CollectionStore
             ),
-            Some(U256::ZERO)
+            SalePrice::Priced(U256::ZERO)
         );
         assert_eq!(
-            get_sale_price(&buy(vec![]), 137, SaleKind::CollectionStore),
-            Some(U256::ZERO)
+            sale_price(&buy(vec![]), 137, SaleKind::CollectionStore),
+            SalePrice::Priced(U256::ZERO)
         );
     }
 
@@ -1352,25 +1342,30 @@ mod tests {
             wrap_combined(offchain::acceptCall { _trades: trades }.abi_encode())
         };
         assert_eq!(
-            get_sale_price(
+            sale_price(
                 &accept(vec![trade(&[50, 20]), trade(&[30])]),
                 137,
                 SaleKind::OffChainMarketplace
             ),
-            Some(U256::from(20u64))
+            SalePrice::Priced(U256::from(20u64))
         );
-        assert_eq!(
-            get_sale_price(
-                &accept(vec![trade(&[50]), trade(&[])]),
-                137,
-                SaleKind::OffChainMarketplace
-            ),
-            Some(U256::ZERO)
-        );
-        assert_eq!(
-            get_sale_price(&accept(vec![]), 137, SaleKind::OffChainMarketplace),
-            Some(U256::ZERO)
-        );
+        // A trade receiving nothing, in a batch or not, and an accept of no trades are refused
+        // whatever the floor, not priced at zero.
+        assert!(unpriceable(sale_price(
+            &accept(vec![trade(&[])]),
+            137,
+            SaleKind::OffChainMarketplace
+        )));
+        assert!(unpriceable(sale_price(
+            &accept(vec![trade(&[50]), trade(&[])]),
+            137,
+            SaleKind::OffChainMarketplace
+        )));
+        assert!(unpriceable(sale_price(
+            &accept(vec![]),
+            137,
+            SaleKind::OffChainMarketplace
+        )));
         let cancel_signature = function_selector(OFF_CHAIN_MARKETPLACE_SURFACE[7]);
         let trades = offchain::acceptCall {
             _trades: vec![trade(&[1])],
@@ -1378,12 +1373,12 @@ mod tests {
         .abi_encode();
         let cancel_call = [cancel_signature.to_vec(), trades[4..].to_vec()].concat();
         assert_eq!(
-            get_sale_price(
+            sale_price(
                 &wrap_combined(cancel_call),
                 137,
                 SaleKind::OffChainMarketplace
             ),
-            None
+            SalePrice::NotASale
         );
     }
 
@@ -1498,13 +1493,8 @@ mod tests {
                         let what =
                             format!("chain {chain}, type {nft_type}, id {id}, amount {amount}");
                         assert_eq!(
-                            unpriced_trades(&data, chain, SaleKind::OffChainMarketplace),
-                            None,
-                            "{what}"
-                        );
-                        assert_eq!(
-                            get_sale_price(&data, chain, SaleKind::OffChainMarketplace),
-                            Some(amount),
+                            sale_price(&data, chain, SaleKind::OffChainMarketplace),
+                            SalePrice::Priced(amount),
                             "{what}"
                         );
                     }
@@ -1521,21 +1511,19 @@ mod tests {
             vec![leg(1, POLYGON_MANA, U256::from(7 * ONE_MANA))],
         );
         let bid = mana_bid(POLYGON_MANA, U256::from(3 * ONE_MANA), 3, huge_id);
-        let price = |trades| get_sale_price(&accept_of(trades), 137, SaleKind::OffChainMarketplace);
-        assert_eq!(price(vec![listing.clone()]), Some(U256::from(7 * ONE_MANA)));
-        assert_eq!(price(vec![bid.clone()]), Some(U256::from(3 * ONE_MANA)));
-        // A batch is checked entry by entry, then priced at its cheapest, whichever its direction.
+        let price = |trades| sale_price(&accept_of(trades), 137, SaleKind::OffChainMarketplace);
         assert_eq!(
-            price(vec![listing.clone(), bid.clone()]),
-            Some(U256::from(3 * ONE_MANA))
+            price(vec![listing.clone()]),
+            SalePrice::Priced(U256::from(7 * ONE_MANA))
         );
         assert_eq!(
-            unpriced_trades(
-                &accept_of(vec![listing, bid]),
-                137,
-                SaleKind::OffChainMarketplace
-            ),
-            None
+            price(vec![bid.clone()]),
+            SalePrice::Priced(U256::from(3 * ONE_MANA))
+        );
+        // A batch is checked entry by entry, then priced at its cheapest, whichever its direction.
+        assert_eq!(
+            price(vec![listing, bid]),
+            SalePrice::Priced(U256::from(3 * ONE_MANA))
         );
     }
 
@@ -1584,28 +1572,35 @@ mod tests {
         ] {
             let alone = accept_of(vec![trade.clone()]);
             assert!(
-                unpriced_trades(&alone, 137, SaleKind::OffChainMarketplace).is_some(),
+                unpriceable(sale_price(&alone, 137, SaleKind::OffChainMarketplace)),
                 "{what}"
-            );
-            assert_eq!(
-                get_sale_price(&alone, 137, SaleKind::OffChainMarketplace),
-                Some(U256::ZERO),
-                "{what}: priced at zero behind the refusal"
             );
             let batch = accept_of(vec![mana_bid(POLYGON_MANA, two, 3, U256::ONE), trade]);
             assert!(
-                unpriced_trades(&batch, 137, SaleKind::OffChainMarketplace).is_some(),
+                unpriceable(sale_price(&batch, 137, SaleKind::OffChainMarketplace)),
                 "{what} in a batch"
             );
         }
-        assert!(unpriced_trades(&accept_of(vec![]), 137, SaleKind::OffChainMarketplace).is_some());
+        assert!(unpriceable(sale_price(
+            &accept_of(vec![]),
+            137,
+            SaleKind::OffChainMarketplace
+        )));
         // A bid pays with its own chain's MANA: Polygon's is not chain 1's, so it is refused there.
         let bid = accept_of(vec![mana_bid(POLYGON_MANA, two, 3, U256::ONE)]);
-        assert!(unpriced_trades(&bid, 1, SaleKind::OffChainMarketplace).is_some());
+        assert!(unpriceable(sale_price(
+            &bid,
+            1,
+            SaleKind::OffChainMarketplace
+        )));
         // An accept whose trades do not decode.
         let garbage =
             wrap_combined([offchain::acceptCall::SELECTOR.to_vec(), vec![0xff; 40]].concat());
-        assert!(unpriced_trades(&garbage, 137, SaleKind::OffChainMarketplace).is_some());
+        assert!(unpriceable(sale_price(
+            &garbage,
+            137,
+            SaleKind::OffChainMarketplace
+        )));
     }
 
     #[test]
@@ -1622,12 +1617,8 @@ mod tests {
                 ] {
                     let data = accept_of(vec![listing(vec![token(sent)], vec![paid])]);
                     assert_eq!(
-                        unpriced_trades(&data, chain, SaleKind::OffChainMarketplace),
-                        None
-                    );
-                    assert_eq!(
-                        get_sale_price(&data, chain, SaleKind::OffChainMarketplace),
-                        Some(thousand)
+                        sale_price(&data, chain, SaleKind::OffChainMarketplace),
+                        SalePrice::Priced(thousand)
                     );
                 }
             }
@@ -1706,12 +1697,7 @@ mod tests {
                 ),
             ] {
                 assert!(
-                    unpriced_trades(&data, 137, SaleKind::OffChainMarketplace).is_some(),
-                    "{what}, {how}"
-                );
-                assert_eq!(
-                    get_sale_price(&data, 137, SaleKind::OffChainMarketplace),
-                    Some(U256::ZERO),
+                    unpriceable(sale_price(&data, 137, SaleKind::OffChainMarketplace)),
                     "{what}, {how}"
                 );
             }
@@ -1735,30 +1721,23 @@ mod tests {
         let bid = mana_bid(POLYGON_MANA, U256::from(2 * ONE_MANA), 4, U256::from(3u64));
         let data = with_coupon(vec![bid.clone()]);
         assert_eq!(
-            unpriced_trades(&data, 137, SaleKind::OffChainMarketplace),
-            Some("a coupon on a bid")
-        );
-        assert_eq!(
-            get_sale_price(&data, 137, SaleKind::OffChainMarketplace),
-            Some(U256::ZERO)
+            sale_price(&data, 137, SaleKind::OffChainMarketplace),
+            SalePrice::Unpriceable("a coupon on a bid")
         );
         let listing = trade(&[1000]);
         assert_eq!(
-            unpriced_trades(
+            sale_price(
                 &with_coupon(vec![listing.clone()]),
                 137,
                 SaleKind::OffChainMarketplace
             ),
-            None
+            SalePrice::Priced(U256::from(999u64))
         );
-        assert!(
-            unpriced_trades(
-                &with_coupon(vec![listing, bid]),
-                137,
-                SaleKind::OffChainMarketplace
-            )
-            .is_some()
-        );
+        assert!(unpriceable(sale_price(
+            &with_coupon(vec![listing, bid]),
+            137,
+            SaleKind::OffChainMarketplace
+        )));
     }
 
     #[test]
@@ -1770,7 +1749,11 @@ mod tests {
             SaleKind::MarketplaceV2,
             SaleKind::BidV2,
         ] {
-            assert_eq!(unpriced_trades(&bad, 137, kind), None, "{kind:?}");
+            assert_eq!(
+                sale_price(&bad, 137, kind),
+                SalePrice::Priced(U256::ZERO),
+                "{kind:?}"
+            );
         }
         let cancel_signature = function_selector(OFF_CHAIN_MARKETPLACE_SURFACE[7]);
         let trades = offchain::acceptCall {
@@ -1779,12 +1762,12 @@ mod tests {
         .abi_encode();
         let cancel_call = wrap_combined([cancel_signature.to_vec(), trades[4..].to_vec()].concat());
         assert_eq!(
-            unpriced_trades(&cancel_call, 137, SaleKind::OffChainMarketplace),
-            None
+            sale_price(&cancel_call, 137, SaleKind::OffChainMarketplace),
+            SalePrice::NotASale
         );
         assert_eq!(
-            unpriced_trades(&order(5), 137, SaleKind::OffChainMarketplace),
-            None
+            sale_price(&order(5), 137, SaleKind::OffChainMarketplace),
+            SalePrice::Priced(U256::ZERO)
         );
     }
 
@@ -1799,14 +1782,14 @@ mod tests {
                 .abi_encode(),
             )
         };
-        let price = |data: Vec<u8>| get_sale_price(&data, 137, SaleKind::OffChainMarketplace);
+        let price = |data: Vec<u8>| sale_price(&data, 137, SaleKind::OffChainMarketplace);
         // A 70% rate on 1000 settles 300.
         assert_eq!(
             price(with_coupon(
                 vec![trade(&[1000])],
                 vec![coupon(MAINNET_COUPON, 1, 700_000)]
             )),
-            Some(U256::from(300u64))
+            SalePrice::Priced(U256::from(300u64))
         );
         // The rate truncates the product before subtracting: 999 - floor(999*333333/1e6) = 999 - 332 = 667,
         // where scaling by the remaining share would give floor(999*666667/1e6) = 666.
@@ -1815,35 +1798,35 @@ mod tests {
                 vec![trade(&[999])],
                 vec![coupon(MAINNET_COUPON, 1, 333_333)]
             )),
-            Some(U256::from(667u64))
+            SalePrice::Priced(U256::from(667u64))
         );
         assert_eq!(
             price(with_coupon(
                 vec![trade(&[1000])],
                 vec![coupon(MAINNET_COUPON, 2, 250)]
             )),
-            Some(U256::from(750u64))
+            SalePrice::Priced(U256::from(750u64))
         );
         assert_eq!(
             price(with_coupon(
                 vec![trade(&[100])],
                 vec![coupon(MAINNET_COUPON, 2, 101)]
             )),
-            Some(U256::ZERO)
+            SalePrice::Priced(U256::ZERO)
         );
         assert_eq!(
             price(with_coupon(
                 vec![trade(&[100])],
                 vec![coupon(MAINNET_COUPON, 3, 1)]
             )),
-            Some(U256::ZERO)
+            SalePrice::Priced(U256::ZERO)
         );
         assert_eq!(
             price(with_coupon(
                 vec![trade(&[100]), trade(&[100])],
                 vec![coupon(MAINNET_COUPON, 2, 1)]
             )),
-            Some(U256::ZERO)
+            SalePrice::Priced(U256::ZERO)
         );
         assert_eq!(
             price(with_coupon(
@@ -1854,7 +1837,7 @@ mod tests {
                     coupon(Address::ZERO, 9, 9)
                 ]
             )),
-            Some(U256::from(400u64))
+            SalePrice::Priced(U256::from(400u64))
         );
         let unmodelled = Address::repeat_byte(0x44);
         assert_eq!(
@@ -1862,7 +1845,7 @@ mod tests {
                 vec![trade(&[1000])],
                 vec![coupon(unmodelled, 1, 0)]
             )),
-            Some(U256::ZERO)
+            SalePrice::Priced(U256::ZERO)
         );
         let amoy_second = address!("0x54df9990a3fd9443b9e84f9f5944904704756074");
         let amoy = with_coupon(
@@ -1870,18 +1853,14 @@ mod tests {
             vec![coupon(amoy_second, 1, 500_000)],
         );
         assert_eq!(
-            get_sale_price(&amoy, 80002, SaleKind::OffChainMarketplace),
-            Some(U256::from(500u64))
+            sale_price(&amoy, 80002, SaleKind::OffChainMarketplace),
+            SalePrice::Priced(U256::from(500u64))
         );
         let amoy_coupon_on_polygon =
             with_coupon(vec![trade(&[1000])], vec![coupon(amoy_second, 1, 500_000)]);
         assert_eq!(
-            unpriced_trades(&amoy_coupon_on_polygon, 137, SaleKind::OffChainMarketplace),
-            None
-        );
-        assert_eq!(
-            get_sale_price(&amoy_coupon_on_polygon, 137, SaleKind::OffChainMarketplace),
-            Some(U256::ZERO),
+            sale_price(&amoy_coupon_on_polygon, 137, SaleKind::OffChainMarketplace),
+            SalePrice::Priced(U256::ZERO),
             "modelled per chain"
         );
     }

@@ -103,7 +103,7 @@ describe.skipIf(!FORK)("a relayed transfer on the deployed collections, on a for
     expect(tokens).toHaveLength(COLLECTIONS);
     for (const [index, { contract, tokenId }] of tokens.entries()) {
       const to = index % 2 === 0 ? somebody() : holder;
-      expect(await readRecipient({ chainId: 137, contractAddress: contract, tokenId: tokenId.toString(), from: account, to })).toEqual({ contract: to === holder, refuses: false });
+      expect(await readRecipient({ chainId: 137, contractAddress: contract, tokenId: tokenId.toString(), from: account, to })).toEqual({ contract: to === holder, refuses: false, onOtherChain: false });
       const before = await test.snapshot();
       await transfer(contract, tokenId, to);
       expect(await ownerOf(contract, tokenId), contract).toBe(to);
@@ -118,7 +118,7 @@ describe.skipIf(!FORK)("a relayed transfer on the deployed collections, on a for
     signed.mockClear();
     for (const { contract, tokenId } of tokens) {
       for (const to of [MANA, contract]) {
-        expect(await readRecipient({ chainId: 137, contractAddress: contract, tokenId: tokenId.toString(), from: account, to })).toEqual({ contract: true, refuses: true });
+        expect(await readRecipient({ chainId: 137, contractAddress: contract, tokenId: tokenId.toString(), from: account, to })).toEqual({ contract: true, refuses: true, onOtherChain: false });
         await expect(transfer(contract, tokenId, to)).rejects.toBeInstanceOf(RecipientRefusesError);
       }
       expect(await ownerOf(contract, tokenId)).toBe(account);

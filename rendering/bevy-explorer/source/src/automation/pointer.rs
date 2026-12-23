@@ -9,9 +9,9 @@
 //! "entries": [HoverEntryReport], "events": [{"event", "button", "tick"}], "diagnosis": string |
 //! null}`
 //!
-//! A diagnosis (the entity is blocked, gone, the HUD holds the input, the press got no `PetDown`,
-//! a stage timed out) still answers with that JSON; a refusal (a press is already held, a gamepad
-//! binding, nothing to release) fails the command.
+//! A diagnosis (the entity is blocked or gone, the HUD holds the input, the press got no
+//! `PetDown`, a stage timed out) still answers with that JSON; a refusal (a press is already held,
+//! a gamepad binding, nothing to release) fails the command.
 
 use std::collections::HashSet;
 

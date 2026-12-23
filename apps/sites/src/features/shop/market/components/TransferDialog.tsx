@@ -13,7 +13,7 @@ import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
+import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { marketplaceSession, relayedTransfer } from "@shop/market/access-rule";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -35,7 +35,7 @@ import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { MetaTransactionError } from "../lib/metaTx";
 import { declined, isTxPending, isTxReverted, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
-import { readRecipient } from "../purchase/recipient";
+import { otherChain, readRecipient } from "../purchase/recipient";
 import { RecipientRefusesError, transferItem, transferProblem, type TransferProblem } from "../purchase/transfer";
 import { useShopProvider } from "./kit";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
@@ -44,7 +44,7 @@ import styles from "./tokenDialog.module.css";
 
 const PROBLEM_TEXT: Record<TransferProblem, string> = {
   invalidAddress: "That's not a valid address.",
-  zeroAddress: "That address can't receive items.",
+  lost: "That address can't receive items.",
   sameAddress: "That's your own address. Enter a different one.",
   mistyped: "Check this address: one of its characters looks mistyped.",
 };
@@ -58,7 +58,7 @@ type Phase =
   | { kind: "pays" }
   | { kind: "pending"; txHash: string }
   /** The wallet or the relay was asked and its answer was lost. */
-  | { kind: "unknown" }
+  | { kind: "unknown"; wait?: string }
   | { kind: "error"; message: ReactNode }
   | { kind: "done"; txHash: string };
 
@@ -75,7 +75,7 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
       ),
     };
   if (txHash) return { kind: "pending", txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
   if (error instanceof WalletAccountChangedError)
     return {
       kind: "error",
@@ -95,6 +95,8 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
       ),
     };
   // The relay's own refusal, before any reading of its words: the owner did sign.
+  const throttle = relayThrottleText(error);
+  if (throttle) return { kind: "error", message: throttle };
   if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
   if (error instanceof MetaTransactionError) return { kind: "error", message: relayLimitText(error) ?? "A transfer with no network fee isn't available right now. Nothing was sent." };
   if (declined(error)) return { kind: "error", message: "You cancelled the request in your wallet. Nothing was sent." };
@@ -275,6 +277,14 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
                 <DialogWarning testId="shop-transfer-contract" alert>
                   This address is a smart contract. Only send it if you know who controls it.
                 </DialogWarning>
+              ) : at.data?.onOtherChain ? (
+                <DialogWarning testId="shop-transfer-other-chain" alert>
+                  This address is a contract on {chainLabel(otherChain(token.chainId))}, but not on {network}. What you send to it on {network} can be lost.
+                </DialogWarning>
+              ) : at.data?.onOtherChain === null ? (
+                <DialogWarning testId="shop-transfer-other-chain-unread">
+                  We couldn&apos;t check whether this address is a contract on {chainLabel(otherChain(token.chainId))}. If it is, what you send to it on {network} can be lost.
+                </DialogWarning>
               ) : null}
               <DialogWarning testId="shop-transfer-warning">
                 A transfer can&apos;t be undone, so check every character of the address. {fee} It can take a few minutes to show up in their items.
@@ -330,6 +340,7 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
 
       {phase.kind === "unknown" ? (
         <PendingBody
+          wait={phase.wait}
           testId="shop-transfer-unknown"
           text={
             <>

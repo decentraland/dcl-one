@@ -103,7 +103,8 @@ async function allowanceSince(chainId: ChainId, owner: string, spender: string, 
 
 /**
  * Whether an earlier approval has ended, read within `ms` each: its receipt, else the nonce it was relayed or sent with. A
- * block that its receipt or its sender's nonce names becomes the floor of the next allowance read.
+ * block that its receipt or its sender's nonce names becomes the floor of the next allowance read: for a relayed one, the
+ * node's newest block, as of which its meta-transaction nonce reads used.
  */
 async function approvalEnded(chainId: ChainId, owner: string, key: string, record: Unconfirmed, ms: number): Promise<boolean> {
   try {
@@ -121,7 +122,13 @@ async function approvalEnded(chainId: ChainId, owner: string, key: string, recor
       raiseFloor(key, by);
       return by !== null;
     }
-    return (await bounded(readNonce(manaToken(chainId), owner), ms)) > record.nonce;
+    // Relayed: its meta-transaction nonce, read as of the newest block, says whether it or the one that took its place ran
+    // by then.
+    const head = await bounded(rpc<string>(chainId, "eth_blockNumber", []), ms);
+    if (typeof head !== "string" || !/^0x[0-9a-f]+$/i.test(head)) return false;
+    const used = (await bounded(readNonce(manaToken(chainId), owner, BigInt(head)), ms)) > record.nonce;
+    if (used) raiseFloor(key, BigInt(head));
+    return used;
   } catch {
     return false;
   }

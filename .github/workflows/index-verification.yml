@@ -39,6 +39,7 @@ jobs:
           python3 tooling/index-proof/extract.py
           RUSTFLAGS=--edition=2024 kani tooling/index-proof/Arithmetic.rs
           RUSTFLAGS=--edition=2024 kani .agent-work/index-proof/Bounds.rs
+          RUSTFLAGS=--edition=2024 kani .agent-work/index-proof/Runtime.rs
       - name: Install pinned Anneal
         run: |
           cargo install --locked cargo-anneal --version 0.2.0-alpha.19
@@ -91,7 +92,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-venv postgresql-client elan protobuf-compiler libclang-dev libasound2-dev libudev-dev
           python3 -m venv "$RUNNER_TEMP/index-env"
-          "$RUNNER_TEMP/index-env/bin/pip" install --require-hashes --only-binary=:all: -r tooling/index-proof/requirements.txt
+          "$RUNNER_TEMP/index-env/bin/pip" install --require-hashes --only-binary=:all: -r tooling/index-proof/requirements.txt -r tooling/index-proof/rpc-requirements.txt
           archive="$RUNNER_TEMP/lean.tar.zst"
           curl -fsSL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst -o "$archive"
           echo "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb  $archive" | sha256sum -c -
@@ -101,8 +102,14 @@ jobs:
       - name: Verify replay, publication and recovery
         run: |
           python3 tooling/index-proof/verify.py --models
+          "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/rpc_replay.py
           "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/sql_bridge.py
+          "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/write_bridge.py
+          "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/transactions.py
+          "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/cursor_bridge.py
+          "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/cursor_transactions.py
           python3 tooling/index-proof/verify.py --tlc "$RUNNER_TEMP/tla2tools.jar" --large
+          "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/pages.py
           python3 tooling/index-proof/mutations.py
       - name: Exercise production readers, writers and PostgreSQL triggers
         working-directory: services/catalyst
@@ -110,7 +117,14 @@ jobs:
         run: |
           cargo test --locked -p catalyst-chain-index --lib -- --test-threads 3
           cargo test --locked -p catalyst-land-authz --lib -- --test-threads 3
-          for suite in chain_walk::tests index_tests nft_index::tests committee_index::tests sale_fold::settlements::tests; do
+          for suite in dispatch::tests::leased_group_ cancelling_an_acquisition cancelling_release_before; do
+            log="$RUNNER_TEMP/lease-tests.log"
+            cargo test --locked -p catalyst-jobs --features catalyst-db/test-support --lib -- "$suite" | tee "$log"
+            grep -Eq '^test result: ok[.] [1-9][0-9]* passed' "$log" || { echo "::error::No passing tests in $suite"; exit 1; }
+          done
+          cargo test --locked -p catalyst-config --lib -- shop::tests::data_plane_defaults_are_the_old_binaries_values_and_writes_are_off | tee "$RUNNER_TEMP/config-tests.log"
+          grep -Eq '^test result: ok[.] [1-9][0-9]* passed' "$RUNNER_TEMP/config-tests.log" || { echo "::error::No config tests ran"; exit 1; }
+          for suite in event_index::tests chain_jobs chain_walk::tests index_tests collections_index::tests nft_index::tests committee_index::tests sale_fold::settlements::tests; do
             log="$RUNNER_TEMP/shop-tests.log"
             cargo test --locked -p catalyst-shop --lib -- --test-threads 3 "market::${suite}::" | tee "$log"
             grep -Eq '^test result: ok[.] [1-9][0-9]* passed' "$log" || { echo "::error::No passing tests in $suite"; exit 1; }

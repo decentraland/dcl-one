@@ -735,6 +735,32 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   or 403 as forbidden access. The player is not moved out of a scene that refused them, as
   there. Other players' scene bans and
   the admins come from the room's metadata and count only while the room is connected, as there.
+- **A scene's stand-ins switch as a whole.** The far mesh combines the scene's models and
+  has no per-object correspondence. Both levels use the far mesh's height, so load order
+  cannot move the switch. The nearest occupied parcel keeps either end of a long scene
+  detailed on approach. The camera's field of view affects the selection, so zooming in
+  can reveal finer detail within the [streaming bands](../../../../docs/adr/2026-11-09-explorer-scene-streaming.md).
+  At the normal field of view and default bias of 1, the nominal switch lies between
+  half a parcel beyond the live ring and the near start ring.
+  A new pair selects at the nominal distance. After that the target holds on each
+  side by the larger of 5% of the current switch distance and the camera's horizontal
+  distance from its focus. A turn about a fixed focus can change the distance to the
+  nearest parcel by at most the diameter of that orbit. Measuring the final pose
+  includes pitch, shoulder offset and collision response. A pitched drone can reach
+  12.37 m horizontally even with a nominal 12 m arm. The orbit contribution stops
+  one metre short of the switch so the inner edge stays positive on short rings.
+  Without a player focus only the percentage applies.
+  Adjust the minimum per side in **Scene stand-ins** or with
+  `/scene_lod_state --hysteresis 5` for the session (0 to 99, zero disables both).
+  `LodHysteresis` holds the effective fraction separately from the renderer list.
+  A change invalidates the cached travel distance and keeps the intended target,
+  even mid-fade. Stopping inside the band lets the timed transition finish.
+  Groups without this component switch at their nominal thresholds.
+  Imposter baking keeps the original live scene as its source. The baker moves that
+  scene and its camera 2,000 m below the world. Stand-ins remain at world height on
+  separate roots, so even a fade or a cull cannot choose the bake's detail. They have
+  no SDK pointer events, editor entity IDs or avatar attachments. Revisit the bake
+  source, highlight mask and attachment tags before grouping live SDK entities.
 - **Scene message trust is enforced in the engine.** Room metadata rejects banned senders
   across the string bus, binary bus and topics. New rooms without metadata grant ordinary peer
   permissions. Preview and local scene development trust peers, as Unity Explorer does for
@@ -955,6 +981,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   runs its ground and wall checks on continuous `RS_AVATAR` rays, and for it a slower frame is
   better than a late answer. A share of the target frame, not a fixed time, keeps the cap the same
   part of the main thread at any frame rate. See [Interaction](interaction.md#scene-raycasts).
+- **The cursor ray has no length limit.** unity-explorer ends its camera ray at 100 m, so the cursor
+  hovers and presses nothing farther there. Here, in the scene the player stands in, only an entry's
+  own distances decide its reach: one that sets `maxDistance: 200` or `maxCameraDistance: 150` works
+  that far, as the protocol says, for example under a scene camera set well back from a large scene.
+  A limit would make such an entry stop working with no "too far" hint. It would also save only
+  microseconds a ray, since the ray is cast only into the scenes within 16 m of the player. Point-at
+  needs none either: its marker hides past 100 m from the camera and its no-hit fallback is 200 m,
+  and a limit would send a point at something 120 m away to the wrong spot for other players.
+  Proximity entries follow the same rule: unity-explorer looks no farther than 3 m from the player,
+  while here 3 m is only the default for an entry that sets no `maxDistance` (#325, #5356). See
+  [Interaction](interaction.md#distances).
 
 - **The player camera turns at this engine's look speed, through unity-explorer's easing.** Each
   zoom level eases its yaw and pitch as unity-explorer's axes do: the acceleration and
@@ -1134,14 +1171,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   selection are notices of their own, which unity-explorer has none of: with another notice on
   their row they stack under it.
 - **The third-person and drone cameras collide with scene geometry.** Each is pulled in front of
-  the scene colliders on both `CL_PHYSICS` and `CL_POINTER` and of the terrain, with unity-explorer's
-  camera radius, distances and easing times. The layer rule is unity-explorer's, kept so a scene
-  behaves the same in both clients: a physics-only collider, often an invisible wall, lets the
-  camera through, where the avatar and the photo camera stop at any `CL_PHYSICS` collider. A
-  collider stops the camera only inside the space its scene is drawn in. The shoulder offset
-  moves the pivot before the collision and eases (0.2 s in, 0.5 s out, never past the centre),
-  where unity-explorer shifts the camera after the collision and shortens the shift at once,
-  which jumped the camera sideways as a wall came in range and most of all in corners.
+  the scene colliders on both `CL_PHYSICS` and `CL_POINTER`, of the terrain and of the landscape's
+  trees and stones, with unity-explorer's camera radius, distances and easing times. The layer
+  rule is unity-explorer's, kept so a scene behaves the same in both clients: a physics-only
+  collider, often an invisible wall, lets the camera through, where the avatar and the photo
+  camera stop at any `CL_PHYSICS` collider. A collider stops the camera only inside the space its
+  scene is drawn in. A landscape tree's leaves stop the camera as their convex hull, which the
+  avatar passes through and which is left out while it holds the player's head. The bushes don't
+  stop the camera. The shoulder offset moves the pivot before the collision and eases (0.2 s in,
+  0.5 s out, never past the centre), where unity-explorer shifts the camera after the collision
+  and shortens the shift at once, which jumped the camera sideways as a wall came in range and
+  most of all in corners.
 - **A mesh that holds a camera obstacle does not fade; everything else between the camera and
   the player does.** While camera collisions are on, a scene mesh whose own entity holds a
   collider on both `CL_PHYSICS` and `CL_POINTER` is drawn opaque: the camera stops in front of
@@ -1189,10 +1229,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     input modifier whose flags are all off, lists nothing.
   - A row opens a stored rule, never "This visit": that answer forgets the rules of every
     level and would not end what the scene is doing.
-  - The popover lists the scene the player stands in. What a portable experience or a
-    neighbouring scene's area does to the player is reported under that scene and is not
-    shown there; `/permissions_in_force` has it.
-  - A rule changed from the row applies from the next visit to the scene.
+  - The popover lists the scene the player stands in and, under its own name, each running
+    portable experience, startup ones included: what it is doing to the player, its "This visit"
+    answers and its scene rules. The super-user scenes (the HUD's own, the scene editor's) are
+    left out. What a neighbouring scene's area does to the player is reported under that scene
+    and is not shown there; `/permissions_in_force` has it.
+  - A rule changed from the row applies from the next visit to the scene, and for a portable,
+    which the player never leaves, from the next time it starts.
 - **Smart wearable permissions are asked on use, not at equip.** unity-explorer asks once, when a
   smart wearable is equipped (or at login for one already worn), to allow the permissions its
   `requiredPermissions` declares, and refuses what it did not declare. Here a smart wearable is a
@@ -1724,9 +1767,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   in-world Shop reads, so the Shop can show a lower price than the card it was opened from.
   Creations keep the order the catalogue returns: the tab reads the first 100 of each kind, and
   reversing that page, as unity-explorer does, orders a longer list neither way. Equipped Items
-  still lists a wearable that another equipped item hides, since the equipped set carries no
-  item's hides and replaces lists, and it has no placeholder cards, since a profile arrives with
-  its items.
+  leaves out what another equipped item hides, as unity-explorer does, but by the avatar's own
+  priority of categories, so an item is hidden here when it is hidden on the avatar; unity-explorer's
+  passport goes by the order the profile lists the items in, so it can also leave out an item that
+  only a hidden one hides. A second item of a category, and an item with no model for the body shape,
+  hide nothing and stay listed, though the avatar doesn't wear them. The list has no placeholder
+  cards, since a profile arrives with its items.
 - **A profile field holding one of its list's values opens as that list.** unity-explorer shows
   every stored value as typed text and offers the list only for an empty field. Here the list
   stays a list showing the value, so a choice is changed with one pick, and only a value the list
@@ -1827,7 +1873,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   seen and is not shipped.
 - **The baked trees, bushes and stones** keep unity-explorer's layouts (Genesis City's and the
   Worlds'), prototypes, scale ranges, footprints, first level of detail, the trees' and bushes'
-  collider shapes, material values and occupancy rule, and differ in these ways.
+  collider shapes, material values and occupancy rule, and differ in these ways. A tree's leaves
+  have a collider besides, which only the camera meets (see the third-person camera above).
   - An instance is listed while it stands within the Landscape Distance of the player
     (horizontally, checked again when the player changes parcel) and no further than its kind
     can draw: with the impostors on, a bush out to about 480 m, a stone to about 415 m and a
@@ -2454,6 +2501,21 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `ParticipantRemoved`, which unity-explorer also reads as another device, stays a retryable drop
   here: Pulse's `DuplicateSession` is what tells this client. The dialog is drawn as
   unity-explorer's error popup with its connection-lost icon.
+- **A freed scene slot goes to the remote player that has waited longest.** A crdt context has
+  224 scene entity ids for remote players (32 to 255). A player arriving while all are taken is
+  drawn, heard and picked like any other, and scenes get no slot-keyed data for it: no player
+  entity, identity, avatar data, transform, emote, collider or pointer event. When a slot frees,
+  the player without one that arrived first takes it in that frame, under the id's next
+  generation. unity-explorer hands it to the first such player in its ECS query order, which no
+  player can predict; arrival order is deterministic and testable, and nearest-first would move
+  slots every time someone walks. What scenes reach by address still names such a player: the
+  legacy player lists (`getConnectedPlayers`, `getPlayersInScene` and the player connected,
+  disconnected, entered and left events), which unity-explorer also answers from who is
+  connected rather than from scene slots; `onPlayerClicked`, which unity-explorer does not
+  support; and `AvatarAttach` by address. At most 1,000 players per context wait for a slot
+  (`MAX_PLAYERS_WITHOUT_SCENE_SLOT`): a room server can report any number of addresses, and
+  per-frame avatar work walks every player. A player past that is not created until one of them
+  leaves and it is heard from again.
 - **An untrusted start-up realm stops on the launch gate, not on a dialog of its own.** The rule
   follows unity-explorer's: loopback on any scheme; over https the named `decentraland.org` hosts,
   any host under `decentraland.zone` and a custom base domain; the catalyst server list. Kept
@@ -2531,6 +2593,29 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
 ## Deliberate choices that look like mistakes
 
+- **Mesh detail and zoom.** Renderer groups and landscape trees share the screen-height calculation
+  and keep the finer level at equality. Both default to the player camera's reference field of
+  view so zoom leaves switch distances alone. A group can follow live zoom by setting
+  `reference_fov` to `None`. A single selection serves all passes because the renderer carries
+  one fade value. A texture camera affects it only if the owner selects that camera explicitly.
+  Bevy's `VisibilityRange` culls each entity on the CPU using its transformed bounding box
+  centre or its translation. The GPU computes the dither level from each mesh's world-space
+  origin. Hundreds of placements would therefore fade at different distances while their
+  single merged replacement fades as a whole. One weight per group lets every placement
+  fade in step with the merged mesh. A timed fade finishes even if the camera stops inside
+  the distance band.
+  The group bias starts at the landscape bias of 1. The session control changes groups only.
+  Changing the landscape bias would also require rebuilding spawn bounds and visibility ranges.
+- **Dither during mesh changes.** Colour, depth and shadows compare both draws against the same
+  64 × 64 blue-noise tile. It spreads surviving pixels out and has 16 copies of each rank, so
+  a half fade keeps exactly 2,048 fine pixels per tile. The camera fade's coordinate hash offers
+  no such count. Binding 104 holds 4 KiB of ranks and 16 KiB for 4,096 simultaneous fades.
+  Each group keeps a stable slot so a weight change needs one buffer update across all draws
+  and leaves mesh extraction alone. Extra fades carry their threshold directly in the mesh tag,
+  including a distinct code for equality. WebGL2 lacks storage buffers and uses the camera
+  hash with an inline threshold. Neither path needs another sampled texture.
+  The [GPU test capture](lod-crossfade.gif) shows the change from the original vase and
+  lantern meshes to their lower-detail versions.
 - **Blended emote props cast no shadow.** Shadow maps have no partial coverage, so translucent
   flames would cast a solid shadow. Blended scene models and wearables can still cast shadows.
 - **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested
@@ -2721,8 +2806,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   client's agent surface, so people's own agents drive the deployed clients instead of rebuilding
   the plumbing. The preview-only commands stay preview-only. Same ADR.
 - **Collectible cache retention must be generic** across wearables and emotes, and an emote's
-  ownership is its membership of the avatar's animation graph. A pruning PR that special-cases
-  emotes (#1323) is parked for that reason.
+  ownership is its membership of the avatar's animation graph, together with the emotes the
+  avatar is playing or has requested and, for the player, the equipped set, so a preloaded emote
+  stays until its first press. A pruning PR that special-cases emotes (#1323) is parked for that
+  reason.
 - **Definitive failures on hash-keyed content reads are remembered for the session.** Outside
   preview, a definitive failure (404 and similar) is remembered for that URL when read by hash.
   A catalyst only activates an entity once it holds all of its files, so the answer is final.
@@ -2835,6 +2922,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   controls are in the minimap's footer, as unity-explorer's.
   The end-to-end suite reads these buttons by name
   (`apps/bevy-explorer/e2e/specs/navbar.test.ts`).
+- **The rail is not gated by feature flags or wallet allow-lists.** unity-explorer hides
+  Friends, Nearby Voice, Camera, Discover's Events and Places rows and System's Report Bug row
+  behind remote feature flags, and Discover's Communities row behind a flag whose payload can
+  also carry a wallet allow-list (an empty list admits every signed-in wallet). This HUD reads
+  no flag or allow-list for the rail and shows those entries without such conditions.
+  Not needed: a flag would only add a way to hide a working control, and nothing here calls for
+  one. An entry is still hidden when it does nothing in this build
+  (see "A control without a function is hidden, not shown disabled"), and a feature's backend
+  keeps its own eligibility rules whatever the rail shows.
 - **A guest signs out as unity-explorer's does.** Sign Out ends a guest's session and keeps the
   guest, and so does an account signing in. The next start does not sign the guest in on its own,
   and Play as guest brings the same guest back: on the web its kept sign-in, or its kept wallet

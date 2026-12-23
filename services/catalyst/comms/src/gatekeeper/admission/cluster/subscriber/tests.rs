@@ -14,6 +14,8 @@ use super::*;
 use crate::gatekeeper::bus::{DisabledBus, InProcessBus, PublishOutcome, RequestError};
 use crate::test_logs::LogBuffer;
 
+mod superseded;
+
 const WALLET: &str = "0x1111111111111111111111111111111111111111";
 const SESSION_A: &str = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SESSION_B: &str = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -73,6 +75,10 @@ struct FakeGateway {
     mint_pause: Mutex<Option<Arc<Notify>>>,
     mint_entered: Notify,
     fences: Mutex<Vec<TokenFence>>,
+    /// The connector's lease check refuses every new removal while set.
+    deposed: AtomicBool,
+    /// Removals go to this state's LiveKit while set.
+    livekit: Mutex<Option<crate::gatekeeper::SharedState>>,
 }
 
 impl FakeGateway {
@@ -97,6 +103,12 @@ impl FakeGateway {
 impl ClusterGateway for FakeGateway {
     fn safety_store(&self) -> Option<super::super::safety::SafetyStore> {
         self.safety.clone()
+    }
+    async fn check_removal_dispatch(&self, _: &mut sqlx::PgConnection) -> Result<(), GatewayError> {
+        if self.deposed.load(Ordering::SeqCst) {
+            return Err(GatewayError::Unknown);
+        }
+        Ok(())
     }
     async fn ensure_recovery_room(&self, _: &str) -> Result<(), GatewayError> {
         self.room_creations.fetch_add(1, Ordering::SeqCst);
@@ -162,6 +174,12 @@ impl ClusterGateway for FakeGateway {
         }
         if let Some(error) = self.remove_errors.lock().pop_front() {
             return Err(error);
+        }
+        let livekit = self.livekit.lock().clone();
+        if let Some(state) = livekit {
+            return crate::gatekeeper::admission::cluster::gateway::StateGateway::new(state)
+                .remove_participant(room, identity, revoke_tokens_minted_before)
+                .await;
         }
         match self.remove_outcomes.lock().pop_front() {
             Some(Ok(removal)) => Ok(removal),

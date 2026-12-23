@@ -11,6 +11,11 @@
 //    (`setApprovalForAll(operator, true)`): exactly the confirmed collection and the confirmed marketplace, one the chain
 //    has deployed, signed by the account. Only an exact revocation (`false`) grants nothing, so it is signed without one.
 //    The in-app wallet's own rule is narrower: it approves only the chain's current off-chain marketplace;
+//  - a meta-transaction that cancels a signed trade (`cancelSignature`) on one of a Polygon chain's off-chain
+//    marketplaces: exactly the one trade the account confirmed, read and matched before it confirmed, on the marketplace it
+//    was signed for, by the account that signed it;
+//  - a meta-transaction that accepts a signed offer (`accept`) on one of a Polygon chain's off-chain marketplaces: exactly
+//    the one offer the account confirmed, which pays it the chain's MANA for one token of its own that goes to the bidder;
 //  - a purchase (a mint, a listing bought, paid with Credits, MANA or both) or a NAME bought with Credits: what
 //    `purchaseIntent.ts` reads.
 //
@@ -20,7 +25,7 @@
 import { decodeFunctionData, encodeFunctionData, parseAbi, type Hex } from "viem";
 
 import { isPolygon, type ChainId } from "../../model/chain";
-import { collectionV2, deployedOffChainMarketplaces, ERC721_ABI, manaToken, type ContractData } from "./contracts";
+import { collectionV2, deployedOffChainMarketplaces, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
 import {
   ADDRESS,
   ASSET_TYPE,
@@ -29,10 +34,10 @@ import {
   DOMAIN_TYPES,
   emptyBytes,
   hasExactly,
-  HEX,
   isRecord,
   lower,
   mismatch,
+  readMetaTransaction,
   sameFields,
   uint,
   WORD,
@@ -41,6 +46,7 @@ import {
   type IntentAsset,
 } from "./intentParts";
 import { checkName, checkPurchase, isCreditedPublication, PURCHASE_SELECTORS, type NameIntent, type PurchaseIntent } from "./purchaseIntent";
+import type { OnChainTrade } from "./sendIntent";
 
 export { IntentMismatchError, type IntentAsset, type MismatchReason } from "./intentParts";
 export type { NameIntent, PurchaseIntent, PurchaseUnit } from "./purchaseIntent";
@@ -98,7 +104,35 @@ export type OperatorGrantIntent = {
   operator: string;
 };
 
-export type SigningIntent = ListingIntent | BidIntent | TransferIntent | OperatorGrantIntent | PurchaseIntent | NameIntent;
+export type TradeCancelIntent = {
+  kind: "tradeCancel";
+  /** The account that signed the trade, and cancels it, lowercase. */
+  account: string;
+  chainId: ChainId;
+  /** The marketplace the trade was signed for, lowercase: one of the chain's deployed off-chain marketplaces. */
+  venue: string;
+  /**
+   * The one trade cancelled, as `cancelSignature` takes it: built from the order read and matched before the account
+   * confirmed, never from what a builder asks to sign later.
+   */
+  trade: OnChainTrade;
+};
+
+export type OfferAcceptIntent = {
+  kind: "offerAccept";
+  /** The token's owner, who accepts and is paid, lowercase. */
+  account: string;
+  chainId: ChainId;
+  /** The marketplace the offer was signed for, lowercase: one of the chain's deployed off-chain marketplaces. */
+  venue: string;
+  /**
+   * The one offer accepted, as `accept` takes it (what it sends goes to `account`): built from the trade read and matched
+   * before the account confirmed, never from what a builder asks to sign later.
+   */
+  trade: OnChainTrade;
+};
+
+export type SigningIntent = ListingIntent | BidIntent | TransferIntent | OperatorGrantIntent | TradeCancelIntent | OfferAcceptIntent | PurchaseIntent | NameIntent;
 
 const TRADE_TYPES = {
   Trade: [
@@ -155,21 +189,24 @@ const LEGACY_SELECTORS: ReadonlySet<string> = new Set(["0x6f652e1a", "0xa1ba444d
 // `setApprovalForAll(address operator, bool approved)`. Any call with it is a grant but one: exactly a padded address and a
 // false word, with nothing past them, which revokes and grants nothing.
 const GRANT_SELECTOR = "0xa22cb465";
-const UINT256_LIMIT = 2n ** 256n;
 const EXACT_REVOCATION = /^0xa22cb4650{24}[0-9a-f]{40}0{64}$/;
+// The off-chain marketplaces' `cancelSignature(Trade[])`. The CouponManager's `cancelSignature(Coupon[])` is another
+// selector, and another contract: an email account never ends a discount (no meta-transaction there).
+const CANCEL_SELECTOR = "0x6f773280";
 
 /**
  * Typed data signed only against an intent. `legacy`: an older venue's order, bid or purchase, which no intent signs.
  * `purchase`: a call that buys (`purchaseIntent.ts`), by its selector, whichever contract the domain names. `grant`: a call
- * that lets an operator move every token of a collection.
+ * that lets an operator move every token of a collection. `cancel`: a call that cancels signed trades, by its selector,
+ * whichever contract the domain names.
  */
-export type BoundKind = "trade" | "transfer" | "legacy" | "purchase" | "grant";
+export type BoundKind = "trade" | "transfer" | "legacy" | "purchase" | "grant" | "cancel";
 
 /**
  * The typed data must be signed only against an intent: a `Trade`, a meta-transaction whose call moves an NFT, one that
- * places an order, a bid or a purchase on an older venue (`legacy`, which no intent matches), one that buys, or one that
- * grants an operator a collection. A creator's publication paid with a credit buys nothing and has no intent yet
- * (`isCreditedPublication`).
+ * places an order, a bid or a purchase on an older venue (`legacy`, which no intent matches), one that buys, one that
+ * grants an operator a collection, or one that cancels signed trades. A creator's publication paid with a credit buys
+ * nothing and has no intent yet (`isCreditedPublication`).
  */
 export function boundKind(typedData: unknown): BoundKind | null {
   if (!isRecord(typedData)) return null;
@@ -183,6 +220,7 @@ export function boundKind(typedData: unknown): BoundKind | null {
         if (EXACT_REVOCATION.test(call.toLowerCase())) continue;
         return "grant";
       }
+      if (selector === CANCEL_SELECTOR) return "cancel";
       if (TRANSFER_SELECTORS.has(selector)) return "transfer";
       if (LEGACY_SELECTORS.has(selector)) return "legacy";
       if (PURCHASE_SELECTORS.has(selector)) return isCreditedPublication(typedData) ? null : "purchase";
@@ -279,18 +317,13 @@ function checkTrade(intent: ListingIntent | BidIntent, typedData: Record<string,
 }
 
 function checkTransfer(intent: TransferIntent, typedData: Record<string, unknown>): void {
-  const { domain, message } = typedData;
-  if (!isRecord(domain) || !isRecord(message)) mismatch("message");
-  // The collection's meta-transaction domain carries the chain in `salt`, as every sender here builds it.
-  if (lower(domain.verifyingContract) !== intent.contract.toLowerCase() || lower(domain.salt) !== chainSalt(intent.chainId)) mismatch("contract");
-  if (lower(message.from) !== intent.account.toLowerCase()) mismatch("from");
-  const fields = ["functionData", "functionSignature"].filter((name) => name in message);
-  if (fields.length !== 1) mismatch("call");
-  const data = message[fields[0]!];
-  if (typeof data !== "string" || !HEX.test(data)) mismatch("call");
+  if (!ADDRESS.test(intent.contract)) mismatch("intent");
+  // The collection's own meta-transaction, as the transfer sender builds it: its call under `functionSignature`. The
+  // domain's type, which the sender writes out, may also be left out for the wallet to derive, as a purchase's may.
+  const { call: data } = readMetaTransaction(typedData, [collectionV2(intent.chainId, intent.contract)], () => "functionSignature", intent.chainId, intent.account, "derived");
   let decoded: ReturnType<typeof decodeFunctionData<typeof TRANSFERS>>;
   try {
-    decoded = decodeFunctionData({ abi: TRANSFERS, data: data as Hex });
+    decoded = decodeFunctionData({ abi: TRANSFERS, data });
   } catch {
     mismatch("call");
   }
@@ -300,45 +333,63 @@ function checkTransfer(intent: TransferIntent, typedData: Record<string, unknown
   if (lower(from) !== intent.account.toLowerCase() || lower(to) !== intent.to.toLowerCase() || tokenId !== intent.tokenId) mismatch("call");
 }
 
-/**
- * The call a meta-transaction on `contract` signs for `account`, once the rest of it is exactly as the Shop builds it: the
- * contract's own domain (its name, version, address and chain), the `MetaTransaction` type alone with its call under
- * `field`, and a message of nothing but the nonce, the account and that call.
- */
-function metaTransactionCall(typedData: Record<string, unknown>, contract: ContractData, field: "functionSignature" | "functionData", account: string): string {
-  const { domain, types, message } = typedData;
-  if (!hasExactly(domain, DOMAIN_FIELDS)) mismatch("domain");
-  if (domain.name !== contract.name || domain.version !== contract.version || lower(domain.verifyingContract) !== contract.address || lower(domain.salt) !== chainSalt(contract.chainId)) {
-    mismatch("domain");
-  }
-  // Declared as the Shop's senders declare it, so the signer hashes exactly this domain.
-  if (!isRecord(types) || !sameFields(types.EIP712Domain, DOMAIN_TYPES)) mismatch("types");
-  const names = Object.keys(types).filter((name) => name !== "EIP712Domain");
-  const expected = [
-    { name: "nonce", type: "uint256" },
-    { name: "from", type: "address" },
-    { name: field, type: "bytes" },
-  ];
-  if (names.length !== 1 || names[0] !== "MetaTransaction" || !sameFields(types.MetaTransaction, expected)) mismatch("types");
-  if (!hasExactly(message, ["nonce", "from", field])) mismatch("message");
-  const nonce = uint(message.nonce);
-  if (nonce === null || nonce >= UINT256_LIMIT) mismatch("message");
-  if (lower(message.from) !== account.toLowerCase()) mismatch("from");
-  const call = message[field];
-  if (typeof call !== "string" || !HEX.test(call)) mismatch("call");
-  return call.toLowerCase();
-}
-
 function checkGrant(intent: OperatorGrantIntent, typedData: Record<string, unknown>): void {
   // Granted only to one of the chain's own off-chain marketplaces, on Polygon, where the account's collections live: an
   // offer signed on an older one is accepted there, so that one is granted. (An in-app wallet grants only the current one:
   // its signer's rule.)
   const operator = intent.operator.toLowerCase();
   if (!isPolygon(intent.chainId) || !ADDRESS.test(intent.registry) || !deployedOffChainMarketplaces(intent.chainId).some((m) => m.address === operator)) mismatch("intent");
-  const call = metaTransactionCall(typedData, collectionV2(intent.chainId, intent.registry), "functionSignature", intent.account);
+  // Declared as the Shop's senders declare it, so the signer hashes exactly this domain.
+  const { call } = readMetaTransaction(typedData, [collectionV2(intent.chainId, intent.registry)], () => "functionSignature", intent.chainId, intent.account, "declared");
   // The call the confirmation names, encoded here: any other bytes (another operator, a revocation, trailing data) differ.
   const expected = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [intent.operator as Hex, true] });
   if (call !== expected.toLowerCase()) mismatch("call");
+}
+
+function checkCancel(intent: TradeCancelIntent, typedData: Record<string, unknown>): void {
+  // Only a Polygon chain's off-chain marketplaces take a cancellation as a meta-transaction; an offer stays on the one it
+  // was signed for when a newer one is deployed, so any deployed one is its venue.
+  const venue = isPolygon(intent.chainId) ? deployedOffChainMarketplaces(intent.chainId).find((m) => m.address === lower(intent.venue)) : undefined;
+  if (!venue) mismatch("venue");
+  // The marketplace cancels only its signer's trade: one confirmed for another account is no confirmation of this one.
+  if (!ADDRESS.test(intent.trade.signer) || lower(intent.trade.signer) !== intent.account.toLowerCase()) mismatch("intent");
+  // Declared as the Shop's and the creators' senders declare it, so the signer hashes exactly this domain.
+  const { call } = readMetaTransaction(typedData, [venue], () => "functionData", intent.chainId, intent.account, "declared");
+  // The one confirmed trade, encoded here: another trade, a second one, or trailing data are other bytes.
+  let expected: string;
+  try {
+    expected = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[intent.trade]] }).toLowerCase();
+  } catch {
+    mismatch("intent");
+  }
+  if (call !== expected) mismatch("call");
+}
+
+function checkOfferAccept(intent: OfferAcceptIntent, typedData: Record<string, unknown>): void {
+  const venue = isPolygon(intent.chainId) ? deployedOffChainMarketplaces(intent.chainId).find((m) => m.address === lower(intent.venue)) : undefined;
+  if (!venue) mismatch("venue");
+  const account = intent.account.toLowerCase();
+  const { signer, checks, sent, received } = intent.trade;
+  // Someone else's offer, taken once, that anyone may take and that depends on nothing else.
+  if (!ADDRESS.test(signer) || lower(signer) === account || uint(checks.uses) !== 1n) mismatch("intent");
+  if (lower(checks.allowedRoot) !== ZERO_WORD || checks.allowedProof.length !== 0 || checks.externalChecks.length !== 0) mismatch("intent");
+  // It pays the account the chain's MANA, and nothing else.
+  const [paid] = sent;
+  if (sent.length !== 1 || !paid || uint(paid.assetType) !== ASSET_TYPE.ERC20 || lower(paid.contractAddress) !== manaToken(intent.chainId).address) mismatch("sent");
+  if (!((uint(paid.value) ?? 0n) > 0n) || !emptyBytes(paid.extra) || lower(paid.beneficiary) !== account) mismatch("sent");
+  // It takes one token, with no fingerprint, for the bidder (the marketplace gives it to the signer when nobody is named).
+  const [given] = received;
+  if (received.length !== 1 || !given || uint(given.assetType) !== ASSET_TYPE.ERC721 || !ADDRESS.test(given.contractAddress) || uint(given.value) === null) mismatch("received");
+  if (!emptyBytes(given.extra) || (lower(given.beneficiary) !== lower(signer) && lower(given.beneficiary) !== ZERO_ADDRESS)) mismatch("received");
+  const { call } = readMetaTransaction(typedData, [venue], () => "functionData", intent.chainId, intent.account, "declared");
+  // The one confirmed offer, encoded here: another one, a second one, a coupon or trailing data are other bytes.
+  let expected: string;
+  try {
+    expected = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[intent.trade]] }).toLowerCase();
+  } catch {
+    mismatch("intent");
+  }
+  if (call !== expected) mismatch("call");
 }
 
 /**
@@ -364,6 +415,15 @@ export function checkSigningIntent(intent: SigningIntent, typedData: unknown, sp
     case "operatorGrant":
       if (kind !== "grant") mismatch("kind");
       checkGrant(intent, typedData);
+      return [];
+    case "tradeCancel":
+      if (kind !== "cancel") mismatch("kind");
+      checkCancel(intent, typedData);
+      return [];
+    case "offerAccept":
+      // An `accept` is a purchase by its selector, whichever side of the trade the account is on.
+      if (kind !== "purchase") mismatch("kind");
+      checkOfferAccept(intent, typedData);
       return [];
     default:
       if (kind !== "trade") mismatch("kind");

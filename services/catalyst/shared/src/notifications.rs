@@ -19,6 +19,8 @@ use crate::now_utc;
 pub mod wake {
     // Preserve wire spellings across mixed-version rollouts.
     pub const DEPLOYMENT: &str = "new_deployment";
+    pub const SCENE: &str = "scene_deployment";
+    pub const MAP_INPUTS: &str = "explorer-map-inputs";
     pub const PROFILE: &str = "profile_deployment";
     pub const MODERATION: &str = "moderation_hook";
     /// A static hint only. No approval payload or request ID crosses the channel.
