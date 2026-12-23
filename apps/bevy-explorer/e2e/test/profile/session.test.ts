@@ -113,13 +113,13 @@ describe('when a session is open', () => {
 
     it('should say how to check what is saved, on the build it was done on', async () => {
       const file = path.join(out, 'a.ts')
-      assert.match((await ask({ ask: 'save', file })).text, /see that it passes with\n {2}pnpm run perf check \S+a\.ts$/)
+      assert.match((await ask({ ask: 'save', file })).text, /see that it passes with\n {2}pnpm run perf check \S+a\.ts"?$/)
       session.close()
       await run
       engine = new FakeEngine()
       open({ app: '/builds/my web' })
       await ask({ ask: 'do', code: '1' })
-      assert.match((await ask({ ask: 'save', file: path.join(out, 'b.ts') })).text, /b\.ts --app "\/builds\/my web"$/)
+      assert.match((await ask({ ask: 'save', file: path.join(out, 'b.ts') })).text, /b\.ts"? --app "\/builds\/my web"$/)
     })
   })
 

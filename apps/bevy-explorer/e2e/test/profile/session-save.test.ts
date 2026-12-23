@@ -99,7 +99,7 @@ describe('when a saved scenario is run', () => {
     engine.replies.chat = 'sent'
     // to a deeper folder, as /tmp is a link to /private/tmp on macOS
     await mkdir(path.join(dir, 'a', 'b'), { recursive: true })
-    await symlink(path.join(dir, 'a', 'b'), path.join(dir, 'link'))
+    await symlink(path.join(dir, 'a', 'b'), path.join(dir, 'link'), 'junction')
     file = path.join(dir, 'link', 'cases', 'saved.ts')
     const steps: Step[] = [
       { kind: 'go', place: '0,-1', first: true },
