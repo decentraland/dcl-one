@@ -33,6 +33,7 @@ struct RecordingGateway {
     occupant: Mutex<Option<IslandOccupant>>,
     mint_pause: Mutex<Option<Arc<Notify>>>,
     mint_entered: Notify,
+    failing_mints: std::sync::atomic::AtomicUsize,
     multiple_wallets: bool,
 }
 
@@ -78,6 +79,11 @@ impl ClusterGateway for RecordingGateway {
         let pause = self.mint_pause.lock().unwrap().clone();
         if let Some(pause) = pause {
             pause.notified().await;
+        }
+        let failing = &self.failing_mints;
+        if failing.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            failing.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return Err(GatewayError::Unknown);
         }
         Ok(format!("livekit:wss://example.invalid/{room}"))
     }
@@ -949,20 +955,25 @@ impl RetirementHarness {
         );
         self.source.lookup(wallet, session).unwrap()
     }
+    fn change(
+        snapshot: &PeerClusterSnapshot,
+    ) -> catalyst::comms::protocol::pulse::decentraland::pulse::PeerClusterChange {
+        catalyst::comms::protocol::pulse::decentraland::pulse::PeerClusterChange {
+            session: snapshot.session.clone(),
+            source_incarnation: snapshot.source_incarnation.clone(),
+            assignment_version: snapshot.assignment_version,
+            cluster_id: snapshot.cluster_id.clone(),
+            realm: snapshot.realm.clone(),
+            token_not_before: snapshot.token_not_before,
+            ..Default::default()
+        }
+    }
     async fn hint(&self, snapshot: &PeerClusterSnapshot) {
         use catalyst::comms::gatekeeper::bus::NatsBus;
         use catalyst::comms::protocol::bus::cluster::ClusterChange;
         let change = ClusterChange {
             wallet: snapshot.wallet.clone(),
-            change: catalyst::comms::protocol::pulse::decentraland::pulse::PeerClusterChange {
-                session: snapshot.session.clone(),
-                source_incarnation: snapshot.source_incarnation.clone(),
-                assignment_version: snapshot.assignment_version,
-                cluster_id: snapshot.cluster_id.clone(),
-                realm: snapshot.realm.clone(),
-                token_not_before: snapshot.token_not_before,
-                ..Default::default()
-            },
+            change: Self::change(snapshot),
         };
         self.bus.publish(&change.subject(), change.encode()).await;
     }
@@ -993,6 +1004,36 @@ impl RetirementHarness {
         self.jobs.shutdown(std::time::Duration::from_secs(2)).await;
         drop(self.runtime);
     }
+}
+
+/// Reconciliation alone assigns a player that discovery seeded, as discovery announces nobody. A
+/// mint that fails after the row was renewed is retried soon, not at the row's next renewal.
+#[tokio::test]
+async fn a_seeded_player_whose_mint_failed_is_assigned_within_seconds() {
+    use catalyst::comms::gatekeeper::admission::cluster::fence::AssignmentFence;
+    let fixture = Fixture::new()
+        .await
+        .expect("required disposable PostgreSQL");
+    let mut harness = RetirementHarness::new(fixture.pool.clone(), 2);
+    harness
+        .gateway
+        .failing_mints
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let selected = harness.select(WALLET, SESSION, true);
+    harness
+        .fence
+        .observe_selected_hint(WALLET, &RetirementHarness::change(&selected));
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while harness.gateway.fences.lock().unwrap().len() < 2
+            || row_state(&fixture.pool).await.2.is_none()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("reconciliation retries the assignment");
+    harness.shutdown().await;
+    fixture.finish().await;
 }
 
 #[tokio::test]

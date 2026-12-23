@@ -218,6 +218,8 @@ pub trait RealmAssignmentLease: Send {
     fn previous_token_expires_at_unix(&self) -> Option<u64> {
         None
     }
+    /// The assignment this lease found is still current: nothing is left to commit.
+    async fn confirm(&mut self) {}
     async fn commit(self: Box<Self>, assignment: AssignmentDocument) -> Result<(), FenceError>;
 }
 
@@ -627,6 +629,7 @@ impl AssignmentFence for PgAssignmentFence {
                     }
                     let desired = slot.desired.lock();
                     let healthy = state.attempt.is_none()
+                        && !state.unsettled
                         && state
                             .owned
                             .as_ref()
@@ -947,6 +950,9 @@ impl SelectedRetirementTarget {
 #[derive(Default)]
 struct SelectedBinding {
     renewed_at: Option<tokio::time::Instant>,
+    /// The row was renewed and its assignment is neither committed nor confirmed yet:
+    /// maintenance stays due, so work that stopped in between is retried.
+    unsettled: bool,
     allocator_below: Option<i64>,
     key: Option<SelectedKey>,
     owned: Option<RealmRow>,
@@ -1302,6 +1308,7 @@ impl PgAssignmentFence {
             }
             tx.commit().await.map_err(|_| FenceError::Unavailable)?;
             slot.renewed_at = Some(tokio::time::Instant::now());
+            slot.unsettled = true;
             slot.owned = Some(after.compact());
             slot.attempt = None;
             slot.key = Some(key);
@@ -1766,6 +1773,20 @@ impl RealmAssignmentLease for PgRealmLease {
         self.previous_token_expires_at_unix
     }
 
+    async fn confirm(&mut self) {
+        let Some(selected) = &self.selected else {
+            return;
+        };
+        let mut slot = selected.slot.state.lock().await;
+        if slot
+            .owned
+            .as_ref()
+            .is_some_and(|row| row.same_fact(&selected.row))
+        {
+            slot.unsettled = false;
+        }
+    }
+
     async fn commit(self: Box<Self>, assignment: AssignmentDocument) -> Result<(), FenceError> {
         if self.selected.is_some() {
             tokio::time::timeout(FENCE_CALL_TIMEOUT, self.commit_assignment(assignment))
@@ -1917,6 +1938,7 @@ impl PgRealmLease {
             && let Some(attempt) = slot.attempt.take()
         {
             slot.owned = Some(attempt.after.compact());
+            slot.unsettled = false;
         }
         Ok(())
     }
@@ -2196,7 +2218,14 @@ mod tests {
                 .await
                 .is_empty()
         );
-        tokio::time::advance(Duration::from_secs(1)).await;
+        slot.state.lock().await.unsettled = true;
+        assert_eq!(
+            fence.selected_reconciliation_batch(128, 128).await,
+            vec![(wallet.into(), hint.session.clone())],
+            "a renewed row without its assignment is due"
+        );
+        slot.state.lock().await.unsettled = false;
+        tokio::time::advance(Duration::from_secs(5)).await;
         assert_eq!(
             fence.selected_reconciliation_batch(128, 128).await,
             vec![(wallet.into(), hint.session.clone())]
