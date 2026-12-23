@@ -25,6 +25,7 @@ vi.mock("@/features/shop/market/ethereum/useEthereumPurchase", async (original) 
   useEthereumPurchase: (purchase: unknown) => (s.seen.push(purchase), purchase ? s.view : { ...s.view, review: null, send: null, done: null, funds: "checking" }),
 }));
 vi.mock("@/data/lib/shop/land-chain", () => ({ landChainId: () => 1 }));
+vi.mock("@/features/shop/discovery/pages/Overview", () => ({ default: () => <p>the overview</p> }));
 
 const FLAG = "dapps-shop-ethereum-by-email";
 const MARKET = latestOffChainMarketplace(CHAIN.ETHEREUM).address;
@@ -188,7 +189,18 @@ describe("when an email account takes its listing on Ethereum down from its own 
     primeRemoteFlags({ [FLAG]: false });
     const wallet = account();
     const view = mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet))]);
-    await waitFor(() => expect(view.router.state.location.pathname).toBe("/shop/overview"));
+    expect(await screen.findByText("the overview")).toBeInTheDocument();
+    expect(view.router.state.location.pathname).toBe("/shop/overview");
+  });
+
+  it("should keep showing the removal it sent once the switch goes off", async () => {
+    const wallet = account();
+    const view = mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet)), reads(await signedListing(wallet))]);
+    await confirm();
+    show({ send: { kind: "sending", steps: [{ step: "unlist", state: "waiting" }] }, mustStayOpen: true });
+    act(() => primeRemoteFlags({ [FLAG]: false }));
+    view.setHost({});
+    expect(await screen.findByRole("dialog", { name: "Removing your listing" })).toBeInTheDocument();
   });
 
   it("should keep to the removal it sent while its list no longer shows it, and end with it removed", async () => {
