@@ -13,16 +13,12 @@
 use bevy::math::Vec3;
 use common::{seeded_draws::SeededDraws, structs::GroundCarry};
 
-/// The share of a live scene's ticks whose reply comes in a frame late. Fitted to one ride of
-/// `platform-ride` between two headed web clients at 59 fps, over its two straight legs: with 0.22
-/// to 0.25 the rig's observer draws the platform's own velocity on about as many frames as the live
-/// one (0.45 of them), and under 1.5 m/s and over 2.5 m/s on about as many (0.08 each). The share is that
-/// session's: another may answer more or fewer of its ticks late.
-const LATE_REPLIES: f64 = 0.23;
 /// The mix of the late replies' stream ([`SeededDraws::mixed`]).
 const LATE_REPLIES_STREAM: u64 = 0x9FB2_1C65_1E98_DF25;
 
 pub(super) struct SceneTicks {
+    /// The share of the ticks whose reply comes in a frame late, 0 to 1.
+    late_share: f64,
     late: SeededDraws,
     /// The frame before, seconds.
     frame: Option<f64>,
@@ -34,8 +30,9 @@ pub(super) struct SceneTicks {
 }
 
 impl SceneTicks {
-    pub fn new(seed: u64) -> Self {
+    pub fn new(seed: u64, late_share: f64) -> Self {
         Self {
+            late_share,
             late: SeededDraws::mixed(seed, LATE_REPLIES_STREAM),
             frame: None,
             sent: None,
@@ -47,7 +44,7 @@ impl SceneTicks {
     /// The velocity the client reads for the ground on its frame at `now`, seconds, where the
     /// ground moves at `velocity`; `None` for a player on no moving ground.
     pub fn frame(&mut self, now: f64, velocity: Option<Vec3>) -> Vec3 {
-        let late = self.in_flight.is_none() && self.late.draw() < LATE_REPLIES;
+        let late = self.in_flight.is_none() && self.late.draw() < self.late_share;
         self.step(now, velocity, late)
     }
 
@@ -83,7 +80,7 @@ mod tests {
     /// The speeds read on frames of `lengths` seconds after a first one, the tick of each frame
     /// in `late` answered a frame late.
     fn read(lengths: &[f64], late: &[usize]) -> Vec<f32> {
-        let mut ticks = SceneTicks::new(1);
+        let mut ticks = SceneTicks::new(1, 0.0);
         let mut now = 5.0;
         ticks.step(now, Some(PLATFORM), false);
         lengths
@@ -122,7 +119,7 @@ mod tests {
     /// A player that steps off its platform keeps none of its velocity.
     #[test]
     fn off_the_platform_nothing_carries() {
-        let mut ticks = SceneTicks::new(1);
+        let mut ticks = SceneTicks::new(1, 0.0);
         for i in 0..5 {
             ticks.step(f64::from(i) / 60.0, Some(PLATFORM), false);
         }

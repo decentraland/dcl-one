@@ -292,7 +292,10 @@ pub(super) fn scenario(
             }
         }
     };
-    Ok((scenario.at_tier(case._tier), net))
+    let scenario = scenario
+        .at_tier(case._tier)
+        .with_late_replies(case.late_replies_pct / 100.0);
+    Ok((scenario, net))
 }
 
 #[cfg(test)]
@@ -1224,33 +1227,44 @@ mod tests {
         steps
     }
 
-    /// The avatar of a player on a level or a turning platform jumps in speed as in a live session,
-    /// where it does so 167 to 251 times a minute: some of the ticks of the platform's scene are
-    /// answered a frame late, and the velocity sent for the platform is off with them. With each
-    /// tick answered in its frame it jumps 0 to 3 times a minute.
+    /// The velocity jumps a minute of steady motion over the first `seeds` seeds of the case `name`.
+    fn jumps_a_minute(name: &str, seeds: u64) -> f64 {
+        let (scenario, net) = scenario(link_cases::find(name).unwrap(), None, local()).unwrap();
+        let (mut jumps, mut secs) = (0, 0.0);
+        for seed in 1..=seeds {
+            let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &scenario);
+            let recording = run(&scenario, &net, Frames::at(60.0), seed, &mut receiver);
+            let (n, s) = analyzer_jumps(&recording);
+            jumps += n;
+            secs += s;
+        }
+        let a_minute = jumps as f64 / secs * 60.0;
+        println!("{name}: {a_minute:.1} jumps a minute");
+        a_minute
+    }
+
+    /// The avatar of a player on a level or a turning platform jumps in speed as rarely as in the
+    /// live sessions of the case, within the agreement's 8 jumps a minute of their median of five.
     #[test]
-    fn the_rig_jumps_on_a_platform_as_a_live_session_does() {
-        for name in ["platform-ride", "platform-walk", "platform-rotate"] {
-            let (scenario, net) = scenario(link_cases::find(name).unwrap(), None, local()).unwrap();
-            let (mut jumps, mut secs) = (0, 0.0);
-            for seed in 1..=5 {
-                let recording = run(
-                    &scenario,
-                    &net,
-                    Frames::at(60.0),
-                    seed,
-                    &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
-                );
-                let (n, s) = analyzer_jumps(&recording);
-                jumps += n;
-                secs += s;
-            }
-            let a_minute = jumps as f64 / secs * 60.0;
-            println!("{name}: {a_minute:.0} jumps a minute");
-            assert!(
-                (130.0..=320.0).contains(&a_minute),
-                "{name}: {a_minute:.0} a minute"
-            );
+    fn the_rig_jumps_on_a_platform_as_the_live_sessions_do() {
+        for (name, live) in [
+            ("platform-ride", 5.8),
+            ("platform-walk", 0.0),
+            ("platform-rotate", 2.3),
+        ] {
+            let rate = jumps_a_minute(name, seeds(name));
+            assert!((rate - live).abs() <= 8.0, "{name}: {rate:.1}, live {live}");
+        }
+    }
+
+    /// Where some of the ticks of the platform's scene are answered a frame late, the velocity sent
+    /// for the platform is off with them, and the avatar jumps as in the live session of such a
+    /// sender: 251 times a minute on the ride and 167 on the walk.
+    #[test]
+    fn the_rig_jumps_on_a_platform_with_a_slow_sender() {
+        for name in ["platform-ride-slow-sender", "platform-walk-slow-sender"] {
+            let rate = jumps_a_minute(name, 5);
+            assert!((130.0..=320.0).contains(&rate), "{name}: {rate:.1}");
         }
     }
 

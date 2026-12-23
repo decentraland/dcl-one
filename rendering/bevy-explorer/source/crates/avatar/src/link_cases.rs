@@ -164,6 +164,12 @@ pub(crate) struct Case {
     /// A sender that renders only between these frame rates and sends only on those frames.
     pub sender_fps: Option<[f64; 2]>,
     pub hold: Option<Hold>,
+    /// The share of the ticks of the scene the sender stands in whose reply its client takes in a
+    /// frame late, percent: a sender on a slowed machine. Absent, none, as in the live sessions of
+    /// the platforms' cases. Only the rig can set it, and only on the scenery: a real client answers
+    /// its scene as its machine lets it.
+    #[serde(default)]
+    pub late_replies_pct: f64,
     /// Absent, the sender starts where its layer places it.
     #[serde(rename = "start")]
     pub _start: Option<Stand>,
@@ -911,6 +917,40 @@ mod tests {
                 ServedTier::at_distance(away),
                 Some(ServedTier::Near),
                 "{name}: {away} m"
+            );
+        }
+    }
+
+    /// late replies are the rig's alone to play and only a platform shows them: such a case differs
+    /// from the one of its script in nothing else
+    #[test]
+    fn a_slow_sender_differs_from_its_twin_in_the_late_replies_alone() {
+        let slow: Vec<&Case> = spec()
+            .cases
+            .iter()
+            .filter(|case| case.late_replies_pct != 0.0)
+            .collect();
+        let names: Vec<&str> = slow.iter().map(|case| case.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["platform-ride-slow-sender", "platform-walk-slow-sender"]
+        );
+        for case in slow {
+            let twin = find(&case.script).unwrap();
+            assert!((0.0..100.0).contains(&case.late_replies_pct));
+            assert_eq!(case.name, format!("{}-slow-sender", twin.name));
+            assert_eq!(case._layers, [Layer::Ci], "{}", case.name);
+            let place = |case: &Case| {
+                let stands = [case._start.unwrap(), case._observer.unwrap()];
+                (stands.map(|s| (s._at, s._look_at)), case._tier)
+            };
+            assert_eq!(place(case), place(twin), "{}", case.name);
+            assert_eq!(
+                case.net().unwrap(),
+                Net {
+                    name: &case.name,
+                    ..twin.net().unwrap()
+                }
             );
         }
     }

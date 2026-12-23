@@ -36,7 +36,8 @@ of the stall before, as the live relay places them; the models draw those points
 seed, so a seed stalls at the same times on every run. `hold` blocks one hop for `ms` from the
 script's `hold` step. The rig, the self replica's recorder and the live runner record a case with a
 `hold` for the file's `after_hold_ms` past the end of its script, the player standing, so each sees
-the catch-up whole. `sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
+the catch-up whole. `late_replies_pct` is the share of its scene's replies that the sender's client takes in
+a frame late, none when absent; the rig alone sets it (below). `sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
 observer's, and `script` a key script of the file's `scripts` or `scenarios` (the rig's and the
 recorder's own; a live run plays `s62` for it). `model_gap` says what the rig and the self replica
 cannot model of a case; one that still runs is read with that limit, which the recorder writes into
@@ -135,6 +136,7 @@ that reference adds it.
 | `ledge` | A jog west off the Locomotion Track's 4.7 m ledge and the fall from it | CI, live |
 | `platform-ride` | A step onto a platform that carries the player 20 m at 2 m/s, stops 1 s and carries it back, and a step off | CI, self replica, live |
 | `platform-walk` | A walk with, against and across a platform moving at 2 m/s, and a step off at its far end | CI, self replica, live |
+| `platform-ride-slow-sender`, `platform-walk-slow-sender` | The two above from a sender on a slowed machine, with 23 % of its scene's replies a frame late | CI |
 | `platform-lift` | A step onto a lift, 6 m up and down at 1.5 m/s, and a step off | CI, self replica, live |
 | `platform-rotate` | A step onto a platform that turns at 30° a second, one turn 2 m off its centre, and a step off | CI, self replica, live |
 | `stairs` | Six 0.3 m steps up and down, at a walk and at a jog | CI, self replica, live |
@@ -163,9 +165,14 @@ scene, which runs in a scene runtime; the rig stands in for its ground half
 (`crates/avatar/src/replication_sim/walker.rs`) with its constants, which a test compares. So a run of the
 rig differs from a live one where the scene misses a frame: a live player's climb or landing can then run a
 frame long. A platform moves every frame, but a client reads its velocity once a tick of its scene, and the
-reply to some of a live scene's ticks comes a frame late: the client then sends about twice the platform's
-velocity, and about half of it on the next frame. The rig's source reads it the same way, with 23 % of the
-replies late, as fitted to one live session (`crates/avatar/src/replication_sim/scene_ticks.rs`). The rig's
+reply to a tick can come a frame late: the client then sends about twice the platform's velocity, and about
+half of it on the next frame. The rig's source reads it the same way
+(`crates/avatar/src/replication_sim/scene_ticks.rs`), with the share of late replies the case gives as
+`late_replies_pct`. The platforms' cases give none: in five live sessions of `platform-ride` and `platform-lift`,
+on a machine in its balanced power mode, 0 to 0.2 % of the replies were late (0 at the median), read from the
+velocities the server received. The cases named `-slow-sender` give 23 %, as fitted to the speeds the observer
+drew in one live session of `platform-ride` with the machine in its power saving mode. No run compared the two
+modes on one build, so the mode is the likely cause and not a proven one. The rig's
 clock reads zero where every platform starts its round trip. CI does not run `--check`: run it when the scene
 changes. The rig's own `platform_ride` and `platform_walk` cells still play its scenarios on flat ground.
 A rig cell whose network or scenario is missing here fails.

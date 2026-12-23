@@ -178,7 +178,9 @@ fn play(
     let mut sender_clock = SeededDraws::mixed(seed, SENDER_CLOCK_STREAM);
     // a platform of a scene carries the source at the velocity its client reads from the scene's
     // ticks, not at the platform's own
-    let mut scene_ticks = scenario.has_scenery().then(|| SceneTicks::new(seed));
+    let mut scene_ticks = scenario
+        .has_scenery()
+        .then(|| SceneTicks::new(seed, scenario.late_replies));
     let mut loopback = Loopback::new(net, scenario.tier, seed, SOURCE_WALLET, Instant::now());
     if !sample_times {
         loopback = loopback.without_sample_times();

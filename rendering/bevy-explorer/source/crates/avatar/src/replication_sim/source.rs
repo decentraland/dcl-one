@@ -357,6 +357,9 @@ pub struct Scenario {
     pub live_frame_clock: bool,
     /// How often the Pulse server sends the observer the source, which it picks by their distance.
     pub tier: Tier,
+    /// The share of the scene's ticks the source's client answers a frame late, 0 to 1
+    /// ([`Self::with_late_replies`]).
+    pub late_replies: f64,
     /// How long from the start the measures leave out, seconds: a first play that warms the
     /// server and the receiver up.
     pub warm_up: f64,
@@ -1146,6 +1149,15 @@ impl Scenario {
         Self { tier, ..self }
     }
 
+    /// This scenario on the scenery with `share` of the scene's ticks, 0 to 1, answered a frame late
+    /// ([`super::scene_ticks`]).
+    pub fn with_late_replies(self, share: f64) -> Self {
+        Self {
+            late_replies: share,
+            ..self
+        }
+    }
+
     /// Run `script`, `period` seconds long, from `start`, `times` over at the source's frame rate.
     fn play(
         name: &'static str,
@@ -1193,6 +1205,7 @@ impl Scenario {
             clips_over_pulse: false,
             live_frame_clock: false,
             tier: Tier::Near,
+            late_replies: 0.0,
             warm_up: 0.0,
             track: None,
         }
