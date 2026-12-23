@@ -449,6 +449,7 @@ CREATE INDEX collection_events_automated_started_idx ON builder.collection_event
 CREATE INDEX collection_events_creator_text_idx ON builder.collection_events (actor_address, created_at)
     WHERE type IN ('review.comment', 'review.appeal_requested');
 
+-- running build: builder.collection_slack_threads.collection_slack_threads_collection_id_fkey it cascades on a collection's delete, and a collection's id is never updated
 CREATE TABLE builder.collection_slack_threads (
     id uuid NOT NULL,
     collection_id uuid NOT NULL,
