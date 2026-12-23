@@ -875,12 +875,15 @@ The HUD and input:
   a move, its distance (`movementX`, `movementY`) and a coalesced copy of itself. So the world
   gets the press where it was aimed, the cursor's path and the motion, and an entity's `PetDrag`
   follows a `synthetic` drag too; a `synthetic` `/click_at` has the same offset. The press goes to
-  the element under it. If an element asks to capture the pointer at that press, the moves and
-  the release go to that element wherever they land, as a person's drag's do: the engine's canvas
-  asks at every press, so a `synthetic` drag from the world that ends over the HUD still releases
-  the engine's button, and a HUD surface that follows a drag past its own edge gets its release.
-  With no capture each event goes to the element under it, and a release with nothing under it
-  goes to the element that took the press. A move's distance is in CSS pixels, which is what
+  the element under it. Once an element has asked to capture the pointer, the moves and the
+  release after that go to that element wherever they land, as a person's drag's do, until it
+  lets the capture go or leaves the page. The engine's canvas asks at every press, so a
+  `synthetic` drag from the world that ends over the HUD still releases the engine's button. A
+  HUD surface that follows a drag past its own edge asks at the press or, as the map and the
+  lobby's rail do, at the move that takes the drag past its threshold, and gets its release
+  either way. With no capture each event goes to the element under it, and a release with
+  nothing under it goes to the element that took the press, if the page still has it. A move's
+  distance is in CSS pixels, which is what
   Chrome on macOS reports for a `trusted` move too: at a pixel ratio of 2 a `synthetic` and a
   `trusted` right-button drag of the same length turned the camera about as far. A browser that
   reports a real mouse's distance in device pixels would turn it further for a real mouse than

@@ -801,50 +801,61 @@ function dispatchMouse(type: 'down' | 'move' | 'up', target: Element, at: Point,
   target.dispatchEvent(placed(new MouseEvent(`mouse${type}`, mouse), target, at))
 }
 
-// Runs a press's dispatch and returns the element that asked to capture its pointer meanwhile, if
-// one did: the engine's canvas does (winit, at every mouse press), and so does a HUD surface that
-// follows a drag past its own edge. A real drag's moves and release then go to that element,
-// wherever the pointer is. The browser does not do that for a page-made press: it captures a
-// pointer only while one of its real buttons is down, so `hasPointerCapture` stays false and the
-// request has to be seen as it is made.
-function captureAsked(press: () => void): Element | null {
-  const proto = Element.prototype as { setPointerCapture?: (pointerId: number) => void }
-  const real = proto.setPointerCapture
-  const seen: Element[] = []
+// Runs one dispatch of a drag and returns the element that has the mouse pointer's capture after
+// it: `held`, unless an element asked for the capture meanwhile (the last one to ask), or the
+// holder let it go. The engine's canvas asks at every mouse press (winit), and a HUD surface that
+// follows a drag past its own edge asks at the press or at the move that takes the drag past its
+// threshold. A real drag's later moves and its release then go to that element, wherever the
+// pointer is. The browser does not do that for page-made events: it captures a pointer only
+// while one of its real buttons is down, so `hasPointerCapture` stays false and the request has
+// to be seen as it is made.
+function captureAfter(held: Element | null, dispatch: () => void): Element | null {
+  type Capture = (pointerId: number) => void
+  const proto = Element.prototype as { setPointerCapture?: Capture; releasePointerCapture?: Capture }
+  const real = { set: proto.setPointerCapture, release: proto.releasePointerCapture }
   proto.setPointerCapture = function (this: Element, pointerId: number): void {
-    if (pointerId === MOUSE_POINTER_ID) seen.push(this)
-    real?.call(this, pointerId)
+    if (pointerId === MOUSE_POINTER_ID) held = this
+    real.set?.call(this, pointerId)
+  }
+  proto.releasePointerCapture = function (this: Element, pointerId: number): void {
+    if (pointerId === MOUSE_POINTER_ID && held === this) held = null
+    real.release?.call(this, pointerId)
   }
   try {
-    press()
+    dispatch()
   } finally {
-    if (real != null) proto.setPointerCapture = real
+    if (real.set != null) proto.setPointerCapture = real.set
     else delete proto.setPointerCapture
+    if (real.release != null) proto.releasePointerCapture = real.release
+    else delete proto.releasePointerCapture
   }
-  return seen[seen.length - 1] ?? null
+  return held
 }
 
 /** A drag made of DOM events: where each of its events goes. The press goes to what is under it.
- *  If an element asked to capture the pointer then, the moves and the release go to that element
- *  wherever they are, as a real drag's do: the engine takes the mouse's release from its canvas
- *  alone, so a drag from the world that ends over the HUD would otherwise leave its button held.
- *  With no capture each goes to what is under it, and a release with nothing under it (the page
- *  got narrower meanwhile) to the element that took the press: a press is never left without its
- *  release. */
+ *  Once an element has asked to capture the pointer, at the press or at a later move, the moves
+ *  and the release after that go to that element wherever they are, as a real drag's do, until it
+ *  lets the capture go or leaves the page (a browser drops the capture then). The engine takes
+ *  the mouse's release from its canvas alone, so a drag from the world that ends over the HUD
+ *  would otherwise leave its button held. With no capture each goes to what is under it, and a
+ *  release with nothing under it (the page got narrower meanwhile) to the element that took the
+ *  press, if the page still has it. */
 function syntheticDrag(button: MouseButtonName): (type: 'down' | 'move' | 'up', at: Point, last: Point) => void {
   let pressed: { on: Element; keeps: Element | null } | null = null
   const under = (at: Point): Element | null => document.elementFromPoint(at.x, at.y)
+  const inPage = (el: Element | null | undefined): Element | null => (el?.isConnected === true ? el : null)
   return (type, at, last) => {
     if (type === 'down') {
       const on = under(at)
       if (on == null) throw new Error(`nothing at (${at.x}, ${at.y})`)
-      pressed = { on, keeps: null }
-      pressed.keeps = captureAsked(() => dispatchMouse('down', on, at, button))
+      pressed = { on, keeps: captureAfter(null, () => dispatchMouse('down', on, at, button)) }
       return
     }
-    const target = pressed?.keeps ?? under(at) ?? (type === 'up' ? pressed?.on : null)
+    const keeps = inPage(pressed?.keeps)
+    const target = keeps ?? under(at) ?? (type === 'up' ? inPage(pressed?.on) : null)
     if (target == null) throw new Error(`nothing at (${at.x}, ${at.y})`)
-    dispatchMouse(type, target, at, button, last)
+    const held = captureAfter(keeps, () => dispatchMouse(type, target, at, button, last))
+    if (pressed != null) pressed.keeps = held
   }
 }
 
@@ -855,7 +866,7 @@ function syntheticDrag(button: MouseButtonName): (type: 'down' | 'move' | 'up', 
  * always sent once the press has been asked for, where the last delivered move left the pointer,
  * also when a move fails or the page stops drawing frames (a hidden tab). The command then fails
  * with the first error, whatever the release answers. Without a test runner the drag is DOM events
- * (`syntheticDrag`), which follow the element that captured the press.
+ * (`syntheticDrag`), which follow the element that has captured the pointer.
  */
 export function dragAt(from: Point, to: Point, frames: number, button: MouseButtonName = 'left'): Promise<InputKind> {
   return holdingMouse('drag_at', async () => {
@@ -1240,7 +1251,7 @@ export const PAGE_COMMANDS: Record<string, PageCommand> = {
       { name: 'x2', kind: 'string', optional: false },
       { name: 'y2', kind: 'string', optional: false }
     ],
-    help: `Drag the mouse: press at x1 y1, move to x2 y2 over --frames frames (one move an animation frame, ${DEFAULT_DRAG_FRAMES} by default, 1 to ${MAX_DRAG_FRAMES}) and release there. Positions are CSS pixels from the top left (or, with --normalized, 0 to 1 of the page from the top left), both inside the page. The HUD, scene UI and an entity's PetDrag get it as a person's drag. Over the world, with the left-drag camera's setting on, it starts that camera's pan, which lasts while the browser grants the pointer lock (/left_drag_state says why a pan ended). The release is always sent once the press has been, also when a move fails or the page draws no frame for a second (a hidden tab); the command then fails with the first error. The drag holds the mouse, as /click_at, /hud_click and /hud_fill do while they run: each of the four is refused until the one holding it has sent its last input, with {"refused", "cause": {"holder"}} naming it (drag_at, click_at, hud_click or hud_fill). --button is left (the default), right or middle. Replies JSON "from" and "to" {"x", "y"} in pixels, "normalized" {"from", "to"}, "frames", "button", the page's "screen" {"width", "height", "scale"} and "input": "trusted" when the test runner driving the browser dragged, "synthetic" for DOM events: the pointer and mouse events alone, each with a real one's offset and each move with its distance and a coalesced copy, so the world gets the press where it was aimed, the cursor's path and the motion. The moves and the release go to the element that asked to capture the pointer at the press, as the engine's canvas does, so a drag from the world that ends over the HUD still releases the engine's button; with no capture each goes to the element under it. A synthetic drag changes no focus, sends no click and gives the page no user activation, so the browser refuses it the pointer lock`,
+    help: `Drag the mouse: press at x1 y1, move to x2 y2 over --frames frames (one move an animation frame, ${DEFAULT_DRAG_FRAMES} by default, 1 to ${MAX_DRAG_FRAMES}) and release there. Positions are CSS pixels from the top left (or, with --normalized, 0 to 1 of the page from the top left), both inside the page. The HUD, scene UI and an entity's PetDrag get it as a person's drag. Over the world, with the left-drag camera's setting on, it starts that camera's pan, which lasts while the browser grants the pointer lock (/left_drag_state says why a pan ended). The release is always sent once the press has been, also when a move fails or the page draws no frame for a second (a hidden tab); the command then fails with the first error. The drag holds the mouse, as /click_at, /hud_click and /hud_fill do while they run: each of the four is refused until the one holding it has sent its last input, with {"refused", "cause": {"holder"}} naming it (drag_at, click_at, hud_click or hud_fill). --button is left (the default), right or middle. Replies JSON "from" and "to" {"x", "y"} in pixels, "normalized" {"from", "to"}, "frames", "button", the page's "screen" {"width", "height", "scale"} and "input": "trusted" when the test runner driving the browser dragged, "synthetic" for DOM events: the pointer and mouse events alone, each with a real one's offset and each move with its distance and a coalesced copy, so the world gets the press where it was aimed, the cursor's path and the motion. Once an element has asked to capture the pointer, the moves and the release after that go to it: the engine's canvas asks at the press, so a drag from the world that ends over the HUD still releases the engine's button, and a HUD surface such as the map asks once the drag has moved a few pixels; with no capture each goes to the element under it. A synthetic drag changes no focus, sends no click and gives the page no user activation, so the browser refuses it the pointer lock`,
     run: async (rest) => {
       const words = rest.trim().split(/\s+/)
       const usage = '/drag_at <x1> <y1> <x2> <y2> [--button b] [--normalized] [--frames n]'

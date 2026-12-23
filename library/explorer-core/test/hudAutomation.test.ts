@@ -1284,6 +1284,40 @@ describe('without a test runner', () => {
     ])
   })
 
+  // jsdom has no pointer capture: stand in for the browser's two methods, noting each call that
+  // reaches them, and hand back what restores the prototype
+  function stubPointerCapture(): { calls: string[]; set: unknown; release: unknown; restore: () => void } {
+    const proto = Element.prototype as { setPointerCapture?: unknown; releasePointerCapture?: unknown }
+    const before = { set: proto.setPointerCapture, release: proto.releasePointerCapture }
+    const calls: string[] = []
+    const set = function (this: Element, pointerId: number): void {
+      calls.push(`set:${this.id}:${pointerId}`)
+    }
+    const release = function (this: Element, pointerId: number): void {
+      calls.push(`release:${this.id}:${pointerId}`)
+    }
+    proto.setPointerCapture = set
+    proto.releasePointerCapture = release
+    const restore = (): void => {
+      if (before.set != null) proto.setPointerCapture = before.set
+      else delete proto.setPointerCapture
+      if (before.release != null) proto.releasePointerCapture = before.release
+      else delete proto.releasePointerCapture
+    }
+    return { calls, set, release, restore }
+  }
+
+  function logMouse(seen: string[], ...elements: Element[]): void {
+    for (const el of elements) {
+      for (const type of ['pointerdown', 'mousedown', 'pointermove', 'mousemove', 'pointerup', 'mouseup']) {
+        el.addEventListener(type, (e) => {
+          const mouse = e as MouseEvent
+          if (e.target === el) seen.push(`${type}:${el.id}:${mouse.buttons}:${mouse.offsetX},${mouse.offsetY}`)
+        })
+      }
+    }
+  }
+
   it('sends the rest of a drag to the element that captured its press, also over what covers it', async () => {
     // the engine's canvas with a HUD panel over its right half; then a HUD surface that follows a
     // drag past its own edge, pressed on a child of it
@@ -1294,50 +1328,177 @@ describe('without a test runner', () => {
     place(panel, 100, 0, 100, 100)
     place(surface, 0, 200, 50, 50)
     place(knob, 10, 210, 10, 10)
-    const real = Element.prototype.setPointerCapture
-    // as winit does on its canvas at a mouse press, whatever the browser answers
-    for (const el of [world, surface]) {
-      el.addEventListener('pointerdown', (e) => {
-        try {
-          el.setPointerCapture((e as PointerEvent).pointerId)
-        } catch {
-          // a page-made press's pointer is not one a browser captures
-        }
-      })
-    }
-    const seen: string[] = []
-    for (const el of [world, panel, surface, knob]) {
-      for (const type of ['pointerdown', 'mousedown', 'pointermove', 'mousemove', 'pointerup', 'mouseup']) {
-        el.addEventListener(type, (e) => {
-          const mouse = e as MouseEvent
-          if (e.target === el) seen.push(`${type}:${el.id}:${mouse.buttons}:${mouse.offsetX},${mouse.offsetY}`)
-        })
+    const page = stubPointerCapture()
+    try {
+      // as winit does on its canvas at a mouse press, whatever the browser answers
+      for (const el of [world, surface]) {
+        el.addEventListener('pointerdown', (e) => el.setPointerCapture((e as PointerEvent).pointerId))
       }
+      const seen: string[] = []
+      logMouse(seen, world, panel, surface, knob)
+      // from the world onto the panel: every event is the canvas's, placed on the canvas
+      await PAGE_COMMANDS['/drag_at'].run('10 10 150 20 --frames 2')
+      expect(seen.splice(0)).toEqual([
+        'pointerdown:world:1:10,10',
+        'mousedown:world:1:10,10',
+        'pointermove:world:1:80,15',
+        'mousemove:world:1:80,15',
+        'pointermove:world:1:150,20',
+        'mousemove:world:1:150,20',
+        'pointerup:world:0:150,20',
+        'mouseup:world:0:150,20'
+      ])
+      // pressed on the knob, the surface asked: the rest is the surface's, out over the world too
+      await PAGE_COMMANDS['/drag_at'].run('15 215 15 50 --frames 1')
+      expect(seen.splice(0)).toEqual([
+        'pointerdown:knob:1:5,5',
+        'mousedown:knob:1:5,5',
+        'pointermove:surface:1:15,-150',
+        'mousemove:surface:1:15,-150',
+        'pointerup:surface:0:15,-150',
+        'mouseup:surface:0:15,-150'
+      ])
+      // each request went on to the page's own method, which is back as it was after the drag
+      expect(page.calls).toEqual(['set:world:1', 'set:surface:1'])
+      expect(Element.prototype.setPointerCapture).toBe(page.set)
+      expect(Element.prototype.releasePointerCapture).toBe(page.release)
+    } finally {
+      page.restore()
     }
-    // from the world onto the panel: every event is the canvas's, placed on the canvas
-    await PAGE_COMMANDS['/drag_at'].run('10 10 150 20 --frames 2')
-    expect(seen.splice(0)).toEqual([
-      'pointerdown:world:1:10,10',
-      'mousedown:world:1:10,10',
-      'pointermove:world:1:80,15',
-      'mousemove:world:1:80,15',
-      'pointermove:world:1:150,20',
-      'mousemove:world:1:150,20',
-      'pointerup:world:0:150,20',
-      'mouseup:world:0:150,20'
-    ])
-    // pressed on the knob, the surface asked: the rest is the surface's, out over the world too
-    await PAGE_COMMANDS['/drag_at'].run('15 215 15 50 --frames 1')
-    expect(seen.splice(0)).toEqual([
-      'pointerdown:knob:1:5,5',
-      'mousedown:knob:1:5,5',
-      'pointermove:surface:1:15,-150',
-      'mousemove:surface:1:15,-150',
-      'pointerup:surface:0:15,-150',
-      'mouseup:surface:0:15,-150'
-    ])
-    // the page's own capture method is back as it was
-    expect(Element.prototype.setPointerCapture).toBe(real)
+  })
+
+  it('leaves a page with no pointer capture without one after a drag', async () => {
+    const root = render('<div id="pad"></div>')
+    const pad = place(root.firstElementChild!, 0, 0, 50, 50)
+    const asked: boolean[] = []
+    // during a dispatch the page can ask, whatever it has itself
+    pad.addEventListener('pointerdown', () => asked.push(typeof pad.setPointerCapture === 'function'))
+    await PAGE_COMMANDS['/drag_at'].run('10 10 40 10 --frames 1')
+    expect(asked).toEqual([true])
+    expect('setPointerCapture' in Element.prototype).toBe(false)
+    expect('releasePointerCapture' in Element.prototype).toBe(false)
+  })
+
+  it('follows a capture asked for at a move: a map that pans past its edge gets the release, and lets go', async () => {
+    // as the HUD map does: the press is noted, the capture is asked for once the drag has passed
+    // its threshold, and the release (or a cancel) ends the pan and lets the capture go
+    const root = render('<div id="map"></div><div id="toolbar"></div>')
+    const [map, toolbar] = Array.from(root.children) as [Element, Element]
+    place(map, 0, 0, 100, 100)
+    place(toolbar, 100, 0, 100, 100)
+    const page = stubPointerCapture()
+    try {
+      let press: { x: number; dragging: boolean } | null = null
+      const pans: number[] = []
+      map.addEventListener('pointerdown', (e) => (press = { x: (e as PointerEvent).clientX, dragging: false }))
+      map.addEventListener('pointermove', (e) => {
+        const move = e as PointerEvent
+        if (press == null) return
+        if (!press.dragging && Math.abs(move.clientX - press.x) > 4) {
+          press.dragging = true
+          map.setPointerCapture(move.pointerId)
+        }
+        if (press.dragging) pans.push(move.clientX)
+      })
+      map.addEventListener('pointerup', (e) => {
+        if (press?.dragging === true) map.releasePointerCapture((e as PointerEvent).pointerId)
+        press = null
+      })
+      const seen: string[] = []
+      logMouse(seen, map, toolbar)
+      // 4 moves of 30 px from the map out over the toolbar: the first asks, the rest are the map's
+      await PAGE_COMMANDS['/drag_at'].run('50 50 170 50 --frames 4')
+      expect(seen.splice(0)).toEqual([
+        'pointerdown:map:1:50,50',
+        'mousedown:map:1:50,50',
+        'pointermove:map:1:80,50',
+        'mousemove:map:1:80,50',
+        'pointermove:map:1:110,50',
+        'mousemove:map:1:110,50',
+        'pointermove:map:1:140,50',
+        'mousemove:map:1:140,50',
+        'pointermove:map:1:170,50',
+        'mousemove:map:1:170,50',
+        'pointerup:map:0:170,50',
+        'mouseup:map:0:170,50'
+      ])
+      expect(pans).toEqual([80, 110, 140, 170])
+      // the pan has ended: the map holds no press, and the page's own methods heard both calls
+      expect(press).toBeNull()
+      expect(page.calls).toEqual(['set:map:1', 'release:map:1'])
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('goes back to what is under each point once the capture is let go, or its element has left the page', async () => {
+    const root = render('<div id="grip"></div><div id="side"></div>')
+    const [grip, side] = Array.from(root.children) as [Element, Element]
+    place(grip, 0, 0, 100, 100)
+    place(side, 100, 0, 100, 100)
+    const page = stubPointerCapture()
+    try {
+      let moves = 0
+      let after: (() => void) | null = null
+      grip.addEventListener('pointerdown', (e) => grip.setPointerCapture((e as PointerEvent).pointerId))
+      grip.addEventListener('pointermove', () => {
+        if (++moves === 2) after?.()
+      })
+      const seen: string[] = []
+      logMouse(seen, grip, side)
+      // the grip lets its capture go at the second move, over the side: the rest is the side's
+      after = () => grip.releasePointerCapture(1)
+      await PAGE_COMMANDS['/drag_at'].run('50 50 170 50 --frames 4')
+      expect(seen.splice(0)).toEqual([
+        'pointerdown:grip:1:50,50',
+        'mousedown:grip:1:50,50',
+        'pointermove:grip:1:80,50',
+        'mousemove:grip:1:80,50',
+        'pointermove:grip:1:110,50',
+        'mousemove:grip:1:110,50',
+        'pointermove:side:1:40,50',
+        'mousemove:side:1:40,50',
+        'pointermove:side:1:70,50',
+        'mousemove:side:1:70,50',
+        'pointerup:side:0:70,50',
+        'mouseup:side:0:70,50'
+      ])
+      // the grip is taken out of the page at the second move (a panel closed mid-drag): a detached
+      // element gets no more of the drag
+      moves = 0
+      after = () => grip.remove()
+      await PAGE_COMMANDS['/drag_at'].run('50 50 170 50 --frames 4')
+      expect(seen.splice(0)).toEqual([
+        'pointerdown:grip:1:50,50',
+        'mousedown:grip:1:50,50',
+        'pointermove:grip:1:80,50',
+        'mousemove:grip:1:80,50',
+        'pointermove:grip:1:110,50',
+        'mousemove:grip:1:110,50',
+        'pointermove:side:1:40,50',
+        'mousemove:side:1:40,50',
+        'pointermove:side:1:70,50',
+        'mousemove:side:1:70,50',
+        'pointerup:side:0:70,50',
+        'mouseup:side:0:70,50'
+      ])
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('sends no release to a pressed element that has left the page when nothing is under the release', async () => {
+    const root = render('<div id="pad"></div>')
+    const pad = place(root.firstElementChild!, 0, 0, 50, 50)
+    const seen: string[] = []
+    for (const type of ['pointerdown', 'pointerup']) pad.addEventListener(type, () => seen.push(type))
+    // the pad is removed once pressed, and nothing is under any later point
+    pad.addEventListener('mousedown', () => {
+      pad.remove()
+      atPoint = () => null
+    })
+    await expect(PAGE_COMMANDS['/drag_at'].run('10 10 40 10 --frames 1')).rejects.toThrow('nothing at (40, 10)')
+    expect(seen).toEqual(['pointerdown'])
   })
 
   it('releases on the element that took the press when nothing is under the release', async () => {
