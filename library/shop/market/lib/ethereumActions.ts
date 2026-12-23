@@ -1,0 +1,91 @@
+// What an email account may do on Ethereum beside buying, making offers and giving tokens away: one entry per action. An
+// entry says which contract of the book its one call goes to, what it refuses, and the call, encoded. The bound sender
+// (`sendIntent.ts`) reads the entry and compares the transaction with it byte for byte, so an action that isn't here can't
+// be sent, and none can name an address or calldata of its own.
+//
+// The checks are pure: no reads. Whether an action still makes sense on chain is asked by the page before it confirms.
+
+import { encodeFunctionData, toFunctionSelector, type Hex } from "viem";
+
+import { deployedOffChainMarketplaces, manaToken, MARKETPLACE_ABI } from "./contracts";
+import { ADDRESS, ASSET_TYPE, HEX, mismatch } from "./intentParts";
+import type { EthereumChainId, OnChainTrade } from "./sendIntent";
+
+/** What each action is given. */
+export type EthereumActionArgs = {
+  /** A listing of the account's own `token`, taken down on the marketplace it was signed for. `trade`: as reviewed. */
+  removeListing: { marketplace: string; token: { contract: string; tokenId: bigint }; trade: OnChainTrade };
+};
+
+export type EthereumActionName = keyof EthereumActionArgs;
+
+/** An action with what it was given, as an intent carries it. */
+export type EthereumAction = { [N in EthereumActionName]: { name: N; args: EthereumActionArgs[N] } }[EthereumActionName];
+
+export type EthereumActionEntry<Args> = {
+  /** The contracts of the book its call may go to on `chainId`, lowercase. */
+  contracts: (chainId: EthereumChainId) => readonly string[];
+  /** The one of them that `args` name. The sender refuses any that `contracts` doesn't have. */
+  contract: (args: Args) => string;
+  /** The selector of its call. */
+  selector: Hex;
+  /** No action sends ETH. */
+  value: 0n;
+  /** The most gas the call may take. */
+  gasCeiling: bigint;
+  /** What its dates are held against: `none` when it has none to hold. */
+  clock: "block" | "none";
+  /** Throws `IntentMismatchError` for anything its screen couldn't have shown. */
+  check: (args: Args, chainId: EthereumChainId, account: string) => void;
+  /** The one call it makes. */
+  call: (args: Args) => Hex;
+};
+
+const same = (value: unknown, expected: string): boolean => typeof value === "string" && ADDRESS.test(value) && value.toLowerCase() === expected.toLowerCase();
+
+/**
+ * Takes a listing down. Only one of the account's own that gives exactly the reviewed token for one MANA price: an offer,
+ * which gives MANA, is cancelled by its own venue. One that ran out may still be taken down: it does no harm.
+ */
+const removeListing: EthereumActionEntry<EthereumActionArgs["removeListing"]> = {
+  contracts: (chainId) => deployedOffChainMarketplaces(chainId).map(({ address }) => address.toLowerCase()),
+  contract: ({ marketplace }) => marketplace.toLowerCase(),
+  selector: toFunctionSelector(MARKETPLACE_ABI.find((item) => item.type === "function" && item.name === "cancelSignature") as never),
+  value: 0n,
+  gasCeiling: 150_000n,
+  clock: "none",
+  check({ token, trade }, chainId, account) {
+    if (!same(trade.signer, account)) mismatch("from");
+    if (!HEX.test(trade.signature) || trade.signature.length < 4) mismatch("message");
+    const [gives, ...more] = trade.sent;
+    if (!gives || more.length > 0 || gives.assetType !== ASSET_TYPE.ERC721 || !same(gives.contractAddress, token.contract) || gives.value !== token.tokenId) mismatch("sent");
+    const [takes, ...others] = trade.received;
+    if (!takes || others.length > 0 || (takes.assetType !== ASSET_TYPE.ERC20 && takes.assetType !== ASSET_TYPE.USD_PEGGED_MANA) || !same(takes.contractAddress, manaToken(chainId).address)) mismatch("received");
+  },
+  call: ({ trade }) => encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[trade]] } as never),
+};
+
+/** Every action, by name. */
+export const ETHEREUM_ACTIONS: { readonly [N in EthereumActionName]: EthereumActionEntry<EthereumActionArgs[N]> } = Object.freeze({ removeListing });
+
+function entryOf(action: EthereumAction): EthereumActionEntry<EthereumActionArgs[EthereumActionName]> {
+  if (!Object.hasOwn(ETHEREUM_ACTIONS, action.name)) mismatch("venue");
+  return ETHEREUM_ACTIONS[action.name];
+}
+
+/** The most gas `action` may take. */
+export const actionGasCeiling = (action: EthereumAction): bigint => entryOf(action).gasCeiling;
+
+/**
+ * The one transaction `action` may send: its contract, its calldata and its value. Throws `IntentMismatchError` for an
+ * action that isn't in the table, one its entry refuses, or one for a contract the book doesn't have on `chainId`.
+ */
+export function actionCall(action: EthereumAction, chainId: EthereumChainId, account: string): { to: string; data: Hex; value: 0n } {
+  const entry = entryOf(action);
+  const to = entry.contract(action.args);
+  if (!entry.contracts(chainId).includes(to)) mismatch("venue");
+  entry.check(action.args, chainId, account);
+  const data = entry.call(action.args);
+  if (data.slice(0, 10) !== entry.selector) mismatch("call");
+  return { to, data, value: entry.value };
+}
