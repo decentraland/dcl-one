@@ -1,18 +1,19 @@
 import React, { useCallback, useState } from 'react';
 
-import { canUpdateSceneSdk, updateSceneSdk } from '../../lib/sdk/operations/add-asset/scene-sdk';
+import { canUpdateSceneSdk } from '../../lib/sdk/operations/add-asset/scene-sdk';
 import { Button } from '../Button';
 import { Alert } from '../ui';
-import { MIN_SDK_VERSION } from './sdk';
+import { updateSdk } from './sdk';
 
 import styles from './Blueprints.module.css';
 
-type Status = 'outdated' | 'updating' | 'updated' | 'failed';
+type Status = 'outdated' | 'updating' | 'updated' | 'latest' | 'failed';
 
 const MESSAGES: Record<Status, string> = {
-  outdated: `Blueprints need @dcl/sdk ${MIN_SDK_VERSION} or newer, and this scene has an older version.`,
+  outdated: 'Blueprints need a newer version of @dcl/sdk than the one in this scene.',
   updating: 'Updating the SDK of this scene…',
-  updated: 'The SDK is up to date. Close this scene and open it again to use blueprints.',
+  updated: 'The SDK is updated. Close this scene and open it again to use blueprints.',
+  latest: 'This scene has the latest @dcl/sdk, and that version doesn’t support blueprints yet.',
   failed: 'Couldn’t update the SDK. Update @dcl/sdk in your scene and open it again.',
 };
 
@@ -22,7 +23,12 @@ export function SdkNotice() {
 
   const handleUpdate = useCallback(async () => {
     setStatus('updating');
-    setStatus((await updateSceneSdk(MIN_SDK_VERSION)) ? 'updated' : 'failed');
+    try {
+      setStatus((await updateSdk()) ? 'updated' : 'latest');
+    } catch (error) {
+      console.error('Failed to update the SDK of the scene:', error);
+      setStatus('failed');
+    }
   }, []);
 
   return (

@@ -12,14 +12,15 @@ import { BlueprintsTab, CopyDetails } from '.';
 import type { BlueprintsContextValue } from './context';
 import { BlueprintsContext } from './context';
 import { CreateBlueprintModal } from './CreateBlueprintModal';
+import { canKeepBlueprints } from './sdk';
 
-const mocks = vi.hoisted(() => ({ sdk: null as unknown, updateSdk: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  sdk: null as unknown,
+  sceneClient: { getSdkVersion: vi.fn(), updateSdk: vi.fn() },
+}));
 
 vi.mock('../../hooks/sdk/useSdk', () => ({ useSdk: () => mocks.sdk }));
-vi.mock('../../lib/sdk/operations/add-asset/scene-sdk', () => ({
-  canUpdateSceneSdk: () => true,
-  updateSceneSdk: mocks.updateSdk,
-}));
+vi.mock('../../lib/rpc/scene', () => ({ getSceneClient: () => mocks.sceneClient }));
 vi.mock('react-dnd', () => ({ useDrag: () => [{}, () => {}] }));
 
 function setUp(link: Partial<BlueprintInstanceComponent> = {}) {
@@ -176,15 +177,37 @@ describe('the blueprints tab', () => {
     ]);
   });
 
-  it('should ask for a newer SDK, and to open the scene again after it', async () => {
-    mocks.updateSdk.mockResolvedValue(true);
-    show(<BlueprintsTab />, { session: null, isSdkTooOld: true });
+  describe('when the SDK of the scene can’t keep blueprints', () => {
+    const { getSdkVersion, updateSdk } = mocks.sceneClient;
 
-    fireEvent.click(screen.getByRole('button', { name: 'Update SDK' }));
+    it.each([
+      ['7.37.0', 'open it again to use blueprints'],
+      ['7.36.0', 'doesn’t support blueprints yet'],
+    ])('should offer to update it, and say what to do with %s', async (version, message) => {
+      getSdkVersion.mockResolvedValueOnce({ version: '7.36.0' }).mockResolvedValue({ version });
+      updateSdk.mockResolvedValue({ ok: true });
+      show(<BlueprintsTab />, { session: null, isSdkTooOld: true });
 
-    await waitFor(() =>
-      expect(screen.getByRole('status').textContent).toContain('open it again to use blueprints'),
-    );
+      fireEvent.click(screen.getByRole('button', { name: 'Update SDK' }));
+
+      expect(await screen.findByText(message, { exact: false })).toBeTruthy();
+    });
+  });
+});
+
+describe('whether the scene can keep blueprints', () => {
+  it.each([
+    ['knows the link', async () => ({ names: ['inspector::BlueprintInstance'] }), true],
+    ['does not know it', async () => ({ names: ['inspector::Nodes'] }), false],
+    [
+      'can’t say what it knows',
+      async () => {
+        throw new Error('Method GetComponentNames not implemented in server port');
+      },
+      false,
+    ],
+  ])('should go by its host, which %s', async (_case, getComponentNames, expected) => {
+    await expect(canKeepBlueprints({ getComponentNames })).resolves.toBe(expected);
   });
 });
 

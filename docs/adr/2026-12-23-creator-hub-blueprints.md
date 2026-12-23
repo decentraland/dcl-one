@@ -79,8 +79,10 @@ Custom Items keep their own format and behaviour. The blueprint format takes not
 - The scene file grows with each copy: its entities, which exist at runtime anyway, and one link
   entry for each part.
 - A host that does not know the link component drops it from live edits, but keeps a link that is
-  already in the file. Creating or placing a blueprint in the Bevy viewport therefore needs an SDK
-  that has the component, and offers the update otherwise.
+  already in the file. The editor therefore asks the host which components it knows
+  (`GetComponentNames`), and turns blueprints off with an offer to update the SDK when the answer
+  lacks the link or the host has no such call. A version number would not tell: `@dcl/sdk` pins its
+  own `@dcl/inspector`, so a newer SDK can still hold an older host.
 - An editor without blueprints shows and saves copies as ordinary entities. A value changed there
   is recorded as an override the next time the scene opens in an editor with blueprints, unless the
   blueprint changed in between: then the update replaces it. A copy whose parts were added,

@@ -17,7 +17,7 @@ import { getDataLayerInterface } from '../../redux/data-layer';
 import { useAppSelector } from '../../redux/hooks';
 import { BlueprintsContext } from './context';
 import { CreateBlueprintModal } from './CreateBlueprintModal';
-import { isSceneSdkTooOld } from './sdk';
+import { canKeepBlueprints } from './sdk';
 
 const logLoadError = (error: unknown) => console.error('Failed to load the blueprints:', error);
 
@@ -39,10 +39,10 @@ const SceneSession = withSdk<SessionProps>(({ sdk, onSession, onState, onSdkTooO
     if (!isSceneLoaded || !dataLayer) return;
     let isActive = true;
     const cleanups: (() => void)[] = [];
-    void isSceneSdkTooOld().then(isTooOld => {
+    void canKeepBlueprints(dataLayer).then(canKeep => {
       if (!isActive) return;
-      onSdkTooOld(isTooOld);
-      if (isTooOld) return;
+      onSdkTooOld(!canKeep);
+      if (!canKeep) return;
       const opened = createBlueprintSession(sdk, dataLayer);
       cleanups.push(
         opened.dispose,

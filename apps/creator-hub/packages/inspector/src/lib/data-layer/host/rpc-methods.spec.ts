@@ -46,6 +46,13 @@ describe('Init RPC Methods', () => {
     });
   });
 
+  it('should name the components that the scene is saved with', async () => {
+    const mocked = await mockedRpcInit();
+    const methods = await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
+    const { names } = await methods.getComponentNames({});
+    expect(names).toEqual(expect.arrayContaining(['core::Transform', 'inspector::Nodes']));
+  });
+
   it('should create a legacy entity node and create the Name component instead', async () => {
     const mocked = await mockedRpcInit();
     const tempContext = createEngineContext();

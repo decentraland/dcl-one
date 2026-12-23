@@ -141,6 +141,11 @@ message GetFilesListResponse {
   repeated FileResult files = 1;
 }
 
+// The components the host can read and save. An edit of any other one is lost.
+message GetComponentNamesResponse {
+  repeated string names = 1;
+}
+
 service DataService {
   rpc CrdtStream(stream CrdtStreamMessage) returns (stream CrdtStreamMessage) {}
   rpc Undo(Empty) returns (UndoRedoResponse) {}
@@ -166,4 +171,5 @@ service DataService {
   rpc GetCustomAssets(Empty) returns (GetCustomAssetsResponse) {}
   rpc DeleteCustomAsset(DeleteCustomAssetRequest) returns (Empty) {}
   rpc RenameCustomAsset(RenameCustomAssetRequest) returns (Empty) {}
+  rpc GetComponentNames(Empty) returns (GetComponentNamesResponse) {}
 }
