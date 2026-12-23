@@ -257,22 +257,25 @@ describe("signing listings and bids", () => {
     const friend = "0x00000000000000000000000000000000000000f1";
     const signed: unknown[] = [];
     // The page-wide contract check is managed-typed-data's own test; here, only the intents decide.
-    const managed = managedShopProvider(
-      account,
-      async (typed) => {
-        signed.push(typed);
-        return `0x${"1".repeat(130)}`;
-      },
-      async () => undefined,
-    );
+    const sign = async (typed: unknown) => {
+      signed.push(typed);
+      return `0x${"1".repeat(130)}`;
+    };
+    const managed = managedShopProvider(account, sign, async () => undefined);
     const bound = (intent: SigningIntent) => intentProvider(managed, confirmIntent(intent), () => true);
+    // The web Shop's wallet, which hands it its word on a resale step (resaleAuthority.ts has its own test).
+    const resale = vi.fn(async () => () => true);
+    const webShop = managedShopProvider(account, sign, async () => undefined, undefined, undefined, resale);
+    const onWebShop = (intent: SigningIntent) => intentProvider(webShop, confirmIntent(intent), () => true);
     const expiresAtMs = NOW + 1000;
     const listing = { kind: "listing", account, chainId: CHAIN.POLYGON, beneficiary: account, expiresAtMs } as const;
-    // TokenSell: one token for MANA.
+    // TokenSell: one token for MANA, a resale, signed only on the web Shop's word for the operation it belongs to.
     const nft = { contractAddress: COLLECTION, tokenId: "1", chainId: CHAIN.POLYGON };
     const onToken = { ...listing, asset: { kind: "token", contract: COLLECTION, tokenId: 1n }, price: { kind: "mana", wei: 5n * 10n ** 18n }, uses: 1 } as const;
-    await createManaListing({ review: reviewAttempt(), provider: bound(onToken), nft, priceWei: 5n * 10n ** 18n, expiresAtMs }, deps);
-    await expect(createManaListing({ review: reviewAttempt(), provider: bound(onToken), nft, priceWei: 4n * 10n ** 18n, expiresAtMs }, deps)).rejects.toMatchObject({ code: 4100 });
+    await expect(createManaListing({ review: reviewAttempt(), provider: bound(onToken), nft, priceWei: 5n * 10n ** 18n, expiresAtMs }, deps)).rejects.toMatchObject({ code: 4100 });
+    await createManaListing({ review: reviewAttempt(), provider: onWebShop(onToken), nft, priceWei: 5n * 10n ** 18n, expiresAtMs }, deps);
+    expect(resale).toHaveBeenCalledWith(account, expect.objectContaining({ kind: "listing" }), expect.anything(), expect.objectContaining({ kind: "resale", step: "list" }));
+    await expect(createManaListing({ review: reviewAttempt(), provider: onWebShop(onToken), nft, priceWei: 4n * 10n ** 18n, expiresAtMs }, deps)).rejects.toMatchObject({ code: 4100 });
     // PrimaryListModal and the bulk import: every unit left of an item, priced in USD.
     const item = { contractAddress: COLLECTION, itemId: "7", chainId: CHAIN.POLYGON };
     const onItem = { ...listing, asset: { kind: "item", contract: COLLECTION, itemId: 7n }, price: { kind: "usdPegged", wei: BigInt(usdCentsToUsdWei(150)) }, uses: 25 } as const;

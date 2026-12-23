@@ -17,7 +17,8 @@ import { landChainId } from "@/data/lib/shop/land-chain";
 import { AccountCell } from "../../components/AccountName";
 import { ActivityLink } from "../../detail/components/ItemActivity";
 import { useEthereumByEmail } from "../ethereum/capability";
-import { bidPrice, isBidExpired, isBidTrade } from "../purchase/bids";
+import { useEmailTrading, useTradesOnEthereum } from "../emailTrading";
+import { bidPrice, isBidExpired, isBidTrade, relayedAccept } from "../purchase/bids";
 import { archiveBid, unarchiveBid } from "../store/archivedBids";
 import { offerKey, useCancelledOffers, useCancelLockedOffers } from "../store/cancelledOffers";
 import { CancelEthereumOffer } from "./CancelEthereumOffer";
@@ -43,8 +44,12 @@ export default function BidRow({ bid, asset, viewer, archived = false }: { bid: 
   // A web2 bidder placed an off-chain Polygon bid with the in-app signer, and cancels it with it, through the relay only.
   const relayed = !web3 && relayedBid(bid) && isBidTrade(bid);
   const provider = useShopProvider({ managed: relayed });
+  // An email account accepts an offer on its Polygon wearable or emote while the web Shop lets it (`useEmailTrading`).
+  const trades = useEmailTrading(asset ? { chainId: bid.chainId, category: asset.category } : null) === "on" && !!asset && relayedAccept(bid);
   // On Ethereum a cancel is a transaction: an email account pays it from its own address, in a dialog that says its fee.
   const pays = useEthereumByEmail() && !web3 && isBidTrade(bid) && !!bid.tokenId && bid.chainId === landChainId();
+  // And it accepts a signed one on its token there, once it may sell.
+  const reviews = useTradesOnEthereum(bid) && !web3 && isBidTrade(bid);
   // The bid its cancellation opened with: a refresh may put another bid in this row (the same row id, another bid on the
   // chain), which the open dialog never takes up.
   const [cancelling, setCancelling] = useState<Bid | null>(null);
@@ -86,8 +91,8 @@ export default function BidRow({ bid, asset, viewer, archived = false }: { bid: 
             </Button>
           ) : (
             <>
-              {/* Reviewing (and accepting) a bid received is the owner's, a web3 wallet's, until selling opens to web2. */}
-              {bid.tokenId && !expired && web3 ? <ReviewButton to={shopPath("tokenBids", { contractAddress: bid.contractAddress, tokenId: bid.tokenId })} /> : null}
+              {/* Reviewing (and accepting) a bid received is the owner's: a web3 wallet's, or an email account's where it may trade. */}
+              {bid.tokenId && !expired && (web3 || trades || reviews) ? <ReviewButton to={shopPath("tokenBids", { contractAddress: bid.contractAddress, tokenId: bid.tokenId })} /> : null}
               <Button size="sm" variant="secondary" onClick={() => (archived ? unarchiveBid(viewer, bid.id) : archiveBid(viewer, bid.id))}>
                 {archived ? "Unarchive" : "Archive"}
               </Button>

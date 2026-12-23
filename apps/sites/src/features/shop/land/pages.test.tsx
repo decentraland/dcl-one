@@ -527,6 +527,13 @@ describe("/shop/lands", () => {
     expect(q.get("owner")).not.toBeNull();
   });
 
+  it("asks again for the account's own LAND on the map when the server was too busy for it", async () => {
+    let asked = 0;
+    const client = renderLands("web3", "/shop/lands?isMap=true", { "GET /shop-api/v1/nfts": () => (++asked === 1 ? { status: 503, body: { error: "busy" } } : { body: { data: [], total: 0 } }) });
+    await waitFor(() => expect(asked).toBe(2), { timeout: 3000 });
+    expect(nftReads(client).map((q) => [q.get("isLand"), q.get("skip")])).toEqual([["true", "0"], ["true", "0"]]);
+  });
+
   it("offers Not for Sale, which asks the index for LAND with no open order and has no price filter", async () => {
     const client = renderLands("web3", "/shop/lands?minPrice=100", { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");

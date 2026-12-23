@@ -9,6 +9,7 @@
 
 mod relay_policy;
 mod takeover;
+mod wallet_kind;
 
 use std::sync::{Arc, Mutex};
 
@@ -4814,8 +4815,7 @@ async fn a_name_route_without_the_ethereum_signer_says_why() {
     }
 }
 
-/// Under a trial the MANA payment routes refuse before any work: `config` would hand a client the
-/// relay's own signer as the pay-to address of a top-up the credits lane then refuses.
+/// A trial refuses payment requests before reading the chain or returning the relayer address.
 #[tokio::test]
 async fn a_trial_refuses_the_mana_payment_routes() {
     let (chain_url, _raws) = spawn_fake_chain().await;

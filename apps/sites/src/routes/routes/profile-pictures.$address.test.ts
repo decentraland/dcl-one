@@ -27,6 +27,14 @@ describe("profile picture aliases", () => {
     expect((await read()).headers.get("location")).toBe("https://node.example/profile-images/event-avatars/QmNext/face.png");
   });
 
+  it("keeps only the entity ID from a custom portrait CDN", async () => {
+    vi.stubEnv("PUBLIC_CATALYST_URL", "https://node.example");
+    const fetch = vi.fn().mockResolvedValueOnce(profile("https://faces.example/entities/QmLocal/face.png?token=ignored"));
+    vi.stubGlobal("fetch", fetch);
+    expect((await read()).headers.get("location")).toBe("https://node.example/profile-images/event-avatars/QmLocal/face.png");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("falls back on missing, invalid or unavailable profiles without following user URLs", async () => {
     vi.stubEnv("PUBLIC_CATALYST_URL", "");
     const fetch = vi.fn().mockResolvedValueOnce(Response.json({ avatars: [] }))

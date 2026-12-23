@@ -1489,6 +1489,19 @@ fn unified_trades_live_kind_sql(
     let (eth, matic) = served_chains();
     let token_num = uint_or_null("sent_erc721.token_id");
     let item_num = uint_or_null("sent_item.item_id");
+    let ranked_items =
+        sells.ranked_page && matches!(listing_type, Some(super::shop::ShopListingType::Primary));
+    // The ranked primary arm can visit every mint. OFFSET 0 keeps PostgreSQL
+    // from inlining the same regex and cast into the validity check, creator
+    // lookup and projected item key. A missing or invalid ID still yields NULL.
+    let (parse_item, item_num) = if ranked_items {
+        (
+            format!("CROSS JOIN LATERAL (SELECT {item_num} AS item_num OFFSET 0) parsed "),
+            "parsed.item_num",
+        )
+    } else {
+        (String::new(), item_num.as_str())
+    };
     // The item offers' decision carries the token's `shop.nft` facts, as
     // the listing legs copy them (`listing_legs_select_sql`), and keeps only
     // the NFT arm's static clauses: the reader verifies the rest.
@@ -1526,7 +1539,7 @@ fn unified_trades_live_kind_sql(
            LEFT JOIN shop.trade_assets_erc721 sent_erc721 ON sent_erc721.asset_id = sent.id \
            {nft_join}JOIN shop.trade_assets recv ON recv.trade_id = t.id AND recv.direction = 'received' AND recv.asset_type IN (1, 2) \
            JOIN shop.trade_assets_erc20 recv_erc20 ON recv_erc20.asset_id = recv.id \
-           WHERE {trade_kind} AND ({scope}) \
+           {parse_item}WHERE {trade_kind} AND ({scope}) \
              AND {open}{reads} \
              AND NOT EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) \
              AND {listable} \
@@ -1537,17 +1550,12 @@ fn unified_trades_live_kind_sql(
              AND (t.type <> 'public_nft_order' OR {backed}) \
              AND {item_checks}",
         served = served_chain_sql("t"),
-        item_key = sent_item_key_sql(&item_num, &token_num),
+        item_key = sent_item_key_sql(item_num, &token_num),
         listable = super::trade_events::listable_on_cursors_sql("t", TRADE_CURSORS),
         counted = time.counted_sql(),
         open = time.open_sql(),
         decision = time.decision_columns("sent.id", "recv.id", &nft_columns),
-        item_checks = item_order_checks_sql(
-            "sent.contract_address",
-            &item_num,
-            sells.ranked_page
-                && matches!(listing_type, Some(super::shop::ShopListingType::Primary)),
-        ),
+        item_checks = item_order_checks_sql("sent.contract_address", item_num, ranked_items),
         reads = reads.map(|p| format!(" AND {p}")).unwrap_or_default(),
     )
 }
@@ -3957,12 +3965,30 @@ pub async fn get_catalog_v1(
     catalog_inner(state, headers, pairs, false).await
 }
 
+const V2_SOURCE_REFUSALS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "catalyst_shop_catalog_v2_source_refusals_total",
+    "V2 catalog requests refused by a named source.",
+    Some(dcl_metrics::Unit::Count),
+    &["source"],
+);
+pub const FAMILIES: &[dcl_metrics::Descriptor] = &[V2_SOURCE_REFUSALS.descriptor];
+
+fn observe_v2_refusal(response: &Response) {
+    if response.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE
+        && let Some(source) = response.extensions().get::<super::Source>()
+    {
+        V2_SOURCE_REFUSALS.handle([source.name()]).increment(1);
+    }
+}
+
 pub async fn get_catalog_v2(
     State(state): State<SharedState>,
     headers: HeaderMap,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    catalog_inner(state, headers, pairs, true).await
+    let response = catalog_inner(state, headers, pairs, true).await;
+    observe_v2_refusal(&response);
+    response
 }
 
 #[cfg(test)]
@@ -3984,6 +4010,37 @@ pub(super) async fn fixture_catalog_page(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn v2_refusals_count_only_the_source_and_preserve_the_wire_answer() {
+        let recorder = dcl_metrics::Registry::new(&[FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let response = super::super::unavailable(super::super::Source::TradesMirror, "not ready");
+        observe_v2_refusal(&response);
+        observe_v2_refusal(&axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response());
+        observe_v2_refusal(&Json(json!({})).into_response());
+        let metrics = handle.render();
+        let lines: Vec<_> = metrics
+            .lines()
+            .filter(|line| line.starts_with("catalyst_shop_catalog_v2_source_refusals_total{"))
+            .collect();
+        assert_eq!(
+            lines,
+            [r#"catalyst_shop_catalog_v2_source_refusals_total{source="trades-mirror"} 1"#]
+        );
+        assert_eq!(response.headers()["retry-after"], "60");
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["source"], "trades-mirror");
+        assert_eq!(body["message"], "not ready");
+    }
 
     /// A page that names items by URN bounds both order aggregates, the
     /// off-chain trades and the legacy book (or its projected rows), to the
@@ -5156,13 +5213,16 @@ mod tests {
     }
 
     #[test]
-    fn only_ranked_sale_pages_drop_the_item_order_guards() {
+    fn ranked_sale_pages_check_primary_item_ids_once() {
         let _live = super::super::trade_listing::test_support::reads_on(false);
         let sql = ranked_sale_trades(&mut Builder::new(), &CatalogFilters::default(), "$1", "$2");
         let (items, nfts) = sql.rsplit_once(" UNION ALL ").unwrap();
         assert!(items.contains("t.type = 'public_item_order'"));
         assert!(items.contains("lower(ci.creator) = lower(t.signer)"));
         assert!(items.contains("lower(t.contract) = ANY(mc.minters)"));
+        let parse = uint_or_null("sent_item.item_id");
+        assert_eq!(items.matches(&parse).count(), 1);
+        assert!(nfts.contains(&parse));
         let guard = "t.type <> 'public_item_order' OR EXISTS";
         assert!(!items.contains(guard));
         assert!(nfts.contains("t.type = 'public_nft_order'"));

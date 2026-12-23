@@ -90,6 +90,7 @@ export type CheckoutDeps = {
   ctx: RailContext;
   /** In-world checkout shares this executor with Sites. */
   creditSurface?: "in_world";
+  shopCheckout?: CreditBatchRequest["shopCheckout"];
   store: CartStore;
   /** A self-custody wallet approves MANA spending explicitly; resolves true once the approval is granted. */
   requestApproval?: (request: ApprovalRequest) => Promise<boolean>;
@@ -435,14 +436,14 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   }
   const items = split ? [{ ...checkoutLineFor(units[0]!), creditsCents: split.creditsCents }] : units.map(checkoutLineFor);
   const surface = deps.creditSurface ?? (isIapMode() ? "mobile" : "website");
-  const post = (named?: NamedAuthorization) => authorizeUsdCreditGroup(items, surface, ctx.client, ctx.review, split?.session, named);
+  const post = (named?: NamedAuthorization) => authorizeUsdCreditGroup(items, surface, ctx.client, ctx.review, split?.session, named, deps.shopCheckout);
   // Named only with a UUID: an empty or malformed id, or a dispatch hook without one, starts nothing rather than run unnamed.
   if (named(deps) && !OPERATION_ID.test(deps.operationId ?? "")) {
     const failure: GroupFailure = { kind: "refused", message: "This purchase couldn't start. Nothing was charged." };
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
-  const asked = named(deps) ? await authorizeNamed(deps, deps.operationId!, { items, ...creditOrigin(surface) }, split?.session, post) : await authorizeOnce(post);
+  const asked = named(deps) ? await authorizeNamed(deps, deps.operationId!, { items, ...creditOrigin(surface, deps.shopCheckout) }, split?.session, post) : await authorizeOnce(post);
   if (asked.kind === "unknown") return { status: "authUnknown", operationId: deps.operationId! };
   if (asked.kind === "unkept") {
     const failure: GroupFailure = { kind: "refused", message: "This browser couldn't keep a record of this purchase, so it wasn't sent. Nothing was charged." };

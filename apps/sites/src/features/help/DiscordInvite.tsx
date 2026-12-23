@@ -1,6 +1,5 @@
-import { Button, SitesLocaleContext } from "@dcl/one-ui";
-import { useContext, useEffect, useRef, useState } from "react";
-import styles from "./DiscordInvite.module.css";
+import { DiscordInvitePage } from "@dcl/one-ui";
+import { useEffect, useRef, useState } from "react";
 
 type Captcha = {
   render: (element: HTMLElement, options: {
@@ -38,18 +37,10 @@ function loadCaptcha() {
   });
 }
 
-const messages = {
-  en: ["Verify you're human to join the Decentraland community on Discord.", "Join Discord", "We couldn't create your invite.", "Try again"],
-  es: ["Verificá que sos una persona para unirte a la comunidad de Decentraland en Discord.", "Unirme a Discord", "No pudimos crear tu invitación.", "Reintentar"],
-  fr: ["Confirmez que vous êtes humain pour rejoindre la communauté Decentraland sur Discord.", "Rejoindre Discord", "Impossible de créer votre invitation.", "Réessayer"],
-  ja: ["Discord の Decentraland コミュニティに参加するには、人間であることを確認してください。", "Discord に参加", "招待を作成できませんでした。", "再試行"],
-  ko: ["Discord의 Decentraland 커뮤니티에 참여하려면 사람임을 확인하세요.", "Discord 참여", "초대를 만들 수 없습니다.", "다시 시도"],
-  zh: ["请完成人机验证以加入 Decentraland Discord 社区。", "加入 Discord", "无法创建邀请。", "重试"],
-} as const;
-
 type Props = {
   sitekey: string | null;
   pending: boolean;
+  limited?: boolean;
   invite?: string | null;
   submit: (token: string) => void;
 };
@@ -77,21 +68,18 @@ function Challenge({ sitekey, submit, fail }: Pick<Props, "submit"> & { sitekey:
   return <div ref={element} />;
 }
 
-export function DiscordInvite({ sitekey, pending, invite, submit }: Props) {
-  const locale = useContext(SitesLocaleContext)?.locale ?? "en";
-  const [description, join, error, retry] = messages[locale];
+export function DiscordInvite({ sitekey, pending, limited, invite, submit }: Props) {
   const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(false);
+  useEffect(() => { if (pending) setRetry(false); }, [pending]);
+  const paused = limited && !retry;
   return (
-    <main className={styles.page}>
-      <h1>Decentraland Discord</h1>
-      <p>{description}</p>
-      {pending ? <Button disabled loading>{join}</Button>
-        : invite ? <Button href={invite} target="_blank" rel="noopener noreferrer">{join}</Button>
-        : !sitekey || failed ? <><p role="alert">{error}</p>{sitekey && <Button onClick={() => setFailed(false)}>{retry}</Button>}</>
-        : <>
-            {invite === null && <p role="alert">{error}</p>}
-            <Challenge sitekey={sitekey} submit={submit} fail={() => setFailed(true)} />
-          </>}
-    </main>
+    <DiscordInvitePage
+      limited={paused}
+      pending={pending}
+      invite={limited ? undefined : invite}
+      onRetry={sitekey ? () => { setFailed(false); setRetry(true); } : undefined}
+      challenge={sitekey && !failed && !paused ? <Challenge sitekey={sitekey} submit={submit} fail={() => setFailed(true)} /> : null}
+    />
   );
 }

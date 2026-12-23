@@ -184,6 +184,22 @@ describe("an email account's Ethereum purchase", () => {
       expect(records.read(signer.address)).toHaveLength(current ? 2 : 0);
     });
 
+    it("should not confirm a review read since the press, and leave it there to be pressed itself", async () => {
+      const s = store(NAME, undefined, walletHeld);
+      await s.refresh();
+      const seen = s.snapshot().review;
+      chain.baseFee *= 2n;
+      await s.refresh();
+      const now = s.snapshot().review;
+      expect(now!.fee.max).toBeGreaterThan(seen!.fee.max);
+      expect(await s.confirmWith(ethereumWalletNow(signer.address), seen)).toBe(false);
+      expect(s.snapshot()).toMatchObject({ send: null, review: now, busy: false });
+      expect([signer.signed.length, chain.sent.length]).toEqual([0, 0]);
+      await s.confirmWith(ethereumWalletNow(signer.address), now);
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
+    });
+
     it("should send nothing it confirmed with no wallet", async () => {
       const s = store(NAME, undefined, walletHeld);
       await s.refresh();
@@ -401,6 +417,12 @@ describe("an email account's Ethereum purchase", () => {
 
     it("should ask once it leaves less room", async () => {
       expect(await bought(() => (chain.baseFee = LIMIT + 1n))).toBe("fee-moved");
+      expect(signer.signed).toEqual([]);
+    });
+
+    it("should ask once its call takes more gas at the send than was confirmed", async () => {
+      // Reviewed at 200,000 gas, and 240,000 with its margin.
+      expect(await bought(() => (chain.estimate = () => 300_000n))).toBe("fee-moved");
       expect(signer.signed).toEqual([]);
     });
 
@@ -706,7 +728,7 @@ describe("an email account's Ethereum purchase", () => {
       pending();
       const s = store();
       await s.refresh();
-      expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: another().hash }, review: null, send: null, busy: false });
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: another().hash, earlierTransfer: false }, review: null, send: null, busy: false });
       await s.confirm();
       expect(chain.sent).toEqual([]);
       // Mined: the allowance is spent, so this one takes an approve of its own.
@@ -736,7 +758,7 @@ describe("an email account's Ethereum purchase", () => {
         records.write(signer.address, kept);
         const s = store();
         await s.refresh();
-        expect(s.snapshot().waitsForAnother).toEqual({ hash: another().hash });
+        expect(s.snapshot().waitsForAnother).toEqual({ hash: another().hash, earlierTransfer: false });
       }
     });
 

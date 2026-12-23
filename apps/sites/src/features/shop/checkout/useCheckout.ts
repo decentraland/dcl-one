@@ -250,6 +250,7 @@ export function useCheckout(
     autoConfirm?: boolean;
     /** False for a checkout that is not the cart's (Buy now's one-line one): it never takes the cart's resume hand-off. */
     claimsCartResume?: boolean;
+    shopCheckout?: CheckoutDeps["shopCheckout"];
     /**
      * The page has moved from what the buyer reviewed (Buy now's listing). Each confirmation begins a review token
      * (`useReviewAttempts`) that every approval, credit and sale of its run reads; this revokes it at once, and it stays
@@ -583,9 +584,9 @@ export function useCheckout(
   const deps = useCallback(
     (review: ReviewToken, intent?: PurchaseIntent): CheckoutDeps | null => {
       const ctx = railContext(review, intent);
-      return ctx ? { ctx, store: services.cart, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current, manaEvidence: services.manaEvidence, unansweredElsewhere: (lineIds) => unansweredElsewhere(ctx.buyer, lineIds, services.cart.getSnapshot().checkout), approvalStepAlways: web2 } : null;
+      return ctx ? { ctx, store: services.cart, shopCheckout: opts.shopCheckout, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current, manaEvidence: services.manaEvidence, unansweredElsewhere: (lineIds) => unansweredElsewhere(ctx.buyer, lineIds, services.cart.getSnapshot().checkout), approvalStepAlways: web2 } : null;
     },
-    [railContext, services.cart, services.manaEvidence, requestApproval, web2],
+    [railContext, services.cart, services.manaEvidence, requestApproval, web2, opts.shopCheckout],
   );
 
   const settle = useCallback(

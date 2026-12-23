@@ -120,13 +120,16 @@ describe('createTrade', () => {
     vi.mocked(signedFetch).mockResolvedValue(
       new Response(JSON.stringify({ ok: true, data: { id: 'trade-1' } }), { status: 201 })
     )
-    await expect(createTrade(SIGNER, signed)).resolves.toBe('trade-1')
+    const review = { live: () => true }
+    await expect(createTrade(SIGNER, signed, review)).resolves.toBe('trade-1')
+    // The review goes along, so each signed send (a clock retry's too) is made only while it lasts.
     expect(signedFetch).toHaveBeenCalledWith(
       SIGNER,
       `${window.location.origin}/marketplace-api`,
       '/v1/trades',
       expect.objectContaining({ method: 'POST' }),
-      { signer: 'dcl:builder', intent: 'dcl:create-trade' }
+      { signer: 'dcl:builder', intent: 'dcl:create-trade' },
+      review
     )
     // Amounts stay decimal strings on the wire.
     expect(vi.mocked(signedFetch).mock.calls[0][3]?.body).toBe(
