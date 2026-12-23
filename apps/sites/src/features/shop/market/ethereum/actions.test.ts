@@ -520,10 +520,24 @@ describe("an account's token sold to an offer on Ethereum", () => {
       expect(s.snapshot().review).not.toHaveProperty("replaces");
       lost(other(), 2n * GWEI);
       expect(await s.confirm()).toBe(false);
-      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", replaces: true });
+      const moved = s.snapshot().send as { kind: string; replaces?: true; fee: { max: bigint } };
+      expect(moved).toMatchObject({ kind: "fee-moved", replaces: true });
       expect(signer.signed).toEqual([]);
       expect(await s.confirmFee()).toBe(true);
-      expect(signer.signed.at(-1)).toMatchObject({ nonce: 4, maxPriorityFeePerGas: 2_250_000_000n });
+      const sent = signer.signed.at(-1)!;
+      expect(sent).toMatchObject({ nonce: 4, maxPriorityFeePerGas: 2_250_000_000n });
+      // What was confirmed there is the fee that replaces the other: nothing more was asked for.
+      expect(sent.gas * sent.maxFeePerGas).toBe(moved.fee.max);
+      expect(sent.maxFeePerGas).toBeGreaterThanOrEqual(23_625_000_000n);
+    });
+
+    it("should not say that a moved fee replaces another when it only follows the network", async () => {
+      const s = store(acceptance());
+      await s.refresh();
+      chain.baseFee *= 3n;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      expect(s.snapshot().send).not.toHaveProperty("replaces");
     });
 
     it("should offer up to what a transfer may, and stop past it", async () => {

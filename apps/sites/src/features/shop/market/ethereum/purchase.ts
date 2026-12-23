@@ -517,9 +517,14 @@ export class EthereumPurchaseStore {
     return this.deps.records.show(this.deps.account).filter((r) => unresolved(r) && rivals(r.purchase, this.key));
   }
 
-  /** Whether an offer's acceptance takes the place of another send of the token. A transfer says who those are for (`stillOut`). */
-  private replacesAnother(): boolean {
-    return this.purchase.kind === "action" && this.othersLost().length > 0;
+  /**
+   * Whether an offer's acceptance takes the place of another send of the token. A transfer says who those are for
+   * (`stillOut`). `at`: only if that fee is enough to; one lost since it was read asks for a new fee first.
+   */
+  private replacesAnother(at?: FeeTerms): boolean {
+    if (this.purchase.kind !== "action" || this.othersLost().length === 0) return false;
+    const floor = feeFloor(this.othersLost());
+    return !at || floor === null || (at.maxPriorityFeePerGas >= floor.maxPriorityFeePerGas && at.maxFeePerGas >= floor.maxFeePerGas);
   }
 
   /** Today's fee, or more where this takes the place of another lost send of the token (`feeFloor`). */
@@ -928,7 +933,7 @@ export class EthereumPurchaseStore {
     this.pendingFee = next;
     const steps = this.screenSteps(false).map((s) => ({ ...s, state: s.state === "confirmed" ? ("confirmed" as const) : ("waiting" as const) }));
     this.set({
-      send: { kind: "fee-moved", steps, confirmedMax, fee: { likely, max }, ethBalance: next.ethBalance ?? 0n, ...(this.replacesAnother() ? { replaces: true as const } : {}) },
+      send: { kind: "fee-moved", steps, confirmedMax, fee: { likely, max }, ethBalance: next.ethBalance ?? 0n, ...(this.replacesAnother(next.terms) ? { replaces: true as const } : {}) },
       stillOut: this.stillOut(),
       mustStayOpen: false,
       busy: false,
