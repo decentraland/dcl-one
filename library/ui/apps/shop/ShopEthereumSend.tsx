@@ -328,19 +328,23 @@ const leftHalfway = (steps: readonly ShopEthereumSentStep[], stillHeld: boolean 
  * and who controls it, are said only as they were read: either can have changed since, from another device or account.
  */
 function recordLeft(stillHeld: boolean | null, stillGiven: boolean | null, handedOver: boolean, retry = true): string {
+  // What a new try takes, only where one can go (`NO_NEW_TRY`): why it can't is said before this.
+  const again = (takes: string) => (retry ? ` Trying again ${takes}.` : '')
   if (stillHeld === false) return "The NAME isn't in your account anymore."
   // Only a try that sent the record step handed it over: a one-step try's record may have been theirs before the review.
   if (stillGiven === false && handedOver)
     return stillHeld
-      ? 'The NAME is still yours, but control of it changed after it was handed over. Trying again hands over control first.'
+      ? `The NAME is still yours, but control of it changed after it was handed over.${again('hands over control first')}`
       : "Control of the NAME changed after it was handed over. We couldn't check who has the NAME now."
   if (stillGiven === false)
-    return stillHeld ? 'The NAME is still yours, but control of it changed. Trying again hands over control first.' : "Control of the NAME changed. We couldn't check who has the NAME now."
+    return stillHeld ? `The NAME is still yours, but control of it changed.${again('hands over control first')}` : "Control of the NAME changed. We couldn't check who has the NAME now."
   if (stillGiven === null) return stillHeld ? "The NAME is still yours. We couldn't check who controls it now." : "We couldn't check who has the NAME or who controls it now."
   if (stillHeld === null) return 'The other account already decides where the NAME points.'
-  // Not where a new try can't go yet (`too-many-tries`): what it takes is said before this.
-  return `The NAME is still yours, but the other account already decides where it points.${retry ? ' Trying again takes one step.' : ''}`
+  return `The NAME is still yours, but the other account already decides where it points.${again('takes one step')}`
 }
+
+/** Refused for what a new try would meet again: the address, the token gone from the account, the lost tries in the way. */
+const NO_NEW_TRY: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(['decentraland-contract', 'too-many-tries', 'moved', 'cannot-receive', 'estate-empty'])
 
 /** Why it stopped, and what that leaves the account's other offers, or a NAME, with. */
 function failedLead(
@@ -357,7 +361,7 @@ function failedLead(
   // One refused because it moved has said so already.
   const said = state.reason === 'rejected' && state.cause === 'moved'
   if (!said && leftHalfway(state.steps, stillHeld, stillGiven))
-    return `${whyFailed(state, charged, purpose)} ${recordLeft(stillHeld, stillGiven, state.steps.some(isRecordGiven), !(state.reason === 'rejected' && state.cause === 'too-many-tries'))}`
+    return `${whyFailed(state, charged, purpose)} ${recordLeft(stillHeld, stillGiven, state.steps.some(isRecordGiven), !(state.reason === 'rejected' && state.cause !== undefined && NO_NEW_TRY.has(state.cause)))}`
   const left = purpose !== 'purchase' && state.steps.some((step) => step.cleared)
   return left ? `${whyFailed(state, charged, purpose)} ${OFFERS_LEFT}` : whyFailed(state, charged, purpose)
 }
