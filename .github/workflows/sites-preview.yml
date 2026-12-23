@@ -165,9 +165,11 @@ jobs:
           # limit" for an unchanged Worker). Try three times before failing the job.
           url=
           for attempt in 1 2 3; do
-            corepack pnpm@12.21.0 dlx "$WRANGLER" preview --config wrangler.toml --name "$PREVIEW" --message "Pull request #$PR at ${SHA:0:7}" \
-              2>&1 | tee "$RUNNER_TEMP/upload.log"
-            url=$(grep -oE 'Preview URL: https://[^ ]+' "$RUNNER_TEMP/upload.log" | cut -d' ' -f3)
+            # The step runs with -e and pipefail: as a condition, a failed upload does not end it.
+            if corepack pnpm@12.21.0 dlx "$WRANGLER" preview --config wrangler.toml --name "$PREVIEW" --message "Pull request #$PR at ${SHA:0:7}" \
+              2>&1 | tee "$RUNNER_TEMP/upload.log"; then
+              url=$(grep -oE 'Preview URL: https://[^ ]+' "$RUNNER_TEMP/upload.log" | cut -d' ' -f3) || true
+            fi
             [ -z "$url" ] || break
             echo "Upload attempt $attempt gave no address"
             [ "$attempt" = 3 ] || sleep 20
