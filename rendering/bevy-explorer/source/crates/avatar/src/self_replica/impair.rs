@@ -150,13 +150,14 @@ fn millis(name: &str, value: Option<f64>) -> Result<Option<f64>, String> {
     }
 }
 
-/// The jitter shape a name gives: `uniform` or `nr` (non-reordering).
+/// The jitter shape a name gives: `uniform`, `fifo` or `nr` (non-reordering).
 pub(super) fn jitter_shape(name: &str) -> Result<Jitter, String> {
     match name.to_ascii_lowercase().as_str() {
         "uniform" => Ok(Jitter::Uniform),
+        "fifo" => Ok(Jitter::Fifo),
         "nr" | "non-reordering" => Ok(Jitter::NonReordering),
         other => Err(format!(
-            "jitter shape `{other}`: use uniform or nr (non-reordering)"
+            "jitter shape `{other}`: use uniform, fifo or nr (non-reordering)"
         )),
     }
 }
@@ -327,6 +328,7 @@ fn spec_json(spec: &LinkSpec) -> serde_json::Value {
         "jitterMs": spec.jitter_ms,
         "jitterShape": match spec.jitter_shape {
             Jitter::Uniform => "uniform",
+            Jitter::Fifo => "fifo",
             Jitter::NonReordering => "nr",
         },
         "tail": spec.tail.map(|tail| json!({
@@ -338,6 +340,11 @@ fn spec_json(spec: &LinkSpec) -> serde_json::Value {
         "burst": spec.burst_len,
         "reorder": spec.reorder,
         "reorderMs": spec.reorder_delay_ms(),
+        "duplicate": spec.duplicate,
+        "bottleneck": spec.bottleneck.map(|bottleneck| json!({
+            "rateKbps": bottleneck.rate_kbps,
+            "queueMs": bottleneck.queue_ms,
+        })),
         // the shares as percentages, as the debug panel shows and sets them
         "lossPct": percent(spec.loss),
         "tailPct": percent(spec.tail.map_or(0.0, |tail| tail.share)),
@@ -515,7 +522,7 @@ mod tests {
             jitter_shape: Some("gauss".into()),
             ..Default::default()
         })
-        .contains("uniform or nr"));
+        .contains("uniform, fifo or nr"));
         assert!(refused(Changes {
             path: Some("websocket".into()),
             ..Default::default()
@@ -523,6 +530,7 @@ mod tests {
         .contains("both, pulse or livekit"));
         assert_eq!(jitter_shape("NR"), Ok(Jitter::NonReordering));
         assert_eq!(jitter_shape("uniform"), Ok(Jitter::Uniform));
+        assert_eq!(jitter_shape("fifo"), Ok(Jitter::Fifo));
     }
 
     /// each rig condition with jitter has a twin of the same delays, loss, stall and reorder
