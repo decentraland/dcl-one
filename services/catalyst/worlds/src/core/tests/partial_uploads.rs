@@ -947,6 +947,55 @@ async fn a_run_out_of_time_takes_one_hold_and_is_deferred() {
     std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();
 }
 
+/// An upload resumed while its hold waits for the lock leaves the next one its turn.
+#[tokio::test]
+async fn an_upload_taken_back_before_its_hold_does_not_end_the_batch() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let f = fixture_on_pool(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    let keys = store_old_files(&f).await;
+    let (first, second) = keys.split_at(catalyst_storage::gc::UNLINK_BATCH);
+    pending_upload(&f.pool, "resumed", 3, first).await;
+    pending_upload(&f.pool, "expired", 2, second).await;
+
+    let mut writer = f.pool.begin().await.unwrap();
+    catalyst_storage::gc::lock_store_shared(&mut writer)
+        .await
+        .unwrap();
+    let (report, ()) = tokio::join!(
+        partial::delete_expired_uploads(&f.state, CancellationToken::new()),
+        async {
+            trying_exclusive(&f.pool).await;
+            sqlx::query("UPDATE worlds.pending_scenes SET created_at = timezone('UTC', now()) WHERE entity_id = 'resumed'")
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            writer.commit().await.unwrap();
+        }
+    );
+    assert_eq!(
+        (report.outcome, report.removed, report.failed),
+        ("success", 1, 0)
+    );
+    assert_eq!(pending_count(&f.pool, "resumed").await, 1);
+    assert_eq!(pending_count(&f.pool, "expired").await, 0);
+    for key in first {
+        assert!(f.storage.exist(key).await.unwrap(), "{key}");
+    }
+    for key in second {
+        assert!(!f.storage.exist(key).await.unwrap(), "{key}");
+    }
+    std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();
+}
+
 /// Files are checked as their hold comes: one that cannot be read leaves the work done before it.
 #[tokio::test]
 async fn a_file_that_cannot_be_checked_does_not_hold_back_the_ones_before_it() {

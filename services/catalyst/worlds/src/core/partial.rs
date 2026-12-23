@@ -1808,8 +1808,11 @@ async fn reclaim(
         {
             return Ok(());
         }
-        // As the collector's holds: re-check at most twice what this one settled.
-        size = (settled * 2).min(catalyst_storage::gc::UNLINK_BATCH);
+        // As the collector's holds: re-check at most twice what this one settled. One whose uploads
+        // were all taken back settles nothing and says nothing of the pace.
+        if settled > 0 {
+            size = (settled * 2).min(catalyst_storage::gc::UNLINK_BATCH);
+        }
     }
 }
 
