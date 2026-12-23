@@ -7,7 +7,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { scrubCredentials } from '../driver/console.ts'
 import { PACKAGE_ROOT } from '../driver/paths.ts'
-import { keep, loadScenario, parseCommand, type ScenarioCommand, UsageError } from '../profile/cli.ts'
+import { keep, loadScenario, parseCommand, type CompareCommand, type ScenarioCommand, UsageError } from '../profile/cli.ts'
 import type { RunRecord } from '../profile/record.ts'
 import { phaseLine } from '../profile/summary.ts'
 import { scenarioRan } from '../driver/scenario.ts'
@@ -42,6 +42,11 @@ describe('when a command line is read', () => {
     assert.deepEqual({ command, file, app, keepTrace }, { command: 'explain', file: 'stand', app: 'dist', keepTrace: true })
   })
 
+  it('should compare two builds on a tour in six pairs when it names no other', () => {
+    const { command, file, builds, metric, pairs } = parseCommand(['compare', '--base', 'a', '--change', 'b', '--metric', 'engineGrowth']) as CompareCommand
+    assert.deepEqual({ command, file, builds, metric, pairs }, { command: 'compare', file: 'tour', builds: { base: 'a', change: 'b' }, metric: 'engineGrowth', pairs: 6 })
+  })
+
   it('should take the runs to put on one page', () => {
     assert.deepEqual(parseCommand(['report', 'a', 'b', '--out', 'x.html']), { command: 'report', runs: ['a', 'b'], out: 'x.html' })
   })
@@ -54,6 +59,11 @@ describe('when a command line is read', () => {
     ['a hold in a check', ['check', 'a.ts', '--hold', '5'], /check takes no --hold/],
     ['to explain the live page', ['explain', 'stand'], /explain needs --app <folder>/],
     ['to keep the trace of a run that records none', ['run', '--keep-trace'], /run takes no --keep-trace/],
+    ['to compare one build', ['compare', '--base', 'a', '--metric', 'engineGrowth'], /compare takes two build folders/],
+    ['to compare without saying what decides', ['compare', '--base', 'a', '--change', 'b'], /--metric engineGrowth or --metric engineLeft/],
+    ['to compare what the laptop benchmark judges', ['compare', '--base', 'a', '--change', 'b', '--metric', 'frameP95Ms'], /can't judge "frameP95Ms".*The laptop benchmark judges frame times/],
+    ['to compare with empty profiles', ['compare', '--base', 'a', '--change', 'b', '--metric', 'engineLeft', '--fresh'], /compare takes no --fresh/],
+    ['no pairs', ['compare', '--base', 'a', '--change', 'b', '--metric', 'engineLeft', '--pairs', '0'], /--pairs takes a number from 1 to 99/],
     ['a report of nothing', ['report'], /takes the results folder/],
     ['a report of a build', ['report', 'a', '--app', 'dist'], /report takes no --app/],
     ['a scenario to examine', ['doctor', 'tour'], /doctor takes no scenario/],
@@ -110,6 +120,37 @@ describe('when runs are reported', () => {
     const { status, output } = node(PERF, 'report', path.join(dir, 'one'), dir)
     assert.equal(status, 1)
     assert.match(output, /holds no results of a run/)
+  })
+})
+
+describe('when builds are compared that cannot be', () => {
+  let folder: string
+
+  beforeEach(async () => {
+    folder = await mkdtemp(path.join(tmpdir(), 'perf-compare-'))
+    for (const [build, optimized] of [['main', true], ['pr', false]] as const) {
+      await mkdir(path.join(folder, build, 'engine'), { recursive: true })
+      for (const file of ['index.html', 'app.html', 'engine/engine.js']) await writeFile(path.join(folder, build, file), '')
+      await writeFile(path.join(folder, build, 'build-info.json'), JSON.stringify({ revision: 'a', engine: { revision: 'a', optimized } }))
+    }
+  })
+
+  afterEach(async () => {
+    await rm(folder, { recursive: true, force: true })
+  })
+
+  const compare = (...args: string[]): ReturnType<typeof node> => node(PERF, 'compare', '--metric', 'engineLeft', '--base', path.join(folder, 'main'), ...args)
+
+  it('should fail before a browser opens when only one of them is optimized, and say how to get the other', () => {
+    const { status, output } = compare('--change', path.join(folder, 'pr'))
+    assert.equal(status, 1)
+    assert.match(output, /only the base is optimized.*the performance-suite label/)
+  })
+
+  it('should fail for a folder that is no build', () => {
+    const { status, output } = compare('--change', folder)
+    assert.equal(status, 1)
+    assert.match(output, /is not a web build: it has no index\.html/)
   })
 })
 

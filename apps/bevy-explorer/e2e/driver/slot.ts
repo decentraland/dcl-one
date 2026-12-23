@@ -82,6 +82,43 @@ function slot(port: number, lock: Server, profile: string, guestKey: string, reu
   }
 }
 
+/** `slot` for launches one after another. Each gets `each`, with one profile and guest, and hands
+ *  the port back when it releases it, so no other run comes between. */
+export function shareSlot(slot: Slot): { readonly each: Slot; release(): Promise<void> } {
+  let lock: Server | undefined
+  let serves = 0
+  let serving = false
+  const unlock = async (): Promise<void> => {
+    if (lock) await close(lock)
+    lock = undefined
+  }
+  return {
+    each: {
+      port: slot.port,
+      profile: slot.profile,
+      guestKey: slot.guestKey,
+      get reused() {
+        return slot.reused || serves > 1
+      },
+      async serve(start) {
+        if (serves > 0 && !lock) throw new Error(`another run took port ${slot.port} between two launches`)
+        await unlock()
+        serves++
+        serving = true
+        return slot.serve(start)
+      },
+      async release() {
+        if (serving) lock = await hold(slot.port)
+        serving = false
+      }
+    },
+    async release() {
+      await unlock()
+      await slot.release()
+    }
+  }
+}
+
 async function privateDir(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 })
   // one made before with wider permissions; Windows keeps its own

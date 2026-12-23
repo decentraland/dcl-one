@@ -28,7 +28,7 @@ const COLUMNS: { title: string; of(phase: Phase): string }[] = [
 ]
 
 /** Numbers end their column; the first one is text, and so is every one from `text` on. */
-function table(rows: string[][], text = Infinity): string[] {
+export function table(rows: string[][], text = Infinity): string[] {
   const widths = rows[0]!.map((_, column) => Math.max(...rows.map((row) => row[column]!.length)))
   return rows.map((row) => `  ${row.map((cell, column) => (column === 0 || column >= text - 1 ? cell.padEnd(widths[column]!) : cell.padStart(widths[column]!))).join('  ')}`.trimEnd())
 }

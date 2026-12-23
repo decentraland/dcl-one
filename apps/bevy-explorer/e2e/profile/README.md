@@ -2,8 +2,9 @@
 
 A scenario is a short file that says what a player does: go somewhere, do something, check the
 result. With the web client on dcl.dev, `pnpm run perf check` says whether it passes,
-`pnpm run perf run` measures it and `pnpm run perf explain` names what filled its slow frames. You need Node 24, Chrome and `pnpm install` in
-`apps/bevy-explorer/e2e`.
+`pnpm run perf run` measures it, `pnpm run perf explain` names what filled its slow frames and
+`pnpm run perf compare` says whether one build keeps more memory than another. You need Node 24,
+Chrome and `pnpm install` in `apps/bevy-explorer/e2e`.
 
 ```sh
 pnpm run perf doctor                                     # can this computer measure?
@@ -13,6 +14,7 @@ pnpm run perf run                                        # measure standing in G
 pnpm run perf run tour --app <build folder>              # what stays in memory between visits?
 pnpm run perf report <results> <more results>            # several runs on one page
 pnpm run perf explain --app <build folder>               # what filled the slow frames?
+pnpm run perf compare --base <build folder> --change <build folder> --metric engineGrowth
 ```
 
 A scenario is a file of yours, or the name of one in `profile/scenarios`:
@@ -108,6 +110,74 @@ what else than the build differs between them, such as the window's size, and wh
 first visit. A build is named by its revision and a digest of its engine, so two builds of one
 revision stay apart. The page, `comparison.html` in the first folder or the file `--out` names,
 needs no server and loads nothing.
+
+## Compare two builds
+
+`compare` launches two builds in turn, six times each, and says whether the change keeps more of the
+engine's memory:
+
+```sh
+pnpm run perf compare --base <main's build> --change <your build> --metric engineGrowth --param visits=5 --hold 5
+```
+
+```
+engineGrowth: the engine's memory gained a visit, once its caches are full, in MiB
+  pair  base  change  difference  first
+  1      2.1     8.4        +6.3  base
+  2      1.7     5.6        +3.9  change
+  3      0.9     6.3        +5.4  base
+  4      1.0     6.6        +5.6  change
+  5      1.4     5.1        +3.7  base
+  6      2.3     6.0        +3.8  change
+
+MORE with the change: +4.7 MiB, +3.7 to +6.3 MiB (97 % interval).
+```
+
+Name the metric before you run it. It alone decides, so nobody picks the one that came out well.
+
+| Metric | A launch's number | The scenario needs |
+| --- | --- | --- |
+| `engineGrowth` | What the engine's memory gained a visit, the average of the places visited | Five stays or more in each place: a `tour` with `visits=5` |
+| `engineLeft` | What the first trip away from a place and back left in the engine's memory | Two stays in one place: a `tour` with `visits=1` |
+
+Two launches of one build differ, so each gives one number and only the difference inside a pair
+counts. The build that goes first alternates. The interval holds the true median difference about 97
+times in 100 and assumes nothing about how the numbers spread.
+
+- `MORE` or `LESS`: the interval lies on one side of zero. With six pairs, all six agree. Two equal
+  builds still get there about 3 times in 100.
+- `NO VERDICT`: it includes zero, or fewer than six pairs count. It never means that the builds are
+  the same: the interval says how large a difference it could have missed. More `--pairs` narrow it,
+  but decide how many before you start.
+
+How small a difference it sees, measured with `visits=5` and `--hold 5` on `main`'s build and copies
+of it with growth added:
+
+| Added | What six pairs said |
+| --- | --- |
+| Nothing | `NO VERDICT`, +0.6 MiB (-0.6 to +2.4) |
+| 1.4 MiB a visit | `NO VERDICT`, +2.0 MiB (-0.9 to +3.5) |
+| 5.5 MiB a visit | `MORE`, +4.7 MiB (+3.7 to +6.3) |
+
+Going by how those launches spread, six pairs find 3 MiB a visit about 19 times in 20, and 2 MiB only
+7 times in 10. Twelve find 2 MiB 19 times in 20. A pair takes four to five minutes.
+
+A pair does not count when a launch failed, lost its connection or found most files not cached, when
+a scene was deployed between its two launches, or when their settings differ. Another pair replaces it,
+up to half as many as you asked for, and the result lists every one with its reason. It stops at once
+when dcl.dev refuses a file.
+
+It refuses an optimized build beside one that is not. `main`'s CI build is optimized. A pull request's
+is only with the `performance-suite` label, so add the label, or compare two that are not.
+
+It judges nothing else. The [laptop benchmark](../../../../rendering/bevy-explorer/docs/guidelines/benchmark.md)
+judges frame times and peak memory. The page's own memory and the counts of entities and textures
+differ too much between two launches of one build.
+
+Keep the display on until it ends: `caffeinate -d pnpm run perf compare …` on a Mac. Ctrl-C ends it
+without a result and keeps the launches made so far. The results folder holds a folder for each
+launch, `summary.txt`, `compare.json` and `comparison.html`, which shows them all on one page. The
+exit code is 0 when it got all its pairs, whatever the verdict.
 
 ## Explain slow frames
 
