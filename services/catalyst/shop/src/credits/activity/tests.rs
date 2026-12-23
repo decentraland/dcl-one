@@ -6123,7 +6123,15 @@ async fn ethereum_finality_has_margin_without_extending_polygon_or_replaying_old
         e.due = now;
         admit(pool, &s, &e).await.unwrap();
     }
-    let due = delivery::reserve(pool, &s, now, None).await.unwrap();
+    assert!(
+        delivery::reserve(pool, &s, now, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let due = delivery::reserve(pool, &s, now + SALE_GRACE + 1, None)
+        .await
+        .unwrap();
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].identity, "eth");
     assert!(
@@ -6144,5 +6152,94 @@ async fn ethereum_finality_has_margin_without_extending_polygon_or_replaying_old
             .await
             .unwrap();
     assert_eq!(expired, 3);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn shared_receipt_correction_refreshes_only_unbatched_pending_sales() {
+    let Some(db) = OwnDatabase::create("shop_shared_replay").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let s = config();
+    let at = Utc::now().timestamp();
+    ledger::start(pool, false, at - 300, 0).await.unwrap();
+    for key in ["pending", "sent", "batched"] {
+        let mut sale = event(key, at);
+        sale.data = json!({"method":"unknown","payment":"Payment details unavailable",
+            "sourceKind":"sale","network":"matic","block":42,"blockHash":"same","index":1,
+            "generation":1,"window":at});
+        admit(pool, &s, &sale).await.unwrap();
+        if key == "sent" {
+            sqlx::query("UPDATE credits.shop_activity SET state='sent' WHERE identity='sent'")
+                .execute(pool)
+                .await
+                .unwrap();
+        } else if key == "batched" {
+            sqlx::query(
+                "UPDATE credits.shop_activity SET batch=gen_random_uuid() WHERE identity='batched'",
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        sale.data["generation"] = json!(2);
+        sale.data["method"] = json!("sharedCredits");
+        sale.data["payment"] = json!("Credits (20 MANA equivalent)");
+        sale.data["address"] = json!(ADDRESS);
+        admit(pool, &s, &sale).await.unwrap();
+        let (data, generation):(Value,i32)=sqlx::query_as("SELECT data,(canonical->>'generation')::int FROM credits.shop_activity WHERE identity=$1")
+            .bind(key).fetch_one(pool).await.unwrap();
+        assert_eq!(generation, 2);
+        if key == "pending" {
+            assert_eq!(data["method"], "sharedCredits");
+            assert_eq!(data["address"], ADDRESS);
+            assert_eq!(data["payment"], sale.data["payment"]);
+        } else {
+            assert_eq!(data["method"], "unknown");
+            assert!(data.get("address").is_none());
+        }
+    }
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn ethereum_raw_land_waits_through_dispatch_for_the_sale_but_never_extends_expiry() {
+    let Some(db) = OwnDatabase::create("shop_land_grace").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let s = config();
+    let at = Utc::now().timestamp();
+    ledger::start(pool, false, at - 3600, 0).await.unwrap();
+    let mut raw = event("land", at - 1000);
+    raw.due = at;
+    raw.data = json!({"network":"ethereum","sourceKind":"raw","venue":"trade","window":at,
+        "method":"unknown","payment":"Payment details unavailable","lines":[{"label":"LAND","name":"Parcel"}]});
+    admit(pool, &s, &raw).await.unwrap();
+    // The next pass dispatches before scanning the newly published sale.
+    let http = crate::http::Outbound::for_tests();
+    assert_eq!(run_pass(pool, &s, &http, false).await.unwrap(), 0);
+    let mut sale = raw.clone();
+    sale.data["sourceKind"] = json!("sale");
+    sale.data["method"] = json!("MANA");
+    sale.data["payment"] = json!("20 MANA");
+    sale.data["address"] = json!(ADDRESS);
+    admit(pool, &s, &sale).await.unwrap();
+    let rows = reserve(pool, &s, at + 10).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].data["payment"], "20 MANA");
+    assert_eq!(rows[0].data["address"], ADDRESS);
+    assert_eq!(rows[0].data["window"], at);
+
+    raw.identity = "close".into();
+    raw.occurred = at - ETH_SALE_WINDOW + 40;
+    admit(pool, &s, &raw).await.unwrap();
+    let due: i64 =
+        sqlx::query_scalar("SELECT due FROM credits.shop_activity WHERE identity='close'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(due, at + 10);
     db.drop().await;
 }

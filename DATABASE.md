@@ -7059,7 +7059,12 @@ For a Polygon sale paid through a shared Credits manager, the job
 matches the single sale to the manager's individual debits, buyer,
 total and MANA transfer amount in the same receipt. This reports the
 MANA equivalent covered by Credits and any MANA paid separately.
-Only the local settlement ledger supplies a Credits count. External
+When that manager is also configured locally, one authorization primary-key
+probe per receipt salt checks whether the node issued any of them. A local
+match requires settlement of the entire purchase for an exact Credits count.
+For pending, unbatched sales the proof includes the external method, buyer
+and amount so a corrected receipt can replace an unknown payment at the
+same block. External
 evidence uses distinct methods (`sharedCredits`, `sharedCreditsWithMana`)
 for the public recap. Neither carries settlement salts or blocks a sender
 handoff. Local methods retain the financial guard, including older rows.
@@ -7083,7 +7088,7 @@ Each ten-second pass looks for committed payment facts and checks finalized
 height on both mainnet networks. Each independent source advances by at most
 512 blocks per pass. The sales publication supplies executions and payment
 legs. The raw trade cursor also covers exchanges involving an external NFT.
-A Polygon trade seen only by the raw cursor with unknown payment waits
+A Polygon or Ethereum trade seen only by the raw cursor with unknown payment waits
 for its original window and at least 60 seconds from intake, subject
 to the 30-second expiry margin.
 A matching sale can release it at the original window. A late sale

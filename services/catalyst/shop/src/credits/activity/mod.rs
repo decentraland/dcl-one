@@ -250,11 +250,7 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
     // A trade observed just before the window closes can reach us before
     // the sale fold identifies the mint and payment. Keep the original
     // window and cap this first observation at the usual expiry margin.
-    let due = if e.sale()
-        && e.field("network") != "ethereum"
-        && lane == "raw"
-        && e.field("method") == "unknown"
-    {
+    let due = if e.sale() && lane == "raw" && e.field("method") == "unknown" {
         e.due.max(now + SALE_GRACE)
     } else {
         e.due
@@ -284,7 +280,10 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
     let row=sqlx::query("INSERT INTO credits.shop_activity AS a
         (identity,live,kind,occurred,due,data,state,observed,epoch,saw_sale,saw_raw,canonical,canonical_time)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
-            CASE WHEN $6::jsonb?'block' THEN jsonb_build_object('block',$6::jsonb->'block','index',$6::jsonb->'index','blockHash',$6::jsonb->'blockHash','generation',$6::jsonb->'generation','rawRevision',$6::jsonb->'rawRevision','sourceKind',$6::jsonb->'sourceKind','funding',$6::jsonb->'funding','blockTime',$4::bigint) END,$4)
+            CASE WHEN $6::jsonb?'block' THEN jsonb_build_object('block',$6::jsonb->'block','index',$6::jsonb->'index','blockHash',$6::jsonb->'blockHash','generation',$6::jsonb->'generation','rawRevision',$6::jsonb->'rawRevision','sourceKind',$6::jsonb->'sourceKind','funding',$6::jsonb->'funding','blockTime',$4::bigint)
+                || CASE WHEN $6::jsonb->>'method' IN ('sharedCredits','sharedCreditsWithMana')
+                    THEN jsonb_build_object('shared',jsonb_build_array($6::jsonb->'method',$6::jsonb->'address',$6::jsonb->'payment'))
+                    ELSE '{}'::jsonb END END,$4)
         ON CONFLICT (live,identity) DO UPDATE SET
           canonical=excluded.canonical, canonical_time=excluded.canonical_time,
           due=CASE WHEN a.kind='sale' AND a.state='pending' AND a.batch IS NULL
@@ -298,10 +297,12 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
              THEN excluded.data||jsonb_build_object('sourceKind','both','window',a.data->'window','width',a.data->'width')
              WHEN a.state='pending' AND a.batch IS NULL AND a.kind='sale'
                AND (jsonb_typeof(a.canonical->'funding')='object' OR jsonb_typeof(excluded.canonical->'funding')='object'
-                    OR a.data->>'method' IN ('Credits','Credits + MANA','sharedCredits','sharedCreditsWithMana'))
+                    OR a.data->>'method' IN ('Credits','Credits + MANA','sharedCredits','sharedCreditsWithMana')
+                    OR excluded.canonical?'shared')
                AND (a.canonical->'block' IS DISTINCT FROM excluded.canonical->'block'
                     OR a.canonical->'blockHash' IS DISTINCT FROM excluded.canonical->'blockHash'
-                    OR a.canonical->'funding' IS DISTINCT FROM excluded.canonical->'funding')
+                    OR a.canonical->'funding' IS DISTINCT FROM excluded.canonical->'funding'
+                    OR a.canonical->'shared' IS DISTINCT FROM excluded.canonical->'shared')
              THEN (a.data - ARRAY['address','profile','method','payment','funding','source'])
                  || jsonb_strip_nulls(jsonb_build_object('address',excluded.data->'address',
                     'method',excluded.data->'method','payment',excluded.data->'payment','funding',excluded.data->'funding'))
