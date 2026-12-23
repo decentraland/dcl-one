@@ -350,6 +350,15 @@
       { "mark": "step-off", "keys": ["KeyS"], "ms": 450 },
       { "mark": "end", "ms": 3000 }
     ],
+    "platform-rotate": [
+      { "mark": "stand", "ms": 3000 },
+      { "mark": "wait", "until_clock": { "every_ms": 12000, "at_ms": 0 } },
+      { "mark": "step-on", "keys": ["KeyW"], "ms": 500 },
+      { "mark": "ride", "ms": 11000 },
+      { "mark": "wait-turn", "until_clock": { "every_ms": 12000, "at_ms": 500 } },
+      { "mark": "step-off", "keys": ["KeyS"], "ms": 600 },
+      { "mark": "end", "ms": 3000 }
+    ],
     "stairs": [
       { "mark": "stand", "ms": 3000 },
       { "mark": "walk-on", "tap": "ControlLeft" },
@@ -1037,6 +1046,20 @@
       "model_gap": "the rig's platforms move on the flat only"
     },
     {
+      "name": "platform-rotate",
+      "about": "a step onto a platform that turns at 30° a second, one turn 2 m off its centre, and a step off",
+      "layers": ["self-replica", "live"],
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "start": { "at": [458, 0, 740.7], "look_at": [458, 0, 760] },
+      "observer": { "at": [448, 0, 746], "look_at": [458, 1, 746] },
+      "tier": "near",
+      "distance_m": 11.3,
+      "script": "platform-rotate",
+      "model_gap": "the rig's platforms move in a straight line only"
+    },
+    {
       "name": "stairs",
       "about": "six 0.3 m steps up and down, at a walk and at a jog",
       "layers": ["self-replica", "live"],
@@ -1066,15 +1089,15 @@
     },
     {
       "name": "bumps",
-      "about": "a jog there and back and a walk over four bumps 0.1 to 0.35 m high, 1 m apart",
+      "about": "a jog there and back and a walk over ridges 0.27 and 0.47 m high in turn, 2 m apart",
       "layers": ["self-replica", "live"],
       "up": {},
       "down": {},
       "livekit": {},
-      "start": { "at": [450.15, 0, 677.8], "look_at": [450.15, 0, 696] },
-      "observer": { "at": [442, 0, 687], "look_at": [450, 1, 687] },
+      "start": { "at": [449, 0, 763], "look_at": [470, 0, 763] },
+      "observer": { "at": [459, 0, 753], "look_at": [459, 1, 763] },
       "tier": "near",
-      "distance_m": 12.3,
+      "distance_m": 14.1,
       "script": "bumps",
       "model_gap": "the rig's ground is flat, with no colliders"
     },
@@ -1086,9 +1109,9 @@
       "down": {},
       "livekit": {},
       "start": { "at": [460, 0, 750], "look_at": [470, 0, 750] },
-      "observer": { "at": [458, 0, 762], "look_at": [469, 1, 751] },
+      "observer": { "at": [464, 0, 743], "look_at": [469, 1, 752] },
       "tier": "near",
-      "distance_m": 12.2,
+      "distance_m": 8.1,
       "script": "wall",
       "model_gap": "the rig's ground is flat, with no colliders"
     },

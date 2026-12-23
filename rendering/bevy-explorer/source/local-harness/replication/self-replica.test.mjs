@@ -12,7 +12,7 @@ const SPEC = JSON.parse(fs.readFileSync(new URL('./cases.json', import.meta.url)
 const lengthOf = (steps) => steps.reduce((ms, s) => ms + (s.ms ?? 0) + (s.move_to?.ms ?? 0) + lengthOf(s.during ?? []), 0)
 const marksOf = (steps) => steps.flatMap((s) => [...(s.mark ? [s.mark] : []), ...marksOf(s.during ?? [])])
 const MANOEUVRES = ['startstop', 'reverse', 'turn90', 'zigzag', 'turn-stop', 'cold-start']
-const ENVIRONMENT = ['platform-ride', 'platform-walk', 'platform-lift', 'stairs', 'slopes', 'bumps', 'wall']
+const ENVIRONMENT = ['platform-ride', 'platform-walk', 'platform-lift', 'platform-rotate', 'stairs', 'slopes', 'bumps', 'wall']
 
 test('--dry-run plays every script but the ones that wait for a distance', () => {
   const played = Object.keys(SPEC.scripts).filter((name) => !SCENARIOS[name].unplayed)

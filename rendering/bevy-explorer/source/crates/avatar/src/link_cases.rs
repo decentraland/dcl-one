@@ -779,6 +779,7 @@ mod tests {
             "platform-ride",
             "platform-walk",
             "platform-lift",
+            "platform-rotate",
             "stairs",
             "slopes",
             "bumps",

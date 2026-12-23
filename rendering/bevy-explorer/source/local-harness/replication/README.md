@@ -129,15 +129,16 @@ that reference adds it.
 | `platform-ride` | A step onto a platform that carries the player 20 m at 2 m/s, stops 1 s and carries it back, and a step off | CI (the rig's own `platform_ride`), self replica, live |
 | `platform-walk` | A walk with, against and across a platform moving at 2 m/s, and a step off at its far end | CI (the rig's own `platform_walk`), self replica, live |
 | `platform-lift` | A step onto a lift, 6 m up and down at 1.5 m/s, and a step off | self replica, live |
+| `platform-rotate` | A step onto a platform that turns at 30° a second, one turn 2 m off its centre, and a step off | self replica, live |
 | `stairs` | Six 0.3 m steps up and down, at a walk and at a jog | self replica, live |
 | `slopes` | A jog up a 10° slope, down a 20° one, and up and down a 30° one | self replica, live |
-| `bumps` | A jog there and back and a walk over four bumps 0.1 to 0.35 m high, 1 m apart | self replica, live |
+| `bumps` | A jog there and back and a walk over ridges 0.27 and 0.47 m high in turn, 2 m apart | self replica, live |
 | `wall` | A jog straight into a wall, held there, then into it at an angle and along it | self replica, live |
 
 The cases from `ledge` down meet scenery of the Locomotion Track, the scene of the `local` reference, so they
 play only there. Its platforms start each round trip at a multiple of their period (22 s across, 11 s for the
-lift) of the wall clock, and wait at the start for 1 and 2 s: the scripts step on in that wait. No scene of
-that world has a turning platform to step onto, so no case has one. The rig has no colliders: it plays the
+lift) of the wall clock, and wait at the start for 1 and 2 s: the scripts step on in that wait. The turning
+one never stops: at a multiple of its 12 s it has a side to the player, and the script steps on then. The rig has no colliders: it plays the
 two level platforms with scenarios of its own, and the others name that in `model_gap`.
 `cargo test -p avatar --lib -- in_the_spec` fails when a network or a scenario of the rig is missing here.
 
@@ -324,7 +325,7 @@ the sender or the playback. The recorder below opens the page with `?preview`.
 
    It opens the page in preview (`?preview`) and signs in a guest (`?guest=1`) on the
    Locomotion Track (world `sdk7testscenes.dcl.eth` on
-   `decentraland.zone`, parcel 20,40: open, flat ground) and plays every cell, 4 conditions × 13
+   `decentraland.zone`, parcel 20,40: open, flat ground) and plays every cell, 4 conditions × 14
    scenarios. `--pulse` and `--cert` name the Pulse server the page connects to and its
    self-signed certificate's SHA-256 (`pulseServer`, `pulseCertificateHash`), as the live
    sessions do. A cell under a case of `cases.json` (`clean` among the four) runs only when
