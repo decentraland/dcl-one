@@ -4,6 +4,7 @@ from enum import Enum
 from http.client import HTTPConnection, HTTPException
 import ipaddress
 import json
+import os
 import re
 import signal
 import socket
@@ -299,6 +300,45 @@ class Membership:
         return {"apis": preferred or apis, **members}
 
 
+class RolloutReport:
+    """Release progress in files nginx serves, so reporting it never needs a reload."""
+
+    def __init__(self, folder):
+        self.gate = folder / "rollout.json"
+        self.status = folder / "rollout-status.json"
+        self.published = None
+
+    def publish(self, commit, replicas):
+        if self.published == (commit, replicas):
+            return
+        rollout = {"commitHash": commit, "replicas": replicas}
+        # The strict gate exists only while the rollout is complete.
+        if commit is None:
+            self.gate.unlink(missing_ok=True)
+        try:
+            self.replace(self.status, {"complete": commit is not None, **rollout})
+            if commit is not None:
+                self.replace(self.gate, rollout)
+        except OSError as error:
+            # A missing file answers 503. Never leave an outdated completion behind.
+            self.gate.unlink(missing_ok=True)
+            self.status.unlink(missing_ok=True)
+            self.published = None
+            print(f"warning: rollout report not written: {error}", file=sys.stderr, flush=True)
+            return
+        self.published = (commit, replicas)
+
+    @staticmethod
+    def replace(path, report):
+        candidate = path.with_suffix(".next")
+        candidate.write_text(json.dumps(report))
+        candidate.replace(path)
+
+
+class Unconfirmed(RuntimeError):
+    """No new worker answered with the expected revision in time."""
+
+
 def confirm(sock_path, revision, nginx, stopped):
     """A successful HUP signal alone does not mean nginx accepted the config."""
     slow = time.monotonic() + 5
@@ -328,7 +368,7 @@ def confirm(sock_path, revision, nginx, stopped):
             warned = True
         stopped.wait(0.05)
     if not stopped.is_set():
-        raise RuntimeError("nginx did not activate the updated readiness configuration")
+        raise Unconfirmed("nginx did not activate the updated readiness configuration")
 
 
 def reload_interval(current, members):
@@ -378,8 +418,52 @@ class WorkerWatch:
         self.high = high
 
 
-def supervise(cfg, command, conf, render):
+class FileServer:
+    """The nginx that reads the content tree. A hung mount ignores every signal but SIGKILL."""
+
+    def __init__(self, command, sock):
+        self.command, self.sock = command, sock
+        self.process = None
+        self.failed = False
+        self.start()
+
+    def start(self):
+        self.sock.unlink(missing_ok=True)
+        self.process = subprocess.Popen([*self.command, "-g", "daemon off;"], start_new_session=True)
+
+    def stop(self):
+        if self.process is None:
+            return
+        try:
+            os.killpg(self.process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.process.wait()
+        self.process = None
+
+    def ensure(self):
+        if self.process is not None:
+            if self.process.poll() is None:
+                return
+            print("warning: the gateway file server exited; restarting it", file=sys.stderr, flush=True)
+            self.stop()
+        try:
+            self.start()
+        except OSError as error:
+            # Such as the container's process limit. Every other route still works, so retry on the next pass.
+            if not self.failed:
+                print(f"warning: the gateway file server did not start; retrying: {error}", file=sys.stderr, flush=True)
+            self.failed = True
+        else:
+            self.failed = False
+
+
+def supervise(cfg, command, conf, render, files=None):
     membership = Membership(cfg)
+    # A killed nginx leaves its sockets behind, and the next one can't bind to them.
+    for name in ("status.sock", "dispatch.sock"):
+        (conf.parent / name).unlink(missing_ok=True)
+    files = FileServer(files, conf.parent / "files.sock") if files else None
     # Allow three HTTP probes per destination even while DNS is pending.
     destinations = MAX_PODS + 1 if membership.headless else len(membership.endpoints)
     executor = ThreadPoolExecutor(max_workers=4 * destinations)
@@ -387,6 +471,10 @@ def supervise(cfg, command, conf, render):
     stopped = threading.Event()
     quitting = threading.Event()
     deadline = None
+    report = RolloutReport(conf.parent) if membership.headless else None
+    if report:
+        # The directory can outlive a container restart.
+        report.publish(None, 0)
     nginx = subprocess.Popen([*command, "-g", "daemon off;"])
 
     def stop(signum, _frame):
@@ -410,9 +498,13 @@ def supervise(cfg, command, conf, render):
         confirm(sock, revision, nginx, stopped)
         workers = None
         draining = False
+        unconfirmed = False
+        unwritten = False
         public_workers = None
         while not stopped.is_set() and nginx.poll() is None:
             started = time.monotonic()
+            if files:
+                files.ensure()
             if draining:
                 # Includes every previous generation, even requests that fit
                 # entirely in memory. Without procfs use the full drain budget.
@@ -422,14 +514,20 @@ def supervise(cfg, command, conf, render):
             begin_drain = deadline is not None and not draining
             # Remove the public listener first. Continue refreshing API
             # membership while the old workers finish receiving requests.
-            members = current if begin_drain else membership.sample(samples)
+            sampled = current if begin_drain else membership.sample(samples)
+            commit, = sampled.get("rollout") or [None]
+            members = {role: peers for role, peers in sampled.items() if role != "rollout"}
             # The first worker can answer confirm() while nginx is still
             # forking the rest. Sample the baseline after the first probe round.
             if workers is None:
                 workers = WorkerWatch(nginx.pid)
             else:
                 workers.sample()
-            changed = members != current and (
+            if report and not begin_drain:
+                # A release is complete only once nginx routes to the sampled pools.
+                applied = members == current and not unconfirmed
+                report.publish(commit if applied else None, len(current["apis"]))
+            changed = unwritten or unconfirmed or members != current and (
                 last_reload is None or time.monotonic() - last_reload >= reload_interval(current, members))
             if (begin_drain or changed) and not stopped.is_set():
                 if begin_drain:
@@ -437,19 +535,42 @@ def supervise(cfg, command, conf, render):
                     draining = True
                 revision += 1
                 candidate = conf.with_suffix(".next")
-                candidate.write_text(render(members, revision, draining))
-                candidate.replace(conf)
+                config = render(members, revision, draining)
+                try:
+                    candidate.write_text(config)
+                    candidate.replace(conf)
+                except OSError as error:
+                    # A full disk, for example. Exiting would not free it, and nginx still serves.
+                    if not unwritten:
+                        print(f"warning: can't write the new configuration: {error}; retrying",
+                              file=sys.stderr, flush=True)
+                    unwritten = True
+                    stopped.wait(INTERVAL)
+                    continue
+                unwritten = False
                 if stopped.is_set():
                     break
                 nginx.send_signal(signal.SIGHUP)
                 last_reload = time.monotonic()
-                confirm(sock, revision, nginx, stopped)
+                try:
+                    confirm(sock, revision, nginx, stopped)
+                except Unconfirmed as error:
+                    # The old workers still serve. Reload once more with the
+                    # latest members. A config nginx keeps refusing must exit.
+                    if unconfirmed:
+                        raise
+                    unconfirmed = True
+                    print(f"warning: {error} (revision {revision}); retrying once", file=sys.stderr, flush=True)
+                    continue
                 if stopped.is_set():
                     break
+                unconfirmed = False
                 current = members
                 print(f"gateway revision {revision}: " +
                       ", ".join(f"{name}={len(peers)}" for name, peers in members.items()),
                       file=sys.stderr, flush=True)
+                if report:
+                    report.publish(commit, len(current["apis"]))
             delay = started + INTERVAL - time.monotonic()
             if draining:
                 stopped.wait(max(0, min(delay, deadline - time.monotonic())))
@@ -469,3 +590,5 @@ def supervise(cfg, command, conf, render):
         if nginx.poll() is None and not stopped.is_set():
             nginx.terminate()
             nginx.wait()
+        if files:
+            files.stop()

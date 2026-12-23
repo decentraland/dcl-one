@@ -59,6 +59,9 @@ pub async fn store(
     if rows.is_empty() {
         return Ok(());
     }
+    // In key order, so two processes lock shared rows in the same order.
+    let mut rows: Vec<_> = rows.iter().collect();
+    rows.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     let hashes: Vec<Vec<u8>> = rows.iter().map(|(h, _)| h.clone()).collect();
     let translated: Vec<String> = rows
         .iter()

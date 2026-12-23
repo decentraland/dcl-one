@@ -194,6 +194,13 @@ impl FleetLimiter {
         self
     }
 
+    /// The tokens this budget holds and the time it takes to refill them.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn budget(&self) -> (u32, Duration) {
+        let window = u64::try_from(self.window_micros).unwrap_or_default();
+        (self.capacity, Duration::from_micros(window))
+    }
+
     /// Spends `cost` tokens of `key`, or says how long to wait. A zero cost
     /// spends nothing; a cost past the capacity can never succeed.
     pub async fn reserve(
