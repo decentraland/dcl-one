@@ -221,7 +221,7 @@ the scene lifecycle. `Broadcast` and `LodSelect` both follow `TransformPropagate
 | `SpringBones` | Spring-bone simulation of wearables' own bones, from post-IK poses computed from local transforms |
 | `Nametag` | Nametag positioning from post-IK globals |
 | `AttachSync` | Avatar-attach and scene-proxy position sync |
-| `Billboard` | Billboard orientation, facing this frame's camera |
+| `Billboard` | Billboard orientation, facing this frame's camera. Here and in `EarlyBillboard`, a billboard that carries the scene camera that has the view (its entity or a descendant) holds the facing it had as that camera took over, over scene writes, since turning to it would turn the camera too |
 | `CameraFit` | Geometry fitted to a camera's final pose or projection, after bevy's `CameraUpdateSystem` (a resize resets a projection's aspect ratio there) |
 | `PostProcessing` | Cameras' tonemapping, colour grading, bloom and depth of field, written from their `CameraLook` with scenes' settings over it, after every writer of a look and after `CameraUpdate` |
 | `LodSelect` | Bind changed renderer lists, select detail and write visibility and fade tags after world transforms and camera projections settle, before bevy propagates visibility. The material plugin configures this set so offline renderers also see a resize or zoom in the same frame. |
