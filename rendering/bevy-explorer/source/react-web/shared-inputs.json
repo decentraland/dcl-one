@@ -15147,7 +15147,7 @@
     },
     {
       "path": "library/explorer-core/features/editorHost/config.ts",
-      "sha256": "d1cec955297518554c1455e4483ec57e773dd8b7407a17b70ff3a27ec3e1191c"
+      "sha256": "7a120295d21af574d4a1a51daebd87f32208e6890453285387c8bd26709c6144"
     },
     {
       "path": "library/explorer-core/features/editorHost/host/bridge.ts",
