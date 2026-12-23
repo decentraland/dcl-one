@@ -99,16 +99,14 @@ async fn record_sample(
 }
 
 pub fn prometheus_builder() -> anyhow::Result<PrometheusBuilder> {
-    Registry::new(&[
-        crate::pulse::metrics::FAMILIES,
-        dcl_metrics::legacy_http::FAMILIES,
-    ])?
-    .builder(PrometheusBuilder::new())
+    let mut sets = crate::pulse::metrics::FAMILY_SETS.to_vec();
+    sets.push(dcl_metrics::legacy_http::FAMILIES);
+    Registry::new(&sets)?.builder(PrometheusBuilder::new())
 }
 
 /// Install Pulse's global exporter with its compatibility histogram buckets.
 pub fn install_prometheus_exporter(bind: SocketAddr) -> anyhow::Result<PrometheusHandle> {
-    dcl_metrics::Registry::new(&[crate::pulse::metrics::FAMILIES])?
+    dcl_metrics::Registry::new(crate::pulse::metrics::FAMILY_SETS)?
         .listen(PrometheusBuilder::new(), bind)
 }
 

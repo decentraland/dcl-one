@@ -5,7 +5,7 @@ are external. Explorer images: pipeline.
 
 | Output (local tag) | Command | State |
 | --- | --- | --- |
-| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
+| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `linker`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
@@ -89,6 +89,7 @@ are external. Explorer images: pipeline.
   reader password and nothing else secret. Open 5000 to the gateway alone (it trusts the gateway's single
   `X-Real-IP`, `SCENE_INSIGHTS_TRUSTED_PROXY_CIDRS`) and probe 5001.
 - The APIs image has no SDK Play embed (`PLAY_EMBED_DIR` unset) and no `scene-build.wasm`.
+- Run [`catalyst linker`](../../services/catalyst/docs/linker.md) separately. Mount the read-only operator key only in that container. It needs no database.
 - Profile pictures are drawn by `catalyst profile-images`, a process beside `serve`
   ([decision](../../docs/adr/2026-12-01-profile-image-worker.md)). The APIs image does not carry its
   renderer, the Explorer's `avatar_render`; the profile-images image does (`.#image-profile-images`,
@@ -217,6 +218,10 @@ are external. Explorer images: pipeline.
   The presenter renders slides on demand. Complex Office effects can differ.
   The primary answers `GET /cast-presenter-service/ping` with plain text `/ping`
   even if all slots are occupied. Use an actual presentation to check media readiness.
+  `GET /cast-presenter-service/status` on the primary answers `{"active": true}` while a
+  presentation starts, runs or closes, else `{"active": false}`, never cached. Replacing
+  that process ends its presentations, so read the route first. A process that does not
+  host the presenter answers 404.
 - The Drive endpoint `/cast-presenter-service/api/drive-video?fileId=…` accepts
   a single forward byte range for a public video active in a presentation.
   An operator can authorize additional public file IDs with the comma-separated
@@ -243,7 +248,25 @@ are external. Explorer images: pipeline.
   See [Rolling a Catalyst API](#rolling-a-catalyst-api) for separate connector routing.
 - Workflows are `<component>-<task>.yml`; Quay variables `QUAY_<COMPONENT>_REPOSITORY` hold full destinations without tags.
 - Tags: `sha-<full-commit>[-<arch>]`, `main`, `v*` (not Bevy). Bevy SHA tags can change on replay: pin `repository@sha256:<digest>`.
-- `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` is unchanged, and keeps Decentraland's hosted manager everywhere. It is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
+- `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` defaults to the registry manager. The Polygon variant is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
+
+## Shop settlement
+
+Set `SHOP_CHAIN_ID` on the Sites server to `137` for Polygon or `80002` for Amoy.
+Set `SHOP_CREDITS_MANAGER` alongside it to use the address configured as the API's
+`CREDITS_MANAGER_CONTRACT`. Use a nonzero 0x-prefixed 20-byte hexadecimal address.
+With only a runtime chain, the Shop uses that chain's registry manager. The deployment
+pair replaces the entire build pair. Omit both settings to keep the image defaults.
+Empty strings count as omitted. An invalid chain, malformed address or manager without a chain fails
+the root loader. Restart Sites and refresh cached documents after changing the settings.
+
+The root document supplies these public settings to the web checkout and the play
+shell, including visits that begin on a missing page. The auth page checks Credits
+purchases against the deployed chain. With no runtime chain it keeps the existing
+host selection. Gifts and tips keep their own relay configuration. Previous build
+and registry managers remain recognizable for revocation and signature checks.
+
+The image labels and `/shop-settlement.json` describe build defaults only.
 
 ## Rolling a Catalyst API
 
@@ -509,8 +532,8 @@ holds at once:
 
 | Process | Connections |
 | --- | --- |
-| `catalyst serve`, primary (`FLEET_JOBS_ENABLED=true`) | `PG_POOL_SIZE` (60) + 5, plus the sync pool with `SYNC_ENABLED=true`: `SYNC_PG_POOL_SIZE`, or a third of `PG_POOL_SIZE` between 2 and 16 |
-| `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 5; it never holds the `sync` lease, so it opens no sync pool |
+| `catalyst serve`, primary (`FLEET_JOBS_ENABLED=true`) | `PG_POOL_SIZE` (60) + 6, plus the sync pool with `SYNC_ENABLED=true`: `SYNC_PG_POOL_SIZE`, or a third of `PG_POOL_SIZE` between 2 and 16 |
+| `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 6; it never holds the `sync` lease, so it opens no sync pool |
 | `catalyst serve`, fleet-jobs standby (`FLEET_JOBS_STANDBY=true`, same `FLEET_JOBS_REQUIRE` as primary) | As the primary: it can hold the `sync` lease |
 | `catalyst index` | `PG_POOL_SIZE` + 4 |
 | `catalyst pulse` with a deployment audience | 2 |
@@ -518,11 +541,12 @@ holds at once:
 
 The budget beside the pools covers the job lease session, the credits balance listener
 (two while a stalled one closes) and the lock session of an index build. Each `serve` can
-also open one shared listener for periodic jobs. A pool opens connections as requests need
-them and closes one idle for 60 s. These figures are ceilings.
+also open one shared listener for periodic jobs, and a connector candidate a lease session
+for that role alone. A pool opens connections as requests need them and closes one idle for
+60 s. These figures are ceilings.
 
 With the defaults, one primary that syncs, three API replicas and an indexer can hold
-81 + 3 × 65 + 64 = 340 connections, beside Pulse and the message router. A PostgreSQL left at
+82 + 3 × 66 + 64 = 344 connections, beside Pulse and the message router. A PostgreSQL left at
 `max_connections = 100` admits 97 of them. Set `PG_POOL_SIZE` on each process and
 `max_connections` on the server so the sum fits, with room for migrations, `psql` and monitoring.
 `PG_POOL_SIZE` has no measured value for a replica yet; the pool's use under production load is
@@ -531,16 +555,16 @@ what to size it from.
 At startup `serve` logs what it can open and what the server admits to its role (the server's
 `max_connections` less its reserved slots, lowered by the role's or the database's
 `CONNECTION LIMIT`). It warns when the peak estimate exceeds that limit. Multiply
-`PG_POOL_SIZE + 5` by the peak API count and add one sync pool per
+`PG_POOL_SIZE + 6` by the peak API count and add one sync pool per
 `FLEET_SYNC_PROCESSES`. Without that setting, a process with sync enabled
 counts all declared general job contenders. With both role counts omitted,
 the estimate assumes every peer has the local role. Use the explicit sync
 count for mixed deployments. The estimate assumes identical pool sizes.
 
-At the default sizes, two sync contenders can open 162 connections.
-With `FLEET_API_SURGE=1`, an identical replacement raises the peak to 243.
+At the default sizes, two sync contenders can open 164 connections.
+With `FLEET_API_SURGE=1`, an identical replacement raises the peak to 246.
 If only one of the three opens a sync pool, set `FLEET_SYNC_PROCESSES=1`
-for an estimate of 211. Two API-only processes need up to 130 before surge.
+for an estimate of 214. Two API-only processes need up to 132 before surge.
 Add indexers, other services and maintenance headroom separately.
 `catalyst index` warns about its own ceiling. Neither process refuses to start
 on a budget warning. Check the pooler limit and actual pool settings separately.
@@ -1131,6 +1155,16 @@ Apply the schema before starting Pulse. Its root process holds a PostgreSQL sess
 lease and commits a fresh UUID/epoch binding before opening admissions; another Pulse
 for that audience cannot acquire the lease concurrently. Database errors fail closed.
 The local development launcher waits for the schema-ready API before starting Pulse.
+
+The APIs image carries the data behind the `region` label of Pulse's
+`pulse_peer_rtt_seconds` (the `pulseGeoDb` derivation in `images.nix`) at
+`share/dcl-one/geo`, and sets `PULSE_GEO_DB_DIR` to its store path. Both sources are pinned by
+hash: the two address-range files of the npm package `@ip-location-db/geo-whois-asn-country`
+at one version (NRO statistics under CC BY 4.0, attribution to nro.net; the package metadata
+says CC0-1.0, but its `NRO_LICENSE` governs the data), and GeoNames' `countryInfo.txt` (CC BY
+4.0, attribution to GeoNames) from one Wayback Machine snapshot. The folder also holds
+`NRO_LICENSE` and a `NOTICE` naming both attributions, which Pulse ignores. [Pulse metrics](../../services/catalyst/docs/metrics/pulse.md#peer-region-data) names the licences and
+how to move the pins.
 
 Upgrade Pulse and every Gatekeeper writer together while admissions are stopped;
 older binaries do not enforce generation guards and cannot safely share this deployment.

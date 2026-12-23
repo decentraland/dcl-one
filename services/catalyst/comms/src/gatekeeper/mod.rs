@@ -937,7 +937,7 @@ impl CommsState {
     /// Every serving replica recovers presence and replays webhooks. Replicas
     /// with LiveKit also repair room metadata. With job leases enabled, only
     /// the lease holder compacts webhook receipts. Otherwise each replica does.
-    /// World room events feed each replica's online view.
+    /// Room events invalidate cached LiveKit occupancy on each replica.
     pub fn spawn_presence_recovery(self: &Arc<Self>, jobs: &Jobs) {
         use crate::protocol::bus::room_events::{RoomEvent, SUBJECT};
         let presence = self.presence.clone();

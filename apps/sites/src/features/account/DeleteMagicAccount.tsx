@@ -54,9 +54,10 @@ export function useMagicAccountDeletion({ address, onDeleted }: { address: strin
       }
       const magic = await magicClient(magicApiKey());
       // Its token authorizes the deletion: asked only while Magic is plainly logged in as this account (`magicAccountState`).
-      if ((await magicAccountState(magic, address)) !== "current") {
-        throw new Error(copy.magicSignIn);
-      }
+      // Logged in as another, it would be that account's token, which the relay refuses as a mismatch, so it is said here.
+      const state = await magicAccountState(magic, address);
+      if (state === "another") throw new Error(copy.walletMismatch);
+      if (state !== "current") throw new Error(copy.magicSignIn);
       const didToken = await magic.user.getIdToken({ lifespan: 120 });
       const url = "/auth-api/accounts";
       const { headers } = await signRequest(identity, "DELETE", url, { didToken });

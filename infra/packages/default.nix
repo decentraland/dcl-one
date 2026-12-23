@@ -10,12 +10,13 @@ let
   playWeb = pkgs.callPackage ./play.nix { };
   sites = pkgs.callPackage ./sites.nix { inherit playWeb; };
   # nginx 1.30.9 (stable), ahead of the flake's nixpkgs pin, which carries 1.30.6.
-  nginx = pkgs.nginx.overrideAttrs (_: rec {
+  nginx = pkgs.nginx.overrideAttrs (old: rec {
     version = "1.30.9";
     src = pkgs.fetchurl {
       url = "https://nginx.org/download/nginx-${version}.tar.gz";
       hash = "sha256-rJ0r3ubaH5jhLu3yV3UEjassoiU6SXn1TwQC6q9BQDk=";
     };
+    patches = (old.patches or [ ]) ++ [ ../gateway/nginx-dead-upstream.patch ];
   });
   gateway = pkgs.callPackage ../gateway/package.nix { inherit nginx; };
 in {

@@ -502,7 +502,9 @@ describe("EventsView", () => {
       it("should return to the same calendar day when the back control has no list entry", async () => {
         const { router, user } = setup("/events?id=cal&day=4");
         const dialog = await screen.findByRole("dialog", { name: "Poker Night" });
-        await user.click(within(dialog).getByRole("button", { name: "Back to Events" }));
+        const back = within(dialog).getByRole("button", { name: "Back to Events" });
+        expect(back.textContent).toBe("");
+        await user.click(back);
         await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
         expect(router.state.location.search).toBe("?day=4");
         expect(router.state.historyAction).toBe("REPLACE");
