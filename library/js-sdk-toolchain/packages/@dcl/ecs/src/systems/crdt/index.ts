@@ -41,6 +41,14 @@ export type OnChangeFunction = (
 ) => void
 
 /**
+ * A message to send on to the transports. `localEntityId` is the entity here that a message a
+ * transport brought was applied to. It is kept because a peer names an entity by a number of
+ * its own, which can be any other entity here, and `NetworkEntity`, which says which one is
+ * meant, is gone by the time of the send when the entity was removed in the same tick.
+ */
+type OutgoingMessage = ReceiveMessage & { localEntityId?: Entity }
+
+/**
  * @internal
  */
 export function crdtSceneSystem(
@@ -73,7 +81,7 @@ export function crdtSceneSystem(
   // Messages that we received at transport.onMessage waiting to be processed
   const receivedMessages: ReceiveMessage[] = []
   // Messages already processed by the engine but that we need to broadcast to other transports.
-  const broadcastMessages: ReceiveMessage[] = []
+  const broadcastMessages: OutgoingMessage[] = []
 
   /**
    * Reads a chunk of binary messages and adds all the valid
@@ -231,7 +239,7 @@ export function crdtSceneSystem(
       const isReserved = engine.entityContainer.getEntityState(entityId) === EntityState.Reserved
       if (isReserved && !isTrustedForReservedEntities(msg.transportId)) return
       entitiesShouldBeCleaned.push(entityId)
-      broadcastMessages.push(msg)
+      broadcastMessages.push({ ...msg, localEntityId: entityId })
     } else {
       const entityState = engine.entityContainer.getEntityState(entityId)
 
@@ -270,12 +278,12 @@ export function crdtSceneSystem(
         const [conflictMessage, value] = component.updateFromCrdt({ ...msg, entityId })
         if (!conflictMessage) {
           // Add message to transport queue to be processed by others transports
-          broadcastMessages.push(msg)
+          broadcastMessages.push({ ...msg, localEntityId: entityId })
           onProcessEntityComponentChange && onProcessEntityComponentChange(entityId, msg.type, component, value)
         }
       } else {
         // TODO: test this line, it is fundammental to make the editor work
-        broadcastMessages.push(msg)
+        broadcastMessages.push({ ...msg, localEntityId: entityId })
       }
     }
   }
@@ -514,7 +522,7 @@ export function crdtSceneSystem(
             continue
           }
         }
-        const { entityId } = findNetworkId(message)
+        const entityId = message.localEntityId ?? message.entityId
 
         const transformNeedsFix =
           'componentId' in message &&

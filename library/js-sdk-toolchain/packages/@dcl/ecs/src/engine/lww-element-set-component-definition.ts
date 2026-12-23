@@ -158,6 +158,17 @@ export function createForceUpdateLwwFromCrdt(
   }
 }
 
+/**
+ * Whether the entity is marked as changed since the last tick. `dirty` can be a native core's
+ * table, which has a `Set`'s iterator and not its `has`.
+ */
+function isDirty(dirty: Iterable<Entity>, entity: Entity): boolean {
+  for (const changed of dirty) {
+    if (changed === entity) return true
+  }
+  return false
+}
+
 export function createUpdateLwwFromCrdt(
   componentId: number,
   timestamps: Map<Entity, number>,
@@ -166,7 +177,9 @@ export function createUpdateLwwFromCrdt(
   lastSentData: Map<Entity, Uint8Array>,
   // A value that arrives is not kept as what was last sent (`BuiltWith.authoritativePuts`): the
   // same value set here afterwards is then sent, where otherwise it is the value the others have.
-  receivedIsNotSent: boolean = false
+  receivedIsNotSent: boolean = false,
+  // The entities changed since the last tick, whose values nobody has been sent yet.
+  dirtyIterator: Iterable<Entity> = []
 ) {
   /**
    * Process the received message only if the lamport number recieved is higher
@@ -200,7 +213,11 @@ export function createUpdateLwwFromCrdt(
         if (msg.type === CrdtMessageType.PUT_COMPONENT || msg.type === CrdtMessageType.PUT_COMPONENT_NETWORK) {
           const buf = new ReadWriteByteBuffer(msg.data!)
           data.set(entity, schema.deserialize(buf))
-          if (receivedIsNotSent) {
+          // Between equal timestamps the greater value wins, and here it won over a value peers
+          // were never sent. They compare it with the one they were sent, which may win there:
+          // it is not kept as sent, so that the next flush sends it with a newer timestamp.
+          const wonOverUnsent = action === ProcessMessageResultType.StateUpdatedData && isDirty(dirtyIterator, entity)
+          if (receivedIsNotSent || wonOverUnsent) {
             lastSentData.delete(entity)
           } else {
             lastSentData.set(entity, new Uint8Array(msg.data!))
@@ -338,7 +355,15 @@ export function createComponentDefinitionFromSchema<T>(
   }
 
   let getCrdtUpdates = createGetCrdtMessagesForLww(componentId, timestamps, dirtyIterator, schema, data, lastSentData)
-  let updateFromCrdt = createUpdateLwwFromCrdt(componentId, timestamps, schema, data, lastSentData, receivedIsNotSent)
+  let updateFromCrdt = createUpdateLwwFromCrdt(
+    componentId,
+    timestamps,
+    schema,
+    data,
+    lastSentData,
+    receivedIsNotSent,
+    dirtyIterator
+  )
   let forceUpdateFromCrdt = createForceUpdateLwwFromCrdt(componentId, timestamps, schema, data)
   let dryRunUpdateFromCrdt = createCrdtRuleValidator(timestamps, schema, data, lastSentData)
   let dumpCrdtStateToBuffer = createDumpLwwFunctionFromCrdt(componentId, timestamps, schema, data)
@@ -368,7 +393,15 @@ export function createComponentDefinitionFromSchema<T>(
     dirtyIterator = taken.dirty as Set<Entity>
     resend = taken.resend as Set<Entity>
     getCrdtUpdates = createGetCrdtMessagesForLww(componentId, timestamps, dirtyIterator, schema, data, lastSentData)
-    updateFromCrdt = createUpdateLwwFromCrdt(componentId, timestamps, schema, data, lastSentData, receivedIsNotSent)
+    updateFromCrdt = createUpdateLwwFromCrdt(
+      componentId,
+      timestamps,
+      schema,
+      data,
+      lastSentData,
+      receivedIsNotSent,
+      dirtyIterator
+    )
     forceUpdateFromCrdt = createForceUpdateLwwFromCrdt(componentId, timestamps, schema, data)
     dryRunUpdateFromCrdt = createCrdtRuleValidator(timestamps, schema, data, lastSentData)
     dumpCrdtStateToBuffer = createDumpLwwFunctionFromCrdt(componentId, timestamps, schema, data)
@@ -396,6 +429,8 @@ export function createComponentDefinitionFromSchema<T>(
       return [null, data.get(msg.entityId)]
 
     const entity = msg.entityId as Entity
+    // the same as `wonOverUnsent` in `createUpdateLwwFromCrdt`, if the message wins
+    const tiesWithUnsent = put && isDirty(dirtyIterator, entity) && timestampWithCore(core, entity) === msg.timestamp
     const [action, timestamp, current] = core.receive(
       componentId,
       put,
@@ -407,7 +442,7 @@ export function createComponentDefinitionFromSchema<T>(
       if (put) {
         data.set(entity, schema.deserialize(new ReadWriteByteBuffer((msg as PutComponentMessageBody).data)))
         // (a core that was told what the bundle's SDK does has left what was last sent alone)
-        if (receivedIsNotSent) forgetLastSent(entity)
+        if (receivedIsNotSent || tiesWithUnsent) forgetLastSent(entity)
       } else {
         data.delete(entity)
       }
