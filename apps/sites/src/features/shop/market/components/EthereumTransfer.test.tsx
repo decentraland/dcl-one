@@ -35,6 +35,11 @@ vi.mock("../../mana/useEthereumFunding", async (original) => {
   return { ...real, useEthereumFunding: (args: Parameters<typeof real.useEthereumFunding>[0]) => ((funding.free = args.free), real.useEthereumFunding(args)) };
 });
 // An Estate as its page shows it: its parcels read, then its fingerprint with them.
+const marked = vi.hoisted(() => ({ gone: 0 }));
+vi.mock("../../seller/lib/manage-cache", async (original) => {
+  const real = await original<typeof import("../../seller/lib/manage-cache")>();
+  return { ...real, patchManageCaches: (...args: Parameters<typeof real.patchManageCaches>) => ((marked.gone += args[2].kind === "gone" ? 1 : 0), real.patchManageCaches(...args)) };
+});
 const estateHook = vi.hoisted(() => ({ ready: true, empty: null as string | null, retry: null as (() => void) | null, fingerprint: async (): Promise<`0x${string}` | undefined> => undefined }));
 vi.mock("./useOfferedEstate", async (original) => ({ ...(await original<object>()), useOfferedEstate: () => estateHook }));
 
@@ -751,6 +756,22 @@ describe("an email account's transfer on Ethereum", () => {
       await toAddress();
       expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
       expect(funding.free).toBe(false);
+    });
+
+    it("should mark its token gone once, not again when the dialog opens on the same transfer before reading it again", async () => {
+      marked.gone = 0;
+      show({ review: null, send: null, done: { kind: "transferred", steps: [] } });
+      const first = open();
+      await toAddress();
+      expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
+      expect(marked.gone).toBe(1);
+      first.unmount();
+      // The token came back since; the dialog opens on what the store last read, and reads it again.
+      open();
+      await toAddress();
+      expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
+      await waitFor(() => expect(did.refresh).toHaveBeenCalled(), { timeout: 2000 });
+      expect(marked.gone).toBe(1);
     });
 
     it("should read a transfer shown as done again when the dialog opens: the token may have come back since", async () => {

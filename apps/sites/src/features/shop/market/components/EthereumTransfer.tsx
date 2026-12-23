@@ -25,6 +25,11 @@ import { AddressCard, AddressName, BlockedBody, DialogHint, FeeRow, TokenAsset, 
 
 /** Failures the account saw with the dialog open: opening it again reviews the transfer again. */
 const seenFailures = new WeakSet<object>();
+/**
+ * Transfers whose token the caches already mark as gone: a dialog opened again on one, before it is read again, doesn't mark
+ * it again, as the token may have come back since.
+ */
+const markedGone = new WeakSet<object>();
 
 /** The addresses as a choice in a sentence: "A", "A or B", "A, B or C". */
 function addressChoice(addresses: readonly string[]) {
@@ -125,10 +130,11 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   }, [view.send]);
   const done = view.done?.kind === "transferred";
   useEffect(() => {
-    if (!done) return;
+    if (!done || !view.done || markedGone.has(view.done)) return;
+    markedGone.add(view.done);
     patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
     void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
-  }, [done, qc, account, token.contractAddress, token.tokenId]);
+  }, [done, view.done, qc, account, token.contractAddress, token.tokenId]);
   // Not once it is done: an order of ETH ending then would read it again over "Transfer complete!".
   const funding = useEthereumFunding({ account, free: !done && (view.send === null || view.send.kind === "fee-moved"), refresh: () => void view.refresh() });
   const close = () => {
