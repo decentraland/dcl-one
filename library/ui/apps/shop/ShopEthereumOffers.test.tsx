@@ -417,6 +417,13 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
     })
 
+    it('should say to reload the page when the Estate changed since its review', () => {
+      render(<ShopEthereumSend purpose="transfer" state={{ kind: 'failed', reason: 'rejected', cause: 'estate-changed', steps: [] }} onClose={noop} />)
+      expect(screen.getByRole('status')).toHaveTextContent(
+        "This Estate's parcels changed since you reviewed it, so nothing was sent. Nothing was charged. Reload the page to see it as it is now."
+      )
+    })
+
     it('should offer to check again, not to try again, while the store waits for another send', () => {
       const checkAgain = vi.fn()
       render(

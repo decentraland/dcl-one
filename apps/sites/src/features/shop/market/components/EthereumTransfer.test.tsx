@@ -415,6 +415,7 @@ describe("an email account's transfer on Ethereum", () => {
       ["the token gone", { send: { kind: "failed", reason: "rejected", cause: "moved", steps: [] } }],
       ["an address that can't take it", { send: { kind: "failed", reason: "rejected", cause: "cannot-receive", steps: [] } }],
       ["an Estate with no parcels", { send: { kind: "failed", reason: "rejected", cause: "estate-empty", steps: [] } }],
+      ["an Estate that isn't the one its page shows", { send: { kind: "failed", reason: "rejected", cause: "estate-changed", steps: [] } }],
       ["a NAME no longer the account's", { send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed" }] }, stillHeld: false }],
       ["the token taken by an earlier transfer", { send: { kind: "failed", reason: "rejected", steps: [] }, wentTo: OTHER }],
     ])("should offer no new try when it was refused for %s", async (_, over) => {

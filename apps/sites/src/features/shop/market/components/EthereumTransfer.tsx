@@ -36,8 +36,11 @@ function addressChoice(addresses: readonly string[]) {
   ));
 }
 
-/** Refused for what a new try would meet again: the address, the token gone from the account, the lost tries in the way. */
-const NO_NEW_TRY: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(["decentraland-contract", "too-many-tries", "moved", "cannot-receive", "estate-empty"]);
+/**
+ * Refused for what a new try would meet again: the address, the token gone from the account, the lost tries in the way, an
+ * Estate that isn't the one its page shows (the dialog doesn't read its parcels again: the page has to be reloaded).
+ */
+const NO_NEW_TRY: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(["decentraland-contract", "too-many-tries", "moved", "cannot-receive", "estate-empty", "estate-changed"]);
 
 /**
  * `block`: why the token can't be given now (the account doesn't hold it, it is on sale), as the dialog's address step says

@@ -306,7 +306,10 @@ const TRIES_LEFT = 'If one does, it goes to the address you chose then. If not, 
 /** Why it stopped. `charged`: a step before it went through, or reached Ethereum, and cost its fee (the steps list says which). */
 function whyFailed(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
   const why = failedBecause(state, charged, purpose)
-  return state.reason === 'rejected' && state.cause === 'too-many-tries' ? `${why} ${TRIES_LEFT}` : why
+  if (state.reason !== 'rejected') return why
+  if (state.cause === 'too-many-tries') return `${why} ${TRIES_LEFT}`
+  // The page's Estate is the one that changed: a new try from it would meet the same parcels.
+  return state.cause === 'estate-changed' ? `${why} Reload the page to see it as it is now.` : why
 }
 
 function failedBecause(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
