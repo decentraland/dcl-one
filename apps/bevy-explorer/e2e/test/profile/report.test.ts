@@ -44,49 +44,88 @@ describe('when text is put into HTML', () => {
 })
 
 describe('when runs are put on a page', () => {
-  it('should draw a line for each run and each measure, one colour for a build', () => {
-    const other = record({ client: { ...record().client, engine: 'fedcba0987654321' } })
-    const page = reportPage([{ name: 'one', record: record() }, { name: 'two', record: record() }, { name: 'three', record: other }])
-    assert.deepEqual([...page.matchAll(/<polyline class="run (s\d)"/g)].map(([, color]) => color), ['s1', 's1', 's2', 's1', 's1', 's2'])
-    assert.match(page, /build aaaaaaa 123456/)
-    assert.match(page, /build aaaaaaa fedcba/)
+  let page: string
+
+  describe('and two are of one build and one of another', () => {
+    beforeEach(() => {
+      const other = record({ client: { ...record().client, engine: 'fedcba0987654321' } })
+      page = reportPage([{ name: 'one', record: record() }, { name: 'two', record: record() }, { name: 'three', record: other }])
+    })
+
+    it('should draw a line for each run and each measure, one colour for a build', () => {
+      assert.deepEqual([...page.matchAll(/<polyline class="run (s\d)"/g)].map(([, color]) => color), ['s1', 's1', 's2', 's1', 's1', 's2'])
+    })
+
+    it('should name both builds', () => {
+      assert.match(page, /build aaaaaaa 123456/)
+      assert.match(page, /build aaaaaaa fedcba/)
+    })
+
+    it('should load nothing from anywhere', () => {
+      assert.match(page, /default-src 'none'/)
+      assert.doesNotMatch(page, /https?:|src=|@import|url\(/)
+    })
   })
 
-  it('should not let a word of a run become part of the page', () => {
-    const page = reportPage([{ name: HOSTILE, record: record({ scenario: HOSTILE, error: HOSTILE, notes: [HOSTILE], invalid: [HOSTILE], phases: [phase(HOSTILE, { engineMiB: 1 }), phase(HOSTILE, { engineMiB: 2 })] }) }])
-    assert.doesNotMatch(page, /<img/)
-    assert.equal(page.match(/<\/script>/g)?.length, 1)
+  describe('and every word of one is hostile', () => {
+    beforeEach(() => {
+      const phases = [phase(HOSTILE, { engineMiB: 1 }), phase(HOSTILE, { engineMiB: 2 })]
+      page = reportPage([{ name: HOSTILE, record: record({ scenario: HOSTILE, error: HOSTILE, notes: [HOSTILE], invalid: [HOSTILE], phases }) }])
+    })
+
+    it('should not let it become part of the page', () => {
+      assert.doesNotMatch(page, /<img/)
+      assert.equal(page.match(/<\/script>/g)?.length, 1)
+    })
   })
 
-  it('should load nothing from anywhere', () => {
-    const page = reportPage([{ name: 'one', record: record() }])
-    assert.match(page, /default-src 'none'/)
-    assert.doesNotMatch(page, /https?:|src=|@import|url\(/)
+  describe('and one came back to no place', () => {
+    beforeEach(() => {
+      page = reportPage([{ name: 'one', record: record({ phases: [phase('at plaza', { engineMiB: 430 })] }) }])
+    })
+
+    it('should show it without a chart', () => {
+      assert.doesNotMatch(page, /<svg|Memory from visit/)
+      assert.match(page, /<td class="n">430<\/td>/)
+    })
   })
 
-  it('should show a run that came back to no place without a chart', () => {
-    const page = reportPage([{ name: 'one', record: record({ phases: [phase('at plaza', { engineMiB: 430 })] }) }])
-    assert.doesNotMatch(page, /<svg|Memory from visit/)
-    assert.match(page, /<td class="n">430<\/td>/)
+  describe('and a visit was not read', () => {
+    beforeEach(() => {
+      page = reportPage([{ name: 'one', record: record({ phases: [400, null, 440].map((engineMiB) => phase('at plaza', { engineMiB })) }) }])
+    })
+
+    it('should leave a gap for it, and say so', () => {
+      assert.equal(page.match(/<circle/g)?.length, 2)
+      assert.match(page, /It was not read\./)
+    })
   })
 
-  it('should leave a gap for a visit that was not read', () => {
-    const phases = [400, null, 440].map((engineMiB) => phase('at plaza', { engineMiB }))
-    const page = reportPage([{ name: 'one', record: record({ phases }) }])
-    assert.equal(page.match(/<circle/g)?.length, 2)
-    assert.match(page, /It was not read\./)
+  describe('and one had a smaller window and a scene that moved', () => {
+    beforeEach(() => {
+      const small = record({ settings: { ...record().settings, view: { width: 900, height: 513, pixelRatio: 2 } }, invalid: ['the scene moved'] })
+      page = reportPage([{ name: 'one', record: record() }, { name: 'two', record: small }])
+    })
+
+    it('should say what else than the build differs', () => {
+      assert.match(page, /page size: 1280x713 at 2 \/ 900x513 at 2/)
+    })
+
+    it('should say which run is no measure', () => {
+      assert.match(page, /<strong>Not comparable<\/strong> two: the scene moved/)
+    })
   })
 
-  it('should say what else than the build differs, and what a run is no measure of', () => {
-    const small = record({ settings: { ...record().settings, view: { width: 900, height: 513, pixelRatio: 2 } }, invalid: ['the scene moved'] })
-    const page = reportPage([{ name: 'one', record: record() }, { name: 'two', record: small }])
-    assert.match(page, /page size: 1280x713 at 2 \/ 900x513 at 2/)
-    assert.match(page, /<strong>Not comparable<\/strong> two: the scene moved/)
-  })
+  describe('and there are more builds than colours', () => {
+    let runs: Parameters<typeof reportPage>[0]
 
-  it('should refuse more builds than it has colours for', () => {
-    const runs = Array.from({ length: 9 }, (_, i) => ({ name: `${i}`, record: record({ client: { ...record().client, engine: `${i}23456` } }) }))
-    assert.throws(() => reportPage(runs), /9 builds; a page shows 8 at most/)
+    beforeEach(() => {
+      runs = Array.from({ length: 9 }, (_, i) => ({ name: `${i}`, record: record({ client: { ...record().client, engine: `${i}23456` } }) }))
+    })
+
+    it('should refuse them', () => {
+      assert.throws(() => reportPage(runs), /9 builds; a page shows 8 at most/)
+    })
   })
 })
 
@@ -95,28 +134,61 @@ describe('when a scale is made', () => {
     assert.deepEqual(ticks(438, 608), [400, 450, 500, 550, 600, 650])
   })
 
-  it('should have a height for one value', () => {
-    const scale = ticks(500, 500)
-    assert.ok(scale.length >= 2 && scale[0]! <= 500 && scale.at(-1)! > 500, scale.join())
+  describe('and there is one value', () => {
+    let scale: number[]
+
+    beforeEach(() => {
+      scale = ticks(500, 500)
+    })
+
+    it('should still have a height', () => {
+      assert.ok(scale.length >= 2 && scale[0]! <= 500 && scale.at(-1)! > 500, scale.join())
+    })
   })
 })
 
 describe('when a build is named', () => {
-  it('should tell the live page, which has no digest', () => {
+  let live: RunRecord
+
+  beforeEach(() => {
     const { engine: _, ...client } = record().client
-    assert.equal(buildOf(record({ client: { ...client, target: 'deployed' } })), 'live page aaaaaaa')
+    live = record({ client: { ...client, target: 'deployed' } })
+  })
+
+  it('should tell the live page, which has no digest', () => {
+    assert.equal(buildOf(live), 'live page aaaaaaa')
   })
 })
 
 describe('when runs are set side by side', () => {
-  it('should find no difference in two builds run alike', () => {
-    assert.deepEqual(differences([record(), record({ client: { ...record().client, engine: 'other', version: 'other' } })]), [])
+  describe('and only their build differs', () => {
+    let runs: RunRecord[]
+
+    beforeEach(() => {
+      runs = [record(), record({ client: { ...record().client, engine: 'other', version: 'other' } })]
+    })
+
+    it('should find no other difference', () => {
+      assert.deepEqual(differences(runs), [])
+    })
   })
 
-  it('should tell a first visit by its downloads', () => {
-    const [cold, warm] = [[989, 292], [43, 1094]].map(([filesDownloaded, filesCached]) => record({ phases: [phase('enter plaza', { filesDownloaded: filesDownloaded!, filesCached: filesCached! })] }))
-    assert.deepEqual([isCold(cold!), isCold(warm!), isCold(record())], [true, false, false])
-    assert.deepEqual(differences([cold!, warm!]), ['first visit: yes / no'])
+  describe('and one downloaded most of its files', () => {
+    let cold: RunRecord
+    let warm: RunRecord
+
+    beforeEach(() => {
+      cold = record({ phases: [phase('enter plaza', { filesDownloaded: 989, filesCached: 292 })] })
+      warm = record({ phases: [phase('enter plaza', { filesDownloaded: 43, filesCached: 1094 })] })
+    })
+
+    it('should tell that one as a first visit', () => {
+      assert.deepEqual([isCold(cold), isCold(warm), isCold(record())], [true, false, false])
+    })
+
+    it('should tell the difference', () => {
+      assert.deepEqual(differences([cold, warm]), ['first visit: yes / no'])
+    })
   })
 })
 
