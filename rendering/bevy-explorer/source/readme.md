@@ -463,9 +463,9 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `/self_replica stop` removes the ghost.
   `/self_replica hide-avatar on|off` stops drawing the player's avatar; it changes neither input
   nor movement. `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
-  uniform|nr] [--tail share] [--tail-mean ms] [--tail-max ms] [--loss share] [--burst sends]
+  uniform|fifo|nr] [--tail share] [--tail-mean ms] [--tail-max ms] [--loss share] [--burst sends]
   [--reorder share] [--reorder-ms ms] [--path both|pulse|livekit] [--hosts on|off]
-  [--server-timer on|off]` sets that
+  [--server-timer on|off] [--reference local|production]` sets that
   model's conditions,
   and only those, from the next send on: `clean`, the replication rig's `n0` to `n6`
   (`n5-livekit-late`, `n5-pulse-late`), its bad networks `n7` to `n10` and `weak-sender`, the
@@ -480,11 +480,13 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   resync requests also go up a hop the live
   tools' relay leaves clean, a frame or two after the delta that made them, and a lost reliable
   message goes again once the probes are acknowledged; on, a case of `cases.json` (the rig's
-  own among them) plays as the live tools play it, over its production path (`path_ms`) and
-  with LiveKit as they leave it;
+  own among them) plays as the live tools play it, with LiveKit as they leave it;
+  `--reference` plays a case so too, over the path to that reference's server (`production`, 64 ms
+  each way; `local`, none), which nothing else adds;
   `--server-timer` puts a local Pulse server's default Windows timer under the observer's, off
   unless given (`local-harness/replication/README.md`, "The cases").
-  `nr` is RFC 8868's non-reordering jitter, under which a late send holds back the ones behind
+  `fifo` is the uniform jitter with the sends kept in order, and `nr` is RFC 8868's
+  non-reordering jitter, under which a late send holds back the ones behind
   it; its `--jitter` is a standard deviation of at most a third of `--delay`. The rig's profiles
   keep the rig's uniform jitter, whose independent draws reorder sends and so lose the ones the
   sequenced Pulse channel then finds stale: use them to compare with the rig's cells, and the

@@ -121,7 +121,8 @@ fn gait_clip(speed: f32) -> Clip {
 }
 
 /// A key the sender holds, as the movement scene reads it with the camera facing north: the
-/// directions move the player that way at the gait's speed together, and `Run` sprints.
+/// directions move the player that way at the gait's speed together, `Run` sprints, and `Jump`
+/// held in the air after an air jump keeps the glider open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Forward,
@@ -129,6 +130,16 @@ pub enum Key {
     Left,
     Right,
     Run,
+    Jump,
+}
+
+/// The player moved in a straight line at one velocity over a stretch of a key script, seconds
+/// from its start, as the engine moves it for a scene: no key, no start-up and no easing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Moved {
+    pub from: f64,
+    pub to: f64,
+    pub vel: Vec3,
 }
 
 /// The keys held over a stretch of a key script, seconds from its start, and whether the walk is
@@ -379,6 +390,9 @@ struct Input {
     /// input asks for no move; its speed changes otherwise at `GROUND_ACCEL`. Off, its velocity
     /// changes at `GROUND_ACCEL`, turns and stops included.
     keyed: bool,
+    /// The engine moves the player at this velocity across the ground, whatever the keys ask
+    /// ([`Moved`]).
+    moved: Option<Vec3>,
     /// The gait the keys ask of the movement scene, which plays its locomotion for it
     /// ([`Locomotion`]); read only for a key script's player under the scene.
     gait: Gait,
@@ -404,6 +418,8 @@ struct Body {
     damped: Vec3,
     yaw: f32,
     air: Air,
+    /// The air jump of this flight is spent.
+    air_jumped: bool,
     jumped: bool,
     took_off: Option<f64>,
     landed_at: Option<f64>,
@@ -423,7 +439,10 @@ impl Body {
         } else {
             input.want
         };
-        if input.keyed && self.air == Air::Ground {
+        if let Some(velocity) = input.moved {
+            self.vel.x = velocity.x;
+            self.vel.z = velocity.z;
+        } else if input.keyed && self.air == Air::Ground {
             let speed = if want == Vec3::ZERO {
                 0.0
             } else {
@@ -454,8 +473,13 @@ impl Body {
                 self.took_off = Some(t);
                 self.vel.y = (2.0 * JUMP_RISE_DECEL * JUMP_HEIGHT).sqrt();
             }
-            Air::Rise | Air::Fall if input.jump && input.scene => {
+            // a key script's player has one air jump a flight, as under the movement scene; the
+            // next press opens the glider
+            Air::Rise | Air::Fall
+                if input.jump && input.scene && !(input.keyed && self.air_jumped) =>
+            {
                 self.air = Air::DoubleJump { since: t };
+                self.air_jumped = true;
                 self.vel.y = (2.0 * JUMP_RISE_DECEL * DOUBLE_JUMP_HEIGHT).sqrt();
             }
             Air::DoubleJump { since } if t - since >= DOUBLE_JUMP_CLIP => {
@@ -464,6 +488,9 @@ impl Body {
                 } else {
                     Air::Fall
                 };
+            }
+            Air::Fall if input.keyed && input.glide && self.air_jumped => {
+                self.air = Air::GlideOpen { since: t }
             }
             Air::GlideOpen { since } if t - since >= GLIDE_OPEN_TIME => self.air = Air::Gliding,
             Air::Gliding if !input.glide => self.air = Air::GlideClose { since: t },
@@ -507,6 +534,7 @@ impl Body {
         let grounded = self.air == Air::Ground;
         if grounded {
             self.jumped = false;
+            self.air_jumped = false;
         }
         let motion = match self.air {
             Air::Rise => ClipMotion::Jump,
@@ -644,6 +672,7 @@ impl Scenario {
             damped: Vec3::ZERO,
             yaw: 0.0,
             air: Air::Ground,
+            air_jumped: false,
             jumped: false,
             took_off: None,
             landed_at: None,
@@ -700,12 +729,35 @@ impl Scenario {
     /// keeps changing for a while after a stop. Its sender runs on a live client's frame clock
     /// ([`Self::live_frame_clock`]).
     pub fn keys(name: &'static str, held: Vec<Held>) -> Self {
+        Self::timed(name, held, Vec::new(), Vec::new())
+    }
+
+    /// A key script as [`Self::keys`] plays it, with the presses of the jump key at `jumps`, seconds
+    /// from its start (a jump on the ground, one air jump in the air), and the stretches over which
+    /// the engine moves the player (`moves`), at the jog's clip.
+    pub fn timed(name: &'static str, held: Vec<Held>, jumps: Vec<f64>, moves: Vec<Moved>) -> Self {
         let duration = held.last().map_or(0.0, |h| h.to);
+        // a press is one frame's, the nearest
+        let frame = |t: f64| (t / SOURCE_FRAME).round() as i64;
+        let jumps: Vec<i64> = jumps.into_iter().map(frame).collect();
         let scenario = Self::record(name, duration, move |t| {
+            let jump = jumps.contains(&frame(t));
+            if let Some(moved) = moves.iter().find(|m| (m.from..m.to).contains(&t)) {
+                return Input {
+                    want: moved.vel,
+                    moved: Some(moved.vel),
+                    keyed: true,
+                    scene: true,
+                    jump,
+                    gait: Gait::Jog,
+                    ..Default::default()
+                };
+            }
             let Some(h) = held.iter().find(|h| (h.from..h.to).contains(&t)) else {
                 return Input {
                     keyed: true,
                     scene: true,
+                    jump,
                     ..Default::default()
                 };
             };
@@ -717,7 +769,7 @@ impl Scenario {
                     Key::Backward => -NORTH,
                     Key::Left => Vec3::NEG_X,
                     Key::Right => Vec3::X,
-                    Key::Run => Vec3::ZERO,
+                    Key::Run | Key::Jump => Vec3::ZERO,
                 })
                 .sum();
             let gait = if way == Vec3::ZERO {
@@ -739,6 +791,8 @@ impl Scenario {
                 want: way.normalize_or_zero() * speed,
                 keyed: true,
                 scene: true,
+                jump,
+                glide: h.keys.contains(&Key::Jump),
                 gait,
                 ..Default::default()
             }
@@ -935,9 +989,7 @@ impl Scenario {
                 jump: Self::once(t, 1.0) || Self::once(t, 1.22),
                 glide: (1.5..3.9).contains(&t),
                 scene: true,
-                carrier: None,
-                keyed: false,
-                gait: Gait::Idle,
+                ..Default::default()
             }
         })
     }

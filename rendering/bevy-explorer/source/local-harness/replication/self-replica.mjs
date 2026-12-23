@@ -5,7 +5,7 @@
 //
 //   node local-harness/replication/self-replica.mjs [--url http://localhost:5173/] [--out <dir>]
 //     [--profiles clean,n1-nr,n2-nr,n4-nr]
-//     [--scenarios startstop,reverse,turn90,zigzag,turn-stop,cold-start] (or a key script of cases.json: s62)
+//     [--scenarios startstop,reverse,turn90,zigzag,turn-stop,cold-start] (any key script of cases.json)
 //     [--realm sdk7testscenes.dcl.eth] [--base-domain decentraland.zone] [--position 20,40] [--start x,z]
 //     [--seed 1] [--offset 1] [--fps 60] [--impair '--hosts on'] [--headed] [--no-table] [--dry-run]
 //     [--pulse 127.0.0.1:7743] [--cert <sha-256 of a self-signed Pulse certificate>]
@@ -53,160 +53,69 @@ const now = () => performance.now()
 const log = (o) => console.log(JSON.stringify(o))
 
 // ---------------------------------------------------------------------------------------------------------
-// The scenarios: plain key input relative to the camera the arrival sets, on a fixed timeline (`at` waits
-// for an absolute time from the start, so nothing drifts), with a stand at both ends. Each re-applies a
-// stalling profile (n4, n4-nr: the stall comes 2.0-2.5 s after the conditions are set) at its first
-// sustained motion, so the stall lands in motion. A tap of Control under 0.25 s toggles walking.
+// The scenarios: the key scripts of cases.json, with the case of the same name for what each does. The
+// keys are plain input relative to the camera the arrival sets, on a fixed timeline: `until` waits for an
+// absolute time from the start, so nothing drifts. A tap of Control under 0.25 s toggles walking.
 // ---------------------------------------------------------------------------------------------------------
 
-function timeline(k) {
+/** Every step of a script, those inside `during` too. */
+export const stepsOf = (steps) => steps.flatMap((s) => [s, ...stepsOf(s.during ?? [])])
+
+/** Why the recorder cannot play a script; undefined when it can. */
+const unplayed = (steps) => stepsOf(steps).some((s) => s.until_farther_m != null || s.until_closer_m != null)
+  ? 'it lasts until the observer is at a distance, and the ghost stands beside the player' : undefined
+
+const DIRECTIONS = ['KeyW', 'KeyA', 'KeyS', 'KeyD']
+const caseOf = (name) => SPEC.cases.find((c) => c.name === name)
+
+/** Plays a script: a step's mark, its hold, tap and keys, then its move, `during` and `ms`, and the keys
+ * go up. A one-off stall of the conditions is set again at the first motion, so it lands in motion
+ * (n4, n4-nr: 2.0-2.5 s after they are set), and a hold's at the start of the script, whose clock it is on. */
+async function play(steps, k) {
   let T = 0
-  const at = async (ms) => { T += ms; await k.until(T) }
-  const seg = async (label, ms) => { k.mark(label); await at(ms) }
-  const hold = async (label, keys, ms) => {
-    k.mark(label)
-    for (const c of keys) await k.down(c)
-    await at(ms)
-    for (const c of keys) await k.up(c)
+  let armed = stepsOf(steps).some((s) => s.hold)
+  if (armed) await k.hold()
+  const run = async (some) => {
+    for (const s of some) {
+      if (s.mark) k.mark(s.mark)
+      if (!armed && (s.move_to || (s.keys ?? []).some((c) => DIRECTIONS.includes(c)))) { armed = true; await k.restall() }
+      if (s.tap) await k.tap(s.tap)
+      for (const c of s.keys ?? []) await k.down(c)
+      if (s.move_to) { await k.moveTo(s.move_to); T += s.move_to.ms; await k.until(T) }
+      if (s.during) await run(s.during)
+      if (s.ms) { T += s.ms; await k.until(T) }
+      for (const c of [...(s.keys ?? [])].reverse()) await k.up(c)
+    }
   }
-  return { at, seg, hold }
+  await run(steps)
 }
 
-export const SCENARIOS = {
-  startstop: {
-    what: 'jog bursts of 1.2 s with pauses of 0.15, 0.3, 0.6, 1.5, 0.15, 0.3 s, then walk bursts with 0.3 and 0.6 s',
-    async script(k) {
-      const { seg, hold } = timeline(k)
-      await seg('stand', 2000)
-      let first = true
-      for (const p of [150, 300, 600, 1500, 150, 300]) {
-        if (first) { await k.restall(); first = false }
-        await hold('jog-burst', ['KeyW'], 1200)
-        await seg(`pause-${p}`, p)
-      }
-      k.mark('walk-on'); await k.tap('ControlLeft')
-      for (const p of [300, 600]) { await hold('walk-burst', ['KeyW'], 1200); await seg(`pause-${p}`, p) }
-      await k.tap('ControlLeft')
-      await seg('stand-end', 2000)
-    },
-  },
-  reverse: {
-    what: 'W 2 s, S 2 s, W 2 s (180° turns on the move); stop; W 1.5 s, S 0.6 s, W 1.5 s',
-    async script(k) {
-      const { seg, at } = timeline(k)
-      await seg('stand', 2000)
-      k.mark('jog'); await k.restall(); await k.down('KeyW'); await at(2000)
-      k.mark('reverse'); await k.up('KeyW'); await k.down('KeyS'); await at(2000)
-      k.mark('reverse-back'); await k.up('KeyS'); await k.down('KeyW'); await at(2000); await k.up('KeyW')
-      await seg('stop', 1500)
-      k.mark('jog2'); await k.down('KeyW'); await at(1500)
-      k.mark('reverse-short'); await k.up('KeyW'); await k.down('KeyS'); await at(600)
-      k.mark('reverse-short-back'); await k.up('KeyS'); await k.down('KeyW'); await at(1500); await k.up('KeyW')
-      await seg('stand-end', 2000)
-    },
-  },
-  turn90: {
-    what: 'W 2 s, D 2 s, W 1.5 s (90° turns on the run); stop; W 1.5 s, A 1.5 s',
-    async script(k) {
-      const { seg, at } = timeline(k)
-      await seg('stand', 2000)
-      k.mark('jog'); await k.restall(); await k.down('KeyW'); await at(2000)
-      k.mark('turn-right'); await k.up('KeyW'); await k.down('KeyD'); await at(2000)
-      k.mark('turn-left'); await k.up('KeyD'); await k.down('KeyW'); await at(1500); await k.up('KeyW')
-      await seg('stop', 1500)
-      k.mark('jog2'); await k.down('KeyW'); await at(1500)
-      k.mark('turn-left2'); await k.up('KeyW'); await k.down('KeyA'); await at(1500); await k.up('KeyA')
-      await seg('stand-end', 2000)
-    },
-  },
-  zigzag: {
-    what: 'W held, A and D swapped every 0.7 s for 5 s; stop; every 0.35 s for 3 s',
-    async script(k) {
-      const { seg, at } = timeline(k)
-      await seg('stand', 2000)
-      for (const [label, every, total] of [['zigzag-0.7', 700, 5000], ['zigzag-0.35', 350, 3000]]) {
-        k.mark(label)
-        if (label === 'zigzag-0.7') await k.restall()
-        await k.down('KeyW'); await k.down('KeyA')
-        let left = true
-        for (let s = every; s < total - 1e-9; s += every) {
-          await at(every)
-          if (left) { await k.up('KeyA'); await k.down('KeyD') } else { await k.up('KeyD'); await k.down('KeyA') }
-          left = !left
-        }
-        await at(total - every * Math.floor((total - 1e-9) / every))
-        await k.up(left ? 'KeyA' : 'KeyD'); await k.up('KeyW')
-        await seg('stop', 1500)
-      }
-      await seg('stand-end', 500)
-    },
-  },
-  'turn-stop': {
-    what: 'W 2 s then D 0.3 s and release; W 2 s then S 0.25 s and release; W 2 s then W+D 0.3 s and release',
-    async script(k) {
-      const { seg, at } = timeline(k)
-      await seg('stand', 2000)
-      k.mark('jog'); await k.restall(); await k.down('KeyW'); await at(2000)
-      k.mark('turn-then-stop'); await k.up('KeyW'); await k.down('KeyD'); await at(300); await k.up('KeyD')
-      await seg('stop-after-turn', 1500)
-      k.mark('jog2'); await k.down('KeyW'); await at(2000)
-      k.mark('reverse-then-stop'); await k.up('KeyW'); await k.down('KeyS'); await at(250); await k.up('KeyS')
-      await seg('stop-after-reverse', 1500)
-      k.mark('jog3'); await k.down('KeyW'); await at(2000)
-      k.mark('diag-then-stop'); await k.down('KeyD'); await at(300); await k.up('KeyD'); await k.up('KeyW')
-      await seg('stand-end', 2000)
-    },
-  },
-  'cold-start': {
-    what: 'stand 8 s (the ghost has joined, nothing is sent), W 3 s, stand 6 s, W 3 s, stand 3 s',
-    async script(k) {
-      const { seg, hold } = timeline(k)
-      await seg('stand-long', 8000)
-      k.mark('first-motion'); await k.restall(); await hold('jog', ['KeyW'], 3000)
-      await seg('stand-rest', 6000)
-      await hold('jog-after-rest', ['KeyW'], 3000)
-      await seg('stand-end', 3000)
-    },
-  },
-}
+export const SCENARIOS = Object.fromEntries(Object.entries(SPEC.scripts).map(([name, steps]) => [name, {
+  what: caseOf(name)?.about ?? `the key script of ${SPEC.cases.filter((c) => c.script === name).map((c) => c.name).join(', ')}`,
+  unplayed: unplayed(steps),
+  // where the player stands before the script, when it needs a place of its own
+  start: caseOf(name)?.start,
+  // a script that only stands or jumps in place shows no speed across the ground
+  moves: stepsOf(steps).some((s) => s.move_to || (s.keys ?? []).some((c) => DIRECTIONS.includes(c))),
+  script: (k) => play(steps, k),
+}]))
 
-// The key scripts of cases.json with neither a hold nor a distance step (`s62`), played as the live
-// drivers play them (a mark at each step, its keys held through its `during` and `ms`, `tap`), on the
-// same fixed timeline as the scenarios above, so a case runs its own script here too. Not in the
-// default set.
-const BUILT_IN = Object.keys(SCENARIOS)
-const stepsOf = (steps) => steps.flatMap((s) => [s, ...stepsOf(s.during || [])])
-for (const [name, steps] of Object.entries(SPEC.scripts)) {
-  if (SCENARIOS[name] || stepsOf(steps).some((s) => s.hold || s.until_farther_m != null || s.until_closer_m != null)) continue
-  SCENARIOS[name] = {
-    what: `the key script ${name} of cases.json`,
-    async script(k) {
-      let T = 0
-      const play = async (steps) => {
-        for (const s of steps) {
-          if (s.mark) k.mark(s.mark)
-          if (s.tap) await k.tap(s.tap)
-          for (const c of s.keys || []) await k.down(c)
-          if (s.during) await play(s.during)
-          if (s.ms) { T += s.ms; await k.until(T) }
-          for (const c of [...(s.keys || [])].reverse()) await k.up(c)
-        }
-      }
-      await play(steps)
-    },
-  }
-}
+/** The scenarios of a run that names none: one manoeuvre each, the cases that have to run here. */
+export const DEFAULT_SCENARIOS = SPEC.cases
+  .filter((c) => c.layers.includes('self-replica') && c.script === c.name).map((c) => c.name)
 
 /** A scenario's marks and length without a browser, for `--dry-run`. */
-async function nominal(name) {
-  const marks = []
+export async function nominal(name) {
+  const marks = [], keys = [], moves = []
   let t = 0
   const k = {
-    down: async () => {}, up: async () => {}, tap: async () => {}, restall: async () => {},
+    down: async (code) => { keys.push([t, code, 'down']) }, up: async (code) => { keys.push([t, code, 'up']) },
+    tap: async (code) => { keys.push([t, code, 'tap']) }, moveTo: async (to) => { moves.push([t, to]) },
+    restall: async () => {}, hold: async () => {},
     until: async (T) => { t = Math.max(t, T) }, mark: (label) => marks.push({ label, t: t / 1000 }),
   }
   await SCENARIOS[name].script(k)
-  return { seconds: t / 1000, marks }
+  return { seconds: t / 1000, marks, keys, moves }
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -217,7 +126,7 @@ const impairArgs = (cell, o) => (o.impair ? `${cell.profile} ${o.impair}` : cell
 export function parseArgs(argv) {
   const o = {
     url: 'http://localhost:5173/', out: null, profiles: ['clean', 'n1-nr', 'n2-nr', 'n4-nr'],
-    scenarios: BUILT_IN, realm: 'sdk7testscenes.dcl.eth', baseDomain: 'decentraland.zone',
+    scenarios: DEFAULT_SCENARIOS, realm: 'sdk7testscenes.dcl.eth', baseDomain: 'decentraland.zone',
     position: [20, 40], seed: 1, offset: 1, fps: 60, drainEvery: 2, headed: false, table: true, dryRun: false,
     impair: '', pulse: null, cert: null, start: null,
   }
@@ -249,7 +158,10 @@ export function parseArgs(argv) {
     }
   }
   for (const p of o.profiles) if (!PROFILES.includes(p)) throw new Error(`profile ${p}: one of ${PROFILES.join(', ')}`)
-  for (const s of o.scenarios) if (!SCENARIOS[s]) throw new Error(`scenario ${s}: one of ${Object.keys(SCENARIOS).join(', ')}`)
+  for (const s of o.scenarios) {
+    if (!SCENARIOS[s]) throw new Error(`scenario ${s}: one of ${Object.keys(SCENARIOS).join(', ')}`)
+    if (SCENARIOS[s].unplayed) throw new Error(`scenario ${s}: ${SCENARIOS[s].unplayed}`)
+  }
   if (o.position.length !== 2 || !o.position.every(Number.isInteger)) throw new Error('--position takes a parcel x,y')
   if (o.start && (o.start.length !== 2 || !o.start.every(Number.isFinite))) throw new Error('--start takes a world x,z in metres')
   if (!Number.isInteger(o.seed) || o.seed < 0) throw new Error('--seed takes a non-negative integer')
@@ -350,6 +262,10 @@ export async function runCell(driver, o, cell) {
     meta.errors.push('a replica was running before this cell: stopped and drained away')
   }
   meta.replies.teleportStart = await con(`/teleport ${o.position[0]} ${o.position[1]} --wait --timeout-seconds 90`, 120_000)
+  const { start } = SCENARIOS[cell.scenario]
+  if (start) {
+    meta.replies.moveToStart = await con(`/move_player_to ${start.at.join(' ')} --camera-target ${start.look_at.join(' ')} --wait`)
+  }
   await still()
   const world = await json('/world_state')
   if (world.keyboardClaimed === true) await con('/press_key Escape')
@@ -427,8 +343,12 @@ export async function runCell(driver, o, cell) {
   if (!ghost) meta.errors.push('no ghost frame within 20 s of the start')
 
   // --- the scenario
+  const origin = (await json('/world_state')).position
   const held = new Set()
   const key = (code, state) => con(`/press_key ${code} --state ${state}`)
+  const again = async () => {
+    try { meta.replies.netRestall = await json(`/net_impair ${impairArgs(cell, o)}`); k.mark('stall-armed') } catch (e) { meta.errors.push(`restall: ${e.message}`) }
+  }
   const t0 = now()
   const k = {
     down: async (code) => { held.add(code); await key(code, 'down') },
@@ -439,11 +359,18 @@ export async function runCell(driver, o, cell) {
       if (left > 20) await sleep(left - 15)
       while (now() < t0 + T) await sleep(1)
     },
+    // metres east and north of where the player stood when the script began, at that height
+    moveTo: async ({ x, z, ms }) => {
+      const [x0, y0, z0] = origin
+      await con(`/move_player_to ${x0 + x} ${y0} ${z0 + z}${ms ? ` ${ms / 1000}` : ''}`, ms + 30_000)
+    },
     mark: (label) => meta.marks.push({ label, t: +((now() - tStart) / 1000).toFixed(3) }),
     restall: async () => {
-      if (!meta.replies.netImpair?.stall) return
-      try { meta.replies.netRestall = await json(`/net_impair ${impairArgs(cell, o)}`); k.mark('stall-armed') } catch (e) { meta.errors.push(`restall: ${e.message}`) }
+      // a stall that comes from a random point of its period needs no aim
+      if (meta.replies.netImpair?.stall && !meta.replies.netImpair.stallStartSpreadMs) await again()
     },
+    // the model blocks the hop at the script's hold step, counted from when the conditions are set
+    hold: async () => { if (caseOf(cell.profile)?.hold) await again() },
   }
   try {
     await SCENARIOS[cell.scenario].script(k)
@@ -454,9 +381,10 @@ export async function runCell(driver, o, cell) {
     meta.replies.stop = safeJson(await con('/self_replica stop').catch((e) => `stop failed: ${e.message}`))
     for (let n = 0; n < 5 && !footer; n++) { await drainOnce(); if (!footer) await sleep(300) }
   }
-  if (maxSpeed < 1) meta.errors.push(`the player never ran (top speed ${maxSpeed.toFixed(2)} m/s): the keys did not reach the world`)
+  const moved = !SCENARIOS[cell.scenario].moves || maxSpeed >= 1
+  if (!moved) meta.errors.push(`the player never ran (top speed ${maxSpeed.toFixed(2)} m/s): the keys did not reach the world`)
   meta.playerTopSpeed = +maxSpeed.toFixed(2)
-  meta.complete = header && footer && ghost && maxSpeed >= 1
+  meta.complete = header && footer && ghost && moved
   meta.endedAt = new Date().toISOString()
   fs.writeFileSync(metaPath, JSON.stringify(meta, null, 1))
   log({ cell: path.basename(cell.out), complete: meta.complete, errors: meta.errors })

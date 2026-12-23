@@ -6,7 +6,7 @@ web client) and two live sessions through a deployed Pulse server.
 
 | File | What it does |
 | --- | --- |
-| `cases.json` | The hard cases every layer runs: each hop's network, the movement script, the tier |
+| `cases.json` | The one list of cases every layer runs: each hop's network, the movement script, the tier, the layers it runs in, and the references they compare with |
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
 | `self-replica-table.py` | Turns those recordings into the self-replica table |
@@ -23,8 +23,11 @@ alike. A case sets the Pulse path hop by hop: `up` is the sender's hop to the se
 observer's hop from it. `livekit` sets both LiveKit hops; absent, the rig's cells take `down`
 without its stall, as the rig's conditions do, and a play as the live tools' leaves LiveKit
 unimpaired, as they do; `{}` leaves it unimpaired in both. Each hop takes
-`delay_ms`, `jitter_ms` with `jitter` `uniform` (±, reorders) or `nr` (a σ that never reorders),
-`loss_pct` with `burst` (the mean run of a loss), `reorder_pct` with `reorder_ms`, `tail` (`pct`,
+`delay_ms`, `jitter_ms` with `jitter` `uniform` (±, reorders), `fifo` (±, in the
+order sent) or `nr` (a σ, in the order sent), `loss_pct` with `burst` (the mean run of a loss),
+`reorder_pct` with `reorder_ms`, `duplicate_pct` (sends that arrive twice, of which the transport hands
+over the first copy), `rate_kbps` with `queue_ms` (a bottleneck and the longest a send waits in its
+queue; past it the send is dropped), `tail` (`pct`,
 `mean_ms`, `max_ms`) and `stall` (`ms`, `at_ms` from when the conditions take effect, `every_ms`,
 `spread_ms`). A stall without `at_ms` starts at a random point of its first period, and each
 repeat comes up to `spread_ms` either way from a period after the one before, never within 100 ms
@@ -35,23 +38,104 @@ observer's, and `script` a key script of the file's `scripts` or `scenarios` (th
 recorder's own). `model_gap` says what the rig and the self replica cannot model; every other
 case runs in both. A field the file does not define fails the parse.
 
-`path_ms` is the one-way delay of the production path, the network between a client and a
-deployed server, for a case whose losses or outages make the observer resync, where the round
-trip decides how long a lost state stays lost. A play of the case as the live tools play it adds
-it to the sender's uplink, the observer's downlink, the observer's uplink that its resync
-requests take, and both LiveKit hops; the rig's cells never take it. On the way down the path
-comes before the observer's own network: a send reaches the hop's stall only after crossing it,
-and the stall releases it after the hop's own delay, so the path delays the stream but
-lengthens no hole (`LinkSpec::path_ms` in the link model). On the way up it comes after the
-client's network and adds to the hop's delay. The cases with losses or outages, `wifi-spike` and
-`clean` take 64 ms, half the round trip of about 130 ms to a deployed Pulse server. On `clean` the
-path gives only lag, and it takes the path so that its lag compares with a deployed server's as it
-is: without it the rig and the self replica lag 133 to 150 ms less than production there, where
-on the other cases they lag 0 to 17 ms less, and a layer's one lag shift, the median over its
-cases, leaves that unchecked. The other cases without losses or stalls take none, and a
-comparison with a deployed server shifts their lag instead. Live sessions on a local server play
-it on their relays, each client's way down ahead of its relay's stall and its way up after it; on
-a deployed server the path is real and they add nothing.
+A stall holds what it blocks and releases it at once; an outage that loses it is another fault, and no
+case has one. A script's step presses `keys`, taps one, waits `ms`, plays steps `during` it, or moves the
+player with `move_to`: to `x` metres east and `z` north of where it stood when the script began, at one
+speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its own begins
+(world metres, `z` north).
+
+`layers` names where a case has to run: `ci` (the rig), `self-replica`, `live` (every live run) and
+`on-request` (a live run that names it). `references` are the recorded sessions the layers compare with:
+`local`, our own server on the measuring machine, and `production`, a deployed one. `path_ms` there is the
+one-way delay to that server. It belongs to the reference, so no case has it, and only a comparison with
+that reference adds it.
+
+| Network | Sender's hop | Observer's hop | Runs in |
+| --- | --- | --- | --- |
+| `clean` | 0 | 0 | CI, self replica, live |
+| `clean-mid` | 0 | 0; middle tier | CI, live on request |
+| `clean-far` | 0 | 0; far tier | CI, live |
+| `u100-up` | 100±20 ms | 0 | CI, live on request |
+| `u150-up` | 150±30 ms | 0 | CI, live |
+| `fifo100-up` | 100±20 ms in order | 0 | CI, live |
+| `fifo150-up` | 150±30 ms in order | 0 | CI, live |
+| `j30-up` | 30±30 ms | 0 | CI, live |
+| `j30-up-far` | 30±30 ms | 0; far tier | CI, live |
+| `j30-both` | 30±30 ms | 30±30 ms | CI, live |
+| `j30-nr-both` | 30±30 ms in order | 30±30 ms in order | CI, live on request |
+| `loss3-both` | 30 ms, 3 % lost | 30 ms, 3 % lost | CI, live |
+| `loss10-up` | 30 ms, 10 % lost | 0 | CI, live on request |
+| `wifi-spike` | 20±5 σ ms in order | 20±5 σ ms in order, out 0.3 s every 8 ± 4 s | CI, live |
+| `dl-burst` | 30 ms | 30 ms, 5 % lost in bursts of 3 | CI, live |
+| `mobile-4g-both` | 100±12 σ ms in order, 4 % lost in bursts of 2 | 100±12 σ ms in order, 4 % lost in bursts of 2 | CI, live |
+| `home-wifi-both` | 32±7 σ ms in order, 2 % lost in bursts of 2 | 32±7 σ ms in order, 2 % lost in bursts of 2 | CI, live |
+| `handover-obs` | 40±5 σ ms in order | 40±5 σ ms in order, out 1.5 s every 15 ± 3 s | CI, live |
+| `bloat-up` | 250±50 σ ms in order, 10 % up to 1000 ms later | 5 ms | CI, live |
+| `rate-up` | 30 ms, 12 kbit/s with a 300 ms queue | 0 | CI, live on request |
+| `dup-reorder` | 30 ms, 5 % reordered, 2 % twice | 30 ms, 5 % reordered, 2 % twice | CI, live on request |
+| `sender-stall-2s` | 40 ms, out 2 s every 15 ± 3 s | 40 ms | CI, live |
+| `pause-0.5` | 40 ms; held 0.5 s mid-run | 40 ms | CI |
+| `pause-1.0` | 40 ms; held 1 s mid-run | 40 ms | CI, live |
+| `pause-1.3` | 40 ms; held 1.3 s mid-run | 40 ms | CI |
+| `pause-1.5` | 40 ms; held 1.5 s mid-run | 40 ms | CI |
+| `pause-1.7` | 40 ms; held 1.7 s mid-run | 40 ms | CI |
+| `pause-1.8` | 40 ms; held 1.8 s mid-run | 40 ms | CI |
+| `pause-2.0` | 40 ms; held 2 s mid-run | 40 ms | CI, live |
+| `pause-3.0` | 40 ms; held 3 s mid-run | 40 ms | CI, live |
+| `real-realm` | the deployment's | the deployment's | live on request |
+| `n0` | 5 ms | 5 ms | CI |
+| `n1` | 40±10 ms | 40±10 ms | CI |
+| `n2` | 80±40 ms, 2 % lost in bursts of 3, 5 % reordered | 80±40 ms, 2 % lost in bursts of 3, 5 % reordered | CI, live on request |
+| `n3` | 30 ms, 10 % lost | 30 ms, 10 % lost | CI, live |
+| `n4` | 40±10 ms | 40±10 ms, out 0.5 s once | CI |
+| `n5-livekit-late` | 40±10 ms | 40±10 ms | CI |
+| `n5-pulse-late` | 115±10 ms | 115±10 ms | CI |
+| `n6` | 150±30 ms | 150±30 ms | CI |
+| `n7` | 250±50 σ ms in order, 10 % up to 1000 ms later | 250±50 σ ms in order, 10 % up to 1000 ms later | CI |
+| `n8` | 60±20 ms, 20 % lost in bursts of 4 | 60±20 ms, 20 % lost in bursts of 4 | CI |
+| `n9` | 40±10 ms | 40±10 ms, out 2 s every 10 s | CI |
+| `n10` | 250±50 σ ms in order, 20 % lost in bursts of 4, 10 % up to 1000 ms later; a sender at 10 to 20 fps | 250±50 σ ms in order, 20 % lost in bursts of 4, 10 % up to 1000 ms later, out 2 s every 10 s | CI |
+| `weak-sender` | 40±10 ms; a sender at 10 to 20 fps | 40±10 ms | CI, live on request |
+| `drifting-sender` | 5 ms; a sender at 17 fps | 5 ms | CI, live on request |
+| `gap-2s` | 40±10 ms | 40±10 ms, out 2 s once | CI |
+
+| Movement | What the sender does | Runs in |
+| --- | --- | --- |
+| `aoi-exit` | The sender runs out past the server's 200 m area of interest, waits, and comes back | live on request |
+| `shuttle` | The sender sprinting 40 m back and forth at 10 m/s, the sprint held throughout: eight 4 s legs, seven turns with no stop | CI, live |
+| `shuttle-6` | The sender moved 24 m back and forth at exactly 6 m/s: eight 4 s legs of one straight, without keys | CI, live |
+| `startstop` | Jog bursts of 1.2 s with pauses of 0.15, 0.3, 0.6, 1.5, 0.15, 0.3 s, then walk bursts with 0.3 and 0.6 s | CI, self replica |
+| `reverse` | W 2 s, S 2 s, W 2 s (180° turns on the move); stop; W 1.5 s, S 0.6 s, W 1.5 s | CI, self replica |
+| `turn90` | W 2 s, D 2 s, W 1.5 s (90° turns on the run); stop; W 1.5 s, A 1.5 s | CI, self replica |
+| `zigzag` | W held, A and D swapped every 0.7 s for 5 s; stop; every 0.35 s for 3 s | CI, self replica |
+| `turn-stop` | W 2 s then D 0.3 s and release; W 2 s then S 0.25 s and release; W 2 s then W+D 0.3 s and release | CI, self replica |
+| `cold-start` | Stand 8 s (the observer has joined, nothing is sent), W 3 s, stand 6 s, W 3 s, stand 3 s | CI, self replica |
+| `stand` | Stand 10 s | CI |
+| `walk` | Stand, walk 3 s, stop | CI |
+| `start-after-standing` | Stand 5 s, jog 2 s, stop | CI |
+| `jog-from-start` | Jog from the first frame for 4 s, stop | CI |
+| `walk-from-start` | Walk from the first frame for 4 s, stop | CI |
+| `jump-standing` | Two jumps from standing | CI, live |
+| `jump-running` | Two jumps on a jog | CI, live |
+| `double-jump` | A jump from standing and an air jump near its top | CI, live |
+| `glide` | On a jog, a jump, an air jump, the glider open for 1.8 s and closed in the air | CI, live |
+| `turn-into-jump` | A jog that turns 90° as it jumps and 90° again near the landing | CI |
+| `teleport-run` | A jog moved 20 m aside at once, and back, with the key held | CI, live |
+| `ledge` | A jog west off the Locomotion Track's 4.7 m ledge and the fall from it | live |
+
+The moving platforms of the rig (`platform_ride`, `platform_walk`) have no case: keys move no platform.
+`cargo test -p avatar --lib -- in_the_spec` fails when a network or a scenario of the rig is missing here.
+
+A play of a case against the reference `production` adds its `path_ms` to the sender's uplink, the
+observer's downlink, the observer's uplink that its resync requests take, and both LiveKit hops:
+where losses or outages make the observer resync, the round trip decides how long a lost state stays
+lost. On the way down the path comes before the observer's own network: a send reaches the hop's stall
+only after crossing it, and the stall releases it after the hop's own delay, so the path delays the
+stream but lengthens no hole (`LinkSpec::path_ms` in the link model). On the way up it comes after the
+client's network and adds to the hop's delay. Without it the rig and the self replica lag 133 to 150 ms
+less than production on `clean`. The spec run takes the reference from `REPLICATION_SIM_REFERENCE`, the
+self replica from `/net_impair <case> --reference production`; unset, it is `local`. Live sessions on a
+local server compare with `local`; on a deployed server the path is real and the tools add nothing.
 
 `hosts` runs the live rig's sending browser and its connection under a case's network in the
 models, as the live tools meet them under every case: a browser client hands each Pulse input to
@@ -84,16 +168,17 @@ compare with recordings of such a server.
 The live tools' relay impairs only the way down to the observer, so in a case they play, and
 under the hosts in any case (`--hosts on`, or a case of the models' own played on a key script
 by `REPLICATION_SIM_SCRIPT`), the models send the observer's resync requests up unstalled and
-without loss, over the case's path alone; the models' own cases without the hosts send them up a
+without loss, over the reference's path alone; the models' own cases without the hosts send them up a
 hop of the downlink's conditions, as the rig's cells do. `/net_impair <case> --hosts on` plays a
-case of the file as the live tools play it, the models' own among them: its path on every hop and
-LiveKit as they leave it.
+case of the file as the live tools play it, the models' own among them, with LiveKit as they leave
+it.
 
-The `shuttle` script runs a 24 m straight back and forth at 6 m/s, turning every 4 s, so read its
-Δv split into the straight and after a turn: most of its samples lie within 2 s of a turn.
+The `shuttle` script sprints 40 m back and forth at 10 m/s and `shuttle-6` covers 24 m at 6 m/s, both
+turning every 4 s, so read their Δv split into the straight and after a turn: most of their samples lie
+within 2 s of a turn.
 
 Every network a rig cell runs under is the case of the same name (`n0` to `n10`, `weak-sender`,
-`drifting-sender`, `uplink-jitter`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --
+`drifting-sender`, `u150-up`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --
 link_cases every_network_of_the_cells` fails when the two differ (the cells run no hosts) or a
 case the models should run does not map to the link model. `/net_impair <case>` sets a case's
 network in the self replica, so `self-replica.mjs --profiles` takes case names too. The rig's spec
@@ -150,7 +235,8 @@ more.
 The spec run plays the cases of `cases.json` as the live tools play them: each hop's network of
 the case, its key script (`s62`, `j4p`) expanded step by step as the live drivers press the keys,
 its length and its tier, at 60 observer frames a second. The keys move the source at the movement
-scene's walk, jog and sprint with the camera facing north, starting at 20 m/s², and turning and
+scene's walk, jog and sprint with the camera facing north, `Space` jumps, jumps again in the air and
+opens the glider, and a `move_to` moves the source at one velocity; it starts at 20 m/s², and turning and
 stopping in the frame the keys change, as the live clients' players move; the cells' scenarios
 keep turning and slowing at 20 m/s². The source plays under the movement scene, its clips on
 Pulse as the live clients send them: the scene's locomotion clip and its speed follow the scene's
@@ -158,7 +244,8 @@ movement blend, which falls for a third of a second and more after a stop, so a 
 way to the observer shows at the next delta, as on the live rig, not after a second of silence.
 A case the rig cannot play is printed with the reason
 (`spec <case> | left out: …`): a case of the rig's own scenarios, a deployed realm, a stall the link
-model cannot place, or a script step that waits for the observer at a distance (`aoi-exit`). A
+model cannot place, a script step that waits for the observer at a distance (`aoi-exit`), a teleport
+(`teleport-run`), or a start at a place of its own (`ledge`). A
 case's `model_gap` is printed beside its runs. Each run is written as `<case>__60fps_s<seed>.jsonl`:
 
 ```sh
@@ -169,8 +256,9 @@ uv run local-harness/replication/replication_metrics.py rig-spec/u150-up__60fps_
 `REPLICATION_SIM_CASES=clean,u150-up` runs only those cases; `REPLICATION_SIM_SEEDS` sets how
 many seeds each runs (5 when unset), and `REPLICATION_SIM_SCRIPT=s62` plays that script in every
 case in place of its own, for a network of the rig's own scenarios (`n3`, `j30-both`) that live
-sessions ran with `s62`, as those sessions ran it: under the hosts, on the case's path, LiveKit
-as they leave it and the observer's resync requests up over the path alone. The looped cells repeat a one-off stall in every play, every 5 to 8 s, so
+sessions ran with `s62`, as those sessions ran it: under the hosts, LiveKit as they leave it and the
+observer's resync requests up unimpaired. `REPLICATION_SIM_REFERENCE=production` adds the path to the
+deployed server, to compare with its sessions. The looped cells repeat a one-off stall in every play, every 5 to 8 s, so
 they are no stand-in for a case whose stall comes once or at random.
 
 `REPLICATION_SIM_SCRIPT=s62-genesis` plays `s62` over the ground the live sessions on a deployed
@@ -238,16 +326,10 @@ the sender or the playback. The recorder below opens the page with `?preview`.
    slopes differ: from -117,-124 the player climbs and descends for almost half its motion where
    the live sessions' player does for under a third.
 
-Scenarios (`--scenarios`), each plain key input relative to the camera, with a stand at both ends:
-
-| Scenario | Movement |
-| --- | --- |
-| `startstop` | jog bursts of 1.2 s with pauses of 0.15, 0.3, 0.6, 1.5, 0.15 and 0.3 s, then walk bursts with pauses of 0.3 and 0.6 s |
-| `reverse` | W 2 s, S 2 s, W 2 s (180° turns on the move); stop; W 1.5 s, S 0.6 s, W 1.5 s |
-| `turn90` | W 2 s, D 2 s, W 1.5 s (90° turns on the run); stop; W 1.5 s, A 1.5 s |
-| `zigzag` | W held with A and D swapped every 0.7 s for 5 s; stop; every 0.35 s for 3 s |
-| `turn-stop` | a stop right after a 90° turn, right after a reversal and right after a diagonal |
-| `cold-start` | stand 8 s with the ghost joined, jog 3 s, stand 6 s, jog 3 s |
+Scenarios (`--scenarios`) are the key scripts of `cases.json`, plain key input relative to the camera.
+Without the option it plays the single manoeuvres above: `startstop`, `reverse`, `turn90`, `zigzag`,
+`turn-stop` and `cold-start`. `aoi-exit` waits for the observer at a distance, which the ghost never is, so
+the recorder refuses it.
 
 Conditions (`--profiles`, any `/net_impair` name); the default four:
 

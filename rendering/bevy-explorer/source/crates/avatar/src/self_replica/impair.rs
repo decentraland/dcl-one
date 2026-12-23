@@ -130,6 +130,9 @@ pub(super) struct Changes {
     /// A local Pulse server's default Windows timer under the observer's Pulse hop, on or off
     /// ([`Net::with_server_timer`]), whatever `path` names.
     pub(super) server_timer: Option<bool>,
+    /// The reference of the case spec whose sessions a case plays as, over the path to its server
+    /// (`local`, which has none, when absent).
+    pub(super) reference: Option<String>,
 }
 
 fn share(name: &str, value: Option<f64>) -> Result<Option<f64>, String> {
@@ -150,28 +153,37 @@ fn millis(name: &str, value: Option<f64>) -> Result<Option<f64>, String> {
     }
 }
 
-/// The jitter shape a name gives: `uniform` or `nr` (non-reordering).
+/// The jitter shape a name gives: `uniform`, `fifo` or `nr` (non-reordering).
 pub(super) fn jitter_shape(name: &str) -> Result<Jitter, String> {
     match name.to_ascii_lowercase().as_str() {
         "uniform" => Ok(Jitter::Uniform),
+        "fifo" => Ok(Jitter::Fifo),
         "nr" | "non-reordering" => Ok(Jitter::NonReordering),
         other => Err(format!(
-            "jitter shape `{other}`: use uniform or nr (non-reordering)"
+            "jitter shape `{other}`: use uniform, fifo or nr (non-reordering)"
         )),
     }
 }
 
 /// The conditions `profile` names with `changes` made to them, checked: a profile, or else a case
 /// of the shared case spec (`crate::link_cases`). With the hosts on, a case of the spec, the
-/// rig's own among them, plays as the live tools play it ([`crate::link_cases::Case::net_live`]):
-/// on its production path, with LiveKit as they leave it.
+/// rig's own among them, plays as the live tools play it ([`crate::link_cases::Case::net_live`]),
+/// with LiveKit as they leave it; with a reference it does too, over the path to its server.
 pub(super) fn impairment(profile: &str, changes: &Changes) -> Result<Impairment, String> {
     let name = profile.to_ascii_lowercase();
+    let live = changes.hosts == Some(true) || changes.reference.is_some();
+    let reference = changes.reference.as_deref().unwrap_or("local");
+    let reference = crate::link_cases::reference(&reference.to_ascii_lowercase())?;
     let net = match (
         crate::link_cases::find(&name),
         profiles().find(|(known, _)| *known == name),
     ) {
-        (Some(case), _) if changes.hosts == Some(true) => case.net_live()?,
+        (Some(case), _) if live => case.net_live(reference)?,
+        (None, _) if changes.reference.is_some() => {
+            return Err(format!(
+                "profile `{profile}` with --reference: use a case of cases.json"
+            ))
+        }
         (_, Some((_, net))) => net,
         (Some(case), None) => case.net()?,
         (None, None) => {
@@ -287,7 +299,12 @@ fn changed_net(mut net: Net, changes: &Changes) -> Result<Net, String> {
     ] {
         check_non_reordering(path, spec)?;
     }
-    if *changes != Changes::default() {
+    // a reference is part of the case it plays, not a change to it
+    let changed = Changes {
+        reference: None,
+        ..changes.clone()
+    };
+    if changed != Changes::default() {
         net.name = "custom";
     }
     Ok(net)
@@ -332,6 +349,7 @@ fn spec_json(spec: &LinkSpec) -> serde_json::Value {
         "jitterMs": spec.jitter_ms,
         "jitterShape": match spec.jitter_shape {
             Jitter::Uniform => "uniform",
+            Jitter::Fifo => "fifo",
             Jitter::NonReordering => "nr",
         },
         "tail": spec.tail.map(|tail| json!({
@@ -343,6 +361,11 @@ fn spec_json(spec: &LinkSpec) -> serde_json::Value {
         "burst": spec.burst_len,
         "reorder": spec.reorder,
         "reorderMs": spec.reorder_delay_ms(),
+        "duplicate": spec.duplicate,
+        "bottleneck": spec.bottleneck.map(|bottleneck| json!({
+            "rateKbps": bottleneck.rate_kbps,
+            "queueMs": bottleneck.queue_ms,
+        })),
         // the shares as percentages, as the debug panel shows and sets them
         "lossPct": percent(spec.loss),
         "tailPct": percent(spec.tail.map_or(0.0, |tail| tail.share)),
@@ -520,7 +543,7 @@ mod tests {
             jitter_shape: Some("gauss".into()),
             ..Default::default()
         })
-        .contains("uniform or nr"));
+        .contains("uniform, fifo or nr"));
         assert!(refused(Changes {
             path: Some("websocket".into()),
             ..Default::default()
@@ -528,6 +551,7 @@ mod tests {
         .contains("both, pulse or livekit"));
         assert_eq!(jitter_shape("NR"), Ok(Jitter::NonReordering));
         assert_eq!(jitter_shape("uniform"), Ok(Jitter::Uniform));
+        assert_eq!(jitter_shape("fifo"), Ok(Jitter::Fifo));
     }
 
     /// each rig condition with jitter has a twin of the same delays, loss, stall and reorder
@@ -657,14 +681,8 @@ mod tests {
         let net = impairment("mobile-4g-both", &none).unwrap().net;
         assert_eq!(net.name, "mobile-4g-both");
         assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.04, 2.0));
-        // the production path's 64 ms on LiveKit, which the live tools leave otherwise unimpaired
-        assert_eq!(
-            net.livekit,
-            LinkSpec {
-                path_ms: 64.0,
-                ..LinkSpec::delay(0.0)
-            }
-        );
+        // the live tools leave LiveKit unimpaired
+        assert_eq!(net.livekit, LinkSpec::delay(0.0));
         let net = impairment("bloat-up", &none).unwrap().net;
         assert_eq!(
             net.pulse,
@@ -682,11 +700,38 @@ mod tests {
         assert_eq!(reported["stall"], json!([0.0, 300.0]));
         assert_eq!(reported["stallStartSpreadMs"], 8000.0);
         assert_eq!(reported["stallSpreadMs"], 4000.0);
-        assert_eq!(reported["observerUp"]["oneWayMs"], 64.0);
-        assert_eq!(reported["pulse"]["pathMs"], 64.0);
+        assert_eq!(reported["observerUp"]["oneWayMs"], 0.0);
+        assert_eq!(reported["pulse"]["pathMs"], 0.0);
         assert_eq!(reported["pulse"]["webtransport"], true);
         let net = from_now(&wifi.net, 10_000.0);
         assert_eq!(net.observer_stall.unwrap().at_ms, 10_000.0);
+    }
+
+    /// `--reference` plays a case over the path to that reference's server, under the case's own
+    /// name; nothing else adds the path, and a condition that is no case has no reference
+    #[test]
+    fn a_reference_brings_its_path_to_a_case() {
+        let on = |reference: &str| Changes {
+            reference: Some(reference.to_owned()),
+            ..Default::default()
+        };
+        for name in ["clean", "n3", "wifi-spike"] {
+            let production = impairment(name, &on("production")).unwrap().net;
+            assert_eq!(production.name, name);
+            assert_eq!(production.pulse.path_ms, 64.0, "{name}");
+            assert_eq!(production.observer_up, Some(LinkSpec::delay(64.0)));
+            for net in [
+                impairment(name, &on("local")).unwrap().net,
+                impairment(name, &Changes::default()).unwrap().net,
+            ] {
+                assert_eq!(net.pulse.path_ms, 0.0, "{name}");
+                assert_eq!(net.livekit.path_ms, 0.0, "{name}");
+            }
+        }
+        let error = impairment("clean", &on("nowhere")).unwrap_err();
+        assert!(error.contains("local, production"), "{error}");
+        let error = impairment("n1-nr", &on("production")).unwrap_err();
+        assert!(error.contains("a case of cases.json"), "{error}");
     }
 
     /// `--hosts` puts the live rig's sending browser under any conditions' sender's hop, and
@@ -700,17 +745,9 @@ mod tests {
         };
         let net = impairment("clean", &on).unwrap().net;
         assert_eq!(net.name, "custom");
-        // the case `clean` with the hosts on plays as the live tools play it, over the production
-        // path
-        let ahead = LinkSpec {
-            path_ms: 64.0,
-            ..LinkSpec::delay(0.0)
-        };
-        let path = Net {
-            pulse: ahead,
-            livekit: ahead,
-            sender_pulse: Some(LinkSpec::delay(64.0)),
-            observer_up: Some(LinkSpec::delay(64.0)),
+        // the case `clean` with the hosts on plays as the live tools play it
+        let live = Net {
+            observer_up: Some(LinkSpec::delay(0.0)),
             ..Net::CLEAN
         };
         assert_eq!(
@@ -718,7 +755,7 @@ mod tests {
                 name: Net::CLEAN.name,
                 ..net
             },
-            path.with_hosts(true).with_server_timer(true)
+            live.with_hosts(true).with_server_timer(true)
         );
         let browser = Changes {
             hosts: Some(true),
@@ -728,9 +765,8 @@ mod tests {
         assert_eq!(browser.pulse.host, None);
         assert_eq!(browser.sender_hop().host, Some(HostPath::BROWSER));
         assert!(browser.pulse.webtransport && browser.sender_hop().webtransport);
-        // the rig's own cases played as the live tools play them, on the production path, send
-        // their resync requests up the live rig's uplink over the path alone, whatever their
-        // downlink, and leave LiveKit as the live tools leave it
+        // the rig's own cases played as the live tools play them send their resync requests up the
+        // live rig's uplink, whatever their downlink, and leave LiveKit as the live tools leave it
         for name in ["n3", "j30-both"] {
             let rig = impairment(name, &Changes::default()).unwrap().net;
             assert_eq!(rig.observer_up, None, "{name}");
@@ -739,7 +775,10 @@ mod tests {
                 ..Default::default()
             };
             let live = impairment(name, &hosts).unwrap().net;
-            let case = crate::link_cases::find(name).unwrap().net_live().unwrap();
+            let case = crate::link_cases::find(name)
+                .unwrap()
+                .net_live(crate::link_cases::reference("local").unwrap())
+                .unwrap();
             assert_eq!(
                 live,
                 Net {
@@ -748,8 +787,8 @@ mod tests {
                 },
                 "{name}"
             );
-            assert_eq!(live.observer_up, Some(LinkSpec::delay(64.0)), "{name}");
-            assert_eq!(live.livekit.delay_ms(), 64.0, "{name}");
+            assert_eq!(live.observer_up, Some(LinkSpec::delay(0.0)), "{name}");
+            assert_eq!(live.livekit.delay_ms(), 0.0, "{name}");
             assert_eq!(live.pulse.loss, rig.pulse.loss, "{name}");
         }
         let reported = impairment_json(&Impairment {

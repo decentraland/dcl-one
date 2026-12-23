@@ -8,7 +8,9 @@
 //! those keys held, waits its `ms` and releases them. The direction keys move the source at the
 //! movement scene's speeds, with the camera facing north, and it stops in the frame they are
 //! released, under the movement scene's clips on Pulse ([`Scenario::keys`]); `ControlLeft` toggles
-//! the walk. The rig places no observer, so a step that lasts until the observer is at a distance
+//! the walk, and `Space` jumps, jumps again in the air and, held after that, opens the glider. A
+//! `move_to` over some time moves the source at one velocity; the rig sends no teleport, so one at
+//! once does not expand. The rig places no observer, so a step that lasts until the observer is at a distance
 //! (`aoi-exit`) does not expand, and the observer's tier is the case's for the whole run.
 //!
 //! The run is opt-in: the ignored test [`tests::spec_run`], with `REPLICATION_SIM_DUMP` set, plays
@@ -18,8 +20,10 @@
 //! `spec <case> s<seed> | …`, or why a case is left out as `spec <case> | left out: …`.
 //! `REPLICATION_SIM_SCRIPT` plays that key script in every case instead of the case's own, for the
 //! cases of the rig's scenarios that a live session ran with a key script, as that session ran
-//! them: with the live rig's hosts, the production path the case sets, LiveKit as the live tools
-//! leave it and the observer's uplink over the path alone ([`Case::net_live`]).
+//! them: with the live rig's hosts, LiveKit as the live tools leave it and the observer's uplink
+//! unimpaired ([`Case::net_live`]). `REPLICATION_SIM_REFERENCE=production` runs the cases as the
+//! sessions of that reference of the spec ran, over the path to its server; unset, it is `local`,
+//! which has none.
 //!
 //! `REPLICATION_SIM_SCRIPT=s62-genesis` plays `s62` over the ground the live sessions on a
 //! deployed server play it on, from the centre of Genesis parcel -115,-122 ([`GENESIS`]): its
@@ -29,21 +33,31 @@
 
 use std::sync::{Arc, LazyLock};
 
-use super::source::{Held, Key, Scenario, Track};
+use bevy::math::Vec3;
+
+use super::source::{Held, Key, Moved, Scenario, Track};
 use crate::{
-    link_cases::{self, Case, Step, Tier as CaseTier, SCENARIOS},
+    link_cases::{self, Case, Reference, Step, Tier as CaseTier, SCENARIOS},
     link_sim::Net,
     self_replica::server::Tier,
 };
 
 /// The key that toggles the walk, as the live drivers tap it.
 const WALK_TOGGLE: &str = "ControlLeft";
+/// The key that jumps, on the ground and once in the air, and then opens the glider while held.
+const JUMP: &str = "Space";
 
 /// A key script expanded: the keys held over each stretch, each mark's start and the hold step's,
 /// milliseconds from the script's start.
 #[derive(Debug, Default)]
 pub(super) struct Timeline {
     pub held: Vec<Held>,
+    /// When the jump key goes down, seconds.
+    pub jumps: Vec<f64>,
+    /// The stretches over which the engine moves the player.
+    pub moves: Vec<Moved>,
+    /// Where the moves have brought the player, metres east and north of its start.
+    moved_to: (f64, f64),
     pub marks: Vec<(String, f64)>,
     pub hold: Option<f64>,
     /// The script's length, milliseconds.
@@ -57,6 +71,7 @@ fn key(code: &str) -> Result<Key, String> {
         "KeyA" => Key::Left,
         "KeyD" => Key::Right,
         "ShiftLeft" | "ShiftRight" => Key::Run,
+        JUMP => Key::Jump,
         other => return Err(format!("the key `{other}`, which moves nothing in the rig")),
     })
 }
@@ -80,6 +95,7 @@ fn expand(
         }
         match step._tap.as_deref() {
             Some(WALK_TOGGLE) => *walk = !*walk,
+            Some(JUMP) => out.jumps.push(*at / 1000.0),
             Some(other) => {
                 return Err(format!("a tap of `{other}`, which the rig has no move for"))
             }
@@ -94,7 +110,45 @@ fn expand(
         }
         let outer = keys.len();
         for code in &step._keys {
-            keys.push(key(code)?);
+            let key = key(code)?;
+            if key == Key::Jump {
+                out.jumps.push(*at / 1000.0);
+            }
+            keys.push(key);
+        }
+        if let Some(to) = step.move_to {
+            if to.ms <= 0.0 {
+                return Err("a teleport, which the rig's sender does not send".into());
+            }
+            // a move goes to a place set from the script's start, which the keys leave
+            let keyed = |h: &Held| {
+                h.keys
+                    .iter()
+                    .any(|key| !matches!(key, Key::Run | Key::Jump))
+            };
+            if !keys.is_empty() || out.held.iter().any(keyed) {
+                return Err("a move of a player its keys have moved".into());
+            }
+            let (from, secs) = (out.moved_to, to.ms / 1000.0);
+            let held = Held {
+                from: *at / 1000.0,
+                to: (*at + to.ms) / 1000.0,
+                keys: Vec::new(),
+                walk: *walk,
+            };
+            out.moves.push(Moved {
+                from: held.from,
+                to: held.to,
+                // north is -Z
+                vel: Vec3::new(
+                    ((to.x - from.0) / secs) as f32,
+                    0.0,
+                    ((from.1 - to.z) / secs) as f32,
+                ),
+            });
+            out.held.push(held);
+            out.moved_to = (to.x, to.z);
+            *at += to.ms;
         }
         expand(&step.during, keys, walk, at, out)?;
         if let Some(ms) = step.ms.filter(|ms| *ms > 0.0) {
@@ -145,43 +199,45 @@ pub(super) fn timeline(name: &str) -> Result<Timeline, String> {
 
 /// The source's play of `case` and its network, or why the rig cannot run it as the live tools do.
 /// `script` plays that key script in place of the case's own, for a case of the rig's scenarios
-/// that a live session ran with a key script: under that session's network, its hosts, its
-/// production path and its uplink for the observer's resync requests included
-/// ([`Case::net_live`]).
+/// that a live session ran with a key script. The network is that of the sessions of `reference`,
+/// their hosts, the path to their server and the observer's uplink for its resync requests
+/// included ([`Case::net_live`]).
 pub(super) fn scenario(
     case: &'static Case,
     script: Option<&str>,
+    reference: &Reference,
 ) -> Result<(Scenario, Net), String> {
     let (script, track) = match script {
         Some(GENESIS) => (Some("s62"), Some(GENESIS_TRACK.clone())),
         script => (script, None),
     };
-    let (script, net) = match script {
-        Some(name) => (
-            link_cases::spec()
-                .scripts
-                .get_key_value(name)
-                .map(|(name, _)| name.as_str())
-                .ok_or_else(|| format!("no key script `{name}`"))?,
-            case.net_live(),
-        ),
+    let script = match script {
+        Some(name) => link_cases::spec()
+            .scripts
+            .get_key_value(name)
+            .map(|(name, _)| name.as_str())
+            .ok_or_else(|| format!("no key script `{name}`"))?,
         None if case.script == SCENARIOS => {
             return Err("it plays the rig's own scenarios, which its cells run".into())
         }
-        None => (case.script.as_str(), case.net()),
+        None => case.script.as_str(),
     };
     if case._real_realm {
         return Err("it runs on a deployed realm's own server and network".into());
     }
-    let net = net?;
+    if case._start.is_some() {
+        return Err("it starts at a place of its own, and the rig's ground is flat".into());
+    }
+    let net = case.net_live(reference)?;
     let timeline = timeline(script)?;
     let tier = match case._tier {
         CaseTier::Near => Tier::Near,
+        CaseTier::Mid => Tier::Mid,
         CaseTier::Far => Tier::Far,
     };
     let scenario = match track {
         Some(track) => Scenario::keys(GENESIS, timeline.held).on_track(track),
-        None => Scenario::keys(script, timeline.held),
+        None => Scenario::timed(script, timeline.held, timeline.jumps, timeline.moves),
     };
     Ok((scenario.at_tier(tier), net))
 }
@@ -199,6 +255,16 @@ mod tests {
         rig::{run, Frames, Recording, Sample, SOURCE_WALLET},
         source::SOURCE_FRAME,
     };
+
+    fn local() -> &'static Reference {
+        link_cases::reference("local").unwrap()
+    }
+
+    /// The deployed server's sessions, which the constants of the production sessions below come
+    /// from.
+    fn production() -> &'static Reference {
+        link_cases::reference("production").unwrap()
+    }
 
     const SPEC: &str = include_str!(concat!(
         env!("DCL_ONE_ROOT"),
@@ -309,35 +375,36 @@ mod tests {
             .iter()
             .filter(|case| case.hold.is_some())
         {
-            let (_, net) = scenario(case, None).unwrap();
+            let (_, net) = scenario(case, None, local()).unwrap();
             let stall = net.sender_hop().stall.unwrap();
             assert_eq!(stall.at_ms, j4p.hold.unwrap(), "{}", case.name);
             assert_eq!(stall.ms, case.hold.as_ref().unwrap().ms);
             assert_eq!(stall.every_ms, None, "{}", case.name);
         }
         let aoi = link_cases::find("aoi-exit").unwrap();
-        let why = scenario(aoi, None).err().unwrap();
+        let why = scenario(aoi, None, local()).err().unwrap();
         assert!(why.contains("distance"), "{why}");
-        let far = scenario(link_cases::find("clean-far").unwrap(), None)
+        let far = scenario(link_cases::find("clean-far").unwrap(), None, local())
             .unwrap()
             .0;
         assert_eq!(far.tier, Tier::Far);
     }
 
     /// A case of the rig's scenarios played on a key script runs as the live session that played
-    /// it: under the live rig's hosts and the production path, LiveKit unimpaired but for the
-    /// path, and its observer's resync requests up over the path alone whatever its downlink. A
-    /// case the live tools play runs its own network either way.
+    /// it: under the live rig's hosts and the path to its reference's server, LiveKit unimpaired
+    /// but for the path, and its observer's resync requests up over the path alone whatever its
+    /// downlink. Against the local reference there is no path: `clean` has no delay at all. A case
+    /// the live tools play runs the same network with and without the script named.
     #[test]
     fn a_rig_case_on_a_key_script_runs_as_its_live_session() {
         use crate::link_sim::{HostPath, LinkSpec};
         for name in ["n3", "j30-both"] {
             let case = link_cases::find(name).unwrap();
-            assert!(scenario(case, None).is_err(), "{name}");
+            assert!(scenario(case, None, production()).is_err(), "{name}");
             let rig = case.net().unwrap();
             assert_eq!(rig.observer_up, None, "{name}");
-            let (_, net) = scenario(case, Some("s62")).unwrap();
-            assert_eq!(net, case.net_live().unwrap(), "{name}");
+            let (_, net) = scenario(case, Some("s62"), production()).unwrap();
+            assert_eq!(net, case.net_live(production()).unwrap(), "{name}");
             assert_eq!(net.observer_up, Some(LinkSpec::delay(64.0)), "{name}");
             assert_eq!(
                 (net.livekit.path_ms, net.livekit.one_way_ms),
@@ -358,15 +425,91 @@ mod tests {
             );
         }
         let clean = link_cases::find("clean").unwrap();
-        assert_eq!(scenario(clean, None).unwrap().1, clean.net().unwrap());
+        for reference in [local(), production()] {
+            let (_, net) = scenario(clean, None, reference).unwrap();
+            assert_eq!(net, scenario(clean, Some("s62"), reference).unwrap().1);
+            for hop in [net.sender_hop(), net.pulse, net.livekit] {
+                assert_eq!(hop.delay_ms(), reference.path_ms);
+            }
+        }
         assert_eq!(
-            scenario(clean, Some("s62")).unwrap().1,
+            scenario(clean, None, local()).unwrap().1,
             clean.net().unwrap()
         );
     }
 
+    /// Every case that has to run in the rig on a key script plays there, or names in the spec what
+    /// the rig lacks; and one with a gap of the script's own is left out with a reason.
+    #[test]
+    fn every_case_of_the_rig_plays_or_names_its_gap() {
+        for case in &link_cases::spec().cases {
+            if case.script == SCENARIOS {
+                continue;
+            }
+            if let Err(why) = scenario(case, None, local()) {
+                assert!(case._model_gap.is_some(), "{}: {why}", case.name);
+            }
+        }
+        for (name, why) in [("teleport-run", "teleport"), ("ledge", "flat")] {
+            let error = scenario(link_cases::find(name).unwrap(), None, local()).err();
+            assert!(error.is_some_and(|error| error.contains(why)), "{name}");
+        }
+        let mid = link_cases::find("clean-mid").unwrap();
+        assert_eq!(scenario(mid, None, local()).unwrap().0.tier, Tier::Mid);
+    }
+
+    /// The jump scripts leave the ground where they press the key: once for each jump, with an air
+    /// jump and a glider only in the scripts that press again in the air; and `shuttle-6` moves the
+    /// source at 6 m/s exactly, back to where it began.
+    #[test]
+    fn the_rig_plays_the_jumps_the_glider_and_the_moved_shuttle() {
+        use common::movement_clip::ClipMotion;
+        let play = |name| {
+            scenario(link_cases::find(name).unwrap(), None, local())
+                .unwrap()
+                .0
+        };
+        for (name, take_offs, air_jump, glide) in [
+            ("jump-standing", 2, false, false),
+            ("jump-running", 2, false, false),
+            ("turn-into-jump", 1, false, false),
+            ("double-jump", 1, true, false),
+            ("glide", 1, true, true),
+        ] {
+            let source = play(name);
+            let left = source
+                .frames
+                .windows(2)
+                .filter(|pair| pair[0].grounded && !pair[1].grounded)
+                .count();
+            assert_eq!(left, take_offs, "{name}");
+            let shows = |motion| source.frames.iter().any(|f| f.motion == motion);
+            assert_eq!(shows(ClipMotion::DoubleJump), air_jump, "{name}");
+            for motion in [
+                ClipMotion::GlideOpening,
+                ClipMotion::Gliding,
+                ClipMotion::GlideClosing,
+            ] {
+                assert_eq!(shows(motion), glide, "{name}: {motion:?}");
+            }
+            assert!(source.frames.last().unwrap().grounded, "{name}");
+        }
+        let shuttle = play("shuttle-6");
+        assert!((shuttle.duration - 38.0).abs() < 1e-9);
+        for leg in 0..8 {
+            let (speed, way) = source_speed(&shuttle, 3.0 + 4.0 * f64::from(leg) + 2.0);
+            assert!((speed - 6.0).abs() < 1e-3, "leg {leg}: {speed} m/s");
+            let north = if leg % 2 == 0 { 1.0 } else { -1.0 };
+            assert!(way.dot(Vec3::NEG_Z) * north > 0.999, "leg {leg}: {way}");
+        }
+        let (first, last) = (&shuttle.frames[0], shuttle.frames.last().unwrap());
+        assert!((last.pos - first.pos).length() < 0.01);
+        let farthest = shuttle.frames.iter().map(|f| (f.pos - first.pos).length());
+        assert!((farthest.fold(0.0, f32::max) - 24.0).abs() < 0.02);
+    }
+
     fn spec_run_of(case: &'static Case, seed: u64) -> (Scenario, Net, Recording, Vec<String>) {
-        let (scenario, net) = scenario(case, None).unwrap();
+        let (scenario, net) = scenario(case, None, local()).unwrap();
         let frames = Frames::at(60.0);
         let recording = run(
             &scenario,
@@ -475,7 +618,8 @@ mod tests {
     /// percentile, 233 and 267 ms without it).
     #[test]
     fn a_web_observer_keeps_its_margin_before_a_wifi_spike_hole() {
-        let (scenario, net) = scenario(link_cases::find("wifi-spike").unwrap(), None).unwrap();
+        let (scenario, net) =
+            scenario(link_cases::find("wifi-spike").unwrap(), None, production()).unwrap();
         let mut found = Vec::new();
         for seed in 1..=10 {
             let recording = run(
@@ -709,8 +853,8 @@ mod tests {
     #[test]
     fn the_genesis_source_moves_over_the_parcels_terrain() {
         let clean = link_cases::find("clean").unwrap();
-        let (genesis, _) = scenario(clean, Some(GENESIS)).unwrap();
-        let (flat, _) = scenario(clean, None).unwrap();
+        let (genesis, _) = scenario(clean, Some(GENESIS), production()).unwrap();
+        let (flat, _) = scenario(clean, None, production()).unwrap();
         assert_eq!(genesis.name, GENESIS);
         assert!((genesis.duration - flat.duration).abs() < 1e-9);
         assert!((GENESIS_TRACK.length() - flat.duration).abs() < 1e-9);
@@ -756,7 +900,7 @@ mod tests {
     #[test]
     fn the_rig_on_the_genesis_source_jumps_where_its_speed_changes() {
         let clean = link_cases::find("clean").unwrap();
-        let (scenario, net) = scenario(clean, Some(GENESIS)).unwrap();
+        let (scenario, net) = scenario(clean, Some(GENESIS), production()).unwrap();
         let mut genesis = Jumps::default();
         for seed in 1..=10 {
             let recording = run(
@@ -820,7 +964,7 @@ mod tests {
     #[test]
     fn the_rig_spaces_its_sends_as_the_live_clients_do() {
         let clean = link_cases::find("clean").unwrap();
-        let (scenario, net) = scenario(clean, Some(GENESIS)).unwrap();
+        let (scenario, net) = scenario(clean, Some(GENESIS), production()).unwrap();
         let steps: Vec<f64> = (1..=10)
             .flat_map(|seed| {
                 stamp_steps(&run(
@@ -863,8 +1007,7 @@ mod tests {
     /// The production sessions' lag without impairment, the median of their runs', milliseconds.
     const PRODUCTION_CLEAN_LAG_MS: f64 = 333.0;
 
-    /// The rig on `clean` plays the production path (`path_ms`) as on the other cases the live
-    /// sessions ran, so its lag compares with production's as it is, within the agreement's 17 ms
+    /// The rig on `clean` against the production reference plays the path to its server, so its lag compares with production's as it is, within the agreement's 17 ms
     /// and with no shift of its own: over ten seeds on `s62-genesis` its median is 317 ms. Without
     /// the path it is 183 ms, 150 ms short, where the rig on the other cases stands 0 to 17 ms
     /// short of production; the agreement's one shift for a layer, the median over its cases,
@@ -872,7 +1015,7 @@ mod tests {
     #[test]
     fn the_rig_on_clean_lags_as_the_production_sessions_do() {
         let clean = link_cases::find("clean").unwrap();
-        let (scenario, net) = scenario(clean, Some(GENESIS)).unwrap();
+        let (scenario, net) = scenario(clean, Some(GENESIS), production()).unwrap();
         let on_path = median_lag(&scenario, &net);
         assert!(
             (on_path - PRODUCTION_CLEAN_LAG_MS).abs() <= 17.0,
@@ -894,7 +1037,7 @@ mod tests {
     #[test]
     fn the_rig_on_n3_lags_as_the_production_sessions_do() {
         let n3 = link_cases::find("n3").unwrap();
-        let (scenario, net) = scenario(n3, Some(GENESIS)).unwrap();
+        let (scenario, net) = scenario(n3, Some(GENESIS), production()).unwrap();
         let lag = median_lag(&scenario, &net);
         assert!(
             (lag - PRODUCTION_N3_LAG_MS).abs() <= 17.0,
@@ -924,6 +1067,10 @@ mod tests {
         let script = std::env::var("REPLICATION_SIM_SCRIPT")
             .ok()
             .filter(|s| !s.is_empty());
+        let reference = std::env::var("REPLICATION_SIM_REFERENCE")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let reference = link_cases::reference(reference.as_deref().unwrap_or("local")).unwrap();
         let frames = Frames::at(60.0);
         for case in &link_cases::spec().cases {
             if only.as_ref().is_some_and(|only| {
@@ -933,7 +1080,7 @@ mod tests {
             }) {
                 continue;
             }
-            let (scenario, net) = match scenario(case, script.as_deref()) {
+            let (scenario, net) = match scenario(case, script.as_deref(), reference) {
                 Ok(run) => run,
                 Err(why) => {
                     println!("spec {} | left out: {why}", case.name);

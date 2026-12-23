@@ -2,11 +2,12 @@
 //! it: the replication rig's cells and the self replica here, and the live two-client tools, which
 //! read the same file (`local-harness/replication/cases.json`). A case names the conditions of
 //! each hop of the Pulse path on its own (the sender's uplink and the observer's downlink), of
-//! LiveKit, a deterministic hold, the sender's frame rate, the movement script, and the
-//! observer's tier and distance. [`Case::net`] turns them into the [`Net`] the link model runs,
+//! LiveKit, a deterministic hold, the sender's frame rate, the movement script, the observer's tier
+//! and distance, and the layers it has to run in. The sessions a layer compares with, and the path to
+//! their server, are the file's references, apart from every case. [`Case::net`] turns them into the [`Net`] the link model runs,
 //! or names what the model lacks. Under the network of a case the live tools play, the model
-//! also runs the timing of the live rig's own hosts ([`Case::hosts`], [`Net::with_hosts`]) and the
-//! production path's delay on every hop the case sets one for ([`Case::path_ms`]).
+//! also runs the timing of the live rig's own hosts ([`Case::hosts`], [`Net::with_hosts`]); compared
+//! with a recorded session, it adds that session's path to every hop ([`Case::net_live`]).
 //!
 //! The file's fields are closed: a field this module does not know fails the parse, so a case
 //! cannot ask a layer for conditions it would silently ignore.
@@ -15,7 +16,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 
 use serde::Deserialize;
 
-use crate::link_sim::{self, Jitter, LinkSpec, Net, Tail};
+use crate::link_sim::{self, Bottleneck, Jitter, LinkSpec, Net, Tail};
 
 const SOURCE: &str = include_str!(concat!(
     env!("DCL_ONE_ROOT"),
@@ -29,14 +30,37 @@ pub(crate) const SCENARIOS: &str = "scenarios";
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Spec {
+    /// The recorded sessions the layers compare their runs with, by name.
+    pub references: BTreeMap<String, Reference>,
     /// Movement scripts by name, as the keys the sender presses.
     pub scripts: BTreeMap<String, Vec<Step>>,
     pub cases: Vec<Case>,
 }
 
+/// Where the sessions of a reference ran, and the network between their clients and the server that
+/// no case names: a comparison with the reference adds it to the case's own, and nothing else does.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reference {
+    #[serde(rename = "about")]
+    pub _about: String,
+    /// The one-way delay of the path to the server, milliseconds. On the way down the path comes
+    /// before the observer's own network ([`LinkSpec::path_ms`]): a stall of that network holds a
+    /// send once it has crossed the path and releases it after the hop's own delay, so the path
+    /// lengthens no hole. On the way up it comes after the client's network and adds to the hop's
+    /// delay.
+    pub path_ms: f64,
+    /// The realm the clients are in; absent, Genesis City.
+    #[serde(rename = "realm")]
+    pub _realm: Option<String>,
+    #[serde(rename = "position")]
+    pub _position: [i32; 2],
+}
+
 /// One step of a script: press `keys`, then wait `ms`, play `during` or move until the distance
 /// to the observer crosses `until_*_m` (giving up after `max_ms`), and release them; or `tap` a
-/// key; or apply the case's [`Hold`] (`hold`). `mark` labels the step's start in the recording.
+/// key; or have the engine move the player ([`MoveTo`]); or apply the case's [`Hold`] (`hold`).
+/// `mark` labels the step's start in the recording.
 // the keys, marks and the give-up time are the live tools' and the tests' to play, so outside the
 // tests the parse only holds them to the schema (`_`)
 #[derive(Debug, Deserialize)]
@@ -51,6 +75,7 @@ pub(crate) struct Step {
     pub during: Vec<Step>,
     #[serde(rename = "tap")]
     pub _tap: Option<String>,
+    pub move_to: Option<MoveTo>,
     #[serde(default)]
     pub hold: bool,
     pub until_farther_m: Option<f64>,
@@ -59,11 +84,47 @@ pub(crate) struct Step {
     pub _max_ms: Option<f64>,
 }
 
+/// The player moved in a straight line at one speed over `ms`, as `/move_player_to` moves it, to
+/// `x` metres east and `z` metres north of where it stood when the script began; at once, a
+/// teleport, when `ms` is 0.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MoveTo {
+    pub x: f64,
+    pub z: f64,
+    pub ms: f64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Tier {
     Near,
+    Mid,
     Far,
+}
+
+/// A layer a case has to run in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Layer {
+    /// The replication rig, in `cargo test`.
+    Ci,
+    /// The self replica, in one running client.
+    SelfReplica,
+    /// Every live run of two clients.
+    Live,
+    /// A live run that asks for it by name.
+    OnRequest,
+}
+
+/// Where the sender stands before the script, and the point it faces: world metres, `z` north.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Start {
+    #[serde(rename = "at")]
+    pub _at: [f64; 3],
+    #[serde(rename = "look_at")]
+    pub _look_at: [f64; 3],
 }
 
 // the description, tier, distance, realm and gap are the layers' and the tests' to read, so outside
@@ -74,6 +135,8 @@ pub(crate) struct Case {
     pub name: String,
     #[serde(rename = "about")]
     pub _about: String,
+    #[serde(rename = "layers")]
+    pub _layers: Vec<Layer>,
     /// The sender's Pulse hop, up to the server.
     pub up: Hop,
     /// The observer's Pulse hop, down from the server.
@@ -85,6 +148,9 @@ pub(crate) struct Case {
     /// A sender that renders only between these frame rates and sends only on those frames.
     pub sender_fps: Option<[f64; 2]>,
     pub hold: Option<Hold>,
+    /// Absent, the sender starts where its layer places it.
+    #[serde(rename = "start")]
+    pub _start: Option<Start>,
     #[serde(rename = "tier")]
     pub _tier: Tier,
     /// How far the observer stands from the sender's start, metres; absent for the scenarios'.
@@ -98,15 +164,6 @@ pub(crate) struct Case {
     /// What the rig and the self replica cannot model of the case; absent when they model it all.
     #[serde(rename = "model_gap")]
     pub _model_gap: Option<String>,
-    /// The one-way delay of the production path, milliseconds, that a case played as the live
-    /// tools play it ([`Case::net_live`]) adds to every hop it crosses: the sender's Pulse uplink,
-    /// the observer's downlink, the observer's uplink that its resync requests take, and both
-    /// LiveKit hops. Absent, none. The rig's cells never take it. On the way down the path comes
-    /// before the observer's own network ([`LinkSpec::path_ms`]): a stall of that network holds
-    /// a send once it has crossed the path and releases it after the hop's own delay, so the
-    /// path lengthens no hole. On the way up it comes after the client's network and adds to the
-    /// hop's delay.
-    pub path_ms: Option<f64>,
     /// Whether the models run the live rig's sending browser under the case's network: its send
     /// path on the sender's uplink and the WebTransport connection on both Pulse hops
     /// ([`Net::with_hosts`]). Absent, on for a case the live tools play ([`Self::live`]) and off
@@ -131,6 +188,13 @@ pub(crate) struct Hop {
     #[serde(default)]
     pub reorder_pct: f64,
     pub reorder_ms: Option<f64>,
+    /// The share of the sends that arrive that the path carries twice.
+    #[serde(default)]
+    pub duplicate_pct: f64,
+    /// The rate of the hop's narrowest link, with the longest a send waits in its queue: both or
+    /// neither.
+    pub rate_kbps: Option<f64>,
+    pub queue_ms: Option<f64>,
     pub tail: Option<TailSpec>,
     pub stall: Option<Stall>,
 }
@@ -187,6 +251,14 @@ pub(crate) fn find(name: &str) -> Option<&'static Case> {
         .find(|case| case.name.eq_ignore_ascii_case(name))
 }
 
+/// The reference named `name`, or the names there are.
+pub(crate) fn reference(name: &str) -> Result<&'static Reference, String> {
+    SPEC.references.get(name).ok_or_else(|| {
+        let names: Vec<&str> = SPEC.references.keys().map(String::as_str).collect();
+        format!("reference `{name}`: use one of {}", names.join(", "))
+    })
+}
+
 impl Hop {
     fn spec(&self) -> Result<LinkSpec, String> {
         let share = |name: &str, pct: f64| {
@@ -207,6 +279,20 @@ impl Hop {
                 })
             })
             .transpose()?;
+        let bottleneck = match (self.rate_kbps, self.queue_ms) {
+            (None, None) => None,
+            (Some(rate_kbps), Some(queue_ms)) if rate_kbps > 0.0 && queue_ms >= 0.0 => {
+                Some(Bottleneck {
+                    rate_kbps,
+                    queue_ms,
+                })
+            }
+            (rate, queue) => {
+                return Err(format!(
+                    "a rate of {rate:?} kbit/s and a queue of {queue:?} ms"
+                ))
+            }
+        };
         Ok(LinkSpec {
             one_way_ms: self.delay_ms,
             path_ms: 0.0,
@@ -217,6 +303,8 @@ impl Hop {
             burst_len: self.burst.unwrap_or(1.0),
             reorder: share("reorder_pct", self.reorder_pct)?,
             reorder_ms: self.reorder_ms,
+            duplicate: share("duplicate_pct", self.duplicate_pct)?,
+            bottleneck,
             stall: None,
             host: None,
             webtransport: false,
@@ -269,7 +357,9 @@ fn hold_at(steps: &[Step], start: f64) -> Result<Option<f64>, f64> {
 impl Step {
     /// How long the step lasts, milliseconds, as its waits add up.
     pub fn length(&self) -> f64 {
-        self.ms.unwrap_or(0.0) + self.during.iter().map(Step::length).sum::<f64>()
+        self.ms.unwrap_or(0.0)
+            + self.move_to.map_or(0.0, |to| to.ms)
+            + self.during.iter().map(Step::length).sum::<f64>()
     }
 }
 
@@ -286,38 +376,34 @@ impl Case {
     }
 
     /// The case's conditions as the link model runs them, or what the model lacks to: a case the
-    /// live tools play as they play it ([`Self::net_live`]), a case of the models' own as the
-    /// rig's cells run it.
+    /// live tools play as they play it ([`Self::net_live`]) on a server of no path, a case of the
+    /// models' own as the rig's cells run it.
     pub(crate) fn net(&'static self) -> Result<Net, String> {
-        self.played(self.live())
+        self.played(self.live(), 0.0)
     }
 
-    /// The case's conditions as the live tools play them, a case of the models' own on a key
-    /// script included: the live rig's hosts unless the case says otherwise, the production path
-    /// ([`Self::path_ms`]) on every hop, and LiveKit as the case sets it, else unimpaired, as the
+    /// The case's conditions as the live tools play them in the sessions of `reference`, a case of
+    /// the models' own on a key script included: the live rig's hosts unless the case says
+    /// otherwise, the path to the reference's server ([`Reference::path_ms`]) on every hop, and
+    /// LiveKit as the case sets it, else unimpaired, as the
     /// live tools leave it. Their relay impairs only the way down to the observer, so its resync
     /// requests go up unstalled and without loss, over the path alone ([`Net::observer_up`]). A
     /// case the live tools play runs its own [`Self::net`].
-    pub(crate) fn net_live(&'static self) -> Result<Net, String> {
-        self.played(true)
+    pub(crate) fn net_live(&'static self, reference: &Reference) -> Result<Net, String> {
+        self.played(true, reference.path_ms)
     }
 
     /// The case's conditions as the rig's cells run them, a case the live tools play included:
-    /// without the production path, the case's own [`Self::net`] for a case of the models' own.
+    /// without the live rig's hosts, the case's own [`Self::net`] for a case of the models' own.
     #[cfg(test)]
     pub(crate) fn net_cell(&'static self) -> Result<Net, String> {
-        self.played(false)
+        self.played(false, 0.0)
     }
 
     /// The case's conditions, played as the live tools play it (`live`) or as the rig's cells run
-    /// it.
-    fn played(&'static self, live: bool) -> Result<Net, String> {
+    /// it, over `path` milliseconds to the server.
+    fn played(&'static self, live: bool, path: f64) -> Result<Net, String> {
         let fail = |what: String| format!("case `{}`: {what}", self.name);
-        let path = if live {
-            self.path_ms.unwrap_or(0.0)
-        } else {
-            0.0
-        };
         // up, the path comes after the client's own network and any stall of it; down, before
         // it, so a stall of the observer's network holds a send only once it has crossed the path
         // and releases it after the hop's own delay ([`LinkSpec::path_ms`])
@@ -404,7 +490,7 @@ mod tests {
                     // the self replica's loopback refuses a non-reordering jitter cut below zero
                     for hop in [net.pulse, net.sender_hop(), net.livekit] {
                         assert!(
-                            hop.jitter_shape == Jitter::Uniform
+                            hop.jitter_shape != Jitter::NonReordering
                                 || 3.0 * hop.jitter_ms <= hop.one_way_ms,
                             "{}",
                             case.name
@@ -443,10 +529,9 @@ mod tests {
             Some(link_sim::Stall::once(3500.0, 5500.0))
         );
         assert_eq!(net.observer_stall, None);
-        // 30 ms on the sender's uplink, and the production path's 64 ms
         let net = find("dl-burst").unwrap().net().unwrap().with_hosts(false);
         assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.05, 3.0));
-        assert_eq!(net.sender_hop(), LinkSpec::delay(94.0));
+        assert_eq!(net.sender_hop(), LinkSpec::delay(30.0));
         assert!(find("N9").is_some());
     }
 
@@ -499,20 +584,13 @@ mod tests {
         assert!(timer.pulse.webtransport);
         assert_eq!(timer.sender_hop(), net.sender_hop());
         assert_eq!(timer.with_server_timer(false), net);
-        // LiveKit is left as the live tools leave it, over the production path alone
-        let ahead = LinkSpec {
-            path_ms: 64.0,
-            ..LinkSpec::delay(0.0)
-        };
-        assert_eq!(net.livekit, ahead);
+        // LiveKit is left as the live tools leave it
+        assert_eq!(net.livekit, LinkSpec::delay(0.0));
         assert_eq!(
             net.with_hosts(false),
             Net {
                 name: "clean",
-                pulse: ahead,
-                livekit: ahead,
-                sender_pulse: Some(LinkSpec::delay(64.0)),
-                observer_up: Some(LinkSpec::delay(64.0)),
+                observer_up: Some(LinkSpec::delay(0.0)),
                 ..Net::CLEAN
             }
         );
@@ -531,7 +609,7 @@ mod tests {
     }
 
     /// the live tools' relay impairs only the way down to the observer, so in a case they play
-    /// its resync requests go up unstalled and without loss, over the production path alone,
+    /// its resync requests go up unstalled and without loss, over the path to the server alone,
     /// whatever its downlink; the models' own cases send them up a hop of the downlink's
     /// conditions, as the rig's cells do
     #[test]
@@ -540,17 +618,15 @@ mod tests {
             let Ok(net) = case.net() else {
                 continue;
             };
-            let up = case
-                .live()
-                .then_some(LinkSpec::delay(case.path_ms.unwrap_or(0.0)));
+            let up = case.live().then_some(LinkSpec::delay(0.0));
             assert_eq!(net.observer_up, up, "{}", case.name);
         }
         let burst = find("dl-burst").unwrap().net().unwrap();
         assert_eq!((burst.pulse.loss, burst.pulse.burst_len), (0.05, 3.0));
-        assert_eq!(burst.observer_up, Some(LinkSpec::delay(64.0)));
+        assert_eq!(burst.observer_up, Some(LinkSpec::delay(0.0)));
         let wifi = find("wifi-spike").unwrap().net().unwrap();
         assert!(wifi.observer_stall.is_some());
-        assert_eq!(wifi.observer_up, Some(LinkSpec::delay(64.0)));
+        assert_eq!(wifi.observer_up, Some(LinkSpec::delay(0.0)));
         assert_eq!(find("n9").unwrap().net().unwrap().observer_up, None);
     }
 
@@ -573,36 +649,19 @@ mod tests {
         }
     }
 
-    /// a case of the models' own scenarios that a live session played, or that runs under the
-    /// live rig's hosts, sends its resync requests up the live rig's uplink too, over the
-    /// production path alone
+    /// a case played against the production reference carries that session's path on every hop:
+    /// the sender's uplink, the observer's downlink and uplink, and both LiveKit hops, which the
+    /// live tools leave otherwise unimpaired; against the local one, as without a reference, none
     #[test]
-    fn the_rigs_own_cases_played_live_send_the_observers_requests_over_the_path_alone() {
-        for case in &spec().cases {
-            let (Ok(net), Ok(live)) = (case.net(), case.net_live()) else {
-                continue;
-            };
-            assert_eq!(
-                live.observer_up,
-                Some(LinkSpec::delay(case.path_ms.unwrap_or(0.0))),
-                "{}",
-                case.name
-            );
-            assert_eq!(live.sender_hop().host, Some(link_sim::HostPath::BROWSER));
-            if case.live() {
-                assert_eq!(live, net, "{}", case.name);
-            }
-        }
-    }
-
-    /// a case on the production path carries its delay on every hop when played as the live
-    /// tools play it: the sender's uplink, the observer's downlink and uplink, and both LiveKit
-    /// hops, which the live tools leave otherwise unimpaired; the rig's cells run the case
-    /// without it, and a case that sets none plays without it
-    #[test]
-    fn a_case_on_the_production_path_carries_it_on_every_hop_played_live() {
+    fn a_case_played_against_production_carries_its_path_on_every_hop() {
+        let (local, production) = (
+            reference("local").unwrap(),
+            reference("production").unwrap(),
+        );
+        assert!(reference("nowhere")
+            .unwrap_err()
+            .contains("local, production"));
         let n3 = find("n3").unwrap();
-        assert_eq!(n3.path_ms, Some(64.0));
         assert_eq!(
             n3.net().unwrap(),
             Net {
@@ -610,7 +669,7 @@ mod tests {
                 ..Net::N3
             }
         );
-        let live = n3.net_live().unwrap();
+        let live = n3.net_live(production).unwrap();
         // down, ahead of the observer's network; up, after the sender's
         let ahead = |path_ms| LinkSpec {
             path_ms,
@@ -624,70 +683,84 @@ mod tests {
         assert_eq!((up.path_ms, up.one_way_ms, up.loss), (0.0, 94.0, 0.1));
         assert_eq!(live.livekit, ahead(64.0));
         assert_eq!(live.observer_up, Some(LinkSpec::delay(64.0)));
-        let mobile = find("mobile-4g-both").unwrap().net().unwrap();
-        assert_eq!(mobile.pulse.delay_ms(), 164.0);
-        assert_eq!(mobile.sender_hop().one_way_ms, 164.0);
-        assert_eq!(mobile.livekit, ahead(64.0));
         for case in &spec().cases {
-            let Ok(live) = case.net_live() else {
-                continue;
-            };
-            let path = case.path_ms.unwrap_or(0.0);
-            let down = live.pulse;
-            assert_eq!(
-                (down.path_ms, down.one_way_ms),
-                (path, case.down.delay_ms),
-                "{}",
-                case.name
-            );
-            let up = live.sender_hop();
-            assert_eq!(
-                (up.path_ms, up.one_way_ms),
-                (0.0, case.up.delay_ms + path),
-                "{}",
-                case.name
-            );
-            let livekit = case.livekit.as_ref().map_or(0.0, |hop| hop.delay_ms);
-            assert_eq!(
-                (live.livekit.path_ms, live.livekit.one_way_ms),
-                (path, livekit),
-                "{}",
-                case.name
-            );
+            for (played_against, path) in [(local, 0.0), (production, 64.0)] {
+                let Ok(live) = case.net_live(played_against) else {
+                    continue;
+                };
+                let (down, up) = (live.pulse, live.sender_hop());
+                assert_eq!(
+                    (down.path_ms, down.one_way_ms),
+                    (path, case.down.delay_ms),
+                    "{}",
+                    case.name
+                );
+                assert_eq!(
+                    (up.path_ms, up.one_way_ms),
+                    (0.0, case.up.delay_ms + path),
+                    "{}",
+                    case.name
+                );
+                let livekit = case.livekit.as_ref().map_or(0.0, |hop| hop.delay_ms);
+                assert_eq!(
+                    (live.livekit.path_ms, live.livekit.one_way_ms),
+                    (path, livekit),
+                    "{}",
+                    case.name
+                );
+                assert_eq!(
+                    live.observer_up,
+                    Some(LinkSpec::delay(path)),
+                    "{}",
+                    case.name
+                );
+                assert_eq!(live.sender_hop().host, Some(link_sim::HostPath::BROWSER));
+            }
+            if let (true, Ok(net)) = (case.live(), case.net()) {
+                assert_eq!(net, case.net_live(local).unwrap(), "{}", case.name);
+            }
         }
-        // without losses or outages the path gives the lag alone, which `clean` takes so that its
-        // lag compares with a deployed server's as it is; a stall's hole it leaves as it is, ahead
-        // of the observer's network
-        assert_eq!(find("clean").unwrap().path_ms, Some(64.0));
-        let wifi = find("wifi-spike").unwrap().net().unwrap();
-        assert_eq!((wifi.pulse.path_ms, wifi.pulse.one_way_ms), (64.0, 20.0));
-        assert!(wifi.observer_stall.is_some());
     }
 
-    /// the shuttle runs one 24 m straight back and forth at the 6 m/s run, in legs of 4 s that
-    /// each turn straight into the next with no stop between, and a clean case plays it
+    /// `shuttle-6` moves the player 24 m back and forth in legs of 4 s, at 6 m/s exactly and without
+    /// a key
     #[test]
-    fn the_shuttle_turns_straight_round_on_a_24_m_straight() {
-        const RUN_M_S: f64 = 6.0;
-        let steps = &spec().scripts["shuttle"];
-        let legs: Vec<usize> = (0..steps.len())
-            .filter(|&i| !steps[i]._keys.is_empty())
+    fn the_moved_shuttle_goes_at_six_metres_a_second() {
+        let legs: Vec<MoveTo> = spec().scripts["shuttle-6"]
+            .iter()
+            .inspect(|step| assert!(step._keys.is_empty() && step.during.is_empty()))
+            .filter_map(|step| step.move_to)
             .collect();
-        assert!(legs.len() >= 7, "{} turns", legs.len().saturating_sub(1));
-        assert_eq!(
-            legs[legs.len() - 1] - legs[0] + 1,
-            legs.len(),
-            "a stop between two legs"
-        );
-        for (n, &i) in legs.iter().enumerate() {
-            let leg = &steps[i];
+        assert_eq!(legs.len(), 8);
+        let mut z = 0.0;
+        for leg in legs {
+            assert_eq!(leg.x, 0.0);
+            assert_eq!((leg.z - z).abs() / (leg.ms / 1000.0), 6.0);
+            z = leg.z;
+        }
+        assert_eq!(z, 0.0);
+    }
+
+    /// the shuttle sprints one 40 m straight back and forth at the 10 m/s sprint, in legs of 4 s
+    /// that each turn straight into the next with no stop between and the sprint held throughout,
+    /// and a clean case plays it
+    #[test]
+    fn the_shuttle_turns_straight_round_on_a_40_m_straight() {
+        const SPRINT_M_S: f64 = 10.0;
+        let steps = &spec().scripts["shuttle"];
+        let [_, sprint, _] = &steps[..] else {
+            panic!("{} steps: not a stand, the legs and a stand", steps.len());
+        };
+        assert_eq!(sprint._keys, ["ShiftLeft"]);
+        assert_eq!(sprint.during.len(), 8);
+        for (n, leg) in sprint.during.iter().enumerate() {
             let way = if n % 2 == 0 { "KeyW" } else { "KeyS" };
-            assert_eq!(leg._keys, ["ShiftLeft", way], "leg {n}");
+            assert_eq!(leg._keys, [way], "leg {n}");
             assert!(
                 leg.during.is_empty() && leg.until_farther_m.is_none(),
                 "leg {n}"
             );
-            assert_eq!(leg.length() / 1000.0 * RUN_M_S, 24.0, "leg {n}");
+            assert_eq!(leg.length() / 1000.0 * SPRINT_M_S, 40.0, "leg {n}");
         }
         let case = find("shuttle").unwrap();
         assert_eq!(case.script, "shuttle");

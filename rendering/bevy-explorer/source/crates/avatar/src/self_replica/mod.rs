@@ -242,7 +242,11 @@ const INPUTS: &[DebugInput<'static>] = &[
         label: "Jitter shape",
         field: "net.pulse.jitterShape",
         command: "/net_impair current --jitter-shape {value}",
-        kind: DebugInputKind::Select(&[("Uniform, reorders", "uniform"), ("Non-reordering", "nr")]),
+        kind: DebugInputKind::Select(&[
+            ("Uniform, reorders", "uniform"),
+            ("Uniform, in order", "fifo"),
+            ("Non-reordering", "nr"),
+        ]),
     },
     DebugInput {
         label: "Loss (%)",
@@ -1158,12 +1162,12 @@ struct NetImpairCommand {
     /// One-way delay of each hop, milliseconds
     #[arg(long)]
     delay: Option<f64>,
-    /// How far the delay varies, milliseconds: the bound either way (`uniform`) or the standard
-    /// deviation (`nr`, at most a third of the delay)
+    /// How far the delay varies, milliseconds: the bound either way (`uniform`, `fifo`) or the
+    /// standard deviation (`nr`, at most a third of the delay)
     #[arg(long)]
     jitter: Option<f64>,
-    /// `uniform` (independent draws that can reorder) or `nr` (RFC 8868's non-reordering jitter:
-    /// a late send holds back the ones behind it)
+    /// `uniform` (independent draws that can reorder), `fifo` (the same draws, in the order sent) or
+    /// `nr` (RFC 8868's non-reordering jitter: a late send holds back the ones behind it)
     #[arg(long)]
     jitter_shape: Option<String>,
     /// The share of sends delayed further by an exponential tail
@@ -1207,6 +1211,10 @@ struct NetImpairCommand {
     /// `on` or `off` (off unless given; only recordings of such a server carry it)
     #[arg(long, value_parser = clap::builder::BoolishValueParser::new())]
     server_timer: Option<bool>,
+    /// Play a case of cases.json as the sessions of this reference ran it, over the path to its
+    /// server: `local` (none) or `production`
+    #[arg(long)]
+    reference: Option<String>,
 }
 
 fn net_impair_command(
@@ -1254,6 +1262,7 @@ fn net_changes(command: &NetImpairCommand) -> Changes {
         path: command.path.clone(),
         hosts: command.hosts,
         server_timer: command.server_timer,
+        reference: command.reference.clone(),
     }
 }
 
@@ -1332,6 +1341,7 @@ fn label(base: &str, changes: &Changes) -> String {
                 .server_timer
                 .map(|on| if on { "on" } else { "off" }.to_owned()),
         ),
+        ("reference", changes.reference.clone()),
     ];
     for (name, value) in given {
         let Some(value) = value else { continue };
