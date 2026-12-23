@@ -32,6 +32,8 @@ export function useSellerListings(token: TokenRecord, recovery?: RecoveryOrder) 
   return useQuery({ ...sellerListingsOptions(token, recovery), enabled: owner });
 }
 
+const NO_ORDER: SellerOrder = { owner: "", id: "", price: "0", chainId: 0, contractAddress: "", tokenId: "", marketplaceAddress: "", tradeId: null, expiresAt: null };
+
 function listingAmountOptions(order: SellerOrder) {
   return queryOptions({
     queryKey: listingKeys.amount(order),
@@ -45,6 +47,15 @@ function listingAmountOptions(order: SellerOrder) {
       if (!trade || trade.contract.toLowerCase() !== order.marketplaceAddress.toLowerCase()) return null;
       return tradePrice(trade);
     },
+  });
+}
+
+/** The price a signed listing was signed at, which says its currency: null when it isn't `order`'s, or can't be told. */
+export function useSignedPrice(order: SellerOrder | null) {
+  return useQuery({
+    ...listingAmountOptions(order ?? NO_ORDER),
+    enabled: !!order?.tradeId,
+    select: (price) => (price && order && parseManaWei(order.price) === (price.kind === "mana" ? price.wei : price.usdWei) ? price : null),
   });
 }
 

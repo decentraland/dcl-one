@@ -126,6 +126,7 @@ const listOf = (o: { venue?: ContractData; price?: bigint; uses?: number; tokenI
 const reviewedOf = (old: Trade) => ({
   venue: old.contract,
   priceWei: PRICE,
+  usdPegged: false,
   expiration: onChainTrade(old, ACCOUNT).checks.expiration,
   cancellation: encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[onChainTrade(old, ACCOUNT)]] }),
 });
@@ -313,6 +314,8 @@ describe.each(WALLETS)("when an email account signed in with %s re-prices its li
     const old = await listing();
     const cheaper = reviewResale(editReview(old, { current: { ...reviewedOf(old), priceWei: PRICE - 1n } }), () => true)!;
     await expect(ask(webShop(), bound(cancelOf(old).intent, cheaper), cancelOf(old).typed)).rejects.toMatchObject({ code: 4100 });
+    const inDollars = reviewResale(editReview(old, { current: { ...reviewedOf(old), usdPegged: true } }), () => true)!;
+    await expect(ask(webShop(), bound(cancelOf(old).intent, inDollars), cancelOf(old).typed)).rejects.toMatchObject({ code: 4100 });
     expect(signer.signed()).toBe(0);
   });
 
