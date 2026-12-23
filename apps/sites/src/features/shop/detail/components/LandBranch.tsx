@@ -16,7 +16,6 @@ import { Link, useNavigate, useHref, useLinkClickHandler } from "react-router";
 import { QueryClientContext } from "@tanstack/react-query";
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
-import { pdpText } from "@shop/detail/lib/copy";
 import { landTokenId } from "@shop/land/contracts";
 import { EstateUpgradeWarning } from "../../land/LandSections";
 import { fetchNftResult, indexOutage, landData, landParcels, type LandNftData } from "@shop/land/api";
@@ -876,7 +875,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
         ) : isOwner && tradesHere && !order && !offersLocked ? (
           // Not one the Rentals contract holds, a parcel inside an Estate or an Estate with no LAND: what can't take offers can't be sold.
           <LinkButton to={shopPath("tokenSell", params)} testId="land-sell" variant="secondary">
-            {pdpText("itemDetail.resell")}
+            List for sale
           </LinkButton>
         ) : null}
       </div>

@@ -93,7 +93,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     s.states = { acceptOffer: { kind: "unknown", needs: "permission" } };
     const page = open(await offer());
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
-    expect(allow.getByText(/Step 1 of 2/)).toBeInTheDocument();
+    expect(allow.getByText("Step 1 of 2: allow the Decentraland Marketplace to move your parcel when it sells.")).toBeInTheDocument();
     expect(allow.getByTestId("shop-allow-covers")).toHaveTextContent("This permission covers every parcel you have, now and later.");
     expect(allow.getByTestId("shop-allow-older")).toHaveTextContent("If you have older parcel listings that you never removed and that haven't expired, they can be bought again at those prices.");
     expect(allow.getByTestId("shop-allow-fee")).toHaveTextContent("up to 0.0002 ETH");

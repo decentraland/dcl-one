@@ -331,19 +331,26 @@ describe("an email account on a LAND for sale", () => {
   it.each([
     ["while it may sell there", true, null, "", true],
     ["not with the email trading switch off", false, null, "", false],
+    ["not while that switch is unknown", undefined, null, "", false],
     ["not one already on sale", true, "keep", "", false],
     ["not one the Rentals contract holds", true, null, "rented", false],
     ["not a parcel inside an Estate", true, null, "inside", false],
+    ["not an Estate with no LAND", true, null, "empty", false],
+    ["an Estate with LAND", true, null, "estate", true],
   ])("puts its own LAND up for sale: %s", async (_, trading, order, where, shown) => {
     const rented = where === "rented";
     capability.on = true;
     onTestFinished(marketplaceOn());
     const own = parcel(BOUGHT);
-    const { land, rentals } = landNetwork(1);
+    const estate = where === "estate" || where === "empty";
+    const { rentals, ...net } = landNetwork(1);
+    const land = estate ? net.estate : net.land;
+    const parcels = where === "estate" ? [{ x: 12, y: -4 }] : [];
+    const as = estate ? { category: "estate", data: { estate: { size: parcels.length, parcels, description: null } } } : where === "inside" ? { data: INSIDE } : {};
     const rental = rented ? rentalListing({ status: "executed", tenant: RESELLER, startedAt: Date.now(), rentedDays: 7, tokenId: BOUGHT, contractAddress: land, lessor: BOOK.buyer } as never) : null;
-    page({ ...own, ...(order ? {} : { order: null }), rental, nft: { ...own.nft, contractAddress: land, owner: rented ? rentals : BOOK.buyer, ...(where === "inside" ? { data: INSIDE } : {}) } } as never, land, [], { "dapps-shop-email-trading": trading });
+    page({ ...own, ...(order ? {} : { order: null }), rental, nft: { ...own.nft, contractAddress: land, owner: rented ? rentals : BOOK.buyer, ...as } } as never, land, [], trading === undefined ? undefined : { "dapps-shop-email-trading": trading });
     await screen.findByTestId("land-sale-box");
-    if (shown) expect(await screen.findByTestId("land-sell")).toHaveAttribute("href", `/shop/token/${land}/${BOUGHT}/sell`);
+    if (shown) expect(await screen.findByRole("link", { name: "List for sale" })).toHaveAttribute("href", `/shop/token/${land}/${BOUGHT}/sell`);
     else expect(screen.queryByTestId("land-sell")).toBeNull();
   });
 
