@@ -742,6 +742,30 @@ async fn only_the_replica_that_created_the_pod_spends_a_start() {
 }
 
 #[tokio::test]
+async fn a_late_conflict_does_not_refund_a_start_in_the_next_window() {
+    let mut h = harness().await;
+    let window = Duration::from_secs(60);
+    h.second.guards = guards(1, window, Duration::ZERO);
+    let target = Target::of("main", SCENE_A, &h.controller.genesis).unwrap();
+    assert_eq!(h.controller.ensure(&target, true).await, Start::Created);
+
+    // After a 409 the losing replica reads the winning pod before refunding its start.
+    // Advance its budget by one window and charge another start during that read.
+    let loser = Arc::new(h.second);
+    let replica = loser.clone();
+    let (send, mut recv) = tokio::sync::oneshot::channel();
+    h.world.lock().after_get = Some(Box::new(move |_| {
+        let next = std::time::Instant::now() + window;
+        replica.guards.take_start(next, false).unwrap();
+        send.send(next).unwrap();
+    }));
+    assert_eq!(loser.ensure(&target, true).await, Start::Exists);
+    let next = recv.try_recv().unwrap();
+    assert!(!loser.guards.can_start(next, false));
+    assert!(loser.guards.can_start(next + window, false));
+}
+
+#[tokio::test]
 async fn a_pod_mints_only_for_its_own_scene() {
     let h = harness().await;
     h.controller.handle_event(&join(SCENE_A)).await;
