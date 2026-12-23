@@ -42,6 +42,18 @@ class InFlightTests(unittest.TestCase):
                 self.assertEqual(report[expected], 1)
                 self.assertEqual(report["peer_candidates"], int(expected == "peer_candidates"))
 
+    def test_a_follower_counts_in_the_first_category_that_applies(self):
+        # Each follower also meets the conditions of every later category.
+        leader = attempt(1, "a", 0)
+        for follower, expected in [(attempt(2, "a", 1, logs=1), "same_replica"),
+                                   (attempt(1, "b", 1, logs=1), "uncertain_timing"),
+                                   (attempt(1, "b", 10, logs=1), "differing_log_counts"),
+                                   (attempt(1, "b", 10), "over_wait_limit")]:
+            with self.subTest(expected=expected):
+                report, = replay(leader, follower, wait=50, skew=5)
+                self.assertEqual({k for k in ("same_replica", "uncertain_timing", "differing_log_counts",
+                                              "over_wait_limit", "peer_candidates") if report[k]}, {expected})
+
     def test_restarts_different_counts_and_missing_sequences(self):
         row, = replay(attempt(1, "a", 0), attempt(1, "a", 10, boot=2),
                       attempt(2, "b", 20, logs=1), attempt(4, "b", 30))
