@@ -32,12 +32,6 @@ pub struct Credits {
     /// sweep waits for the index to read past a pledge's expiry, and with
     /// none it releases no pledge.
     pub(crate) usage_chain: Option<i64>,
-    /// The oracle buffer and cap headroom credits are signed with
-    /// (`CREDITS_ORACLE_BUFFER_BPS`, `CREDITS_CAP_HEADROOM_PCT`): what a
-    /// credit's first use may consume inside its purchase's charge
-    /// (`settlement::first_use_excess_credits`).
-    pub(crate) credit_buffer_bps: u32,
-    pub(crate) credit_cap_headroom_pct: u32,
     /// Only a production App Store verifier can produce live Shop activity.
     pub(crate) apple_production: bool,
     /// The grant notification's link (`SHOP_BASE_URL`).
@@ -92,8 +86,6 @@ impl Credits {
             packs: Arc::new(TtlMap::new(PACKS_CACHE_TTL)),
             packs_revision: Arc::default(),
             usage_chain: None,
-            credit_buffer_bps: super::batch::DEFAULT_ORACLE_BUFFER_BPS,
-            credit_cap_headroom_pct: super::batch::DEFAULT_CAP_HEADROOM_PCT,
             apple_production: false,
             shop_base_url: crate::subscriptions::DEFAULT_SHOP_BASE_URL.into(),
             revenue_events: Arc::default(),
@@ -129,13 +121,6 @@ impl Credits {
     /// Bounds the authorization expiry sweep by the CreditUsed index of `chain_id`.
     pub fn with_usage_index(mut self, chain_id: i64) -> Self {
         self.usage_chain = Some(chain_id);
-        self
-    }
-
-    /// Settles a credit's use with the sizing its credits are signed with.
-    pub fn with_credit_sizing(mut self, buffer_bps: u32, headroom_pct: u32) -> Self {
-        self.credit_buffer_bps = buffer_bps;
-        self.credit_cap_headroom_pct = headroom_pct;
         self
     }
 

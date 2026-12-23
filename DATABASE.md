@@ -7660,7 +7660,10 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
     `amount_wei`, one aggregate over `usage_settlements_authorization_idx`;
   - `unpaid_consumption`, keyed by `chain:block:log`: a used credit its wallet
     cannot cover, written in its own statement once the debit rolled back,
-    so the fold's retries add nothing;
+    so the fold's retries add nothing; keyed by `chain:block:log:headroom`
+    (payload `headroom: true`): a purchase that settled while its wallet could
+    not cover the headroom its first use consumed, written in the settlement's
+    transaction ("Credits purchase share and headroom settlement");
   - `name_route_other_credit`, keyed by `chain:block:log`: a credit spent
     through a NAME route that was not issued for it (the settlement's kind of
     the same name, "Credits NAME route workload");
@@ -8466,7 +8469,9 @@ holds this request's `usd_cents`, whose `amount_wei` is at least the MANA
 this publication settles, and that expires after the call it would co-sign
 is answered again at its own `amount_wei`, so a MANA rate that moved between
 the two requests neither re-prices the fee nor asks the wallet for more than
-it already holds. A rate that moved far enough for the pledge to carry less
+it already holds; its `purchase_wei` is raised to this call's share when that
+is higher, never above its `amount_wei`, and stays NULL on a row that has
+none ("Credits purchase share and headroom settlement"). A rate that moved far enough for the pledge to carry less
 than the call pulls fails that comparison, so the relay never sends a credit
 the chain would reject. Its `request_digest` is then set to this call's hash:
 the second writer of that column, and the only one that writes it outside the
@@ -8504,6 +8509,78 @@ when the CreditUsed index reads the credit's use, expires or is released by
 the sweep, and is listed in the wallet's purchases, as any authorization.
 Step `0099_credits_publication_fee_line` widens the two `CHECK`s of an applied
 database; it changes no row.
+
+## Credits purchase share and headroom settlement
+
+`CREDITS_CAP_HEADROOM_PCT` above 100 signs a credit for more MANA than its
+purchase needs, and the chain lets the buyer spend the rest. A later
+CreditUsed log of the credit is debited as a `remainder`; the part a first
+log consumes above the purchase is debited the same way, so headroom costs
+the same in whichever log it is spent. With the default of 100 no credit has
+such a part and none of the below writes or reads a row.
+
+Facts and their writers:
+- `credits.authorizations.purchase_wei`: the part of `amount_wei` that is the
+  purchase's. Written once, by the reservation that inserts the row
+  (`authorize.rs` `reserve_group`), from the sizing the credit was signed
+  with (`CreditSizing::purchase_share`): the value without the cap headroom,
+  and no less than the MANA need the credit was signed for plus the oracle
+  buffer when it was sized from one (a publication at the rarities contract's
+  price, a USD-pegged group at its marketplace's feed); a Credits part's whole
+  value. Never above `amount_wei`. A publication pledge taken for a later call
+  is the one update: raised to that call's share ("Credits publication fee
+  workload"). The settlement therefore reads no setting, and a change of
+  `CREDITS_CAP_HEADROOM_PCT` or `CREDITS_ORACLE_BUFFER_BPS` moves no credit
+  already signed.
+- `credits.usage_settlements.unpaid_credits`: on a credit's first settlement,
+  the credits its log consumed above `purchase_wei` (counted up to
+  `amount_wei`, at the credit's oracle rate, rounded up as a remainder is)
+  while the wallet cannot cover them. The purchase's hold covers its charge
+  alone, so the settlement debits the charge under `credit-used:<salt>` as
+  ever, then that part as a second ledger spend,
+  `credit-used:<salt>:headroom`, behind a savepoint: refused, only its own
+  idempotency claim is taken back, the purchase settles with
+  `debited_credits` the charge, and the part is stored here. Debited, it is
+  added to `debited_credits` and this column stays NULL.
+
+Workload: the retry reads the rows with `unpaid_credits` of one chain and
+manager in log order, 200 a statement, through the partial
+`usage_settlements_unpaid_idx` (`(chain_id, block_number, log_index) WHERE
+unpaid_credits IS NOT NULL`), joined to `credits.usages` by primary key for
+the manager. It runs only in the full pass of the fold (`/admin/reconcile`),
+after the unsettled logs, so a purchase's charge is debited before any
+headroom, and it skips the rows the same pass settled. The index holds a row
+only between a refused headroom debit and its retry that lands: empty unless
+headroom is above 100 and a wallet spent what its purchase did not hold.
+Each retry is one transaction: the settlement row `FOR UPDATE`, the spend
+under the same key (so two passes debit once), then the one update a
+settlement row takes, `debited_credits = debited_credits + unpaid_credits,
+unpaid_credits = NULL`. A wallet that still cannot cover it changes nothing
+and is listed by the reconcile as unpaid (kind `headroom`).
+
+Readers: the purchase audit, the daily summary and the Shop activity read
+`debited_credits` and count the headroom once it is debited, in the row and the day of the purchase's `settled_at`. A daily
+summary already queued for that day is not rewritten when a retry lands
+later. The unpaid-usage gauge counts logs without a settlement row, so it
+does not count a purchase that still owes headroom; the alert and the
+reconcile report do.
+
+Invariants: `unpaid_credits` is NULL or positive, and positive only on a
+credit's first settlement. `debited_credits` equals the sum of the ledger
+spends under the row's `tx_ref` and `tx_ref || ':headroom'`. A row without
+`purchase_wei` (signed before the column, or by a build that does not write
+it) settles its first use at the charge alone, whatever it consumed: the
+buyer is never debited above the quote for a share nobody recorded.
+
+Migration step `0144_credits_purchase_share` adds both columns, nullable with
+no default, so it rewrites no row, and the check on `unpaid_credits`, NULL on
+every existing row, `NOT VALID`, so no settlement is scanned under the lock;
+the fresh schema has it validated. The object pass creates
+`usage_settlements_unpaid_idx` in the migrate transaction: a partial index
+that holds no existing row, over a table with a row per settled credit use.
+A build that does not know the columns keeps working on the migrated
+database: it inserts rows without them, and the credits it signs settle at
+the flat charge on either build.
 
 ## Credits NAME route workload
 

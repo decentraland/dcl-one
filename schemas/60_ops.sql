@@ -863,7 +863,13 @@ CREATE INDEX fulfillment_outbox_external_ref_idx ON credits.fulfillment_outbox (
 -- `id`. `usd_cents` is the charged total (each line's quote rounded up to a
 -- whole credit), `quoted_cents` the quoted total the signed value is sized
 -- from (the oracle rate `oracle_rate` at `oracle_decimals`, the buffer and
--- the cap headroom), `amount_wei` the signed value, `contract` the
+-- the cap headroom), `amount_wei` the signed value, `purchase_wei` the part
+-- of it that is the purchase's (the value without the cap headroom, and no
+-- less than the need the credit was signed for plus the buffer; never above
+-- `amount_wei`): what a first use consumes above it is debited on top of the
+-- charge (`usage_settlements`). NULL on a row signed before the column or by
+-- a build that does not write it, whose first use settles at the charge
+-- alone. `contract` the
 -- CreditsManager and `chain_id` its chain, `credit_hash` the contract's
 -- identity of the credit (the revocation key; the indexed `_creditId` of
 -- CreditUsed), `expires_at` the credit's expiry in the row clock (the
@@ -909,6 +915,7 @@ CREATE TABLE credits.authorizations (
     -- operation with other lines is refused (src/credits/handlers/authorize.rs).
     request_digest text,
     signature_withheld boolean NOT NULL DEFAULT false,
+    purchase_wei numeric(78,0),
     CONSTRAINT authorizations_pkey PRIMARY KEY (id),
     CONSTRAINT authorizations_address_check CHECK (address ~ '^0x[0-9a-f]{40}$'),
     CONSTRAINT authorizations_status_check CHECK (status IN ('authorized', 'retired', 'released', 'consumed', 'expired')),
@@ -964,17 +971,26 @@ CREATE TABLE credits.authorization_lines (
     CONSTRAINT authorization_lines_position_check CHECK (position >= 0 AND position < 30)
 );
 
--- One ledger effect per CreditUsed log: the exact-once key of settlement
+-- One row per CreditUsed log: the exact-once key of settlement
 -- (src/shop/credits/settlement.rs). The first log of a salt settles the
 -- purchase (`kind = 'purchase'`: the credit's charged usd_cents, the debit
--- the group was quoted); any later log of the same salt is a remainder the
--- buyer spent directly (`kind = 'remainder'`: `value_wei` at the credit's
--- oracle rate, rounded up to whole credits), charged like the purchase so
--- no signed value is ever free (docs/shop/CONTRACTS.md, "No spendable
--- remainder"). `tx_ref` is the ledger spend's reference
--- (`credit-used:<salt>:<block>:<log>`); a replay finds this row and moves
--- nothing. A debit the balance could not cover has no row and is retried by
--- the reconciler.
+-- the group was quoted, under `tx_ref` `credit-used:<salt>`); any later log
+-- of the same salt is a remainder the buyer spent directly
+-- (`kind = 'remainder'`: `value_wei` at the credit's oracle rate, rounded up
+-- to whole credits, under `tx_ref` `credit-used:<salt>:<block>:<log>`),
+-- charged like the purchase so no signed value is ever free
+-- (docs/shop/CONTRACTS.md, "No spendable remainder"). A first log that
+-- consumed more than the purchase's share of the signed value
+-- (`authorizations.purchase_wei`; only a credit signed with cap headroom has
+-- value above it) owes that part too, priced as a remainder: a second ledger
+-- spend, `tx_ref || ':headroom'`. `debited_credits` is what the row's spends
+-- debited: the charge, plus that part once it is debited. `unpaid_credits`
+-- is that part while the wallet cannot cover it (the purchase's hold covers
+-- the charge alone): the reconciler's full pass retries it and moves it into
+-- `debited_credits`, the only update a row takes. NULL everywhere else. A
+-- replay finds this row and moves nothing. A log whose own debit (the
+-- charge, a remainder) the balance could not cover has no row and is retried
+-- by the reconciler.
 CREATE TABLE credits.usage_settlements (
     chain_id bigint NOT NULL,
     block_number bigint NOT NULL,
@@ -987,15 +1003,20 @@ CREATE TABLE credits.usage_settlements (
     tx_ref text NOT NULL,
     settled_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     route_name text,
+    unpaid_credits numeric,
     CONSTRAINT usage_settlements_pkey PRIMARY KEY (chain_id, block_number, log_index),
     CONSTRAINT usage_settlements_address_check CHECK (address ~ '^0x[0-9a-f]{40}$'),
     CONSTRAINT usage_settlements_kind_check CHECK (kind IN ('purchase', 'remainder', 'name_route_other_credit', 'spent_elsewhere')),
     CONSTRAINT usage_settlements_debited_check CHECK (debited_credits >= 0),
-    CONSTRAINT usage_settlements_route_name_check CHECK (route_name IS NULL OR kind = 'name_route_other_credit')
+    CONSTRAINT usage_settlements_route_name_check CHECK (route_name IS NULL OR kind = 'name_route_other_credit'),
+    CONSTRAINT usage_settlements_unpaid_check CHECK (unpaid_credits > 0)
 );
 
 -- A credit's settlements (the purchases history's txHash and settled MANA, the reconciler's per-credit sum).
 CREATE INDEX usage_settlements_authorization_idx ON credits.usage_settlements (authorization_id, block_number, log_index);
+-- The full pass's retry set: the purchases whose first use still owes headroom, in log order. Holds only those rows.
+CREATE INDEX usage_settlements_unpaid_idx ON credits.usage_settlements (chain_id, block_number, log_index)
+    WHERE unpaid_credits IS NOT NULL;
 
 -- The NAME routes this node co-signed (src/credits/name_route): `call_hash` is
 -- the manager's own identity hash of the custom external call,

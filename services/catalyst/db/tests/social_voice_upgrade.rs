@@ -399,6 +399,109 @@ async fn the_land_offers_gain_their_map_column_on_upgrade() {
     db.close().await;
 }
 
+/// Credits that predate step `0144_credits_purchase_share`: the step adds
+/// `credits.authorizations.purchase_wei` and
+/// `credits.usage_settlements.unpaid_credits` and keeps every row as it was,
+/// the check on the new column unvalidated but enforced, and the object pass
+/// adds the retry's partial index. A writer that does not know the columns
+/// keeps inserting, and its rows read as having neither.
+#[tokio::test]
+async fn the_credit_settlements_gain_their_purchase_share_columns_on_upgrade() {
+    const STEP: &str = "0144_credits_purchase_share";
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    let pool = &db.pool;
+    catalyst_db::apply_schema(pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP INDEX credits.usage_settlements_unpaid_idx;
+         ALTER TABLE credits.usage_settlements DROP CONSTRAINT usage_settlements_unpaid_check,
+             DROP COLUMN unpaid_credits;
+         ALTER TABLE credits.authorizations DROP COLUMN purchase_wei;
+         DELETE FROM meta.schema_steps WHERE step = '{STEP}';"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    // What a build that does not know the columns writes, before and after the step.
+    let old_writer = |log: i32| {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO credits.authorizations (id, address, usd_cents, amount_wei, expires_at)
+             VALUES ('0x' || repeat('{log}', 64), '0x' || repeat('b', 40), 600, 30, timezone('UTC', now()));
+             INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref)
+             VALUES (137, 10, {log}, '0x' || repeat('{log}', 64), '0x' || repeat('b', 40), 'purchase', 30, 60, 'credit-used:{log}');"
+        )))
+        .execute(pool)
+    };
+    old_writer(1).await.unwrap();
+
+    let changes = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(changes.steps, [STEP]);
+    old_writer(2).await.unwrap();
+
+    let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT s.debited_credits::text, s.unpaid_credits::text, a.purchase_wei::text
+         FROM credits.usage_settlements s JOIN credits.authorizations a ON a.id = s.authorization_id
+         ORDER BY s.log_index",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [("60".into(), None, None), ("60".into(), None, None)],
+        "rows from before the step and from a writer without the columns have neither"
+    );
+
+    let validated = || {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT convalidated FROM pg_constraint
+             WHERE conrelid = 'credits.usage_settlements'::regclass AND conname = 'usage_settlements_unpaid_check'",
+        )
+        .fetch_one(pool)
+    };
+    assert!(
+        !validated().await.unwrap(),
+        "added NOT VALID: no scan under the lock"
+    );
+    let owe = |credits: i32| {
+        sqlx::query("UPDATE credits.usage_settlements SET unpaid_credits = $1 WHERE log_index = 1")
+            .bind(credits)
+            .execute(pool)
+    };
+    assert!(owe(0).await.is_err(), "it still refuses a new value");
+    owe(29).await.unwrap();
+    sqlx::query(
+        "ALTER TABLE credits.usage_settlements VALIDATE CONSTRAINT usage_settlements_unpaid_check",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(validated().await.unwrap());
+
+    let index: String = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = 'credits' AND indexname = 'usage_settlements_unpaid_idx'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(
+        index.contains("(chain_id, block_number, log_index)")
+            && index.contains("WHERE (unpaid_credits IS NOT NULL)"),
+        "{index}"
+    );
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a second run applies nothing"
+    );
+    db.close().await;
+}
+
 /// A database from before the profile ownership index, already holding a
 /// 4,096-byte `wearable_id`: the migration builds the index concurrently
 /// over it (it holds bounded columns only); a second long row still writes;
@@ -930,6 +1033,7 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0141_shop_land_listing_map_usd",
             "0142_voice_room_generations",
             "0143_auth_outcome_receipts",
+            "0144_credits_purchase_share",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)

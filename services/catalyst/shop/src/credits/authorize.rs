@@ -79,6 +79,10 @@ pub struct NewGroup<'a> {
     pub quoted_cents: i64,
     pub charged_cents: i64,
     pub amount_wei: &'a str,
+    /// The part of `amount_wei` that is the purchase's
+    /// (`CreditSizing::purchase_share`); `None` leaves the row without one,
+    /// and its first use settles at the charge alone.
+    pub purchase_wei: Option<&'a str>,
     pub oracle_rate: &'a str,
     pub oracle_decimals: i16,
     pub source: Option<&'a str>,
@@ -93,13 +97,15 @@ pub struct NewGroup<'a> {
 /// `settles_wei` the call pulls, and outlives `live_until`, the call it
 /// co-signs; one that does not is retired and a fresh pledge reserved. Taking
 /// it binds it to `request_digest`, so the relay carries the call the client
-/// holds now; a request that already has a pledge of its own is answered
+/// holds now, and raises its purchase's share to `purchase_wei`, this call's,
+/// when that is higher (never above its signed value); a request that already has a pledge of its own is answered
 /// before this, and a request whose pledge is already in flight is refused
 /// rather than given a second credit.
 pub struct PledgeReuse<'a> {
     pub sale_kind: &'a str,
     pub asset_contract: &'a str,
     pub settles_wei: &'a str,
+    pub purchase_wei: &'a str,
     pub live_until: NaiveDateTime,
     pub request_digest: &'a str,
 }
@@ -228,6 +234,7 @@ impl Credits {
             quoted_cents: a.usd_cents,
             charged_cents: a.usd_cents,
             amount_wei,
+            purchase_wei: None,
             oracle_rate: "",
             oracle_decimals: 0,
             source: a.source,
@@ -364,10 +371,11 @@ impl Credits {
                  INSERT INTO credits.authorizations \
                      (id, address, usd_cents, amount_wei, trade_id, contract_address, item_id, source, status, \
                       expires_at, idempotency_key, chain_id, contract, credit_hash, quoted_cents, oracle_rate, oracle_decimals, \
-                      request_digest, signature_withheld) \
+                      request_digest, signature_withheld, purchase_wei) \
                  SELECT $1::text, $2::text, $3::bigint, $4::numeric, $5::text, $6::text, $7::text, $8::text, 'authorized', \
                         $9::timestamp, $10::text, NULLIF($12::bigint, 0), NULLIF($13::text, ''), NULLIF($14::text, ''), \
-                        $15::bigint, NULLIF($16::text, '')::numeric, NULLIF($17::smallint, 0), $19::text, $20::boolean \
+                        $15::bigint, NULLIF($16::text, '')::numeric, NULLIF($17::smallint, 0), $19::text, $20::boolean, \
+                        $21::numeric \
                  FROM live l \
                  WHERE NOT EXISTS (SELECT 1 FROM prior) AND $3::bigint <= $11::bigint - l.held AND l.n < $18::bigint \
                  RETURNING id \
@@ -397,6 +405,7 @@ impl Credits {
         .bind(MAX_LIVE_CREDITS_PER_WALLET)
         .bind(request_digest)
         .bind(withholds_signature(g.lines))
+        .bind(g.purchase_wei)
         .fetch_one(&mut *tx)
         .await?;
 
@@ -551,12 +560,16 @@ impl Credits {
             metrics::pledges(Pledge::Retired, 1);
             return Ok(None);
         }
+        // A row without a share keeps none: its first use settles at the charge.
         let bound = sqlx::query(
-            "UPDATE credits.authorizations SET request_digest = $2 \
+            "UPDATE credits.authorizations SET request_digest = $2, \
+                    purchase_wei = CASE WHEN purchase_wei IS NULL THEN NULL \
+                                        ELSE GREATEST(purchase_wei, LEAST(amount_wei, $3::numeric)) END \
              WHERE id = $1 AND status = 'authorized' AND submitted_tx_hash IS NULL",
         )
         .bind(&id)
         .bind(reuse.request_digest)
+        .bind(reuse.purchase_wei)
         .execute(&mut **tx)
         .await?
         .rows_affected();

@@ -279,7 +279,7 @@ pub struct RawSettings {
     pub credit_ttl_seconds: u64,
     /// `CREDITS_PUBLICATION_TTL_SECONDS` (1800): how long a publication credit stays spendable, and so the furthest its co-signed call may expire.
     pub credit_publication_ttl_seconds: u64,
-    /// `CREDITS_CAP_HEADROOM_PCT` (100): the signed value over the quoted MANA need, 100..=150 (upstream `USD_CREDIT_CAP_HEADROOM_PCT`). Above 100, whatever a use consumes of the headroom is debited at the credit's oracle rate, on top of the purchase's charge.
+    /// `CREDITS_CAP_HEADROOM_PCT` (100): the signed value over the quoted MANA need, 100..=150 (upstream `USD_CREDIT_CAP_HEADROOM_PCT`). Above 100, whatever a use consumes above the purchase's share of the signed value (`credits.authorizations.purchase_wei`) is debited at the credit's oracle rate, on top of the purchase's charge.
     pub credit_cap_headroom_pct: u32,
     /// `CREDITS_ORACLE_BUFFER_BPS` (200): the oracle buffer inside the sizing, at most 1000 (upstream `USD_CREDIT_BUFFER_BPS`).
     pub credit_buffer_bps: u32,
@@ -965,9 +965,7 @@ impl State {
             market,
             settings.marketplace_markup_bps,
         ));
-        let mut credits = Credits::new(pool)
-            .with_shop_base_url(&settings.shop_base_url)
-            .with_credit_sizing(settings.credit_buffer_bps, settings.credit_cap_headroom_pct);
+        let mut credits = Credits::new(pool).with_shop_base_url(&settings.shop_base_url);
         credits.apple_production = settings
             .iap
             .as_deref()

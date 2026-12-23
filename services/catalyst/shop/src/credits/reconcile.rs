@@ -50,9 +50,11 @@ pub struct CreditUsageDiff {
     pub replayed: bool,
     #[serde(rename = "newBalance")]
     pub new_balance: String,
-    /// `purchase` (the group's charged cents), `remainder` (a later use of the
-    /// same credit) or `deferred` (an earlier use of the credit is not settled
-    /// yet; a pass covering it settles both in order).
+    /// `purchase` (the group's charged cents, with any headroom its first use
+    /// consumed that was debited with it), `remainder` (a later use of the
+    /// same credit), `deferred` (an earlier use of the credit is not settled
+    /// yet; a pass covering it settles both in order) or `headroom` (the full
+    /// pass's retry of headroom a settled purchase still owed).
     pub kind: String,
 }
 
