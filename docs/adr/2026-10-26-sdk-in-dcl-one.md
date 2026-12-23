@@ -55,9 +55,8 @@ It installs with pnpm as one workspace with a single lockfile
   `AvatarMovement`, `AvatarMovementInfo`, `UiLayoutFeedback` and `ExplorerConfiguration`. Their
   ids are in `NON_EXPOSED_LIST` (`scripts/protocol-buffer-generation/index.ts`), beside `MapPin`;
   the protocol still defines them. A scene that needs one builds with an SDK that exports it: the
-  movement scene with the `experimental-bevy` SDK, and the bridge scene, which sets
-  `PostProcessing`, with a pull request preview of the SDK here built with that list empty (the
-  `@dcl-regenesislabs/sdk` version in its `package.json`).
+  movement scene and the bridge scene, which sets `PostProcessing`, each with a pull request preview
+  of the SDK here built with that list empty (the version in its `package.json`).
 - `protoc` comes from `SDK_PROTOC` when set: a name on `PATH` (`SDK_PROTOC=protoc` in the Nix
   shell, or brew's on a Mac without Rosetta) or a path, resolved to an absolute path. It is not
   `PROTOC`, which prost reads for the Rust crates. CI leaves it unset and uses the SDK's download

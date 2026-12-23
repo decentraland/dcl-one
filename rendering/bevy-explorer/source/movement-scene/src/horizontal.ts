@@ -187,8 +187,7 @@ export function step(s: State, c: StepInput, h: number, pushGrounded: boolean) {
   const accel = c.grounded ? GROUND_ACCEL + (GROUND_MAX_ACCEL - GROUND_ACCEL) * k : AIR_ACCEL + (AIR_MAX_ACCEL - AIR_ACCEL) * k;
 
   if (c.stick) {
-    // A stick holds both axes, so one it leaves at 0 slows down as the other speeds up and a turn keeps its speed. Of a
-    // move away from the stick, the part against it turns to its side: a stick pulled straight back turns the move at
+    // Of a move away from the stick, the part against it turns to its side: a stick pulled straight back turns the move at
     // once, as an opposite key does, and one just past the side hardly does.
     const along = s.ax * xTarget + s.az * zTarget;
     if (along < 0) {
@@ -196,8 +195,13 @@ export function step(s: State, c: StepInput, h: number, pushGrounded: boolean) {
       s.ax -= f * xTarget;
       s.az -= f * zTarget;
     }
-    s.ax = moveTowards(s.ax, xTarget, accel * h);
-    s.az = moveTowards(s.az, zTarget, accel * h);
+    // Then both axes reach the stick's velocity together, in the time the further one takes: from rest the move points
+    // where the stick does, and a turn keeps most of its speed.
+    const dx = xTarget - s.ax, dz = zTarget - s.az;
+    const furthest = Math.max(Math.abs(dx), Math.abs(dz));
+    const f = furthest > accel * h ? accel * h / furthest : 1;
+    s.ax += f * dx;
+    s.az += f * dz;
     s.adx = 0; s.adz = 0;
   } else {
     // A held axis keeps its speed when its key flips sign, then moves toward the target. A released axis settles to 0.

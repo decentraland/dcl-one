@@ -84,6 +84,7 @@ impl Plugin for InputDebugPanelPlugin {
                     ("On the ground", "grounded"),
                     ("Height over the ground (m)", "groundHeight"),
                     ("Walk toggled on", "walkToggled"),
+                    ("Stick sent to scenes (X / Y)", "moveStick"),
                     (
                         "Frames on a reused scene reply, of the last ones a scene moved the player (reused / frames)",
                         "reusedReplies",
@@ -247,7 +248,7 @@ fn camera_state(
 }
 
 /// Read the active SDK movement settings, the last movement step, the player's height over the
-/// ground and whether a tap of the walk key toggled walking on.
+/// ground, whether a tap of the walk key toggled walking on and the stick that scenes get.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/movement_state")]
 struct MovementState;
@@ -294,6 +295,7 @@ fn movement_state(
         "grounded":ground_height.map(landed),
         "groundHeight":ground_height,
         "walkToggled":walk.toggled(),
+        "moveStick":step.move_stick.map(|stick| [stick.x, stick.y]),
         "reusedReplies":reused.map(|d| [d.values().filter(|v| **v > 0.0).count(), d.history_len()]),
         "longestReusedRun":reused.map(|d| longest_run(d.values().map(|v| *v > 0.0))),
         "unavailable":{
@@ -304,6 +306,7 @@ fn movement_state(
             "requested":"No active player movement controller.",
             "actual":"No completed player movement step.",
             "external":"No SDK force or impulse in the last movement step.",
+            "moveStick":"No stick moves the player.",
             "reusedReplies":"No scene reply has moved the player yet.",
             "longestReusedRun":"No scene reply has moved the player yet.",
         },
@@ -326,6 +329,7 @@ mod tests {
     use crate::avatar_movement::{AvatarMovement, AvatarMovementInfo, FromConfig};
     use bevy_console::{ConsoleCommandEntered, PrintConsoleLine};
     use common::{dynamics::PLAYER_LANDED_THRESHOLD, structs::AvatarDynamicState};
+    use dcl_component::proto_components::common::Vector2;
     use std::sync::{mpsc, Arc};
 
     #[test]
@@ -342,6 +346,9 @@ mod tests {
             ActivePlayerComponent::<AvatarMovement>::from_config(&default()),
             AvatarDynamicState::default(),
         ));
+        app.world_mut()
+            .resource_mut::<LastMovementStep>()
+            .move_stick = Some(Vector2 { x: 0.5, y: -0.25 });
         let (tx, rx) = mpsc::channel();
         app.world_mut().send_event(ConsoleCommandEntered {
             command_name: "/movement_state".into(),
@@ -354,6 +361,7 @@ mod tests {
         assert_eq!(report["requested"], json!([0.0, 0.0, 0.0]));
         assert_eq!(report["actual"], json!([0.0, 0.0, 0.0]));
         assert!(report["external"].is_null());
+        assert_eq!(report["moveStick"], json!([0.5, -0.25]));
     }
 
     #[test]

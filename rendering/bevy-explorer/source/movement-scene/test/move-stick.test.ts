@@ -19,11 +19,11 @@ const JOG = 8
 
 // The axis speeds after `frames` frames of 1/60 s with the stick pushed all the way, `deg` degrees to the right of forward.
 // The axes go through `snap` as the scene's input does, so a stick on an axis leaves the other at exactly 0.
-function push(s: State, deg: number, frames: number) {
+function push(s: State, deg: number, frames: number, limit = JOG) {
   const { x, z } = stickOf({ x: Math.sin(deg * Math.PI / 180), y: Math.cos(deg * Math.PI / 180) })!
   let slowest = Infinity
   for (let i = 0; i < frames; i++) {
-    step(s, { x: snap(x), z: snap(z), limit: JOG, grounded: true, stick: true }, 1 / 60, true)
+    step(s, { x: snap(x), z: snap(z), limit, grounded: true, stick: true }, 1 / 60, true)
     slowest = Math.min(slowest, Math.hypot(s.ax, s.az))
   }
   return slowest
@@ -47,6 +47,32 @@ test('a stick pulled back turns the move at once', () => {
 
 // The heading in degrees, to the right of forward.
 const heading = (s: State) => Math.atan2(s.ax, s.az) * 180 / Math.PI
+
+test('from rest the move points where the stick does, from the first frame', () => {
+  for (const pushed of [1, 0.3]) {
+    for (const deg of [0, 10, 30, 45, 60, 80, 90, 135, 170, -30]) {
+      const s = initialState()
+      for (let i = 1; i <= 40; i++) {
+        push(s, deg, 1, JOG * pushed)
+        assert.ok(Math.abs(heading(s) - deg) < 0.1, `${deg} degrees, frame ${i}: ${heading(s)}`)
+      }
+      assert.ok(Math.abs(Math.hypot(s.ax, s.az) - JOG * pushed) < 0.05, `${deg} degrees`)
+    }
+  }
+})
+
+test('a stick turned in circles is followed closely', () => {
+  for (const [seconds, lag] of [[2.4, 1], [2, 1], [1.8, 10]]) {
+    const s = initialState()
+    let worst = 0
+    for (let i = 0; i < 600; i++) {
+      const deg = i / 60 / seconds * 360
+      push(s, deg, 1)
+      if (i > 200) worst = Math.max(worst, Math.abs((deg - heading(s) + 180) % 360 - 180))
+    }
+    assert.ok(worst < lag, `a turn in ${seconds} s: ${worst} degrees behind`)
+  }
+})
 
 test('a stick flicked past the side turns the move there without first throwing it back', () => {
   for (const frames of [1, 5]) {

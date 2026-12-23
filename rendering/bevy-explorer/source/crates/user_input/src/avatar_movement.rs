@@ -452,8 +452,9 @@ impl<C: Component> ActivePlayerComponent<C> {
     }
 }
 
-/// The velocities of the last completed movement step, in SDK world axes. The broadcast to the
-/// scenes clears [`AvatarMovementInfo`] before `Update` systems and console commands can read it.
+/// The velocities of the last completed movement step, in SDK world axes, and the last stick sent
+/// to scenes. The broadcast to the scenes clears [`AvatarMovementInfo`] before `Update` systems and
+/// console commands can read it.
 #[derive(Resource, Default, Clone, Copy, Debug)]
 pub struct LastMovementStep {
     pub requested_velocity: Option<Vector3>,
@@ -461,6 +462,8 @@ pub struct LastMovementStep {
     pub actual_velocity: Option<Vector3>,
     /// From SDK forces and impulses.
     pub external_velocity: Option<Vector3>,
+    /// `AvatarMovementInfo.move_stick`.
+    pub move_stick: Option<Vector2>,
 }
 
 /// On each frame a scene's reply moves the player: 1 when no reply from the scene arrived this frame, so the engine
@@ -840,6 +843,7 @@ pub(crate) fn apply_movement(
                 .actual_velocity
                 .or(Some(Vector3::world_vec_from_vec3(&Vec3::ZERO))),
             external_velocity: info.0.external_velocity,
+            move_stick: last_step.move_stick,
         };
         return;
     };
@@ -905,6 +909,7 @@ pub(crate) fn apply_movement(
         requested_velocity: info.0.requested_velocity,
         actual_velocity: info.0.actual_velocity,
         external_velocity: info.0.external_velocity,
+        move_stick: last_step.move_stick,
     };
 
     let position = position.as_vec3();
@@ -1323,6 +1328,7 @@ fn broadcast_movement_info(
     input_manager: InputManager,
     presses: Res<ScenePresses>,
     walk: Res<WalkToggle>,
+    mut last_step: ResMut<LastMovementStep>,
     mut buf: Local<Vec<u8>>,
 ) {
     let (maybe_locomotion, maybe_modifier) = active_components.single().unwrap_or_default();
@@ -1344,6 +1350,7 @@ fn broadcast_movement_info(
         .get_stick(MOVE_SET, &presses)
         .filter(|_| !walk.walking())
         .map(Vector2::from);
+    last_step.move_stick = info.0.move_stick;
 
     // the velocity a scene writes this tick is applied over this frame's delta
     info.0.step_time = time.delta_secs();
