@@ -7253,6 +7253,25 @@ A repeated release is a no-op once the table is absent. Normal schema
 migration does not recreate it. Rollback after deletion requires the backup;
 retained data is not a supported application feature.
 
+## MANA top-up recovery workload
+
+An operator can recover a confirmed transfer for its payer when the player's
+claim has no recorded block rate and the current-rate window has elapsed.
+The bearer and console grant handlers share this check. Ordinary grants do
+no payment or price lookup. The recovery reads the canonical grant key in
+`credits.idempotency`, then verifies the payment outside the write transaction.
+The block-rate check and the nearest earlier and later price observations
+use `economy.price_snapshots` in timestamp order through
+`price_snapshots_newest_idx`. Each neighbor must be within 24 hours of the
+block. Equal timestamps use the lower rate. Require at least one observation
+and cap the rate by the current quote. Round the verified value down to
+whole Credits using the claim's conversion.
+
+The purchase uses the player's claim key. The unique key on scope and
+idempotency key arbitrates concurrent claims and recoveries. One transaction
+records the paid balance increment, ledger movement, grant audit with pricing
+evidence and key. A second attempt cannot add another movement.
+
 ## Credits wallet flags workload
 
 `credits.wallet_flags` (`schemas/60_ops.sql`) is the multi-accounting flag

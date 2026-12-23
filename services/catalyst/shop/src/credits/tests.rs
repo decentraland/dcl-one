@@ -1813,11 +1813,45 @@ async fn mana_topup_route_verifies_through_the_economy_and_grants_once() {
         .insert(pending.clone(), ManaPaymentVerification::Pending);
     let state = state_with(
         pool.clone(),
-        StateCfg::default(),
+        StateCfg {
+            admin_token: Some("operator-test"),
+            ..StateCfg::default()
+        },
         FakeMarket::default().with_mana_usd("0.25"),
         payments,
     );
-    let app = app(state);
+    let app = app(state.clone()).nest("/shop-api", super::shop_router(state));
+
+    // Both operator routes leave a priceable transfer to the player's own claim.
+    for path in [
+        "/credits/admin/credits/grant",
+        "/shop-api/admin/credits/grant",
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            "Bearer operator-test".parse().unwrap(),
+        );
+        let (status, _, body) = send(
+            &app,
+            "POST",
+            path,
+            headers,
+            Some(json!({
+                "address": wallet.address, "amount": "250",
+                "idempotencyKey": format!("  MANA-TOPUP:{tx_hash}  ")
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {body}");
+        assert!(
+            Credits::new(pool.clone())
+                .find_grant_by_idempotency_key(&format!("mana-topup:{tx_hash}"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 
     let (status, body) = call(
         &app,
@@ -5416,33 +5450,190 @@ async fn a_trade_paying_the_buyer_is_refused() {
     );
 }
 
-/// An operator's recovery of a top-up (any case in the key) is booked as a
-/// purchase under the claim's own key, so the claim replays it.
+#[tokio::test]
+async fn trial_refuses_operator_topup_before_verification() {
+    let Some(pool) = pool().await else { return };
+    let mut state = test_state(
+        pool.clone(),
+        StateCfg {
+            admin_token: Some("operator-test"),
+            ..StateCfg::default()
+        },
+    );
+    Arc::get_mut(&mut state).unwrap().settings.trial = Some(super::trial::TrialBuyers::default());
+    let wallet = scratch_wallet();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        "Bearer operator-test".parse().unwrap(),
+    );
+    let key = format!(
+        "mana-topup:0x{}",
+        uuid::Uuid::new_v4().simple().to_string().repeat(2)
+    );
+    let (status, _, body) = send(
+        &app(state),
+        "POST",
+        "/credits/admin/credits/grant",
+        headers,
+        Some(json!({"address": wallet.address, "amount":"40", "idempotencyKey": key})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        Credits::new(pool.clone())
+            .find_grant_by_idempotency_key(&key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(available(&pool, &wallet.address).await, "0");
+}
+
+/// Only an aged transfer without a block rate can be recovered.
 #[tokio::test]
 async fn a_recovered_top_up_is_a_purchase_the_claim_replays() {
-    let Some(pool) = pool().await else { return };
+    let Some(db) = OwnDatabase::create("topup_recovery").await else {
+        return;
+    };
+    let pool = db.pool.clone();
     let wallet = scratch_wallet();
-    let state = test_state(
+    let hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
+    let at = 1_009_843_200_i64;
+    let mut payments = MockPayments::default();
+    payments.verifications.insert(
+        hash.clone(),
+        ManaPaymentVerification::Confirmed {
+            from: wallet.address.clone(),
+            to: scratch_wallet().address,
+            value_wei: "20250000000000000000".into(),
+            block: super::mana_payments::TransferBlock {
+                number: 1_000,
+                timestamp: at,
+                confirmations: 64,
+            },
+        },
+    );
+    let insert = |offset: i64, rate: &'static str| {
+        sqlx::query(
+            "INSERT INTO economy.price_snapshots (mana_usd, taken_at) VALUES ($1::numeric, $2)",
+        )
+        .bind(rate)
+        .bind(
+            chrono::DateTime::from_timestamp(at + offset, 0)
+                .unwrap()
+                .naive_utc(),
+        )
+        .execute(&pool)
+    };
+    let state = state_with(
         pool.clone(),
         StateCfg {
             admin_token: Some("s3cret"),
             ..StateCfg::default()
         },
+        FakeMarket::default().with_mana_usd("0.30"),
+        payments,
     );
     let app = app(state);
     let mut bearer = HeaderMap::new();
     bearer.insert(header::AUTHORIZATION, "Bearer s3cret".parse().unwrap());
-    let hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
-    let (status, _, v) = send(
+    let (status, _) = call(
+        &app,
+        &wallet,
+        "post",
+        "/credits/topup/mana",
+        &[],
+        Some(json!({"txHash": hash})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let key = format!("mana-topup:{hash}");
+    let stranger = scratch_wallet();
+    let (status, _, body) = send(
         &app,
         "POST",
         "/credits/admin/credits/grant",
         bearer.clone(),
-        Some(json!({ "address": wallet.address, "amount": "40", "idempotencyKey": format!("MANA-TOPUP:{}", hash.to_uppercase().replace("0X", "0x")) })),
+        Some(json!({"address": stranger.address, "amount":"40", "idempotencyKey": key})),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(available(&pool, &stranger.address).await, "0");
+    assert!(
+        Credits::new(pool.clone())
+            .find_grant_by_idempotency_key(&key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let recover = |amount: &str| {
+        send(
+            &app,
+            "POST",
+            "/credits/admin/credits/grant",
+            bearer.clone(),
+            Some(json!({
+                "address": wallet.address, "amount": amount,
+                "idempotencyKey": format!("MANA-TOPUP:{}", hash.to_uppercase().replace("0X", "0x"))
+            })),
+        )
+    };
+    // Both endpoints of the history window count. More distant and
+    // same-time higher rates must not change the selected observation.
+    let day = 86_400;
+    insert(-day - 1, "0.10").await.unwrap();
+    insert(day + 1, "0.10").await.unwrap();
+    let (status, _, body) = recover("60").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body["message"].as_str().unwrap().contains("history"),
+        "{body}"
+    );
+    for (offset, rate, expected, source) in [
+        (day, "0.35", "60", "current"),
+        (day, "0.28", "56", "later"),
+        (-day, "0.25", "50", "earlier"),
+        (-3600, "0.26", "52", "earlier"),
+        (3600, "0.20", "40", "later"),
+    ] {
+        insert(offset, rate).await.unwrap();
+        let (status, _, body) = recover("1").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let msg = body["message"].as_str().unwrap();
+        assert!(
+            msg.contains(&format!("Confirm {expected} Credits")) && msg.contains(source),
+            "{msg}"
+        );
+    }
+    assert_eq!(recover("40.01").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(available(&pool, &wallet.address).await, "0");
+    let (first, second) = tokio::join!(recover("40"), recover("40.00"));
+    let outcomes = [first, second];
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|(status, _, v)| *status == StatusCode::OK && v["replayed"] == false)
+            .count(),
+        1
+    );
+    for (status, _, body) in outcomes {
+        assert!(
+            matches!(status, StatusCode::OK | StatusCode::CONFLICT),
+            "{body}"
+        );
+    }
+    let source: String = sqlx::query_scalar(
+        "SELECT a.detail #>> '{recovery,source}' FROM credits.ledger l
+         JOIN ops.admin_audit a ON a.id = l.admin_audit_id WHERE l.address = $1",
+    )
+    .bind(&wallet.address)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(source, "later");
     let kinds = ledger_kinds(&pool, &wallet.address).await;
+    assert_eq!(kinds.len(), 1);
     assert!(
         kinds.iter().any(|(kind, _, _)| kind == "purchase"),
         "booked as a purchase: {kinds:?}"
@@ -5475,7 +5666,7 @@ async fn a_recovered_top_up_is_a_purchase_the_claim_replays() {
         "the claim replays the recovery"
     );
     assert_eq!(available(&pool, &wallet.address).await, "40");
-    cleanup(&pool, &wallet.address).await;
+    db.drop().await;
 }
 
 async fn quote(app: &Router, body: Value) -> Value {
