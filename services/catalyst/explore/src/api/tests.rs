@@ -2180,6 +2180,55 @@ async fn realm_about_keeps_the_upstream_shape_and_reflects_the_sync_state() {
     );
 }
 
+#[tokio::test]
+async fn realm_provider_probes_use_the_server_key_and_keep_metrics_private() {
+    let node = node_without_db(Settings::for_tests(Sources::defaults())).await;
+    let service = service_routers(node.state.clone())
+        .into_iter()
+        .find(|(prefix, _)| *prefix == realm_provider::PREFIX)
+        .unwrap()
+        .1;
+    for (app, prefix) in [
+        (service, ""),
+        (router(node.state.clone()), "/realm-provider-ea"),
+    ] {
+        for (path, expected) in [("/ping", "/ping"), ("/health/live", "alive")] {
+            let (status, headers, body) = call(&app, "GET", &format!("{prefix}{path}"), None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+            assert_eq!(body, expected.as_bytes());
+        }
+        for path in ["/health/ready", "/health/startup"] {
+            let path = format!("{prefix}{path}");
+            let (status, headers, body) = call(&app, "GET", &path, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                headers[header::CONTENT_TYPE],
+                "application/health+json; charset=utf-8"
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"status": "pass", "details": {"server": {"status": "pass"}}})
+            );
+            assert_eq!(
+                call(&app, "POST", &path, None).await.0,
+                StatusCode::METHOD_NOT_ALLOWED
+            );
+            let (status, _, body) = call(&app, "HEAD", &path, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(body.is_empty());
+        }
+        let (status, doc) = call_json(&app, "GET", &format!("{prefix}/status"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(doc["currentTime"].is_i64());
+        for path in ["/metrics", "/health/unknown", "/main/preview-wearables"] {
+            let (status, _, body) = call(&app, "GET", &format!("{prefix}{path}"), None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(body, b"Not found");
+        }
+    }
+}
+
 struct MutableRealmCore {
     status: Mutex<(bool, u64)>,
     probes: std::sync::atomic::AtomicUsize,
@@ -2216,21 +2265,30 @@ async fn realm_discovery_cases(with_core: bool) {
     }
     let cases = if with_core {
         vec![
-            (true, 42, true),
-            (true, 0, true),
-            (false, 42, true),
-            (true, 42, false),
+            (true, 42, SyncState::Syncing, "Syncing"),
+            (true, 0, SyncState::Syncing, "Syncing"),
+            (false, 42, SyncState::Syncing, "Syncing"),
+            (true, 42, SyncState::Bootstrapping, "Bootstrapping"),
+            // Partial sync already advertises Syncing on the wire.
+            (
+                true,
+                42,
+                SyncState::PartiallySynced {
+                    ready_types: vec!["scene".into()],
+                },
+                "Syncing",
+            ),
+            (true, 42, SyncState::Failed, "Failed"),
+            (false, 0, SyncState::Failed, "Failed"),
+            (true, 3, SyncState::Syncing, "Syncing"),
         ]
     } else {
-        vec![(false, 0, true)]
+        vec![(false, 0, SyncState::Syncing, "Syncing")]
     };
-    for (core_healthy, count, syncing) in cases {
+    for (core_healthy, count, state, wire_state) in cases {
         *core.status.lock() = (core_healthy, count);
-        node.state.content.sync.set_state(if syncing {
-            SyncState::Syncing
-        } else {
-            SyncState::Bootstrapping
-        });
+        let syncing = wire_state == "Syncing";
+        node.state.content.sync.set_state(state);
         for path in [
             "/realm-provider-ea/main/about",
             "/realm-provider-ea/main",
@@ -2242,6 +2300,10 @@ async fn realm_discovery_cases(with_core: bool) {
             assert_eq!(doc["comms"]["healthy"], core_healthy, "{path}");
             assert_eq!(doc["comms"]["usersCount"], count, "{path}");
             assert_eq!(doc["bff"]["userCount"], count, "{path}");
+            assert_eq!(
+                doc["content"]["synchronizationStatus"], wire_state,
+                "{path}"
+            );
             assert_eq!(doc["content"]["healthy"], syncing, "{path}");
             assert_eq!(doc["healthy"], syncing && core_healthy, "{path}");
             assert_eq!(doc["acceptingUsers"], syncing && core_healthy, "{path}");
@@ -2262,6 +2324,12 @@ async fn realm_discovery_cases(with_core: bool) {
             core.probes.load(Ordering::SeqCst) - before,
             usize::from(with_core)
         );
+        // The service probe is independent of discovery eligibility and does not sample Pulse.
+        let before = core.probes.load(Ordering::SeqCst);
+        let (status, probe) = call_json(&app, "GET", "/realm-provider-ea/health/ready", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(probe["status"], "pass");
+        assert_eq!(core.probes.load(Ordering::SeqCst), before);
     }
 }
 
