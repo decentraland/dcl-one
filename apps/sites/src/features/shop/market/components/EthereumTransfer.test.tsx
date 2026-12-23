@@ -28,6 +28,12 @@ vi.mock("../ethereum/useEthereumPurchase", () => ({
   },
 }));
 vi.mock("../../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }));
+// What the dialog asks of the ETH and MANA funding, which otherwise runs as it is.
+const funding = vi.hoisted(() => ({ free: undefined as boolean | undefined }));
+vi.mock("../../mana/useEthereumFunding", async (original) => {
+  const real = await original<typeof import("../../mana/useEthereumFunding")>();
+  return { ...real, useEthereumFunding: (args: Parameters<typeof real.useEthereumFunding>[0]) => ((funding.free = args.free), real.useEthereumFunding(args)) };
+});
 // An Estate as its page shows it: its parcels read, then its fingerprint with them.
 const estateHook = vi.hoisted(() => ({ ready: true, empty: null as string | null, retry: null as (() => void) | null, fingerprint: async (): Promise<`0x${string}` | undefined> => undefined }));
 vi.mock("./useOfferedEstate", async (original) => ({ ...(await original<object>()), useOfferedEstate: () => estateHook }));
@@ -532,6 +538,14 @@ describe("an email account's transfer on Ethereum", () => {
       dialog.rerender();
       expect(await screen.findByRole("dialog", { name: "Transfer in progress" })).toBeInTheDocument();
       expect(screen.getAllByRole("link").some((link) => link.getAttribute("href") === "https://etherscan.io/tx/0xb")).toBe(true);
+    });
+
+    it("should let no ETH order read it again once it is done", async () => {
+      show({ review: null, send: null, done: { kind: "transferred", steps: [] } });
+      open();
+      await toAddress();
+      expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
+      expect(funding.free).toBe(false);
     });
 
     it("should read a transfer shown as done again when the dialog opens: the token may have come back since", async () => {

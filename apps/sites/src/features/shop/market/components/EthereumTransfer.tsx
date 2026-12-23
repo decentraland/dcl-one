@@ -124,7 +124,8 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
     patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
     void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
   }, [done, qc, account, token.contractAddress, token.tokenId]);
-  const funding = useEthereumFunding({ account, free: view.send === null || view.send.kind === "fee-moved", refresh: () => void view.refresh() });
+  // Not once it is done: an order of ETH ending then would read it again over "Transfer complete!".
+  const funding = useEthereumFunding({ account, free: !done && (view.send === null || view.send.kind === "fee-moved"), refresh: () => void view.refresh() });
   const close = () => {
     if (!view.mustStayOpen) onClose();
   };
