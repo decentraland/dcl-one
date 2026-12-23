@@ -1,0 +1,53 @@
+// The recorder's reading of cases.json, without a browser: every script it can play, on the timeline the
+// file gives it. Run with `node --test local-harness/replication/self-replica.test.mjs`.
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { DEFAULT_SCENARIOS, PROFILES, SCENARIOS, nominal, parseArgs } from './self-replica.mjs'
+
+const SCRIPT = fileURLToPath(new URL('./self-replica.mjs', import.meta.url))
+const SPEC = JSON.parse(fs.readFileSync(new URL('./cases.json', import.meta.url), 'utf8'))
+const lengthOf = (steps) => steps.reduce((ms, s) => ms + (s.ms ?? 0) + (s.move_to?.ms ?? 0) + lengthOf(s.during ?? []), 0)
+const marksOf = (steps) => steps.flatMap((s) => [...(s.mark ? [s.mark] : []), ...marksOf(s.during ?? [])])
+
+test('--dry-run plays every script but the ones that wait for a distance', () => {
+  const played = Object.keys(SPEC.scripts).filter((name) => !SCENARIOS[name].unplayed)
+  assert.deepEqual(Object.keys(SPEC.scripts).filter((name) => !played.includes(name)), ['aoi-exit'])
+  const run = spawnSync(process.execPath, [SCRIPT, '--dry-run', '--scenarios', played.join(',')], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  const { timelines } = JSON.parse(run.stdout)
+  assert.deepEqual(Object.keys(timelines), played)
+  for (const name of played) {
+    assert.equal(Math.round(timelines[name].seconds * 1000), lengthOf(SPEC.scripts[name]), name)
+    assert.deepEqual(timelines[name].marks.map((m) => m.label), marksOf(SPEC.scripts[name]), name)
+  }
+  const refused = spawnSync(process.execPath, [SCRIPT, '--dry-run', '--scenarios', 'aoi-exit'], { encoding: 'utf8' })
+  assert.equal(refused.status, 2)
+  assert.match(refused.stderr, /distance/)
+})
+
+test('every key a script presses comes up again, and the shuttle holds the sprint throughout', async () => {
+  for (const name of Object.keys(SPEC.scripts)) {
+    const down = new Set()
+    for (const [, code, state] of (await nominal(name)).keys) {
+      if (state === 'down') { assert(!down.has(code), `${name}: ${code} twice`); down.add(code) } else if (state === 'up') assert(down.delete(code), `${name}: ${code}`)
+    }
+    assert.equal(down.size, 0, name)
+  }
+  const { keys } = await nominal('shuttle')
+  assert.deepEqual(keys.filter(([, code]) => code === 'ShiftLeft'), [[3000, 'ShiftLeft', 'down'], [35000, 'ShiftLeft', 'up']])
+})
+
+test('a moved shuttle is eight legs from where the player stood, one straight after another', async () => {
+  const { keys, moves } = await nominal('shuttle-6')
+  assert.equal(keys.length, 0)
+  assert.deepEqual(moves.map(([t, to]) => [t, to.z]), [0, 1, 2, 3, 4, 5, 6, 7].map((n) => [3000 + 4000 * n, n % 2 ? 0 : 24]))
+})
+
+test('a run that names no scenario plays the single manoeuvres, and every case is a profile', () => {
+  assert.deepEqual(DEFAULT_SCENARIOS, ['startstop', 'reverse', 'turn90', 'zigzag', 'turn-stop', 'cold-start'])
+  assert.deepEqual(parseArgs([]).scenarios, DEFAULT_SCENARIOS)
+  for (const { name } of SPEC.cases) assert(PROFILES.includes(name), name)
+})

@@ -18,6 +18,7 @@ use alloy_core::primitives::Address;
 use bevy::platform::time::Instant;
 use comms::pulse::{PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt};
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
+use prost::Message as _;
 
 use super::server::{InputBudget, Server, Tier};
 use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net};
@@ -74,6 +75,23 @@ enum Input {
     Registration(pulse::SceneContentRegistration),
 }
 
+impl Input {
+    /// The bytes the input takes in its datagram or stream, ahead of the wire's own.
+    fn wire_size((_, input): &(f64, Input)) -> usize {
+        match input {
+            // the sample time is a field of its own beside the state
+            Input::State(state, sampled) => {
+                state.encoded_len()
+                    + sampled.map_or(0, |ms| {
+                        1 + prost::encoding::encoded_len_varint(u64::from(ms))
+                    })
+            }
+            Input::Teleport(request) => request.encoded_len(),
+            Input::Registration(registration) => registration.encoded_len(),
+        }
+    }
+}
+
 /// How many of the server's newest states [`Loopback::sent_ms_at`] remembers the send time of:
 /// tens of seconds of a moving sender's, far more than a playback delay.
 const PUBLISHED_KEPT: usize = 1024;
@@ -128,11 +146,15 @@ impl Loopback {
     pub fn new(net: &Net, tier: Tier, seed: u64, wallet: Address, clock: Instant) -> Self {
         let draws = seed.wrapping_mul(16);
         Self {
-            inputs: Link::new(net.sender_hop(), draws + 1),
-            down: Link::new(observer_hop(net, net.pulse), draws + 2),
-            resyncs: Link::new(observer_hop(net, net.pulse), draws + 4),
-            livekit_up: Link::new(net.livekit, draws + 5),
-            livekit_down: Link::new(observer_hop(net, net.livekit), (draws + 5) ^ 0x5555),
+            inputs: Link::new(net.sender_hop(), draws + 1).sized(Input::wire_size),
+            down: Link::new(observer_hop(net, net.pulse), draws + 2)
+                .sized(|(message, _)| message.encoded_len()),
+            resyncs: Link::new(observer_hop(net, net.pulse), draws + 4)
+                .sized(pulse::ResyncRequest::encoded_len),
+            livekit_up: Link::new(net.livekit, draws + 5)
+                .sized(rfc4::SceneDrivenAnimation::encoded_len),
+            livekit_down: Link::new(observer_hop(net, net.livekit), (draws + 5) ^ 0x5555)
+                .sized(rfc4::SceneDrivenAnimation::encoded_len),
             server: Server::new(wallet).at_tier(tier, seed as u32),
             wallet,
             decoder: PulseDecoder::new(PulseParcelGrid::default()),
