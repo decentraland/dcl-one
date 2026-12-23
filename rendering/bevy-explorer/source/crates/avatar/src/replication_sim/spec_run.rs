@@ -972,7 +972,7 @@ mod tests {
             let (scenario, net) = scenario(case, Some("s62"), local()).unwrap();
             let (mut jumps, mut secs) = (0, 0.0);
             for seed in 1..=seeds(name) {
-                let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
+                let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &scenario);
                 let mut recording = run(&scenario, &net, Frames::at(60.0), seed, &mut receiver);
                 // the window's 25 s and the second it cuts at each end
                 let end = recording.source[0].t.max(recording.observer[0].t) + 27.0;

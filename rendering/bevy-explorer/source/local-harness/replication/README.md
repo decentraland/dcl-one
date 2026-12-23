@@ -306,7 +306,9 @@ different measures, so compare a live session on the parcel with the rig on `s62
 
 On `s62` the rig is held to the headed sessions of `reference-local.json`, with no path to a server on
 either side: its jumps and median position error on `clean`, and its lag on `clean` and `n3` (`cargo test -p avatar --lib --
-as_the_local_sessions_do`).
+as_the_local_sessions_do`). The jumps of its first 25 s on `j30-both` and `u150-up` are held to the
+headed sessions whose sender had just connected
+(`the_rig_starts_as_the_sessions_of_a_new_connection_do`).
 
 A key script's client renders on a live client's frame clock, up to 2 ms either way off the display's
 refresh, and its player moves by each frame's own length, as a live client's does. With the player kept on

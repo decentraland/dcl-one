@@ -406,7 +406,9 @@ impl Locomotion {
             return None;
         }
         let from = self.phase;
-        self.phase = (from + dt * speed / LOCOMOTION_LENGTHS[self.clip]).fract();
+        // Idle's own rate while it plays, though the tree still blends out of the gait
+        let rate = if self.clip == idle { 1.0 } else { speed };
+        self.phase = (from + dt * rate / LOCOMOTION_LENGTHS[self.clip]).fract();
         let marks = STEP_MARKS.get(self.clip.checked_sub(1)?)?;
         let to = self.phase;
         let offset = if self.clip == Gait::Run.index() {
@@ -1833,6 +1835,23 @@ mod tests {
             .unwrap();
         assert_eq!(s.frames[stop].clip, Clip::Idle);
         assert_eq!(s.frames[stop].transition, TRANS_WALK_STOP);
+    }
+
+    #[test]
+    fn a_stopped_players_gait_phase_moves_on_at_idles_rate() {
+        // half-way through the blend's ease back from the walk
+        let mut locomotion = Locomotion {
+            clip: Gait::Idle.index(),
+            blend: 0.5,
+            phase: 0.2,
+            ..Default::default()
+        };
+        locomotion.step(Gait::Idle, 0.0, 1.0 / 60.0, true);
+        let moved = locomotion.phase - 0.2;
+        assert!(
+            (moved - 1.0 / 60.0 / LOCOMOTION_LENGTHS[0]).abs() < 1e-5,
+            "{moved}"
+        );
     }
 
     /// the rig's flight and locomotion copy these of the movement scene's numbers, which its file of
