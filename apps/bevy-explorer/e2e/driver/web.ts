@@ -48,6 +48,13 @@ export interface BrowserProcess {
   type: string
 }
 
+export interface TraceRecording {
+  /** Puts a named moment in the trace, on its own clock. */
+  mark(name: string): Promise<void>
+  /** Writes the trace to `file`, gzipped. It can hold credentials: never keep it by default. */
+  end(file: string): Promise<{ lost: boolean }>
+}
+
 /** What the suite uses of `local-harness/web-driver/driver.mjs`. */
 interface WebDriver {
   ready(options?: { timeout?: number; startScreen?: boolean }): Promise<void>
@@ -57,6 +64,7 @@ interface WebDriver {
   screenshot(): Promise<Buffer>
   processes(): Promise<BrowserProcess[]>
   display(): Promise<Display>
+  trace(categories: readonly string[]): Promise<TraceRecording>
   resizeView(size: [number, number] | null, options?: { timeout?: number }): Promise<void>
   close(): Promise<void> | void
   readonly product?: string
@@ -141,6 +149,11 @@ export class WebConsole implements Console {
   /** The browser's processes. */
   processes(): Promise<BrowserProcess[]> {
     return this.#driver.processes()
+  }
+
+  /** Records a Chrome trace. Its start holds the page still for about a second. */
+  trace(categories: readonly string[]): Promise<TraceRecording> {
+    return this.#driver.trace(categories)
   }
 
   display(): Promise<Display> {

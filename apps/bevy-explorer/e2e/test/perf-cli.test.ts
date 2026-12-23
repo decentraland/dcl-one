@@ -1,7 +1,7 @@
 // The `perf` command line, and that a scenario file which only gets loaded never counts as run.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
@@ -37,6 +37,11 @@ describe('when a command line is read', () => {
     assert.equal((parseCommand(['run', 'tour', '--hold', '0']) as ScenarioCommand).holdSeconds, 0)
   })
 
+  it('should explain standing in the Plaza when it names no scenario', () => {
+    const { command, file, app, keepTrace } = parseCommand(['explain', '--app', 'dist', '--keep-trace']) as ScenarioCommand
+    assert.deepEqual({ command, file, app, keepTrace }, { command: 'explain', file: 'stand', app: 'dist', keepTrace: true })
+  })
+
   it('should take the runs to put on one page', () => {
     assert.deepEqual(parseCommand(['report', 'a', 'b', '--out', 'x.html']), { command: 'report', runs: ['a', 'b'], out: 'x.html' })
   })
@@ -47,6 +52,8 @@ describe('when a command line is read', () => {
     ['no file to check', ['check'], /takes one scenario/],
     ['two files', ['check', 'a.ts', 'b.ts'], /takes one scenario/],
     ['a hold in a check', ['check', 'a.ts', '--hold', '5'], /check takes no --hold/],
+    ['to explain the live page', ['explain', 'stand'], /explain needs --app <folder>/],
+    ['to keep the trace of a run that records none', ['run', '--keep-trace'], /run takes no --keep-trace/],
     ['a report of nothing', ['report'], /takes the results folder/],
     ['a report of a build', ['report', 'a', '--app', 'dist'], /report takes no --app/],
     ['a scenario to examine', ['doctor', 'tour'], /doctor takes no scenario/],
@@ -91,10 +98,46 @@ describe('when runs are reported', () => {
     assert.match(await readFile(path.join(dir, 'one', 'comparison.html'), 'utf8'), /2 runs of/)
   })
 
+  it('should refuse a run that was slowed down to explain it', async () => {
+    const file = path.join(dir, 'one', 'run.json')
+    await writeFile(file, (await readFile(file, 'utf8')).replace('"measure"', '"explain"'))
+    const { status, output } = node(PERF, 'report', path.join(dir, 'one'))
+    assert.equal(status, 1)
+    assert.match(output, /recording them slowed the client down: use perf run/)
+  })
+
   it('should fail for a folder without results', () => {
     const { status, output } = node(PERF, 'report', path.join(dir, 'one'), dir)
     assert.equal(status, 1)
     assert.match(output, /holds no results of a run/)
+  })
+})
+
+describe('when a build is explained that cannot be', () => {
+  let folder: string
+
+  beforeEach(async () => {
+    folder = await mkdtemp(path.join(tmpdir(), 'perf-explain-'))
+    await mkdir(path.join(folder, 'engine', 'pkg'), { recursive: true })
+    for (const file of ['index.html', 'app.html', 'engine/engine.js']) await writeFile(path.join(folder, file), '')
+    await writeFile(path.join(folder, 'engine', 'pkg', 'webgpu_build_bg.wasm'), Buffer.from('\0asm\x01\0\0\0', 'latin1'))
+  })
+
+  afterEach(async () => {
+    await rm(folder, { recursive: true, force: true })
+  })
+
+  it('should fail for a folder that is no build', () => {
+    const { status, output } = node(PERF, 'explain', '--app', path.join(folder, 'engine'))
+    assert.equal(status, 1)
+    assert.match(output, /is not a web build: it has no index\.html/)
+  })
+
+  it('should fail before a browser opens when its functions have no names, and say which builds have them', () => {
+    const { status, output } = node(PERF, 'explain', '--app', folder)
+    assert.equal(status, 1)
+    assert.match(output, /doesn't name its functions\. Give explain the CI build of a pull request that changes the engine/)
+    assert.doesNotMatch(output, /opening/)
   })
 })
 

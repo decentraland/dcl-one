@@ -1,8 +1,8 @@
 # Explorer scenarios
 
 A scenario is a short file that says what a player does: go somewhere, do something, check the
-result. With the web client on dcl.dev, `pnpm run perf check` says whether it passes and
-`pnpm run perf run` measures it. You need Node 24, Chrome and `pnpm install` in
+result. With the web client on dcl.dev, `pnpm run perf check` says whether it passes,
+`pnpm run perf run` measures it and `pnpm run perf explain` names what filled its slow frames. You need Node 24, Chrome and `pnpm install` in
 `apps/bevy-explorer/e2e`.
 
 ```sh
@@ -12,6 +12,7 @@ pnpm run perf check there-and-back --app <build folder>  # and on your build?
 pnpm run perf run                                        # measure standing in Genesis Plaza
 pnpm run perf run tour --app <build folder>              # what stays in memory between visits?
 pnpm run perf report <results> <more results>            # several runs on one page
+pnpm run perf explain --app <build folder>               # what filled the slow frames?
 ```
 
 A scenario is a file of yours, or the name of one in `profile/scenarios`:
@@ -107,6 +108,55 @@ what else than the build differs between them, such as the window's size, and wh
 first visit. A build is named by its revision and a digest of its engine, so two builds of one
 revision stay apart. The page, `comparison.html` in the first folder or the file `--out` names,
 needs no server and loads nothing.
+
+## Explain slow frames
+
+`explain` runs a scenario under Chrome's profiler and says, for each phase, what filled the frames
+that took over 50 ms, which is where the engine starts to count a hiccup:
+
+```
+enter genesis plaza: 18 of 172 frames took over 50 ms, 1.6 s together
+    share  frames  where     what
+    44 %       10  renderer  bevy_render: PipelineCache::start_create_render_pipeline_internal > bevy_render: ShaderCache::get
+    12 %        4  renderer  bevy_render: prepare_assets > … > wgpu: WebQueue::write_texture
+```
+
+It needs a build that names its functions: the CI build of a pull request that changes the engine, or
+`make web-dev` in `apps/bevy-explorer`. `main`'s build is optimized without the names, and a pull
+request that leaves the engine alone takes `main`'s.
+
+Each moment of a slow frame goes to what the frame was waiting for then, so its shares add up to all
+of it. The engine's thread and the renderer's work side by side, and the busier one set the frame's
+length. While that one waited, the time goes to whoever worked for it.
+
+| Where | What it means |
+| --- | --- |
+| `engine`, `renderer` | A Bevy system on one of the two threads that make a frame, then the functions inside it that hold most of its time |
+| `task pool`, `scene` | It worked while the engine or the renderer waited for a task or a scene, or only handed out work. It can be another task than the one waited for. A scene's code is not named further than its running function |
+| `page`, `GPU process` | None of those worked, but the page's own thread did, or Chrome's GPU process. `the GPU itself` is that process waiting for the GPU |
+| `-` | Nothing that the trace knows was working |
+
+| What | What it means |
+| --- | --- |
+| `(waiting)` | It waited there, and no thread that could work for it did |
+| `Bevy's own machinery` | Only the scheduler, or another part of Bevy that runs the systems, was at work |
+| `WebAssembly compilation` | Chrome compiled the engine on that thread, or held it while another thread did |
+| `inside the browser` | Chrome's own code, or a wait in it. The profiler can't tell which |
+
+Read the shares, not the times: the profiler slows the client down, so `report` refuses these runs. A
+large share says where to look, not how much a fix would win. An optimized build moves small functions
+into their callers and a build from a pull request is not optimized, so small shares differ from what
+players get.
+
+`explain.json` in the results folder holds the full names, every cause and the ten slowest frames of
+each phase. `--keep-trace` also keeps Chrome's trace, which opens in the Performance panel of its
+developer tools. It holds every address the page asked for and can hold credentials, so never share it.
+A trace has room for about two minutes, from the lobby on, and Chrome then needs over a minute to
+convert it. A longer run is explained up to there and says what was `NOT RECORDED`. A tour that fits:
+
+```sh
+pnpm run perf explain tour --app <build folder> --param visits=1 --hold 10
+```
 
 ## When it fails
 

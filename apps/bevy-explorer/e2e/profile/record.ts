@@ -11,8 +11,9 @@ export const RECORD_SCHEMA = 1
 
 export interface RunRecord {
   schema: typeof RECORD_SCHEMA
-  /** A `check` measures nothing and does not hold. */
-  kind: 'check' | 'measure'
+  /** A `check` measures nothing and does not hold. An `explain` slows the client down, so its times
+   *  are no measure of it. */
+  kind: 'check' | 'measure' | 'explain'
   scenario: string
   params: Record<string, string>
   startedAt: string
@@ -112,6 +113,7 @@ export async function readRecord(folder: string): Promise<RunRecord> {
     throw new Error(`${folder} holds no results of a run: ${message(error)}`)
   }
   if (record.schema !== RECORD_SCHEMA) throw new Error(`${folder} was written by another version of this tool (schema ${record.schema ?? 'none'}, not ${RECORD_SCHEMA})`)
+  if (record.kind === 'explain') throw new Error(`${folder} explains slow frames, and recording them slowed the client down: use perf run`)
   if (record.kind !== 'measure') throw new Error(`${folder} is a check, which measures nothing: use perf run`)
   return record as RunRecord
 }

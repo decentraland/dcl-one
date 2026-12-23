@@ -24,7 +24,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -256,6 +256,8 @@ async function within(promise, ms, message) {
 class Pipe {
   #next = 1;
   #pending = new Map();
+  // who waits for an event of the browser itself, by its method
+  #awaited = new Map();
   #failure = null;
 
   constructor(output, input, onEvent) {
@@ -288,8 +290,17 @@ class Pipe {
       if (message.error) call.reject(new Error(`${call.method}: ${message.error.message}`));
       else call.resolve(message.result ?? {});
     } else if (message.method) {
+      const waiter = this.#awaited.get(message.method);
+      this.#awaited.delete(message.method);
+      waiter?.resolve(message.params);
       onEvent(message);
     }
+  }
+
+  /** The next event of that method. */
+  event(method) {
+    if (this.#failure) return Promise.reject(this.#failure);
+    return new Promise((resolve, reject) => this.#awaited.set(method, { resolve, reject }));
   }
 
   send(method, params = {}, sessionId) {
@@ -318,8 +329,10 @@ class Pipe {
   fail(error) {
     if (this.#failure) return;
     this.#failure = error;
-    for (const call of this.#pending.values()) call.reject(error);
-    this.#pending.clear();
+    for (const waiting of [this.#pending, this.#awaited]) {
+      for (const call of waiting.values()) call.reject(error);
+      waiting.clear();
+    }
   }
 }
 
@@ -350,6 +363,7 @@ class Driver {
   #queue = Promise.resolve();
   #closing = null;
   #onMessage;
+  #onTraceUsage = () => {};
   /** Chrome's own name and version, once launched, e.g. `Chrome/156.0.8078.48`. */
   product = '';
 
@@ -401,6 +415,49 @@ class Driver {
     const expression = '({ width: innerWidth, height: innerHeight, pixelRatio: devicePixelRatio })';
     const { result } = await this.#send('Runtime.evaluate', { expression, returnByValue: true }, this.#page);
     return { gpu: gpu.auxAttributes?.glRenderer || gpu.devices[0]?.deviceString || 'unknown', ...result.value };
+  }
+
+  /** Record a Chrome trace of every process. `mark` puts a named moment in it, on its own clock, and
+   *  `end` writes it to `file` as gzipped JSON and tells whether Chrome dropped a part of it. Its
+   *  start holds the page still for about a second. It ends by itself at `endsAt` of its room, of
+   *  which a busy page fills 2 % a second: a later mark is not in it. Chrome needs over a minute to convert 512 MiB, and four
+   *  times as long for twice as much. A trace holds addresses and may hold credentials. */
+  async trace(categories, { roomMiB = 512, endsAt = 0.9 } = {}) {
+    const traceConfig = { includedCategories: categories, excludedCategories: ['*'], recordMode: 'recordUntilFull', traceBufferSizeInKb: roomMiB * 1024 };
+    let ended;
+    const stop = () =>
+      (ended ??= (async () => {
+        const complete = this.#pipe.event('Tracing.tracingComplete');
+        // Chrome gone fails both, and only one is waited for first
+        complete.catch(() => {});
+        await this.#pipe.send('Tracing.end');
+        return complete;
+      })());
+    // a full buffer drops the marks first: their thread hands them over late
+    this.#onTraceUsage = (share) => {
+      if (share > endsAt) stop().catch(() => {});
+    };
+    await this.#pipe.send('Tracing.start', { traceConfig, bufferUsageReportingInterval: 500, transferMode: 'ReturnAsStream', streamCompression: 'gzip' });
+    return {
+      mark: async (name) => {
+        if (!ended) await this.#pipe.send('Tracing.recordClockSyncMarker', { syncId: name });
+      },
+      end: async (file) => {
+        const { stream, dataLossOccurred } = await stop();
+        const output = await open(file, 'w', 0o600);
+        try {
+          for (let eof = false; !eof; ) {
+            const part = await this.#pipe.send('IO.read', { handle: stream, size: 8 * 1024 * 1024 });
+            await output.write(Buffer.from(part.data, part.base64Encoded ? 'base64' : 'utf8'));
+            eof = part.eof;
+          }
+        } finally {
+          await output.close();
+          await this.#pipe.send('IO.close', { handle: stream }).catch(() => {});
+        }
+        return { lost: dataLossOccurred };
+      }
+    };
   }
 
   #goneMessage({ error, code, signal } = {}) {
@@ -455,6 +512,9 @@ class Driver {
 
   #onEvent({ method, params, sessionId }) {
     switch (method) {
+      case 'Tracing.bufferUsage':
+        this.#onTraceUsage(params.percentFull);
+        break;
       case 'Target.attachedToTarget':
         // only the frames' sessions report what they attach; the page's own attach is explicit
         if (sessionId) this.#attached(sessionId, params);
