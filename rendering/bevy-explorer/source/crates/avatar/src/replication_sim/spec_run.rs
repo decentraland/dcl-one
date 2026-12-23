@@ -837,7 +837,8 @@ mod tests {
     /// sides start to 1 s before either ends, `n` points of the grid, the source's and the
     /// observer's velocities on it, and the lag `k`, in grid points, the one shift of the source's
     /// path that lies closest on average to the observer's drawing while the source moves; `off`,
-    /// how far the drawing is from the path so shifted at each of those points, metres.
+    /// how far the drawing is from the path so shifted at each of those points past the spec's
+    /// [`link_cases::Settle`], metres.
     struct Window {
         k: usize,
         n: usize,
@@ -857,19 +858,56 @@ mod tests {
             .iter()
             .map(|v| v.is_some_and(|[x, z]| x.hypot(z) >= 0.5))
             .collect();
-        let mut best: Option<(usize, f64, Vec<f64>)> = None;
-        for k in 0..54 {
-            let d: Vec<f64> = (k..n)
+        let off = |k: usize, from: usize| -> Vec<f64> {
+            (k.max(from)..n)
                 .filter(|i| moving[i - k])
                 .map(|i| (pb[i][0] - pa[i - k][0]).hypot(pb[i][1] - pa[i - k][1]))
-                .collect();
+                .collect()
+        };
+        let mut best: Option<(usize, f64)> = None;
+        for k in 0..54 {
+            let d = off(k, 0);
             let mean = d.iter().sum::<f64>() / d.len() as f64;
-            if d.len() >= 30 && best.as_ref().is_none_or(|(_, b, _)| mean < *b) {
-                best = Some((k, mean, d));
+            if d.len() >= 30 && best.is_none_or(|(_, b)| mean < b) {
+                best = Some((k, mean));
             }
         }
-        let (k, _, off) = best.expect("the source moves");
+        let (k, _) = best.expect("the source moves");
+        let settle = &link_cases::spec()._settle;
+        let settled = if (t1 - t0) * 1000.0 >= settle._window_ms {
+            (settle._ms / 1000.0 / GRID).round() as usize
+        } else {
+            0
+        };
+        let off = off(k, settled);
         Window { k, n, off, va, vb }
+    }
+
+    /// The position error of a run leaves out what the references' leaves out: an observer drawn
+    /// 0.3 m off the player's path until the spec's settle time of the window has passed, and on
+    /// it from there, is off by nothing over `s62`, and by the 0.3 m over a script whose window is
+    /// too short to leave its start out.
+    #[test]
+    fn the_position_error_leaves_out_the_start_the_references_leave_out() {
+        let clean = link_cases::find("clean").unwrap();
+        let settle = &link_cases::spec()._settle;
+        let largest = |script: &str| {
+            let (scenario, net) = scenario(clean, Some(script), local()).unwrap();
+            let mut receiver = CurrentReceiver::of(SOURCE_WALLET, &scenario);
+            let mut recording = run(&scenario, &net, Frames::at(60.0), 1, &mut receiver);
+            recording.observer = recording.source.clone();
+            let settled = recording.source[0].t + 1.0 + settle._ms / 1000.0;
+            for sample in recording.observer.iter_mut().filter(|s| s.t < settled) {
+                sample.pos += Vec3::new(0.3, 0.0, 0.3) / 2f32.sqrt();
+            }
+            analyzer_window(&recording)
+                .off
+                .into_iter()
+                .fold(0.0, f64::max)
+        };
+        let (long, short) = (largest("s62"), largest("reverse"));
+        assert!(long < 0.01, "s62: {long:.3} m off");
+        assert!((short - 0.3).abs() < 0.01, "reverse: {short:.3} m off");
     }
 
     /// The velocity jumps of a run as the analyzers count them from a recording of the rig

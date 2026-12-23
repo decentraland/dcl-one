@@ -15,6 +15,7 @@
   },
   "after_hold_ms": 9000,
   "tap_ms": 80,
+  "settle": { "ms": 8000, "window_ms": 30000 },
   "scripts": {
     "s62": [
       { "mark": "stand", "ms": 3000 },

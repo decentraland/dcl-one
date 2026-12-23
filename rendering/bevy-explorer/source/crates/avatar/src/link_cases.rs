@@ -43,9 +43,23 @@ pub(crate) struct Spec {
     /// How long the live drivers hold a key a step taps, milliseconds.
     #[serde(rename = "tap_ms")]
     pub _tap_ms: f64,
+    #[serde(rename = "settle")]
+    pub _settle: Settle,
     /// Movement scripts by name, as the keys the sender presses.
     pub scripts: BTreeMap<String, Vec<Step>>,
     pub cases: Vec<Case>,
+}
+
+/// The start of a window that the analyzers' position leaves out: `ms` of a window of `window_ms` or
+/// longer, as the observer's delay still settles from the case before. A shorter window, a pause's,
+/// keeps all its motion. The references are measured with it, and so are the runs held to them.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Settle {
+    #[serde(rename = "ms")]
+    pub _ms: f64,
+    #[serde(rename = "window_ms")]
+    pub _window_ms: f64,
 }
 
 /// Where the sessions of a reference ran, and the network between their clients and the server that
