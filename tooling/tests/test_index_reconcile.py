@@ -93,13 +93,14 @@ class Reconcile(unittest.TestCase):
                     rows=[row()] if rows is None else rows)
         self.calls = []
 
-        def post(url, request):
+        def post(request):
             self.calls.append((request["method"], request["params"]))
             reply = response(request, [log()] if logs is None else logs, index.chain)
             return modify(reply) if modify else reply
 
         with (patch.dict(os.environ, ENV if env is None else env, clear=True),
-              patch.object(check, "post", side_effect=post),
+              patch.object(check.Provider, "post", side_effect=post),
+              patch.object(check.time, "sleep"),
               patch.object(subprocess, "run", side_effect=db_error) as db):
             db.return_value.stdout = json.dumps(data).encode()
             result = check.run(index, blocks, None)
@@ -138,6 +139,66 @@ class Reconcile(unittest.TestCase):
             self.assertNotIn(hidden, json.dumps(result))
         result = self.sample(rows=[], logs=[log(logIndex=hex(i)) for i in range(30)])
         self.assertEqual((result["missing"], len(result["examples"])), (30, 10))
+
+    def test_a_difference_is_reported_only_when_the_provider_repeats_it(self):
+        def late(reply):
+            # The first log read misses the newest event, as a lagging backend's does.
+            return reply | dict(result=[]) if reply["id"] == 4 else reply
+        report = self.sample(modify=late)
+        self.assertEqual((report["reason"], report["rpc_requests"]), ("unstable_logs", 6))
+        report = self.sample(logs=[])
+        self.assertEqual((report["outcome"], report["extra"], report["rpc_requests"]), ("different", 1, 6))
+        report = self.sample(rows=[])
+        self.assertEqual((report["outcome"], report["missing"], report["rpc_requests"]), ("different", 1, 7))
+        self.assertEqual([m for m, _ in self.calls].count("eth_getLogs"), 2)
+
+    def test_one_connection_serves_the_run_and_a_closed_one_is_replaced(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Thread
+        opened, hang_up = [], set()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                super().setup()
+                opened.append(self)
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if request["id"] in hang_up:
+                    hang_up.remove(request["id"])
+                    self.close_connection = True
+                    return
+                body = json.dumps(dict(id=request["id"])).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        server.daemon_threads = True
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        provider = check.Provider(check.urlsplit(f"http://127.0.0.1:{server.server_port}/key?a=b"))
+        self.addCleanup(provider.close)
+        for i in range(5):
+            self.assertEqual(provider.post(dict(id=i)), dict(id=i))
+        self.assertEqual(len(opened), 1)
+        hang_up.add(6)
+        self.assertEqual(provider.post(dict(id=6)), dict(id=6))
+        self.assertEqual(len(opened), 2)
+        # A connection that never answered is not worth a second try.
+        provider.close()
+        hang_up.add(7)
+        with self.assertRaises(ConnectionError):
+            provider.post(dict(id=7))
+        self.assertEqual(len(opened), 3)
 
     def test_every_persisted_field_matters(self):
         for change in (dict(transaction_hash=HASH), dict(sender=RECIPIENT),
@@ -187,7 +248,7 @@ class Reconcile(unittest.TestCase):
             (4, dict(error="private"), "rpc_response"),
             (4, dict(id=3), "rpc_response"),
             (4, dict(result=None), "rpc_response"),
-            (6, dict(result=dict(number="0xa", hash=PRIOR, timestamp="0x5a")), "branch_mismatch"),
+            (7, dict(result=dict(number="0xa", hash=PRIOR, timestamp="0x5a")), "branch_mismatch"),
         ]:
             with self.subTest(request_id=request_id, why=why):
                 result = self.sample(rows=[], modify=lambda r: r | replacement if r["id"] == request_id else r)
@@ -269,9 +330,8 @@ class Reconcile(unittest.TestCase):
                 response = conn.return_value.getresponse.return_value.__enter__.return_value
                 response.status, response.length, response.read.return_value = status, length, body
                 with self.assertRaises(check.Stop) as raised:
-                    check.post(check.urlsplit(ENV["INDEX_RECONCILE_RPC_URL"]), {})
+                    check.Provider(check.urlsplit(ENV["INDEX_RECONCILE_RPC_URL"])).post({})
                 self.assertEqual(raised.exception.reason, reason)
-                conn.return_value.close.assert_called_once()
                 if status == 200:
                     response.read.assert_called_once_with(check.MAX_BYTES + 1)
 

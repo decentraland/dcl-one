@@ -55,7 +55,9 @@ moves ahead. When a sample starts past the preceding complete sample's end
 plus one, replay the gap in slices within the maximum sample. Sampling can miss
 omissions outside the checked ranges. A provider returning a plausible but
 incomplete result can also hide a shared omission or make a stored row look
-extra. Agreement alone cannot establish consensus finality or prove history
+extra. The tool reads a differing sample's logs again three seconds later on a new
+connection and reports `unstable_logs` when the two answers disagree. A provider
+that repeats the same omission still reads as `extra`. Agreement alone cannot establish consensus finality or prove history
 complete.
 
 ## Interpret a report
@@ -65,7 +67,7 @@ complete.
 | 0 | `equal` | The complete sample agrees. Inspect `provider_events` and `indexed_events` to distinguish a sample with no events. |
 | 1 | `different` | Investigate the listed block and log positions against another provider before acting. `missing` counts events absent from the index, `extra` counts events only in the index and `mismatch` counts changed values at matching positions. |
 | 2 | Usage error | Fix the command arguments. No report is produced. |
-| 3 | `incomplete` | Coverage is unknown. Check `reason`, [publication health](indexer-release-checks.md#diagnosing-a-stalled-publication) and provider access. Retry the same range, reducing its width on a size limit or a provider timeout. `unrepaired_transfers` ends once the LAND index has reread its older transfers. |
+| 3 | `incomplete` | Coverage is unknown. Check `reason`, [publication health](indexer-release-checks.md#diagnosing-a-stalled-publication) and provider access. Retry the same range, reducing its width on a size limit or a provider timeout. `unrepaired_transfers` ends once the LAND index has reread its older transfers. `unstable_logs` means the provider gave two different answers for the sample. |
 | 4 | `refused` | Check configuration, provider separation, both chain IDs and, for `land`, that the index follows the mainnet registries. |
 
 Only a complete comparison reports `checked_blocks` equal to
@@ -111,8 +113,10 @@ Estate names and descriptions, nor the rights folded from the events.
 
 ## Limits
 
-Each run uses one database connection and at most 69 sequential RPC attempts,
-including up to 64 headers for distinct blocks with logs. It accepts at most
+Each run uses one database connection and at most 70 sequential RPC calls,
+including up to 64 headers for distinct blocks with logs and one repeated log
+request when the sample differs. The calls share one provider connection. A call
+on a connection the provider has closed is sent once more on a new one. It accepts at most
 1,024 events per side and 2 MiB per RPC response. A run has a 45-second
 deadline, a 12-second limit for `psql`, a five-second SQL statement timeout, a
 one-second lock timeout and a 15-second socket timeout. Exceeding a limit

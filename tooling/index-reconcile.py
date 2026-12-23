@@ -9,6 +9,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 from typing import Callable, NamedTuple
 from urllib.parse import urlsplit
 
@@ -41,6 +42,7 @@ LAND_EVENTS = {
 MAX_HEADERS = 64
 MAX_ROWS = 1024
 MAX_BYTES = 2 * 1024 * 1024
+REREAD_SECONDS = 3
 LOCAL = {"localhost", "127.0.0.1", "::1"}
 EXIT = {"equal": 0, "different": 1, "incomplete": 3, "refused": 4}
 
@@ -214,22 +216,38 @@ def unique_fields(pairs):
     return fields
 
 
-def post(url, payload):
-    transport = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-    conn = transport(url.hostname, url.port, timeout=15)
-    try:
-        path = url.path or "/"
-        conn.request("POST", path + ("?" + url.query if url.query else ""),
-                     json.dumps(payload), {"Content-Type": "application/json"})
-        with conn.getresponse() as response:
+class Provider:
+    """One connection for the run. A provider may close it between requests."""
+
+    def __init__(self, url):
+        transport = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        self.conn = transport(url.hostname, url.port, timeout=15)
+        self.path = (url.path or "/") + ("?" + url.query if url.query else "")
+        self.reused = False
+
+    def close(self):
+        self.conn.close()
+        self.reused = False
+
+    def post(self, payload):
+        try:
+            return self.exchange(payload)
+        except ConnectionError:
+            if not self.reused:
+                raise
+            self.close()
+            return self.exchange(payload)
+
+    def exchange(self, payload):
+        self.conn.request("POST", self.path, json.dumps(payload), {"Content-Type": "application/json"})
+        with self.conn.getresponse() as response:
             require(response.status == 200, "rpc_http")
             length = response.length
             body = response.read(MAX_BYTES + 1)
-            require(len(body) <= MAX_BYTES, "rpc_body_limit")
-            require(length is None or len(body) == length, "truncated_body")
-            return json.loads(body, object_pairs_hook=unique_fields)
-    finally:
-        conn.close()
+        require(len(body) <= MAX_BYTES, "rpc_body_limit")
+        require(length is None or len(body) == length, "truncated_body")
+        self.reused = True
+        return json.loads(body, object_pairs_hook=unique_fields)
 
 
 def quantity(s, maximum=2**63 - 1):
@@ -253,11 +271,11 @@ def wallet(topic):
     return "0x" + data[26:]
 
 
-def fetch(index, url, cursor, report):
+def fetch(index, provider, cursor, stored, report):
     def rpc(method, *params):
         report["rpc_requests"] += 1
         i = report["rpc_requests"]
-        reply = post(url, dict(jsonrpc="2.0", id=i, method=method, params=list(params)))
+        reply = provider.post(dict(jsonrpc="2.0", id=i, method=method, params=list(params)))
         require(isinstance(reply, dict) and reply.get("jsonrpc") == "2.0"
                 and type(reply.get("id")) is int and reply["id"] == i
                 and "error" not in reply and reply.get("result") is not None, "rpc_response")
@@ -279,28 +297,39 @@ def fetch(index, url, cursor, report):
             and (tip < final[0] or header(hex(tip)) == anchor), "branch_mismatch")
 
     lo, hi = report["from_block"], report["to_block"]
-    logs = rpc("eth_getLogs", dict(fromBlock=hex(lo), toBlock=hex(hi),
-                                  address=list(index.addresses), topics=[list(index.topics)]))
-    require(isinstance(logs, list), "invalid_logs")
-    require(len(logs) <= MAX_ROWS, "rpc_row_limit")
     headers = {tip: anchor}
-    rows = {}
-    for log in logs:
-        block = quantity(log["blockNumber"])
-        key = block, quantity(log["logIndex"], 2**31 - 1)
-        require(lo <= block <= hi and log.get("removed") is False, "unexpected_log")
-        require(key not in rows, "duplicate_rpc_position")
-        topics = log["topics"]
-        require(log["address"].lower() in index.addresses and isinstance(topics, list)
-                and topics and word(topics[0]) in index.topics, "unexpected_filter")
-        if block not in headers:
-            require(len(headers) <= MAX_HEADERS, "rpc_header_limit")
-            headers[block] = header(hex(block))
-        _, block_hash, timestamp = headers[block]
-        require(word(log["blockHash"]) == block_hash, "log_hash")
-        if "blockTimestamp" in log:
-            require(quantity(log["blockTimestamp"]) == timestamp, "log_time")
-        rows[key] = index.event(log, topics, timestamp)
+
+    def events():
+        logs = rpc("eth_getLogs", dict(fromBlock=hex(lo), toBlock=hex(hi),
+                                      address=list(index.addresses), topics=[list(index.topics)]))
+        require(isinstance(logs, list), "invalid_logs")
+        require(len(logs) <= MAX_ROWS, "rpc_row_limit")
+        rows = {}
+        for log in logs:
+            block = quantity(log["blockNumber"])
+            key = block, quantity(log["logIndex"], 2**31 - 1)
+            require(lo <= block <= hi and log.get("removed") is False, "unexpected_log")
+            require(key not in rows, "duplicate_rpc_position")
+            topics = log["topics"]
+            require(log["address"].lower() in index.addresses and isinstance(topics, list)
+                    and topics and word(topics[0]) in index.topics, "unexpected_filter")
+            if block not in headers:
+                require(len(headers) <= MAX_HEADERS, "rpc_header_limit")
+                headers[block] = header(hex(block))
+            _, block_hash, timestamp = headers[block]
+            require(word(log["blockHash"]) == block_hash, "log_hash")
+            if "blockTimestamp" in log:
+                require(quantity(log["blockTimestamp"]) == timestamp, "log_time")
+            rows[key] = index.event(log, topics, timestamp)
+        return rows
+
+    rows = events()
+    if rows != stored:
+        # A backend behind the one that served the headers omits the newest
+        # logs without an error. Report only a difference it repeats.
+        provider.close()
+        time.sleep(REREAD_SECONDS)
+        require(events() == rows, "unstable_logs")
     require(header(hex(tip)) == anchor, "branch_mismatch")
     return rows
 
@@ -324,14 +353,15 @@ def run(index, blocks, end):
     report = dict(indexer=index.indexer, network=index.network, chain_id=index.chain,
                   requested_blocks=blocks, checked_blocks=0, rpc_requests=0)
     stage = "configuration"
+    provider = None
     try:
-        url = reference(index)
+        provider = Provider(reference(index))
         stage = "database"
         cursor, stored = snapshot(index, blocks, end)
         report.update(indexed_through=cursor["last_block"], indexed_events=len(stored),
                       from_block=cursor["hi"] - blocks + 1, to_block=cursor["hi"])
         stage = "reference"
-        compare(stored, fetch(index, url, cursor, report), report)
+        compare(stored, fetch(index, provider, cursor, stored, report), report)
     except Stop as exc:
         report.update(outcome=exc.outcome, reason=exc.reason)
     except (OSError, subprocess.SubprocessError, http.client.HTTPException,
@@ -339,6 +369,9 @@ def run(index, blocks, end):
         # Driver exceptions and provider errors can include credentials or payloads.
         report.update(outcome="refused" if stage == "configuration" else "incomplete",
                       reason=stage + "_error")
+    finally:
+        if provider:
+            provider.close()
     return report
 
 
