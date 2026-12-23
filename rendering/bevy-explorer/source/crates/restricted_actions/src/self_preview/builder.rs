@@ -410,9 +410,7 @@ fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts, r
         }
         match drafts.register(item, &entry.base_url) {
             Ok(()) => {
-                if reread || !before.contains(&key) {
-                    drafts.tell(key.0, &key.1);
-                }
+                drafts.tell(key.0, &key.1);
                 entry.fingerprints.insert(key.1.clone(), print);
                 entry.registered.push(key);
             }

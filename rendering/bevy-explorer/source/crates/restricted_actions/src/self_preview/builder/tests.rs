@@ -337,6 +337,13 @@ fn an_unchanged_item_is_not_registered_again() {
     registered.items[0].metadata = r#"{"name":"Cap"}"#.to_owned();
     apply_items(&mut registered, API, &mut drafts, false);
     assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 1);
+    // told at the first registration and at the edit, not for the unchanged list
+    assert_eq!(
+        world
+            .resource::<Events<CollectibleReplaced<Wearable>>>()
+            .len(),
+        2
+    );
 }
 
 #[test]

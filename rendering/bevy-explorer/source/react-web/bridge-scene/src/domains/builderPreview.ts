@@ -147,7 +147,10 @@ const thumbnails = new Map<string, string | null>()
 const fetchingThumbnails = new Map<string, Promise<void>>()
 const primed = new Set<string>()
 
-identity.onChange(() => {
+// whether the session named builder collections, known before the first player signs in
+let asked = false
+
+function reset(): void {
   generation += 1
   dropDefs('wearables', [...primed])
   dropDefs('emotes', [...primed])
@@ -157,11 +160,18 @@ identity.onChange(() => {
   loading = null
   thumbnails.clear()
   fetchingThumbnails.clear()
+}
+
+identity.onChange(() => {
+  reset()
   changed?.()
 })
 
-// the page's hello comes before sign-in on the web; the listing needs the player's signature
+// The page's hello comes before sign-in on the web, and the engine drops every draft at sign-out,
+// so each sign-in loads them again, the same account's too.
 identity.onPlayer(() => {
+  if (!asked) return
+  reset()
   changed?.()
   for (const listener of draftsChangedListeners) listener()
 })
@@ -209,7 +219,9 @@ async function loadOne(builder: string, id: string, started: number): Promise<Lo
 /** Loads the session's builder collections once per account, one after another in launch order;
  *  nothing while no player is signed in. */
 export async function loadBuilderCollections(ids: string[]): Promise<void> {
-  if (ids.length === 0 || getPlayer()?.userId == null) return
+  if (ids.length === 0) return
+  asked = true
+  if (getPlayer()?.userId == null) return
   loading ??= (async () => {
     const started = generation
     // a builder the engine sends no grant to gets no signed listing either: it could replay it

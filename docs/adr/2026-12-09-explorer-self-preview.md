@@ -51,9 +51,9 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   takes `Issued` from that answer's `Date` header (the local clock when the header is hidden),
   10 seconds back, signs a 600-second grant with the session's ephemeral key and reads the files
   under `/v1/storage/preview/<grant>/contents/`. No grant leaves the engine: the bridge, the
-  page and scenes never see one, and draft thumbnails reach the HUD as 256-pixel PNG data URLs
-  (`getPreviewThumbnail`). A wallet whose delegation is not one ephemeral key fails the
-  collection as `wallet-unsupported`.
+  page and scenes never see one, and draft thumbnails reach the HUD as data URLs of at most
+  256 pixels, a small PNG or JPEG as it is and any other as PNG (`getPreviewThumbnail`). A wallet
+  whose delegation is not one ephemeral key fails the collection as `wallet-unsupported`.
 - **Draft files stay out of every cache.** Files under the builder's `/v1/storage/` are a private
   prefix: never written to the disk or web cache, never compressed or repaired into it, never
   joined to another read's download, never remembered as failed, and never played as a video or an

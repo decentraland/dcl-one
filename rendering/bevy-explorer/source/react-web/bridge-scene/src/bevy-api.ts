@@ -174,7 +174,7 @@ export type BevyApiInterface = {
   /** Registers a builder collection's complete item list; repeating it replaces them. Answers
    *  whether the engine can read the files, and rejects with its refusal. Older engines lack it. */
   setPreviewCollection?: (collection: PreviewCollection) => Promise<PreviewCollectionResult>
-  /** A registered draft's thumbnail as a PNG data URL; null (or undefined) for a placeholder. */
+  /** A registered draft's thumbnail as a PNG or JPEG data URL; null (or undefined) for a placeholder. */
   getPreviewThumbnail?: (itemId: string) => Promise<string | null | undefined>
   /** A registered collection whose files the engine can no longer read. */
   getSelfPreviewEventStream?: () => Promise<AsyncIterable<SelfPreviewEvent>>

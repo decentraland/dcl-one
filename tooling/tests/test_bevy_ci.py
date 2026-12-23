@@ -918,6 +918,13 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes') if selected[lane]},
                          {'test', 'clippy', 'web'})
 
+    def test_preview_grant_vectors_select_the_test_suite_and_clippy(self):
+        before = self.git('rev-parse', 'HEAD')
+        self.write(ci.PREVIEW_GRANT_VECTORS, '[]')
+        selected = ci.select(before, self.commit())
+        self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes') if selected[lane]},
+                         {'test', 'clippy'})
+
     def test_cargo_lock_selects_native_matrix_only_when_the_locked_packages_change(self):
         def lock(*packages, dependencies=()):
             entries = ''.join(f'[[package]]\nname = "{name}"\nversion = "{version}"\n' for name, version in packages)

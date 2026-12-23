@@ -14042,7 +14042,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "b872c89c0d9d243f9cae82f41f128656ea2cc742c83bcced2d1314ef3493aea0"
+      "sha256": "4f81baa63fd00e75842264b0de45d0c8c7a57c249c0f361845af9ef8f0f53eb2"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -14078,7 +14078,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/builderPreview.ts",
-      "sha256": "9d1b7c95e0998135625174c38c83aa552659567169b86d66f0f863aed86b4a7a"
+      "sha256": "1ed45862f3edcc3be364bf7f4c8fd9a87a093c19add83488573a5998ab9630b3"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/catalog.ts",
@@ -14430,7 +14430,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeBuilderPreview.test.ts",
-      "sha256": "1fe7015a94264030a55ba26198ae6b6d42cff200497cb269149471dd05ceb30a"
+      "sha256": "a7144cb54b6ebf65e3aebc44a993b1a1652dabf076ebb1dea6f9002117d1f527"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
@@ -14478,7 +14478,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeIdentity.test.ts",
-      "sha256": "a2904c39025d80420ca6d0623b5d0ad80a9983b054b4665bf7755e4462812664"
+      "sha256": "e8387b2ae2efbaba35f2a7b2279b6be4dfe025fe1334dc1b484d954b35c1b72f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeItemPurchase.test.ts",
@@ -17620,7 +17620,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "a0b3e393c41f6ca4894db60183eaa8814720b33db65304cc5028f3b3db88b6cb"
+      "sha256": "a2856d69d7bce7aecb2495f021ba16107a5a34221c8eca73c4b30cadf945dac0"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -19308,7 +19308,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
-      "sha256": "aebc9a5496dce854bb48ca27214fd2b16123ac41f8d8f6ab6f19fa681dc10e28"
+      "sha256": "a42f54046e3b727f8a89fbb4cd2590e62149689b4d4017dd882feaf0854a9eb0"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackColors.test.tsx",
@@ -19536,7 +19536,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emotes.clicks.test.tsx",
-      "sha256": "d6454633dc6941f3678abbef7bc8b4feed5ced388cb2d8948f26e6eab5d58364"
+      "sha256": "51d64ad0962f89ccec20fb5c230a26398d1d68a830c7922a4d5d0745d63fd384"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emotes.test.tsx",

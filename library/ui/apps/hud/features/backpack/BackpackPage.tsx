@@ -903,7 +903,7 @@ export function BackpackPage({
                         <EmoteSlot
                           number={num}
                           name={e?.name}
-                          thumbnail={e ? <CatalystImg urn={e.urn} /> : undefined}
+                          thumbnail={e ? <CatalystImg src={e.thumbnail} urn={e.urn} /> : undefined}
                           rarity={e ? asRarity(e.rarity) : undefined}
                           tile={e ? rarityTile(e.rarity) : undefined}
                           deck={emotesDeck}
