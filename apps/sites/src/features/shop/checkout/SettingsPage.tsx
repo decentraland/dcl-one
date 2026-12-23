@@ -33,6 +33,7 @@ import {
 } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { provedNotSent } from "@shop/checkout/chain/metatx";
 import { friendlyError, isRejection, relayLimitText } from "@shop/checkout/lib/errors";
+import { readPages } from "@shop/api/pages";
 import { fetchSellerSales } from "@shop/market/sales";
 import { liveWhile, ReviewEndedError } from "@shop/model/review";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
@@ -337,12 +338,11 @@ function SettingsScreen() {
     // it must stay revocable (below, under the Marketplace's own group while it is off).
     enabled: !!account,
     queryFn: async () => {
-      const body = await services.client.market.nfts<{ data?: { nft?: { contractAddress?: string; chainId?: number } }[]; total?: number }>({
-        owner: account!,
-        first: HELD_COLLECTIBLES_TO_SCAN,
-      });
-      const rows = body?.data ?? [];
-      return { collections: rows.map(({ nft }) => ({ contract: nft?.contractAddress, chainId: nft?.chainId })), cut: (body?.total ?? 0) > rows.length };
+      const { rows, truncated } = await readPages(async (page) => {
+        const body = await services.client.market.nfts<{ data?: { nft?: { contractAddress?: string; chainId?: number } }[]; total?: number }>({ owner: account!, ...page });
+        return { data: body?.data ?? [], total: body?.total ?? 0 };
+      }, HELD_COLLECTIBLES_TO_SCAN);
+      return { collections: rows.map(({ nft }) => ({ contract: nft?.contractAddress, chainId: nft?.chainId })), cut: truncated };
     },
   });
   // A permission outlives the last item it let sell, so the collections the account sold from are read too.
@@ -408,7 +408,7 @@ function SettingsScreen() {
           {!selfCustody ? (
             <FlowBanner tone="info" title="Handled for you">
               Your account approves what each purchase needs as you buy, so there is nothing to set up here.
-              {selling.length > 0 ? " Selling lets the Marketplace transfer your items in a collection, and that stays on until you turn it off below." : null}
+              {selling.some((grant) => controlOf(grant) === "revoke") ? " Selling lets the Marketplace transfer your items in a collection, and that stays on until you turn it off below." : null}
             </FlowBanner>
           ) : null}
           <Group label="For buying" grants={[...buying, ...grantedManagers]} account={account} controlOf={controlOf} />

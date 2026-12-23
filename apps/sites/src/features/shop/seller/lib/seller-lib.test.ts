@@ -738,6 +738,20 @@ describe("creations and sale state", () => {
     expect(sanitizeCollectionName("dcl://neon_nights")).toBe("Neon Nights");
   });
 
+  it.each([
+    [{}, 730, false],
+    [{ cap: 250 }, 250, true],
+  ])("reads a seller's sales past the 100 rows the server gives at once (%o)", async (opts, read, truncated) => {
+    const rows = Array.from({ length: 730 }, (_, i) => ({ id: `s${i}`, itemId: "7", contractAddress: BOOK.collection, buyer: BOOK.buyer, chainId: 137, network: "MATIC", price: "1", seller: BOOK.creator, timestamp: NOW, tokenId: "1", txHash: "0x", type: "mint" }));
+    const shop = fakeShop([{ method: "GET", path: /^\/v1\/sales$/, reply: ({ url }) => {
+      const skip = Number(url.searchParams.get("skip") ?? 0);
+      return { body: { data: rows.slice(skip, skip + Math.min(100, Number(url.searchParams.get("first")))), total: rows.length } };
+    } }]);
+    const out = await fetchSellerSales({ seller: BOOK.creator }, opts, shop.client);
+    expect(out).toMatchObject({ total: 730, truncated });
+    expect(out.rows.map((row) => row.id)).toEqual(rows.slice(0, read).map((row) => row.id));
+  });
+
   it("caps a seller's sales read and says it was cut short", async () => {
     const rows = Array.from({ length: 3 }, (_, i) => ({ id: `s${i}`, itemId: "7", contractAddress: BOOK.collection, buyer: BOOK.buyer, chainId: 137, network: "MATIC", price: "1", seller: BOOK.creator, timestamp: NOW, tokenId: "1", txHash: "0x", type: "mint" }));
     const shop = fakeShop([{ method: "GET", path: /^\/v1\/sales$/, reply: ({ url }) => ({ body: { data: rows.slice(0, Number(url.searchParams.get("first"))), total: 10 } }) }]);

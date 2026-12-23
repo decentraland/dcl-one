@@ -204,6 +204,35 @@ describe("the settings page of an email account", () => {
     expect(demo.shop.log.filter((r) => r.name === "sales").map((r) => [r.query.get("seller"), r.query.get("type")]).sort()).toEqual([[ACCOUNT, "bid"], [ACCOUNT, "order"]]);
   });
 
+  it.each([
+    ["the items it holds", "nfts"],
+    ["its sales", "sales"],
+  ] as const)("finds a permission past the first 100 rows of %s, which is all the server gives at once", async (_rows, route) => {
+    const other = { nfts: { nft: { contractAddress: HELD, chainId: 137 } }, sales: sale(HELD, "order") }[route];
+    const last = { nfts: { nft: { contractAddress: SOLD, chainId: 137 } }, sales: sale(SOLD, "order") }[route];
+    const all = [...Array.from({ length: 650 }, () => other), last];
+    const paged = ({ query }: { query: URLSearchParams }) => {
+      const skip = Number(query.get("skip") ?? 0);
+      return { data: all.slice(skip, skip + Math.min(100, Number(query.get("first")))), total: all.length };
+    };
+    const demo = settings({ granted: [SOLD], handlers: { nfts: () => ({ data: [], total: 0 }), [route]: paged } });
+    await press(SOLD);
+    await gone();
+    expect(revoked(demo.relay.posts)).toEqual([expect.objectContaining({ contract: SOLD, approved: false })]);
+    expect(screen.queryByText(/may be missing here/)).toBeNull();
+  });
+
+  it("doesn't say to turn a permission off below when the only one is on Ethereum, which it can't", async () => {
+    marketplaceOn();
+    settings({
+      granted: [],
+      handlers: { nfts: () => ({ data: [{ nft: { contractAddress: SOLD, chainId: 1 } }], total: 1 }) },
+      onChain: (chain) => chain.approvals.set(approvalKey(SOLD, latestOffChainMarketplace(CHAIN.ETHEREUM).address.toLowerCase(), 1), true),
+    });
+    expect(await sellingSwitch(SOLD)).toBeDisabled();
+    expect(screen.queryByText(/turn it off below/)).toBeNull();
+  });
+
   it("lists a collection it holds and sold from once, for each marketplace that has its permission", async () => {
     const older = deployedOffChainMarketplaces(CHAIN.POLYGON).find((m) => m.address.toLowerCase() !== MARKET)!.address.toLowerCase();
     settings({ handlers: { sales: ({ query }) => ({ data: [sale(HELD, query.get("type")!)], total: 1 }) }, onChain: (chain) => chain.approvals.set(approvalKey(HELD, older), true) });
