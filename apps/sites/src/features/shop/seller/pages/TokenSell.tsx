@@ -50,10 +50,10 @@ import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
 import { BlockedBody, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
-import { emailTradingStopped, useEmailTrading } from "../../market/emailTrading";
+import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
-import { MetaTransactionError } from "../../market/lib/metaTx";
+import { MetaTransactionError, relayRejectsCall } from "../../market/lib/metaTx";
 import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade } from "../../market/lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
 import { dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
@@ -96,9 +96,9 @@ type Phase =
   /** The relay sent nothing of the cancellation: the wallet may send it and pay the fee. */
   | { kind: "pays" }
   /** A step before the listing is still confirming: nothing was listed. */
-  | { kind: "pending"; step: "cancel" | "approve"; txHash: string }
+  | { kind: "pending"; step: "cancel" | "approve"; txHash: string; stillOn?: boolean }
   /** The wallet, the relay, or the Shop the signed listing was sent to had it, and its answer was lost or says neither. */
-  | { kind: "unknown"; wait?: string; step: Step }
+  | { kind: "unknown"; wait?: string; step: Step; stillOn?: boolean }
   | { kind: "changed" }
   /** `headline`: what failed, when it isn't the listing (a price change whose listing is still on). */
   | { kind: "error"; message: ReactNode; retry?: boolean; recovery?: RecoveryOrder; headline?: string }
@@ -131,9 +131,10 @@ function listingRefused(error: unknown): boolean {
 /**
  * How listing it ended when `step` threw. `removed`: its earlier listing is already down. `relaysOnly`: an email account's,
  * which never sends a step itself, so a relay that sent nothing is a failure, not a fee to pay. `stillUp`: its price was
- * being changed and the listing on sale wasn't taken down, so it is still for sale at its price.
+ * being changed and the listing on sale wasn't taken down. `stillOn`: that listing's own date is ahead too, so it is still
+ * for sale at its price; past it, nothing is said of it.
  */
-function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenRecord, cancelledOrder?: CancelledOrder, relaysOnly = false, stillUp = false): Phase {
+function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenRecord, cancelledOrder?: CancelledOrder, relaysOnly = false, stillUp = false, stillOn = stillUp): Phase {
   if (error instanceof ListingChangedError) return { kind: "changed" };
   const orderRefusal = step === "publish" && isShopApiError(error) && (error.body as { ok?: unknown } | null)?.ok === false &&
     (legacyConflict(error) || (error.status === 503 && error.code === "order_lookup_unavailable"));
@@ -152,15 +153,17 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
       </>
     ),
   });
-  /** A price change that stopped with the listing still on: it is said once, at that price. */
-  const unchanged = (why: string, retry: boolean): Phase => ({
+  /** A price change that stopped before the listing came down. `on`: that one is still on, which is said once, at its price. */
+  const unchanged = (why: string, retry: boolean, on = stillOn): Phase => ({
     retry,
     kind: "error",
     headline: "We couldn't change its price.",
-    message: (
+    message: on ? (
       <>
         {why} <TokenNameText token={token} /> is still for sale at its current price.
       </>
+    ) : (
+      why
     ),
   });
   // The Estate isn't the one the page shows, or couldn't be read: nothing is signed for it.
@@ -179,21 +182,26 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
     return failed("The Shop couldn't check for on-chain listings. Try again in a minute.");
   }
   if (step === "publish") return listingRefused(error) ? failed("The Shop didn't accept the listing.") : { kind: "unknown", step };
-  if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step };
+  if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash, stillOn };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, stillOn };
   const throttle = relayThrottleText(error);
   // An email account's relay sent nothing of a step before the listing on sale came down: it is still on, at its price.
   if (throttle) return relaysOnly && stillUp ? unchanged(throttle, true) : failed(throttle);
   if (error instanceof MetaTransactionError) {
     if (step === "cancel" && !relaysOnly) return { kind: "pays" };
     const limit = relayLimitText(error);
+    // The relay's word that the cancellation would fail on chain: that listing may be sold or gone already.
+    if (relaysOnly && stillUp && step === "cancel" && relayRejectsCall(error)) return unchanged("Try again in a moment.", true, false);
     if (relaysOnly && stillUp) return unchanged(limit ?? (step === "cancel" ? "Taking the current listing down with no network fee isn't available right now." : "The step with no network fee isn't available right now."), true);
     return failed(limit ?? "The step with no network fee isn't available right now.");
   }
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);
-  if (isTxReverted(error)) return failed("The network rejected it.");
-  return failed(friendlyError(error, "Try again in a moment."));
+  // A cancellation the network rejects may be of a listing already sold or removed: that one isn't said to be on.
+  if (isTxReverted(error)) return relaysOnly && stillUp && step === "approve" ? unchanged("The network rejected the Marketplace's permission.", true) : failed("The network rejected it.");
+  if (!relaysOnly) return failed(friendlyError(error, "Try again in a moment."));
+  const why = inAppFailureText(error, "Try again in a moment.");
+  return stillUp ? unchanged(why, true) : failed(why);
 }
 
 /**
@@ -508,7 +516,10 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       if (error instanceof ListingDatePassedError || end === "date") return setPhase({ kind: "form" });
       // The web Shop stopped letting this account sell while it went on: that is what it says.
       const ended = end === "off" ? new EmailTradingOffError() : error;
-      setPhase(sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, current !== null && !down));
+      const stillUp = current !== null && !down;
+      // The listing being replaced may reach its own date meanwhile: it is off sale then, with nothing taken down.
+      const open = !row?.expiresAt || dateAhead(row.expiresAt, now());
+      setPhase(sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, stillUp, stillUp && open));
     }
   }
 
@@ -530,7 +541,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const stepText = relaysOnly ? IN_APP_STEP_TEXT : STEP_TEXT;
   const status: Partial<Record<Phase["kind"], string>> = {
     working: phase.kind === "working" ? stepText[phase.step] : "",
-    pending: `${chainLabel(chainId)} hasn't confirmed it yet, and nothing was listed.`,
+    pending: `${chainLabel(chainId)} hasn't confirmed it yet, and ${phase.kind === "pending" && phase.step === "approve" && relaysOnly && replaces ? "the price wasn't changed" : "nothing was listed"}.`,
     unknown: "We couldn't tell how it ended.",
     done: `${name} is now on sale.`,
   };
@@ -702,6 +713,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
               <>
                 {chainLabel(chainId)} hasn&apos;t confirmed yet that the current listing of {named} is down, so it wasn&apos;t listed again. Set its new price once it is.
               </>
+            ) : relaysOnly && replaces ? (
+              // The permission is asked for before the listing on sale is taken down: that one is still on.
+              <>
+                {chainLabel(chainId)} hasn&apos;t confirmed the Marketplace&apos;s permission yet, so the price of {named} wasn&apos;t changed. {phase.stillOn ? <>It&apos;s still for sale at its current price. </> : null}Set its new price once the permission is confirmed.
+              </>
             ) : (
               <>
                 {chainLabel(chainId)} hasn&apos;t confirmed the Marketplace&apos;s permission yet, so {named} wasn&apos;t listed. Put it up for sale once it does.{gone}
@@ -738,7 +754,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
             ) : relaysOnly && replaces ? (
               // The permission is asked for before the listing on sale is taken down: that one is still on.
               <>
-                We couldn&apos;t tell whether the Marketplace&apos;s permission went through, so the price of {named} wasn&apos;t changed. It&apos;s still for sale at its current price. Wait a few minutes before you try again.
+                We couldn&apos;t tell whether the Marketplace&apos;s permission went through, so the price of {named} wasn&apos;t changed. {phase.stillOn ? <>It&apos;s still for sale at its current price. </> : null}Wait a few minutes before you try again.
               </>
             ) : relaysOnly ? (
               <>
