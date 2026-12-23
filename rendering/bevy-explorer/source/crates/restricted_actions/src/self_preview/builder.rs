@@ -123,27 +123,28 @@ pub(super) struct Registered {
 pub(super) struct Held {
     pub kind: PreviewItemKind,
     pub id: String,
-    /// The fingerprint of the version registered, which its entity hash carries.
+    /// The fingerprint of the version registered, so an unchanged one is kept.
     print: u64,
-    /// The hash of the version before, kept until the next change: a build of it may still be
+    hash: String,
+    /// The hash of the registration before, kept until the next one: a build of it may still be
     /// reading its files, and dropping them under it would record a failure for the urn.
     retired: Option<String>,
 }
 
 impl Held {
-    fn hash(&self) -> String {
-        item_hash(&self.id, self.print)
+    pub(super) fn hash(&self) -> &str {
+        &self.hash
     }
 
     fn hashes(&self) -> Vec<String> {
-        std::iter::once(self.hash())
+        std::iter::once(self.hash.clone())
             .chain(self.retired.clone())
             .collect()
     }
 }
 
 /// Unregisters `held`, unless another collection holds the same item: one moved between two
-/// previewed collections keeps its urn and, for the same content, its hash.
+/// previewed collections keeps its urn.
 /// Returns the urn it took out, if it did.
 fn drop_draft(drafts: &mut Drafts, held: &Held, elsewhere: &[Held]) -> Option<String> {
     if elsewhere
@@ -497,26 +498,24 @@ fn apply_items(
             entry.registered.push(held.clone());
             continue;
         }
-        let hash = item_hash(&item.id, print);
+        let hash = item_hash(&item.id);
         match drafts.register(item, &hash, &entry.base_url) {
             Ok(()) => {
-                let retired = match previous {
-                    Some(held) if held.print != print => {
-                        // an edit back to the version before is registered under that hash again
-                        if let Some(older) = held.retired.as_ref().filter(|older| **older != hash) {
-                            drop_files(&drafts.ipfs, older);
-                        }
-                        entry.updates += 1;
-                        Some(held.hash())
+                let retired = previous.map(|held| {
+                    if let Some(older) = &held.retired {
+                        drop_files(&drafts.ipfs, older);
                     }
-                    Some(held) => held.retired.clone(),
-                    None => None,
-                };
+                    if held.print != print {
+                        entry.updates += 1;
+                    }
+                    held.hash.clone()
+                });
                 drafts.tell(item.kind, &item.id);
                 entry.registered.push(Held {
                     kind: item.kind,
                     id: item.id.clone(),
                     print,
+                    hash,
                     retired,
                 });
             }
@@ -1195,7 +1194,7 @@ fn thumbnail_source(state: &PreviewCollections, item_id: &str) -> Option<(String
             .items
             .iter()
             .find(|i| i.id == held.id && i.kind == held.kind)?;
-        Some((held.hash(), thumbnail_file(item)?))
+        Some((held.hash().to_owned(), thumbnail_file(item)?))
     })
 }
 

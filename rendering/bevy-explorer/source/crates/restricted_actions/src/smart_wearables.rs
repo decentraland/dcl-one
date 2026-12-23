@@ -548,8 +548,8 @@ fn preview_wearables(
     }
 }
 
-/// A wearable registered again (a builder draft edited during a self-preview session) under a new
-/// hash goes back to loading; the same hash, a grant recovery, keeps its running scene.
+/// A wearable registered again under a new hash (a builder draft edited, or read again after a
+/// refused read, during a self-preview session) goes back to loading.
 fn follow_replaced(
     mut sw: ResMut<SmartWearables>,
     mut replaced: EventReader<CollectibleReplaced<Wearable>>,

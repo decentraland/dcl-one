@@ -37,8 +37,10 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   repeated call replaces the item list: a draft it no longer holds is unregistered. The engine
   checks each collection again, failing closed: the session launched with its id, at most 500
   items, and per item 300 files, 64 KiB of metadata and 512-byte file names. Each item becomes an
-  off-chain collectible, `urn:decentraland:off-chain:builder-preview:<item id>`, whose entity
-  document the engine composes and serves from memory, only to reads of that item's own collection:
+  off-chain collectible, `urn:decentraland:off-chain:builder-preview:<item id>`. Each registration
+  of an item gets an entity hash of its own, random and never used before, so no other entity can
+  share it and nothing loaded under an earlier one is reused. The engine composes the entity
+  document and serves it from memory, only to reads of that item's own collection:
   a scene whose content map names the document's hash gets nothing, and a scene shown the files'
   base gets it without the grant. A published item's URN is never overridden. The document has a
   store of its own, beside the `data:` and `blob:` URLs the avatar preview registers its items
@@ -67,8 +69,8 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   node's reason once: an expired grant is signed again (once: the new grant refused as expired
   while it should still hold fails as a clock problem); an invalid one fails the collection as
   `clock`, since a device clock far off is what makes a well-formed grant invalid. After a recovery,
-  or a renewal during which a read was refused, the drafts are registered again and the avatars
-  wearing them are rebuilt, so a file refused meanwhile is read again. A failure is reported on
+  or a renewal during which a read was refused, the drafts are registered again under new hashes
+  and the avatars wearing them are rebuilt, so a file refused meanwhile is read again. A failure is reported on
   `getSelfPreviewEventStream` and the collection's files move to a base of its own that reads
   nothing. An account change drops every grant and unregisters every
   draft.
@@ -96,10 +98,10 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   applied it, and on the first nudge after it, for an upload slower than those: the first nudge
   after the first load reads every item again, and a picture or a smart wearable scene that
   failed then is read again too. A change is handed to the engine as the complete list again. The engine registers an
-  edited item under an entity hash derived from its content, so every file gets a new asset path
+  edited item under a new entity hash, as every registration, so every file gets a new asset path
   and is read again, and keeps the previous version's files until the next edit, for a build still
   reading them; a smart wearable whose hash changed restarts, unless the player stopped it, and
-  keeps its stored permission answers, which are kept under its scene id without the content part.
+  keeps its stored permission answers, which are kept under its scene id without the random part.
   The engine alone decides which drafts it takes out, and names their urns in its answer or its
   failed event; the bridge takes exactly those off the look. A deleted item, or one the engine no
   longer keeps, is unregistered, unless another collection holds it, then taken off the look. A

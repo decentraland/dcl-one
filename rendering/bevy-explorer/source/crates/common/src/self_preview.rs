@@ -32,23 +32,26 @@ pub fn builder_granted_base(builder_api: &str, grant: &str) -> String {
 const DRAFT_HASH_PREFIX: &str = "builder-preview-";
 /// A hyphenated UUID's length: a draft's item id.
 const ITEM_ID_LEN: usize = 36;
-const PRINT_DIGITS: usize = 16;
+const NONCE_DIGITS: usize = 32;
 
-/// A draft's hash: derived from the item's content, so an edited item's files get new asset paths;
-/// a file re-uploaded under the same name would otherwise load as the old one.
-pub fn draft_hash(item_id: &str, print: u64) -> String {
-    format!("{DRAFT_HASH_PREFIX}{item_id}-{print:0PRINT_DIGITS$x}")
+/// A new hash for a registration of a draft: random, so no other entity can name it, and new each
+/// time, so the files of an edited or recovered item get new asset paths and are read again.
+pub fn draft_hash(item_id: &str) -> String {
+    format!(
+        "{DRAFT_HASH_PREFIX}{item_id}-{}",
+        uuid::Uuid::new_v4().simple()
+    )
 }
 
 /// The scene a permission answer is kept for. A draft's smart wearable scene keeps its answers
-/// across edits, so the content part of its hash is left out.
+/// across registrations, so the random part of its hash is left out.
 pub fn permission_scene(scene: &str) -> std::borrow::Cow<'_, str> {
     let stable = || {
         let rest = scene.strip_prefix(DRAFT_HASH_PREFIX)?;
         let id = rest.get(..ITEM_ID_LEN)?;
-        let end = ITEM_ID_LEN + 1 + PRINT_DIGITS;
-        let print = rest.get(ITEM_ID_LEN..end)?.strip_prefix('-')?;
-        print
+        let end = ITEM_ID_LEN + 1 + NONCE_DIGITS;
+        let nonce = rest.get(ITEM_ID_LEN..end)?.strip_prefix('-')?;
+        nonce
             .bytes()
             .all(|b| b.is_ascii_hexdigit())
             .then(|| format!("{DRAFT_HASH_PREFIX}{id}{}", &rest[end..]))
@@ -132,15 +135,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_draft_scene_keeps_its_permissions_across_edits() {
+    fn a_draft_scene_keeps_its_permissions_across_registrations() {
         let id = "8a5e2f4c-1d3b-4e6f-9a0b-2c4d6e8f0a1b";
-        let scene = |print| format!("{}-sw-male", draft_hash(id, print));
+        let scene = || format!("{}-sw-male", draft_hash(id));
+        let (first, second) = (scene(), scene());
+        assert_ne!(first, second);
+        assert_eq!(permission_scene(&first), permission_scene(&second));
         assert_eq!(
-            permission_scene(&scene(1)),
-            permission_scene(&scene(u64::MAX))
-        );
-        assert_eq!(
-            permission_scene(&scene(1)),
+            permission_scene(&first),
             format!("builder-preview-{id}-sw-male")
         );
         for other in [

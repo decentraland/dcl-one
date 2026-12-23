@@ -124,8 +124,7 @@ fn a_full_collection_of_ordinary_items_is_accepted() {
 fn the_document_names_the_draft_urn() {
     let urn = builder_preview_urn(ITEM);
     let doc: Value =
-        serde_json::from_slice(&entity_document(&item(), &item_hash(ITEM, 0), &urn).unwrap())
-            .unwrap();
+        serde_json::from_slice(&entity_document(&item(), &item_hash(ITEM), &urn).unwrap()).unwrap();
     assert_eq!(doc["metadata"]["id"], urn.as_str());
     assert_eq!(doc["metadata"]["name"], "Hat");
     assert_eq!(doc["pointers"][0], urn.as_str());
@@ -607,8 +606,11 @@ fn refusing_server() -> String {
 /// Reads the draft's model until the server has refused it.
 fn read_refused(app: &App) {
     let ipfs = app.world().resource::<IpfsResource>().inner.clone();
+    let hash = app.world().resource::<PreviewCollections>().collections[0].registered[0]
+        .hash()
+        .to_owned();
     let path = std::path::PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
-        item_hash(ITEM, fingerprint(&item())),
+        hash,
         "model.glb".to_owned(),
     )));
     let mut read =
@@ -843,6 +845,7 @@ fn diagnostics_hold_no_grant() {
         kind,
         id: id.to_owned(),
         print: 0,
+        hash: item_hash(id),
         retired: None,
     })
     .into();
@@ -950,7 +953,8 @@ fn an_edited_item_moves_to_a_new_hash_and_keeps_the_previous_one_for_one_edit() 
     let mut entry = entry(granted(), CollectionState::Registered, None);
     let ipfs = world.resource::<IpfsResource>().clone();
     assert_eq!(apply(&mut world, &mut system, &mut entry, false), 1);
-    let first = entry.registered[0].hash();
+    let first = entry.registered[0].hash().to_owned();
+    assert!(!first.ends_with(&format!("{:x}", fingerprint(&item()))));
     assert_eq!(
         apply(&mut world, &mut system, &mut entry, false),
         1,
@@ -960,7 +964,7 @@ fn an_edited_item_moves_to_a_new_hash_and_keeps_the_previous_one_for_one_edit() 
 
     entry.items = vec![edited("bafkreimodel2")];
     assert_eq!(apply(&mut world, &mut system, &mut entry, false), 2);
-    let second = entry.registered[0].hash();
+    let second = entry.registered[0].hash().to_owned();
     assert_ne!(second, first);
     assert_eq!(entry.registered[0].retired.as_ref(), Some(&first));
     assert_eq!(ipfs.rebase(&granted(), &granted()), 2);
@@ -974,6 +978,7 @@ fn an_edited_item_moves_to_a_new_hash_and_keeps_the_previous_one_for_one_edit() 
         "the first version is gone"
     );
     assert_eq!(entry.updates, 2);
+    let current = entry.registered[0].hash().to_owned();
     assert_eq!(
         thumbnail_source(
             &PreviewCollections {
@@ -982,16 +987,13 @@ fn an_edited_item_moves_to_a_new_hash_and_keeps_the_previous_one_for_one_edit() 
             },
             ITEM
         ),
-        Some((
-            item_hash(ITEM, fingerprint(&edited("bafkreimodel3"))),
-            "thumbnail.png".to_owned()
-        )),
+        Some((current, "thumbnail.png".to_owned())),
         "the picture is read from the current version"
     );
 }
 
 #[test]
-fn a_recovery_tells_under_the_same_hash_and_a_renewal_moves_every_version() {
+fn a_recovery_registers_under_a_new_hash_and_a_renewal_moves_every_version() {
     let mut world = drafts_world();
     let mut system = SystemState::<Drafts>::new(&mut world);
     let mut entry = entry(granted(), CollectionState::Registered, None);
@@ -999,10 +1001,12 @@ fn a_recovery_tells_under_the_same_hash_and_a_renewal_moves_every_version() {
     apply(&mut world, &mut system, &mut entry, false);
     entry.items = vec![edited("bafkreimodel2")];
     apply(&mut world, &mut system, &mut entry, false);
-    let hash = entry.registered[0].hash();
+    let before = entry.registered[0].hash().to_owned();
     assert_eq!(apply(&mut world, &mut system, &mut entry, true), 3);
-    assert_eq!(entry.registered[0].hash(), hash);
-    assert_eq!(entry.updates, 1);
+    let hash = entry.registered[0].hash().to_owned();
+    assert_ne!(hash, before, "the same content is read under new paths");
+    assert_eq!(entry.registered[0].retired.as_ref(), Some(&before));
+    assert_eq!(entry.updates, 1, "a recovery is no update");
 
     let renewed = granted().replace("AQBb", "AQBc");
     move_to(&mut entry, &ipfs, renewed.clone());
@@ -1062,24 +1066,24 @@ fn lost_access_takes_the_drafts_off_and_an_outage_keeps_them() {
 }
 
 #[test]
-fn an_edit_back_to_the_version_before_keeps_its_files() {
+fn an_edit_back_to_the_version_before_reads_under_a_new_hash() {
     let mut world = drafts_world();
     let mut system = SystemState::<Drafts>::new(&mut world);
     let mut entry = entry(granted(), CollectionState::Registered, None);
     let ipfs = world.resource::<IpfsResource>().clone();
     apply(&mut world, &mut system, &mut entry, false);
-    let first = entry.registered[0].hash();
+    let first = entry.registered[0].hash().to_owned();
     entry.items = vec![edited("bafkreimodel2")];
     apply(&mut world, &mut system, &mut entry, false);
-    let second = entry.registered[0].hash();
+    let second = entry.registered[0].hash().to_owned();
     entry.items = vec![item()];
     apply(&mut world, &mut system, &mut entry, false);
-    assert_eq!(entry.registered[0].hash(), first);
+    assert!(![first.as_str(), second.as_str()].contains(&entry.registered[0].hash()));
     assert_eq!(entry.registered[0].retired.as_ref(), Some(&second));
     assert_eq!(
         ipfs.rebase(&granted(), &granted()),
         2,
-        "both versions are held"
+        "the current and the previous registration are held"
     );
 }
 
