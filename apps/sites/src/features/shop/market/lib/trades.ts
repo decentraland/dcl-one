@@ -4,7 +4,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
-import { encodeFunctionData, type Hex } from "viem";
+import { encodeFunctionData, recoverTypedDataAddress, type Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isShopApiError } from "@shop/api/client";
@@ -169,6 +169,22 @@ export function tradeDomain(marketplace: ContractData) {
 
 export function tradeTypedData(trade: Omit<TradeCreation, "signature">, marketplace: ContractData) {
   return { domain: tradeDomain(marketplace), types: OFFCHAIN_MARKETPLACE_TYPES, primaryType: "Trade", message: generateTradeValues(trade) };
+}
+
+/**
+ * Whether `trade` was signed by its signer, for the marketplace it names on its own chain (an older one deployed there
+ * included): the same terms with another signature, or for another marketplace or chain, are not. False on anything it
+ * can't read.
+ */
+export async function signedBySigner(trade: Trade): Promise<boolean> {
+  try {
+    const marketplace = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
+    if (!marketplace) return false;
+    const recovered = await recoverTypedDataAddress({ ...tradeTypedData(trade, marketplace), signature: trade.signature as Hex } as Parameters<typeof recoverTypedDataAddress>[0]);
+    return recovered.toLowerCase() === trade.signer.toLowerCase();
+  } catch {
+    return false;
+  }
 }
 
 export async function readSignatureIndexes(
@@ -406,9 +422,9 @@ function unwrap<T>(body: unknown): T {
   return body as T;
 }
 
-export async function fetchTrade(tradeId: string): Promise<Trade> {
+export async function fetchTrade(tradeId: string, signal?: AbortSignal): Promise<Trade> {
   try {
-    return unwrap<Trade>(await shopClient().market.trade(tradeId));
+    return unwrap<Trade>(await shopClient().market.trade(tradeId, { signal }));
   } catch (e) {
     if (isShopApiError(e) && e.status === 404) throw new TradeNotFoundError(tradeId);
     throw e;
@@ -713,7 +729,7 @@ const postingWith =
   };
 
 /** `onPosted`: the relay was handed the signed cancellation, which may land whatever it answers. */
-export async function cancelTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; mode?: CancelMode; wait?: WaitOptions; onPosted?: () => void }): Promise<string> {
+export async function cancelTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; mode?: CancelMode; wait?: WaitOptions; reserveNonce?: (nonce: bigint) => void; onSubmitted?: (hash: string) => void; onPosted?: () => void }): Promise<string> {
   const { provider, trade, mode = "auto" } = opts;
   const readTimeoutMs = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const signer = await bounded(walletAccount(provider), readTimeoutMs);
@@ -725,17 +741,21 @@ export async function cancelTrade(opts: { provider: Eip1193Provider; review: Rev
   if (isPolygon(trade.chainId) && mode !== "direct") {
     try {
       const data = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args });
-      const hash = await sendMetaTransaction({ review: opts.review, provider, contract: marketplace, kind: "offchain", functionData: data, fetchImpl: postingWith(opts.onPosted), ...bound });
+      const nonce = opts.reserveNonce ? await bounded(readNonce(marketplace, signer), readTimeoutMs) : undefined;
+      if (nonce !== undefined) opts.reserveNonce?.(nonce);
+      const hash = await sendMetaTransaction({ review: opts.review, provider, contract: marketplace, kind: "offchain", functionData: data, nonce, fetchImpl: postingWith(opts.onPosted), ...bound });
+      opts.onSubmitted?.(hash);
       return await waitForReceipt(trade.chainId, hash, "The cancellation", opts.wait);
     } catch (e) {
       if (declined(e)) throw e;
       if (mode === "gasless-only") throw new GaslessCancelFailedError(e);
       // Any answer but the relay's word that it sent nothing may have sent it: the wallet is never asked for a second one.
-      if (!(e instanceof MetaTransactionError && e.notSent)) throw e;
+      if (!(e instanceof MetaTransactionError && e.notSent) || e.code === "rate_limited") throw e;
     }
   }
   // sendCall reads the wallet's network itself, within the read bound: a wallet that never answers ends the cancellation unsent.
   const hash = await sendCall(provider, { review: opts.review, chainId: trade.chainId, to: marketplace.address, abi: MARKETPLACE_ABI, functionName: "cancelSignature", args, ...bound });
+  opts.onSubmitted?.(hash);
   return waitForReceipt(trade.chainId, hash, "The cancellation", opts.wait);
 }
 
@@ -763,6 +783,29 @@ export async function acceptTrade(opts: {
   });
   opts.onSubmitted?.(hash);
   return waitForReceipt(opts.trade.chainId, hash, "The trade", opts.wait);
+}
+
+/**
+ * Accepts a signed offer for `account`, the token's owner, through the relay alone, with no network fee: an email account's
+ * wallet sends nothing itself. `onPosted`: the relay was handed the signed acceptance, which may land whatever it answers.
+ */
+export async function relayAcceptTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; account: string; wait?: WaitOptions; onPosted?: () => void; onSubmitted?: (hash: string) => void }): Promise<string> {
+  const { trade } = opts;
+  if (!isPolygon(trade.chainId)) throw new Error("The relay accepts offers only on Polygon.");
+  const account = opts.account.toLowerCase();
+  const data = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[onChainTrade(trade, account)]] });
+  const hash = await sendMetaTransaction({
+    review: opts.review,
+    provider: opts.provider,
+    contract: tradeMarketplace(trade),
+    kind: "offchain",
+    functionData: data,
+    fetchImpl: postingWith(opts.onPosted),
+    account,
+    readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS,
+  });
+  opts.onSubmitted?.(hash);
+  return waitForReceipt(trade.chainId, hash, "The trade", opts.wait);
 }
 
 export function tradePrice(trade: Pick<TradeCreation, "received" | "sent" | "type">): { kind: "mana"; wei: bigint } | { kind: "usdPegged"; usdWei: bigint } | null {

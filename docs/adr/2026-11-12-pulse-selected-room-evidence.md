@@ -77,6 +77,8 @@ same-session assignment can be borrowed read-only after its current stamp valida
 Only a known exact owned predecessor or lapsed row can be replaced. Transport
 closure detaches its local delivery binding; it cannot release another owner.
 Absent positive selection, renewal stops and the existing 90-second lease lapses.
+A connector that stops cleanly lapses the exact rows it still owns
+([handoff](2026-12-11-connector-role-lease.md#realm-rows-at-a-handoff)).
 
 Dispatched claim, renewal and assignment publication retain immutable before/after
 facts across timeout and cancellation. Reconciliation reads under the same wallet

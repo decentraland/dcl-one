@@ -84,7 +84,7 @@ class SceneStorageModeTest(unittest.TestCase):
         server = storage_server(scene_storage())
         self.assertIn("server_name _;", server)
         names = re.findall(r"^\s*location (.+?) \{$", server, re.M)
-        self.assertEqual(names, ["/", "@scene_storage_too_large"])
+        self.assertEqual(names, ["/", "= /write", "@scene_storage_too_large"])
         self.assertNotIn("healthz", server)
 
     def test_unknown_modes_are_refused(self):

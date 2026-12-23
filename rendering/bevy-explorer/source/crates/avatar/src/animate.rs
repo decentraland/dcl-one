@@ -1581,6 +1581,7 @@ struct PlayParams<'w, 's> {
         ),
     >,
     meshes: ResMut<'w, Assets<Mesh>>,
+    images: ResMut<'w, Assets<Image>>,
     std_materials: Res<'w, Assets<StandardMaterial>>,
     scene_materials: ResMut<'w, Assets<SceneMaterial>>,
     prop_materials: ResMut<'w, AssetCache<PropMatKey, SceneMaterial>>,
@@ -1878,7 +1879,7 @@ fn show_prop(
         // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
         if let Ok((mesh, material, skinned)) = params.prop_meshes.get(spawned_ent) {
             let mesh_id = mesh.id();
-            upload_cpu_mesh(&mut params.meshes, mesh_id);
+            upload_cpu_mesh(&mut params.meshes, &mut params.images, mesh_id);
             let base = material.and_then(|material| params.std_materials.get(material));
             let mut mesh = commands.entity(spawned_ent);
             // skinning draws a prop off its vertices' rest box, which alone would cull it

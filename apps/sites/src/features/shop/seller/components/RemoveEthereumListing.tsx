@@ -1,0 +1,153 @@
+// An email account's listing on Ethereum taken down from its own address: the marketplace's cancellation of the trade it
+// signed, sent by the purchase store (market/ethereum) as the action `unlist`. The listing is read and matched to
+// the account's list before the button can be pressed; what the store sends is that one signed trade, whatever a later
+// read says. It is done once the chain says nobody can buy it any more.
+import { GeneralVerified } from "@dcl/one-ui";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router";
+
+import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { parseManaWei } from "@shop/model/money";
+import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
+import { useSendsOnEthereum } from "../../detail/lib/useEthereumPay";
+import { listingLabel } from "../../market/components/AssetTile";
+import { formatDate, ManaAmount, manaNetworkOf, useRelaysOnly } from "../../market/components/kit";
+import { useIsOwner, type TokenRecord } from "../../market/components/TokenAction";
+import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { useEthereumAction } from "../../market/components/useEthereumAction";
+import { listingRemoval } from "../../market/ethereum/actions";
+import type { EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurchase";
+import type { EthereumPurchase } from "../../market/ethereum/venue";
+import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
+import { listingOf, liveOrders, orderKey, orderRef, sameListing, sameOrder, type SellerOrder } from "../../market/purchase/ownListing";
+import { patchManageCaches } from "../lib/manage-cache";
+import { usePreparedListing } from "../lib/usePreparedListing";
+import { ActiveListings, useSellerListings } from "./ActiveListings";
+
+/** Whether the signed-in email account takes `token`'s listing down from its own address: a token on Ethereum. */
+export function useRemovesOnEthereum(token: TokenRecord): boolean {
+  const relaysOnly = useRelaysOnly();
+  return useSendsOnEthereum(token) && relaysOnly;
+}
+
+type Removal = { purchase: EthereumPurchase; order: SellerOrder };
+
+export function RemoveEthereumListing({ token, keep, onClose, env }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; env?: EthereumPurchaseEnv }) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const { account } = useShopWallet();
+  const owner = useIsOwner(token);
+  const capable = useRemovesOnEthereum(token);
+  const name = tokenName(token);
+  const named = <TokenNameText token={token} />;
+  const book = useSellerListings(token);
+  const orders = liveOrders(book.data ?? [], (tradeId) => !liveTradeId(qc, tradeId));
+  const [choice, setChoice] = useState<SellerOrder>();
+  const multiple = orders.length > 1;
+  const selected = choice ?? (orders.length === 1 ? orders[0] : undefined);
+  const gone = !!choice && book.isSuccess && !orders.some((row) => sameOrder(row, choice));
+  const older = !!selected && !selected.tradeId;
+  const { prepared, again } = usePreparedListing(owner && capable && book.isSuccess && !gone && !older ? (selected ?? null) : null, token, account);
+  // The one read for the listing chosen now: a choice just changed has none yet.
+  const listing = prepared.kind === "ready" && prepared.listing.id === selected?.tradeId ? prepared.listing : null;
+  const reviewed = useMemo<Removal | null>(() => {
+    const action = listing && selected && account ? listingRemoval(listing.trade, token, account) : null;
+    return action && selected ? { purchase: { kind: "action", chainId: token.chainId, action, item: { name: tokenName(token), kind: tokenKind(token), image: token.image } }, order: selected } : null;
+    // The same removal while the prepared listing is: its list or its token read again reuses it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listing, account, token.chainId, token.contractAddress, token.tokenId]);
+  // It stays on the removal it started: the account's list stops showing it meanwhile.
+  const { action: removal, view, done, under, close, screen, fee, ready } = useEthereumAction({ reviewed, account, purpose: "unlist", done: "unlisted", feeTestId: "shop-remove-fee", onClose, env });
+  useKeptScreen(keep, under);
+  const removedId = done ? (removal?.order.tradeId ?? null) : null;
+  const only = orders.every((row) => row.tradeId === removedId);
+  useEffect(() => {
+    if (!removedId) return;
+    markListingCancelled(qc, removedId);
+    if (only) patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
+    for (const queryKey of [["token", token.contractAddress, token.tokenId], ["my-assets", account], ["owned-token", token.contractAddress, token.tokenId], ["secondary-sale-state"]]) void qc.invalidateQueries({ queryKey });
+    // Once, as it ends: `only` is what the list said then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [removedId]);
+
+  if (done)
+    return (
+      <DialogShell title="Listing removed!" titleIcon={<GeneralVerified size={32} />} subject={name} testId="shop-remove" busy={false} onClose={onClose} phase="done" status={`Listing removed for ${name}.`}>
+        <TokenDoneBody testId="shop-remove-done" text={<>Nobody can buy {named} from that listing anymore. It can still show in the Shop for a few minutes.</>}>
+          <DialogCtas stack>
+            {view.txUrl ? (
+              <DialogLinkButton variant="secondary" href={view.txUrl} target="_blank" rel="noreferrer">
+                View transaction
+              </DialogLinkButton>
+            ) : null}
+            <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([token.category]))}>
+              Go to my items
+            </DialogButton>
+          </DialogCtas>
+        </TokenDoneBody>
+      </DialogShell>
+    );
+  if (screen) return screen;
+
+  const changed: Block = { text: <>We couldn&apos;t match the listing of {named} to the one shown here, so nothing was sent. Open it again to see how it is now.</> };
+  const block: Block | null = !capable
+    ? { text: <>Removing listings from this account isn&apos;t available right now.</> }
+    : !owner
+      ? { text: <>You don&apos;t own {named}, so you can&apos;t remove its listing.</> }
+      : gone || prepared.kind === "changed" || (listing && !reviewed)
+        ? changed
+        : book.isError || prepared.kind === "unread"
+          ? { text: "We couldn't verify your active listings.", action: <DialogButton variant="primary" onClick={() => (book.isError ? void book.refetch() : again())}>Try again</DialogButton> }
+          : book.isSuccess && orders.length === 0
+            ? { text: <>{named} isn&apos;t for sale.</> }
+            : older
+              ? { text: <>{named} is on sale with an older kind of listing, so it can&apos;t be removed from this account.</> }
+              : null;
+  const choices = multiple ? <ActiveListings orders={orders} selected={choice && orderKey(choice)} onSelect={(id) => setChoice(orders.find((row) => orderKey(row) === id))} /> : null;
+  // The price of the listing being removed. The token's own may be another one's, until the Shop catches up.
+  const removing = removal ? parseManaWei(removal.order.price) : null;
+  const shown = listingOf(token, () => false);
+  const tokens = token.isOnSale && (!selected || sameListing(orderRef(selected), shown)) ? listingLabel(token) : null;
+  const asset = <TokenAsset token={token} price={multiple ? null : removing !== null ? <ManaAmount wei={removing} network={manaNetworkOf(token.chainId)} /> : tokens} />;
+  const shell = { title: "Remove listing", subject: name, testId: "shop-remove", onClose: close, phase: "review", status: "" };
+  if (block)
+    return (
+      <DialogShell {...shell} busy={false}>
+        <BlockedBody asset={<>{asset}{capable && owner ? choices : null}</>} block={block} onClose={onClose} testId="shop-remove-blocked" />
+      </DialogShell>
+    );
+  if (book.isPending || (!multiple && !removal))
+    return (
+      <DialogShell {...shell} busy={false}>
+        <ProcessingBody text="Checking active listings…" />
+      </DialogShell>
+    );
+  // The listing is confirmed only under the sign-in it was read with: signed in anew since, it is read again.
+  const confirm = () => {
+    if (prepared.kind !== "ready" || !removal || !selected || !sameOrder(removal.order, selected)) return;
+    if (!prepared.signedIn()) return again();
+    void view.confirm();
+  };
+  return (
+    <DialogShell {...shell} busy={view.busy}>
+      <DialogBody testId="shop-remove-confirm">
+        {asset}
+        {choices}
+        <DialogNote>{multiple ? "Only the selected listing will be removed. Other listings will stay active." : <>Remove this listing for {named}?</>}</DialogNote>
+        {fee}
+        {removal?.order.expiresAt ? <DialogHint testId="shop-remove-expires">If you do nothing, the listing ends by itself on {formatDate(removal.order.expiresAt)}, at no cost.</DialogHint> : null}
+        <DialogCtas stack>
+          <DialogButton variant="secondary" onClick={onClose} disabled={view.busy}>
+            Cancel
+          </DialogButton>
+          <DialogButton variant="primary" onClick={confirm} disabled={!ready}>
+            Remove listing
+          </DialogButton>
+        </DialogCtas>
+        {view.review ? <DialogHint>No wallet pop-up: confirming here sends it from your email account.</DialogHint> : null}
+      </DialogBody>
+    </DialogShell>
+  );
+}

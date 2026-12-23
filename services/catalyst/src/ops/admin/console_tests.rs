@@ -1210,7 +1210,7 @@ async fn creator_calls_follow_the_create_gate() {
 
 #[tokio::test]
 async fn relay_calls_are_open_while_writes_are_off_and_audit_the_host_only() {
-    let Some(pool) = crate::db::scratch::pool(4).await else {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
     let relay = |token: Option<&str>| {

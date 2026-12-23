@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::metrics_lifecycle::{reading, recorder};
+use super::metrics_lifecycle::{enet_transports, reading, recorder};
 use super::*;
 use crate::pulse::geo::{Continent, ContinentResolver};
 use crate::pulse::transport::multi::testing;
@@ -411,6 +411,48 @@ async fn a_held_listener_handshake_refused_after_the_bypass_decision_counts_no_b
         ),
         0,
         "a refused listener counts no bypass"
+    );
+}
+
+#[tokio::test]
+async fn an_applied_listener_admission_past_the_cap_counts_one_bypass() {
+    let (handle, _guard) = recorder();
+    let mut transports = enet_transports(4).await;
+    let mut server = PulseServer::new();
+    server.ip_limiter_options = crate::pulse::ip_limiter::IpLimiterOptions {
+        enabled: true,
+        scene_listener_max_concurrency: 1,
+        whitelist: crate::pulse::hardening::IpWhitelist::parse("192.0.2.1").unwrap(),
+        ..Default::default()
+    };
+    let (base, _, now_ms) = signed_handshake_request().await;
+    let bytes = super::scene_listener::one_realm_msg(
+        &base,
+        "realm",
+        vec![super::scene_listener::rect(0, 0, 0, 0)],
+        0,
+    );
+    for peer in [1, 2] {
+        server
+            .on_connect(&mut transports, peer, Some("192.0.2.1".into()), None, 0)
+            .await
+            .unwrap();
+    }
+    // Peer 1 already holds the only listener slot, so peer 2's move goes past the cap.
+    let options = server.ip_limiter_options.clone();
+    assert!(server.ip_limiter.reclassify_listener(1, &options));
+
+    let action = server.dispatch(2, channel::RELIABLE, &bytes, now_ms, 0);
+    assert!(matches!(action, Action::AuthenticatedListener { .. }));
+    server.apply(&mut transports, 2, action, 0).await.unwrap();
+    server.flush_metrics(&mut transports);
+    assert_eq!(
+        gauge(
+            &handle.render(),
+            "pulse_ip_limiter_whitelist_bypass_total{class=\"scene_listener\"}"
+        ),
+        1,
+        "an admitted listener past the cap counts its bypass"
     );
 }
 

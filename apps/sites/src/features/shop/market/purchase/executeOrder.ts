@@ -152,7 +152,8 @@ export async function cancelLegacyOrder(opts: {
   provider: Eip1193Provider;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
-  order: Pick<Order, "contractAddress" | "tokenId" | "chainId" | "marketplaceAddress">;
+  order: Pick<Order, "owner" | "contractAddress" | "tokenId" | "chainId" | "marketplaceAddress">;
+  onSubmitted?: (hash: string) => void;
   wait?: WaitOptions;
 }): Promise<string> {
   const chainId = opts.order.chainId as ChainId;
@@ -160,10 +161,12 @@ export async function cancelLegacyOrder(opts: {
   if (!venue || !opts.order.tokenId) throw new Error("This order cannot be cancelled from the Shop.");
   const hash = await sendCall(opts.provider, { review: opts.review,
     chainId,
+    account: opts.order.owner,
     to: venue,
     abi: LEGACY_MARKETPLACE_ABI,
     functionName: "cancelOrder",
     args: [opts.order.contractAddress, BigInt(opts.order.tokenId)],
   });
+  opts.onSubmitted?.(hash);
   return waitForReceipt(chainId, hash, "The cancellation", opts.wait);
 }

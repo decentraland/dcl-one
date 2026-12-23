@@ -403,6 +403,21 @@ State, in every build:
   `preview`. Rendered URNs are normalised (lowercase, default wearables included); selected ones
   are as written. The HUD uses `/avatar_state --panel` for a single local-player report.
   It shows the completed model while a replacement loads and explains missing readings.
+- `/avatar_pose_lod [true|false]` reads or sets remote pose sampling in preview only. Sessions start
+  at full rate and return to full rate on leaving preview. With sampling enabled, the
+  remote avatars selected by `/ik crowd` keep full-rate poses at any distance. By default
+  the nearest 100 eligible avatars qualify and selected avatars stay through rank 110.
+  The same camera ranking sets the next frame's pose rates. The next 100 rigs
+  run at up to 30 Hz, the following 100 at up to 15 Hz and the rest at up to 8 Hz.
+  Each group keeps its faster rate until it passes its cutoff by 10% (by default
+  through ranks 110, 220 and 330). Use `/ik crowd limit 10` to protect the nearest
+  ten in a close crowd and shift the other cutoffs to 110 and 210. A limit of
+  zero keeps all poses at full rate.
+  Photo mode, cinematic views and active scene texture cameras restore full rate for
+  all avatars without changing the switch. The reply gives the requested switch in
+  `enabled`. For the last completed frame, `active` says whether the camera permits
+  sampling and `held` counts avatars whose pose was held. Movement, transitions and
+  root events continue between samples. Held bones skip events.
 - `/avatar_demo [spawn <n>|clear|cap [n|all]|layout <grid|around>|seed [n]|catalog [urns]|emote <name>|...]` (scene preview
   only): local demo avatars with random base wearables, up to 1024. `catalog <urn,urn,...>`
   adds wearable URNs to a catalog the random looks (`spawn`, `randomize`) draw from instead;
@@ -461,7 +476,8 @@ State, in every build:
   neighbour's included) and `type` (`ForceCamera` while the scene holds the camera,
   `HideAvatarsNametags` while it hides the player's avatar, passport or nametag,
   `SetLocomotion` while it changes or blocks the player's movement). The HUD's permissions
-  popover lists the ones of the scene the player stands in under "In force now".
+  popover lists the ones of the scene the player stands in, and of each running portable, under
+  "In force now".
 - `/voice_state`: the mic (`available`, `enabled`, and `sceneBlocked` while the scene the player
   stands in turns nearby voice off or its room refuses the player) and, in LiveKit builds, each voice room's state
   and the addresses speaking.
