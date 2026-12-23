@@ -347,7 +347,7 @@ databases. The fixtures include same-block transfers, a burn, an orphaned
 mint and a competing bid that reopens when an acceptance disappears.
 
 The takeover test exercises rollback of a stale fold and its trigger.
-Negative controls include an inverted SQL event order and thirteen isolated
+Negative controls include an inverted SQL event order and sixteen isolated
 Rust mutations covering publication, scan arithmetic, order and recovery.
 
 ## Routing, locks and writes
