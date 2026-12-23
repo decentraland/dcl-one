@@ -50,6 +50,11 @@ impl WebSocketSplitSink {
     pub async fn send(&mut self, item: tungstenite::Message) -> Result<(), anyhow::Error> {
         self.inner.send(item).await.map_err(|e| anyhow::anyhow!(e))
     }
+
+    /// Asks the server for a pong, which the read half then yields.
+    pub async fn ping(&mut self) -> Result<(), anyhow::Error> {
+        self.send(tungstenite::Message::Ping(Vec::new())).await
+    }
 }
 
 pub struct WebSocketSplitStream {
@@ -69,7 +74,31 @@ pub async fn websocket<R>(request: R) -> Result<WebSocket, anyhow::Error>
 where
     R: IntoClientRequest + Unpin,
 {
-    let (stream, _response) = async_tungstenite::async_std::connect_async(request).await?;
+    websocket_holding(request, MAX_UNSENT).await
+}
+
+/// The most a socket keeps for a server that isn't reading, whose pings would otherwise pile up pongs without end. Far
+/// above any message sent: one that doesn't fit fails, as on a lost socket.
+const MAX_UNSENT: usize = 16 << 20;
+
+/// The headers of the answer, when `error` is a server that refused the socket.
+pub fn refusal_headers(error: &anyhow::Error) -> Option<&tungstenite::http::HeaderMap> {
+    match error.downcast_ref()? {
+        tungstenite::Error::Http(response) => Some(response.headers()),
+        _ => None,
+    }
+}
+
+async fn websocket_holding<R>(request: R, unsent: usize) -> Result<WebSocket, anyhow::Error>
+where
+    R: IntoClientRequest + Unpin,
+{
+    let config = tungstenite::protocol::WebSocketConfig {
+        max_write_buffer_size: unsent,
+        ..Default::default()
+    };
+    let (stream, _response) =
+        async_tungstenite::async_std::connect_async_with_config(request, Some(config)).await?;
     Ok(WebSocket { inner: stream })
 }
 
@@ -312,6 +341,44 @@ pub async fn write_scene_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that floods the client with pings and reads none of its pongs until the flood is
+    /// over: the client keeps only what the limit allows, and the socket goes on.
+    #[test]
+    fn a_server_that_pings_without_reading_costs_a_bounded_buffer() {
+        const LIMIT: usize = 256 << 10;
+        const PINGS: usize = 400_000;
+        const PAYLOAD: usize = 100;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("ws://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            for _ in 0..PINGS {
+                let ping = tungstenite::Message::Ping(vec![0; PAYLOAD]);
+                socket.write(ping).unwrap();
+            }
+            socket.send("flooded".into()).unwrap();
+            let mut pongs = 0;
+            while let Ok(frame) = socket.read() {
+                if frame.is_text() {
+                    return pongs;
+                }
+                pongs += usize::from(frame.is_pong());
+            }
+            panic!("the client left");
+        });
+        bevy::tasks::block_on(async {
+            let mut socket = websocket_holding(address, LIMIT).await.unwrap();
+            while !socket.next().await.unwrap().unwrap().is_text() {}
+            // The server reads now: with room again, the socket takes messages as before.
+            futures_util::SinkExt::flush(&mut socket.inner)
+                .await
+                .unwrap();
+            socket.send("still here".into()).await.unwrap();
+        });
+        let kept = server.join().unwrap() * PAYLOAD;
+        assert!(kept < PINGS * PAYLOAD / 2, "{kept} bytes of pongs");
+    }
 
     #[test]
     fn an_isolated_profile_contains_every_persistent_directory() {

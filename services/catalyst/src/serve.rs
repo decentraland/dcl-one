@@ -662,7 +662,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     } else if configured_public_base.is_none() {
         tracing::warn!(
-            "PUBLIC_URL is invalid. Events avatar redirects will use the request host without a path prefix"
+            "PUBLIC_URL is invalid. Events avatar redirects will use the request host without a path prefix, and scene requests are not checked against the signed realm host"
         );
     }
     // An `Err` is the mirror refusal `serve_preflight` already returned, as with `worlds_names_reader`.

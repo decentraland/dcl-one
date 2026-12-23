@@ -33,7 +33,7 @@ use std::{
     marker::PhantomData,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering},
         Arc, Weak,
     },
 };
@@ -761,8 +761,8 @@ impl Plugin for IpfsIoPlugin {
             let content_server_override = self.content_server_override.clone();
             IoTaskPool::get()
                 .spawn_compat(async move {
-                    // a failure is published by set_realm itself (no realm to stay in at boot)
-                    let _ = ipfs.set_realm(realm, content_server_override, None).await;
+                    ipfs.set_starting_realm(realm, content_server_override)
+                        .await;
                 })
                 .detach();
         }
@@ -788,6 +788,14 @@ impl RealmInitialLocation {
     /// The realm's own spawn, on its default spawn points.
     pub const BASE: Self = Self::Base { spawn_point: None };
 }
+
+/// How long a realm change waits for each answer it needs from the new realm: its about (with its
+/// retries), its scene list and a world's manifest.
+/// A realm that takes the request and never answers would keep the change pending, with the player
+/// held on the loading screen until the HUD's two-minute limit ends it on Connection Error.
+/// Bounded, the about (the change fails and the player stays) and then the scene list and the
+/// manifest (each left out, as when it fails) end within 90 s, after a world's own checks.
+const REALM_ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
 /// Switch to a new realm
 #[derive(clap::Parser, ConsoleCommand)]
@@ -1138,12 +1146,14 @@ pub fn change_realm(
                             }
                             None => None,
                         };
-                        if superseded.is_superseded() {
-                            return Err(RealmChangeError::Refused(superseded.refusal()));
+                        tokio::select! {
+                            biased;
+                            // a later request, or a platform ban, drops a change that is waiting
+                            refusal = superseded.wait() => Err(RealmChangeError::Refused(refusal)),
+                            result = ipfs.set_realm(new_realm, content_server_override, secret) => {
+                                result.map_err(|e| RealmChangeError::Load(e.to_string()))
+                            }
                         }
-                        ipfs.set_realm(new_realm, content_server_override, secret)
-                            .await
-                            .map_err(|e| RealmChangeError::Load(e.to_string()))
                     }
                     .await;
                     response.send(result.clone().map_err(RealmChangeError::into_message));
@@ -1260,6 +1270,11 @@ fn readiness_retry_delay(
 }
 
 pub struct IpfsIo {
+    /// How long a realm change waits for each answer of the new realm, `REALM_ANSWER_LIMIT`.
+    realm_answer_limit: Duration,
+    /// Whether a connected realm has been published: before one (boot), a failed change publishes
+    /// its realm as disconnected.
+    realm_published: AtomicBool,
     /// Effective preview-only delay before a real outbound request, without holding a slot.
     preview_delay_ms: AtomicU32,
     is_preview: bool, // determines whether we always retry failed assets immediately
@@ -1324,6 +1339,8 @@ impl IpfsIo {
             static_files: static_paths,
             #[cfg(not(target_arch = "wasm32"))]
             allowed_file_roots: Default::default(),
+            realm_answer_limit: REALM_ANSWER_LIMIT,
+            realm_published: AtomicBool::new(false),
             client: platform::http_client_builder()
                 .connect_timeout(Duration::from_secs(5))
                 .use_native_tls()
@@ -1464,9 +1481,9 @@ impl IpfsIo {
         }
     }
 
-    /// Switch to `new_realm`. The current realm is only left once the new one has answered, so a
-    /// failure keeps the player where they are; with no current realm (boot) a failure is published
-    /// as a disconnected realm, as before.
+    /// Switch to `new_realm`. The current realm is only left once the new one has given all its
+    /// answers, so a change that fails, or is dropped while it waits, keeps the player where they
+    /// are; before any realm was published (boot) a failure is published as a disconnected realm.
     pub async fn set_realm(
         &self,
         new_realm: String,
@@ -1478,7 +1495,7 @@ impl IpfsIo {
             .await;
         if let Err(e) = &res {
             error!("failed to set realm: {e}");
-            if self.context.read().await.about.is_none() {
+            if !self.realm_published.load(Ordering::SeqCst) {
                 self.realm_config_sender
                     .send(Some(RealmConfig {
                         about_url: new_realm.clone(),
@@ -1494,10 +1511,28 @@ impl IpfsIo {
         res
     }
 
+    /// Loads the realm the engine starts on, unless a realm change lands while it waits: the
+    /// player is where they asked to be by then.
+    async fn set_starting_realm(&self, realm: String, content_server_override: Option<String>) {
+        let mut published = self.realm_config_receiver.clone();
+        let landed = async {
+            let connected =
+                |config: &Option<RealmConfig>| config.as_ref().is_some_and(|c| c.connected);
+            let _ = published.wait_for(connected).await;
+        };
+        tokio::select! {
+            biased;
+            () = landed => (),
+            // a failure is published by set_realm itself (no realm to stay in at boot)
+            _ = self.set_realm(realm, content_server_override, None) => (),
+        }
+    }
+
     pub fn set_realm_about(&self, about: ServerAbout) {
         let mut write = self.context.blocking_write();
         write.base_url = String::default();
         write.about = Some(about.clone());
+        self.realm_published.store(true, Ordering::SeqCst);
         self.realm_config_sender
             .send(Some(RealmConfig {
                 about_url: "manual value".to_owned(),
@@ -1528,58 +1563,60 @@ impl IpfsIo {
         content_server_override: Option<String>,
         secret: Option<String>,
     ) -> Result<(), anyhow::Error> {
-        let mut retries = 0;
-        let mut about;
-        let mut final_url;
-        loop {
-            let about_raw =
-                platform::TracedJsonResponse::send(self.client.get(format!("{new_realm}/about")))
-                    .await
-                    .map_err(|e| anyhow!(e))?;
-            if about_raw.status() != StatusCode::OK {
-                return Err(anyhow!("status: {}", about_raw.discard()));
+        let limit = self.realm_answer_limit;
+        let no_answer = |what: &str| anyhow!("the realm's {what} did not answer within {limit:?}");
+        let (final_url, mut about) = platform::within(limit, async {
+            let mut retries = 0;
+            loop {
+                let about_raw = platform::TracedJsonResponse::send(
+                    self.client.get(format!("{new_realm}/about")),
+                )
+                .await
+                .map_err(|e| anyhow!(e))?;
+                if about_raw.status() != StatusCode::OK {
+                    return Err(anyhow!("status: {}", about_raw.discard()));
+                }
+                let final_url = about_raw.url().to_string();
+                let about = about_raw.json::<ServerAbout>().await?;
+                // with no scenes and no map data, we will not have much of value
+                // sometimes this occurs for misdeployed load balancers, so let's retry a couple of times
+                retries += 1;
+                if retries == 3
+                    || about.configurations.as_ref().is_some_and(|config| {
+                        config
+                            .scenes_urn
+                            .as_ref()
+                            .is_some_and(|scenes| !scenes.is_empty())
+                            || config.map.is_some()
+                    })
+                {
+                    return Ok((final_url, about));
+                }
             }
-            final_url = about_raw.url().to_string();
+        })
+        .await
+        .unwrap_or_else(|| Err(no_answer("about")))?;
 
-            about = about_raw.json::<ServerAbout>().await?;
-            if about.configurations.as_ref().is_some_and(|config| {
-                config
-                    .scenes_urn
-                    .as_ref()
-                    .is_some_and(|scenes| !scenes.is_empty())
-                    || config.map.is_some()
-            }) {
-                break;
-            }
-            // with no scenes and no map data, we will not have much of value
-            // sometimes this occurs for misdeployed load balancers, so let's retry a couple of times
-            retries += 1;
-            if retries == 3 {
-                break;
-            }
-        }
-
-        // The destination answered: only now leave the current realm.
-        self.realm_config_sender.send(None).expect("channel closed");
-        let mut write = self.context.write().await;
-        if write.about.is_some() {
-            info!("disconnecting");
-        }
-
-        write.about = None;
-        drop(write);
-
-        if let Err(e) = self.update_scene_urns(&mut about, &new_realm).await {
+        if let Err(e) = platform::within(limit, self.update_scene_urns(&mut about, &new_realm))
+            .await
+            .unwrap_or_else(|| Err(no_answer("scene list")))
+        {
             error!("failed to update scene urns: {e}");
         }
-        let spawn_parcel = match self.world_spawn_parcel(&about, &new_realm).await {
-            Ok(spawn_parcel) => spawn_parcel,
-            Err(e) => {
-                warn!("failed to fetch the world manifest: {e}");
-                None
-            }
-        };
+        let spawn_parcel =
+            match platform::within(limit, self.world_spawn_parcel(&about, &new_realm))
+                .await
+                .unwrap_or_else(|| Err(no_answer("manifest")))
+            {
+                Ok(spawn_parcel) => spawn_parcel,
+                Err(e) => {
+                    warn!("failed to fetch the world manifest: {e}");
+                    None
+                }
+            };
 
+        // The destination has answered: only now leave the current realm, with nothing awaited
+        // until the new one is published, so a change dropped while it waits has left nothing.
         let mut write = self.context.write().await;
         if let (Some(cs), Some(content)) = (&content_server_override, about.content.as_mut()) {
             content.public_url = format!("{cs}/content/");
@@ -1591,6 +1628,7 @@ impl IpfsIo {
         write.base_url = base_url.unwrap_or(&final_url).to_owned();
         write.about_url = final_url.clone();
         write.about = Some(about.clone());
+        self.realm_published.store(true, Ordering::SeqCst);
         self.realm_config_sender
             .send(Some(RealmConfig {
                 about_url: final_url,
@@ -2391,6 +2429,10 @@ pub struct ActiveEntity {
 struct ActiveEntitiesPointersRequest {
     pointers: Vec<String>,
 }
+
+/// The most pointers or ids one `POST /entities/active` request may name: the content server
+/// refuses a longer list with a 400 (its `maxItems`), so a caller with more sends the rest later.
+pub const MAX_ACTIVE_ENTITY_POINTERS: usize = 1000;
 
 pub enum ActiveEntitiesRequest {
     Pointers(Vec<String>),
@@ -3200,6 +3242,195 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         reply.unwrap()
+    }
+
+    const REALM_ABOUT: &str = r#"{"configurations":{"map":{"sizes":[]}}}"#;
+    const GONE: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    /// A realm that answers its first request with `about`, if given, and no other one. Those
+    /// connections stay open while the receiver they arrive on is kept.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn silent_realm(
+        mut about: Option<String>,
+    ) -> (String, std::sync::mpsc::Receiver<std::net::TcpStream>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, unanswered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                BufReader::new(&stream)
+                    .lines()
+                    .map(|line| line.unwrap())
+                    .take_while(|line| !line.is_empty())
+                    .for_each(drop);
+                match about.take() {
+                    Some(about) => stream.write_all(about.as_bytes()).unwrap(),
+                    None if sender.send(stream).is_err() => break,
+                    None => (),
+                }
+            }
+        });
+        (format!("http://{address}"), unanswered)
+    }
+
+    /// A realm that answers one change to it, with no scene list.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn plain_realm() -> (String, std::thread::JoinHandle<Vec<Option<String>>>) {
+        scene_list_server(2, |i, _| match i {
+            0 => ok_with_tag(REALM_ABOUT),
+            _ => GONE.to_owned(),
+        })
+    }
+
+    /// [`realm_change_test_app`] with a short limit on a realm's answers.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn impatient_realm_change_test_app() -> bevy::prelude::App {
+        use super::*;
+
+        let (mut app, _) = realm_change_test_app();
+        Arc::get_mut(&mut app.world_mut().resource_mut::<IpfsResource>().inner)
+            .expect("no change is under way")
+            .realm_answer_limit = Duration::from_secs(2);
+        app
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_realm_that_never_answers_ends_the_change_where_the_player_is() {
+        use super::*;
+
+        let mut app = impatient_realm_change_test_app();
+        let (home, home_server) = plain_realm();
+        change_realm_and_wait(&mut app, &home).expect("the realm the player is in");
+        home_server.join().unwrap();
+
+        // an about that never comes: the change fails before the HUD's two-minute limit, and the
+        // player stays in the realm they are in
+        let (silent, _unanswered) = silent_realm(None);
+        change_realm_and_wait(&mut app, &silent).expect_err("no about");
+        assert_eq!(
+            app.world().resource::<CurrentRealm>().about_url,
+            format!("{home}/about")
+        );
+
+        // an about that comes, with a scene list that never does: the realm is entered
+        let (slow_list, _unanswered) = silent_realm(Some(ok_with_tag(REALM_ABOUT)));
+        change_realm_and_wait(&mut app, &slow_list).expect("about answered");
+        assert_eq!(
+            app.world().resource::<CurrentRealm>().about_url,
+            format!("{slow_list}/about")
+        );
+    }
+
+    // A change still waiting for its scene list when another is asked for is dropped: its limit
+    // must not take the player out of the realm they are in by then.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_change_replaced_while_it_waits_leaves_the_realm_alone() {
+        use super::*;
+
+        let mut app = impatient_realm_change_test_app();
+        let (home, home_server) = plain_realm();
+        change_realm_and_wait(&mut app, &home).expect("the realm the player is in");
+        home_server.join().unwrap();
+
+        // whether the change that replaces it fails or lands
+        let (gone, gone_server) = scene_list_server(1, |_, _| GONE.to_owned());
+        let (next, next_server) = plain_realm();
+        for (replacement, lands, ends_in) in [(&gone, false, &home), (&next, true, &next)] {
+            let (waiting, unanswered) = silent_realm(Some(ok_with_tag(REALM_ABOUT)));
+            let (response, mut replaced) = RpcResultSender::channel();
+            app.world_mut().send_event(ChangeRealmEvent {
+                new_realm: waiting,
+                content_server_override: None,
+                response,
+                report: false,
+            });
+            app.update();
+            let _scene_list = unanswered
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("its scene list is asked for");
+
+            let result = change_realm_and_wait(&mut app, replacement);
+            assert_eq!(result.is_ok(), lands, "{result:?}");
+            let start = std::time::Instant::now();
+            let answer = loop {
+                app.update();
+                if let Some(answer) = replaced.poll_once().expect("realm reply channel") {
+                    break answer;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            assert_eq!(answer, Err(world_access::SUPERSEDED.to_owned()));
+            app.update();
+            let realm = app.world().resource::<CurrentRealm>();
+            assert!(realm.connected);
+            assert_eq!(realm.about_url, format!("{ends_in}/about"));
+        }
+        gone_server.join().unwrap();
+        next_server.join().unwrap();
+    }
+
+    // The realm the engine starts on is no change in flight, so nothing replaces it: one that
+    // lands while it waits does.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_starting_realm_still_waiting_gives_way_to_a_change_that_landed() {
+        use super::*;
+
+        let mut app = impatient_realm_change_test_app();
+        let ipfs = app.world().resource::<IpfsResource>().inner.clone();
+        let (starting, unanswered) = silent_realm(Some(ok_with_tag(REALM_ABOUT)));
+        let boot = IoTaskPool::get()
+            .spawn_compat(async move { ipfs.set_starting_realm(starting, None).await });
+        let _scene_list = unanswered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("its scene list is asked for");
+
+        let (next, next_server) = plain_realm();
+        change_realm_and_wait(&mut app, &next).expect("the realm the player asked for");
+        next_server.join().unwrap();
+        bevy::tasks::block_on(boot);
+        app.update();
+        assert_eq!(
+            app.world().resource::<CurrentRealm>().about_url,
+            format!("{next}/about")
+        );
+    }
+
+    // With no realm yet (boot), a failed change publishes its realm as disconnected. Once one was
+    // published, it publishes nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_change_is_published_only_before_any_realm() {
+        use super::*;
+
+        let (gone, server) = scene_list_server(2, |_, _| GONE.to_owned());
+        let (app, _) = realm_change_test_app();
+        let ipfs = app.world().resource::<IpfsResource>().inner.clone();
+        let published = || {
+            let config = ipfs.realm_config_receiver.borrow();
+            config.as_ref().map(|config| config.connected)
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let fail = || {
+            runtime
+                .block_on(ipfs.set_realm(gone.clone(), None, None))
+                .expect_err("the realm is gone")
+        };
+
+        fail();
+        assert_eq!(published(), Some(false));
+        ipfs.set_realm_about(ServerAbout::default());
+        fail();
+        assert_eq!(published(), Some(true));
+        server.join().unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

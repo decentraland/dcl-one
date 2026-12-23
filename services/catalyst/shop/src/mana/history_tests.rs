@@ -134,6 +134,19 @@ async fn history_keeps_completed_days_across_latency_and_rpc_failure() {
     );
     let bounded = tokio::time::timeout(Duration::from_secs(1), fill(&db.pool, &rpc, today)).await;
     assert!(bounded.is_err(), "the slow batch should exceed its budget");
+    // The cancelled pass can leave one insert unread on its connection.
+    // Use every connection once so that it lands before the count.
+    let mut connections = Vec::new();
+    while connections.len() < db.pool.size() as usize {
+        connections.push(db.pool.acquire().await.unwrap());
+    }
+    for connection in &mut connections {
+        sqlx::query("SELECT 1")
+            .execute(&mut **connection)
+            .await
+            .unwrap();
+    }
+    drop(connections);
     let completed = count().fetch_one(&db.pool).await.unwrap();
     assert!(
         (1..BATCH_DAYS as i64).contains(&completed),

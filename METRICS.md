@@ -63,6 +63,14 @@ Every statement a market read route runs is bounded at min(10 s, the time the re
 
 **Series.**
 
+- `catalyst_shop_catalog_v2_source_refusals_total{source}` counts V2 catalog
+  responses that carry a named source's unavailable envelope. The label
+  is the source name already in the response. The message, URL and item
+  filters stay out of the labels. To locate a burst of fast 503s across
+  replicas, use `sum by (source) (increase(catalyst_shop_catalog_v2_source_refusals_total[15m]))`.
+  Compare this with HTTP 503s and statement cancellations for the same
+  route and window. Untagged failures and responses produced outside the
+  handler can also contribute to the HTTP total.
 - `dcl_read_statements_cancelled_total{route, statement, reason}` counts **read requests with at least one cancelled statement** (SQLSTATE 57014), **or answered with another request's cut read**.
   - A request cut twice counts once, under its first cut, whichever kind. That keeps it comparable with the requests counted below.
   - `route` is the matched template, as in `dcl_http_requests_total`.
