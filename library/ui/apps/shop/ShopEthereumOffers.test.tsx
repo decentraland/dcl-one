@@ -402,6 +402,26 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(screen.getByRole('status')).not.toHaveTextContent(/hands over control/)
     })
 
+    it('should offer a new try when the page gives one, and only Done otherwise', () => {
+      const onRetry = vi.fn()
+      const { unmount } = render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld
+          stillGiven
+          state={{ kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }}
+          onRetry={onRetry}
+          onClose={noop}
+        />
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(onRetry).toHaveBeenCalledOnce()
+      unmount()
+      halfway({ reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, true)
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument()
+    })
+
     it('should say that it is still theirs and what is left when a one-step try fails, its record given before', () => {
       halfway({ reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, true)
       expect(screen.getByRole('status')).toHaveTextContent(`The network turned the transfer down, so it didn't go to that address. ${LEFT}`)

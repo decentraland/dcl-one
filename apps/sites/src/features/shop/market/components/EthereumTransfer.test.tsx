@@ -144,10 +144,8 @@ describe("an email account's transfer on Ethereum", () => {
     it("should show the fee and a NAME's two steps, then send both from the account with no wallet pop-up", async () => {
       open();
       const review = await toReview();
-      expect(within(review).getByTestId("shop-transfer-fee")).toHaveTextContent("about 0.001 ETH · up to 0.003 ETH");
-      expect(within(review).getByTestId("shop-transfer-steps")).toHaveTextContent(
-        "A NAME takes two transactions, each with its own fee: first the other account gets control of it, then the NAME itself.",
-      );
+      expect(within(review).getByTestId("shop-transfer-fee")).toHaveTextContent("Network fee for bothabout 0.001 ETH · up to 0.003 ETH");
+      expect(within(review).getByTestId("shop-transfer-steps")).toHaveTextContent("A NAME takes two transactions: first the other account gets control of it, then the NAME itself.");
       expect(review).toHaveTextContent("No wallet pop-up: confirming here sends both from your email account.");
       fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
       expect(did.confirm).toHaveBeenCalledOnce();
@@ -158,6 +156,7 @@ describe("an email account's transfer on Ethereum", () => {
       open({ category: "parcel" });
       const review = await toReview();
       expect(within(review).queryByTestId("shop-transfer-steps")).toBeNull();
+      expect(within(review).getByTestId("shop-transfer-fee")).toHaveTextContent(/^Network feeabout/);
       expect(review).toHaveTextContent("No wallet pop-up: confirming here sends it from your email account.");
     });
 
@@ -173,11 +172,15 @@ describe("an email account's transfer on Ethereum", () => {
       expect(within(review).getByRole("button", { name: "Transfer" })).toBeEnabled();
     });
 
-    it("should name who earlier transfers that can still go through are for", async () => {
-      show({ review: { ...REVIEW, transfer: { ...REVIEW.transfer, earlier: [OTHER] } } as never });
+    it.each([
+      [[OTHER], /^Your earlier transfer to 0xd4d4…d4d4 can still go through\. If it does, this one won't\.$/i],
+      [[OTHER, `0x${"e6".repeat(20)}`], /^One of your earlier transfers, to 0xd4d4…d4d4 or 0xe6e6…e6e6, can still go through\. If it does, this one won't\.$/i],
+      [[OTHER, `0x${"e6".repeat(20)}`, `0x${"f7".repeat(20)}`], /^One of your earlier transfers, to 0xd4d4…d4d4, 0xe6e6…e6e6 or 0xf7f7…f7f7, can still go through\./i],
+    ])("should name who earlier transfers that can still go through are for (%j)", async (earlier, text) => {
+      show({ review: { ...REVIEW, transfer: { ...REVIEW.transfer, earlier } } as never });
       open();
       const review = await toReview();
-      expect(within(review).getByTestId("shop-transfer-earlier")).toHaveTextContent(/What you sent before to 0xd4d4…d4d4 can still go through\. If it does, this transfer won't\./i);
+      expect(within(review).getByTestId("shop-transfer-earlier")).toHaveTextContent(text);
     });
 
     it("should hold the transfer while the ETH for its fee is short, with a way to get some", async () => {
@@ -242,6 +245,29 @@ describe("an email account's transfer on Ethereum", () => {
       open();
       await toAddress();
       expect(await screen.findByRole("status")).toHaveTextContent("That address is one of Decentraland's contracts and what you send to it can be lost, so nothing was sent. Nothing was charged.");
+    });
+
+    it("should offer a new try on a failed one that can go again, which reads it again", async () => {
+      show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] }, stillHeld: true, stillGiven: true });
+      open();
+      await toAddress();
+      fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+      expect(did.refresh).toHaveBeenCalled();
+    });
+
+    it.each([
+      ["one of Decentraland's contracts", { send: { kind: "failed", reason: "rejected", cause: "decentraland-contract", steps: [] } }],
+      ["too many lost tries", { send: { kind: "failed", reason: "rejected", cause: "too-many-tries", steps: [] } }],
+      ["the token gone", { send: { kind: "failed", reason: "rejected", cause: "moved", steps: [] } }],
+      ["an address that can't take it", { send: { kind: "failed", reason: "rejected", cause: "cannot-receive", steps: [] } }],
+      ["a NAME no longer the account's", { send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed" }] }, stillHeld: false }],
+      ["the token taken by an earlier transfer", { send: { kind: "failed", reason: "rejected", steps: [] }, wentTo: OTHER }],
+    ])("should offer no new try when it was refused for %s", async (_, over) => {
+      show({ review: null, ...(over as Partial<EthereumPurchaseView>) });
+      open();
+      await toAddress();
+      expect(await screen.findByRole("button", { name: "Done" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     });
 
     it("should say where it went, with its transaction", async () => {

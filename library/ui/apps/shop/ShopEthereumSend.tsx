@@ -135,6 +135,11 @@ export type ShopEthereumSendProps = {
    * place of the lost one, so at most one of the two goes through.
    */
   onTryAgain?: () => void
+  /**
+   * `failed` only, when a new try can be sent (a transfer whose token is still the account's, to an address that takes it):
+   * review it again. Without it the failed screen offers only Done.
+   */
+  onRetry?: () => void
   /** `unconfirmed` only, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. */
   onCheckAgain?: () => void
   /**
@@ -420,6 +425,7 @@ function Body({
   ethOnItsWay,
   changed,
   onTryAgain,
+  onRetry,
   onCheckAgain,
   onDismiss,
   dismissFailed,
@@ -553,6 +559,11 @@ function Body({
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
           <ShopEthereumExplorer txUrl={txUrl} />
+          {onRetry ? (
+            <Button size="lg" className={dialog.wide} onClick={onRetry}>
+              Try again
+            </Button>
+          ) : null}
           {done}
         </div>
       </>

@@ -2,7 +2,7 @@
 // (market/ethereum), after the dialog's address step (TransferDialog). The address is read once more with the network
 // fee, a NAME's two steps and what the store read of the address; then how it goes, on the Ethereum screens the account's
 // purchases use. What was sent is the store's: closing and opening the dialog again, or a reload, comes back to it.
-import { GeneralVerified, ShopEthereumFundsCheck, ShopEthereumNotice, ShopEthereumSend, formatEth, shopEthereumChecks } from "@dcl/one-ui";
+import { GeneralVerified, ShopEthereumFundsCheck, ShopEthereumNotice, ShopEthereumSend, formatEth, shopEthereumChecks, type ShopEthereumRefusal } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
@@ -23,15 +23,18 @@ import { AddressCard, AddressName, DialogHint, FeeRow, TokenAsset, TokenDoneBody
 /** Failures the account saw with the dialog open: opening it again reviews the transfer again. */
 const seenFailures = new WeakSet<object>();
 
-/** The addresses as a list in a sentence: "A", "A and B", "A, B and C". */
-function addressList(addresses: readonly string[]) {
+/** The addresses as a choice in a sentence: "A", "A or B", "A, B or C". */
+function addressChoice(addresses: readonly string[]) {
   return addresses.map((address, i) => (
     <span key={address}>
-      {i === 0 ? null : i === addresses.length - 1 ? " and " : ", "}
+      {i === 0 ? null : i === addresses.length - 1 ? " or " : ", "}
       <AddressName address={address} />
     </span>
   ));
 }
+
+/** Refused for what a new try would meet again: the address, the token gone from the account, the lost tries in the way. */
+const NO_NEW_TRY: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(["decentraland-contract", "too-many-tries", "moved", "cannot-receive", "estate-empty"]);
 
 export function EthereumTransfer({ token, to, onBack, onClose, env }: { token: TokenRecord; to: string; onBack(): void; onClose(): void; env?: EthereumPurchaseEnv }) {
   const qc = useQueryClient();
@@ -108,6 +111,9 @@ export function EthereumTransfer({ token, to, onBack, onClose, env }: { token: T
       />
     );
   if (funding.dialog) return funding.dialog;
+  // A failed transfer that a new try can send: it reads the transfer again and lands on its review, as opening the dialog again does.
+  const failed = view.send?.kind === "failed" ? view.send : null;
+  const retryable = failed !== null && !(failed.reason === "rejected" && failed.cause && NO_NEW_TRY.has(failed.cause)) && view.stillHeld !== false && view.wentTo === null;
   if (view.send)
     return (
       <ShopEthereumSend
@@ -124,6 +130,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env }: { token: T
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
+        onRetry={retryable ? () => void view.refresh() : undefined}
         onCheckAgain={view.send.kind === "unconfirmed" && !view.tryAgain ? () => void view.refresh() : undefined}
         onClose={close}
       />
@@ -154,19 +161,23 @@ export function EthereumTransfer({ token, to, onBack, onClose, env }: { token: T
         ) : null}
         {read && read.earlier.length > 0 ? (
           <DialogWarning testId="shop-transfer-earlier" alert>
-            What you sent before to {addressList(read.earlier)} can still go through. If it does, this transfer won&apos;t.
+            {read.earlier.length === 1 ? (
+              <>Your earlier transfer to {addressChoice(read.earlier)} can still go through. If it does, this one won&apos;t.</>
+            ) : (
+              <>One of your earlier transfers, to {addressChoice(read.earlier)}, can still go through. If it does, this one won&apos;t.</>
+            )}
           </DialogWarning>
         ) : null}
         {fundsReady ? null : (
           <ShopEthereumFundsCheck feeOnly funds={view.funds} onBuyEth={funding.onBuyEth} onItsWay={funding.onItsWay} address={account ?? undefined} onRetry={() => void view.refresh()} />
         )}
         {/* Short of ETH, its row says the fee already. */}
-        {review && fundsReady ? <FeeRow label="Network fee" value={`about ${formatEth(review.fee.likely, "up")} ETH · up to ${formatEth(review.fee.max, "up")} ETH`} testId="shop-transfer-fee" /> : null}
+        {review && fundsReady ? <FeeRow label={twoSteps ? "Network fee for both" : "Network fee"} value={`about ${formatEth(review.fee.likely, "up")} ETH · up to ${formatEth(review.fee.max, "up")} ETH`} testId="shop-transfer-fee" /> : null}
         <DialogWarning testId="shop-transfer-warning">
           A transfer can&apos;t be undone, so check every character of the address. It can take a few minutes to show up in their items.
         </DialogWarning>
         {twoSteps ? (
-          <DialogHint testId="shop-transfer-steps">A NAME takes two transactions, each with its own fee: first the other account gets control of it, then the NAME itself.</DialogHint>
+          <DialogHint testId="shop-transfer-steps">A NAME takes two transactions: first the other account gets control of it, then the NAME itself.</DialogHint>
         ) : null}
         <DialogCtas>
           <DialogButton variant="secondary" onClick={onBack} disabled={view.busy}>
