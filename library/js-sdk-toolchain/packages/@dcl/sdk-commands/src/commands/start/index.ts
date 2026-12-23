@@ -241,8 +241,8 @@ export async function main(options: Options) {
       const project = workspace.projects[0]
       const multiplayerServer =
         project && !skipServer
-          ? multiplayerServerOnDemand(components, () =>
-              spawnAuthServer(components, project, `http://localhost:${port}`, dclenv)
+          ? multiplayerServerOnDemand(components, (atStartup) =>
+              spawnAuthServer(components, project, `http://localhost:${port}`, dclenv, atStartup)
             )
           : undefined
       if (multiplayerServer) {

@@ -166,6 +166,11 @@ describe('when a scene is built', () => {
       'stores data on the server',
       `import { Storage } from '@dcl/sdk/server'\nexport function main() {\n  void Storage.get('visits')\n}`,
       'src/index.ts → @dcl/sdk/server'
+    ],
+    [
+      'asks the runtime whether it runs on the server',
+      `import { isServer } from '~system/EngineApi'\nexport function main() {\n  void isServer({}).then(console.log)\n}`,
+      'src/index.ts → isServer'
     ]
   ])('and its code %s', (_, code, reason) => {
     describe.each([false, undefined])('and scene.json has the flag as %s', (flag) => {
@@ -190,6 +195,10 @@ describe('when a scene is built', () => {
     ['uses no network code', PLAIN],
     ['imports syncEntity and never calls it', `import { syncEntity } from '@dcl/sdk/network'\n${PLAIN}`],
     ['sends its messages through MessageBus, from player to player', MESSAGE_BUS],
+    [
+      'uses another part of the engine API',
+      `import { subscribe } from '~system/EngineApi'\nexport function main() {\n  void subscribe({ eventId: 'comms' })\n}`
+    ],
     [
       'only reads the players in the scene',
       `import { onEnterScene } from '@dcl/sdk/players'\nexport function main() {\n  onEnterScene((player) => console.log(player.userId))\n}`
@@ -352,7 +361,7 @@ describe('when a scene is built', () => {
 
       it('should point at the composite', () => {
         expect(logged()).toContain(
-          'Multiplayer server: needed (synced entities or Admin Toolkit in main.composite or a composite it spawns → @dcl/sdk/network)'
+          'Multiplayer server: needed (synced entities or Admin Toolkit in the composites of the scene → @dcl/sdk/network)'
         )
       })
     })
@@ -410,30 +419,80 @@ describe('when a scene is built', () => {
     })
   })
 
+  const givenComposite = (file: string, components: object[]) => {
+    fs.mkdirSync(path.dirname(path.join(directory, file)), { recursive: true })
+    fs.writeFileSync(path.join(directory, file), JSON.stringify({ version: 1, components }))
+  }
+
+  describe('and it is an editor scene with a second composite', () => {
+    it('should turn the flag on when that one holds a synced entity', async () => {
+      givenScene(PLAIN, false, [ACTIONS])
+      givenComposite('assets/scene/door.composite', [SYNCED])
+      await bundleProject(components, options, sceneJson)
+      expect(sceneFileFlag()).toBe(true)
+      expect(fs.readFileSync(path.join(directory, 'bin/game.js'), 'utf8')).toContain('REQ_CRDT_STATE')
+    })
+
+    it('should turn the flag on when an action of that one spawns a synced entity', async () => {
+      givenScene(PLAIN, false, [ACTIONS])
+      givenComposite('assets/doors/door.composite', [spawns('{assetPath}/composite.json')])
+      givenComposite('assets/doors/composite.json', [SYNCED])
+      await bundleProject(components, options, sceneJson)
+      expect(sceneFileFlag()).toBe(true)
+    })
+
+    it('should take the flag out when that one holds none', async () => {
+      givenScene(PLAIN, true, [ACTIONS])
+      givenComposite('assets/scene/door.composite', [ACTIONS])
+      await bundleProject(components, options, sceneJson)
+      expect(sceneFileFlag()).toBeUndefined()
+    })
+
+    it('should leave the flag as it is when that one cannot be read', async () => {
+      const written = givenScene(PLAIN, true, [ACTIONS])
+      fs.writeFileSync(path.join(directory, 'assets/scene/door.composite'), '{"version":1,"compo')
+      await bundleProject(components, options, sceneJson)
+      expect(fs.readFileSync(sceneFile, 'utf8')).toBe(written)
+      expect(reported).toEqual([])
+    })
+  })
+
   describe('and an action of an editor scene spawns a composite', () => {
-    const givenSpawned = (file: string, components: object[]) => {
-      fs.mkdirSync(path.dirname(path.join(directory, file)), { recursive: true })
-      fs.writeFileSync(path.join(directory, file), JSON.stringify({ version: 1, components }))
-    }
+    it('should read again a composite that the editor is still writing', async () => {
+      givenScene(PLAIN, true, [ACTIONS, spawns('assets/enemy/composite.json')])
+      givenComposite('assets/enemy/composite.json', [ACTIONS])
+      const { readFile } = components.fs
+      let halfWritten = true
+      components.fs.readFile = (async (file: any, ...rest: any[]) => {
+        if (halfWritten && String(file).endsWith('composite.json')) {
+          halfWritten = false
+          return Buffer.from('{"version":1,"compo')
+        }
+        return (readFile as any)(file, ...rest)
+      }) as typeof readFile
+      await bundleProject(components, options, sceneJson)
+      expect(halfWritten).toBe(false)
+      expect(sceneFileFlag()).toBeUndefined()
+    })
 
     it('should turn the flag on when the composite holds a synced entity', async () => {
       givenScene(PLAIN, false, [ACTIONS, spawns('assets/enemy/enemy.composite')])
-      givenSpawned('assets/enemy/enemy.composite', [SYNCED])
+      givenComposite('assets/enemy/enemy.composite', [SYNCED])
       await bundleProject(components, options, sceneJson)
       expect(sceneFileFlag()).toBe(true)
     })
 
     it('should take the flag out when the composite holds none', async () => {
       givenScene(PLAIN, true, [ACTIONS, spawns('assets/enemy/enemy.composite')])
-      givenSpawned('assets/enemy/enemy.composite', [ACTIONS])
+      givenComposite('assets/enemy/enemy.composite', [ACTIONS])
       await bundleProject(components, options, sceneJson)
       expect(sceneFileFlag()).toBeUndefined()
     })
 
     it('should take the flag out when the composite spawns another, beside it, that holds none either', async () => {
       givenScene(PLAIN, true, [ACTIONS, spawns('assets/enemy/enemy.composite')])
-      givenSpawned('assets/enemy/enemy.composite', [spawns('{assetPath}/bullet.composite')])
-      givenSpawned('assets/enemy/bullet.composite', [ACTIONS])
+      givenComposite('assets/enemy/enemy.composite', [spawns('{assetPath}/bullet.composite')])
+      givenComposite('assets/enemy/bullet.composite', [ACTIONS])
       await bundleProject(components, options, sceneJson)
       expect(sceneFileFlag()).toBeUndefined()
     })

@@ -252,13 +252,14 @@ export async function waitForServerReady(
 /**
  * Starts the scene's Multiplayer Server when a build first needs one, and never a second beside it:
  * two servers for the same scene fight over the scene room. One that did not come up is started
- * again by the next build that needs it.
+ * again by the next build that needs it. The first `start` is the one of the preview's own startup.
  */
 export function multiplayerServerOnDemand(
   components: Pick<CliComponents, 'logger'>,
-  spawn: () => Promise<boolean> | undefined
+  spawn: (atStartup: boolean) => Promise<boolean> | undefined
 ) {
   let ready: Promise<boolean> | undefined
+  let atStartup = true
   let needed = false
   return {
     start(needsServer: boolean) {
@@ -269,8 +270,10 @@ export function multiplayerServerOnDemand(
         )
       }
       needed = needsServer
+      const startup = atStartup
+      atStartup = false
       if (!needed || ready) return
-      const started = spawn()
+      const started = spawn(startup)
       ready = started
       void started?.then((up) => {
         if (!up) ready = undefined
@@ -287,18 +290,21 @@ export function multiplayerServerOnDemand(
  *
  * Which implementation runs is chosen by DCL_SERVER_ENGINE (bevy | hammurabi), defaulting
  * to bevy. When bevy reports itself unavailable on this machine (exit 78) the preview is
- * aborted with instructions to opt into hammurabi — there is no automatic fallback.
+ * aborted with instructions to opt into hammurabi — there is no automatic fallback. A preview
+ * that already runs, and needs the server only since a rebuild, gets the instructions and goes on.
  *
  * @param components - Preview components including logger
  * @param project - The project to start the multiplayer server for
  * @param realm - The realm URL to pass to the server
+ * @param atStartup - Whether the preview is still starting; false when a rebuild needs the server
  * @returns The readiness promise, or undefined when the server could not be spawned
  */
 export function spawnAuthServer(
   components: PreviewComponents,
   project: ProjectUnion,
   realm: string,
-  dclenv: string = 'org'
+  dclenv: string = 'org',
+  atStartup: boolean = true
 ): Promise<boolean> | undefined {
   const engine = selectedEngine()
   try {
@@ -325,6 +331,7 @@ export function spawnAuthServer(
         )
         logger.error(`To run the preview with the hammurabi server instead:`)
         logger.error(`  DCL_SERVER_ENGINE=hammurabi npm start`)
+        if (!atStartup) return
         void components.analytics.stop().finally(() => process.exit(EXIT_UNAVAILABLE))
       })
     }

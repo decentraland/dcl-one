@@ -7,6 +7,7 @@ import { colors } from '../components/log'
 import { printProgressInfo, printWarning } from './beautiful-logs'
 
 const SCRIPT_UTILS_MODULE = 'sdk-scripts:script-utils'
+const ENGINE_API_MODULE = '~system/EngineApi'
 
 export type MultiplayerUsage = {
   /** The bundle holds code that talks to the scene's server: sync, its messages or storage. */
@@ -30,6 +31,14 @@ function realPath(file: string): string {
   }
 }
 
+function readSource(file: string): string {
+  try {
+    return fs.readFileSync(file, 'utf8')
+  } catch {
+    return ''
+  }
+}
+
 function isInside(folder: string, file: string): boolean {
   const relative = path.relative(folder, file)
   return !!relative && !relative.startsWith('..') && !path.isAbsolute(relative)
@@ -39,7 +48,8 @@ function isInside(folder: string, file: string): boolean {
  * Says whether a bundle needs the scene's multiplayer server, from the modules esbuild kept in it.
  *
  * `@dcl/sdk/network` and `@dcl/sdk/server` sync, send and store through the server and nothing
- * else. `MessageBus` does not count: its messages go from player to player.
+ * else. Scene code that takes `isServer` from `~system/EngineApi` has a part for the server too.
+ * `MessageBus` does not count: its messages go from player to player.
  */
 export function detectMultiplayerUsage(metafile: Metafile, folders: BundleFolders): MultiplayerUsage {
   const sdk = realPath(folders.sdk)
@@ -57,8 +67,7 @@ export function detectMultiplayerUsage(metafile: Metafile, folders: BundleFolder
     return folder === 'network' || folder === 'server' ? `@dcl/sdk/${folder}` : undefined
   }
   const nameOf = (input: string): string => {
-    if (input === SCRIPT_UTILS_MODULE)
-      return 'synced entities or Admin Toolkit in main.composite or a composite it spawns'
+    if (input === SCRIPT_UTILS_MODULE) return 'synced entities or Admin Toolkit in the composites of the scene'
     const resolved = fileOf(input)
     const file = isInside(sdk, resolved) ? path.join('node_modules/@dcl/sdk', path.relative(sdk, resolved)) : input
     const normalized = file.replace(/\\/g, '/')
@@ -83,7 +92,13 @@ export function detectMultiplayerUsage(metafile: Metafile, folders: BundleFolder
         isSceneCode(input) &&
         metafile.inputs[input]?.imports.some((imported) => !imported.external && isMessageBus(imported.path))
     )
-  if (![...kept].some(serverModule)) return { server: false, reasons: [], messageBus }
+  // The runtime gives the scene `~system/EngineApi`, so the build report holds no more of it than the import.
+  const checksIsServer = (input: string) =>
+    isSceneCode(input) &&
+    metafile.inputs[input]?.imports.some((imported) => imported.external && imported.path === ENGINE_API_MODULE) &&
+    /\bisServer\b/.test(readSource(fileOf(input)))
+  const serverChecks = [...kept].filter(checksIsServer).map((input) => `${nameOf(input)} → isServer`)
+  if (![...kept].some(serverModule)) return { server: serverChecks.length > 0, reasons: serverChecks, messageBus }
 
   const importers = (inputs: Iterable<string>): string[] => {
     const reasons = new Set<string>()
@@ -98,7 +113,8 @@ export function detectMultiplayerUsage(metafile: Metafile, folders: BundleFolder
   }
   // esbuild keeps what a file imports for its side effects, even when it drops the file's own code
   const reasons = importers(kept)
-  return { server: true, reasons: reasons.length ? reasons : importers(Object.keys(metafile.inputs)), messageBus }
+  if (!reasons.length) reasons.push(...importers(Object.keys(metafile.inputs)))
+  return { server: true, reasons: [...reasons, ...serverChecks], messageBus }
 }
 
 /**

@@ -109,27 +109,29 @@ from what the bundle holds after tree shaking, so a value set by hand does not l
 | The bundle holds | Flag |
 | --- | --- |
 | `@dcl/sdk/network` (`syncEntity`, `isServer`, …) or `@dcl/sdk/server` (`Storage`, `EnvVar`) | turned on |
-| neither | removed |
+| scene code that takes `isServer` from `~system/EngineApi` | turned on |
+| none of these | removed |
 
-An editor scene pulls in `@dcl/sdk/network` when its own code or scripts use it, or when its
-`main.composite`, or a composite that one of its actions spawns, has synced entities or the Admin
-Toolkit. A spawned composite that the build cannot read counts as having them. The build prints the
-decision and
-what caused it (`Multiplayer server: needed (src/index.ts → @dcl/sdk/network)`). The flag follows
+An editor scene pulls in `@dcl/sdk/network` when its own code or scripts use it, or when one of its
+`.composite` files, or a composite that an action spawns, has synced entities or the Admin Toolkit.
+A spawned composite that the build cannot read counts as having them. The build prints the decision
+and what caused it (`Multiplayer server: needed (src/index.ts → @dcl/sdk/network)`). The flag follows
 the bundle on disk, so it is also updated when the type checker then fails. A build that writes no
 bundle and a single-file build leave `scene.json` alone; a build with `--ignoreComposite` can turn
 the flag on and never removes it, because its bundle leaves out the scripts of the composite. The
-same goes for a build that finds a `main.composite` it cannot read.
+same goes for a build that finds a `.composite` file it cannot read.
 
 `sdk-commands start` spawns the Multiplayer Server only for a scene that has the flag on, and
 starts it later if a rebuild turns the flag on. If the server did not come up, the next rebuild
-tries again. When a rebuild turns the flag off, the server keeps running until the preview is
+tries again. When the server cannot run on the machine, a preview that is starting stops and says how
+to use the other server; one that already runs says so and goes on without a server. When a rebuild turns the flag off, the server keeps running until the preview is
 restarted, and the preview says so. `sdk-commands deploy` sends the value of the build
 it has just run.
 
 `MessageBus` does not turn the flag on: its messages go from player to player, with or without a
-server. It is deprecated, and each player's scene sends at most 30 of them a second, 60 at once:
-the rest are dropped. The build warns when a scene's own code uses it. Use `room.send` from
+server. It is deprecated, and each player's scene sends at most 30 of them a second, 60 at once. The
+scene's server has the same allowance, for all the players together. The rest are dropped, and the
+sender's own listeners do not get them either. The build warns when a scene's own code uses it. Use `room.send` from
 `@dcl/sdk/network` for messages that go through the server.
 
 ### Server logs package script

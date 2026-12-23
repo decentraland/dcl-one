@@ -50,7 +50,7 @@ use comms::{
     profile::{CurrentUserProfile, ProfileManager, UserProfile},
     scene_messages::SceneMessageTraffic,
     scene_rooms::SceneRooms,
-    scene_topics::is_topic_frame,
+    scene_topics::{is_string_frame, is_topic_frame},
     NetworkMessage, NetworkMessageRecipient,
 };
 use console::DoAddConsoleCommand;
@@ -1876,8 +1876,7 @@ fn message_bus_recipient(
     // auth server, so keep the scene's intended recipient (targeted peer or broadcast)
     // — otherwise the server would address messages to itself and clients never receive them.
     // Strings are the deprecated `MessageBus`: they still go from player to player.
-    let string = data.first() == Some(&(dcl_types::CommsMessageType::String as u8));
-    if authoritative && !server && !string {
+    if authoritative && !server && !is_string_frame(data) {
         NetworkMessageRecipient::AuthServer
     } else {
         peer.map(NetworkMessageRecipient::Peer)

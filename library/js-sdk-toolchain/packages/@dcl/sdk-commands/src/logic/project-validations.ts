@@ -5,6 +5,7 @@ import i18next from 'i18next'
 import type { CliComponents } from '../components'
 import { colors } from '../components/log'
 import { printProgressInfo } from './beautiful-logs'
+import { readCompositeJson } from './composite-file'
 import { CliError } from './error'
 import { getSceneFilePath, getValidSceneJson } from './scene-validations'
 import { getInstalledPackageVersion } from './config'
@@ -177,17 +178,22 @@ type CompositeComponent = { name: string; data?: unknown }
 
 /**
  * Says whether the composites of an editor scene need asset-packs to have `@dcl/sdk/network`: only
- * for synced entities and the Admin Toolkit, in `main.composite` or in a composite that one of its
- * actions spawns. Undefined when `main.composite` is there and cannot be read.
+ * for synced entities and the Admin Toolkit, in one of `composites`, the `.composite` files that the
+ * build puts in `main.crdt`, or in a composite that an action spawns. Undefined when nothing needs
+ * it and one of those `.composite` files cannot be read.
  */
 export async function editorSceneNeedsNetwork(
   components: Pick<CliComponents, 'fs'>,
-  workingDirectory: string
+  workingDirectory: string,
+  composites: string[]
 ): Promise<boolean | undefined> {
-  const pending = [MAIN_COMPOSITE]
+  const files = new Set([MAIN_COMPOSITE, ...composites.map((file) => file.split(path.sep).join('/'))])
+  const pending = [...files]
   const read = new Set<string>()
+  let unreadable = false
+  // `main.composite` first: without it there is no telling whether this is an editor scene
   while (pending.length) {
-    const src = pending.pop()!
+    const src = pending.shift()!
     if (read.has(src)) continue
     read.add(src)
     const composite = await compositeComponents(components, workingDirectory, src)
@@ -196,7 +202,9 @@ export async function editorSceneNeedsNetwork(
         return (await components.fs.fileExists(path.resolve(workingDirectory, src))) ? undefined : false
       }
       // a spawned composite that the build cannot read may hold synced entities
-      return true
+      if (!files.has(src)) return true
+      unreadable = true
+      continue
     }
     for (const { name, data } of composite) {
       // the editor leaves a component in the composite after its last entity is removed
@@ -210,7 +218,7 @@ export async function editorSceneNeedsNetwork(
       }
     }
   }
-  return false
+  return unreadable ? undefined : false
 }
 
 /** The composites that the actions of a component spawn; undefined when one of them cannot be told. */
@@ -257,8 +265,7 @@ async function compositeComponents(
   if (!(await components.fs.fileExists(file))) return undefined
 
   try {
-    const fileBuffer = await components.fs.readFile(file)
-    const json = JSON.parse(new TextDecoder().decode(fileBuffer))
+    const json = await readCompositeJson(components, file, src)
     return (json.components as { name?: unknown }[]).filter(
       (component): component is CompositeComponent => typeof component.name === 'string'
     )

@@ -93,6 +93,7 @@ describe('MessageBus', () => {
   describe('when a scene sends more than it may', () => {
     let buses: MessageBus[]
     let sendMock: jest.Mock
+    let notifyObservers: jest.Mock
     let now: number
     const sent = async () => {
       for (let i = 0; i < 500; i++) await Promise.resolve()
@@ -107,9 +108,10 @@ describe('MessageBus', () => {
       jest.spyOn(Date, 'now').mockImplementation(() => now)
       jest.spyOn(console, 'error').mockImplementation(() => undefined)
       sendMock = jest.fn().mockResolvedValue(undefined)
+      notifyObservers = jest.fn()
       jest.doMock('~system/CommunicationsController', () => ({ send: sendMock }), { virtual: true })
       jest.doMock('../../packages/@dcl/sdk/src/observables', () => ({
-        onCommsMessage: { add: jest.fn(), notifyObservers: jest.fn() }
+        onCommsMessage: { add: jest.fn(), notifyObservers }
       }))
       jest.isolateModules(() => {
         const { MessageBus: Bus } = require('../../packages/@dcl/sdk/src/message-bus')
@@ -126,6 +128,12 @@ describe('MessageBus', () => {
       emitFromEachBus(100)
 
       expect(await sent()).toBe(60)
+    })
+
+    it('should not give the sender the messages it drops', () => {
+      emitFromEachBus(100)
+
+      expect(notifyObservers).toHaveBeenCalledTimes(60)
     })
 
     it('should send 30 more for each second that passes', async () => {

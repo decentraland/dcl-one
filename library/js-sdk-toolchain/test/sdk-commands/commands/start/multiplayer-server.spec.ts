@@ -160,6 +160,41 @@ describe('multiplayer-server', () => {
     })
   })
 
+  describe('when the bevy server cannot run on the machine', () => {
+    let exit: jest.SpyInstance
+    const startAndClose = async (atStartup: boolean) => {
+      spawnAuthServer(
+        components as any,
+        { workingDirectory: '/scene', scene: { scene: { base: '0,0' } } } as any,
+        'http://localhost:8000',
+        'org',
+        atStartup
+      )
+      child.emit('close', 78, null)
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+
+    beforeEach(() => {
+      exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as any)
+      Object.assign(components.analytics, { stop: jest.fn(() => Promise.resolve()) })
+    })
+
+    afterEach(() => {
+      exit.mockRestore()
+    })
+
+    it('should end a preview that is starting', async () => {
+      await startAndClose(true)
+      expect(exit).toHaveBeenCalledWith(78)
+    })
+
+    it('should keep a preview that already runs, and say how to use the other server', async () => {
+      await startAndClose(false)
+      expect(exit).not.toHaveBeenCalled()
+      expect(components.logger.error.mock.calls.flat().join('\n')).toContain('DCL_SERVER_ENGINE=hammurabi')
+    })
+  })
+
   describe('when npx-cli.js cannot be found on Windows and an argument carries shell metacharacters', () => {
     let restorePlatform: () => void
     let restoreEnv: () => void
@@ -407,6 +442,15 @@ describe('when the preview starts the multiplayer server on demand', () => {
     server.start(true)
     expect(spawnServer).toHaveBeenCalledTimes(1)
     await expect(server.ready()).resolves.toBe(true)
+  })
+
+  it('should tell a start of the preview from one that a rebuild asks for', () => {
+    server.start(true)
+    expect(spawnServer).toHaveBeenLastCalledWith(true)
+    server = multiplayerServerOnDemand({ logger: { log } as any }, spawnServer)
+    server.start(false)
+    server.start(true)
+    expect(spawnServer).toHaveBeenLastCalledWith(false)
   })
 
   it('should keep the one server through the builds that follow', () => {

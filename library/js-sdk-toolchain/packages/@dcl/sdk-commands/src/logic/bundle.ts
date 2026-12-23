@@ -15,7 +15,7 @@ import type { CliComponents } from '../components'
 import { colors } from '../components/log'
 import { printProgressInfo, printProgressStep, printWarning } from './beautiful-logs'
 import { CliError } from './error'
-import { getAllComposites, type Script } from './composite'
+import { findComposites, getAllComposites, type Script } from './composite'
 import { editorSceneNeedsNetwork, isEditorScene } from './project-validations'
 import type { SceneWithMultiplayer } from './scene-validations'
 import { detectMultiplayerUsage, updateMultiplayerFlag } from './multiplayer'
@@ -529,7 +529,7 @@ function runTypeChecker(components: BundleComponents, options: CompileOptions) {
 type AssetPacksBoot = {
   /** Set before a build: the scene's own code uses the network, whatever its composites hold. */
   codeUsesNetwork: boolean
-  /** How the last build boots asset-packs; `unknown` when `main.composite` cannot be read. */
+  /** How the last build boots asset-packs; `unknown` when a composite cannot be read. */
   boot?: 'none' | 'local' | 'networked' | 'unknown'
 }
 
@@ -607,7 +607,11 @@ export function compositeLoader(
         }
 
         const editorScene = await isEditorScene(components, options.workingDirectory)
-        const compositesNeedNetwork = await editorSceneNeedsNetwork(components, options.workingDirectory)
+        const compositesNeedNetwork = await editorSceneNeedsNetwork(
+          components,
+          options.workingDirectory,
+          compositeData?.watchFiles ?? findComposites(options.workingDirectory)
+        )
         const networked = !!compositesNeedNetwork || assetPacks.codeUsesNetwork
         if (compositesNeedNetwork === undefined) assetPacks.boot = 'unknown'
         else if (!editorScene) assetPacks.boot = 'none'
