@@ -110,6 +110,11 @@ across workers:
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets
   aren't ready; `ForwardDecalMaterial<B>` is generic over the base; a material extension's
   `alpha_mode` receives the base as input.
+- **Throwaway** (Bevy 0.17, upstream #19667). Per-material specialization and queue
+  systems read `VisibleMaterialGroups` in visibility order. Main and prepass consumers
+  run after `group_visible_materials` in `PrepareMeshes`. Shadow consumers run after
+  `group_shadow_materials`, which follows `prepare_lights` in `ManageViews` and uses
+  each light view's own caster list. Drop both passes together with type-erased materials.
 - **Throwaway** (Bevy 0.17, upstream #19667). The render world prepares the two prepass
   view bind groups once per frame. Their layouts
   depend only on the render device. Each material still specializes its own prepass pipelines.
@@ -228,7 +233,9 @@ across workers:
   -p bevy_transform -p bevy_text --lib --features
   bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`,
   and `cargo test
-  --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
+  --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for skinning and material grouping.
+  For grouping alone, run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib
+  visible_material_groups`.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
   data (its indices or an attribute), the load fails with an error naming the extension, so
