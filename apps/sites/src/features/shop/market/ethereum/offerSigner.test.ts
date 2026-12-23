@@ -116,6 +116,14 @@ describe("an email account's offer on Ethereum", () => {
     await expect(make(bid())).rejects.toMatchObject({ reason: "capability" });
   });
 
+  it("should say the sign-in ended, not that the wallet failed, when it ended while another key's signature came back", async () => {
+    sign.mockImplementation(async () => {
+      holds = false;
+      return privateKeyToAccount(generatePrivateKey()).signTypedData({ domain: {}, types: { A: [{ name: "a", type: "uint256" }] }, primaryType: "A", message: { a: 1n } });
+    });
+    await expect(make(bid())).rejects.toMatchObject({ reason: "capability" });
+  });
+
   it.each([
     ["the sign-in ended when thirdweb fails after the account's wallet changed", true, "capability"],
     ["the wallet failed when thirdweb fails on the same sign-in", false, "signer"],

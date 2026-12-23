@@ -51,6 +51,19 @@ describe('createDropPointBridge', () => {
       expect(point).toEqual({ x: 5, y: 0, z: 7 });
     });
 
+    it('should resolve the pointer ray the agent sends with the point', async () => {
+      const promise = bridge.queryRay();
+      const ray = { origin: { x: 0, y: 10, z: 0 }, direction: { x: 0, y: -1, z: 0 } };
+      reply({ kind: 'drop-point', id: posted[0].msg.id, position: null, ray });
+      expect(await promise).toEqual(ray);
+    });
+
+    it('should resolve no ray from an agent that sends none', async () => {
+      const promise = bridge.queryRay();
+      reply({ kind: 'drop-point', id: posted[0].msg.id, position: { x: 1, y: 0, z: 2 } });
+      expect(await promise).toBeNull();
+    });
+
     it('should forward the ndc target when supplied (accurate drop cursor)', async () => {
       const promise = bridge.query({ x: -0.5, y: 0.25 });
       expect(posted[0].msg.ndc).toEqual({ x: -0.5, y: 0.25 });

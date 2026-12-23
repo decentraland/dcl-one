@@ -1091,7 +1091,8 @@ class DevTest(unittest.TestCase):
             catalogue_env = dev.runtime_env({**self.config, 'profile': profile})
             for key in ('PLACES_MIRROR_UPSTREAM', 'PLACES_UPSTREAM_URL',
                         'WORLDS_MIRROR_UPSTREAM', 'WORLDS_UPSTREAM_URL',
-                        'WORLD_MANIFEST_UPSTREAM_URL', 'EVENTS_POSTER_UPSTREAM_URL'):
+                        'WORLD_MANIFEST_UPSTREAM_URL', 'WORLD_MANIFEST_MIRROR_INTERVAL_SECS',
+                        'EVENTS_POSTER_UPSTREAM_URL'):
                 self.assertNotIn(key, catalogue_env, (profile, key))
 
     def test_the_testnet_profile_trades_and_relays_on_amoy(self):

@@ -44,7 +44,7 @@ const TYPING_REST_MS = 400;
 
 export const EXPIRY_NOTE = `Offers last ${DEFAULT_ETHEREUM_BID_DAYS} days unless you pick another date. Your MANA stays in your account until the seller accepts. Cancelling sooner costs a network fee.`;
 
-const CHANGED = "Your open offers changed, so nothing was sent. Check the amounts and send the offer again.";
+const CHANGED = "Your open offers changed, so the offer wasn't sent. Check the amounts and send it again.";
 
 type TokenSubject = BidSubject & { target: { tokenId: string } };
 type Stage = { kind: "form"; error?: string } | { kind: "busy"; text: string } | { kind: "unsure"; trade: TradeCreation; error?: string } | { kind: "sent" };
@@ -141,11 +141,11 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
 
   /** What the offer rests on, read again: no other offer of the account on it, the same open ones, its date and its Estate. */
   const check = async (): Promise<`0x${string}` | undefined> => {
-    if (!(expiresAtMs > now())) throw new OfferStoppedError("The expiration date has already passed. Nothing was sent.");
+    if (!(expiresAtMs > now())) throw new OfferStoppedError("The expiration date has already passed, so the offer wasn't sent.");
     const [own, total] = await Promise.all([qc.fetchQuery({ ...mineRead, staleTime: 0 }), qc.fetchQuery({ ...openRead, staleTime: 0 })]).catch(() => {
-      throw new OfferStoppedError("We couldn't check your other offers. Nothing was sent; try again in a moment.");
+      throw new OfferStoppedError("We couldn't check your other offers, so the offer wasn't sent. Try again in a moment.");
     });
-    if (own.total > 0) throw new OfferStoppedError("You already have an offer on this, so nothing was sent.");
+    if (own.total > 0) throw new OfferStoppedError("You already have an offer on this, so this one wasn't sent.");
     if (total !== openWei) throw new OfferStoppedError(CHANGED);
     return estate.fingerprint();
   };

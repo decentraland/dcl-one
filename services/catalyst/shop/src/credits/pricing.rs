@@ -444,7 +444,7 @@ impl Pricing {
             return self.market.mana_usd().await;
         }
         self.mana_usd
-            .get_or_fetch((), || self.market.mana_usd())
+            .get_or_fetch_shared((), || self.market.mana_usd())
             .await
     }
 

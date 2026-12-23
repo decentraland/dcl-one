@@ -406,9 +406,9 @@ function unwrap<T>(body: unknown): T {
   return body as T;
 }
 
-export async function fetchTrade(tradeId: string): Promise<Trade> {
+export async function fetchTrade(tradeId: string, signal?: AbortSignal): Promise<Trade> {
   try {
-    return unwrap<Trade>(await shopClient().market.trade(tradeId));
+    return unwrap<Trade>(await shopClient().market.trade(tradeId, { signal }));
   } catch (e) {
     if (isShopApiError(e) && e.status === 404) throw new TradeNotFoundError(tradeId);
     throw e;
@@ -558,9 +558,13 @@ async function decidePermission(
     // A meta-transaction runs at most once at the nonce it was signed with: signing it again at that nonce lets at most one
     // of the two through, so the permission is never given twice and nothing holds it until a reload. Asked again only once
     // both reads answer, the permission missing and the owner's nonce still that one: a read that fails, or a node behind
-    // that nonce, tells neither, so it stays unknown.
+    // that nonce, tells neither, so it stays unknown, unless the permission shows.
     const read = await Promise.all([bounded(readNonce(collection, owner), readTimeoutMs), granted()]).catch(() => null);
-    if (read === null) throw new OutcomeUnknownError();
+    if (read === null) {
+      if (!(await granted().catch(() => false))) throw new OutcomeUnknownError();
+      forget();
+      return null;
+    }
     const [current, shows] = read;
     if (shows) {
       forget();
@@ -587,19 +591,19 @@ async function decidePermission(
     // Ended: it no longer holds another permission back.
     forget();
   }
-  if (again === undefined && (await granted())) return null;
+  if (again === undefined && (await granted())) {
+    // A lost one kept below its nonce holds nothing back once the permission shows.
+    forget();
+    return null;
+  }
   if (opts.shown === false) throw new ApprovalNotShownError();
   if (opts.beforeAsk) await bounded(opts.beforeAsk(), readTimeoutMs);
   opts.onAsk?.();
   const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
   let record: PendingPermission & { hash: string };
-  // Signed at the nonce of a lost one, whether asked again there or read there afresh once the limit passed: at most one of
-  // the two runs, and this one fails once the other gave the permission.
-  let retried = false;
   if (isPolygon(opts.chainId)) {
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the permission can never run.
     const nonce = again ?? (await bounded(readNonce(collection, owner), readTimeoutMs));
-    retried = lostAt !== undefined && nonce === lostAt;
     let posted = false;
     const posting = postingWith(() => {
       posted = true;
@@ -609,9 +613,10 @@ async function decidePermission(
       const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collection, kind: "collection", functionData: data, nonce, fetchImpl: posting, ...bound });
       record = { hash, nonce };
     } catch (e) {
-      // Signed at the first one's nonce and refused, or its answer lost: the first may have run meanwhile. The wallet was
-      // asked, so this isn't null: a caller reads again what the wait may have changed.
-      if (retried && posted && (await granted().catch(() => false))) {
+      // Refused once handed to the relay, or its answer lost: another meta-transaction at that nonce may have run meanwhile,
+      // a lost one included, and given the permission. The wallet was asked, so this isn't null: a caller reads again what
+      // the wait may have changed.
+      if (posted && (await granted().catch(() => false))) {
         forget();
         return "";
       }
@@ -653,8 +658,8 @@ async function decidePermission(
   } catch (e) {
     // Reverted: ended. Still pending (an unanswered read included): kept for the next decision to reconcile.
     if (!isTxPending(e) && pendingPermissions.get(key) === record) pendingPermissions.delete(key);
-    // Signed at the first one's nonce: it reverts once the first ran, which gave the permission.
-    if (retried && isTxReverted(e) && (await granted().catch(() => false))) return record.hash;
+    // A meta-transaction reverts once another ran at its nonce, which may have given the permission.
+    if (isPolygon(opts.chainId) && isTxReverted(e) && (await granted().catch(() => false))) return record.hash;
     throw e;
   }
 }
@@ -726,7 +731,7 @@ export async function cancelTrade(opts: { provider: Eip1193Provider; review: Rev
       if (declined(e)) throw e;
       if (mode === "gasless-only") throw new GaslessCancelFailedError(e);
       // Any answer but the relay's word that it sent nothing may have sent it: the wallet is never asked for a second one.
-      if (!(e instanceof MetaTransactionError && e.notSent)) throw e;
+      if (!(e instanceof MetaTransactionError && e.notSent) || e.code === "rate_limited") throw e;
     }
   }
   // sendCall reads the wallet's network itself, within the read bound: a wallet that never answers ends the cancellation unsent.

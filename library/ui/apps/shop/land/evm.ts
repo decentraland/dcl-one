@@ -14,6 +14,7 @@ import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem";
 
 import type { Eip1193Provider } from "../../../../web-core/auth/eip1193";
+import { subscribeWallet } from "../../../../web-core/auth/wallet-events";
 import { catalystBase } from "../../../../web-core/catalyst/client";
 import { requireChain } from "@shop/checkout/chain/wallet-network";
 import { readContract, readContractAt, type ChainReader } from "@shop/land/read";
@@ -253,6 +254,11 @@ const approvalFloors = new Map<string, bigint>();
 /** How many times, `FLOOR_READ_GAP_MS` apart, the allowance is read while no node answering it has reached the key's floor. */
 const FLOOR_READS = 5;
 const FLOOR_READ_GAP_MS = 1_000;
+/**
+ * How far past the newest block its chain's reader tells a nonce's block may be: that reader may be behind the wallet's node.
+ * Past that, the block isn't taken as one of that chain's.
+ */
+const FLOOR_LEAD_BLOCKS = 64n;
 
 export function resetUnconfirmedAllowancesForTests(): void {
   unconfirmedApprovals.clear();
@@ -262,17 +268,29 @@ export function resetUnconfirmedAllowancesForTests(): void {
 
 export { ApprovalBusyError } from "../../../../web-core/approvalQueue";
 
-/** Whether a transaction is over: it has a receipt, good or bad, or it can't run any more. A read that fails says no. */
-export async function hasEnded(provider: Eip1193Provider, hash: string, readTimeoutMs = READ_TIMEOUT_MS): Promise<boolean> {
-  return (await endedAt(provider, hash, readTimeoutMs)).ended;
+/** The chain a transaction was sent on, and the reader of its newest block. */
+type SentOn = { chainId: number; reader: ChainReader };
+
+/** Whether a transaction sent on `on` is over: it has a receipt, good or bad, or it can't run any more. A read that fails says no. */
+export async function hasEnded(provider: Eip1193Provider, hash: string, on: SentOn, readTimeoutMs = READ_TIMEOUT_MS): Promise<boolean> {
+  return (await endedAt(provider, hash, readTimeoutMs, on)).ended;
 }
 
 /**
  * `hasEnded`, with a block by which what it did shows: the one a successful receipt says it mined in, or, when only its
  * nonce says it ended, the block by which its sender had used that nonce (`overBy`), whether it ran or another took its
- * place. Null when it reverted, or when the receipt names no block that can be read.
+ * place. Null when it reverted, or when the receipt names no block that can be read. The nonce is read on the wallet's
+ * node only while the wallet is on the chain it was sent on, before and after, with no network change told in between, and the
+ * block it names must be within `FLOOR_LEAD_BLOCKS` of that chain's newest, read through its own reader: otherwise it says
+ * nothing ended, so another chain's nonce or block isn't taken for this one's when the wallet went there and back. From a
+ * wallet that tells no network changes, only the two checks and the block say so.
  */
-async function endedAt(provider: Eip1193Provider, hash: string, readTimeoutMs: number): Promise<{ ended: boolean; by: bigint | null }> {
+async function endedAt(
+  provider: Eip1193Provider,
+  hash: string,
+  readTimeoutMs: number,
+  on: SentOn
+): Promise<{ ended: boolean; by: bigint | null }> {
   // A wallet that doesn't answer, such as a sleeping WalletConnect session, doesn't hold the purchase here.
   const answered = <T>(read: Promise<T>, otherwise: T) => bounded(read, readTimeoutMs).catch(() => otherwise);
   const receipt = (await answered(provider.request({ method: "eth_getTransactionReceipt", params: [hash] }), null)) as Receipt;
@@ -280,8 +298,21 @@ async function endedAt(provider: Eip1193Provider, hash: string, readTimeoutMs: n
     const status = typeof receipt.status === "string" ? Number.parseInt(receipt.status, 16) : receipt.status;
     return { ended: true, by: status === 1 ? minedIn(receipt) : null };
   }
-  const by = await answered(overBy(asking(provider), hash), null);
-  return { ended: by !== null, by };
+  const none = { ended: false, by: null };
+  const onChain = () => answered(requireChain(provider, on.chainId).then(() => true), false);
+  let moved = false;
+  const unsubscribe = subscribeWallet(provider, { onChainChanged: () => (moved = true) });
+  try {
+    if (!(await onChain())) return none;
+    const by = await answered(overBy(asking(provider), hash), null);
+    if (by === null || !(await onChain())) return none;
+    const reader = on.reader.blockNumber ? on.reader : walletReader(provider, on.chainId);
+    const newest = await answered(reader.blockNumber!(), null);
+    if (moved || newest === null || by > newest + FLOOR_LEAD_BLOCKS) return none;
+    return { ended: true, by };
+  } finally {
+    unsubscribe();
+  }
 }
 
 /**
@@ -329,7 +360,8 @@ export async function ensureAllowance(
  * A head behind the floor, or a read that fails or doesn't answer within `readMs`, is tried again with a new head, up to
  * `FLOOR_READS` tries `gapMs` apart. Their reads share one budget of two reads (`readBudget`): a head gets what is left of
  * it, and the allowance as of a head at the floor its whole `readMs`, so a slow node isn't cut short with a head in hand.
- * Once the budget is spent it throws ALLOWANCE_UNREAD, and nothing is asked. A reader that can't read as of a block leaves
+ * A node that stops answering holds the key for about three reads and the gaps. Once the budget is spent it throws
+ * ALLOWANCE_UNREAD, and nothing is asked. A reader that can't read as of a block leaves
  * those reads to the wallet's. With no floor it is read once, as of the newest block, as it always was.
  */
 async function allowanceSince(
@@ -361,7 +393,8 @@ async function allowanceSince(
 
 async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeof ensureAllowance>[1], key: string, release: () => void): Promise<string | null> {
   const reader = opts.reader ?? walletReader(provider, opts.chainId);
-  const readMs = opts.readTimeoutMs ?? READ_TIMEOUT_MS;
+  // The send after it reads within the same limit, whichever of the two the caller gave.
+  const readMs = opts.readTimeoutMs ?? opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   opts.onStage?.("checking");
   const earlier = unconfirmedApprovals.get(key);
   // No later decision on this key reads the allowance as of a block before one its approval or clearing mined in.
@@ -371,7 +404,7 @@ async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeo
   let ended = !earlier;
   if (earlier) {
     // One whose wait ran out may have confirmed since: its block is a floor as much as one seen confirming here.
-    const end = await endedAt(provider, earlier.hash, readMs);
+    const end = await endedAt(provider, earlier.hash, readMs, { chainId: opts.chainId, reader });
     ended = end.ended;
     raiseFloor(end.by);
   }

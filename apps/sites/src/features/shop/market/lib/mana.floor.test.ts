@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
+import { decodeFunctionData, encodeFunctionResult, parseAbi, type Hex } from "viem";
 import { reviewAttempt } from "@shop/model/review";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -285,6 +285,114 @@ describe("an allowance read once an approval this page sent confirmed", () => {
 
     expect(await ask()).toBeNull();
     expect([state.calls, state.heads]).toEqual([["latest"], 0]);
+  });
+});
+
+describe("an allowance read once a relayed Polygon approval's meta-transaction nonce shows it ended", () => {
+  const MANA_POLYGON = manaToken(CHAIN.POLYGON).address.toLowerCase();
+  const NONCE_ABI = parseAbi(["function getNonce(address user) view returns (uint256 nonce)"]);
+  const READS = [...ERC20_ABI, ...NONCE_ABI];
+
+  /**
+   * Polygon's MANA as nodes answer it, with the relay mining nothing until told. No receipt ever shows. `lagAfterNonce`: once
+   * the owner's meta-transaction nonce is read as of a block, the next reads reach a node that many blocks behind, until its
+   * newest block was read `catchUpAfter` times.
+   */
+  function polygon() {
+    const wallet = fakeWallet({ chainId: CHAIN.POLYGON });
+    const state = {
+      head: 100n,
+      lag: 0n,
+      history: [{ block: 100n, allowance: 0n, nonce: 0n }],
+      posts: 0,
+      lagAfterNonce: 0n,
+      heads: 0,
+      catchUpAfter: Infinity,
+      calls: [] as string[],
+      /** A load-balanced node: the nonce read as of a block reaches one that hasn't got it. */
+      nonceAtFails: false,
+    };
+    const at = (block: bigint) => [...state.history].reverse().find((h) => h.block <= block)!;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string) => {
+      if (!String(url).endsWith("/transactions")) throw new Error(`unexpected fetch ${url}`);
+      state.posts += 1;
+      return new Response(JSON.stringify({ ok: true, txHash: `0x${"e".repeat(64)}` }));
+    }) as typeof fetch;
+    const stopRpc = setRpcTransport(async (_chainId, method, params) => {
+      switch (method) {
+        case "eth_getTransactionReceipt":
+          return null;
+        case "eth_blockNumber":
+          state.heads += 1;
+          if (state.heads >= state.catchUpAfter) state.lag = 0n;
+          return hex(state.head - state.lag);
+        case "eth_call": {
+          const [call, tag] = params as [{ to: string; data: Hex }, string];
+          if (call.to.toLowerCase() !== MANA_POLYGON) throw new Error(`no contract at ${call.to}`);
+          const node = state.head - state.lag;
+          const block = tag === "latest" ? node : BigInt(tag);
+          if (block > node) throw new Error("header not found");
+          const { functionName } = decodeFunctionData({ abi: READS, data: call.data });
+          state.calls.push(`${functionName}@${tag}`);
+          if (functionName === "getNonce" && tag !== "latest" && state.nonceAtFails) throw new Error("header not found");
+          if (functionName === "getNonce") {
+            if (state.lagAfterNonce > 0n) state.lag = state.lagAfterNonce;
+            return encodeFunctionResult({ abi: NONCE_ABI, functionName: "getNonce", result: at(block).nonce }) as Hex;
+          }
+          return encodeFunctionResult({ abi: ERC20_ABI, functionName: "allowance", result: at(block).allowance }) as Hex;
+        }
+        default:
+          throw new Error(`unexpected ${method}`);
+      }
+    });
+    restore = () => {
+      stopRpc();
+      globalThis.fetch = originalFetch;
+    };
+    const ask = () =>
+      ensureManaAllowance({ review: reviewAttempt(), provider: wallet, chainId: CHAIN.POLYGON, spender: latestOffChainMarketplace(CHAIN.POLYGON).address, amount: PRICE, wait: { ...wait, timeoutMs: 0 }, owner: wallet.address });
+    return { state, ask };
+  }
+
+  it("asks for no second approval when the node that answers next is a block behind the one that showed the nonce used", async () => {
+    const { state, ask } = polygon();
+    await expect(ask()).rejects.toMatchObject({ name: "TxPendingError" });
+    expect(state.posts).toBe(1);
+    // The relay mined it at block 101; no receipt shows, and the node read after its nonce is a block behind until its
+    // third head.
+    state.head = 101n;
+    state.history.push({ block: 101n, allowance: PRICE, nonce: 1n });
+    state.lagAfterNonce = 1n;
+    state.heads = 0;
+    state.catchUpAfter = 3;
+    state.calls = [];
+
+    expect(await ask()).toBeNull();
+    expect(state.posts).toBe(1);
+    expect(state.calls).toEqual([`getNonce@${hex(101n)}`, `allowance@${hex(101n)}`]);
+  });
+
+  it("keeps the approval pending, with nothing posted again, when its nonce read as of the newest block fails", async () => {
+    const { state, ask } = polygon();
+    await expect(ask()).rejects.toMatchObject({ name: "TxPendingError" });
+    state.nonceAtFails = true;
+    state.calls = [];
+
+    await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: `0x${"e".repeat(64)}` });
+    expect(state.posts).toBe(1);
+    expect(state.calls).toEqual([`getNonce@${hex(100n)}`, "allowance@latest"]);
+  });
+
+  it("takes nothing as ended while its nonce as of the newest block is still the one it was signed with", async () => {
+    const { state, ask } = polygon();
+    await expect(ask()).rejects.toMatchObject({ name: "TxPendingError" });
+    // Not mined: the owner's nonce is still the one it was signed with.
+    state.calls = [];
+
+    await expect(ask()).rejects.toMatchObject({ name: "TxPendingError" });
+    expect(state.posts).toBe(1);
+    expect(state.calls).toEqual([`getNonce@${hex(100n)}`, "allowance@latest"]);
   });
 });
 
