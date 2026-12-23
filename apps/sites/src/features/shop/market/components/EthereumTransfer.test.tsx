@@ -248,7 +248,8 @@ describe("an email account's transfer on Ethereum", () => {
       });
 
       it("should review it with the parcels its page shows, once they are read with its fingerprint", async () => {
-        show({ review: null, funds: "checking" });
+        // Read with no fingerprint, the store has funds and no review: it isn't still reading what was sent.
+        show({ review: null, funds: { mana: { needed: 0n, balance: null }, eth: null } });
         open({ category: "estate" });
         await toAddress();
         await waitFor(() => expect(lastPurchase()).toMatchObject({ kind: "transfer", fingerprint: FINGERPRINT }));
@@ -268,6 +269,24 @@ describe("an email account's transfer on Ethereum", () => {
         await waitFor(() => expect(lastPurchase()).toMatchObject({ kind: "transfer", fingerprint: FINGERPRINT }));
         expect(await screen.findByRole("dialog", { name: "The transfer didn't go through" })).toBeInTheDocument();
         expect(did.refresh).not.toHaveBeenCalled();
+      });
+
+      it("should review it again only once its fingerprint is read, when the dialog opens again over a failure that was seen", async () => {
+        show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } });
+        const first = open({ category: "estate" });
+        await toAddress();
+        expect(await screen.findByRole("status")).toBeInTheDocument();
+        first.unmount();
+        // This time the Estate is read only when the test lets it.
+        let release!: () => void;
+        estateHook.fingerprint = () => new Promise((resolve) => (release = () => resolve(FINGERPRINT)));
+        open({ category: "estate" });
+        await toAddress();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(did.refresh).not.toHaveBeenCalled();
+        release();
+        await waitFor(() => expect(did.refresh).toHaveBeenCalledOnce());
+        expect(lastPurchase()).toMatchObject({ fingerprint: FINGERPRINT });
       });
 
       it("should say once that the Estate couldn't be read, whichever read failed", async () => {

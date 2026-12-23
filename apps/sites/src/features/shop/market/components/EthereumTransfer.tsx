@@ -83,11 +83,17 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
     [token.chainId, token.contractAddress, token.tokenId, recipient, isEstate, fingerprint],
   );
   const view = useEthereumPurchase(purchase, env);
-  // Read before its fingerprint, an Estate's transfer has no review yet: it is made once the Estate is read.
+  // Read before its fingerprint, an Estate's transfer has no review yet: it is made once the Estate is read, and so is what
+  // opening the dialog reads again (`readOnFingerprint`). Not while the store still reads what was sent (`funds` is
+  // "checking" until its first read ends): a transfer already on its way would come back as a new review.
+  const readOnFingerprint = useRef(false);
   const reviewed = useRef(false);
   useEffect(() => {
-    if (!fingerprint || reviewed.current || view.send !== null || view.review !== null || view.busy) return;
+    if (!fingerprint || reviewed.current || view.busy) return;
+    const unread = view.funds !== "checking" && view.send === null && view.review === null;
+    if (!readOnFingerprint.current && !unread) return;
     reviewed.current = true;
+    readOnFingerprint.current = false;
     void view.refresh();
   }, [fingerprint, view]);
   useLeaveHold(view.mustStayOpen);
@@ -96,7 +102,11 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
     if (opened.current) return;
     opened.current = true;
     // Before the first paint, so a review left from an earlier opening never shows.
-    if (readsAgainOnOpen(view, view.send !== null && seenFailures.has(view.send))) void view.refresh();
+    if (!readsAgainOnOpen(view, view.send !== null && seenFailures.has(view.send))) return;
+    // An Estate's is read again once its fingerprint is: read without it, its transfer can't be reviewed, and an earlier
+    // failure or fee would stay on screen. A review left from an earlier opening is put away now all the same.
+    if (isEstate && !fingerprint && view.review === null) readOnFingerprint.current = true;
+    else void view.refresh();
   }, [view]);
   useEffect(() => {
     if (view.send?.kind === "failed") seenFailures.add(view.send);

@@ -40,6 +40,8 @@ export type FakeChain = {
   headAnswers?: bigint[];
   /** The transactions eth_getTransactionByHash knows, besides those it was sent and took. */
   known: Set<string>;
+  /** Milliseconds each answer takes, as a slow node's do; none when unset. */
+  delay?: number;
   /** The account's mined count at a block, instead of `minedNonce` at any. */
   minedNonceAt?: (block: bigint) => bigint;
 };
@@ -69,6 +71,7 @@ const hex = (value: bigint | number) => `0x${value.toString(16)}`;
 export function installChain(chain: FakeChain): () => void {
   return setRpcTransport(async (chainId, method, params) => {
     chain.asked.push(method);
+    if (chain.delay) await new Promise((r) => setTimeout(r, chain.delay));
     switch (method) {
       case "eth_blockNumber":
         return hex(chain.headAnswers?.length ? chain.headAnswers.shift()! : chain.block);
