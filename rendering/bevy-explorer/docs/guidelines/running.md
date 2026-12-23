@@ -132,7 +132,14 @@ image request follows the native Fetch address rule: a public address after name
 and after every redirect, and link-local and metadata addresses never. Loopback and LAN
 addresses are also reachable in preview and, outside preview, for the bundled bridge and an
 operator-selected `--system-scene`, as they are for that scene's Fetch. The allowance belongs
-to the scene's entity for the session. It also ignores automatic proxy settings, so external
+to the scene's entity id, and only while no other entity uses that id: an ordinary scene
+whose entity file names a system scene's id is not loaded, and an id that an ordinary entity
+has used, before or after, carries no allowance for the rest of the session. For images,
+preview means the `--preview` launch flag, for the whole session; scene Fetch follows the
+live preview state, which ends when the client leaves the preview server's realm. A
+downloaded image is kept in the disk cache under its URL, whichever scene asked for it, so
+an image that a system scene or a preview session fetched from a hostname on the local
+network can later be read from the cache by another scene that names the same URL. It also ignores automatic proxy settings, so external
 images need a direct connection on networks that mandate an HTTP proxy. On web, the browser
 resolves names and follows redirects, so the rule covers only an address or `localhost`
 written in the URL. A URL under the asset variants base is an exception: it is treated as the

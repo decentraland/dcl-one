@@ -28,7 +28,7 @@ pub(crate) enum DownloadClient {
     /// For a url an entity named in place of a file it deploys (`IpfsIo::read`). It reaches
     /// public addresses only, redirects included; `local_network` opens loopback and LAN
     /// addresses as well, for preview and for an entity that
-    /// [`IpfsIo::allow_local_network_urls`] names.
+    /// [`IpfsIo::add_local_network_collection`] registered.
     EntityUrl { local_network: bool },
 }
 

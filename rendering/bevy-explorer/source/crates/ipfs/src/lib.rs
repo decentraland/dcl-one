@@ -8,7 +8,6 @@ mod debug_panel;
 mod download;
 mod failed_remotes;
 use common::sync::MutexExt;
-#[cfg(not(target_arch = "wasm32"))]
 use common::sync::RwLockExt;
 use download::{DownloadClient, InFlightDownloads, RequestMetrics};
 pub use failed_remotes::{may_pass_on_retry, DownloadFailed, RETRY_AFTER as DOWNLOAD_RETRY_AFTER};
@@ -27,7 +26,6 @@ mod web_cache_plugin;
 
 use std::{
     borrow::Cow,
-    collections::HashSet,
     io::ErrorKind,
     marker::PhantomData,
     path::{Path, PathBuf},
@@ -1277,9 +1275,11 @@ pub struct IpfsIo {
     // whether the local network is open to it (`DownloadClient::EntityUrl`)
     #[cfg(not(target_arch = "wasm32"))]
     entity_url_clients: [std::sync::OnceLock<reqwest::Client>; 2],
-    // Entities whose urls may name the local network outside preview (`allow_local_network_urls`)
-    local_network_entities: std::sync::RwLock<HashSet<String>>,
-    // downloads under way, by url (`share_download`)
+    // Whether the urls of an entity may name the local network outside preview: `true` for one
+    // registered as such (`add_local_network_collection`), `false` once another registration
+    // has used its id. Written under the context's write lock
+    local_network_entities: std::sync::RwLock<HashMap<String, bool>>,
+    // downloads under way, by url and the client that sends them (`share_download`)
     in_flight: InFlightDownloads,
     // urls that failed, answered from memory on a repeat request (`failed_remotes`)
     failed_remotes: std::sync::Mutex<FailedRemotes>,
@@ -1626,13 +1626,73 @@ impl IpfsIo {
         modifier: Option<IpfsModifier>,
         metadata: Option<String>,
     ) {
-        Self::insert_collection(
+        let mut context = self.context.blocking_write();
+        self.end_local_network_urls(&hash);
+        Self::insert_collection(&mut context, hash, collection, modifier, metadata);
+    }
+
+    /// [`Self::add_collection`] for an entity whose urls may name loopback and LAN addresses
+    /// outside preview, as every entity's may in preview: a scene whose own requests reach
+    /// them, the bundled HUD or an operator-selected system scene, outside the authoritative
+    /// server (`dcl_js::request_policy::allow_private_network`). The caller decides that, not
+    /// the entity: an entity file names its own id, so the allowance holds only while every
+    /// registration of the id came through here. An id registered by [`Self::add_collection`],
+    /// before or after, has none for the rest of the session. Returns whether the allowance
+    /// holds.
+    pub fn add_local_network_collection(
+        &self,
+        hash: String,
+        collection: ContentMap,
+        modifier: Option<IpfsModifier>,
+        metadata: Option<String>,
+    ) -> bool {
+        self.insert_local_network_collection(
             &mut self.context.blocking_write(),
             hash,
             collection,
             modifier,
             metadata,
-        );
+        )
+    }
+
+    fn insert_local_network_collection(
+        &self,
+        context: &mut IpfsContext,
+        hash: String,
+        collection: ContentMap,
+        modifier: Option<IpfsModifier>,
+        metadata: Option<String>,
+    ) -> bool {
+        let allowed = {
+            let mut entities = self.local_network_entities.write_ignore_poison();
+            let registered = context.entities.contains_key(&hash);
+            *entities.entry(hash.clone()).or_insert(!registered)
+        };
+        if !allowed {
+            warn!("entity `{hash}` is also registered as an ordinary entity: its urls reach public addresses only");
+        }
+        Self::insert_collection(context, hash, collection, modifier, metadata);
+        allowed
+    }
+
+    /// Whether the urls of the entity `hash` may name the local network outside preview
+    /// ([`Self::add_local_network_collection`]).
+    pub fn local_network_urls_allowed(&self, hash: &str) -> bool {
+        self.local_network_entities
+            .read_ignore_poison()
+            .get(hash)
+            .is_some_and(|allowed| *allowed)
+    }
+
+    /// An entity registered without the local network allowance has used the id `hash`: the
+    /// allowance of that id, if any, ends for the session.
+    fn end_local_network_urls(&self, hash: &str) {
+        let mut entities = self.local_network_entities.write_ignore_poison();
+        if let Some(allowed) = entities.get_mut(hash) {
+            if std::mem::take(allowed) {
+                warn!("entity `{hash}` is now registered as an ordinary entity: its urls reach public addresses only");
+            }
+        }
     }
 
     /// [`Self::add_collection`] for async code (an asset loader), which must not block.
@@ -1643,13 +1703,9 @@ impl IpfsIo {
         modifier: Option<IpfsModifier>,
         metadata: Option<String>,
     ) {
-        Self::insert_collection(
-            &mut *self.context.write().await,
-            hash,
-            collection,
-            modifier,
-            metadata,
-        );
+        let mut context = self.context.write().await;
+        self.end_local_network_urls(&hash);
+        Self::insert_collection(&mut context, hash, collection, modifier, metadata);
     }
 
     fn insert_collection(
@@ -2375,23 +2431,12 @@ impl IpfsIo {
             .filter(|url| !self.bevy_variants.serves(url))
     }
 
-    /// Open loopback and LAN addresses to the urls the entity `hash` names in place of files it
-    /// deploys, as preview does for every entity. For a scene whose own requests reach them:
-    /// the bundled HUD or an operator-selected system scene, outside the authoritative server
-    /// (`dcl_js::request_policy::allow_private_network`). The allowance is the entity's, by its
-    /// hash, and lasts the session.
-    pub fn allow_local_network_urls(&self, hash: &str) {
-        self.local_network_entities
-            .write_ignore_poison()
-            .insert(hash.to_owned());
-    }
-
     /// The client that fetches `url`, which an entity named in place of a file it deploys, for
     /// `ipfs_path`, or why it is not fetched. Only an image is: a texture's source can be an
     /// external url, while a model, a sound or any other file is one the entity deploys. The url
     /// must be http(s) and name no address of this machine or its network; the local network is
-    /// open to preview and to an entity [`Self::allow_local_network_urls`] names, as it is to a
-    /// scene's own requests. What a host name resolves to and where it redirects are the
+    /// open to preview and to an entity [`Self::add_local_network_collection`] registered, as it
+    /// is to a scene's own requests. What a host name resolves to and where it redirects are the
     /// client's to vet, under the same allowance.
     fn entity_url_client(
         &self,
@@ -2403,11 +2448,9 @@ impl IpfsIo {
             "file not found in content map: {url:?} (only an image loads from a url)"
         );
         let local_network = self.is_preview
-            || ipfs_path.scene_hash().is_some_and(|hash| {
-                self.local_network_entities
-                    .read_ignore_poison()
-                    .contains(hash)
-            });
+            || ipfs_path
+                .scene_hash()
+                .is_some_and(|hash| self.local_network_urls_allowed(hash));
         common::util::assert_public_literal(url, local_network)?;
         Ok(DownloadClient::EntityUrl { local_network })
     }
@@ -2678,9 +2721,10 @@ impl IpfsIo {
                     .await?;
                 return Ok(Box::new(AsyncCursor::new(data)));
             };
-            // one download per url: a second read of a url already in flight (the same file
-            // under another asset path, say) takes the first's bytes instead of queueing a
-            // download of its own behind everything requested since. By url, not by hash: a
+            // one download per url and client: a second read of a url already in flight from
+            // the same client (the same file under another asset path, say) takes the first's
+            // bytes instead of queueing a download of its own behind everything requested
+            // since. By url, not by hash: a
             // name the hash check can't verify is shared unchecked, and a scene names its own
             // server
             let (download, task) =

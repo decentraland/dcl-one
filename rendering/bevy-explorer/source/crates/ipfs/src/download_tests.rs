@@ -1456,6 +1456,61 @@ async fn preview_reads_an_image_url_on_the_local_network_but_follows_no_redirect
     );
 }
 
+/// Register [`SCENE`] anew, as the system scene's entity; returns whether its urls may name the
+/// local network.
+async fn register_system_scene(io: &Arc<IpfsIo>) -> bool {
+    let mut context = io.context.write().await;
+    context.entities.remove(SCENE);
+    register_local_network_scene(io, &mut context)
+}
+
+/// Register [`SCENE`] as an entity whose urls may name the local network, over whatever the
+/// context holds under that id; returns whether they may.
+fn register_local_network_scene(io: &Arc<IpfsIo>, context: &mut IpfsContext) -> bool {
+    io.insert_local_network_collection(
+        context,
+        SCENE.to_owned(),
+        ContentMap::new_single("missing.png".to_owned(), MISSING.to_owned()),
+        None,
+        None,
+    )
+}
+
+/// An entity file names its own id, so an ordinary entity can carry a system scene's: the id
+/// then names the local network for neither, whichever was registered first, and for the rest
+/// of the session.
+#[tokio::test]
+async fn an_id_an_ordinary_entity_also_uses_reads_no_image_url_on_the_local_network() {
+    let server = Server::start().await;
+    let image = scene_file(&server.url("probe.png"), true);
+
+    // the system scene first, then an ordinary entity under its id
+    let io = ipfs();
+    loopback_realm(&io, &server).await;
+    assert!(register_system_scene(&io).await);
+    assert!(io.local_network_urls_allowed(SCENE));
+    io.add_collection_async(SCENE.to_owned(), ContentMap::default(), None, None)
+        .await;
+    assert!(!io.local_network_urls_allowed(SCENE));
+    read_refused(&io, &server, &image).await;
+    // the system scene loaded again does not bring the allowance back
+    assert!(!register_local_network_scene(
+        &io,
+        &mut *io.context.write().await
+    ));
+    read_refused(&io, &server, &image).await;
+
+    // an ordinary entity first (`loopback_realm` registers it), then the system scene
+    let io = ipfs();
+    loopback_realm(&io, &server).await;
+    assert!(!register_local_network_scene(
+        &io,
+        &mut *io.context.write().await
+    ));
+    assert!(!io.local_network_urls_allowed(SCENE));
+    read_refused(&io, &server, &image).await;
+}
+
 /// A system scene's image on the local network loads outside preview, as its own requests reach
 /// it; another scene's does not, and no redirect leaves for a link-local address.
 #[tokio::test]
@@ -1463,7 +1518,7 @@ async fn an_allowed_entity_reads_an_image_url_on_the_local_network() {
     let server = Server::start().await;
     let io = ipfs();
     loopback_realm(&io, &server).await;
-    io.allow_local_network_urls(SCENE);
+    assert!(register_system_scene(&io).await);
 
     let image = scene_file(&server.url("probe.png"), true);
     assert_eq!(read_served(&io, &server, &image, "probe.png").await, b"x");

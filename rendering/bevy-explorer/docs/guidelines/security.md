@@ -228,14 +228,21 @@ its own folder, so it cannot name a URL. A model, a sound, a font or any other
 file named that way is not found, including an image listed for preloading. Video and audio
 streams do not go through `IpfsIo::read`, so this rule does not cover them. The URL must be
 `http` or `https` and must not name this machine or its network. Loopback and LAN addresses are
-allowed in preview and for the entity of a scene whose own Fetch reaches them, the bundled
-bridge or an operator-selected system scene, outside the authoritative server
-(`IpfsIo::allow_local_network_urls`, set where `allow_private_network` holds); link-local
-addresses never are. On desktop the scene HTTP client (`common::scene_http::build_scene_client`,
+allowed in preview (the launch flag, `IpfsIo::is_preview`) and for the entity of a scene whose
+own Fetch reaches them, the bundled bridge or an operator-selected system scene, outside the
+authoritative server (`IpfsIo::add_local_network_collection`, called where
+`allow_private_network` holds); link-local addresses never are. An entity file names its own
+id, so the allowance holds only while every registration of the id is a system scene's:
+`load_scene_json` does not load an ordinary scene under an allowed id, and an id that
+`IpfsIo::add_collection` registers, before or after, has no allowance for the rest of the
+session. On desktop the scene HTTP client (`common::scene_http::build_scene_client`,
 the constructor scene Fetch uses) fetches the image under the same allowance,
 so the addresses a hostname resolves to and each redirect are checked as well, and automatic
 proxy settings are ignored. Downloads in flight and remembered failures are kept per client, so
-a read never takes another client's result. On the web the browser resolves names and follows redirects, so the
+a read never joins another client's download or takes its remembered failure. The disk cache
+is the exception: it is keyed by URL alone and read before a client is used, so an image that
+the local network client fetched, for a system scene or in preview, through a hostname that
+resolves to a LAN address is served from the cache to any scene that names the same URL. On the web the browser resolves names and follows redirects, so the
 check covers only what the URL itself says. A URL under the asset variants base, such as a
 remote LOD mesh, is the engine's own and uses the general content client. That exemption is by
 prefix alone, so it also applies to a URL a scene writes under that base. The authoritative
