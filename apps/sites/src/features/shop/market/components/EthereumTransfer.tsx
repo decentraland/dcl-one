@@ -16,7 +16,7 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Di
 import { readsAgainOnOpen } from "../../detail/lib/ethereumPay";
 import { useEthereumFunding } from "../../mana/useEthereumFunding";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
-import { useEthereumPurchase, type EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
+import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
 import { otherChain } from "../purchase/recipient";
 import type { TokenRecord } from "./TokenAction";
@@ -88,16 +88,18 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   // What was sent stays on screen if the switch goes off while it goes (`staysOnceSent`): it can't be signed again.
   const view = useEthereumPurchase(purchase, env, { staysOnceSent: true });
   // Read before its fingerprint, an Estate's transfer has no review yet: it is made once the Estate is read, and so is what
-  // opening the dialog reads again (`readOnFingerprint`). Not while the store still reads what was sent (`funds` is
+  // opening the dialog reads again (`readOnFingerprint`: the stale screen it replaces, so a newer one of this opening, a
+  // failure or a finished transfer, is never read over). Not while the store still reads what was sent (`funds` is
   // "checking" until its first read ends): a transfer already on its way would come back as a new review.
-  const readOnFingerprint = useRef(false);
+  const readOnFingerprint = useRef<EthereumPurchaseView["send"]>(null);
   const reviewed = useRef(false);
   useEffect(() => {
     if (!fingerprint || reviewed.current || view.busy) return;
-    const unread = view.funds !== "checking" && view.send === null && view.review === null;
-    if (!readOnFingerprint.current && !unread) return;
+    const unread = view.funds !== "checking" && view.send === null && view.review === null && view.done === null;
+    const stale = view.send !== null && view.send === readOnFingerprint.current;
+    if (!stale && !unread) return;
     reviewed.current = true;
-    readOnFingerprint.current = false;
+    readOnFingerprint.current = null;
     void view.refresh();
   }, [fingerprint, view]);
   useLeaveHold(view.mustStayOpen);
@@ -105,11 +107,12 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   useLayoutEffect(() => {
     if (opened.current) return;
     opened.current = true;
-    // Before the first paint, so a review left from an earlier opening never shows.
-    if (!readsAgainOnOpen(view, view.send !== null && seenFailures.has(view.send))) return;
+    // Before the first paint, so a review left from an earlier opening never shows. A transfer shown as done is read again
+    // too: the token may have come back since, which the records tell only as the store starts.
+    if (view.done === null && !readsAgainOnOpen(view, view.send !== null && seenFailures.has(view.send))) return;
     // An Estate's is read again once its fingerprint is: read without it, its transfer can't be reviewed, and an earlier
     // failure or fee would stay on screen. A review left from an earlier opening is put away now all the same.
-    if (isEstate && !fingerprint && view.review === null) readOnFingerprint.current = true;
+    if (isEstate && !fingerprint && view.review === null && view.done === null) readOnFingerprint.current = view.send;
     else void view.refresh();
   }, [view]);
   useEffect(() => {

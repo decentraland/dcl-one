@@ -275,6 +275,37 @@ describe("an email account's transfer on Ethereum", () => {
         expect(did.refresh).not.toHaveBeenCalled();
       });
 
+      it("should not read a transfer that went through over its done screen once its fingerprint arrives", async () => {
+        show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } });
+        let release!: () => void;
+        estateHook.fingerprint = () => new Promise((resolve) => (release = () => resolve(FINGERPRINT)));
+        const dialog = open({ category: "estate" });
+        await toAddress();
+        expect(await screen.findByRole("dialog", { name: "The transfer didn't go through" })).toBeInTheDocument();
+        // Tried again, confirmed, and it went through.
+        show({ review: null, send: null, done: { kind: "transferred", steps: [{ step: "transfer", state: "confirmed", fee: 10n ** 14n }] } });
+        dialog.rerender();
+        release();
+        await new Promise((r) => setTimeout(r, 30));
+        expect(did.refresh).not.toHaveBeenCalled();
+        expect(screen.getByTestId("shop-transfer-done")).toBeInTheDocument();
+      });
+
+      it("should not read over a failure of this opening once its fingerprint arrives, after a new fee was confirmed", async () => {
+        show({ review: null, send: { kind: "fee-moved", steps: [{ step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n } });
+        let release!: () => void;
+        estateHook.fingerprint = () => new Promise((resolve) => (release = () => resolve(FINGERPRINT)));
+        const dialog = open({ category: "estate" });
+        await toAddress();
+        // The new fee was confirmed before the Estate was read, and the transfer was turned down.
+        show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } });
+        dialog.rerender();
+        release();
+        await new Promise((r) => setTimeout(r, 30));
+        expect(did.refresh).not.toHaveBeenCalled();
+        expect(screen.getByRole("dialog", { name: "The transfer didn't go through" })).toBeInTheDocument();
+      });
+
       it("should review it again only once its fingerprint is read, when the dialog opens again over a failure that was seen", async () => {
         show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } });
         const first = open({ category: "estate" });
@@ -477,6 +508,13 @@ describe("an email account's transfer on Ethereum", () => {
       dialog.rerender();
       expect(await screen.findByRole("dialog", { name: "Transfer in progress" })).toBeInTheDocument();
       expect(screen.getAllByRole("link").some((link) => link.getAttribute("href") === "https://etherscan.io/tx/0xb")).toBe(true);
+    });
+
+    it("should read a transfer shown as done again when the dialog opens: the token may have come back since", async () => {
+      show({ review: null, send: null, done: { kind: "transferred", steps: [] }, funds: "checking" });
+      open();
+      await toAddress();
+      await waitFor(() => expect(did.refresh).toHaveBeenCalled());
     });
 
     it("should review it again when the dialog opens again over a failure that was seen", async () => {
