@@ -124,7 +124,9 @@ use crate::filecache::{FileCache, Served, Source, Supply, valid_rel};
 use crate::publication::manifests::{
     Assets, MAX_MANIFEST_BYTES, Manifests, Put, TOMBSTONE_RETENTION,
 };
-use crate::publication::{ASSET_BUNDLES, Ledger, Outcome, PublishedStore, Record, overlapping};
+use crate::publication::{
+    ASSET_BUNDLES, Ledger, Outcome, PublishedStore, Record, Retirement, overlapping,
+};
 
 pub const DEFAULT_UPSTREAM: &str = "https://ab-cdn.decentraland.org";
 pub const DEFAULT_CACHE_DIR: &str = "/var/lib/catalyst/ab-cdn";
@@ -1557,12 +1559,20 @@ impl Cache {
         self.sweep(HOLDING_SWEEP_CAP, HOLDING_SWEEP_BATCH).await
     }
 
-    /// Whether a pass would not be refused; true when there is nothing to ask.
-    async fn catalogue_ready(&self) -> anyhow::Result<bool> {
-        match &self.holdings {
-            Some(holdings) => holdings.catalogue_ready().await,
-            None => Ok(true),
+    /// Why a pass would be refused now; None when it would not. The missing
+    /// manifest lists are filled all the same: that needs no catalogue.
+    async fn not_ready(&self) -> Option<String> {
+        let refusal = match self.holdings.as_ref()?.catalogue_ready().await {
+            Ok(true) => return None,
+            Ok(false) => "it is empty or its sync is not complete".to_owned(),
+            Err(e) => format!("it could not be read: {e:#}"),
+        };
+        if let Some(manifests) = &self.manifests
+            && let Err(e) = fill_lists(&**manifests).await
+        {
+            tracing::warn!(error = %format!("{e:#}"), "filling the stored manifests' lists failed");
         }
+        Some(refusal)
     }
 
     /// [`Cache::sweep_not_held`] retiring at most `cap` keys, reading the
@@ -1805,15 +1815,13 @@ async fn retire_file(
     if !published.present(key).await && !recorded_row(published, key).await {
         return false;
     }
-    let conditional = kept.is_some();
     let retired = match kept {
         Some(kept) => published.retire_unless(key, kept).await,
-        None => published.retire(key).await,
+        None => published.retire(key).await.map(|_| Retirement::Removed),
     };
     match retired {
-        // Kept, or no file was there: only a kept key still has its row.
-        Ok(false) if conditional && recorded_row(published, key).await => false,
-        Ok(_) => {
+        Ok(Retirement::Kept) => false,
+        Ok(Retirement::Removed | Retirement::Absent) => {
             tracing::info!(key, "asset-bundle publication retired");
             true
         }
@@ -1911,11 +1919,11 @@ async fn retire_unlisted(
                 .retire_unless(&asset, manifests.listed_check(&asset))
                 .await
             {
-                Ok(true) => {
+                Ok(Retirement::Removed) => {
                     tracing::info!(key = asset, "shared bundle of a denied manifest retired");
                     retired.push(asset);
                 }
-                Ok(false) => {}
+                Ok(Retirement::Absent | Retirement::Kept) => {}
                 Err(e) => {
                     tracing::warn!(key = asset, error = %format!("{e:#}"), "retiring a shared bundle of a denied manifest failed");
                 }
@@ -2358,11 +2366,9 @@ pub fn spawn_jobs(state: &Shared, jobs: &crate::jobs::Jobs) {
             let (state, published) = (state.clone(), published.clone());
             async move {
                 // A pass the catalogue refuses must not use up the hour.
-                if !state.ab_cdn.catalogue_ready().await? {
-                    tracing::warn!(
-                        "asset-bundle holding sweep waits: the content catalogue is empty or its sync is not complete"
-                    );
-                    ctx.progress("waiting for the content catalogue");
+                if let Some(reason) = state.ab_cdn.not_ready().await {
+                    tracing::warn!(reason, "asset-bundle holding sweep waits");
+                    ctx.progress(format!("waiting for the content catalogue: {reason}"));
                     return Ok(HOLDING_SWEEP_RETRY);
                 }
                 if let Some(wait) = published
@@ -4926,6 +4932,8 @@ mod tests {
         holdings.ready.store(true, Ordering::SeqCst);
         holdings.down.store(true, Ordering::SeqCst);
         assert!(cache.sweep_not_held().await.is_err());
+        let reason = cache.not_ready().await.unwrap();
+        assert!(reason.contains("could not be read"), "{reason}");
         holdings.down.store(false, Ordering::SeqCst);
         assert_eq!(
             stored(&left).await,
@@ -6091,7 +6099,7 @@ mod tests {
         };
         let dir = crate::filecache::tests::tempdir("ab-cdn-fill-lists-pg");
         let sync = Arc::new(crate::content::SyncStatus::default());
-        sync.set_state(crate::content::SyncState::Syncing);
+        sync.set_state(crate::content::SyncState::Bootstrapping);
         let cache = Cache::new(
             dir.0.join("a"),
             0,
@@ -6101,7 +6109,7 @@ mod tests {
         .unwrap()
         .with_holdings(Arc::new(
             NodeHoldings::new(pool.clone(), Arc::new(crate::content::Denylist::default()))
-                .with_sync(sync),
+                .with_sync(sync.clone()),
         ))
         .with_manifests(Arc::new(PgManifests::new(pool.clone())));
         let (published, table) = (
@@ -6151,16 +6159,9 @@ mod tests {
             .await
             .unwrap();
 
-        let swept = cache.sweep_not_held().await.unwrap();
-        assert_eq!(
-            (
-                swept.lists_filled,
-                swept.lists_unreadable,
-                swept.lists_missing
-            ),
-            (2, 1, true),
-            "{swept:?}"
-        );
+        // A job that waits for the catalogue fills them too.
+        let reason = cache.not_ready().await.unwrap();
+        assert!(reason.contains("its sync is not complete"), "{reason}");
         let lists: Vec<(String, Option<Vec<String>>)> = sqlx::query_as(
             "SELECT entity_id, assets FROM ops.asset_bundle_manifests ORDER BY entity_id",
         )
@@ -6177,6 +6178,23 @@ mod tests {
         ];
         expected.sort();
         assert_eq!(lists, expected);
+
+        sync.set_state(crate::content::SyncState::Syncing);
+        assert_eq!(cache.not_ready().await, None);
+        sqlx::query("UPDATE ops.asset_bundle_manifests SET assets = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let swept = cache.sweep_not_held().await.unwrap();
+        assert_eq!(
+            (
+                swept.lists_filled,
+                swept.lists_unreadable,
+                swept.lists_missing
+            ),
+            (2, 1, true),
+            "{swept:?}"
+        );
 
         // While the unreadable row stands, a denial retires its manifest but no bundle.
         sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ($1, 'test')")

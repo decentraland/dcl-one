@@ -256,6 +256,17 @@ pub struct Row {
 /// A fact [`PublishedStore::retire_unless`] reads under a key's hold.
 pub type KeptCheck = std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool>> + Send>>;
 
+/// What a conditional retirement did ([`PublishedStore::retire_unless`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retirement {
+    /// The file was removed.
+    Removed,
+    /// No file was there; its row went.
+    Absent,
+    /// The check kept it: nothing changed.
+    Kept,
+}
+
 /// The authority over which bytes each immutable key holds.
 #[async_trait::async_trait]
 pub trait Ledger: Send + Sync + std::fmt::Debug {
@@ -1766,18 +1777,18 @@ impl PublishedStore {
     /// hold older than [`HOLD_BUDGET`], or one whose session ended, removes
     /// nothing. Nothing calls this on a byte budget or pod eviction.
     pub async fn retire(&self, rel: &str) -> Result<bool> {
-        self.retire_with(rel, None).await
+        Ok(self.retire_with(rel, None).await? == Retirement::Removed)
     }
 
     /// [`Self::retire`] unless `kept`, asked under the key's hold, answers
-    /// true: then nothing is removed and the answer is `Ok(false)`. A writer
+    /// true: then nothing is removed ([`Retirement::Kept`]). A writer
     /// that holds the key's row `FOR SHARE` in the transaction of the fact
     /// `kept` reads is waited for, so `kept` sees that fact committed.
-    pub async fn retire_unless(&self, rel: &str, kept: KeptCheck) -> Result<bool> {
+    pub async fn retire_unless(&self, rel: &str, kept: KeptCheck) -> Result<Retirement> {
         self.retire_with(rel, Some(kept)).await
     }
 
-    async fn retire_with(&self, rel: &str, kept: Option<KeptCheck>) -> Result<bool> {
+    async fn retire_with(&self, rel: &str, kept: Option<KeptCheck>) -> Result<Retirement> {
         anyhow::ensure!(valid_key(rel), "invalid published key {rel:?}");
         let store = self.clone();
         let rel = rel.to_string();
@@ -1786,7 +1797,7 @@ impl PublishedStore {
             .context("retirement task")?
     }
 
-    async fn retire_held(&self, rel: &str, kept: Option<KeptCheck>) -> Result<bool> {
+    async fn retire_held(&self, rel: &str, kept: Option<KeptCheck>) -> Result<Retirement> {
         // A writer like a publication, permit before hold.
         let _permit = self
             .writers
@@ -1799,7 +1810,7 @@ impl PublishedStore {
                 Ok(false) => {}
                 Ok(true) => {
                     let_go(hold, rel).await;
-                    return Ok(false);
+                    return Ok(Retirement::Kept);
                 }
                 Err(e) => {
                     let_go(hold, rel).await;
@@ -1847,7 +1858,11 @@ impl PublishedStore {
                 } else {
                     let_go(hold, rel).await;
                 }
-                Ok(removed)
+                Ok(if removed {
+                    Retirement::Removed
+                } else {
+                    Retirement::Absent
+                })
             }
             Err(e) => {
                 let_go(hold, rel).await;
