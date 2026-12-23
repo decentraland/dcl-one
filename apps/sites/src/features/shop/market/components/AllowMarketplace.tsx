@@ -8,10 +8,12 @@ import type { SalesPermission } from "@shop/market/lib/ethereumActions";
 import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
 import { OLDER_LISTINGS_TEXT } from "../emailTrading";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
-import { DialogHint, TokenAsset, tokenKind, tokenName } from "./tokenDialog";
+import { DialogHint, TokenAsset, tokenName } from "./tokenDialog";
 import type { TokenRecord } from "./TokenAction";
 import { useEthereumAction } from "./useEthereumAction";
 
+/** What it is, as a sentence calls it. */
+const IN_TEXT: Record<string, string> = { parcel: "parcel", estate: "Estate", wearable: "wearable", emote: "emote" };
 const COVERS: Record<string, string> = { parcel: "every parcel you have", estate: "every Estate you have" };
 /** `OLDER_LISTINGS_TEXT` for LAND, which nobody calls a collection. */
 const OLDER: Record<string, string> = {
@@ -68,7 +70,7 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
     <DialogShell {...shell} busy={view.busy}>
       <DialogBody testId="shop-allow-confirm">
         <TokenAsset token={token} />
-        <DialogNote>Step 1 of 2: allow the Decentraland Marketplace to move your {tokenKind(token)} when it sells.</DialogNote>
+        <DialogNote>Step 1 of 2: allow the Decentraland Marketplace to move your {IN_TEXT[token.category] ?? "item"} when it sells.</DialogNote>
         <DialogHint testId="shop-allow-covers">
           This permission covers {COVERS[token.category] ?? "every item you have in this collection"}, now and later. It doesn&apos;t sell anything by itself, and you can&apos;t turn it off from the Shop yet.
         </DialogHint>

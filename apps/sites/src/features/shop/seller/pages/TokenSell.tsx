@@ -4,7 +4,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 // Putting a token up for sale, or giving its listing another price (token/:contractAddress/:tokenId/sell): the design's Sell
 // Product in the purchase modal, over the token's page, and then the price to check once more. A resale is priced and paid in
-// MANA. The wallet may be asked up to three times: to take the current listing down, to let the Marketplace move the collection's items, and to sign the listing.
+// MANA. An email account's token on Ethereum is SellOnEthereum's. The wallet may be asked up to three times: to take the current listing down, to let the Marketplace move the collection's items, and to sign the listing.
 
 import { cancellationFailure, cancellationTarget, removeOnce, useRemovalBlock } from "../components/listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
@@ -14,7 +14,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
-import { isShopApiError, raisedBeforeTransport } from "@shop/api/client";
+import { isShopApiError } from "@shop/api/client";
 import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
@@ -50,8 +50,8 @@ import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useRelaysOnly
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
-import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
-import { emailTradingStopped, inAppFailureText, OLDER_LISTINGS_TEXT, useEmailTrading } from "../../market/emailTrading";
+import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { emailTradingStopped, inAppFailureText, OLDER_LISTINGS_TEXT, useEmailTrading, useTradesOnEthereum } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
@@ -62,8 +62,9 @@ import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { RemoveListing } from "../components/RemoveListingModal";
 import { ActiveListings, useSellerListings } from "../components/ActiveListings";
+import { SellOnEthereum } from "../components/SellOnEthereum";
 import { BookCheckFailed, otherOrder, recoveryOrder, type RecoveryOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderRef, sameListing, sameToken, sameOrder, type ListingRef } from "../../market/purchase/ownListing";
-import { type CancelledOrder, cancelledOrderConflict, legacyConflict, postListingWithRetry } from "../lib/import";
+import { type CancelledOrder, cancelledOrderConflict, legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
 import { matchListing, sameSignedListing, type PreparedListing } from "../lib/emailResale";
 import { patchManageCaches } from "../lib/manage-cache";
 import { dateAhead, forResale, resaleEnded, resaleHolds, reviewResale } from "../lib/resaleAuthority";
@@ -122,15 +123,6 @@ class ListingDatePassedError extends Error {
 /** The web Shop doesn't let this email account sell now (`reviewResale`): nothing was confirmed or signed. */
 class EmailTradingOffError extends Error {
   override name = "EmailTradingOffError";
-}
-
-/**
- * The Shop's own word that it took no listing: it read the signed one and refused it. Not a 409, which it also answers for a
- * signature it already holds, nor what a gateway answers for it.
- */
-function listingRefused(error: unknown): boolean {
-  if (raisedBeforeTransport(error)) return true;
-  return isShopApiError(error) && [400, 401, 403].includes(error.status) && (error.body as { ok?: unknown } | null)?.ok === false;
 }
 
 /**
@@ -834,10 +826,16 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   );
 }
 
+function SellBody(props: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; now?: () => number }) {
+  const { wait, keep: hold, ...rest } = props;
+  const { onEthereum, keep } = useEthereumScreen(useTradesOnEthereum(props.token), hold);
+  return onEthereum ? <SellOnEthereum {...rest} keep={keep} /> : <SellItem {...rest} keep={keep} wait={wait} />;
+}
+
 export function SellDialog({ contractAddress, tokenId, onClose, wait, now }: { contractAddress: string; tokenId: string; onClose: () => void; wait?: WaitOptions; now?: () => number }) {
   return (
     <TokenDialog contractAddress={contractAddress} tokenId={tokenId} title="Sell item" testId="shop-sell" onClose={onClose}>
-      {(token, { key, keep }) => <SellItem key={key} token={token} keep={keep} onClose={onClose} wait={wait} now={now} />}
+      {(token, { key, keep }) => <SellBody key={key} token={token} keep={keep} onClose={onClose} wait={wait} now={now} />}
     </TokenDialog>
   );
 }

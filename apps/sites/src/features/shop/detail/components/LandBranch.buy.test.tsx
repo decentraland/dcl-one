@@ -17,6 +17,8 @@ import { buyTradeWithMana, executeLegacyOrder } from "../../market/purchase/exec
 import { purchaseKey } from "../../market/ethereum/venue";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../../market/store/cancelledOffers";
 import { fakeWallet } from "../../market/testing";
+import { marketplaceOn } from "../../market/testing-flags";
+import { rentalListing } from "../../land/fixtures";
 import LandBranch from "./LandBranch";
 
 // The wallet's side of the trade is not under test here: each test says how it ends.
@@ -45,6 +47,8 @@ vi.mock("@/features/shop/market/lib/trades", async (importOriginal) => {
 
 const BOUGHT = "77";
 const NEIGHBOUR = "78";
+/** A parcel that is part of an Estate, as the node serves it. */
+const INSIDE = { parcel: { x: BOUGHT, y: "-4", description: null, estate: { tokenId: "9", name: "Dragon City" } } };
 const SALE = `0x${"d".repeat(64)}`;
 
 type Listing = "trade" | "legacy order";
@@ -325,6 +329,32 @@ describe("an email account on a LAND for sale", () => {
   });
 
   it.each([
+    ["while it may sell there", true, null, "", true],
+    ["not with the email trading switch off", false, null, "", false],
+    ["not while that switch is unknown", undefined, null, "", false],
+    ["not one already on sale", true, "keep", "", false],
+    ["not one the Rentals contract holds", true, null, "rented", false],
+    ["not a parcel inside an Estate", true, null, "inside", false],
+    ["not an Estate with no LAND", true, null, "empty", false],
+    ["an Estate with LAND", true, null, "estate", true],
+  ])("puts its own LAND up for sale: %s", async (_, trading, order, where, shown) => {
+    const rented = where === "rented";
+    capability.on = true;
+    onTestFinished(marketplaceOn());
+    const own = parcel(BOUGHT);
+    const estate = where === "estate" || where === "empty";
+    const { rentals, ...net } = landNetwork(1);
+    const land = estate ? net.estate : net.land;
+    const parcels = where === "estate" ? [{ x: 12, y: -4 }] : [];
+    const as = estate ? { category: "estate", data: { estate: { size: parcels.length, parcels, description: null } } } : where === "inside" ? { data: INSIDE } : {};
+    const rental = rented ? rentalListing({ status: "executed", tenant: RESELLER, startedAt: Date.now(), rentedDays: 7, tokenId: BOUGHT, contractAddress: land, lessor: BOOK.buyer } as never) : null;
+    page({ ...own, ...(order ? {} : { order: null }), rental, nft: { ...own.nft, contractAddress: land, owner: rented ? rentals : BOOK.buyer, ...as } } as never, land, [], trading === undefined ? undefined : { "dapps-shop-email-trading": trading });
+    await screen.findByTestId("land-sale-box");
+    if (shown) expect(await screen.findByRole("link", { name: "List for sale" })).toHaveAttribute("href", `/shop/token/${land}/${BOUGHT}/sell`);
+    else expect(screen.queryByTestId("land-sell")).toBeNull();
+  });
+
+  it.each([
     ["its own offer", BOOK.buyer, true, 1],
     ["its own offer while it can't send on Ethereum", BOOK.buyer, false, 0],
     ["somebody else's offer", BOOK.reseller, true, 0],
@@ -349,12 +379,13 @@ describe("an email account on a LAND for sale", () => {
     ["once it may sell there", { "dapps-shop-email-trading": true }, {}, true],
     ["not with the email trading switch off", {}, {}, false],
     ["not one of the older kind", { "dapps-shop-email-trading": true }, { tradeId: undefined, tradeContractAddress: undefined }, false],
-  ])("accepts an offer on its own LAND: %s", async (_, flags, over, shown) => {
+    ["not on a parcel inside an Estate", { "dapps-shop-email-trading": true }, {}, false, { data: INSIDE }],
+  ])("accepts an offer on its own LAND: %s", async (_, flags, over, shown, nft: object = {}) => {
     capability.on = true;
     const now = vi.getRealSystemTime();
     const own = parcel(BOUGHT);
     const LAND = landNetwork(1).land;
-    page({ ...own, nft: { ...own.nft, contractAddress: LAND, owner: BOOK.buyer } }, LAND, [{ id: "bid-1", tradeId: "trade-1", tradeContractAddress: `0x${"0f".repeat(20)}`, bidder: BOOK.reseller, seller: BOOK.buyer, price: "120000000000000000000", status: "open", createdAt: now - 1_000, expiresAt: now + 86_400_000, chainId: 1, network: "ETHEREUM", contractAddress: LAND, tokenId: BOUGHT, ...over }], { "dapps-shop-marketplace-features": true, ...flags });
+    page({ ...own, nft: { ...own.nft, contractAddress: LAND, owner: BOOK.buyer, ...nft } }, LAND, [{ id: "bid-1", tradeId: "trade-1", tradeContractAddress: `0x${"0f".repeat(20)}`, bidder: BOOK.reseller, seller: BOOK.buyer, price: "120000000000000000000", status: "open", createdAt: now - 1_000, expiresAt: now + 86_400_000, chainId: 1, network: "ETHEREUM", contractAddress: LAND, tokenId: BOUGHT, ...over }], { "dapps-shop-marketplace-features": true, ...flags });
     expect(await screen.findByText("Time Left")).toBeInTheDocument();
     if (shown) expect(await screen.findByRole("link", { name: "Accept" })).toHaveAttribute("href", `/shop/token/${LAND}/${BOUGHT}/bids?bid=bid-1`);
     else expect(screen.queryByRole("link", { name: "Accept" })).toBeNull();

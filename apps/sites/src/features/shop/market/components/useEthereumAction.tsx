@@ -49,7 +49,8 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
   useEffect(() => {
     if (view.send?.kind === "failed") seenFailures.add(view.send);
   }, [view.send]);
-  const funding = useEthereumFunding({ account, free: view.send === null || view.send.kind === "fee-moved", refresh: () => void view.refresh() });
+  // Done, it isn't read again: an order of ETH that ends then would take away what it says of how it ended.
+  const funding = useEthereumFunding({ account, free: !done && (view.send === null || view.send.kind === "fee-moved"), refresh: () => void view.refresh() });
   const close = () => {
     if (!view.mustStayOpen) onClose();
   };
