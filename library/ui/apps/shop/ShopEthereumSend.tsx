@@ -303,7 +303,7 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   accepted: 'The seller already accepted this offer',
   moved: "This isn't in your account anymore",
   'cannot-receive': "The contract at that address can't receive this",
-  'too-many-tries': 'You already tried to send this several times and one of those tries may still go through',
+  'too-many-tries': 'You already tried to sell or transfer this several times and one of those tries may still go through',
   'decentraland-contract': "That address is one of Decentraland's contracts and what you send to it can be lost",
   'estate-empty': "An Estate with no parcels can't be transferred",
   'estate-changed': "This Estate's parcels changed since you reviewed it",
@@ -329,9 +329,10 @@ const TURNED_DOWN_LEAD = {
 
 /**
  * What a transfer refused for its lost tries (`too-many-tries`) leaves open: one of them, or a new one once another
- * transaction from the account settles them.
+ * transaction from the account settles them. The lost tries count accepted offers of the token too, whose buyer gets it.
  */
-const TRIES_LEFT = 'If one does, it goes to the address you chose then. If not, you can send it again once another transaction from your account goes through.'
+const TRIES_LEFT =
+  'If one does, it goes to the address you chose then, or to the buyer if it was a sale. If not, you can send it again once another transaction from your account goes through.'
 
 /** The same for an offer's acceptance: the earlier tries were for this item, this offer's or another's. */
 const ACCEPT_TRIES = 'You already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing was sent. Nothing was charged. If none of them does, you can accept this offer once another transaction from your account goes through.'
