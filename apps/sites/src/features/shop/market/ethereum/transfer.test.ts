@@ -619,6 +619,35 @@ describe("a transfer on Ethereum", () => {
       expect(signer.signed).toEqual([]);
     });
 
+    it("should say it went through, waiting for nothing, when the sender holds it behind an acceptance and the token is with its recipient", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      // Since the review: an acceptance of an offer on the token, which the node has. It is no transfer, so the sender is the
+      // one that holds this behind it; the token reaches ANA while the sender reads the step.
+      const accepting = { purchase: `${TEST_CHAIN}:action:acceptOffer:0x${"7a".repeat(20)}:${LAND}:7:0x${"01".repeat(32)}`, step: "buy" as const, attempt: "accept", hash: `0x${"ac".repeat(32)}` as Hex, nonce: 4, maxFee: "1", sentAt: clock };
+      records.write(account, [accepting]);
+      chain.known.add(accepting.hash);
+      chain.pendingNonce = 5;
+      chain.estimate = () => ((owner = ANA), 130_000n);
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ done: { kind: "transferred" }, send: null, waitsForAnother: null });
+      expect(signer.signed).toEqual([]);
+    });
+
+    it("should say it went through, waiting for nothing, when the token is with its recipient once another transfer holds it", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      // Since the review: a transfer to somebody else from another tab, which the node has, and the token is with ANA.
+      const elsewhere = { purchase: purchaseKey(transfer(BETO), TEST_CHAIN), step: "buy" as const, attempt: "elsewhere", hash: `0x${"b5".repeat(32)}` as Hex, nonce: 4, maxFee: "1", sentAt: clock };
+      records.write(account, [elsewhere]);
+      chain.known.add(elsewhere.hash);
+      chain.pendingNonce = 5;
+      owner = ANA;
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ done: { kind: "transferred" }, send: null, waitsForAnother: null });
+      expect(signer.signed).toEqual([]);
+    });
+
     it("should not take its own transfer, sent from another tab at a lost one's nonce, for another one to wait for", async () => {
       const s = store(transfer(ANA));
       await s.refresh();

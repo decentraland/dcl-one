@@ -703,7 +703,8 @@ export class EthereumPurchaseStore {
     const wentTo = await this.whereItWent();
     const halfway = known ?? (await this.halfway());
     this.set({ wentTo, ...halfway });
-    if (wentTo !== null && wentTo === this.recipient()) return this.set({ send: null, done: { kind: "transferred", steps: [] }, mustStayOpen: false, busy: false });
+    // It is theirs already: nothing is waited for any more.
+    if (wentTo !== null && wentTo === this.recipient()) return this.set({ send: null, done: { kind: "transferred", steps: [] }, waitsForAnother: null, mustStayOpen: false, busy: false });
     this.fail("rejected", halfway.stillHeld === false ? "moved" : cause);
   }
 
