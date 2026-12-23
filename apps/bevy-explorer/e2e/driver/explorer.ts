@@ -198,7 +198,8 @@ export interface PointerReport {
   /** Set only when a click's or a down's press was played and no `PetDown` was logged: what kept
    *  the press from the cursor entries the hit had for the button in the frame of the press (none
    *  for it, out of reach, or the player outside the entity's scene). `null` otherwise, also when
-   *  one of those entries was in reach. Absent on a client that predates it. */
+   *  one of those entries was in reach (another entity may have won the press by `priority`) or
+   *  the press met no entity of the scene. Absent on a client that predates it. */
   warning?: string | null
 }
 

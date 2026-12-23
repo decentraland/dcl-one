@@ -284,7 +284,7 @@ pub fn press_warning(entity: u32, button: InputAction, reach: PressReach) -> Opt
             "entity {entity}'s PetDown entry for {button:?} is not enabled (the player is outside the entity's scene)"
         )),
         PressReach::NoEntry => Some(format!(
-            "entity {entity} has no PetDown entry for {button:?}"
+            "entity {entity} has no cursor PetDown entry for {button:?}"
         )),
     }
 }
@@ -615,17 +615,17 @@ mod tests {
     }
 
     #[test]
-    fn a_pet_down_seen_before_the_tick_moves_on_makes_it_a_click() {
+    fn a_press_that_logged_its_pet_down_goes_on_as_a_click_when_the_tick_moves_on() {
         let mut m = ClickMachine::new(ClickKind::Click, 7, 600, 0);
         assert_eq!(m.step(2, pressed(10, false, false)), vec![Effect::Press]);
-        assert!(m.step(3, pressed(10, true, false)).is_empty());
-        // a logged PetDown is checked first, so the click goes on as usual
-        assert!(m.step(4, pressed(10, true, true)).is_empty());
-        assert_eq!(m.step(5, pressed(11, true, true)), vec![Effect::Release]);
+        // the pipeline logs the PetDown in the frame the press is played
+        assert!(m.step(3, pressed(10, true, true)).is_empty());
+        // a logged PetDown is checked first, so the moved tick releases instead of failing
+        assert_eq!(m.step(4, pressed(11, true, true)), vec![Effect::Release]);
         assert!(!m.holds_press());
         assert_eq!(
             m.step(
-                6,
+                5,
                 Observed {
                     release_played: true,
                     ..pressed(11, true, true)
@@ -641,7 +641,7 @@ mod tests {
         assert_eq!(press_warning(7, pointer, PressReach::Reached), None);
         assert_eq!(
             press_warning(7, pointer, PressReach::NoEntry),
-            Some("entity 7 has no PetDown entry for IaPointer".to_owned())
+            Some("entity 7 has no cursor PetDown entry for IaPointer".to_owned())
         );
         assert_eq!(
             press_warning(7, pointer, PressReach::TooFar),

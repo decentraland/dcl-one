@@ -1242,7 +1242,7 @@ mod tests {
         assert_eq!(reply["diagnosis"], NO_PET_DOWN);
         assert_eq!(
             reply["warning"],
-            "entity 7 has no PetDown entry for IaPointer"
+            "entity 7 has no cursor PetDown entry for IaPointer"
         );
         assert_eq!(reply["hit"]["entity"], 7);
     }

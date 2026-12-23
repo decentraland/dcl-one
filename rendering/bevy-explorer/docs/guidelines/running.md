@@ -853,8 +853,8 @@ The HUD and input:
   (`null`, `blocked by entity <id>`, `entity not live`, `input held by the HUD`,
   `no PetDown came for the entity`, `timed out waiting for target|hover|tick|release`) and a
   `warning`, `null` unless a press was played and logged no `PetDown`: it then says what kept the
-  press from the hit's entries for the button (none for it, out of reach, or the player outside
-  the entity's scene), and stays `null` when one was in reach. A press that brings no `PetDown`
+  press from the hit's cursor entries for the button (none for it, out of reach, or the player outside
+  the entity's scene), and stays `null` when one was in reach or the press met no entity of the scene. A press that brings no `PetDown`
   is released once the scene has ticked, not held until `--timeout-frames`. `--event down` keeps the press
   held until `--event up` or `/hover_entity --clear`; other pointer commands are refused meanwhile
   (`src/automation/pointer.rs`). `--frames` is at most 1800, and a hover's deadline is never

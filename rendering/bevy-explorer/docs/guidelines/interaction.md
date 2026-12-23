@@ -93,7 +93,7 @@ input (`window.__dclTrustedInput`), so they need no DevTools client.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--button` | The scene input action to press, by its SDK name in lowercase without `IA_`: `pointer`, `primary`, `secondary`, `forward`, `backward`, `right`, `left`, `jump`, `walk`, `action_3` to `action_6`, `modifier`. The command presses the key or mouse button bound to it, so the scene gets the press as that action (`events[].button`, e.g. `IaJump`). The avatar reads the same bindings, so `forward`, `backward`, `left` and `right` also move it, `jump` jumps and `walk` and `modifier` change its gait, and under `--event down` it keeps moving until the `up`, which changes `playerDistance` while the press is held. `walk` presses the walk key: the entity gets its `IaWalk` down and up with the key, as for any button, but the avatar's gait and the scene's root events follow walking. A click is a tap, which toggles walking: one that turns it on leaves the avatar walking after the command, and the root gets the `IaWalk` up only with the next tap. A press held past 0.25 s walks until its `up` | `pointer` |
+| `--button` | The scene input action to press, by its SDK name in lowercase without `IA_`: `pointer`, `primary`, `secondary`, `forward`, `backward`, `right`, `left`, `jump`, `walk`, `action_3` to `action_6`, `modifier`. The command presses the key or mouse button bound to it, so the scene gets the press as that action (`events[].button`, e.g. `IaJump`). The avatar reads the same bindings, so `forward`, `backward`, `left` and `right` also move it, `jump` jumps and `walk` and `modifier` change its gait, and under `--event down` it keeps moving until the `up`, which changes `playerDistance` while the press is held; a down that logs no `PetDown` is released after about a scene tick ([the open press](#the-open-press)), so the avatar moves only that long. `walk` presses the walk key: the entity gets its `IaWalk` down and up with the key, as for any button, but the avatar's gait and the scene's root events follow walking. A click is a tap, which toggles walking: one that turns it on leaves the avatar walking after the command, and the root gets the `IaWalk` up only with the next tap. A press held past 0.25 s walks until its `up`. A `walk` press that logs no `PetDown` is released after about a scene tick, under `--event down` too. That is usually within 0.25 s, so it is a tap: the reply is `no PetDown came for the entity` and walking is left toggled | `pointer` |
 | `--event` | `click` presses, then releases on a later scene tick; `down` presses and holds; `up` releases a held press | `click` |
 | `--timeout-frames` | Frames the click may take in all | 600 |
 
@@ -119,12 +119,14 @@ input (`window.__dclTrustedInput`), so they need no DevTools client.
 - `warning`: `null` unless a click's or a down's press was played and no `PetDown` was logged for
   the entity. It then says what kept the press from the cursor `PetDown` entries the hit container
   had for the pressed button (or for `IaAny`) in the frame the press was played:
-  `entity <id> has no PetDown entry for <button>`,
+  `entity <id> has no cursor PetDown entry for <button>` (a proximity entry is not a cursor
+  entry, so an entity that takes the button only by proximity reads this way),
   `entity <id>'s PetDown entry for <button> is out of reach (tooFar)` or `... is not enabled (the
-  player is outside the entity's scene)`. It is `null` when one of those entries was in reach, so
-  a press that logged no `PetDown` can still come with no warning: the cause is then not in the
-  entity's entries. It describes the frame of the press, while `entries` is what the last frame
-  saw, so the two can differ when the scene changed the entity in between.
+  player is outside the entity's scene)`. It is `null` when one of those entries was in reach
+  (another entity may have won the press by `priority`, which `entries` does not show), or when
+  the press met no entity of the scene. So a press that logged no `PetDown` can still come with
+  no warning. It describes the frame of the press, while `entries` is what the last frame saw, so
+  the two can differ when the scene changed the entity in between.
 
 ### Diagnoses
 
