@@ -1713,6 +1713,71 @@ async fn a_hold_keeps_packets_and_lets_them_go_together() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn packets_on_a_path_are_lost_with_their_flow() {
+    let ctx = ctx("udp-path-flow");
+    for direction in [Direction::Uplink, Direction::Downlink] {
+        for half_open in [true, false] {
+            let (server, mut seen) = udp_echo().await;
+            let link = FaultLink::udp(&ctx, "link", ANY.parse().unwrap(), server)
+                .await
+                .unwrap();
+            let client = udp_client(&link).await;
+            seen.recv().await.unwrap();
+            link.set(
+                direction,
+                Fault::Path(LinkProfile {
+                    delay_ms: 500.0,
+                    ..LinkProfile::default()
+                }),
+            );
+            let before = link.counters();
+            client.send(b"on its way").await.unwrap();
+            expect_or(&ctx, "the path took the packet", SOON, || {
+                (link.counters().delayed > before.delayed)
+                    .then_some(())
+                    .ok_or_else(String::new)
+            })
+            .await
+            .unwrap();
+            if half_open {
+                link.half_open();
+            } else {
+                link.cut();
+            }
+            assert_eq!(receive(&client, ms(1000)).await, None);
+            let heard = seen.try_recv().is_ok();
+            assert_eq!(
+                heard,
+                direction == Direction::Downlink,
+                "{direction:?}, half-open {half_open}: the server heard it"
+            );
+            assert_eq!(link.counters().dropped, before.dropped + 1);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[should_panic(expected = "delay_ms -1 is not a time")]
+async fn a_path_that_means_nothing_is_refused_when_it_is_set() {
+    let ctx = ctx("udp-path-refused");
+    let link = FaultLink::udp(
+        &ctx,
+        "link",
+        ANY.parse().unwrap(),
+        "127.0.0.1:9".parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    link.set(
+        Direction::Uplink,
+        Fault::Path(LinkProfile {
+            delay_ms: -1.0,
+            ..LinkProfile::default()
+        }),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn packets_on_a_path_do_not_hold_the_port_after_the_link_is_dropped() {
     let ctx = ctx("udp-path-port");
     let (server, _seen) = udp_echo().await;
