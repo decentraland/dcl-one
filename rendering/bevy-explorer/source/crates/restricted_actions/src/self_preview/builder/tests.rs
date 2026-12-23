@@ -29,6 +29,14 @@ fn item() -> PreviewItem {
     }
 }
 
+/// An item of its own id.
+fn numbered(n: usize) -> PreviewItem {
+    PreviewItem {
+        id: format!("11111111-2222-4333-8444-{n:012}"),
+        ..item()
+    }
+}
+
 fn collection(items: Vec<PreviewItem>) -> PreviewCollection {
     PreviewCollection {
         collection_id: COLLECTION.to_owned(),
@@ -106,15 +114,16 @@ fn items_out_of_bounds_are_left_out() {
     assert!(refused(
         &|i| i.contents = vec![("é".repeat(257), "bafk".into())]
     ));
-    let many = (0..=MAX_ITEMS).map(|_| item()).collect();
+    let many = (0..=MAX_ITEMS).map(numbered).collect();
     assert_eq!(check(&collection(many)).unwrap().len(), MAX_ITEMS);
+    assert_eq!(check(&collection(vec![item(), item()])).unwrap(), [item()]);
 }
 
 #[test]
 fn a_full_collection_of_ordinary_items_is_accepted() {
-    let ordinary = |_| PreviewItem {
+    let ordinary = |n| PreviewItem {
         metadata: format!("{{\"name\":\"{}\"}}", "x".repeat(2 * 1024)),
-        ..item()
+        ..numbered(n)
     };
     let items = (0..MAX_ITEMS).map(ordinary).collect();
     assert_eq!(check(&collection(items)).unwrap().len(), MAX_ITEMS);

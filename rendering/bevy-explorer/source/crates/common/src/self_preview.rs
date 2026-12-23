@@ -43,6 +43,11 @@ pub fn draft_hash(item_id: &str) -> String {
     )
 }
 
+/// Whether `id` names a draft's registration or a scene derived from one: ids only the engine gives.
+pub fn is_draft_hash(id: &str) -> bool {
+    id.starts_with(DRAFT_HASH_PREFIX)
+}
+
 /// The scene a permission answer is kept for. A draft's smart wearable scene keeps its answers
 /// across registrations, so the random part of its hash is left out.
 pub fn permission_scene(scene: &str) -> std::borrow::Cow<'_, str> {

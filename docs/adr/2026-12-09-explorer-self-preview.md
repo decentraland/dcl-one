@@ -38,8 +38,12 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   checks each collection again, failing closed: the session launched with its id, at most 500
   items, and per item 300 files, 64 KiB of metadata and 512-byte file names. Each item becomes an
   off-chain collectible, `urn:decentraland:off-chain:builder-preview:<item id>`. Each registration
-  of an item gets an entity hash of its own, random and never used before, so no other entity can
-  share it and nothing loaded under an earlier one is reused. The engine composes the entity
+  of an item gets an entity hash of its own, `builder-preview-<item id>-<random>`, never used
+  before, so nothing loaded under an earlier one is reused. Ids with that prefix are the engine's:
+  a scene or collectible entity a server names with one is refused, except a draft's own smart
+  wearable scene, loaded from the draft's content. That scene is resolved again whenever its draft
+  is registered again, and keeps its stored permission answers under its id without the random
+  part. The engine composes the entity
   document and serves it from memory, only to reads of that item's own collection:
   a scene whose content map names the document's hash gets nothing, and a scene shown the files'
   base gets it without the grant. A published item's URN is never overridden. The document has a

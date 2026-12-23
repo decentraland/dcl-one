@@ -302,6 +302,8 @@ pub(super) fn validate(
     for item in &collection.items {
         let problem = if accepted.len() == MAX_ITEMS {
             Some(format!("past the first {MAX_ITEMS} items"))
+        } else if accepted.iter().any(|a: &PreviewItem| a.id == item.id) {
+            Some("its id is listed twice".to_owned())
         } else {
             item_problem(item)
         };
@@ -1088,8 +1090,9 @@ pub(super) fn drive_grants(
             if entry.base_url == base {
                 entry.denied = true;
             } else if entry.old_base.as_ref() == Some(&base) && entry.live() {
-                // asked before the files moved, refused after
+                // asked before the files moved, refused after; the new hashes leave such reads behind
                 apply_items(entry, &builder_api, &mut drafts, |_| true, &elsewhere);
+                entry.old_base = None;
             }
         }
     }
