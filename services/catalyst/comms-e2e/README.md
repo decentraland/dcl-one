@@ -339,10 +339,11 @@ what is wrong.
 | `stall` | The path is blocked for `ms`, first at `at_ms` (without it, at a drawn point of the first period), again every `every_ms` give or take `spread_ms`. |
 | `rate_kbps`, `queue_ms` | A bottleneck that passes packets one after another at this rate, IP and UDP headers counted. A packet that would wait longer than `queue_ms` for it is lost. |
 
-A stall and a `hold` lose nothing: what is sent meanwhile, and what is on its way and would arrive
-meanwhile, crosses together at the end. A packet that would then arrive in the next stall or hold
-waits for that one too; caught on its way eight times, it arrives as the eighth ends, so a delay
-longer than every gap between stalls still delivers. `Fault::Stall` is the other thing, an outage
+A stall and a `hold` lose nothing. A packet on its way that would arrive meanwhile arrives as the
+block ends; one sent meanwhile sets out then, takes its delay, and waits again if another block has
+begun by the time it would arrive. So a block delays a packet by no more than its own length, and
+reorders nothing by itself. A path loses what is on it for a flow that is half-opened or cut, as a
+`Queue` does. `Fault::Stall` is the other thing, an outage
 that drops what it gets. The two directions draw from streams of their own, and a profile draws the
 same fates for the same seed whatever passed before it was set. Conditions count from the moment
 the profile is set, and its packets may overtake those sent under the profile before, whatever the

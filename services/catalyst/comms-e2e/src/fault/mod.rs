@@ -85,7 +85,7 @@ pub enum Fault {
     /// UDP: a path with the conditions of `LinkProfile`, which count from the moment it is set and
     /// draw from streams of the direction's seed and of how many paths were set on it before.
     /// Packets on their way when the fault changes keep their arrival, so later ones may overtake
-    /// them. TCP: everything arrives `delay_ms` later, as under `Link`.
+    /// them; those of a flow half-opened or cut meanwhile are lost with it. TCP: everything arrives `delay_ms` later, as under `Link`.
     Path(LinkProfile),
 }
 
@@ -496,7 +496,21 @@ impl FaultLink {
         self.upstream
     }
 
+    /// Puts `fault` in force in `direction`.
+    ///
+    /// # Panics
+    ///
+    /// On a [`Fault::Path`] whose profile [`LinkProfile::validate`] refuses: the link would play
+    /// other conditions than those asked for.
     pub fn set(&self, direction: Direction, fault: Fault) {
+        if let Fault::Path(profile) = fault
+            && let Err(error) = profile.validate()
+        {
+            panic!(
+                "the fault link {} cannot play a path: {error}",
+                self.shared.name
+            );
+        }
         let mut released = 0;
         {
             let mut faults = self.shared.faults.lock();
@@ -526,9 +540,8 @@ impl FaultLink {
     }
 
     /// UDP: blocks the path of `direction` for `lasts`, starting `after` from now, on top of its
-    /// profile. As in a stall of the profile, what is sent meanwhile and what would arrive
-    /// meanwhile, the packets already on their way included, waits and crosses together at the
-    /// end. The direction needs a [`Fault::Path`]; setting its fault again ends the hold for
+    /// profile. As in a stall of the profile, a packet on its way that would arrive meanwhile
+    /// arrives at the end, and one sent meanwhile sets out then. The direction needs a [`Fault::Path`]; setting its fault again ends the hold for
     /// packets that come later.
     pub fn hold(&self, direction: Direction, after: Duration, lasts: Duration) -> Result<()> {
         if self.kind != Kind::Udp {
