@@ -141,11 +141,12 @@ existing scenes; V8 on native does not install them as globals.
 hashes, content-map keys, entity ids, scene file names, URLs, RPC arguments: anything that
 arrived from a content server or a scene. `join` replaces the base when the right side is
 absolute, no `..` needed, and `Path::is_absolute` is not a sufficient guard on Windows (`C:x`
-and `\x` both discard the base). Use `JoinRelativeExt::join_relative` from `common::util`,
-which returns `None` for prefix, root and parent components. Asset paths are contained by
-`content_file_path` and `resolve_content_uri` in `crates/ipfs/src/ipfs_path.rs`; bevy's own
-`UnapprovedPathMode` is set to `Allow` deliberately, because its check only admits paths under
-the executable's assets directory and the ipfs cache lives elsewhere.
+and `\x` both discard the base). Use `JoinRelativeExt::join_relative` (in `platform`, also
+exported by `common::util`), which returns `None` for prefix, root and parent components.
+Asset paths are contained by `content_file_path` and `resolve_content_uri` in
+`crates/ipfs/src/ipfs_path.rs`; bevy's own `UnapprovedPathMode` is set to `Allow` deliberately,
+because its check only admits paths under the executable's assets directory and the ipfs cache
+lives elsewhere.
 
 **Always ask whether new functionality should exist in headless mode.** The headless build is
 the authoritative scene server. It runs scene code with no user present, and it is never a
