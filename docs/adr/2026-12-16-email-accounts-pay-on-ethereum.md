@@ -135,9 +135,21 @@ transaction with its entry's call byte for byte, with no ETH and no
 authorization of MANA. An action outside the table can't be sent, and none
 carries an address or calldata of its own. It has three:
 
-- taking down a listing the account signed, which no page offers yet;
+- taking down a listing the account signed;
 - allowing a marketplace to move a collection's tokens when they sell;
 - accepting a signed offer on a token it holds.
+
+### Taking a listing down
+
+Its dialog reads the listing and matches it to the account's list before it can
+be confirmed: who signed it, the token, the price and the date. It sends that
+one, whatever a later read says. The dialog shows the fee, and the day the
+listing ends by itself at no cost. A legacy order is still taken down from a web3
+wallet.
+
+A removal under way is kept in the purchase records, as every send from the
+account's address is. The [removal record](2026-12-23-shop-listing-removal-recovery.md)
+that wallets and the relay use doesn't cover it.
 
 ### Accepting an offer
 
