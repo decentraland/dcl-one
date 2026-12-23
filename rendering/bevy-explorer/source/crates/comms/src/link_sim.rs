@@ -93,7 +93,7 @@ pub struct LinkSpec {
     pub one_way_ms: f64,
     /// A delay ahead of the stretch the rest of the spec impairs: a send reaches it this long
     /// after it is made, so a stall ([`Self::stall`]) holds a send only once it has come this
-    /// far and releases it after [`Self::one_way_ms`] alone. The production path between a
+    /// far, and one it holds has [`Self::one_way_ms`] at most to go. The production path between a
     /// deployed server and the observer's own network, which a stall of that network comes
     /// after. Without a stall it adds to the delay as [`Self::one_way_ms`] does.
     pub path_ms: f64,
@@ -109,7 +109,8 @@ pub struct LinkSpec {
     /// The share of sends lost, in `[0, 1)`.
     pub loss: f64,
     /// The mean number of sends a loss lasts. `1` or less loses each send on its own; more loses
-    /// them in runs of that mean length (a two-state Gilbert-Elliott chain), at the same share.
+    /// them in runs of that mean length (a two-state Gilbert-Elliott chain), at the same share up
+    /// to [`Self::most_loss`].
     pub burst_len: f64,
     /// The share of sends held back by an extra [`Self::reorder_delay_ms`], so that later sends
     /// overtake them.
@@ -121,8 +122,9 @@ pub struct LinkSpec {
     /// and QUIC do, so a duplicate shows only when it overtakes the original.
     pub duplicate: f64,
     pub bottleneck: Option<Bottleneck>,
-    /// The path is blocked for a while: sends made then, and sends on their way that would arrive
-    /// then, wait in it and leave together at its end.
+    /// The path is blocked for a while: a send on its way that would arrive then arrives as the
+    /// stall ends, and one made then sets out at its end and takes its delay from there. Either
+    /// waits again for a repeat it would arrive in.
     pub stall: Option<Stall>,
     /// The end host's own timing under the network: when a send leaves it for the path.
     pub host: Option<HostPath>,
@@ -277,6 +279,15 @@ impl LinkSpec {
         self.path_ms + self.onward_ms
     }
 
+    /// The largest share of sends that runs of [`Self::burst_len`] can lose: at least one send
+    /// passes between two runs.
+    pub fn most_loss(&self) -> f64 {
+        if self.burst_len <= 1.0 {
+            return 1.0;
+        }
+        self.burst_len / (1.0 + self.burst_len)
+    }
+
     /// How long a reordered send is held back beyond its delay: [`Self::reorder_ms`], or by
     /// default the jitter, and no less than 20 ms.
     pub fn reorder_delay_ms(&self) -> f64 {
@@ -386,8 +397,8 @@ pub struct Link<T> {
     reliable: VecDeque<Reliable<T>>,
     /// The newest send the sequenced channel delivered.
     newest_sequenced: Option<u64>,
-    /// The latest arrival so far, which no later send may come before under a jitter that keeps
-    /// the order ([`Jitter::keeps_order`]).
+    /// The latest arrival under the conditions in force, which no later send may come before under
+    /// a jitter that keeps the order ([`Jitter::keeps_order`]).
     clump_floor_ms: f64,
     /// When the path's bottleneck has passed what it took so far ([`LinkSpec::bottleneck`]).
     busy_until_ms: f64,
@@ -468,9 +479,14 @@ impl<T> Link<T> {
     }
 
     /// Change the conditions from the next transmission on. Sends already on their way keep the
-    /// arrival they were given.
+    /// arrival they were given, a stall of the earlier conditions included, and delay none made
+    /// from now on, which may overtake them whatever the jitter; a reliable channel still delivers
+    /// in order. The bottleneck starts with an empty queue and the loss chain outside a burst.
     pub fn set_spec(&mut self, spec: LinkSpec) {
         self.spec = spec;
+        self.losing = false;
+        self.clump_floor_ms = f64::NEG_INFINITY;
+        self.busy_until_ms = f64::NEG_INFINITY;
     }
 
     pub fn stats(&self) -> LinkStats {
@@ -613,9 +629,9 @@ impl<T> Link<T> {
     }
 
     /// When one copy of a send that reaches the hop at `sent_ms` arrives, unless the queue drops
-    /// it. A stall releases it the hop's own delay before it arrives.
+    /// it ([`LinkSpec::stall`]).
     fn carry(&mut self, sent_ms: f64, bytes: usize) -> Option<f64> {
-        let sent_ms = self.queue(sent_ms, bytes)?;
+        let left_ms = self.queue(sent_ms, bytes)?;
         let jitter = match self.spec.jitter_shape {
             Jitter::Uniform | Jitter::Fifo => (self.draw() * 2.0 - 1.0) * self.spec.jitter_ms,
             Jitter::NonReordering => truncated_gaussian(&mut self.draws) * self.spec.jitter_ms,
@@ -629,13 +645,8 @@ impl<T> Link<T> {
         if reordered {
             delay += self.spec.reorder_delay_ms();
         }
-        let arrival = match self
-            .stall_end(sent_ms)
-            .or_else(|| self.stall_end(sent_ms + delay))
-        {
-            Some(end) => end + delay,
-            None => sent_ms + delay,
-        };
+        let set_out_ms = self.open_from(left_ms);
+        let arrival = self.open_from(set_out_ms + delay);
         // A reordered send is overtaken: the sends behind it wait neither for it nor, on its
         // account, for each other.
         if self.spec.jitter_shape.keeps_order() && !reordered {
@@ -645,6 +656,14 @@ impl<T> Link<T> {
         } else {
             Some(arrival)
         }
+    }
+
+    /// The first moment from `at_ms` on when no stall blocks the path.
+    fn open_from(&mut self, mut at_ms: f64) -> f64 {
+        while let Some(end_ms) = self.stall_end(at_ms) {
+            at_ms = end_ms;
+        }
+        at_ms
     }
 
     /// The end of the stall that blocks the path at `at_ms`, if one does.
@@ -836,9 +855,8 @@ pub struct Net {
     pub name: &'static str,
     pub pulse: LinkSpec,
     pub livekit: LinkSpec,
-    /// Only the observer's hop stalls: everything sent to it while it stalls, in milliseconds of
-    /// the run, and everything on its way that would arrive then, leaves together at the stall's
-    /// end (see [`LinkSpec::stall`]).
+    /// Only the observer's hop stalls, in milliseconds of the run, and holds what is sent to it
+    /// or would arrive meanwhile ([`LinkSpec::stall`]).
     pub observer_stall: Option<Stall>,
     /// Not the network's but the sender's: a client that renders only this many frames a second,
     /// each frame drawn between the two, sends only on those frames ([`SenderFrames`]). `None`
@@ -1260,7 +1278,8 @@ mod tests {
         }
     }
 
-    /// a send on its way when the stall starts, due to arrive inside it, waits with the rest
+    /// a send on its way when the stall starts, due to arrive inside it, arrives as it ends; one
+    /// sent in it sets out then
     #[test]
     fn a_stall_also_holds_what_is_on_its_way() {
         let spec = LinkSpec {
@@ -1273,16 +1292,16 @@ mod tests {
         }
         assert_eq!(
             link.deliver(f64::INFINITY),
-            vec![(90.0, 0), (620.0, 1), (620.0, 2), (620.0, 3)]
+            vec![(90.0, 0), (600.0, 1), (620.0, 2), (620.0, 3)]
         );
     }
 
     /// a path ahead of a stall delays a stream but leaves the hole the stall makes in it as it
-    /// is: a send reaches the stall the path's delay after it is made and leaves it the hop's own
-    /// delay before it arrives. Ten sends a second across a 300 ms stall on a 20 ms hop behind a
-    /// 64 ms path arrive with the gaps they have without the path, at most the stall, the hop and
-    /// a send interval, whatever the stream's phase against the stall; stacked into the hop's
-    /// delay, the path holds every send the stall releases for its whole delay again
+    /// is: a send reaches the stall the path's delay after it is made. Ten sends a second across a
+    /// 300 ms stall on a 20 ms hop behind a 64 ms path arrive with the gaps they have without the
+    /// path, at most the stall and a send interval, whatever the stream's phase against the stall;
+    /// stacked into the hop's delay, the path has more sends on their way for the stall to catch,
+    /// and the gaps differ
     #[test]
     fn a_path_ahead_of_a_stall_leaves_its_hole_as_it_is() {
         let gaps = |path_ms: f64, one_way_ms: f64| {
@@ -1305,9 +1324,9 @@ mod tests {
             }
             (shortest, longest)
         };
-        assert_eq!(gaps(0.0, 20.0), (321.0, 420.0));
+        assert_eq!(gaps(0.0, 20.0), (321.0, 400.0));
         assert_eq!(gaps(64.0, 20.0), gaps(0.0, 20.0));
-        assert_eq!(gaps(0.0, 84.0), (385.0, 484.0));
+        assert_eq!(gaps(0.0, 84.0), (317.0, 400.0));
         // without a stall the path adds to the delay as the hop's own does
         let spec = LinkSpec {
             path_ms: 64.0,

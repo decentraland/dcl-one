@@ -42,8 +42,9 @@ recorder's own; a live run plays `s62` for it). `model_gap` says what the rig an
 cannot model of a case; one that still runs is read with that limit, which the recorder writes into
 the recording's `.meta.json`. A field the file does not define fails the parse.
 
-A stall holds what it blocks and releases it at once; an outage that loses it is another fault, and no
-case has one. A script's step presses `keys`, taps one, waits `ms`, plays steps `during` it, or moves the
+A stall loses nothing: a packet on its way that would arrive meanwhile arrives as the stall ends, and one
+sent meanwhile sets out then and takes its delay, as on the live relay. An outage that loses packets is
+another fault, and no case has one. A script's step presses `keys`, taps one, waits `ms`, plays steps `during` it, or moves the
 player with `move_to`: to `x` metres east and `z` north of where it stood when the script began, at one
 speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its own begins
 (world metres, `z` north).
@@ -138,8 +139,8 @@ A play of a case against the reference `production` adds its `path_ms` to the se
 observer's downlink, the observer's uplink that its resync requests take, and both LiveKit hops:
 where losses or outages make the observer resync, the round trip decides how long a lost state stays
 lost. On the way down the path comes before the observer's own network: a send reaches the hop's stall
-only after crossing it, and the stall releases it after the hop's own delay, so the path delays the
-stream but lengthens no hole (`LinkSpec::path_ms` in the link model). On the way up it comes after the
+only after crossing it, and the stall holds it no longer than the hop's own delay past its end, so the
+path delays the stream but lengthens no hole (`LinkSpec::path_ms` in the link model). On the way up it comes after the
 client's network and adds to the hop's delay. Without it the rig and the self replica lag 133 to 150 ms
 less than production on `clean`. The spec run takes the reference from `REPLICATION_SIM_REFERENCE`, the
 self replica from `/net_impair <case> --reference production`; unset, it is `local`. Live sessions on a

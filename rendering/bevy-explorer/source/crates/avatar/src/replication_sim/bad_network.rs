@@ -247,7 +247,7 @@ bad_network_cells! {
 
     jump_n7: Scenario::jump_running(false), Net::N7 => [];
     jump_n8: Scenario::jump_running(false), Net::N8 => [];
-    jump_n9: Scenario::jump_running(false), Net::N9 => [Hang(2.77)];
+    jump_n9: Scenario::jump_running(false), Net::N9 => [Hang(2.67)];
     jump_n10: Scenario::jump_running(false), Net::N10 => [];
     jump_weak_sender: Scenario::jump_running(false), Net::WEAK_SENDER => [];
 }

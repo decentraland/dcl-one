@@ -52,8 +52,8 @@ pub(crate) struct Reference {
     pub _about: String,
     /// The one-way delay of the path to the server, milliseconds. On the way down the path comes
     /// before the observer's own network ([`LinkSpec::path_ms`]): a stall of that network holds a
-    /// send once it has crossed the path and releases it after the hop's own delay, so the path
-    /// lengthens no hole. On the way up it comes after the client's network and adds to the hop's
+    /// send once it has crossed the path, and no longer than the hop's own delay past its end, so
+    /// the path lengthens no hole. On the way up it comes after the client's network and adds to the hop's
     /// delay.
     pub path_ms: f64,
     /// The realm the clients are in; absent, Genesis City.
@@ -291,7 +291,7 @@ impl Hop {
                 ))
             }
         };
-        Ok(LinkSpec {
+        let spec = LinkSpec {
             one_way_ms: self.delay_ms,
             path_ms: 0.0,
             onward_ms: 0.0,
@@ -307,7 +307,16 @@ impl Hop {
             stall: None,
             host: None,
             webtransport: false,
-        })
+        };
+        if spec.loss > spec.most_loss() {
+            return Err(format!(
+                "loss_pct {} is more than a burst of {} can lose, {:.1}",
+                self.loss_pct,
+                spec.burst_len,
+                100.0 * spec.most_loss()
+            ));
+        }
+        Ok(spec)
     }
 
     /// The stall as the link model sets it, from the start of the run.
@@ -402,7 +411,7 @@ impl Case {
         }
         // up, the path comes after the client's own network and any stall of it; down, before
         // it, so a stall of the observer's network holds a send only once it has crossed the path
-        // and releases it after the hop's own delay ([`LinkSpec::path_ms`], [`LinkSpec::onward_ms`])
+        // ([`LinkSpec::path_ms`], [`LinkSpec::onward_ms`])
         let up_over_path = |spec: LinkSpec| LinkSpec {
             onward_ms: path,
             ..spec
@@ -875,5 +884,161 @@ mod tests {
             (net.pulse, net.sender_hop()),
             (LinkSpec::delay(0.0), LinkSpec::delay(0.0))
         );
+    }
+
+    /// What a link does with a steady stream, and around a stall and a change of profile: the
+    /// numbers the end-to-end tool's fault link, a relay of real packets, gives for the same
+    /// profiles. The file says how each is counted.
+    #[derive(Deserialize)]
+    struct Conformance {
+        packets: u32,
+        every_ms: f64,
+        wire_bytes: usize,
+        profiles: Vec<Steady>,
+        blocks: Vec<Block>,
+        refused: Vec<Hop>,
+    }
+
+    #[derive(Deserialize)]
+    struct Steady {
+        name: String,
+        profile: Hop,
+        expected: BTreeMap<String, Expected>,
+    }
+
+    #[derive(Deserialize)]
+    struct Expected {
+        value: f64,
+        tolerance: f64,
+    }
+
+    #[derive(Deserialize)]
+    struct Block {
+        name: String,
+        profiles: Vec<ProfileFrom>,
+        sent_ms: Vec<f64>,
+        arrive_ms: Vec<f64>,
+    }
+
+    #[derive(Deserialize)]
+    struct ProfileFrom {
+        from_ms: f64,
+        profile: Hop,
+    }
+
+    fn conformance() -> Conformance {
+        serde_json::from_str(include_str!("link_conformance.json")).unwrap()
+    }
+
+    /// The hop's conditions with its stall, which counts from `from_ms`.
+    fn hop_from(hop: &Hop, from_ms: f64) -> LinkSpec {
+        LinkSpec {
+            stall: hop.stall().unwrap().map(|stall| stall.shifted(from_ms)),
+            ..hop.spec().unwrap()
+        }
+    }
+
+    /// A link that carries packets by their number and payload size.
+    fn conformance_link(spec: LinkSpec) -> link_sim::Link<(usize, usize)> {
+        link_sim::Link::new(spec, 1).sized(|(_, bytes)| *bytes)
+    }
+
+    #[test]
+    fn the_link_model_impairs_a_stream_as_the_fault_link_does() {
+        let file = conformance();
+        let payload = file.wire_bytes - link_sim::WIRE_OVERHEAD_BYTES;
+        let mut off = Vec::new();
+        for Steady {
+            name,
+            profile,
+            expected,
+        } in &file.profiles
+        {
+            let mut link = conformance_link(hop_from(profile, 0.0));
+            for n in 0..file.packets {
+                let sent = f64::from(n) * file.every_ms;
+                link.send(sent, link_sim::Delivery::Unreliable, (n as usize, payload));
+            }
+            let arrived = link.deliver(f64::INFINITY);
+            let count = arrived.len() as f64;
+            let mut lost = vec![true; file.packets as usize];
+            let (mut newest, mut overtaken) = (0, 0u32);
+            let mut delays = Vec::with_capacity(arrived.len());
+            for (at, (n, _)) in &arrived {
+                lost[*n] = false;
+                overtaken += u32::from(*n < newest);
+                newest = newest.max(*n);
+                delays.push(at - *n as f64 * file.every_ms);
+            }
+            delays.sort_by(f64::total_cmp);
+            let quantile = |share: f64| delays[(share * count) as usize];
+            let losses = lost.iter().filter(|lost| **lost).count() as f64;
+            let runs = lost.chunk_by(|a, b| a == b).filter(|run| run[0]).count();
+            assert_eq!(expected.len(), 6, "{name}");
+            for (what, Expected { value, tolerance }) in expected {
+                let got = match what.as_str() {
+                    "loss_pct" => 100.0 * losses / f64::from(file.packets),
+                    "mean_burst" => losses / runs.max(1) as f64,
+                    "reordered_pct" => 100.0 * f64::from(overtaken) / count,
+                    "duplicated_pct" => 100.0 * link.stats().duplicated as f64 / count,
+                    "p50_ms" => quantile(0.5),
+                    "p95_ms" => quantile(0.95),
+                    other => panic!("an unknown statistic `{other}`"),
+                };
+                // the file rounds to two decimals
+                if (got - value).abs() > tolerance + 0.005 {
+                    off.push(format!(
+                        "{name}: {what} {got:.2}, not {value} ± {tolerance}"
+                    ));
+                }
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
+    }
+
+    #[test]
+    fn the_link_model_blocks_and_changes_profile_as_the_fault_link_does() {
+        let file = conformance();
+        let payload = file.wire_bytes - link_sim::WIRE_OVERHEAD_BYTES;
+        let mut off = Vec::new();
+        for block in &file.blocks {
+            for jitter_shape in [Jitter::Uniform, Jitter::Fifo, Jitter::NonReordering] {
+                let spec = |from: &ProfileFrom| LinkSpec {
+                    jitter_shape,
+                    ..hop_from(&from.profile, from.from_ms)
+                };
+                let (first, mut later) = block.profiles.split_first().unwrap();
+                let mut link = conformance_link(spec(first));
+                for (n, sent) in block.sent_ms.iter().enumerate() {
+                    while let Some((next, rest)) = later
+                        .split_first()
+                        .filter(|(next, _)| next.from_ms <= *sent)
+                    {
+                        link.set_spec(spec(next));
+                        later = rest;
+                    }
+                    link.send(*sent, link_sim::Delivery::Unreliable, (n, payload));
+                }
+                assert!(later.is_empty(), "{}", block.name);
+                let mut arrived = link.deliver(f64::INFINITY);
+                arrived.sort_by_key(|(_, (n, _))| *n);
+                let arrive: Vec<f64> = arrived.iter().map(|(at, _)| *at).collect();
+                if arrive != block.arrive_ms {
+                    off.push(format!(
+                        "{}, {jitter_shape:?}: {arrive:?}, not {:?}",
+                        block.name, block.arrive_ms
+                    ));
+                }
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
+    }
+
+    #[test]
+    fn a_loss_its_bursts_cannot_reach_is_refused() {
+        for hop in conformance().refused {
+            let error = hop.spec().unwrap_err();
+            assert!(error.contains("burst"), "{error}");
+        }
     }
 }

@@ -1,0 +1,274 @@
+{
+  "about": "What a link profile does to a steady stream of packets. Every model of a network path that plays the shared cases, a relay of real packets or a simulation on a virtual clock, is held to these numbers.",
+  "source": "Computed from the definitions of the profile fields by numerical integration, not recorded from a run. Without overtaking, the delay is the largest of (own delay - age) over the packets before it, so its distribution is the product of theirs. A uniform draw is overtaken unless every later packet lands after it. A stall holds the packets that would arrive in it until it ends, and those sent in it set out then: (ms + delay_ms) / every_ms of all, and the k-th sent in it waits for the slowest of the first k. A bottleneck offered 80 kbit/s at 64 kbit/s keeps its queue full and loses a fifth. An independent sampler agreed over twelve seeds; the tolerances are about twice its largest deviation at 100000 packets.",
+  "definitions": {
+    "loss_pct": "packets that never arrive, of those sent",
+    "mean_burst": "the mean run of consecutive losses in the order sent; 0 without loss",
+    "reordered_pct": "packets that arrive after one sent later, of those that arrive",
+    "p50_ms, p95_ms": "from send to arrival, over the packets that arrive; the value at index floor(share * count) of the sorted delays",
+    "wire_bytes": "the size of each packet at a bottleneck, headers included",
+    "duplicates": "only the first copy of a packet to arrive counts",
+    "duplicated_pct": "packets that cross twice, of those that arrive"
+  },
+  "packets": 100000,
+  "every_ms": 20.0,
+  "wire_bytes": 200,
+  "profiles": [
+    {
+      "name": "uniform-reorders",
+      "profile": {
+        "delay_ms": 150,
+        "jitter_ms": 30
+      },
+      "expected": {
+        "loss_pct": { "value": 0.0, "tolerance": 0 },
+        "mean_burst": { "value": 0, "tolerance": 0 },
+        "reordered_pct": { "value": 24.69, "tolerance": 0.6 },
+        "p50_ms": { "value": 150.0, "tolerance": 0.4 },
+        "p95_ms": { "value": 177.0, "tolerance": 0.3 },
+        "duplicated_pct": { "value": 0, "tolerance": 0 }
+      }
+    },
+    {
+      "name": "fifo-keeps-order",
+      "profile": {
+        "delay_ms": 150,
+        "jitter_ms": 30,
+        "jitter": "fifo"
+      },
+      "expected": {
+        "loss_pct": { "value": 0.0, "tolerance": 0 },
+        "mean_burst": { "value": 0, "tolerance": 0 },
+        "reordered_pct": { "value": 0.0, "tolerance": 0 },
+        "p50_ms": { "value": 153.59, "tolerance": 0.4 },
+        "p95_ms": { "value": 177.0, "tolerance": 0.3 },
+        "duplicated_pct": { "value": 0, "tolerance": 0 }
+      }
+    },
+    {
+      "name": "independent-loss",
+      "profile": {
+        "delay_ms": 30,
+        "loss_pct": 10
+      },
+      "expected": {
+        "loss_pct": { "value": 10.0, "tolerance": 0.5 },
+        "mean_burst": { "value": 1.11, "tolerance": 0.05 },
+        "reordered_pct": { "value": 0.0, "tolerance": 0 },
+        "p50_ms": { "value": 30.0, "tolerance": 0.01 },
+        "p95_ms": { "value": 30.0, "tolerance": 0.01 },
+        "duplicated_pct": { "value": 0, "tolerance": 0 }
+      }
+    },
+    {
+      "name": "burst-loss",
+      "profile": {
+        "delay_ms": 30,
+        "loss_pct": 5,
+        "burst": 3
+      },
+      "expected": {
+        "loss_pct": { "value": 5.0, "tolerance": 0.8 },
+        "mean_burst": { "value": 3, "tolerance": 0.35 },
+        "reordered_pct": { "value": 0.0, "tolerance": 0 },
+        "p50_ms": { "value": 30.0, "tolerance": 0.01 },
+        "p95_ms": { "value": 30.0, "tolerance": 0.01 },
+        "duplicated_pct": { "value": 0, "tolerance": 0 }
+      }
+    },
+    {
+      "name": "heaviest-burst-loss",
+      "profile": {
+        "delay_ms": 30,
+        "loss_pct": 66,
+        "burst": 2
+      },
+      "expected": {
+        "loss_pct": { "value": 66.0, "tolerance": 0.4 },
+        "mean_burst": { "value": 2, "tolerance": 0.04 },
+        "reordered_pct": { "value": 0.0, "tolerance": 0 },
+        "p50_ms": { "value": 30.0, "tolerance": 0.01 },
+        "p95_ms": { "value": 30.0, "tolerance": 0.01 },
+        "duplicated_pct": { "value": 0, "tolerance": 0 }
+      }
+    },
+    {
+      "name": "mobile-4g",
+      "profile": {
+        "delay_ms": 100,
+        "jitter_ms": 12,
+        "jitter": "nr",
+        "loss_pct": 4,
+        "burst": 2
+      },
+      "expected": {
+        "loss_pct": { "value": 4.0, "tolerance": 0.5 },
+        "mean_burst": { "value": 2, "tolerance": 0.15 },
+        "reordered_pct": { "value": 0.0, "tolerance": 0 },
+        "p50_ms": { "value": 100.62, "tolerance": 0.4 },
+        "p95_ms": { "value": 119.6, "tolerance": 0.5 },
+        "duplicated_pct": { "value": 0, "tolerance": 0 }
+      }
+    },
+    {
+      "name": "bufferbloat",
+      "profile": {
+        "delay_ms": 250,
+        "jitter_ms": 50,
+        "jitter": "nr",
+        "tail": {
+          "pct": 10,
+          "mean_ms": 200,
+          "max_ms": 1000
+        }
+      },
+      "expected": {
+        "loss_pct": { "value": 0.0, "tolerance": 0 },
+        "mean_burst": { "value": 0, "tolerance": 0 },
+        "reordered_pct": { "value": 0.0, "tolerance": 0 },
+        "p50_ms": { "value": 349.32, "tolerance": 8 },
+        "p95_ms": { "value": 835.63, "tolerance": 40 },
+        "duplicated_pct": { "value": 0, "tolerance": 0 }
+      }
+    },
+    {
+      "name": "handover",
+      "profile": {
+        "delay_ms": 40,
+        "jitter_ms": 5,
+        "jitter": "nr",
+        "stall": {
+          "ms": 1500,
+          "every_ms": 15000,
+          "spread_ms": 3000
+        }
+      },
+      "expected": {
+        "loss_pct": { "value": 0.0, "tolerance": 0 },
+        "mean_burst": { "value": 0, "tolerance": 0 },
+        "reordered_pct": { "value": 0.0, "tolerance": 0 },
+        "p50_ms": { "value": 40.72, "tolerance": 0.2 },
+        "p95_ms": { "value": 840.33, "tolerance": 35 },
+        "duplicated_pct": { "value": 0, "tolerance": 0 }
+      }
+    },
+    {
+      "name": "bottleneck",
+      "profile": {
+        "delay_ms": 20,
+        "rate_kbps": 64,
+        "queue_ms": 500
+      },
+      "expected": {
+        "loss_pct": { "value": 20.0, "tolerance": 0.1 },
+        "mean_burst": { "value": 1.0, "tolerance": 0.01 },
+        "reordered_pct": { "value": 0.0, "tolerance": 0 },
+        "p50_ms": { "value": 535.0, "tolerance": 0.1 },
+        "p95_ms": { "value": 545.0, "tolerance": 0.1 },
+        "duplicated_pct": { "value": 0, "tolerance": 0 }
+      }
+    },
+    {
+      "name": "duplicates-reorder",
+      "profile": {
+        "delay_ms": 40,
+        "duplicate_pct": 2,
+        "reorder_pct": 8,
+        "reorder_ms": 50
+      },
+      "expected": {
+        "loss_pct": { "value": 0.0, "tolerance": 0 },
+        "mean_burst": { "value": 0, "tolerance": 0 },
+        "reordered_pct": { "value": 7.8, "tolerance": 0.5 },
+        "p50_ms": { "value": 40.0, "tolerance": 0.01 },
+        "p95_ms": { "value": 90.0, "tolerance": 0.01 },
+        "duplicated_pct": { "value": 2, "tolerance": 0.3 }
+      }
+    }
+  ],
+  "blocks_about": "When each packet arrives around a stall and a change of profile, exactly, whatever the jitter shape: every model plays each case as uniform, fifo and nr. A profile holds from its from_ms, before a packet sent then, and its stall counts from there.",
+  "blocks": [
+    {
+      "name": "stall-shorter-than-the-delay",
+      "profiles": [
+        { "from_ms": 0, "profile": { "delay_ms": 150, "stall": { "ms": 50, "at_ms": 1000 } } }
+      ],
+      "sent_ms": [890, 910, 1020],
+      "arrive_ms": [1050, 1060, 1200]
+    },
+    {
+      "name": "stall-far-shorter-than-the-delay",
+      "profiles": [
+        { "from_ms": 0, "profile": { "delay_ms": 250, "stall": { "ms": 100, "at_ms": 200 } } }
+      ],
+      "sent_ms": [0, 60],
+      "arrive_ms": [300, 310]
+    },
+    {
+      "name": "every-repeat-blocks",
+      "profiles": [
+        { "from_ms": 0, "profile": { "delay_ms": 40, "stall": { "ms": 500, "at_ms": 1000, "every_ms": 2000 } } }
+      ],
+      "sent_ms": [950, 970, 1000, 1499, 1500, 2955, 2960, 3499],
+      "arrive_ms": [990, 1500, 1540, 1540, 1540, 2995, 3500, 3540]
+    },
+    {
+      "name": "delay-longer-than-the-gap-between-stalls",
+      "profiles": [
+        { "from_ms": 0, "profile": { "delay_ms": 150, "stall": { "ms": 500, "at_ms": 0, "every_ms": 600 } } }
+      ],
+      "sent_ms": [0, 510, 1090],
+      "arrive_ms": [1100, 1100, 1700]
+    },
+    {
+      "name": "stall-keeps-its-packets-after-the-next-profile",
+      "profiles": [
+        { "from_ms": 0, "profile": { "delay_ms": 100, "stall": { "ms": 950, "at_ms": 50 } } },
+        { "from_ms": 20, "profile": { "delay_ms": 100 } }
+      ],
+      "sent_ms": [0, 30],
+      "arrive_ms": [1000, 130]
+    },
+    {
+      "name": "next-profile-frees-later-packets",
+      "profiles": [
+        { "from_ms": 0, "profile": { "delay_ms": 0, "stall": { "ms": 1000, "at_ms": 0 } } },
+        { "from_ms": 20, "profile": { "delay_ms": 0 } }
+      ],
+      "sent_ms": [10, 30],
+      "arrive_ms": [1000, 30]
+    },
+    {
+      "name": "next-profiles-stall-leaves-earlier-packets",
+      "profiles": [
+        { "from_ms": 0, "profile": { "delay_ms": 100 } },
+        { "from_ms": 20, "profile": { "delay_ms": 100, "stall": { "ms": 500, "at_ms": 30 } } }
+      ],
+      "sent_ms": [0, 30],
+      "arrive_ms": [100, 550]
+    },
+    {
+      "name": "slow-profile-does-not-delay-the-next",
+      "profiles": [
+        { "from_ms": 0, "profile": { "delay_ms": 1000 } },
+        { "from_ms": 20, "profile": { "delay_ms": 10 } }
+      ],
+      "sent_ms": [0, 30],
+      "arrive_ms": [1000, 40]
+    },
+    {
+      "name": "next-profile-starts-with-an-empty-queue",
+      "profiles": [
+        { "from_ms": 0, "profile": { "rate_kbps": 64, "queue_ms": 100 } },
+        { "from_ms": 10, "profile": { "rate_kbps": 64, "queue_ms": 100 } }
+      ],
+      "sent_ms": [0, 0, 0, 10],
+      "arrive_ms": [25, 50, 75, 35]
+    }
+  ],
+  "refused_about": "Loss shares that runs of the given mean length cannot reach, since at least one packet passes between two runs.",
+  "refused": [
+    { "loss_pct": 90, "burst": 2 },
+    { "loss_pct": 60, "burst": 1.2 }
+  ]
+}

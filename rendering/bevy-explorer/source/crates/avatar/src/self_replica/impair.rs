@@ -305,6 +305,15 @@ fn changed_net(mut net: Net, changes: &Changes) -> Result<Net, String> {
         ("livekit", &net.livekit),
     ] {
         check_non_reordering(path, spec)?;
+        if spec.loss > spec.most_loss() {
+            return Err(format!(
+                "the {path} path loses at most a share of {:.3} in runs of --burst {}: give less \
+                 than --loss {}",
+                spec.most_loss(),
+                spec.burst_len,
+                spec.loss
+            ));
+        }
     }
     // a reference is part of the case it plays, not a change to it
     let changed = Changes {
@@ -543,6 +552,13 @@ mod tests {
         .contains("--delay"));
         assert!(refused(Changes {
             burst: Some(0.5),
+            ..Default::default()
+        })
+        .contains("--burst"));
+        // one send in ten passes, but runs of 2 pass at least one in three
+        assert!(refused(Changes {
+            loss: Some(0.9),
+            burst: Some(2.0),
             ..Default::default()
         })
         .contains("--burst"));
