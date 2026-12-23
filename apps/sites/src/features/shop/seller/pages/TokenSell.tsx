@@ -49,11 +49,11 @@ import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useRelaysOnly
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
-import { BlockedBody, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { emailTradingStopped, inAppFailureText, OLDER_LISTINGS_TEXT, useEmailTrading } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
-import { MetaTransactionError, relayRejectsCall } from "../../market/lib/metaTx";
+import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
 import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade } from "../../market/lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
 import { dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
@@ -166,7 +166,6 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
       why
     ),
   });
-  const cancelRejected = unchanged(<>The network rejected it. <TokenNameText token={token} /> may have been sold or taken off sale already.</>, true, false);
   // The Estate isn't the one the page shows, or couldn't be read: nothing is signed for it.
   if (error instanceof EstateCheckError) return failed(error.why);
   if (error instanceof EmailTradingOffError) {
@@ -188,21 +187,17 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   const throttle = relayThrottleText(error);
   // An email account's relay sent nothing of a step before the listing on sale came down: it is still on, at its price.
   if (throttle) return relaysOnly && stillUp ? unchanged(throttle, true) : failed(throttle);
+  // That listing may be sold or gone already: it isn't said to be on.
+  if (relaysOnly && stillUp && step === "cancel" && callRejected(error)) return unchanged(<CancelRejectedText token={token} />, true, false);
   if (error instanceof MetaTransactionError) {
     if (step === "cancel" && !relaysOnly) return { kind: "pays" };
     const limit = relayLimitText(error);
-    // The relay's word that the cancellation would fail on chain reads as the network's own.
-    if (relaysOnly && stillUp && step === "cancel" && relayRejectsCall(error)) return cancelRejected;
     if (relaysOnly && stillUp) return unchanged(limit ?? (step === "cancel" ? "Taking the current listing down with no network fee isn't available right now." : "The step with no network fee isn't available right now."), true);
     return failed(limit ?? "The step with no network fee isn't available right now.");
   }
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);
-  // A cancellation the network rejects may be of a listing already sold or removed: that one isn't said to be on.
-  if (isTxReverted(error)) {
-    if (!relaysOnly || !stillUp) return failed("The network rejected it.");
-    return step === "approve" ? unchanged("The network rejected the Marketplace's permission.", true) : cancelRejected;
-  }
+  if (isTxReverted(error)) return relaysOnly && stillUp ? unchanged("The network rejected the Marketplace's permission.", true) : failed("The network rejected it.");
   if (!relaysOnly) return failed(friendlyError(error, "Try again in a moment."));
   const why = inAppFailureText(error, "Try again in a moment.");
   return stillUp ? unchanged(why, true) : failed(why);
@@ -504,7 +499,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     } catch (error) {
       // Taken down in this attempt, or rejected by the network (most often a listing already sold or removed): the pages read
       // the token again.
-      if (down || isTxReverted(error) || (step === "cancel" && error instanceof MetaTransactionError && relayRejectsCall(error))) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+      if (down || callRejected(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       // An email account's operation that ended before a step was handed over: the in-app wallet or the page refused it, and
       // nothing more went out. A step that went out, or may have, still says so.
       const refused = error instanceof ReviewEndedError || error instanceof RangeError || (error as { code?: unknown } | null)?.code === 4100;

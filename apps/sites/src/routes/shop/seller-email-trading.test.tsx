@@ -467,6 +467,21 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
+  it("should send nothing and claim nothing of its listing when the switch goes off as it is pressed", async () => {
+    const { wallet, host } = emailAccount();
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish()] });
+    const confirm = await review("3");
+    act(() => {
+      primeRemoteFlags({ [FLAG]: false });
+      press(confirm);
+    });
+    const alert = await dialog().findByRole("alert");
+    expect(alert).toHaveTextContent("Selling from this account isn't available right now.");
+    expect(alert).not.toHaveTextContent(/still for sale/);
+    expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
+    expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
   it("should publish nothing once the switch goes off after the old listing came down, and say it came down", async () => {
     const { wallet, host } = emailAccount();
     const posted: unknown[] = [];
