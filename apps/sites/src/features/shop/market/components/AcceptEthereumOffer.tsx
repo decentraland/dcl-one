@@ -22,7 +22,7 @@ import { useResource } from "../../land/useResource";
 import { useTradesOnEthereum } from "../emailTrading";
 import { headBlock } from "../ethereum/chain";
 import { persistedEthereumSend } from "../ethereum/persisted";
-import { pageRecords } from "../ethereum/records";
+import { pageRecords, recordsOf } from "../ethereum/records";
 import { rivalOf } from "../ethereum/resolve";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { purchaseKey, venueState } from "../ethereum/venue";
@@ -151,6 +151,7 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   const hold = useRef<OfferReservation | null>(null);
   const out = view.busy || view.mustStayOpen || view.send?.kind === "sending" || view.send?.kind === "unconfirmed";
   const latest = useRef(out);
+  const closed = useRef(false);
   latest.current = out;
   // Waiting for its new fee it sent nothing, and confirming that fee sends it: the lock stays until the dialog closes.
   const feeMoved = useRef(false);
@@ -163,7 +164,11 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   useEffect(() => {
     // Opened again while its acceptance may still go through: this dialog ends the lock the earlier one left.
     hold.current ??= heldOfferAccept(tokenKey(token), offerKey(bid));
-    return () => void (latest.current || letGo());
+    closed.current = false;
+    return () => {
+      closed.current = true;
+      if (!latest.current) letGo();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
@@ -219,9 +224,12 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   const confirm = () => {
     hold.current ??= reserveOfferAccept(tokenKey(token), { offer: offerKey(bid), purchase: purchaseKey(reviewed.purchase, token.chainId as EthereumChainId) });
     if (!hold.current) return setTaken(true);
+    const key = purchaseKey(reviewed.purchase, token.chainId as EthereumChainId);
+    const since = Date.now();
     void view.confirm().finally(() => {
-      // Nothing went: the review is there again.
-      if (!latest.current && !feeMoved.current) letGo();
+      // Nothing went: the review is there again. Closed meanwhile, only a record of the try says that it may have gone.
+      const went = closed.current ? recordsOf((env?.records ?? pageRecords).show(account ?? ""), key).some((r) => r.sentAt >= since) : latest.current || feeMoved.current;
+      if (!went) letGo();
     });
   };
   return (

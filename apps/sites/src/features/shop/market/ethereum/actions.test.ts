@@ -520,7 +520,7 @@ describe("an account's token sold to an offer on Ethereum", () => {
       expect(s.snapshot().review).not.toHaveProperty("replaces");
       lost(other(), 2n * GWEI);
       expect(await s.confirm()).toBe(false);
-      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", replaces: true });
       expect(signer.signed).toEqual([]);
       expect(await s.confirmFee()).toBe(true);
       expect(signer.signed.at(-1)).toMatchObject({ nonce: 4, maxPriorityFeePerGas: 2_250_000_000n });
@@ -553,6 +553,17 @@ describe("an account's token sold to an offer on Ethereum", () => {
       chain.minedNonce = 5n;
       await s.refresh();
       expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: { steps: ["accept"] } });
+    });
+
+    it("should neither outbid nor mention a send that ended while its page was closed", async () => {
+      lost(other(), 5_500_000_000n);
+      chain.receipts.set(`0x${"ab".repeat(32)}`, { status: 0, gasUsed: 1n, price: 1n, block: chain.block });
+      chain.minedNonce = 5n;
+      chain.pendingNonce = 5;
+      const s = store(acceptance());
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: null, review: { steps: ["accept"] } });
+      expect(s.snapshot().review).not.toHaveProperty("replaces");
     });
   });
 

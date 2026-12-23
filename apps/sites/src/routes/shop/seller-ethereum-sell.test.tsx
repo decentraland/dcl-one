@@ -49,7 +49,7 @@ let posted: { signer: string; checks: { uses: number; expiration: number }; sent
 let answer: () => { status?: number; body: unknown };
 
 const show = (over: Record<string, unknown> = {}) => {
-  s.view = { funds: { mana: { needed: 0n, balance: 0n }, eth: ETH }, review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: ["buy"] }, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, refresh: vi.fn(async () => false), confirm, confirmFee: vi.fn(), ...over };
+  s.view = { funds: { mana: { needed: 0n, balance: 0n }, eth: ETH }, review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: ["buy"] }, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, refresh: vi.fn(async () => false), confirm, confirmWith: confirm, confirmFee: vi.fn(), confirmFeeWith: vi.fn(), ...over };
 };
 
 /** `web3`: a browser wallet's page instead. */
