@@ -2035,7 +2035,7 @@ async fn apply_revalidation(
 /// waits for the next interval; provisional indexes past them never hold
 /// it back (a window that walks a collection the filter lacks still fails).
 #[cfg(test)]
-pub(super) async fn gate(
+async fn gate(
     factories: Factories,
     pool: &PgPool,
     rpc: &Rpc<'_>,
@@ -8655,65 +8655,6 @@ pub(super) mod tests {
         let read = reader.await.unwrap().unwrap();
         assert_eq!(read[CREATED], curations::Newest::Uncurated, "{read:?}");
     }
-    pub(in crate::market) const FINALIZED: u64 = 97_950_000;
-
-    pub(in crate::market) async fn repair(
-        pool: &PgPool,
-        rpc_url: &str,
-        graph_url: &str,
-        page: i64,
-    ) -> super::super::curation_attestation::Attested {
-        repair_pages(pool, rpc_url, graph_url, page, usize::MAX).await
-    }
-
-    pub(in crate::market) async fn repair_pages(
-        pool: &PgPool,
-        rpc_url: &str,
-        graph_url: &str,
-        page: i64,
-        pages: usize,
-    ) -> super::super::curation_attestation::Attested {
-        repair_within(
-            pool,
-            rpc_url,
-            graph_url,
-            page,
-            pages,
-            std::time::Duration::from_secs(5),
-        )
-        .await
-    }
-
-    pub(in crate::market) async fn repair_within(
-        pool: &PgPool,
-        rpc_url: &str,
-        graph_url: &str,
-        page: i64,
-        pages: usize,
-        budget: std::time::Duration,
-    ) -> super::super::curation_attestation::Attested {
-        let index = crate::chain_index::ChainIndex::new(
-            crate::http::Outbound::for_tests(),
-            crate::chain_index::IndexSettings::for_tests(),
-        );
-        index.allow_loopback_for_tests();
-        let http = crate::http::Outbound::for_tests();
-        super::super::curation_attestation::attest_within(
-            pool,
-            &Rpc::at(&http, rpc_url),
-            Some(super::super::curation_attestation::Graph {
-                index: &index,
-                url: graph_url,
-            }),
-            FINALIZED,
-            budget,
-            page,
-            pages,
-        )
-        .await
-        .unwrap()
-    }
-
     /// A rewind takes the transactions with their events.
     #[tokio::test]
     async fn a_rewind_drops_the_transactions_past_it() {

@@ -10,12 +10,65 @@ use std::sync::Arc;
 
 use super::super::chain_walk::ChainIndex;
 use super::super::collections_index::tests::{
-    CREATED, Due, FINALIZED, OLDER, Settlement, bind_collections_cursor, curation_fixture,
-    curation_rows, fixture_logs_rows, held_clock, legacy_curations, on_replies, repair,
-    repair_pages, repair_within, settlement_of, tx_rows,
+    CREATED, Due, OLDER, Settlement, bind_collections_cursor, curation_fixture, curation_rows,
+    fixture_logs_rows, held_clock, legacy_curations, on_replies, settlement_of, tx_rows,
 };
 use super::super::collections_index::*;
 use super::*;
+
+const FINALIZED: u64 = 97_950_000;
+
+async fn repair(pool: &PgPool, rpc_url: &str, graph_url: &str, page: i64) -> Attested {
+    repair_pages(pool, rpc_url, graph_url, page, usize::MAX).await
+}
+
+async fn repair_pages(
+    pool: &PgPool,
+    rpc_url: &str,
+    graph_url: &str,
+    page: i64,
+    pages: usize,
+) -> Attested {
+    repair_within(
+        pool,
+        rpc_url,
+        graph_url,
+        page,
+        pages,
+        std::time::Duration::from_secs(5),
+    )
+    .await
+}
+
+async fn repair_within(
+    pool: &PgPool,
+    rpc_url: &str,
+    graph_url: &str,
+    page: i64,
+    pages: usize,
+    budget: std::time::Duration,
+) -> Attested {
+    let index = crate::chain_index::ChainIndex::new(
+        crate::http::Outbound::for_tests(),
+        crate::chain_index::IndexSettings::for_tests(),
+    );
+    index.allow_loopback_for_tests();
+    let http = crate::http::Outbound::for_tests();
+    attest_within(
+        pool,
+        &Rpc::at(&http, rpc_url),
+        Some(Graph {
+            index: &index,
+            url: graph_url,
+        }),
+        FINALIZED,
+        budget,
+        page,
+        pages,
+    )
+    .await
+    .unwrap()
+}
 
 // Compare each page (including its payload and ordering) and all four
 // counters to a full replay on the very same database snapshot.
