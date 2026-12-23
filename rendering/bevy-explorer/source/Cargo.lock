@@ -10107,6 +10107,7 @@ dependencies = [
  "naga_oil",
  "pipeline_test",
  "rand 0.8.8",
+ "scene_material",
  "scene_runner",
  "serde_json",
 ]
