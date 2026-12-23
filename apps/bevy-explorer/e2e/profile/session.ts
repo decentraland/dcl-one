@@ -61,6 +61,9 @@ const MOST_TEXT = 20_000
 const MOST_NEWS = 8
 const MOST_CONTROLS = 60
 const LONGEST_LINE = 300
+/** From this many lines on, a long reply is a list. */
+const LIST_LINES = 50
+const SHORT_LINE = 90
 const SESSION_LIMIT_MS = 24 * 3600_000
 
 /** Hands each phase to what was asked to measure it. */
@@ -196,7 +199,7 @@ export class Session {
     const { redact } = this.#tools.client
     const text = redact(said.text)
     const value = said.value === undefined ? undefined : (JSON.parse(redact(JSON.stringify(said.value))) as unknown)
-    return { ok, text: text.length > MOST_TEXT ? `${text.slice(0, MOST_TEXT)}\n… cut here: ${text.length.toLocaleString('en-US')} characters in all. Ask for less, or keep it with artifact(name, text)` : text, ...(value === undefined ? {} : { value }), news: this.#news() }
+    return { ok, text: shortened(text), ...(value === undefined ? {} : { value }), news: this.#news() }
   }
 
   async #do(request: Exclude<Request, { ask: 'close' }>): Promise<{ text: string; value?: unknown }> {
@@ -460,6 +463,15 @@ const REPORTED = '[engine error] panic '
 function panicLine(text: string): string {
   const [where, why] = text.split('\n').map((line) => line.trim()).filter(Boolean)
   return firstLine(why === undefined || why === 'Stack:' ? where! : `${where} ${why}`, LONGEST_LINE)
+}
+
+/** A list keeps all its lines, each cut, before any of it is left out. */
+function shortened(text: string): string {
+  if (text.length <= MOST_TEXT) return text
+  const lines = text.split('\n')
+  const list = lines.map((line) => (line.length > SHORT_LINE ? `${line.slice(0, SHORT_LINE)}…` : line)).join('\n')
+  if (lines.length >= LIST_LINES && list.length <= MOST_TEXT) return `${list}\n(long lines are cut: --json has them whole)`
+  return `${text.slice(0, MOST_TEXT)}\n… cut here: ${text.length.toLocaleString('en-US')} characters in all. Ask for less, or keep it with artifact(name, text)`
 }
 
 const quotedPath = (file: string): string => (/^[\w./\\:-]+$/.test(file) ? file : `"${file}"`)

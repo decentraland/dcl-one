@@ -35,7 +35,8 @@ pnpm run perf logs '<pattern>'
 
 - Act as the player does: `explorer.walkTo`, `explorer.hud.click({ role, name })` with a role and name
   that `look` listed, then wait for what it brings: `explorer.hud.wait({ role, name })`, or `waitHidden`.
-  A method that isn't there is answered with those that are. `/help` lists the console's commands.
+  A method that isn't there is answered with those that are. `do '/help'` lists
+  the console's commands, about 200, and `do '/help /time'` tells what one takes.
 - Read the lines that begin with `!`. They are errors of the page since the last command. A missing file
   of one scene is common and is seldom the cause.
 - For what takes two players: `do 'vars.friend = await open("friend"); await vars.friend.enter(place("flagtag.dcl.eth"))'`,

@@ -61,7 +61,7 @@ pnpm run perf close
 | Command | What it does |
 | --- | --- |
 | `go <place>` | Goes to `genesis`, a world, a parcel such as `-71,-18` or a realm's address (`http://…`), and waits until everything around the player has loaded |
-| `do <line \| snippet \| ->` | A console line starts with `/`. Anything else is JavaScript with `explorer`, `travel`, `open`, `place`, `sleep`, `until`, `artifact` and `vars`, which keeps what you put in it from step to step. What it gives is printed, and a picture is written to a file. `-` reads a long one from the input |
+| `do <line \| snippet \| ->` | A console line starts with `/`: `/help` lists them all and `/help /time` tells what one takes. Anything else is JavaScript with `explorer`, `travel`, `open`, `place`, `sleep`, `until`, `artifact` and `vars`, which keeps what you put in it from step to step. What it gives is printed, and a picture is written to a file. `-` reads a long one from the input |
 | `look` | A picture in the page's own pixels, where the player is, who else is there, how the engine does, and every control's role and name, as `explorer.hud.click({ role, name })` takes them |
 | `logs [pattern]` | The last 40 lines of the page and its workers that match; `--last` gives more, and `--json` gives long ones whole. A panic comes with its stack, which `--names` makes readable on `main`'s build and the live page |
 | `profile start [name]`, `profile stop` | Measures what happens between the two. Frame times need 30 s or more. `--trace` records what fills the slow frames instead, for about 40 s in a busy place; `--gpu-objects` counts what the GPU holds |

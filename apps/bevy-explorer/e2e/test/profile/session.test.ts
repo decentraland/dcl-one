@@ -190,6 +190,12 @@ describe('when a session is open', () => {
       assert.equal(JSON.stringify(reply).includes(SECRET), false)
     })
 
+    it('should cut the lines of a long list before it leaves any out', async () => {
+      const { text, value } = await ask({ ask: 'do', code: "Array.from({ length: 200 }, (_, at) => `/command_${at} ${'x'.repeat(200)}`).join('\\n')" })
+      assert.match(text, /\n\/command_199 x+…\n\(long lines are cut: --json has them whole\)$/)
+      assert.equal((value as string).split('\n')[199]!.length, 213)
+    })
+
     it('should cut a long text and say so', async () => {
       const { text, value } = await ask({ ask: 'do', code: "'x'.repeat(30_000)" })
       assert.match(text, /cut here: 30,000 characters in all/)
