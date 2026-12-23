@@ -210,6 +210,17 @@ the data and its operations.
    - a run that never gets the lock fails and applies nothing, and the next
      run tries again. A write waits one attempt at most, never the whole of a
      long writer (an anti-wraparound vacuum, a bulk load).
+
+   A view that is already there is replaced only when its definition changed.
+   `migrate` creates the layout's text under another name, rolls that back and
+   compares PostgreSQL's own text of the two, so a column a step added under a
+   `SELECT t.*` and a definition an older binary put back count as changes.
+   The replacement takes ACCESS EXCLUSIVE, which every read of the view waits
+   behind until the commit: it comes after every other object, or just before
+   the first new object that names the view, with the views the layout lists
+   before it, in the same bounded attempts. The comparison waits for the view's
+   tables in bounded attempts too. A deadlock is not tried again: the locks an
+   earlier step took are part of it, so the run fails and frees them.
    The drain of [the deleter queue](#the-deleter-queue) marks each snapshot
    window whose rows it superseded with `content.snapshots.outdated` (step
    `0026_content_snapshots_outdated`, a constant default without a rewrite;
@@ -3479,9 +3490,9 @@ database holding local authority changes only through a data-safe release
 `schemas/migrations/` applied once by `catalyst schema migrate`; anything that
 drops, renames or retypes is its own reviewed release under `schemas/releases/`.
 After the steps, the object pass creates every object of `schemas/` the
-database lacks and re-creates each view it has in place, so a column a step
-adds reaches the view; a view change that drops, renames or retypes a column
-is a release, because the replacement refuses it.
+database lacks and replaces in place each view whose definition changed, so a
+column a step adds reaches the view; a view change that drops, renames or
+retypes a column is a release, because the replacement refuses it.
 The object pass runs in the migrate transaction, under the pool's statement
 timeout, and a deploy stops the writers only for a release. So an index of a
 large table that the writers keep writing is listed in
