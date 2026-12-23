@@ -3641,7 +3641,8 @@ async fn discovery_seeds_each_view_once_and_leaves_announcing_to_reconciliation(
         epoch: 1,
         source_incarnation: uuid::Uuid::new_v4().to_string(),
     };
-    let targets: Vec<_> = (1..=3)
+    // Two pages, seeded in three rounds.
+    let targets: Vec<_> = (1..=300)
         .map(|index| SelectionTarget {
             wallet: format!("0x{index:040x}"),
             session: SESSION_A.into(),
@@ -3657,12 +3658,17 @@ async fn discovery_seeds_each_view_once_and_leaves_announcing_to_reconciliation(
     let h = harness_with_fence(config(), Some(fence.clone()));
     let view = Arc::new(Mutex::new(new_view()));
     let other_requests = Arc::new(AtomicUsize::new(0));
+    let downloads = Arc::new(AtomicUsize::new(0));
     let (served, others) = (view.clone(), other_requests.clone());
+    let second_pages = downloads.clone();
     h.bus.respond_to_requests(Arc::new(move |subject, payload| {
         let Some(request) = ViewRequest::decode(subject, payload) else {
             others.fetch_add(1, Ordering::SeqCst);
             return Err(RequestError::TimedOut);
         };
+        if request.offset > 0 {
+            second_pages.fetch_add(1, Ordering::SeqCst);
+        }
         served
             .lock()
             .page(&request)
@@ -3673,17 +3679,23 @@ async fn discovery_seeds_each_view_once_and_leaves_announcing_to_reconciliation(
     let discovery = tokio::spawn(async move { subscriber.recover_selection_views().await });
 
     // A view with a target left out is seeded again.
-    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    tokio::time::sleep(Duration::from_millis(4_500)).await;
     assert!(fence.seeded.lock().len() > targets.len());
     fence.refused.store(false, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
     fence.seeded.lock().clear();
     tokio::time::sleep(Duration::from_secs(20)).await;
     assert_eq!(fence.seeded.lock().len(), 0, "the same view seeds once");
+    assert_eq!(
+        downloads.load(Ordering::SeqCst),
+        1,
+        "and is downloaded once"
+    );
 
     *view.lock() = new_view();
     tokio::time::sleep(Duration::from_secs(20)).await;
     assert_eq!(fence.seeded.lock().len(), targets.len());
+    assert_eq!(downloads.load(Ordering::SeqCst), 2);
     assert_eq!(
         other_requests.load(Ordering::SeqCst),
         0,

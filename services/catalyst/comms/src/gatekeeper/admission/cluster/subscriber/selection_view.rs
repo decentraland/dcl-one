@@ -5,11 +5,22 @@ use crate::protocol::bus::selection_view::{
     SelectionTarget, VIEW_LIFETIME, ViewAssembly, ViewPage, ViewRequest,
 };
 
+/// A complete view. Pulse serves one for [`VIEW_LIFETIME`] under the same id.
+struct View {
+    binding: PulseGenerationBinding,
+    id: String,
+    targets: Vec<SelectionTarget>,
+    /// Every target was seeded.
+    seeded: bool,
+}
+
 impl ClusterSubscriber {
+    /// Leaves the served view in `kept`, downloading its other pages only when it is a new one.
     async fn fetch_selection_view(
         &self,
         binding: &PulseGenerationBinding,
-    ) -> Option<(String, Vec<SelectionTarget>)> {
+        kept: &mut Option<View>,
+    ) -> Option<()> {
         let mut request = ViewRequest {
             generation: binding.clone(),
             request_id: uuid::Uuid::new_v4().to_string(),
@@ -22,7 +33,13 @@ impl ClusterSubscriber {
             .await
             .ok()?;
         let first = ViewPage::decode(&request, &bytes)?;
-        let view_id = first.view_id.clone();
+        if kept
+            .as_ref()
+            .is_some_and(|view| view.binding == *binding && view.id == first.view_id)
+        {
+            return Some(());
+        }
+        let id = first.view_id.clone();
         let mut assembly = ViewAssembly::begin(first)?;
         while !assembly.complete() {
             request = assembly.next_request();
@@ -34,7 +51,13 @@ impl ClusterSubscriber {
             assembly.push(ViewPage::decode(&request, &bytes)?)?;
             tokio::task::yield_now().await;
         }
-        Some((view_id, assembly.into_targets()?))
+        *kept = Some(View {
+            binding: binding.clone(),
+            id,
+            targets: assembly.into_targets()?,
+            seeded: false,
+        });
+        Some(())
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -46,8 +69,7 @@ impl ClusterSubscriber {
     /// A complete view seeds hints only: every admission still performs fresh scoped lookup/SQL checks.
     /// `replay_due` announces a seeded target when it is new, changed or due.
     pub(crate) async fn recover_selection_views(self: &Arc<Self>) {
-        // The last view whose every target was seeded; Pulse serves one view for `VIEW_LIFETIME`.
-        let mut seeded: Option<(PulseGenerationBinding, String)> = None;
+        let mut kept: Option<View> = None;
         loop {
             let Some(authority) = self
                 .assignment_fence
@@ -72,11 +94,14 @@ impl ClusterSubscriber {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             };
-            let targets = tokio::time::timeout(VIEW_LIFETIME, self.fetch_selection_view(&binding))
-                .await
-                .ok()
-                .flatten();
-            let Some((view_id, targets)) = targets else {
+            let fetched = tokio::time::timeout(
+                VIEW_LIFETIME,
+                self.fetch_selection_view(&binding, &mut kept),
+            )
+            .await
+            .ok()
+            .flatten();
+            let (Some(()), Some(view)) = (fetched, &mut kept) else {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             };
@@ -91,13 +116,8 @@ impl ClusterSubscriber {
             }
             // Retain one complete bounded vector while rotating through every target. Never restart
             // at its first wallet on each tick, and never allocate a slot from a partial view.
-            let view = (binding, view_id);
-            let binding = &view.0;
-            let mut offset = if seeded.as_ref() == Some(&view) {
-                targets.len()
-            } else {
-                0
-            };
+            let targets = &view.targets;
+            let mut offset = if view.seeded { targets.len() } else { 0 };
             let mut complete = true;
             loop {
                 let current = tokio::time::timeout(
@@ -107,18 +127,18 @@ impl ClusterSubscriber {
                 .await
                 .ok()
                 .flatten();
-                if !self.is_ready() || current.as_ref() != Some(binding) {
-                    seeded = None;
+                if !self.is_ready() || current.as_ref() != Some(&binding) {
+                    view.seeded = false;
                     break;
                 }
                 authority
-                    .retire_obsolete_generation(binding, 128, &targets)
+                    .retire_obsolete_generation(&binding, 128, targets)
                     .await;
                 let end = targets.len().min(offset + 128);
                 for target in &targets[offset..end] {
                     complete &= tokio::time::timeout(
                         super::super::fence::FENCE_CALL_TIMEOUT,
-                        authority.recover_selected_target(binding, target),
+                        authority.recover_selected_target(&binding, target),
                     )
                     .await
                     .unwrap_or(false);
@@ -127,9 +147,7 @@ impl ClusterSubscriber {
                 offset = end;
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 if offset == targets.len() {
-                    if complete {
-                        seeded = Some(view);
-                    }
+                    view.seeded = complete;
                     break;
                 }
             }

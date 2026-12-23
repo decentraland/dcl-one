@@ -1138,6 +1138,8 @@ impl PgAssignmentFence {
         if let Some(attempt) = slot.attempt.take() {
             if current.is_some_and(|row| row.same_fact(&attempt.after)) {
                 slot.owned = Some(attempt.after.compact());
+                // As after a commit that answered: its assignment is still to be written.
+                slot.unsettled = true;
                 if let Some(key) = attempt.key {
                     slot.key = Some(key);
                 }
@@ -2224,6 +2226,24 @@ mod tests {
             vec![(wallet.into(), hint.session.clone())],
             "a renewed row without its assignment is due"
         );
+        {
+            let mut state = slot.state.lock().await;
+            state.unsettled = false;
+            let mut moved = state.owned.clone().unwrap();
+            moved.revision += 1;
+            state.attempt = Some(RealmAttempt {
+                before: state.owned.clone(),
+                after: moved.clone(),
+                key: None,
+                _credit: fence.mutation_credit().unwrap(),
+            });
+            PgAssignmentFence::reconcile_attempt(&mut state, Some(&moved));
+            assert!(state.owned.as_ref().unwrap().same_fact(&moved));
+            assert!(
+                state.unsettled,
+                "so is one whose commit was found to have landed"
+            );
+        }
         slot.state.lock().await.unsettled = false;
         tokio::time::advance(Duration::from_secs(5)).await;
         assert_eq!(
