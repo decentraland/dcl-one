@@ -46,7 +46,9 @@ const AIRBORNE: Condition = ['IsGrounded', 'ifNot'];
 const STUNNED: Condition = ['IsStunned', 'if'];
 const NOT_GLIDING: Condition = ['IsGliding', 'ifNot'];
 // The slide blend from which the slide leads a fall: Long Fall starts only below it, and a fall state starts on the
-// slide at it or above (animation-parameters.ts, fallClip).
+// slide at it or above (animation-parameters.ts, fallClip). The engine draws other players with copies of it
+// (crates/avatar/src/remote_timeline/legacy_animation.rs) and of the transition times into Long Fall, Hard Landing and
+// Hard Landing Loop (crates/avatar/src/animate/remote_stance.rs): a change here is made there too.
 export const SLIDE_LEADS = 0.5;
 const DEST = 'destination', SRC = 'source';
 

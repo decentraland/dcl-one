@@ -100,8 +100,9 @@ struct LastAnim {
 
 /// How long the landing at the end of a held fall is sent, in seconds, when a jump follows at once.
 /// The Pulse server passes on a player's latest state every 50 ms at its fastest
-/// (`PULSE_SIMULATION_STEPS_MS`), so a shorter one could be gone before any player gets it.
-const LANDING_SECONDS: f64 = 0.05;
+/// (`PULSE_SIMULATION_STEPS_MS`), so a shorter one could be gone before any player gets it. The
+/// half tick more is for a landing that takes longer to arrive than the jump after it.
+const LANDING_SECONDS: f64 = 0.075;
 
 /// What the local player's client has on one frame, for [`PositionSender::frame`].
 pub struct PlayerFrame<'a> {
@@ -757,7 +758,7 @@ pub(crate) mod tests {
 
     /// A press just before the landing jumps on it, with no landing clip in between. Receivers
     /// start a jump when the count rises, and the server passes on one state in 50 ms: the
-    /// landing goes out before the jump, for that long.
+    /// landing goes out before the jump, for that long and half as much again.
     #[test]
     fn a_jump_out_of_a_held_fall_goes_out_after_its_landing() {
         for scene_hash in ["bafyscene", "b64-scene"] {
@@ -776,7 +777,7 @@ pub(crate) mod tests {
                 let (landing, jump) = landing_and_jump(&sent);
                 assert_eq!(landing, 2, "{case}");
                 let after = f64::from(jump - 2) / f64::from(fps);
-                assert!((0.0499..0.09).contains(&after), "{case}: {after}");
+                assert!((0.0749..0.11).contains(&after), "{case}: {after}");
             }
         }
     }
@@ -799,7 +800,7 @@ pub(crate) mod tests {
             });
             let (landing, jump) = landing_and_jump(&sent);
             let due = touchdown + 2;
-            assert!(jump - landing >= 3, "{due}: {landing}, {jump}");
+            assert!(jump - landing >= 5, "{due}: {landing}, {jump}");
             // 0.2 s
             assert!(jump - due <= 12, "{due}: {landing}, {jump}");
             longest_wait = longest_wait.max(landing - due);

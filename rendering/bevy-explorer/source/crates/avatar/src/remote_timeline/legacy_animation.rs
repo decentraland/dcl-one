@@ -14,7 +14,8 @@ use super::{buffer::Point, delay::PlayheadStep};
 const LIFT_OFF_SPEED: f32 = 1.0;
 
 /// The slide takes a fall's clip over from the upper blend and gives it back below the lower one,
-/// and a fall turns into a long one only below the middle one, as in the movement scene.
+/// and a fall turns into a long one only below the middle one, as in the movement scene
+/// (`animation-parameters.ts` and `character-animator.ts`).
 const SLIDE_IN: f32 = 0.6;
 const SLIDE_LEADS: f32 = 0.5;
 const SLIDE_OUT: f32 = 0.4;

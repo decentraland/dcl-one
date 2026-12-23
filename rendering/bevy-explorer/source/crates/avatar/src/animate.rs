@@ -1302,8 +1302,14 @@ pub fn animate(
         let left_fall = stance.is_none()
             && scene_anim.is_none()
             && movement_scene.is_some_and(|clips| clips.is_falling_in(&active_emote));
+        // The fall after a remote player's air jump: that jump took off long ago.
+        #[cfg(feature = "explorer")]
+        let left_air_jump = scene_anim.is_none()
+            && remotes.contains(avatar_ent)
+            && active_emote.source == ActiveEmoteSource::VelocitySelected
+            && active_emote.urn == *URN_DOUBLE_JUMP;
         #[cfg(not(feature = "explorer"))]
-        let left_fall = false;
+        let (left_fall, left_air_jump) = (false, false);
         let (velocity_emote, velocity_move_kind) =
             if dynamic_state.move_kind == MoveKind::DoubleJump {
                 // Set on foreign avatars while the state at their playhead has jump_count >= 2
@@ -1358,7 +1364,8 @@ pub fn animate(
                         speed: time_to_peak.recip() * 0.5,
                         transition_seconds: 0.1,
                         initial_audio_mark: if !just_jumped { Some(0.1) } else { None },
-                        pending_seek: (left_fall && !just_jumped).then_some(JUMP_CLIP_FALL_SECS),
+                        pending_seek: ((left_fall || left_air_jump) && !just_jumped)
+                            .then_some(JUMP_CLIP_FALL_SECS),
                         ..Default::default()
                     },
                     move_kind,

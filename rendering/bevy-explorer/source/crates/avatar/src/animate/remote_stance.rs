@@ -12,8 +12,10 @@ use comms::global_crdt::scene_anim_urn;
 use super::{ActiveEmote, ActiveEmoteSource, EmotePlayback};
 use crate::remote_timeline::legacy_animation::Stance;
 
-/// The transition into each clip, seconds, as the movement scene plays it. The slide's is also the
-/// one back from it to the long fall.
+/// The transition into each clip, seconds, as the movement scene plays it (`character-animator.ts`,
+/// where the long fall's is a share, 0.33667788, of a fall loop of 40 frames at 60 fps, and
+/// `SLIDE_FADE` in `animation-parameters.ts`). The slide's is also the one back from it to the long
+/// fall.
 const LONG_FALL_TRANSITION: f32 = 0.2245;
 const SLIDE_TRANSITION: f32 = 1.0 / 7.0;
 const HARD_LANDING_TRANSITION: f32 = 0.0585;
@@ -294,6 +296,33 @@ mod tests {
             app.world_mut().get_mut::<RemoteStance>(avatar).unwrap().0 = Some(stance);
             step(&mut app);
             assert_eq!(active(&app, avatar).transition_seconds, seconds);
+        }
+    }
+
+    /// Without the movement scene's clips a slide does not show, but it still ends the air jump it
+    /// covers: the fall after it does not take off again.
+    #[test]
+    fn a_fall_after_an_air_jump_joins_at_its_fall_pose() {
+        let (mut app, avatar) = falling_app(None);
+        for (kind, stance, urn, seek) in [
+            (MoveKind::DoubleJump, None, &*URN_DOUBLE_JUMP, None),
+            (
+                MoveKind::DoubleJump,
+                Some(Stance::Slide),
+                &*URN_DOUBLE_JUMP,
+                None,
+            ),
+            (MoveKind::Idle, None, &*URN_JUMP, Some(JUMP_CLIP_FALL_SECS)),
+        ] {
+            let mut dynamics = app
+                .world_mut()
+                .get_mut::<AvatarDynamicState>(avatar)
+                .unwrap();
+            dynamics.move_kind = kind;
+            app.world_mut().get_mut::<RemoteStance>(avatar).unwrap().0 = stance;
+            step(&mut app);
+            let shown = active(&app, avatar);
+            assert_eq!((&shown.urn, shown.pending_seek), (urn, seek), "{stance:?}");
         }
     }
 
