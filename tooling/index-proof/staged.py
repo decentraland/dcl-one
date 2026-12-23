@@ -144,17 +144,19 @@ def verified_reads():
              'conflicting log hashes', 'let hash = self.hashes.get(&n)?;',
              '(n, hash.to_ascii_lowercase())', 'Some(Arc::new((url.to_owned(), blocks)))',
              'headers.len() != heights.len()', 'h.number != *n', '!h.hash.eq_ignore_ascii_case(hash)',
+             'drop(self);', 'sender.send(Arc::new(headers.clone()))',
              'for (peer, sender) in active.iter()', 'if peer.0 != *url { continue; }',
              'if peer.1.binary_search(block).is_ok() { heights.push(block.0); return false; } true',
              'sender.subscribe()', 'active.insert(key.clone(), sender.clone());',
              'let Some(key) = pins.key(url, heights) else {',
-             'return pins.checked(heights, request(heights).await?);', 'self.claim(key)',
-             'if followers.is_empty() {', 'pins.checked(heights, request(heights).await?)?',
+             'return pins.checked(heights, request(heights.to_vec()).await?);', 'self.claim(key)',
+             'let claimed: Vec<_> = leader.key.1.iter().map(|(n, _)| *n).collect();',
+             'let reply = pins.checked(&claimed, request(claimed.clone()).await?)?; leader.publish(&reply.0);',
              'for n in matched { headers.insert(n, batch[&n].clone()); }',
+             'tokio::join!(biased; own, peers);', 'headers.extend(shared);',
              '.filter(|n| !headers.contains_key(n))',
-             'pins.checked(&missing, request(&missing).await?)?', 'headers.extend(fresh);',
-             'pins.checked(heights, (headers, sends))?', 'drop(leader);',
-             'sender.send(Arc::new(headers.clone()))')
+             'pins.checked(&missing, request(missing.clone()).await?)?', 'headers.extend(fresh);',
+             'pins.checked(heights, (headers, sends))')
 
 
 def adaptive():

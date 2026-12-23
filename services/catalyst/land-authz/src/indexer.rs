@@ -2652,14 +2652,17 @@ pub(crate) async fn run_job_pass(
         }
     };
     let (result, ()) = tokio::join!(pass, observe);
-    let mut outcome = result?;
-    outcome.rpc_sends = sent.into_inner();
+    let rpc_sends = sent.into_inner();
+    // A failed pass has spent its requests too.
     tracing::info!(
         network = %state.settings.network,
-        rpc_sends = outcome.rpc_sends,
-        budgeted_requests = outcome.requests,
+        rpc_sends,
+        budgeted_requests = result.as_ref().ok().map(|outcome| outcome.requests),
+        failed = result.is_err(),
         "land-authz: pass RPC usage"
     );
+    let mut outcome = result?;
+    outcome.rpc_sends = rpc_sends;
     Ok(outcome)
 }
 

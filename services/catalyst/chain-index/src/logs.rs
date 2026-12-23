@@ -513,7 +513,7 @@ pub(crate) async fn block_times(
                         batch,
                         &pins,
                         |outcome| rpc.timestamp_outcome(outcome),
-                        async |missing| rpc.block_headers(missing).await,
+                        |missing| async move { rpc.block_headers(&missing).await },
                     )
                     .await?
             }
