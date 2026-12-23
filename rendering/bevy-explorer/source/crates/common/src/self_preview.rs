@@ -34,8 +34,9 @@ const DRAFT_HASH_PREFIX: &str = "builder-preview-";
 const ITEM_ID_LEN: usize = 36;
 const NONCE_DIGITS: usize = 32;
 
-/// A new hash for a registration of a draft: random, so no other entity can name it, and new each
-/// time, so the files of an edited or recovered item get new asset paths and are read again.
+/// A new hash for a registration of a draft: random, so it can't be guessed, and new each time, so
+/// the files of an edited or recovered item get new asset paths and are read again. Its prefix is
+/// reserved (`is_draft_hash`).
 pub fn draft_hash(item_id: &str) -> String {
     format!(
         "{DRAFT_HASH_PREFIX}{item_id}-{}",
@@ -49,7 +50,7 @@ pub fn is_draft_hash(id: &str) -> bool {
 }
 
 /// The scene a permission answer is kept for. A draft's smart wearable scene keeps its answers
-/// across registrations, so the random part of its hash is left out.
+/// across registrations and edits, so the random part of its hash is left out.
 pub fn permission_scene(scene: &str) -> std::borrow::Cow<'_, str> {
     let stable = || {
         let rest = scene.strip_prefix(DRAFT_HASH_PREFIX)?;

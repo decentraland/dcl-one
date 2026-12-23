@@ -41,9 +41,10 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   of an item gets an entity hash of its own, `builder-preview-<item id>-<random>`, never used
   before, so nothing loaded under an earlier one is reused. Ids with that prefix are the engine's:
   a scene or collectible entity a server names with one is refused, except a draft's own smart
-  wearable scene, loaded from the draft's content. That scene is resolved again whenever its draft
-  is registered again, and keeps its stored permission answers under its id without the random
-  part. The engine composes the entity
+  wearable scene, loaded from the draft's content, and so is a URN naming a draft's hash. That
+  scene is resolved again whenever its draft is registered again, and keeps its stored permission
+  answers under its id without the random part, so an "always" answer also holds after the item is
+  edited, by any of its editors. The engine composes the entity
   document and serves it from memory, only to reads of that item's own collection:
   a scene whose content map names the document's hash gets nothing, and a scene shown the files'
   base gets it without the grant. A published item's URN is never overridden. The document has a

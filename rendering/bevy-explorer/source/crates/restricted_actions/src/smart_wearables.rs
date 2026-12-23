@@ -41,8 +41,6 @@ use scene_runner::initialize_scene::{PortableKind, PortableScenes, PortableSourc
 use serde::Deserialize;
 use system_bridge::{PortableState, SmartWearableSource};
 
-use crate::portables::PortableScenesView;
-
 pub struct SmartWearablesPlugin;
 
 impl Plugin for SmartWearablesPlugin {
@@ -326,19 +324,12 @@ impl Model {
         true
     }
 
-    /// `urn` now resolves to `hash`: an entry not ready from that hash resolves again, so a scene
-    /// whose files changed restarts, and so does one whose scene failed, as files read before
-    /// their upload ended. A stop is kept. Returns whether the entry resolves again.
-    pub fn replaced(
-        &mut self,
-        urn: &str,
-        hash: Option<&str>,
-        scene: impl Fn(&str) -> (PortableState, Option<String>),
-    ) -> bool {
+    /// `urn` now resolves to `hash`: an entry not ready from that hash resolves again, so its scene
+    /// restarts from the new files. A stop is kept. Returns whether the entry resolves again.
+    pub fn replaced(&mut self, urn: &str, hash: Option<&str>) -> bool {
         if matches!(self.forced.get(urn), Some(ForcedSource::Preview(_))) {
             return false;
         }
-        let failed = matches!(self.state_of(urn, scene), Some((PortableState::Failed, _)));
         let Some(entry) = self.entries.get_mut(urn) else {
             return false;
         };
@@ -346,7 +337,8 @@ impl Model {
             Phase::Ready { collection } => Some(collection.as_str()),
             _ => None,
         };
-        if current.is_some() && current == hash && !failed {
+        // it may have resolved to the new hash before the event was read
+        if current.is_some() && current == hash {
             return false;
         }
         entry.phase = Phase::Loading;
@@ -554,7 +546,6 @@ fn follow_replaced(
     mut sw: ResMut<SmartWearables>,
     mut replaced: EventReader<CollectibleReplaced<Wearable>>,
     mut wearables: CollectibleManager<Wearable>,
-    view: PortableScenesView,
 ) {
     for event in replaced.read() {
         let urn = normalize_urn(&event.urn.to_string());
@@ -562,10 +553,7 @@ fn follow_replaced(
             continue;
         }
         let hash = wearables.get_hash(&event.urn).ok();
-        if sw
-            .model
-            .replaced(&urn, hash.as_deref(), |id| view.scene_state(id))
-        {
+        if sw.model.replaced(&urn, hash.as_deref()) {
             debug!("smart wearable {urn} changed: resolving it again");
         }
     }

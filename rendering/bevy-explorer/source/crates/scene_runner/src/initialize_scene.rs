@@ -325,13 +325,13 @@ pub(crate) fn may_use_scene_id(id: &str, path: Option<&bevy::asset::AssetPath>) 
     if !common::self_preview::is_draft_hash(id) {
         return true;
     }
+    // only the engine registers a draft's hash as a container, so a file of one is the draft's own
     path.and_then(|path| IpfsPath::new_from_path(path.path()).ok().flatten())
         .is_some_and(|path| {
-            path.scene_hash().is_some_and(|hash| {
-                common::self_preview::is_draft_hash(hash) && id.starts_with(hash)
-            }) && path
-                .content_path()
-                .is_some_and(|file| file.ends_with(".smart_wearable"))
+            path.content_path().is_some()
+                && path.scene_hash().is_some_and(|hash| {
+                    common::self_preview::is_draft_hash(hash) && id.starts_with(hash)
+                })
         })
 }
 

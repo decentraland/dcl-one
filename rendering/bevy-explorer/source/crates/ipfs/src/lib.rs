@@ -471,6 +471,10 @@ impl IpfsAssetServer<'_, '_> {
         let hash = ipfs_path
             .context_free_hash()?
             .ok_or(anyhow::anyhow!("urn did not resolve to a hash"))?;
+        // its base url would replace the draft's
+        if common::self_preview::is_draft_hash(&hash) {
+            anyhow::bail!("the urn names a builder draft's hash");
+        }
         let path = format!("$ipfs/$entity/{hash}.{ext}");
 
         if let Some(base_url) = ipfs_path.base_url() {
