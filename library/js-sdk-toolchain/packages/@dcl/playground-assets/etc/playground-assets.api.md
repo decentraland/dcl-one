@@ -1630,6 +1630,8 @@ export interface ICreatedByType {
 // @public (undocumented)
 export interface IEngine {
     addEntity(): Entity;
+    // @alpha
+    addEntityRemovalHandler(handler: (entity: Entity) => boolean): () => void;
     addSystem(system: SystemFn, priority?: number, name?: string): void;
     // @alpha (undocumented)
     addTransport(transport: Transport): void;

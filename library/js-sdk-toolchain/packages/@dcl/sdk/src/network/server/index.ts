@@ -1,5 +1,11 @@
 import type { IEngine, Entity, CrdtMessageBody } from '@dcl/ecs'
-import { CrdtMessageType, ProcessMessageResultType, ComponentType, PutNetworkComponentOperation } from '@dcl/ecs'
+import {
+  CrdtMessageType,
+  EntityState,
+  ProcessMessageResultType,
+  ComponentType,
+  PutNetworkComponentOperation
+} from '@dcl/ecs'
 import * as components from '@dcl/ecs/dist/components'
 import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer'
 import { CommsMessage } from '../binary-message-bus'
@@ -35,6 +41,21 @@ export function createServerValidator(config: ServerValidationConfig) {
   const CreatedBy = components.CreatedBy(engine)
   const NetworkParent = components.NetworkParent(engine)
 
+  // The network entities that were removed, by networkId: a late update must not bring one back.
+  // Each id is kept as it is. "This version and all before it" would let a peer that removes a made-up
+  // newer version of someone else's entity stop the updates of the real one.
+  const removedEntities = new Map<number, Set<Entity>>()
+
+  function wasRemoved(message: { networkId: number; entityId: Entity }): boolean {
+    return removedEntities.get(message.networkId)?.has(message.entityId) ?? false
+  }
+
+  function markRemoved(message: { networkId: number; entityId: Entity }): void {
+    const removed = removedEntities.get(message.networkId)
+    if (removed) removed.add(message.entityId)
+    else removedEntities.set(message.networkId, new Set([message.entityId]))
+  }
+
   // Type guard to check if component supports corrections (both LWW and GrowOnlySet)
   function supportsCorrections<T>(
     component: ComponentDefinition<T>
@@ -49,7 +70,12 @@ export function createServerValidator(config: ServerValidationConfig) {
   function findExistingNetworkEntity(message: utils.NetworkMessage): Entity | null {
     // Look for existing network entity mapping (don't create new ones)
     for (const [entityId, networkData] of engine.getEntitiesWith(NetworkEntity)) {
-      if (networkData.networkId === message.networkId && networkData.entityId === message.entityId) {
+      if (
+        networkData.networkId === message.networkId &&
+        networkData.entityId === message.entityId &&
+        // An entity removed here keeps its NetworkEntity, and nothing can be written to it
+        engine.getEntityState(entityId) !== EntityState.Removed
+      ) {
         return entityId
       }
     }
@@ -133,7 +159,19 @@ export function createServerValidator(config: ServerValidationConfig) {
     }
 
     if (message.type === CrdtMessageType.DELETE_ENTITY) {
-      // TODO: how to handle this case ?
+      // Removing the entity removes each of its components, so each one's check has a say
+      const createdBy = CreatedBy.getOrNull(message.entityId)?.address ?? AUTH_SERVER_PEER_ID
+      for (const definition of engine.componentsIter()) {
+        if (!definition.has(message.entityId)) continue
+        const component = definition as unknown as InternalBaseComponent<unknown>
+        if (
+          typeof component.__run_validateBeforeChange !== 'function' ||
+          !component.__run_validateBeforeChange(message.entityId, undefined, sender, createdBy)
+        ) {
+          return false
+        }
+      }
+      return true
     }
 
     if (message.type === CrdtMessageType.PUT_COMPONENT || message.type === CrdtMessageType.DELETE_COMPONENT) {
@@ -149,7 +187,7 @@ export function createServerValidator(config: ServerValidationConfig) {
         return false
       }
 
-      let value: unknown = null
+      let value: unknown = undefined
       if ('data' in message) {
         try {
           value = component.schema.deserialize(new ReadWriteByteBuffer(message.data))
@@ -209,7 +247,7 @@ export function createServerValidator(config: ServerValidationConfig) {
     try {
       // Only handle component messages (PUT/DELETE), not entity deletion
       if (networkMessage.type === CrdtMessageType.DELETE_ENTITY_NETWORK) {
-        DEBUG_NETWORK_MESSAGES() && console.log('[AUTHORITATIVE] Cannot send authoritative message for entity deletion')
+        // The sender still has the entity: it waits for the server before it removes one
         return
       }
 
@@ -264,8 +302,15 @@ export function createServerValidator(config: ServerValidationConfig) {
         if (utils.isNetworkMessage(message)) {
           const networkMessage = message as utils.NetworkMessage
 
+          const isRemoval = networkMessage.type === CrdtMessageType.DELETE_ENTITY_NETWORK
+          if (isRemoval) markRemoved(networkMessage)
+          else if (wasRemoved(networkMessage)) continue
+
           // Find or create network entity mapping
-          const localEntityId = findOrCreateNetworkEntity(networkMessage, sender, false)
+          const localEntityId = isRemoval
+            ? findExistingNetworkEntity(networkMessage)
+            : findOrCreateNetworkEntity(networkMessage, sender, false)
+          if (localEntityId === null) continue
 
           // Convert network message to regular message or correction message
           const regularMessage = convertNetworkToRegularMessage(networkMessage, localEntityId, forceCorrections)
@@ -290,6 +335,15 @@ export function createServerValidator(config: ServerValidationConfig) {
           // Only process network messages in server message handler
           if (utils.isNetworkMessage(message)) {
             const networkMessage = message as utils.NetworkMessage
+            const isRemoval = networkMessage.type === CrdtMessageType.DELETE_ENTITY_NETWORK
+
+            if (wasRemoved(networkMessage)) {
+              // The sender may have missed the answer
+              if (isRemoval && sender && sender !== AUTH_SERVER_PEER_ID) {
+                binaryMessageBus.emit(CommsMessage.CRDT, networkMessage.messageBuffer, [sender])
+              }
+              continue
+            }
 
             // 0. Refuse what is already unusable before an entity is spent on it. A peer
             // sending unique (networkId, entityId) pairs it knows will be refused would
@@ -300,7 +354,10 @@ export function createServerValidator(config: ServerValidationConfig) {
             }
 
             // 1. Find or create network entity mapping
-            const localEntityId = findOrCreateNetworkEntity(networkMessage, sender, true)
+            const localEntityId = isRemoval
+              ? findExistingNetworkEntity(networkMessage)
+              : findOrCreateNetworkEntity(networkMessage, sender, true)
+            if (localEntityId === null) continue
 
             // 2. Convert network message to regular message and collect for local application
             const regularMessage = convertNetworkToRegularMessage(networkMessage, localEntityId)
@@ -313,6 +370,7 @@ export function createServerValidator(config: ServerValidationConfig) {
             }
 
             // 4. Collect valid message for batched broadcasting
+            if (isRemoval) markRemoved(networkMessage)
             messagesToBroadcast.push(networkMessage)
 
             if (regularMessage?.messageBuffer.byteLength) {
@@ -328,7 +386,10 @@ export function createServerValidator(config: ServerValidationConfig) {
       return regularMessagesBuffer.toBinary()
     },
     // engine changes that needs to be broadcasted.
-    convertRegularToNetworkMessage: function convertRegularToNetworkMessage(regularMessage: Uint8Array): Uint8Array[] {
+    convertRegularToNetworkMessage: function convertRegularToNetworkMessage(
+      regularMessage: Uint8Array,
+      isServer = false
+    ): Uint8Array[] {
       const groupedBuffer = new ReadWriteByteBuffer()
 
       // First pass: Convert all regular messages to network format and group them into one big buffer
@@ -337,6 +398,8 @@ export function createServerValidator(config: ServerValidationConfig) {
         const networkData = NetworkEntity.getOrNull(message.entityId)
 
         if (networkData && !utils.isNetworkMessage(message)) {
+          // Only the server's own removals are final: it may refuse a client's
+          if (isServer && message.type === CrdtMessageType.DELETE_ENTITY) markRemoved(networkData)
           utils.localMessageToNetwork(message, networkData, groupedBuffer)
         }
       }

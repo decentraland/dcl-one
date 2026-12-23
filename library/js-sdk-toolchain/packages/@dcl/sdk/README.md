@@ -53,6 +53,37 @@ GltfContainer.create(entity, {
 
 ## Features
 
+### Removing synchronized entities
+
+On a client in sync with the scene's server, `engine.removeEntity(entity)` requests
+server approval for a synchronized entity and returns `false` while its ID remains in use.
+Its components, local state, and references stay intact until the authoritative server
+accepts the deletion. A rejected request leaves the entity unchanged. Calling
+`removeEntity` again retries the request, including after a lost acceptance response.
+Until the client has synced with the server, a removal is immediate on that client. The server
+still decides whether it applies to the others, and the entity comes back with the server's
+state if it was refused.
+
+The server asks the `validateBeforeChange` check of every component on the entity, with
+`newValue` set to `undefined`. One refusal keeps the entity.
+
+`removeEntityWithChildren` requests approval for each synchronized entity in the tree;
+validators can accept or reject them independently. Unsynchronized entities and entities
+removed by the server are removed immediately. Accepted network identities cannot be
+recreated by delayed updates; a new incarnation must use a newer entity version or a new
+network identity.
+
+The SDK registers its approval callback with `engine.addEntityRemovalHandler()`. Handlers
+run synchronously before local state is cleared and must be fast and non-throwing.
+A slow or throwing handler can disrupt the engine tick; one that always defers can
+prevent local cleanup, including on the server. Use the returned unregister function
+when a handler is no longer needed.
+
+The hook coordinates local removal and is not an authorization boundary. The server
+still validates peer deletion requests, and the synchronization transport only accepts
+network deletions from the authoritative server. Incoming CRDT deletions bypass these
+handlers, so a local handler cannot veto an authoritative deletion.
+
 ### Components
 
 - Transform

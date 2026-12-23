@@ -1,5 +1,8 @@
-import type { IEngine, Transport } from '@dcl/ecs'
-import { RealmInfo } from '@dcl/ecs'
+import type { Entity, IEngine, Transport } from '@dcl/ecs'
+import { CrdtMessageType, EntityState, RealmInfo } from '@dcl/ecs'
+import * as components from '@dcl/ecs/dist/components'
+import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer'
+import { DeleteEntityNetwork } from '@dcl/ecs/dist/serialization/crdt/network/deleteEntityNetwork'
 import type { SendBinaryRequest, SendBinaryResponse } from '~system/CommunicationsController'
 
 import { syncFilter } from './filter'
@@ -8,6 +11,7 @@ import { BinaryMessageBus, CommsMessage } from './binary-message-bus'
 import { fetchProfile } from './utils'
 import { entityUtils } from './entities'
 import { createServerValidator } from './server'
+import { readMessages } from './server/utils'
 import type { GetUserDataRequest, GetUserDataResponse } from '~system/UserIdentity'
 import { definePlayerHelper } from '../players'
 import { serializeCrdtMessages } from '../internal/transports/logger'
@@ -50,6 +54,11 @@ export function addSyncTransport(
 
   const isServerAtom = Atom<boolean>()
   const isRoomReadyAtom = Atom<boolean>(false)
+  const NetworkEntity = components.NetworkEntity(engine)
+  // A client's removals that wait to be asked of the server
+  const pendingEntityRemovals = new Set<Entity>()
+  // The peers' removals that the server has yet to judge
+  const pendingServerRemovals: { data: Uint8Array; sender: string }[] = []
 
   void isServerFn({}).then(($: IsServerResponse) => {
     return isServerAtom.swap(!!$.isServer)
@@ -82,6 +91,22 @@ export function addSyncTransport(
    */
   let tick = 0
   const TRANSPORT_INITIALIZED_NUMBER = isTestEnvironment() ? 0 : 2
+
+  // A client in sync asks the server before it removes a synced entity: a removal that the server
+  // refuses can't be undone. With no server to ask yet, the entity is removed at once.
+  engine.addEntityRemovalHandler((entity) => {
+    if (
+      isServerAtom.getOrNull() ||
+      !stateIsSyncronized ||
+      engine.getEntityState(entity) !== EntityState.UsedEntity ||
+      !NetworkEntity.has(entity)
+    ) {
+      return false
+    }
+    pendingEntityRemovals.add(entity)
+    return true
+  })
+
   // Add Sync Transport
   const transport: Transport = {
     filter: syncFilter(engine),
@@ -93,10 +118,22 @@ export function addSyncTransport(
             console.log(...Array.from(serializeCrdtMessages('[NetworkMessage sent]:', message, engine)))
 
           // Convert regular messages to network messages for broadcasting with chunking
-          for (const chunk of serverValidator.convertRegularToNetworkMessage(message)) {
+          for (const chunk of serverValidator.convertRegularToNetworkMessage(message, !!isServerAtom.getOrNull())) {
             binaryMessageBus.emit(CommsMessage.CRDT, chunk)
           }
         }
+      }
+      for (const entity of pendingEntityRemovals) {
+        const network = NetworkEntity.getOrNull(entity)
+        // The server may have removed it since
+        if (!network || engine.getEntityState(entity) !== EntityState.UsedEntity) continue
+        const buffer = new ReadWriteByteBuffer()
+        DeleteEntityNetwork.write(network.entityId, network.networkId, buffer)
+        binaryMessageBus.emit(CommsMessage.CRDT, buffer.toBinary(), [AUTH_SERVER_PEER_ID])
+      }
+      pendingEntityRemovals.clear()
+      for (const { data, sender } of pendingServerRemovals.splice(0)) {
+        transport.onmessage!(serverValidator.processServerMessages(data, sender))
       }
       const peerMessages = getMessagesToSend()
       const response = await sendBinary({ data: [], peerData: peerMessages })
@@ -173,7 +210,16 @@ export function addSyncTransport(
         isServer
       )
     if (isServer) {
-      transport.onmessage!(serverValidator.processServerMessages(value, sender))
+      const updates = new ReadWriteByteBuffer()
+      for (const message of readMessages(value)) {
+        if (message.type === CrdtMessageType.DELETE_ENTITY_NETWORK) {
+          // Judged once the engine has applied the updates that came with it
+          pendingServerRemovals.push({ data: message.messageBuffer, sender })
+        } else {
+          updates.writeBuffer(message.messageBuffer, false)
+        }
+      }
+      transport.onmessage!(serverValidator.processServerMessages(updates.toBinary(), sender))
     } else if (sender === AUTH_SERVER_PEER_ID) {
       // Process network messages from server and convert to regular messages
       transport.onmessage!(serverValidator.processClientMessages(value, sender))
