@@ -36,14 +36,18 @@ base64.workspace = true
 # the key of a headless explorer's seeded guest wallet: the same generator and curve its wallet uses
 k256.workspace = true
 rand_chacha = "0.3.1"
+# the private stack of a replication run: its realm, its web builds and its certificate
+axum.workspace = true
+tower-http.workspace = true
+rcgen = "0.14.10"
 
 [dev-dependencies]
 uuid.workspace = true
-axum.workspace = true
+# paused time for the script player
+tokio = { workspace = true, features = ["test-util"] }
 # a visiting bot's profile through the content server's own validation
 catalyst-content = { path = "../content" }
 async-trait.workspace = true
-rcgen = "0.14.10"
 
 [lints]
 workspace = true

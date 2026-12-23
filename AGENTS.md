@@ -253,7 +253,9 @@ The comms end-to-end tool in `services/catalyst/comms-e2e` drives the same conso
 starts `harness-util join` (`rendering/bevy-explorer/source/local-harness/presence/harness-util`)
 as its LiveKit client, so a change to either updates it in the same change: the reply of
 `/world_state`, `/pulse_state`, `/connectivity_state` or `/transport_state` (read by
-`src/explorer.rs` and `src/scenarios/explorer.rs`), a launch option it passes (`src/explorer.rs`),
+`src/explorer.rs`, `src/scenarios/explorer.rs` and `src/replication/`), a launch option it passes
+(`src/explorer.rs`, `src/replication/load.rs`), what `replication` drives in the web client (the start
+page's buttons, `/press_key`, `/live_record`, the web driver's flags and JSON requests),
 or the `join` line protocol, its stdin commands and stdout JSON events (`src/livekit.rs`). Its
 README, "What the explorer answers", lists the replies it reads; `cargo test -p
 catalyst-comms-e2e` covers the parsers, and the explorer scenarios check them against a build.

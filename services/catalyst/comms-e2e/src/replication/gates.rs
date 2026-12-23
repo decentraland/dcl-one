@@ -1,0 +1,208 @@
+//! What a load must meet to count: a quiet machine before it, and two clients that drew at full
+//! rate over one connection each while it ran.
+
+use serde::Serialize;
+
+use crate::fault::WireBandwidth;
+
+pub const PROCESSOR_MAX: f64 = 35.0;
+pub const GRAPHICS_MAX: f64 = 20.0;
+pub const FPS_MIN: f64 = 58.0;
+
+/// How busy the machine is before a load, percent.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Machine {
+    pub processor: Option<f64>,
+    pub graphics: Option<f64>,
+}
+
+impl Machine {
+    pub fn refusals(&self) -> Vec<String> {
+        let over = |what: &str, busy: Option<f64>, most: f64| {
+            busy.filter(|busy| *busy > most)
+                .map(|busy| format!("the {what} is {busy:.0} % busy, over {most:.0} %"))
+        };
+        [
+            over("processor", self.processor, PROCESSOR_MAX),
+            over("graphics card", self.graphics, GRAPHICS_MAX),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// What could not be read, and so was not checked.
+    pub fn warnings(&self) -> Vec<String> {
+        [
+            (self.processor, "the processor's load is unknown here"),
+            (
+                self.graphics,
+                "no nvidia-smi: the graphics card's load is not checked",
+            ),
+        ]
+        .into_iter()
+        .filter(|(busy, _)| busy.is_none())
+        .map(|(_, warning)| warning.to_owned())
+        .collect()
+    }
+}
+
+/// What one client's recording and link say of the load.
+#[derive(Debug, Clone, Serialize)]
+pub struct Client {
+    /// `sender` or `observer`.
+    pub name: &'static str,
+    pub frames: u64,
+    /// Frames drawn a second over the whole recording.
+    pub fps: f64,
+    /// Lines the recorder dropped because nobody drained them; absent, it wrote no footer.
+    pub dropped: Option<u64>,
+    /// Client flows its Pulse link saw. A client that connects again opens another.
+    pub flows: u64,
+    /// Whether a case stopped the traffic for so long that the client may have connected again.
+    pub may_reconnect: bool,
+    /// Its Pulse traffic in each case.
+    pub wire: Vec<(String, WireBandwidth)>,
+}
+
+impl Client {
+    pub fn refusals(&self) -> Vec<String> {
+        let name = self.name;
+        let mut refusals = Vec::new();
+        if self.fps < FPS_MIN {
+            refusals.push(format!(
+                "the {name} drew {:.1} frames a second, under {FPS_MIN}",
+                self.fps
+            ));
+        }
+        match self.dropped {
+            Some(0) => {}
+            Some(lines) => refusals.push(format!("the {name}'s recorder dropped {lines} lines")),
+            None => refusals.push(format!("the {name}'s recording has no footer")),
+        }
+        if self.flows == 0 || (self.flows > 1 && !self.may_reconnect) {
+            refusals.push(format!(
+                "the {name}'s Pulse link saw {} client flows, not one",
+                self.flows
+            ));
+        }
+        for (case, wire) in &self.wire {
+            for (direction, packets) in [
+                ("uplink", wire.uplink.packets),
+                ("downlink", wire.downlink.packets),
+            ] {
+                if packets == 0 {
+                    refusals.push(format!("the {name} had no {direction} packets in {case}"));
+                }
+            }
+        }
+        refusals
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fault::WireRate;
+
+    #[test]
+    fn a_busy_machine_is_refused_and_an_unread_one_is_a_warning() {
+        let quiet = Machine {
+            processor: Some(35.0),
+            graphics: Some(20.0),
+        };
+        assert!(quiet.refusals().is_empty() && quiet.warnings().is_empty());
+        let busy = Machine {
+            processor: Some(36.0),
+            graphics: Some(21.0),
+        };
+        let refusals = busy.refusals().join("; ");
+        assert_eq!(busy.refusals().len(), 2, "{refusals}");
+        assert!(refusals.contains("processor") && refusals.contains("graphics card"));
+        let unread = Machine {
+            processor: None,
+            graphics: None,
+        };
+        assert!(unread.refusals().is_empty());
+        assert_eq!(unread.warnings().len(), 2);
+    }
+
+    fn wire(up: u64, down: u64) -> WireBandwidth {
+        let rate = |packets| WireRate {
+            packets,
+            udp_payload_bytes: 32,
+            ip_bytes: 60,
+            kbit_s: 0.5,
+        };
+        WireBandwidth {
+            duration_seconds: 1.0,
+            uplink: rate(up),
+            downlink: rate(down),
+        }
+    }
+
+    fn good() -> Client {
+        Client {
+            name: "observer",
+            frames: 600,
+            fps: 59.9,
+            dropped: Some(0),
+            flows: 1,
+            may_reconnect: false,
+            wire: vec![("clean".into(), wire(1, 1))],
+        }
+    }
+
+    #[test]
+    fn each_reason_refuses_a_load_on_its_own() {
+        assert!(good().refusals().is_empty());
+        let reason = |client: Client| {
+            let refusals = client.refusals();
+            assert_eq!(refusals.len(), 1, "{refusals:?}");
+            refusals[0].clone()
+        };
+        assert!(
+            reason(Client {
+                fps: 57.9,
+                ..good()
+            })
+            .contains("57.9 frames")
+        );
+        assert!(
+            reason(Client {
+                dropped: Some(3),
+                ..good()
+            })
+            .contains("dropped 3")
+        );
+        assert!(
+            reason(Client {
+                dropped: None,
+                ..good()
+            })
+            .contains("no footer")
+        );
+        for flows in [0, 2] {
+            assert!(reason(Client { flows, ..good() }).contains(&format!("{flows} client flows")));
+        }
+        for (up, down, direction) in [(0, 1, "uplink"), (1, 0, "downlink")] {
+            let silent = Client {
+                wire: vec![("n3".into(), wire(up, down))],
+                ..good()
+            };
+            assert!(reason(silent).contains(&format!("no {direction} packets in n3")));
+        }
+    }
+
+    #[test]
+    fn a_reconnect_is_accepted_where_a_case_stops_the_traffic() {
+        let twice = Client {
+            flows: 2,
+            may_reconnect: true,
+            ..good()
+        };
+        assert!(twice.refusals().is_empty());
+        let never = Client { flows: 0, ..twice };
+        assert_eq!(never.refusals().len(), 1);
+    }
+}

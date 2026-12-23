@@ -40,6 +40,25 @@ crate in the Catalyst workspace.
   applies neither a dev-dependency's features nor another member's to it.
 - `ownership.json` and `CODEOWNERS` name its path.
 
+### Live replication
+
+Status of this section: proposed, awaiting review by the comms owners.
+
+`comms-e2e replication` measures how a remote player is drawn, with two live clients.
+
+- The reference is the web client: two Chrome windows over WebTransport, on Windows. Two headless
+  Explorers over ENet compare builds only with each other.
+- The tool starts the stack inside its process: Pulse on both transports, with a certificate made
+  for the run, and an empty realm for the headless clients. The web clients meet in the realm the
+  case file names and use its deployed services for everything but Pulse.
+- It drives Chrome through the Explorer's own `local-harness/web-driver`, as a process, and enters
+  as a player does, through the untrusted-launch warning. Neither is changed or bypassed for it.
+- Networks and movement scripts come from the Explorer's case file, and the fault link plays them.
+  The tool keeps no copy of either.
+- The clients record themselves (`/live_record`). The tool decides whether a load counts; the
+  Explorer's `local-harness/replication` tools compute the measures, so there is one definition of
+  each.
+
 ## Alternatives considered
 
 - **A module of `catalyst-comms`.** The bots, the fault relay and the Explorer driver, and
