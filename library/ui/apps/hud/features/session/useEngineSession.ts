@@ -1843,6 +1843,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // the latest counts: an earlier one is answered as superseded when a newer one replaces it.
   const travelSeq = useRef(0)
   const [travellingTo, setTravellingTo] = useState<string | null>(null)
+  // the editor's own travel from the startup lobby is under way; `travellingTo` is the HUD's travels
+  const [editorTravelling, setEditorTravelling] = useState(false)
   // Only /goto records chat replies. Menu and /goto teleports share negative ids inside a
   // realm. Realm changes use positive ids. The engine answers an in-realm /goto in the frame
   // it reads it, so the next one discards a reply lost during a bridge restart.
@@ -3379,6 +3381,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             if (welcomeRef.current != null) setWelcome((w) => w ?? welcomeRef.current)
             break
           }
+          // read before the release, which clears both
+          const linked = heldDest.current !== undefined || welcomeLink.current != null
           releaseLinkRef.current()
           termsOk.current = true
           setWelcome(null)
@@ -3391,9 +3395,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             screenViewed('AUTH_DEPLOY_SUCCESS')
             track('profile_finalized')
             // A new account made here goes straight in, to its home (Genesis Plaza), not to the lobby, or
-            // to Create, over the lobby, when its link offers the scene editor. A link's destination was
-            // released above; a /hud_login picks its own from the lobby.
-            if (heldDest.current === undefined && welcomeLink.current == null && hudLoginPending.current == null) {
+            // to Create, over the lobby, when its link offers the scene editor. A link that names a place
+            // has taken it there already; a /hud_login picks its own from the lobby.
+            if (!linked && hudLoginPending.current == null) {
               if (createFirst.current) showCreateRef.current(true)
               else pickDestinationRef.current(null)
             }
@@ -5604,15 +5608,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (busyRef.current) throw new Error(SIGNING_IN_PICK)
     const attempt = ++editorTravels.current
     setTravelledFromLobby(true)
+    setEditorTravelling(true)
     setDestinationPicked(true)
     setAvatarLoaded(true)
     try {
       await run()
     } catch (e) {
-      if (attempt === editorTravels.current) setDestinationPicked(false)
+      if (attempt === editorTravels.current) {
+        setEditorTravelling(false)
+        setDestinationPicked(false)
+      }
       throw e
     }
     if (attempt !== editorTravels.current) return
+    setEditorTravelling(false)
     setLobby(false)
     editorFromLobby.current = true
   }, [])
@@ -5621,6 +5630,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (!lobbyRef.current && !editorFromLobby.current) return false
     editorTravels.current++
     editorFromLobby.current = false
+    setEditorTravelling(false)
     setLobby(true)
     setDestinationPicked(false)
     return true
@@ -5632,6 +5642,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     signOuts.current += 1
     editorTravels.current++
     editorFromLobby.current = false
+    setEditorTravelling(false)
     // a /goto still waiting for its answer has no chat of this session to post it in
     gotoReplies.current.clear()
     // the next sign-in starts with the whole UI shown; sent before the logout, while the engine listens
@@ -6183,7 +6194,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // No state received yet (sceneLoading == null) counts as loading: the loading stream is the
   // bridge-scene's domain, and until it's running and reports otherwise the world isn't ready
   // (on native the engine relay itself sends no loading state at all).
-  const loadingNow = travellingTo != null || sceneLoading?.visible !== false || !playerReady || revealing
+  const loadingNow = travellingTo != null || editorTravelling || sceneLoading?.visible !== false || !playerReady || revealing
   const [holdingLoader, setHoldingLoader] = useState(true)
   // Show the loader in the same render that closes the page. Only the reveal waits on an effect.
   const loaderActive = pendingTeleport != null || loadingNow || holdingLoader
@@ -6220,7 +6231,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const loadingProgress = loaderActive
     ? MOCK_HOLD === 'loading'
       ? MOCK_HOLD_LOADING_PROGRESS
-      : loadingTracker.current.next({ scene: sceneLoading, playerReady, revealing, travelling: travellingTo != null })
+      : loadingTracker.current.next({ scene: sceneLoading, playerReady, revealing, travelling: travellingTo != null || editorTravelling })
     : 100
   const loadingAdvances = loadingTracker.current.advances()
 

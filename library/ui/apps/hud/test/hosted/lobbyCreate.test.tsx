@@ -193,6 +193,20 @@ describe('Create from the lobby', () => {
     inTheLobby(h)
   })
 
+  it('shows the second scene opened as loading too, not the first one behind it', async () => {
+    const h = await startupLobby()
+    const host = editorHost(h)
+    await openScene(host, 'first')
+    await act(async () => trips[0].arrive())
+    act(() => loaded(h))
+    await waitFor(() => expect(h.session().phase).toBe('world'))
+    await backToScenes(host)
+    await openScene(host, 'second')
+    expect(h.session().phase).toBe('entering')
+    await act(async () => trips[1].arrive())
+    await waitFor(() => expect(h.session().phase).toBe('world'))
+  })
+
   it('signs out by loading the page again once a scene was opened, as the engine keeps the account with a realm loaded', async () => {
     const h = await startupLobby()
     const host = editorHost(h)
@@ -244,6 +258,22 @@ describe('Create from the lobby', () => {
     await waitFor(() => expect(h.session().phase).toBe('lobby'))
     expect(h.session().create.open).toBe(true)
     expect(travels(h)).toBe(0)
+  })
+
+  it('leaves a new account on the place its link names, without Create over it', async () => {
+    const entry = location.search
+    history.replaceState(null, '', `${entry}&position=10,20`)
+    const h = renderHud()
+    await waitFor(() => expect(h.session()).not.toBeNull())
+    await waitFor(() => expect(h.session().login.status).not.toBe('loading'))
+    history.replaceState(null, '', entry)
+    h.driver.welcome = { terms: true, newProfile: true }
+    act(() => h.session().login.exploreAsGuest())
+    await waitFor(() => expect(h.session().welcome.newProfile).toBe(true))
+    act(() => h.session().welcome.accept('Newcomer'))
+    act(() => h.driver.emit({ kind: 'welcomeAccepted', ok: true }))
+    await waitFor(() => expect(h.driver.last('teleport')).toMatchObject({ x: 10, y: 20 }))
+    expect(h.session().create.open).toBe(false)
   })
 
   it('takes a new account into the world where the page has no editor to open', async () => {

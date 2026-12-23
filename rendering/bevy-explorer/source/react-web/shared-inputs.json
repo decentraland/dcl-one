@@ -5031,6 +5031,10 @@
           "kind": "regular"
         },
         {
+          "name": "signOutFor.ts",
+          "kind": "regular"
+        },
+        {
           "name": "signOutOfWorld.ts",
           "kind": "regular"
         }
@@ -6368,6 +6372,10 @@
         },
         {
           "name": "sidebarShop.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "signOutFor.test.ts",
           "kind": "regular"
         },
         {
@@ -15818,7 +15826,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "c9188083a19d3ae2df338a67ec6b3f86e420ce38eb731b3854b5db8e703f3edc"
+      "sha256": "e3aa20cff732b6b6d128203f39e6a293477a4f098434f9b37a08bae300636644"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -18225,6 +18233,10 @@
       "sha256": "016c9a648e8dc7ff7dc1ccffaf1324b4af5105fbd1a754fc51c18e4ec446194c"
     },
     {
+      "path": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "sha256": "fca634bc93d76ace9118fd21f1ec765730868e7a2f31d1cecc897ca3456377b0"
+    },
+    {
       "path": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
       "sha256": "c8d417c2f2c44f515a561714f7f064f4b4ccc588ef9b1c2277071ec86abe0898"
     },
@@ -18306,7 +18318,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "sha256": "787768f57dfaa89fd11161a6bb70319988921bfba07f965eaa66300d342bc326"
+      "sha256": "686660ef8abfc11197483e6d13829bebc8db3a253e27ef25901121e8304e15b1"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.module.css",
@@ -18742,7 +18754,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/PlatformBanDialog.tsx",
-      "sha256": "5dedba7dfa434cb61cfab552d23a9bda2d3fcaf337725cf407584d3f8888a562"
+      "sha256": "fcec6c366d1c5cc90ecb54a184927b54dbdc643999818f4919ff76005ee6194a"
     },
     {
       "path": "library/ui/apps/hud/features/session/SceneLoadingOverlay.module.css",
@@ -18774,7 +18786,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "cb9de9f7be5b1b977658ac9661c8424b0528b841c15f2ccef35a2dba64979418"
+      "sha256": "1583740e9574fe4931f19a9d49f14718369995052ffbb189847401540e0ed638"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19630,7 +19642,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "sha256": "97f11567338c95888257b73e4bf407647b4746647c5ee7c51d9f0e060b3614d6"
+      "sha256": "a80798fbbc5580dd37854cfe9c3a938685b43c2524665360da4a018edf2faac6"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
@@ -19638,7 +19650,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
-      "sha256": "b44ff5b0c811ef3cef5d0ca828fb0bbc8a15a8102e90a77ea770c67c59061dc4"
+      "sha256": "bfa04c38111eaccfafb66010606ef105ee192de580aa018412e7cdf9ef86107b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyFriendLocations.test.tsx",
@@ -19778,7 +19790,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/platformBan.test.tsx",
-      "sha256": "f786c9dd0a4624f47cf9e958302670a77a037a98e34d035055e9d5f258fee77a"
+      "sha256": "6d0c7e3a82745aca2637f6cd5a1187a7e61610241c2dfeb126986f33b8565404"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/pointer.test.tsx",
@@ -19890,7 +19902,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
-      "sha256": "05f5a3d76697dd5f764455e66292cd116ba5d5a19df04840df8d19295de4884f"
+      "sha256": "d626359cbbefee5f7a9f99d1494f69da90373fa2df22e1fd203c7813d46888c4"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
@@ -20051,6 +20063,10 @@
     {
       "path": "library/ui/apps/hud/test/sidebarShop.test.tsx",
       "sha256": "ff8f29362ad5ef452b417bd98655eade463dff440121ac004a25acab8a0aa3cc"
+    },
+    {
+      "path": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "sha256": "d142fd8ebc698f4fdd4f27949bd4e55da600ef9e180c1b7a77a1d17e72bb6f82"
     },
     {
       "path": "library/ui/apps/hud/test/signOutOfWorld.test.ts",
@@ -22378,7 +22394,7 @@
     },
     {
       "path": "library/ui/components/BarButton/BarButton.module.css",
-      "sha256": "2cf4614851b0adc79823a93180e142541042233b203f75facd8fc4fe41d39fd0"
+      "sha256": "9d3e4b60afaf988553f623c16a10adb17524dc8b4428ff1ca51b4ba181ad8dd6"
     },
     {
       "path": "library/ui/components/BarButton/BarButton.tsx",
@@ -28128,6 +28144,21 @@
     },
     {
       "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
       "to": "library/ui/apps/hud/features/gifting/giftTracking.ts",
       "kind": "native:runtime"
     },
@@ -40442,6 +40473,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
       "to": "library/explorer-core/features/auth/sso.ts",
       "kind": "native:runtime"
@@ -42453,17 +42499,17 @@
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
       "kind": "test:runtime"
     },
     {
@@ -69418,6 +69464,51 @@
     },
     {
       "from": "library/ui/apps/hud/test/sidebarShop.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/signOutFor.test.ts",
       "to": "library/ui/apps/hud/test/harness.tsx",
       "kind": "test:runtime"
     },
@@ -99668,6 +99759,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/gate/signOutFor.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/gate/signOutOfWorld.ts",
       "kind": "type"
     },
@@ -101629,6 +101725,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/sidebarShop.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/signOutFor.test.ts",
       "kind": "type"
     },
     {

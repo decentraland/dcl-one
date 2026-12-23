@@ -53,7 +53,7 @@ import { openPlaceDetail } from '../places/PlaceDetail'
 import { openPassport } from '../profile/Passport'
 import { openWebShop, shopInWorld } from '../shop/whereShopOpens'
 import { createArt } from '../sidebar/railIcons'
-import { signOutOfWorld } from '../gate/signOutOfWorld'
+import { signOutFor } from '../gate/signOutFor'
 import { useSession } from '../session/SessionContext'
 import { SIGNING_IN_PICK, type Destination } from '../session/useEngineSession'
 import { LobbyPicture, type ConnectedFriend } from './LobbyCards'
@@ -761,9 +761,7 @@ export function LobbyHome({
           }
           onSettings={() => openSection('settings')}
           onReportBug={() => window.open(bugReportUrl(), '_blank', 'noopener')}
-          // the engine keeps its account while a realm is loaded: in world, and behind the startup lobby
-          // once Create has travelled from it
-          onSignOut={startup && !session.editor.travelledFromLobby ? session.logout : session.login.signedInAs != null && !isNativeHud() ? signOutOfWorld : null}
+          onSignOut={startup || (session.login.signedInAs != null && !isNativeHud()) ? signOutFor(session) : null}
           onExit={exitApplication}
         />
       )}
