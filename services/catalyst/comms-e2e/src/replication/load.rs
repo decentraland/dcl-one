@@ -10,8 +10,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::plan::{DONE, Load};
-use super::play::{Lateness, Player};
-use super::recording::{Recorder, Recording};
+use super::play::{Lateness, Player, longest};
+use super::recording::{Frame, Recorder, Recording};
 use super::web::{Destination, Web, default_driver, driver_command};
 use super::{ArmOn, Build, Console, Mark, Played, Rig, gates, position, query, transport_name};
 use crate::cases::{Case, Hold, Step, Tier};
@@ -36,11 +36,18 @@ const ASIDE_M: f64 = 12.0;
 const SETTLE: Duration = Duration::from_secs(5);
 const DRAIN_EVERY: Duration = Duration::from_secs(2);
 /// A hold is short and its effect depends on where in a stride it falls: it is played this often.
-const HOLD_TIMES: usize = 3;
+const HOLD_TIMES: u32 = 3;
 /// A client may take a stop this long for a lost connection.
 const RECONNECT_MS: f64 = 1000.0;
 const COMMAND: Duration = Duration::from_secs(15);
 const MOVE: Duration = Duration::from_secs(60);
+/// The longest a client may take to start and arrive.
+const STARTS: Duration = Duration::from_secs(15 * 60);
+/// The longest a case may take besides its script: the observer's way to its place, both clients'
+/// new connections, slow answers.
+const AROUND_CASE: Duration = Duration::from_secs(5 * 60);
+/// What a client is asked to draw, frames a second.
+const FULL_RATE: f64 = 60.0;
 
 enum Client {
     Web(Web),
@@ -89,6 +96,8 @@ struct CaseRecord {
     down: LinkProfile,
     hold_ms: Option<f64>,
     tier: Tier,
+    /// When the sender drew at the case's `sender_fps`, wall clock.
+    slowed: Option<(f64, f64)>,
     /// Between the two players as the script started.
     distance_m: f64,
     keys: Lateness,
@@ -172,14 +181,12 @@ impl Rig {
             meta.warnings = machine.warnings();
             meta.refusals = machine.refusals();
         }
-        if meta.lock().refusals.is_empty()
-            && let Err(error) = self.record(load, directory, &meta).await
-        {
-            meta.lock().refusals.push(format!("{error:#}"));
-        } else if !meta.lock().refusals.is_empty() {
+        if !machine.refusals().is_empty() {
             // what made the machine busy may pass
             save()?;
             tokio::time::sleep(Duration::from_secs(20)).await;
+        } else if let Err(error) = self.record(load, directory, &meta).await {
+            meta.lock().refusals.push(format!("{error:#}"));
         }
         let refusals = {
             let mut meta = meta.lock();
@@ -303,25 +310,28 @@ impl Rig {
                 let log = ctx.work_dir().join(format!("{name}.log"));
                 std::fs::create_dir_all(ctx.work_dir())?;
                 let web = Web::start(name, command, log)?;
-                let entered = async {
+                let entered = within(STARTS, "the start", async {
                     web.enter_as_guest().await?;
                     web.go(&Destination {
                         realm: self.realm.clone(),
                         parcel: self.parcel,
                     })
                     .await
-                };
+                });
                 if let Err(error) = entered.await {
                     let _ = web.close().await;
                     return Err(error);
                 }
                 Client::Web(web)
             }
-            None => Client::Headless(self.start_headless(ctx, build, link, name, place).await?),
+            None => {
+                let started = self.start_headless(ctx, build, link, name, place);
+                Client::Headless(within(STARTS, "the start", started).await?)
+            }
         };
         let ready = async {
             if self.options.transport == Transport::WebTransport {
-                client.run("/session_graphics fps 60", COMMAND).await?;
+                client.run(&session_fps(FULL_RATE), COMMAND).await?;
             }
             authenticated(&client).await
         };
@@ -435,12 +445,7 @@ impl Rig {
         };
         let cases = async {
             for one in &played {
-                // each time needs a connection of its own
-                let times = if one.case.hold.is_some() && reconnects {
-                    HOLD_TIMES
-                } else {
-                    1
-                };
+                let times = times(one, reconnects);
                 for time in 0..times {
                     let label = if times > 1 {
                         format!("{}#{time}", one.label)
@@ -458,16 +463,15 @@ impl Rig {
             mark(DONE);
             anyhow::Ok(())
         };
-        let draining = async {
-            loop {
-                tokio::time::sleep(DRAIN_EVERY).await;
-                tokio::try_join!(recorders.a.drain(a), recorders.b.drain(b))?;
-            }
-        };
-        let ended: Result<()> = tokio::select! {
-            ended = cases => ended,
-            failed = draining => failed,
-        };
+        let limit: Duration = played
+            .iter()
+            .map(|one| (longest(&one.steps) + one.after + AROUND_CASE) * times(one, reconnects))
+            .sum();
+        let ended = while_draining(within(limit, "the cases", cases), async || {
+            let (a, b) = tokio::join!(recorders.a.drain(a), recorders.b.drain(b));
+            a.and(b)
+        })
+        .await;
         // what was recorded up to a failure is kept too
         let (a_recording, b_recording) = tokio::join!(recorders.a.stop(a), recorders.b.stop(b));
         ended?;
@@ -481,21 +485,7 @@ impl Rig {
 
     /// Notes what the recordings and links say of the load, and why it does not count.
     fn judge(&self, meta: &mut Meta, played: &[&Played], recordings: &Pair<Recording>) {
-        let slowed: Vec<(f64, f64)> = meta
-            .cases
-            .iter()
-            .filter(|record| {
-                played
-                    .iter()
-                    .any(|one| one.case.name == record.case && one.case.sender_fps.is_some())
-            })
-            .filter_map(|record| window(&meta.marks, &record.label))
-            .collect();
-        let in_none = |wall: f64| {
-            !slowed
-                .iter()
-                .any(|(from, to)| (*from..=*to).contains(&wall))
-        };
+        let slowed: Vec<(f64, f64)> = meta.cases.iter().filter_map(|one| one.slowed).collect();
         let wire = |of: fn(&Pair<WireBandwidth>) -> WireBandwidth| {
             let cases = meta.cases.iter();
             cases
@@ -528,7 +518,9 @@ impl Rig {
             gates::Client {
                 name: "sender",
                 frames: recordings.a.frames.len() as u64,
-                fps: recordings.a.fps(in_none),
+                recorded: recordings.a.recorded,
+                fps: recordings.a.fps(|frame| in_none(frame, &slowed)),
+                slowed: !slowed.is_empty(),
                 dropped: recordings.a.dropped,
                 flows: flows(|pair| pair.a, Direction::Uplink),
                 wire: wire(|pair| pair.a),
@@ -536,7 +528,9 @@ impl Rig {
             gates::Client {
                 name: "observer",
                 frames: recordings.b.frames.len() as u64,
+                recorded: recordings.b.recorded,
                 fps: recordings.b.fps(|_| true),
+                slowed: false,
                 dropped: recordings.b.dropped,
                 flows: flows(|pair| pair.b, Direction::Downlink),
                 wire: wire(|pair| pair.b),
@@ -554,13 +548,67 @@ impl Rig {
                 continue;
             };
             refusals.extend(
-                single_speed(&one.steps, &recordings.a, from, to)
+                single_speed(&one.steps, sender_rate(&one.case), &recordings.a, from, to)
                     .map(|why| format!("{}: {why}", record.label)),
             );
         }
         meta.drawn = drawn;
         meta.refusals.extend(refusals);
     }
+}
+
+/// How often `one` is played in a load: each time needs a connection of its own.
+fn times(one: &Played, reconnects: bool) -> u32 {
+    if one.case.hold.is_some() && reconnects {
+        HOLD_TIMES
+    } else {
+        1
+    }
+}
+
+/// `work`, or an error once it has taken `limit`.
+async fn within<T>(
+    limit: Duration,
+    what: &str,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let done = tokio::time::timeout(limit, work).await;
+    done.unwrap_or_else(|_| Err(anyhow!("{what} took over {} s", limit.as_secs())))
+}
+
+/// Does `work` and calls `drain` every [`DRAIN_EVERY`] beside it, until the work ends or a drain
+/// fails. A client forgets the lines it answers a drain with, so one under way as the work ends is
+/// waited for.
+async fn while_draining(
+    work: impl Future<Output = Result<()>>,
+    drain: impl AsyncFn() -> Result<()>,
+) -> Result<()> {
+    let mut work = std::pin::pin!(work);
+    loop {
+        tokio::select! {
+            ended = &mut work => return ended,
+            () = tokio::time::sleep(DRAIN_EVERY) => {}
+        }
+        let mut draining = std::pin::pin!(drain());
+        tokio::select! {
+            drained = &mut draining => drained?,
+            ended = &mut work => return ended.and(draining.await),
+        }
+    }
+}
+
+/// Whether no part of `frame` was drawn in one of `spans`.
+fn in_none(frame: &Frame, spans: &[(f64, f64)]) -> bool {
+    let began = frame.wall_ms - frame.took * 1000.0;
+    !spans
+        .iter()
+        .any(|(from, to)| *from <= frame.wall_ms && began <= *to)
+}
+
+/// The rate the sender draws `case` at, frames a second.
+fn sender_rate(case: &Case) -> f64 {
+    case.sender_fps
+        .map_or(FULL_RATE, |[from, to]| ((from + to) / 2.0).round())
 }
 
 /// A hop's delay and jitter alone.
@@ -591,8 +639,15 @@ fn window(marks: &[Mark], label: &str) -> Option<(f64, f64)> {
 }
 
 /// Why the sender's movement is not what a script of timed moves asked for: another speed, or
-/// too few frames of it. A script with keys, or with moves of several speeds, is not judged.
-fn single_speed(steps: &[Step], sender: &Recording, from: f64, to: f64) -> Option<String> {
+/// too few frames of it for `rate` frames a second. A script with keys, or with moves of several
+/// speeds, is not judged.
+fn single_speed(
+    steps: &[Step],
+    rate: f64,
+    sender: &Recording,
+    from: f64,
+    to: f64,
+) -> Option<String> {
     let mut at = (0.0, 0.0);
     let mut speeds = Vec::new();
     let mut lasts = 0.0;
@@ -621,8 +676,7 @@ fn single_speed(steps: &[Step], sender: &Recording, from: f64, to: f64) -> Optio
             "the sender moved at {speed:.2} m/s, not {wanted:.2}"
         ));
     }
-    // half of what 60 frames a second give
-    if usize_f64(frames) < lasts * 30.0 {
+    if usize_f64(frames) < lasts * rate / 2.0 {
         return Some(format!("only {frames} frames of {lasts:.0} s of movement"));
     }
     None
@@ -801,10 +855,9 @@ async fn play_case(
 ) -> Result<CaseRecord> {
     let Pair { a, b } = clients;
     let case = &one.case;
-    if let Some([from, to]) = case.sender_fps {
-        let fps = ((from + to) / 2.0).round();
-        a.run(&format!("/session_graphics fps {fps}"), COMMAND)
-            .await?;
+    let slowed_from = wall_ms();
+    if case.sender_fps.is_some() {
+        a.run(&session_fps(sender_rate(case)), COMMAND).await?;
     }
     let track = Track::of(case, parcel);
     track.place_sender(a).await?;
@@ -853,8 +906,10 @@ async fn play_case(
     let flows_after = flows(links);
     links.a.set(Direction::Uplink, Fault::Pass);
     links.b.set(Direction::Downlink, Fault::Pass);
+    let mut slowed = None;
     if case.sender_fps.is_some() {
-        a.run("/session_graphics fps 60", COMMAND).await?;
+        a.run(&session_fps(FULL_RATE), COMMAND).await?;
+        slowed = Some((slowed_from, wall_ms()));
     }
     let (pulse_a, pulse_b) = tokio::try_join!(query(a, "/pulse_state"), query(b, "/pulse_state"))?;
     Ok(CaseRecord {
@@ -865,6 +920,7 @@ async fn play_case(
         down: case.down,
         hold_ms: case.hold.map(|hold| hold.ms),
         tier: case.tier,
+        slowed,
         distance_m: (start[0] - observer[0]).hypot(start[2] - observer[2]),
         keys,
         wire: Pair {
@@ -880,6 +936,10 @@ async fn play_case(
             b: pulse_b,
         },
     })
+}
+
+fn session_fps(fps: f64) -> String {
+    format!("/session_graphics fps {fps}")
 }
 
 fn snapshots(links: &Pair<FaultLink>) -> Result<Pair<WireSnapshot>> {
@@ -958,7 +1018,6 @@ async fn wait(what: &str, holds: impl AsyncFn() -> Result<()>) -> Result<()> {
 mod tests {
     use super::*;
     use crate::cases::Hop;
-    use crate::replication::recording::Frame;
 
     #[test]
     fn the_observer_stands_as_far_as_the_case_says() {
@@ -1172,6 +1231,7 @@ mod tests {
         Recording {
             frames: frames.collect(),
             dropped: Some(0),
+            recorded: None,
         }
     }
 
@@ -1181,12 +1241,72 @@ mod tests {
             r#"[{"ms":1000},{"move_to":{"x":0,"z":24,"ms":4000}},{"move_to":{"x":0,"z":0,"ms":4000}}]"#,
         )
         .unwrap();
-        let judge = |recording| single_speed(&steps, &recording, 0.0, 10_000.0);
+        let judge = |recording| single_speed(&steps, FULL_RATE, &recording, 0.0, 10_000.0);
         assert_eq!(judge(walk(6.0, 1)), None);
         assert!(judge(walk(4.0, 1)).unwrap().contains("4.00 m/s"));
         assert!(judge(walk(6.0, 4)).unwrap().contains("frames"));
+        // a sender slowed to 15 frames a second draws as many as it should
+        let slow = single_speed(&steps, 15.0, &walk(6.0, 4), 0.0, 10_000.0);
+        assert_eq!(slow, None);
         let keys: Vec<Step> = serde_json::from_str(r#"[{"keys":["KeyW"],"ms":1}]"#).unwrap();
-        assert_eq!(single_speed(&keys, &walk(0.0, 1), 0.0, 1.0), None);
+        let still = single_speed(&keys, FULL_RATE, &walk(0.0, 1), 0.0, 1.0);
+        assert_eq!(still, None);
+    }
+
+    #[test]
+    fn a_sender_is_judged_by_the_frames_drawn_outside_its_slow_span() {
+        // two seconds at the full rate, eight at 15 from the command on, two at the full rate
+        let mut frames = Vec::new();
+        let mut wall_ms = 0.0;
+        for (count, rate) in [(120, 60.0), (120, 15.0), (120, 60.0)] {
+            for _ in 0..count {
+                let took = 1.0 / rate;
+                wall_ms += took * 1000.0;
+                frames.push(Frame {
+                    wall_ms,
+                    took,
+                    player: [0.0; 3],
+                });
+            }
+        }
+        let recording = Recording {
+            frames,
+            ..Recording::default()
+        };
+        // the answer that ends the span comes inside the last slow frame
+        let span = [(2001.0, 9990.0)];
+        let fps = recording.fps(|frame| in_none(frame, &span)).unwrap();
+        assert!((fps - 60.0).abs() < 1e-6, "{fps}");
+        // the marks begin later than the slow frames do
+        let marked = recording.fps(|frame| in_none(frame, &[(7000.0, 9990.0)]));
+        assert!(marked.unwrap() < super::gates::FPS_MIN);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_drain_under_way_as_the_cases_end_is_waited_for() {
+        let (asked, kept) = (Mutex::new(0), Mutex::new(0));
+        let drain = async || {
+            *asked.lock() += 1;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            *kept.lock() += 1;
+            Ok(())
+        };
+        let cases = async {
+            tokio::time::sleep(DRAIN_EVERY + Duration::from_millis(100)).await;
+            Ok(())
+        };
+        while_draining(cases, drain).await.unwrap();
+        assert_eq!((*asked.lock(), *kept.lock()), (1, 1));
+
+        let failed = while_draining(std::future::pending(), async || Err(anyhow!("gone"))).await;
+        assert_eq!(failed.unwrap_err().to_string(), "gone");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cases_that_never_end_are_an_error_past_their_limit() {
+        let limit = Duration::from_secs(9);
+        let ended = within(limit, "the cases", std::future::pending::<Result<()>>()).await;
+        assert_eq!(ended.unwrap_err().to_string(), "the cases took over 9 s");
     }
 
     #[test]

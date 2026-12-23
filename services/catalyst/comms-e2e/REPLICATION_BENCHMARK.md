@@ -32,7 +32,8 @@ comms-e2e replication \
   builds must have `/live_record`. An arm is a directory with `index.html` and `build-info.json`.
 - **Headless** (`--transport enet`) also runs on Linux and compares builds with each other only. An
   arm is the headless explorer's binary, with its `dcl_deno_ipc` beside it. It has no keyboard, so
-  it plays only scripts of `move_to` steps: ask for a case's network with the shuttle,
+  it plays only scripts of `move_to` steps, and no case that slows the sender down: ask for a
+  case's network with the shuttle,
   `--case clean/shuttle-6,fifo100-up/shuttle-6,fifo150-up/shuttle-6`.
 - The arm's build runs on the observer; `--arm-on sender` or `both` changes that. The other client
   runs the first arm's build.
@@ -51,20 +52,23 @@ more before the case's mark. The pages stay open. A headless client has no comma
 
 The number of the load is the seed of its networks. Run again with
 the same `--out`, the command goes on after the last valid load; it refuses a directory measured
-with other builds, cases or conditions.
+with other builds, cases or conditions, or by another build of this tool, which holds the server.
 
 ## What counts
 
 Before a load the processor is at most 35 % and the graphics card at most 20 % busy (without
 `nvidia-smi` the second is only a warning). Afterwards:
 
-- both clients drew at least 58 frames a second, except the sender in a case that slows it down;
-- the recorders dropped nothing;
+- both clients drew at least 58 frames a second, except the sender while a case slows it down;
+- the recorders dropped nothing, and every frame a client recorded arrived;
 - each link saw one client flow at the start and one in each case, or more in a case that stops the
   traffic for a second or longer;
 - packets went both ways on each link in every case;
 - in a script of timed moves at one speed, the sender moved within 10 % of it, and at least half of
   the expected frames show it moving.
+
+A load also fails when its cases take five minutes each longer than their scripts; its clients are
+closed and its `meta.json` says why.
 
 A load that fails is kept in `attempts/` and repeated, three times unless `--attempts` says.
 

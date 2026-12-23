@@ -34,8 +34,15 @@ fn busy_share(before: Times, after: Times) -> Option<f64> {
 }
 
 /// The mean use of the graphics card over a few samples, percent, as `nvidia-smi` reports it;
-/// `None` without that tool.
+/// `None` without that tool, or when it does not answer.
 pub async fn graphics_busy() -> Option<f64> {
+    let within = Duration::from_secs(20);
+    tokio::time::timeout(within, graphics_samples())
+        .await
+        .ok()?
+}
+
+async fn graphics_samples() -> Option<f64> {
     let mut samples = Vec::new();
     for _ in 0..5 {
         let output = tokio::process::Command::new("nvidia-smi")

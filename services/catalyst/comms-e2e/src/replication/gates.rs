@@ -64,8 +64,13 @@ pub struct Client {
     /// `sender` or `observer`.
     pub name: &'static str,
     pub frames: u64,
-    /// Frames drawn a second over the whole recording.
-    pub fps: f64,
+    /// Frames the client says it recorded, from the footer.
+    pub recorded: Option<u64>,
+    /// Frames drawn a second while nothing slowed the client down; `None` when that was less than
+    /// a second.
+    pub fps: Option<f64>,
+    /// Whether a case slowed the client down.
+    pub slowed: bool,
     /// Lines the recorder dropped because nobody drained them; absent, it wrote no footer.
     pub dropped: Option<u64>,
     pub flows: Vec<Flows>,
@@ -77,16 +82,27 @@ impl Client {
     pub fn refusals(&self) -> Vec<String> {
         let name = self.name;
         let mut refusals = Vec::new();
-        if self.fps < FPS_MIN {
-            refusals.push(format!(
-                "the {name} drew {:.1} frames a second, under {FPS_MIN}",
-                self.fps
-            ));
+        match self.fps {
+            Some(fps) if fps < FPS_MIN => refusals.push(format!(
+                "the {name} drew {fps:.1} frames a second, under {FPS_MIN}"
+            )),
+            None if !self.slowed => {
+                refusals.push(format!("the {name} drew less than a second of frames"));
+            }
+            _ => {}
         }
         match self.dropped {
             Some(0) => {}
             Some(lines) => refusals.push(format!("the {name}'s recorder dropped {lines} lines")),
             None => refusals.push(format!("the {name}'s recording has no footer")),
+        }
+        if let Some(recorded) = self.recorded
+            && recorded != self.frames
+        {
+            refusals.push(format!(
+                "the {name} recorded {recorded} frames and {} arrived",
+                self.frames
+            ));
         }
         for Flows {
             during,
@@ -167,7 +183,9 @@ mod tests {
         Client {
             name: "observer",
             frames: 600,
-            fps: 59.9,
+            recorded: Some(600),
+            fps: Some(59.9),
+            slowed: false,
             dropped: Some(0),
             flows: vec![flows("the start", 1, false), flows("clean", 1, false)],
             wire: vec![("clean".into(), wire(1, 1))],
@@ -184,10 +202,24 @@ mod tests {
         };
         assert!(
             reason(Client {
-                fps: 57.9,
+                fps: Some(57.9),
                 ..good()
             })
             .contains("57.9 frames")
+        );
+        assert!(
+            reason(Client {
+                fps: None,
+                ..good()
+            })
+            .contains("less than a second")
+        );
+        assert!(
+            reason(Client {
+                recorded: Some(720),
+                ..good()
+            })
+            .contains("720 frames and 600 arrived")
         );
         assert!(
             reason(Client {
@@ -217,6 +249,16 @@ mod tests {
             };
             assert!(reason(silent).contains(&format!("no {direction} packets in n3")));
         }
+    }
+
+    #[test]
+    fn a_client_slowed_all_along_is_not_judged_by_its_rate() {
+        let slowed = Client {
+            fps: None,
+            slowed: true,
+            ..good()
+        };
+        assert!(slowed.refusals().is_empty());
     }
 
     #[test]

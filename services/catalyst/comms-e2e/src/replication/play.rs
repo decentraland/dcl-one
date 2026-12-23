@@ -70,6 +70,24 @@ pub fn needs_keyboard(steps: &[Step]) -> bool {
     })
 }
 
+/// The longest `steps` may take, console answers aside.
+pub fn longest(steps: &[Step]) -> Duration {
+    let one = |step: &Step| {
+        let mut lasts = millis(step.ms.unwrap_or_default()) + longest(&step.during);
+        if step.tap.is_some() {
+            lasts += TAP;
+        }
+        if let Some(to) = step.move_to {
+            lasts += millis(to.ms);
+        }
+        if step.until_farther_m.is_some() || step.until_closer_m.is_some() {
+            lasts += millis(step.max_ms.unwrap_or(DISTANCE_MAX_MS));
+        }
+        lasts
+    };
+    steps.iter().map(one).sum()
+}
+
 impl<C: Console> Player<'_, C> {
     /// Plays `steps` to their end. Fails when the client refuses a key or a move; a key may then
     /// still be down.
@@ -237,6 +255,18 @@ fn millis(ms: f64) -> Duration {
 mod tests {
     use super::*;
     use parking_lot::Mutex;
+
+    #[test]
+    fn the_longest_a_script_may_take_counts_every_kind_of_step() {
+        let steps: Vec<Step> = serde_json::from_str(
+            r#"[{"ms":1000},{"tap":"Space"},{"move_to":{"x":0,"z":24,"ms":4000}},
+                {"keys":["KeyW"],"until_farther_m":30,"max_ms":7000},
+                {"keys":["KeyS"],"until_closer_m":5},
+                {"keys":["KeyW"],"during":[{"ms":200},{"ms":300}],"ms":100}]"#,
+        )
+        .unwrap();
+        assert_eq!(longest(&steps), Duration::from_millis(72_680));
+    }
 
     /// A client that takes `answers` to answer and writes down what it was told, and when.
     struct Fake {

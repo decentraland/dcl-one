@@ -52,7 +52,7 @@ Status of this section: proposed, awaiting review by the comms owners.
   for the run, and an empty realm for the headless clients. The web clients meet in the realm the
   case file names and use its deployed services for everything but Pulse.
 - It drives Chrome through the Explorer's own `local-harness/web-driver`, as a process, and enters
-  as a player does, through the untrusted-launch warning. Neither is changed or bypassed for it.
+  as a player does, through the untrusted-launch warning, which is not bypassed for it.
 - Networks and movement scripts come from the Explorer's case file, and the fault link plays them.
   The tool keeps no copy of either.
 - The clients record themselves (`/live_record`). The tool decides whether a load counts; the

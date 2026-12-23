@@ -157,8 +157,8 @@ impl Web {
     fn gone(&self) -> anyhow::Error {
         let log = std::fs::read(&self.log).unwrap_or_default();
         let log = String::from_utf8_lossy(&log);
-        let from = log.len().saturating_sub(600);
-        let tail = log.get(from..).unwrap_or_default().trim();
+        let from = log.floor_char_boundary(log.len().saturating_sub(600));
+        let tail = log[from..].trim();
         anyhow!("{}: the web driver ended: {tail}", self.name)
     }
 

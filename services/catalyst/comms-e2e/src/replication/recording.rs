@@ -72,6 +72,8 @@ pub struct Recording {
     pub frames: Vec<Frame>,
     /// Lines lost because nobody drained them; absent, the recording has no footer.
     pub dropped: Option<u64>,
+    /// Frames the client says it recorded, from the footer.
+    pub recorded: Option<u64>,
 }
 
 impl Recording {
@@ -91,6 +93,7 @@ impl Recording {
             }
             if line["type"] == "footer" {
                 recording.dropped = line["dropped"].as_u64();
+                recording.recorded = line["frames"].as_u64();
             }
             if let Some(frame) = frame(&line) {
                 recording.frames.push(frame);
@@ -99,18 +102,17 @@ impl Recording {
         Ok(recording)
     }
 
-    /// Frames drawn a second, over the frames `counts` accepts by their wall clock.
-    pub fn fps(&self, counts: impl Fn(f64) -> bool) -> f64 {
+    /// Frames drawn a second, over the frames `counts` accepts; `None` when they last less than a
+    /// second together, too little for a rate.
+    pub fn fps(&self, counts: impl Fn(&Frame) -> bool) -> Option<f64> {
         let took: Vec<f64> = self
             .frames
             .iter()
-            .filter(|frame| frame.took > 0.0 && counts(frame.wall_ms))
+            .filter(|frame| frame.took > 0.0 && counts(frame))
             .map(|frame| frame.took)
             .collect();
-        if took.is_empty() {
-            return 0.0;
-        }
-        crate::casts::usize_f64(took.len()) / took.iter().sum::<f64>()
+        let lasts: f64 = took.iter().sum();
+        (lasts >= 1.0).then(|| crate::casts::usize_f64(took.len()) / lasts)
     }
 
     /// The median horizontal speed of the client's player between two wall clock times, metres a
@@ -188,6 +190,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 4);
         let _ = std::fs::remove_file(&path);
         assert_eq!(recording.dropped, Some(0));
+        assert_eq!(recording.recorded, Some(2));
         assert_eq!(recording.frames.len(), 2);
         assert_eq!(recording.frames[1].wall_ms, 10_020.0);
         assert_eq!(fake.said.lock()[0], "/live_record start 0xaa");
@@ -208,6 +211,7 @@ mod tests {
         Recording {
             frames,
             dropped: Some(0),
+            recorded: Some(120),
         }
     }
 
@@ -222,12 +226,13 @@ mod tests {
     #[test]
     fn the_rate_counts_only_the_frames_asked_for() {
         let mut recording = walk(0.0);
-        for frame in recording.frames.iter_mut().take(60) {
+        for frame in recording.frames.iter_mut().take(59) {
             frame.took = 1.0 / 15.0;
         }
-        assert!(recording.fps(|_| true) < 30.0);
-        assert!((recording.fps(|wall| wall > 999.0) - 60.0).abs() < 1e-6);
-        assert_eq!(recording.fps(|_| false), 0.0);
+        assert!(recording.fps(|_| true).unwrap() < 30.0);
+        let late = recording.fps(|frame| frame.wall_ms > 980.0).unwrap();
+        assert!((late - 60.0).abs() < 1e-6, "{late}");
+        assert_eq!(recording.fps(|frame| frame.wall_ms > 1500.0), None);
     }
 
     #[test]

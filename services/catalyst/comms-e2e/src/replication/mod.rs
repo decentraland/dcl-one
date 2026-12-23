@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::cases::{Case, Cases, SCENARIOS, Step};
+use crate::cases::{Case, Cases, SCENARIOS, Step, any_hold};
 use crate::engine::Transport;
 use crate::fault::LinkProfile;
 use crate::machine;
@@ -30,8 +30,6 @@ use crate::stand::Stand;
 const LIVE_SCRIPT: &str = "s62";
 /// The case file's reference that says where the web clients meet.
 const PLACE: &str = "local";
-/// The longest one attempt at a load may take.
-const ATTEMPT: Duration = Duration::from_secs(45 * 60);
 
 /// A client's console: one command, and its answer or why it failed.
 pub trait Console: Sync {
@@ -173,7 +171,7 @@ impl Played {
             "{asked}: it disturbs LiveKit, which this run does not relay"
         );
         ensure!(
-            case.hold.is_none() || holds(&steps),
+            case.hold.is_none() || any_hold(&steps),
             "{asked}: it holds a hop, and the script `{script}` has no step for that"
         );
         if transport == Transport::Enet {
@@ -181,6 +179,10 @@ impl Played {
                 !play::needs_keyboard(&steps),
                 "{asked}: the script `{script}` presses keys, and a headless explorer has no \
                  keyboard: only scripts of `move_to` steps play there (try {name}/shuttle-6)"
+            );
+            ensure!(
+                case.sender_fps.is_none(),
+                "{asked}: it slows the sender down, and a headless explorer has no command for that"
             );
         }
         let after = if case.hold.is_some() {
@@ -200,10 +202,6 @@ impl Played {
             after,
         })
     }
-}
-
-fn holds(steps: &[Step]) -> bool {
-    steps.iter().any(|step| step.hold || holds(&step.during))
 }
 
 /// An arm ready to start clients of.
@@ -294,6 +292,7 @@ pub async fn run(options: Options) -> Result<()> {
                 .iter()
                 .map(|build| (build.arm.name.clone(), build.revision.clone()))
                 .collect(),
+            server: executable_digest()?,
             cases: played.iter().map(|one| one.label.clone()).collect(),
             case_file: hex::encode(Sha256::digest(&text)),
             base_domain: options.base_domain.clone(),
@@ -323,10 +322,7 @@ pub async fn run(options: Options) -> Result<()> {
         rig.options.attempts,
         async |load, directory| {
             rig.stand.ensure_running()?;
-            match tokio::time::timeout(ATTEMPT, rig.measure(load, directory)).await {
-                Ok(refusals) => refusals,
-                Err(_) => Ok(vec![format!("not done in {} s", ATTEMPT.as_secs())]),
-            }
+            rig.measure(load, directory).await
         },
     )
     .await
@@ -409,6 +405,14 @@ async fn prepare(arm: &Arm, web: bool) -> Result<Build> {
     })
 }
 
+/// SHA-256 of this executable. The Pulse server runs in it, and the repository's revision does not
+/// tell two builds with changes of their own apart.
+fn executable_digest() -> Result<String> {
+    let path = std::env::current_exe()?;
+    let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(hex::encode(Sha256::digest(&bytes)))
+}
+
 /// The commit this repository is at, with `+changes` when files differ from it: what the server
 /// inside this process was built from, provided nothing was checked out since.
 async fn source_revision() -> String {
@@ -466,6 +470,7 @@ mod tests {
             {"name":"clean","about":"","layers":[],"up":{},"down":{},"livekit":{},"tier":"near","script":"s62"},
             {"name":"n3","about":"","layers":[],"up":{},"down":{},"tier":"near","script":"scenarios"},
             {"name":"pause","about":"","layers":[],"up":{},"down":{},"hold":{"hop":"up","ms":500},"tier":"near","script":"j4p"},
+            {"name":"weak","about":"","layers":[],"up":{},"down":{},"sender_fps":[10,20],"tier":"near","script":"shuttle-6"},
             {"name":"voice","about":"","layers":[],"up":{},"down":{},"livekit":{"delay_ms":50},"tier":"near","script":"s62"},
             {"name":"deployed","about":"","layers":[],"up":{},"down":{},"real_realm":true,"tier":"near","script":"s62"}
         ]}"#;
@@ -499,6 +504,9 @@ mod tests {
         let refused = find("clean").err().unwrap().to_string();
         assert!(refused.contains("no keyboard"), "{refused}");
         assert!(find("clean/shuttle-6").is_ok());
+        let refused = find("weak").err().unwrap().to_string();
+        assert!(refused.contains("slows the sender"), "{refused}");
+        assert!(Played::find(&cases, "weak", Transport::WebTransport).is_ok());
     }
 
     #[tokio::test]
@@ -509,6 +517,7 @@ mod tests {
             transport: "enet".into(),
             arm_on: "both".into(),
             arms: Vec::new(),
+            server: String::new(),
             cases: Vec::new(),
             case_file: String::new(),
             base_domain: String::new(),

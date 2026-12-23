@@ -238,7 +238,8 @@ impl Cases {
     }
 }
 
-fn any_hold(steps: &[Step]) -> bool {
+/// Whether a step of a script holds the case's hop.
+pub(crate) fn any_hold(steps: &[Step]) -> bool {
     steps.iter().any(|step| step.hold || any_hold(&step.during))
 }
 

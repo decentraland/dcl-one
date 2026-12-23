@@ -61,6 +61,8 @@ pub struct Setup {
     pub arm_on: String,
     /// The arms in order, each with its build's revision.
     pub arms: Vec<(String, String)>,
+    /// SHA-256 of this executable, which the Pulse server is part of.
+    pub server: String,
     pub cases: Vec<String>,
     /// SHA-256 of the case file: the same name may mean other conditions in another version.
     pub case_file: String,
@@ -200,6 +202,7 @@ mod tests {
             transport: "webtransport".into(),
             arm_on: "observer".into(),
             arms: vec![("A".into(), "abc".into())],
+            server: "11".into(),
             cases: names(&["clean"]),
             case_file: "00".into(),
             base_domain: "example.invalid".into(),
@@ -239,12 +242,19 @@ mod tests {
         assert!(!store.has(&plan[1]));
         assert!(first.join("meta.json").exists(), "an attempt is kept");
 
-        let other = Setup {
-            arm_on: "sender".into(),
-            ..setup()
-        };
-        let refused = Store::open(&root, &other).err().unwrap().to_string();
-        assert!(refused.contains("another setup"), "{refused}");
+        for other in [
+            Setup {
+                arm_on: "sender".into(),
+                ..setup()
+            },
+            Setup {
+                server: "22".into(),
+                ..setup()
+            },
+        ] {
+            let refused = Store::open(&root, &other).err().unwrap().to_string();
+            assert!(refused.contains("another setup"), "{refused}");
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
