@@ -57,7 +57,7 @@ const cancelsByRelay = (bid: Bid) => relayedBid(bid) && isBidTrade(bid);
  * A bid's MANA and what can be done with it here: its owner accepts it, its bidder cancels it. A cancellation on its way, or
  * that went out or may have, isn't offered again: the row says so until the page is reloaded or the list drops the bid.
  */
-function BidOffer({ bid, canAccept, takes, isMine, pays, onAccept, onCancel }: { bid: Bid; canAccept: boolean; /** Whether this account can accept an offer of this kind. */ takes: boolean; isMine: boolean; /** An email account that cancels it from its own address. */ pays: boolean; onAccept: () => void; onCancel: () => void }) {
+function BidOffer({ bid, canAccept, resumes, takes, isMine, pays, onAccept, onCancel }: { bid: Bid; canAccept: boolean; /** Its acceptance is on its way: the button opens it again. */ resumes: boolean; /** Whether this account can accept an offer of this kind. */ takes: boolean; isMine: boolean; /** An email account that cancels it from its own address. */ pays: boolean; onAccept: () => void; onCancel: () => void }) {
   // An email account cancels its signed offer on Polygon through the relay.
   const relaysOnly = useRelaysOnly();
   const provider = useShopProvider({ managed: relaysOnly && cancelsByRelay(bid) });
@@ -83,7 +83,7 @@ function BidOffer({ bid, canAccept, takes, isMine, pays, onAccept, onCancel }: {
           ) : null}
           {offered ? (
             <Button size="sm" onClick={onAccept} aria-disabled={unreadable || older || undefined} aria-describedby={unreadable || older ? reasonId : undefined}>
-              Accept
+              {resumes ? "View status" : "Accept"}
             </Button>
           ) : null}
         </span>
@@ -188,7 +188,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
           { id: "published", header: "Published date", cell: (bid: Bid) => dateAndMonth(bid.createdAt) },
           { id: "expires", header: "Expiration date", cell: (bid: Bid) => (isBidExpired(bid) ? "Expired" : distanceToNow(bid.expiresAt, { addSuffix: true })) },
         ]),
-    { id: "offer", header: "Offer", cell: (bid) => <BidOffer bid={bid} canAccept={accepts && (!accepted || accepting === offerKey(bid))} takes={takes(bid)} isMine={isMine(bid)} pays={pays(bid)} onAccept={() => review(bid)} onCancel={() => setCancelling(bid)} /> },
+    { id: "offer", header: "Offer", cell: (bid) => <BidOffer bid={bid} canAccept={accepts && (!accepted || accepting === offerKey(bid))} resumes={accepting === offerKey(bid)} takes={takes(bid)} isMine={isMine(bid)} pays={pays(bid)} onAccept={() => review(bid)} onCancel={() => setCancelling(bid)} /> },
   ];
 
   return (

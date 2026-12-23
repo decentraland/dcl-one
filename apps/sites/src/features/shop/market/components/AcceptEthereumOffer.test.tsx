@@ -211,7 +211,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     s.rival = { hash: `0x${"ab".repeat(32)}`, earlierTransfer: true };
     s.states = { acceptOffer: { kind: "unknown", needs: "permission" } };
     open(await offer());
-    expect(await screen.findByRole("dialog", { name: "Another purchase or offer is on its way" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Another transaction is on its way" })).toBeInTheDocument();
     expect(s.seen).toEqual([]);
     s.rival = null;
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
@@ -221,7 +221,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
   it("should say that another send goes first when the sender finds one", async () => {
     s.views.acceptOffer = view({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, send: { kind: "failed", reason: "rejected", steps: [{ step: "accept", state: "waiting" }] } });
     open(await offer());
-    expect(await screen.findByRole("dialog", { name: "Another purchase or offer is on its way" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Another transaction is on its way" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(did.refresh).toHaveBeenCalled();
   });

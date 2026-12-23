@@ -79,14 +79,18 @@ describe("when an email account opens the offers of a token on Ethereum", () => 
   });
 
   it.each([
-    ["keep the offer being accepted within reach", "t-1", 1],
+    ["open the offer being accepted again, to see how it ends", "t-1", 1],
     ["offer no other one meanwhile", "t-2", 0],
   ])("should %s", async (_, offer, buttons) => {
     reserveOfferAccept(tokenKey({ chainId: 1, contractAddress: LAND, tokenId: ID }), offer);
     onTestFinished(resetCancelledOffersForTests);
     mount((wallet) => wallet.address, () => OTHER);
     await screen.findByTestId("shop-token-bid");
-    expect(screen.queryAllByRole("button", { name: "Accept" })).toHaveLength(buttons);
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    const status = screen.queryAllByRole("button", { name: "View status" });
+    expect(status).toHaveLength(buttons);
+    if (status[0]) fireEvent.click(status[0]);
+    expect(screen.queryAllByText("accepting b-1")).toHaveLength(buttons);
   });
 
   it("should not open with the email trading switch off", async () => {
