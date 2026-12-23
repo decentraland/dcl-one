@@ -482,6 +482,28 @@ describe("a transfer on Ethereum", () => {
     });
   });
 
+  describe("when an acceptance of an offer on the same token is on its way", () => {
+    const ACCEPT = `0x${"ac".repeat(32)}` as Hex;
+    const accepting = `${TEST_CHAIN}:action:acceptOffer:0x${"7a".repeat(20)}:${LAND}:7:0x${"01".repeat(32)}`;
+
+    it("should wait for it, and once it went through say the token isn't the account's, with no review again", async () => {
+      records.write(account, [{ purchase: accepting, step: "buy", attempt: "accept", hash: ACCEPT, nonce: 4, maxFee: "1", sentAt: clock }]);
+      chain.known.add(ACCEPT);
+      chain.pendingNonce = 5;
+      const s = store(transfer(ANA));
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, waitsForAnother: { hash: ACCEPT, earlierTransfer: false } });
+      // The acceptance goes through: the buyer has the token. The dialog's "Check again" reads it all again.
+      chain.receipts.set(ACCEPT, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
+      chain.minedNonce = 5n;
+      owner = SOMEBODY;
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, waitsForAnother: null, send: { kind: "failed", reason: "rejected", cause: "moved" } });
+      expect(signer.signed).toEqual([]);
+      expect(raws).toEqual([]);
+    });
+  });
+
   describe("when its fee is read again at the send", () => {
     const GWEI = 1_000_000_000n;
     const estimates = () => chain.asked.filter((m) => m === "eth_estimateGas").length;
