@@ -494,7 +494,7 @@ fn transport_config(idle_timeout: Duration) -> Result<quinn::TransportConfig, Ho
     Ok(transport)
 }
 
-/// Refuses a PEM certificate chain and private key that [`Host::bind`] would refuse.
+/// Refuses a PEM certificate chain and private key that [`Host::new`] would refuse.
 pub(crate) fn check_pem(cert_pem: &str, key_pem: &str) -> Result<(), HostError> {
     let (certs, key) = parse_pem(cert_pem, key_pem)?;
     server_config(certs, key, Duration::from_secs(1)).map(drop)
