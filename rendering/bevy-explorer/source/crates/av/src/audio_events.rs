@@ -68,7 +68,8 @@ pub(crate) fn is_natural_finish(
 /// writes the finish of a non-looping clip back as `playing = false`.
 ///
 /// A scene write in the frame of the end hides the end only when it asks for a play (`playing`
-/// set after it was cleared, a seek, another clip): the backend plays it, so it is no finish. A
+/// set after it was cleared, a seek, `loop` turned on, another clip): the backend plays it, so
+/// it is no finish. A
 /// write that continues the ended play, such as one step of a fade, starts nothing: its changes
 /// are kept and the end is written back over it.
 ///
@@ -152,8 +153,8 @@ pub(crate) fn report_audio_source_events(
 /// A clip can end while its scene's tick is running. That tick's write was made before the scene
 /// could read `playing = false` and still says the clip is playing. What it asks decides:
 /// - a write that asks to play the ended clip again ([`replays`]: the component sent again with
-///   its `currentTime`, as the SDK's `playSound` sends it, or a new `currentTime`) is the scene's
-///   request, kept whole;
+///   its `currentTime`, as the SDK's `playSound` sends it, a new `currentTime`, or `loop` turned
+///   on) is the scene's request, kept whole;
 /// - any other write of that clip, such as a fade, keeps its changes with `playing` cleared, so
 ///   the clip does not play again;
 /// - one that names another clip is the scene's new request, kept whole.
@@ -227,7 +228,8 @@ pub(crate) fn settle_stale_audio_source_writes(
 
 /// A scene that removes its AudioSource is told the clip is gone (`MS_NONE`), and what the
 /// engine kept to report that clip goes with it, so an AudioSource added to the entity later is
-/// reported from the start.
+/// reported from the start. A scene that deletes the entity is told nothing: it has dropped
+/// the entity's components, and an event for it would stay in its store.
 pub(crate) fn forget_removed_audio_source(
     trigger: Trigger<OnRemove, AudioSource>,
     mut commands: Commands,
@@ -249,6 +251,9 @@ pub(crate) fn forget_removed_audio_source(
         return;
     }
     if let Ok(mut context) = scenes.get_mut(container.root) {
+        if context.is_dead(container.container_id) {
+            return;
+        }
         push_audio_event(
             &mut context,
             container,
@@ -749,6 +754,23 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_entity_is_sent_no_event() {
+        let mut h = harness(source(true, false), MediaState::MsPlaying, true);
+        h.app.add_observer(forget_removed_audio_source);
+        // the scene deleted the entity: it is dead before its engine entity goes
+        h.app
+            .world_mut()
+            .get_mut::<RendererSceneContext>(h.scene)
+            .unwrap()
+            .set_dead(entity_id());
+        h.app.world_mut().entity_mut(h.clip).despawn();
+        h.update();
+        let (events, written) = h.take();
+        assert!(events.is_empty(), "{events:?}");
+        assert!(written.is_none());
+    }
+
+    #[test]
     fn a_looping_clip_is_never_written_back() {
         let mut h = harness(source(true, true), MediaState::MsPlaying, true);
         h.set_playing(false);
@@ -965,6 +987,23 @@ mod tests {
         let (timestamp, sent) = h.pending_write().expect("the scene is sent its write");
         assert!(timestamp > told);
         assert_eq!(sent, Some(played_from_the_start()));
+        assert!(!h.has_reported_finish());
+    }
+
+    #[test]
+    fn a_stale_write_that_turns_loop_on_plays_the_clip_again() {
+        let mut h = harness(source(true, false), MediaState::MsPlaying, true);
+        let told = h.play_to_the_end();
+
+        // the scene turned `loop` on in the tick during which the clip ended: it asked the play
+        // to go on, so the clip plays again and loops, and is not left silent
+        let looping = source(true, true);
+        h.scene_writes_stale(Some(&looping));
+        h.update();
+        assert_eq!(h.engine_source(), looping, "the clip was left ended");
+        let (timestamp, sent) = h.pending_write().expect("the scene is sent its write");
+        assert!(timestamp > told);
+        assert_eq!(sent, Some(looping));
         assert!(!h.has_reported_finish());
     }
 

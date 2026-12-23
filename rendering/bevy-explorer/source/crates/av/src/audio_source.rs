@@ -140,12 +140,34 @@ fn asks_to_seek(previous: Option<&AudioEmitter>, next: &AudioEmitter) -> bool {
 }
 
 /// Whether a write keeps the play the previous write of its clip asked for, rather than asking
-/// for one: both ask to play, and this one does not seek. A scene that fades a clip or changes
-/// its pitch sends such writes. They never start a play, so the clip's end stays its end: only a
-/// write that asks to play again (`playing` set after it was cleared, a seek, another clip)
-/// plays a clip that has ended.
+/// for one: both ask to play, and this one neither seeks nor turns `loop` on. A scene that fades
+/// a clip or changes its pitch sends such writes. They never start a play, so the clip's end
+/// stays its end: only a write that asks to play again (`playing` set after it was cleared, a
+/// seek, `loop` turned on, another clip) plays a clip that has ended.
 fn continues_play(previous: Option<&AudioEmitter>, next: &AudioEmitter) -> bool {
-    next.playing && !next.seek && previous.is_some_and(|previous| previous.playing)
+    next.playing
+        && !next.seek
+        && previous.is_some_and(|previous| previous.playing && !turns_loop_on(previous, next))
+}
+
+/// Whether a write turns `loop` on for the play the previous write asked for. It asks that play
+/// to go on past its end, so it is the scene's request to play: a play that is sounding loops
+/// from then on, and one that has just ended, which the scene could not have read, starts again
+/// and loops.
+fn turns_loop_on(previous: &AudioEmitter, next: &AudioEmitter) -> bool {
+    next.r#loop && !previous.r#loop
+}
+
+/// Where the web backend's clock for a play stands: the seconds of the clip behind it. A play
+/// that loops keeps its clock within the pass it is in, so a play whose `loop` is then turned
+/// off ends with that pass, as the page plays it.
+#[cfg(any(feature = "html", test))]
+pub(crate) fn clip_clock(elapsed: f64, duration: f64, looping: bool) -> f64 {
+    if looping && duration > 0.0 {
+        elapsed.rem_euclid(duration)
+    } else {
+        elapsed
+    }
 }
 
 /// The playback a scene's AudioSource asks for: every value of its emitter but the clip, the bus
@@ -163,17 +185,19 @@ fn playback(source: &PbAudioSource) -> AudioEmitter {
 }
 
 /// Whether a scene's write asks to play again the clip that `ended`: it names that clip, asks to
-/// play, and asks to seek against the play that ended ([`asks_to_seek`]). The SDK's `playSound`
-/// is such a write: it sends the component again with its `currentTime`. A write that only
-/// changes the volume, with or without the same `currentTime`, is not.
+/// play, and against the play that ended it asks to seek ([`asks_to_seek`]) or turns `loop` on
+/// ([`turns_loop_on`]). The SDK's `playSound` is such a write: it sends the component again with
+/// its `currentTime`. A write that only changes the volume, with or without the same
+/// `currentTime`, is not.
 pub(crate) fn replays(ended: &PbAudioSource, written: &PbAudioSource) -> bool {
     let ended_play = AudioEmitter {
         playing: true,
         ..playback(ended)
     };
+    let asked = playback(written);
     written.audio_clip_url == ended.audio_clip_url
         && written.playing()
-        && asks_to_seek(Some(&ended_play), &playback(written))
+        && (asks_to_seek(Some(&ended_play), &asked) || turns_loop_on(&ended_play, &asked))
 }
 
 /// Whether this write of `emitter` replaces the play of its clip with a new one from `seek_time`,
@@ -305,7 +329,8 @@ mod tests {
     use common::structs::AudioEmitter;
 
     use super::{
-        asks_to_seek, clip_rests, continues_play, reads_clip_load, replays, ClipLoad, PbAudioSource,
+        asks_to_seek, clip_clock, clip_rests, continues_play, reads_clip_load, replays, ClipLoad,
+        PbAudioSource,
     };
 
     #[test]
@@ -434,7 +459,47 @@ mod tests {
     }
 
     #[test]
-    fn only_a_write_that_seeks_replays_the_clip_that_ended() {
+    fn a_write_that_turns_loop_on_asks_for_the_play() {
+        let once = sent(Some(0.0));
+        let looping = AudioEmitter {
+            r#loop: true,
+            ..sent(Some(0.0))
+        };
+        // the play is asked to go on past its end: the clip plays again if it has just ended
+        assert!(!continues_play(Some(&once), &looping));
+        // a play that already loops, and one whose `loop` is turned off, are continued
+        let quieter = AudioEmitter {
+            r#loop: true,
+            volume: 0.5,
+            ..sent(Some(0.0))
+        };
+        assert!(continues_play(Some(&looping), &quieter));
+        assert!(continues_play(Some(&looping), &once));
+    }
+
+    /// The web backend's clock after `seconds` of a clip of `duration`, a tenth at a time.
+    fn clock_after(start: f64, seconds: f64, duration: f64, looping: bool) -> f64 {
+        let steps = (seconds * 10.0).round() as usize;
+        (0..steps).fold(start, |clock, _| clip_clock(clock + 0.1, duration, looping))
+    }
+
+    #[test]
+    fn a_looping_play_keeps_its_clock_within_the_pass() {
+        // 8 s into a looping 3 s clip: 2 s into its third pass
+        let looped = clock_after(0.0, 8.0, 3.0, true);
+        assert!((looped - 2.0).abs() < 1e-6, "{looped}");
+        // `loop` is turned off there: the play has the rest of the pass left, a second of it
+        assert!(looped < 3.0, "the play is cut off at once");
+        assert!(clock_after(looped, 0.9, 3.0, false) < 3.0);
+        assert!(clock_after(looped, 1.1, 3.0, false) >= 3.0);
+        // a play that does not loop runs past its clip's end, which is how its end is seen
+        assert!(clock_after(0.0, 3.1, 3.0, false) >= 3.0);
+        // a looping play started past the clip's end is within a pass too
+        assert!((clip_clock(7.0, 3.0, true) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn only_a_write_that_seeks_or_turns_loop_on_replays_the_clip_that_ended() {
         // the ended clip, as the engine holds it after writing its end back
         let ended = PbAudioSource {
             audio_clip_url: "sounds/a.ogg".to_owned(),
@@ -471,6 +536,18 @@ mod tests {
             ..no_time.clone()
         };
         assert!(!replays(&no_time, &no_time_again));
+        // `loop` turned on asks the ended play to go on
+        let looping = PbAudioSource {
+            r#loop: Some(true),
+            ..no_time_again.clone()
+        };
+        assert!(replays(&no_time, &looping));
+        // a play that looped does not end, but a write that keeps its `loop` asks for nothing
+        let looped = PbAudioSource {
+            r#loop: Some(true),
+            ..no_time.clone()
+        };
+        assert!(!replays(&looped, &looping));
         // a write that does not ask to play, and one of another clip
         assert!(!replays(&ended, &ended));
         let other = PbAudioSource {

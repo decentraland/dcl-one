@@ -553,21 +553,25 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - it sets `playing` after it has read the end;
   - or it asks to seek: it sends the component again unchanged with a `currentTime`, as the
     SDK's `playSound` does, or sends another `currentTime`;
+  - or it turns `loop` on: it asks the play to go on past its end, so a play that has just
+    ended, which the scene could not have read, starts again and loops;
   - or it names another clip.
 
-  Any other write of the clip continues the play it found: a fade, a pitch change, a `loop`
-  change. Such a write changes that play and never starts one, so once the clip has ended it
-  keeps its other changes and the clip stays ended. This holds wherever the write lands around
-  the end:
+  Any other write of the clip continues the play it found: a fade, a pitch change, `loop`
+  turned off. Such a write changes that play and never starts one, so once the clip has ended
+  it keeps its other changes and the clip stays ended. `loop` turned off lets the pass that is
+  playing run to its end, and the clip ends there: on the web the engine's clock for a looping
+  play stays within its pass, as kira's position does. This holds wherever the write lands
+  around the end:
   - in the frame the engine sees the end, or the frame after: the clip is not played again, and
     the end is written back over the write. A scene that writes its `AudioSource` every frame
     is told the end like any other;
   - after the write-back, from a tick that was running when the clip ended and so could not
     read it: the engine tells such a write by the timestamp of its own write-back and settles
     it before applying it, with the function the Animator's report uses
-    (`settle_stale_lww_write`). `playing` is cleared, unless the write asks to seek, which is
-    kept whole and plays. A write that names another clip is kept whole, and a removal stays a
-    removal.
+    (`settle_stale_lww_write`). `playing` is cleared, unless the write asks to seek or turns
+    `loop` on, which is kept whole and plays. A write that names another clip is kept whole,
+    and a removal stays a removal.
 
   The engine sends the scene the result of a settled write, so both hold the same
   `AudioSource`. The two writes carry one timestamp, and without the result the scene would
