@@ -742,14 +742,14 @@ mod tests {
             .iter()
             .map(|(name, reference)| (name.as_str(), reference.path_ms))
             .collect();
-        assert_eq!(paths, [("local", 0.0), ("production", 64.0)]);
+        assert_eq!(paths, [("local", 0.0), ("production", 67.5)]);
         let clean = find("clean").unwrap().net().unwrap();
         for hop in [clean.sender_hop(), clean.pulse, clean.livekit] {
             assert_eq!(hop.one_way_ms, 0.0);
         }
         let with_path = SOURCE.replacen(
             "\"name\": \"clean\",",
-            "\"name\": \"clean\", \"path_ms\": 64,",
+            "\"name\": \"clean\", \"path_ms\": 67.5,",
             1,
         );
         assert_ne!(with_path, SOURCE);
@@ -778,6 +778,7 @@ mod tests {
             }
         );
         let live = n3.net_live(production).unwrap();
+        let path = production.path_ms;
         // down, ahead of the observer's network; up, after the sender's
         let ahead = |path_ms| LinkSpec {
             path_ms,
@@ -785,14 +786,14 @@ mod tests {
         };
         assert_eq!(
             (live.pulse.path_ms, live.pulse.one_way_ms, live.pulse.loss),
-            (64.0, 30.0, 0.1)
+            (path, 30.0, 0.1)
         );
         let up = live.sender_hop();
-        assert_eq!((up.onward_ms, up.one_way_ms, up.loss), (64.0, 30.0, 0.1));
-        assert_eq!(live.livekit, ahead(64.0));
-        assert_eq!(live.observer_up, Some(LinkSpec::delay(64.0)));
+        assert_eq!((up.onward_ms, up.one_way_ms, up.loss), (path, 30.0, 0.1));
+        assert_eq!(live.livekit, ahead(path));
+        assert_eq!(live.observer_up, Some(LinkSpec::delay(path)));
         for case in &spec().cases {
-            for (played_against, path) in [(local, 0.0), (production, 64.0)] {
+            for (played_against, path) in [(local, 0.0), (production, production.path_ms)] {
                 let Ok(live) = case.net_live(played_against) else {
                     continue;
                 };

@@ -482,8 +482,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   tools' relay leaves clean, a frame or two after the delta that made them, and a lost reliable
   message goes again once the probes are acknowledged; on, a case of `cases.json` (the rig's
   own among them) plays as the live tools play it, with LiveKit as they leave it;
-  `--reference` plays a case so too, over the path to that reference's server (`production`, 64 ms
-  each way; `local`, none), which nothing else adds;
+  `--reference` plays a case so too, over the path to that reference's server (its `path_ms` in
+  `cases.json`; `local` has none), which nothing else adds;
   `--server-timer` puts a local Pulse server's default Windows timer under the observer's, off
   unless given (`local-harness/replication/README.md`, "The cases").
   `fifo` is the uniform jitter with the sends kept in order, and `nr` is RFC 8868's

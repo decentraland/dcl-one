@@ -7,9 +7,10 @@
       "position": [20, 40]
     },
     "production": {
-      "about": "A deployed Pulse server, both clients in Genesis City: half the round trip of about 130 ms to it, on every hop under a case",
-      "path_ms": 64,
-      "position": [-115, -122]
+      "about": "The path to a deployed Pulse server: our own on the measuring machine, both clients on the Locomotion Track, with half the 135 ms round trip measured to the deployed one on every hop under a case",
+      "path_ms": 67.5,
+      "realm": "sdk7testscenes.dcl.eth",
+      "position": [20, 40]
     }
   },
   "after_hold_ms": 9000,
