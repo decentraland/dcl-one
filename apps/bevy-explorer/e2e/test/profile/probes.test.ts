@@ -4,7 +4,48 @@ import { beforeEach, describe, it } from 'node:test'
 import { FakeConsole } from '../../driver/console.ts'
 import { Explorer } from '../../driver/explorer.ts'
 import type { Probe } from '../../profile/measure.ts'
-import { connectionProbe, downloadsProbe, engineProbe, sceneFiles } from '../../profile/probes.ts'
+import { connectionProbe, downloadsProbe, engineProbe, memoryProbes, sceneFiles } from '../../profile/probes.ts'
+
+describe('when a phase is read as a whole', () => {
+  let read: Record<string, number | null>
+  let notes: string[]
+
+  beforeEach(async () => {
+    notes = []
+    const avatars = ['player', 'otherPlayer', 'scene', 'otherPlayer'].map((kind) => ({ kind }))
+    const console_ = new FakeConsole({
+      performance_state: JSON.stringify({ fps: 60, engineMemoryMiB: 400, entityCount: 9, sampling: { status: 'sampling' }, snapshot: null, cpuFrameTimes: null }),
+      connectivity_state: JSON.stringify({ connectionLost: true, rooms: [] }),
+      pulse_state: JSON.stringify({ state: 'connected', authenticated: true }),
+      content_request_state: JSON.stringify({ success: 0, cached: 0, failed: 0, bytes: 0 }),
+      bevy_variants: JSON.stringify({ loadsByKind: null }),
+      texture_cache_state: JSON.stringify({ count: 3, bytes: 5 * 1024 ** 2 }),
+      avatar_state: JSON.stringify(avatars),
+      live_scenes: 'Genesis Plaza [bafyscene]'
+    })
+    read = {}
+    for (const probe of memoryProbes({ explorer: new Explorer(console_), processes: async () => [] }, (note) => notes.push(note))) {
+      await probe.begin?.()
+      Object.assign(read, await probe.sample?.(), await probe.end?.())
+    }
+  })
+
+  it('should count the other players, and no avatar of a scene', () => {
+    assert.equal(read.players, 2)
+  })
+
+  it('should give the textures in MiB', () => {
+    assert.deepEqual([read.textures, read.textureMiB], [3, 5])
+  })
+
+  it('should count a lost connection', () => {
+    assert.equal(read.disconnectedReads, 1)
+  })
+
+  it('should find every name it looks for', () => {
+    assert.deepEqual(notes.filter((note) => note.includes('do not match')), [])
+  })
+})
 
 describe("when the engine's frames are read", () => {
   let takenAt: number | null

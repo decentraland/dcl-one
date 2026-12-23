@@ -93,6 +93,19 @@ describe('when the process of a session runs', () => {
     })
   })
 
+  describe('and nobody asks for anything', () => {
+    let child: ChildProcess
+
+    beforeEach(async () => {
+      child = (await open({ idleMinutes: 0.01 })).process
+      await ended(child)
+    })
+
+    it('should end, and tell the next command why', async () => {
+      await assert.rejects(tell({ ask: 'look' }), /the session ended: nobody asked for anything in 0\.01 min\. Its results are in /)
+    })
+  })
+
   describe('and a step forgets an await', () => {
     beforeEach(async () => {
       await open()

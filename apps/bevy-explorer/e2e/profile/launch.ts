@@ -54,11 +54,14 @@ export function say(line: string, client?: DclDevClient): void {
 /** The profile and guest of each player of a launch. */
 export type Slots = (player: number) => Promise<Slot>
 
+/** What stands in for the client in a test. */
+export type Tools = { openClient?: typeof openDclDev; slots?: Slots }
+
 /** Open the client in this machine's profile and give it to `use`, with what opens another player's.
  *  Whatever ends the program closes them all. Gives undefined when a signal did: its own exit
  *  follows, so nothing may start after it. */
 export async function withClient<T>(
-  options: ClientOptions & { slots?: Slots; signal?: AbortSignal; openClient?: typeof openDclDev },
+  options: ClientOptions & Tools & { signal?: AbortSignal },
   use: (client: DclDevClient, ending: { readonly ended: boolean }, open: (signal: AbortSignal) => Promise<DclDevClient>) => Promise<T | undefined>
 ): Promise<T | undefined> {
   const { openClient = openDclDev, slots = () => (options.fresh ? freshSlot() : takeSlot(slotsDir())) } = options

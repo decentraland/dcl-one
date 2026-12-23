@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { ConsoleError, FakeConsole } from '../driver/console.ts'
-import { acceptOwnLink, appUrl, hostRules, openDclDev, parseLiveSettings, readBuild, refusedUntil } from '../driver/dcl-dev.ts'
+import { acceptOwnLink, appUrl, hostRules, openDclDev, parseLiveSettings, readBuild, readFacts, refusedUntil } from '../driver/dcl-dev.ts'
+import { Explorer } from '../driver/explorer.ts'
 import type { Slot } from '../driver/slot.ts'
 
 const LIVE = { pulseServer: 'pulse.example.zone', abgenCdn: 'https://abgen-cdn.decentraland.org/dcl-dev' }
@@ -104,6 +105,12 @@ describe('when the content server has refused a file', () => {
     assert.equal(await refusedUntil(url, new URL(url).origin), 'the server gives this network files again in 35 min (the limit it reached is 3000)')
   })
 
+  it('should ask again when another of its servers answers', async () => {
+    let asked = 0
+    server.prependListener('request', () => (answer = ++asked < 3 ? { status: 200, headers: {} } : { status: 429, headers: { 'retry-after': '60' } }))
+    assert.match(await refusedUntil(url, new URL(url).origin), /files again in 1 min/)
+  })
+
   it('should say nothing once it gives them again', async () => {
     answer = { status: 200, headers: {} }
     assert.equal(await refusedUntil(url, new URL(url).origin), '')
@@ -122,6 +129,40 @@ describe('when the content server has refused a file', () => {
     answer = { status: 302, headers: { location: '/elsewhere' } }
     assert.equal(await refusedUntil(url, new URL(url).origin), '')
     assert.equal(followed, 0)
+  })
+})
+
+describe('when a client has opened', () => {
+  const COMMIT = 'a'.repeat(40)
+  let replies: Record<string, object>
+  const facts = (build?: Parameters<typeof readFacts>[2]): ReturnType<typeof readFacts> =>
+    readFacts(new Explorer(new FakeConsole(Object.fromEntries(Object.entries(replies).map(([name, reply]) => [name, JSON.stringify(reply)])))), LIVE, build)
+
+  beforeEach(() => {
+    replies = { performance_state: { version: `bevy-web-${COMMIT}` }, feature_flags: { source: 'service' }, bevy_variants: { base: LIVE.abgenCdn } }
+  })
+
+  it('should take the build that the folder names', async () => {
+    const { versionChecked, optimized } = await facts({ revision: 'b'.repeat(40), engine: { revision: COMMIT, optimized: true } })
+    assert.deepEqual([versionChecked, optimized], [true, true])
+  })
+
+  it('should refuse another one', async () => {
+    await assert.rejects(facts({ revision: 'b'.repeat(40) }), /the page runs bevy-web-a{40}, and the folder says that it holds b{40}/)
+  })
+
+  it('should take a build made by hand, which names no commit, and say that it did not compare it', async () => {
+    assert.equal((await facts({ revision: 'local' })).versionChecked, false)
+  })
+
+  it('should refuse a client without its feature flags', async () => {
+    replies.feature_flags = { source: 'failed' }
+    await assert.rejects(facts(), /the feature flags are failed/)
+  })
+
+  it('should refuse converted assets from anywhere else', async () => {
+    replies.bevy_variants = { base: 'https://other.example/x' }
+    await assert.rejects(facts(), /converted assets come from https:\/\/other\.example\/x, not from https:\/\/abgen-cdn/)
   })
 })
 

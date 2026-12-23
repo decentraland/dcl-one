@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { scrubCredentials } from '../driver/console.ts'
 import { PACKAGE_ROOT } from '../driver/paths.ts'
@@ -217,21 +218,22 @@ describe('when a scenario file is loaded', () => {
   })
 })
 
-describe('when a scenario is checked', () => {
+describe('when a command runs a scenario', () => {
+  const ENGINE = ['engine/engine.js', 'engine/pkg/webgpu_build.js', 'engine/pkg/webgpu_build_bg.wasm']
   let dir: string
   let result: ReturnType<typeof node>
-  let record: Pick<RunRecord, 'phases' | 'error'>
+  const at = (name: string): string => path.join(dir, name)
+  const read = async <T>(name: string): Promise<T> => JSON.parse(await readFile(at(name), 'utf8')) as T
 
-  const check = async (body: string): Promise<void> => {
-    const file = path.join(dir, 'case.ts')
-    const at = (name: string): string => pathToFileURL(path.join(PACKAGE_ROOT, 'driver', name)).href
-    await writeFile(file, `import { place } from '${at('places.ts')}'
-import { defineScenario } from '${at('scenario.ts')}'
+  const scenario = async (body: string): Promise<string> => {
+    const url = (name: string): string => pathToFileURL(path.join(PACKAGE_ROOT, 'driver', name)).href
+    await writeFile(at('case.ts'), `import { place } from '${url('places.ts')}'
+import { defineScenario } from '${url('scenario.ts')}'
 export default defineScenario({ name: 'case', async run({ explorer, enter, sleep, phase }) { await enter(place('0,0')); ${body} } })
 `)
-    result = node(path.join(PACKAGE_ROOT, 'test', 'fake-check.ts'), file, path.join(dir, 'out'))
-    record = JSON.parse(await readFile(path.join(dir, 'out', 'run.json'), 'utf8')) as typeof record
+    return at('case.ts')
   }
+  const perf = (...args: string[]): void => void (result = node(path.join(PACKAGE_ROOT, 'test', 'fake-perf.ts'), ...args, '--out', at('out')))
 
   beforeEach(async () => {
     dir = await mkdtemp(path.join(tmpdir(), 'perf-test-'))
@@ -242,16 +244,31 @@ export default defineScenario({ name: 'case', async run({ explorer, enter, sleep
   })
 
   describe('and it does all it says', () => {
-    beforeEach(() => check('await explorer.worldState()'))
+    beforeEach(async () => perf('check', await scenario("await phase('stay', { holdSeconds: 60 })")))
 
     it('should pass with exit code 0', () => {
       assert.equal(result.status, 0, result.output)
       assert.match(result.output, /^PASS in /m)
     })
+
+    it('should not hold in a check', async () => {
+      const { phases } = await read<RunRecord>('out/run.json')
+      assert.deepEqual(phases.map(({ name, heldMs }) => [name, heldMs]), [['enter 0,0', undefined], ['stay', undefined]])
+    })
+  })
+
+  describe('and it is measured for as long as the command says', () => {
+    beforeEach(async () => perf('run', await scenario("await phase('stay', { holdSeconds: 60 })"), '--hold', '0.1'))
+
+    it('should hold for that long and read the engine', async () => {
+      assert.equal(result.status, 0, result.output)
+      const { phases } = await read<RunRecord>('out/run.json')
+      assert.deepEqual([phases[1]!.heldMs, phases[1]!.readings!.engineMiB!.value], [100, 400])
+    })
   })
 
   describe('and a step of it fails', () => {
-    beforeEach(() => check("throw new Error('the door is shut')"))
+    beforeEach(async () => perf('check', await scenario("throw new Error('the door is shut')")))
 
     it('should fail with exit code 1 and say why', () => {
       assert.equal(result.status, 1)
@@ -260,25 +277,74 @@ export default defineScenario({ name: 'case', async run({ explorer, enter, sleep
   })
 
   describe('and what it does not wait for fails', () => {
-    beforeEach(() => check("void explorer.json('/no_such'); await phase('stay', {}, () => new Promise((resolve) => setTimeout(resolve, 5_000)))"))
+    beforeEach(async () => perf('check', await scenario("void explorer.json('/no_such'); await phase('stay', {}, () => new Promise((resolve) => setTimeout(resolve, 5_000)))")))
 
     it('should fail at once and say so', () => {
       assert.equal(result.status, 1)
       assert.match(result.output, /^FAIL: the scenario left something behind that failed: `\/no_such` failed/m)
     })
 
-    it('should keep its record', () => {
-      assert.deepEqual(record.phases.map(({ name, error }) => [name, error !== undefined]), [['enter 0,0', false], ['stay', true]])
-      assert.match(record.error!, /left something behind/)
+    it('should keep its record', async () => {
+      const { phases, error } = await read<RunRecord>('out/run.json')
+      assert.deepEqual(phases.map((phase) => [phase.name, phase.error !== undefined]), [['enter 0,0', false], ['stay', true]])
+      assert.match(error!, /left something behind/)
     })
   })
 
   describe('and its last check is not waited for', () => {
-    beforeEach(() => check("void explorer.json('/no_such')"))
+    beforeEach(async () => perf('check', await scenario("void explorer.json('/no_such')")))
 
     it('should not pass', () => {
       assert.equal(result.status, 1, result.output)
       assert.match(result.output, /^FAIL: the scenario left something behind that failed/m)
+    })
+  })
+
+  describe("and the names it is given are another engine's", () => {
+    beforeEach(async () => {
+      await writeFile(at('names.gz'), gzipSync(`engine ${'a'.repeat(40)} ${'b'.repeat(64)}\n0:f\n`))
+      perf('explain', await scenario(''), '--names', at('names.gz'))
+    })
+
+    it('should refuse them before it does anything, and close the client', () => {
+      assert.equal(result.status, 1)
+      assert.match(result.output, /^FAIL: the names are those of the engine a{40}, and this is bevy-web-abc$/m)
+      assert.match(result.output, /^client 1 closed$/m)
+      assert.doesNotMatch(result.output, /enter 0,0/)
+    })
+  })
+
+  describe('and two builds are compared with it', () => {
+    const stays = "for (const _ of [1, 2]) await phase('stay', { holdSeconds: 0.01 })"
+    const compare = async (body: string): Promise<void> => {
+      for (const build of ['base', 'change']) {
+        await mkdir(at(`${build}/engine/pkg`), { recursive: true })
+        await writeFile(at(`${build}/build-info.json`), JSON.stringify({ revision: 'local' }))
+        for (const file of ['index.html', 'app.html', ...ENGINE]) await writeFile(at(`${build}/${file}`), build)
+      }
+      perf('compare', await scenario(body), '--base', at('base'), '--change', at('change'), '--metric', 'engineLeft', '--pairs', '1')
+    }
+
+    it('should pass once it has every pair, after a launch of each that fills the cache', async () => {
+      await compare(stays)
+      assert.equal(result.status, 0, result.output)
+      assert.match(result.output, /^client 4 closed$/m)
+      assert.doesNotMatch(result.output, /client 5/)
+      const { pairs } = await read<{ pairs: { dropped: string[] }[] }>('out/compare.json')
+      assert.deepEqual(pairs.map(({ dropped }) => dropped), [[]])
+    })
+
+    it('should end when a build does not pass the scenario at all', async () => {
+      await compare("throw new Error('the door is shut')")
+      assert.equal(result.status, 1)
+      assert.match(result.output, /^FAIL: the base does not pass the scenario: the door is shut$/m)
+      assert.doesNotMatch(result.output, /client 2/)
+    })
+
+    it('should not pass without its pairs, and say which build failed more', async () => {
+      await compare(`${stays}; if (process.env.BUILD === 'change' && Number(process.env.LAUNCH) > 2) throw new Error('the door is shut')`)
+      assert.equal(result.status, 1, result.output)
+      assert.match(result.output, /FAILS MORE|did not count|dropped/i)
     })
   })
 })

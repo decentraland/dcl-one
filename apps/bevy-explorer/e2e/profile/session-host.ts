@@ -9,7 +9,7 @@ import { BootError, consoleLine } from '../driver/web.ts'
 import { TraceMeasure } from './explain-run.ts'
 import { nameStack, namesCommand, readEngineNames } from './engine-names.ts'
 import { gpuObjectsProbe } from './gpu-objects.ts'
-import { type ClientOptions, explainRun, hearStrays, keep, privateFolder, recorder, say, withClient } from './launch.ts'
+import { type ClientOptions, explainRun, hearStrays, keep, privateFolder, recorder, say, type Tools, withClient } from './launch.ts'
 import { PhaseMeasure } from './measure.ts'
 import { memoryProbes } from './probes.ts'
 import { loadPerCore } from './record.ts'
@@ -45,7 +45,7 @@ export function idleTimer(minutes: number, busy: () => boolean, end: () => void)
 }
 
 /** `tools` stand in for the client in a test. */
-export async function host(options: HostOptions, tools: Pick<Parameters<typeof withClient>[0], 'openClient' | 'slots'> = {}): Promise<number> {
+export async function host(options: HostOptions, tools: Tools = {}): Promise<number> {
   const { name, out, idleMinutes } = options
   let session: Session | undefined
   let deafen = (): void => {}

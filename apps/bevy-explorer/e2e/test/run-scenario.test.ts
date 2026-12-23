@@ -169,11 +169,14 @@ describe('when a scenario runs', () => {
     })
   })
 
-  describe('and it needs connections that never come', () => {
+  for (const [missing, take] of [
+    ["the scene's room", () => (engine.rooms = ['realm'])],
+    ['Pulse', () => (engine.replies.pulse_state = JSON.stringify({ state: 'connecting', authenticated: false }))]
+  ] as const) describe(`and it needs connections, and ${missing} never comes`, () => {
     let ended: boolean
 
     beforeEach(async () => {
-      engine.rooms = ['realm']
+      take()
       ended = false
       const scenario = defineScenario({ name: 'offline', client: { connections: 'required' }, timeoutMs: 1_500, run: async ({ enter }) => void (await enter(PLAZA), (ended = true)) })
       result = await runScenario(scenario, engine.client)

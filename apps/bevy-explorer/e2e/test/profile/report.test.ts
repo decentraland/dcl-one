@@ -67,6 +67,24 @@ describe('when runs are put on a page', () => {
     })
   })
 
+  describe('and its memory grows', () => {
+    beforeEach(() => {
+      const phases = [400, 430, 440, 450, 460].map((engineMiB, visit) => phase('at plaza', { engineMiB, rendererMiB: 2_000 + visit }))
+      page = reportPage([{ name: 'one', record: record({ phases }) }])
+    })
+
+    it('should draw more memory higher up', () => {
+      const [, points] = /<polyline class="run s1" points="([^"]+)"/.exec(page)!
+      const heights = points!.split(' ').map((point) => Number(point.split(',')[1]))
+      assert.deepEqual(heights, [...heights].sort((a, b) => b - a))
+      assert.notEqual(heights[0], heights[4])
+    })
+
+    it("should tell what a visit adds, then all of it, the engine's before the page's", () => {
+      assert.match(page, /<td class="n">\+10\.0 \(\+20\.0 over 3\)<\/td><td class="n">\+1\.0 \(\+2\.0 over 3\)<\/td>/)
+    })
+  })
+
   describe('and every word of one is hostile', () => {
     beforeEach(() => {
       const phases = [phase(HOSTILE, { engineMiB: 1 }), phase(HOSTILE, { engineMiB: 2 })]

@@ -5,7 +5,7 @@ import { homedir, hostname, tmpdir, userInfo } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import type { Phase } from '../../driver/run-scenario.ts'
-import { differences, engineDigest, invalidity, machine, makeRecord, type RunRecord } from '../../profile/record.ts'
+import { differences, engineDigest, invalidity, isCold, machine, makeRecord, type RunRecord } from '../../profile/record.ts'
 import { growthLines, summary } from '../../profile/summary.ts'
 
 type Values = Record<string, number | null>
@@ -48,12 +48,31 @@ describe('when a record is made', () => {
   })
 })
 
+describe('when files were downloaded', () => {
+  for (const [filesDownloaded, cold] of [[19, false], [25, true]] as const) {
+    it(`should ${cold ? '' : 'not '}call it a first visit with ${filesDownloaded} of 100`, () => {
+      assert.equal(isCold(record([phase('at plaza', { filesDownloaded, filesCached: 100 - filesDownloaded })])), cold)
+    })
+  }
+})
+
 describe('when records are set side by side', () => {
   const built = (optimized: boolean | null): RunRecord => record([phase('at plaza')], { client: { optimized } as RunRecord['client'] })
 
   it('should tell an optimized build from one that is not', () => {
     assert.deepEqual(differences([built(true), built(false)]), ['optimized: yes / no'])
   })
+
+  for (const [what, more, told] of [
+    ['its parameters', { params: { visits: '5' } }, 'parameters:  / visits=5'],
+    ['how long it held', { settings: { ...SETTINGS, holdSeconds: 5 } }, "seconds held: the scenario's / 5"],
+    ['the browser', { client: { optimized: null, browser: 'Chrome/160' } as RunRecord['client'] }, 'browser: Chrome/159 / Chrome/160']
+  ] as const) {
+    it(`should tell runs apart by ${what}`, () => {
+      const plain = { client: { optimized: null, browser: 'Chrome/159' } as RunRecord['client'] }
+      assert.deepEqual(differences([record([], plain), record([], { ...plain, ...more })]), [told])
+    })
+  }
 
   it('should not take a folder that does not say for a difference', () => {
     assert.deepEqual(differences([built(true), built(null), built(true)]), [])
@@ -114,8 +133,12 @@ describe("when a build's engine is identified", () => {
   afterEach(() => rm(folder, { recursive: true, force: true }))
 
   it('should tell two builds of one revision apart', async () => {
-    const before = await engineDigest(folder)
-    await writeFile(path.join(folder, 'engine/engine.js'), 'changed')
-    assert.notEqual(await engineDigest(folder), before)
+    let before = await engineDigest(folder)
+    for (const file of ['engine/engine.js', 'engine/pkg/webgpu_build_bg.wasm']) {
+      await writeFile(path.join(folder, file), 'changed')
+      const after = await engineDigest(folder)
+      assert.notEqual(after, before, file)
+      before = after
+    }
   })
 })

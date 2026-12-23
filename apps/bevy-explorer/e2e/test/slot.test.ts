@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
-import { freshSlot, shareSlot, slotsDir, takeSlot, type Slot } from '../driver/slot.ts'
+import { freshSlot, shareSlot, SLOTS, slotsDir, takeSlot, type Slot } from '../driver/slot.ts'
 
 /** A port with free ones after it. */
 async function freePort(): Promise<number> {
@@ -53,6 +53,16 @@ describe('when a run takes a slot', () => {
       const mode = async (file: string): Promise<number> => (await stat(path.join(root, file))).mode & 0o777
       assert.equal(await mode('slot-1'), 0o700)
       assert.equal(await mode('slot-1/guest.key'), 0o600)
+    })
+  })
+
+  describe('and every one is taken', () => {
+    beforeEach(async () => {
+      for (let index = 0; index < SLOTS; index++) await take()
+    })
+
+    it('should refuse, and not start a new visitor unasked', async () => {
+      await assert.rejects(take(), /slots are in use .*end another run, or pass --fresh/)
     })
   })
 

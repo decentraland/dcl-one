@@ -205,7 +205,7 @@ export async function readBuild(folder: string): Promise<BuildInfo | undefined> 
 }
 
 /** What this client is, once it is known to be the one asked for. */
-async function readFacts(explorer: Explorer, live: LiveSettings, build: BuildInfo | undefined): Promise<Pick<ClientFacts, 'version' | 'versionChecked' | 'optimized' | 'convertedAssets' | 'featureFlags'>> {
+export async function readFacts(explorer: Explorer, live: LiveSettings, build: BuildInfo | undefined): Promise<Pick<ClientFacts, 'version' | 'versionChecked' | 'optimized' | 'convertedAssets' | 'featureFlags'>> {
   const { version } = await explorer.json<{ version: string }>('/performance_state')
   const commits = [build?.revision, build?.engine?.revision].filter((revision) => /^[0-9a-f]{40}$/.test(revision ?? ''))
   if (commits.length > 0 && !commits.some((commit) => version.includes(commit!))) throw new Error(`the page runs ${version}, and the folder says that it holds ${commits.at(-1)}`)

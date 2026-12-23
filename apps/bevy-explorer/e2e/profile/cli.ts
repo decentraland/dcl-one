@@ -20,7 +20,7 @@ import { clientFindings, contentFinding, type Finding, findingLine, freeGiB, lob
 import { readEngineNames } from './engine-names.ts'
 import { TraceMeasure, unexplainable } from './explain-run.ts'
 import { gpuObjectsProbe } from './gpu-objects.ts'
-import { type ClientOptions, explainRun, hearStrays, keep, privateFolder, recorder, resultsFolder, say, type Slots, UsageError, withClient } from './launch.ts'
+import { type ClientOptions, explainRun, hearStrays, keep, privateFolder, recorder, resultsFolder, say, type Slots, type Tools, UsageError, withClient } from './launch.ts'
 import { PhaseMeasure } from './measure.ts'
 import { memoryProbes } from './probes.ts'
 import { loadPerCore, readRecord } from './record.ts'
@@ -212,20 +212,20 @@ async function ready({ file, params }: Pick<ScenarioCommand, 'file' | 'params'>)
   }
 }
 
-async function start(options: ScenarioCommand): Promise<number> {
+async function start(options: ScenarioCommand, tools: Tools): Promise<number> {
   const { scenario, params } = await ready(options)
   if (options.command === 'explain') {
     if (options.app) await readBuild(options.app)
     const why = await unexplainable(options)
     if (why) throw new Error(why)
   }
-  const launched = await launch(options, scenario, params, options.out ?? resultsFolder(scenario.name))
+  const launched = await launch({ ...options, ...tools }, scenario, params, options.out ?? resultsFolder(scenario.name))
   return launched && launched.error === undefined ? 0 : 1
 }
 
 /** Open the client once, run the scenario and keep what it leaves in `out`. Gives undefined when a
  *  signal ended it. */
-export async function launch(options: ScenarioCommand & Pick<Parameters<typeof withClient>[0], 'slots' | 'openClient'>, scenario: Scenario, params: Record<string, string>, out: string, tell = say): Promise<Required<Launched> | undefined> {
+async function launch(options: ScenarioCommand & Tools, scenario: Scenario, params: Record<string, string>, out: string, tell = say): Promise<Required<Launched> | undefined> {
   const explains = options.command === 'explain'
   const startedAt = Date.now()
   const load = loadPerCore()
@@ -330,7 +330,7 @@ async function doctor(options: ClientOptions): Promise<number> {
   return problems === 0 ? 0 : 1
 }
 
-async function compare(options: CompareCommand): Promise<number> {
+async function compare(options: CompareCommand, { slots, openClient }: Tools): Promise<number> {
   const { builds, pairs } = options
   const { scenario, params } = await ready(options)
   if (scenario.client?.profile === 'fresh') throw new UsageError(`"${scenario.name}" starts with an empty browser profile, and ${2 * pairs} of those ask for more files than dcl.dev gives in an hour`)
@@ -339,18 +339,19 @@ async function compare(options: CompareCommand): Promise<number> {
   // another slot has another cache and guest, and the launches must differ in the build alone
   const shared: ReturnType<typeof shareSlot>[] = []
   try {
-    return await comparePairsIn(async (player) => (shared[player] ??= shareSlot(await takeSlot(slotsDir()))).each, options, scenario, params, [base, change].includes(undefined))
+    const each: Slots = async (player) => (shared[player] ??= shareSlot(await takeSlot(slotsDir()))).each
+    return await comparePairsIn({ openClient, slots: slots ?? each }, options, scenario, params, [base, change].includes(undefined))
   } finally {
     for (const slot of shared) await slot.release()
   }
 }
 
-async function comparePairsIn(slots: Slots, { builds, metric, pairs, ...options }: CompareCommand, scenario: Scenario, params: Record<string, string>, unsure: boolean): Promise<number> {
+async function comparePairsIn(tools: Tools, { builds, metric, pairs, ...options }: CompareCommand, scenario: Scenario, params: Record<string, string>, unsure: boolean): Promise<number> {
   const out = options.out ?? resultsFolder(scenario.name)
   const folders: string[] = []
   const once = async (side: Side, command: 'check' | 'run', name: string): Promise<Launched | undefined> => {
     const folder = path.join(out, name)
-    const launched = await launch({ ...options, command, app: builds[side], slots, fresh: false, gpuObjects: false, keepTrace: false }, scenario, params, folder, () => {}).catch((error: unknown) => ({ error }))
+    const launched = await launch({ ...options, command, app: builds[side], ...tools, fresh: false, gpuObjects: false, keepTrace: false }, scenario, params, folder, () => {}).catch((error: unknown) => ({ error }))
     if (command === 'run' && launched && 'record' in launched) folders.push(folder)
     return launched
   }
@@ -389,14 +390,15 @@ async function report({ runs, out }: { runs: string[]; out?: string }): Promise<
   return 0
 }
 
-async function main(argv: string[]): Promise<number> {
+/** Run a command line; gives the exit code. */
+export async function main(argv: string[], tools: Tools = {}): Promise<number> {
   try {
     const options = parseCommand(argv)
     switch (options.command) {
       case 'doctor':
         return await doctor(options)
       case 'compare':
-        return await compare(options)
+        return await compare(options, tools)
       case 'report':
         return await report(options)
       case 'help':
@@ -407,7 +409,7 @@ async function main(argv: string[]): Promise<number> {
       case 'ask':
         return await ask(options)
       default:
-        return await start(options)
+        return await start(options, tools)
     }
   } catch (error) {
     if (error instanceof UsageError) {
