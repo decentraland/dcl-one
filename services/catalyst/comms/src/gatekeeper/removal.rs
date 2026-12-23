@@ -25,6 +25,8 @@ const IDENTITIES: usize = 64;
 const QUANTUM: Duration = Duration::from_secs(20);
 /// How long one claim starts reading rooms, well inside [`QUANTUM`].
 const DISCOVERY: Duration = Duration::from_secs(2);
+/// The same for a cause that names its rooms: longer than a read LiveKit fails after about 3 s.
+const NAMED_DISCOVERY: Duration = Duration::from_secs(4);
 const CLAIM_SECONDS: i64 = 60;
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -418,15 +420,15 @@ async fn save_discovery(pool: &PgPool, row: &Intent) -> Result<bool> {
     Ok(saved == 1)
 }
 
-/// Reads rooms until all are read or [`DISCOVERY`] has passed, going on past one it cannot
+/// Reads rooms until all are read or `limit` has passed, going on past one it cannot
 /// read. A platform ban or block names no rooms, so its `scope` keeps the unread ones; any
 /// other cause has few and starts again from its first unread room.
-async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
+async fn discover(state: &CommsState, row: &Intent, limit: Duration) -> Result<()> {
     let actor = Address::parse(&row.wallet).map_err(|_| anyhow!("invalid removal wallet"))?;
     if !authorized(state, row, &actor).await? {
         return finish(&state.pool, row).await.map_err(Into::into);
     }
-    let everywhere = matches!(row.cause_kind.as_str(), "platform" | "block");
+    let everywhere = names_no_rooms(row);
     let named: Vec<String> = serde_json::from_value(row.scope.clone())?;
     let (mut rooms, mut unread) = if everywhere {
         let listed = state.room_service().list_rooms().await.map_err(sfu)?;
@@ -455,7 +457,7 @@ async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
     let started = tokio::time::Instant::now();
     for room in rooms {
         let held = failure.is_some() && !everywhere;
-        if started.elapsed() >= DISCOVERY {
+        if started.elapsed() >= limit {
             // Only unread rooms are left: they wait for the retry delay.
             if held || (failure.is_some() && room <= row.cursor_room) {
                 break;
@@ -466,9 +468,10 @@ async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
         let mut page = row.clone();
         let read = loop {
             match read_room(state, &page, &room).await {
-                // Moving the cursor back to an earlier room would read the later ones again.
+                // The cursor can't move here: back to an earlier room it would read the later
+                // ones again, and past a held one it would skip it.
                 Ok(Roster::More { sid, identity })
-                    if room < row.cursor_room && started.elapsed() < DISCOVERY =>
+                    if (held || room < row.cursor_room) && started.elapsed() < limit =>
                 {
                     page.cursor_room.clone_from(&room);
                     page.cursor_sid = sid;
@@ -507,6 +510,10 @@ async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
         Some(error) => Err(error),
         None => finish(&state.pool, &row).await.map_err(Into::into),
     }
+}
+
+fn names_no_rooms(row: &Intent) -> bool {
+    matches!(row.cause_kind.as_str(), "platform" | "block")
 }
 
 enum Roster {
@@ -653,7 +660,12 @@ async fn run_one(state: &CommsState, row: &Intent) -> Result<()> {
         return Ok(());
     }
     if row.target_key.is_empty() {
-        discover(state, row).await
+        let limit = if names_no_rooms(row) {
+            DISCOVERY
+        } else {
+            NAMED_DISCOVERY
+        };
+        discover(state, row, limit).await
     } else {
         remove(state, row).await
     }
@@ -944,6 +956,8 @@ mod tests {
         remove_entered: Arc<tokio::sync::Notify>,
         removed: Vec<String>,
         reads: usize,
+        /// A room whose roster fails, and after how long.
+        unreachable: Option<(&'static str, Duration)>,
     }
 
     fn complete_sfu_removal(fixture: &mut Sfu, body: &Value) -> axum::response::Response {
@@ -1013,10 +1027,18 @@ mod tests {
                         });
                         return remote.await.expect("accepted test SFU operation completes");
                     }
-                    let mut fixture = fixture.lock();
-                    fixture.reads += 1;
                     let method = uri.path().rsplit('/').next().unwrap();
                     let room = body["room"].as_str().unwrap_or("");
+                    let unreachable = fixture.lock().unreachable;
+                    if let Some((name, after)) = unreachable
+                        && method == "ListParticipants"
+                        && name == room
+                    {
+                        tokio::time::sleep(after).await;
+                        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    let mut fixture = fixture.lock();
+                    fixture.reads += 1;
                     let response = match method {
                         "CreateRoom" => {
                             assert_eq!(body["emptyTimeout"], 60);
@@ -1252,7 +1274,13 @@ mod tests {
             .rosters
             .insert("a".into(), serde_json::json!({"participants":participants}));
         force_due(&pool, &root_key).await;
-        assert_eq!(step(&state, &root_key).await, 0);
+        let row = claim(&pool, Some(std::slice::from_ref(&root_key)))
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        // Time enough for the room however slow the machine.
+        discover(&state, &row, QUANTUM).await.unwrap();
         let left: (i64, i64) = sqlx::query_as("SELECT count(*) FILTER (WHERE target_key=''),count(*) FILTER (WHERE room_name='a') FROM social.livekit_removal_intents WHERE root_key=$1")
             .bind(&root_key).fetch_one(&pool).await.unwrap();
         assert_eq!(left, (0, 65), "one claim reads the whole room");
@@ -1303,6 +1331,45 @@ mod tests {
         force_due(&pool, &root_key).await;
         assert_eq!(step(&state, &root_key).await, 0);
         assert!(!current_root(&pool, &root_key).await);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_named_room_that_fails_slowly_leaves_time_for_the_whole_next_room() {
+        let Some(pool) = crate::db::scratch::pool(8).await else {
+            return;
+        };
+        let (state, fixture, server) = sfu_fixture(pool.clone()).await;
+        let actor = wallet();
+        let root_key = key(&["connection", "a,b", actor.as_str()]);
+        root(
+            &mut pool.acquire().await.unwrap(),
+            &root_key,
+            "connection",
+            actor.as_str(),
+            None,
+            None,
+            None,
+            &["a".to_string(), "b".to_string()],
+        )
+        .await
+        .unwrap();
+        {
+            // The wallet's identity sorts after a full page of others.
+            let mut participants: Vec<_> = (0..IDENTITIES)
+                .map(|i| serde_json::json!({"identity":format!("0x{i:040x}")}))
+                .collect();
+            participants.push(serde_json::json!({"identity":actor.as_str()}));
+            let mut f = fixture.lock();
+            f.rooms = serde_json::json!({"rooms":[{"name":"a","sid":"A"},{"name":"b","sid":"B"}]});
+            f.rosters
+                .insert("b".into(), serde_json::json!({"participants":participants}));
+            f.unreachable = Some(("a", DISCOVERY + Duration::from_millis(500)));
+        }
+        assert_eq!(step(&state, &root_key).await, 1);
+        assert_eq!(step(&state, &root_key).await, 0);
+        assert_eq!(fixture.lock().removed, [actor.as_str()]);
+        assert!(current_root(&pool, &root_key).await, "room a is still due");
         server.abort();
     }
 
