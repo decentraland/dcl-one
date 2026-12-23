@@ -751,7 +751,8 @@ Normal intervals apply after draining.
 | `fleet-rate-limit-sweep` | Fully replenished buckets. Wait five seconds after deleting rows, 30 seconds after an empty pass. | 1,000 rows |
 
 `POST /translate` probes the primary key of `social.translation_cache` for
-the requested hashes in one statement. A positive `TRANSLATE_CACHE_TTL_DAYS`
+the requested hashes in one statement. A hash covers the source language, the
+format and the text. A positive `TRANSLATE_CACHE_TTL_DAYS`
 requests a refresh on read once the last successful translation is older
 than that age. A cache hit never renews the timestamp.
 Both reads and cleanup compare age using the PostgreSQL statement clock
@@ -966,6 +967,9 @@ Limits that spend here, by scope (the key in parentheses):
 | `social.mls_claims_pair` (claimer:owner) | 10 an hour | the same claim, after the owner's spend; refunded with it |
 | `social.mls_blob_kib` (signer) | 16 MiB an hour, in KiB | a group create, commit or message before it stores its blobs; refunded when no blob was created |
 | `social.dm_sends` (signer) | 60 a minute | each direct message send |
+| `social.translate_requests` (source address) | 120 a minute | each `POST /translate` with a valid body |
+| `social.translate_source_chars` (source address) | 100,000 characters an hour | the texts of a `POST /translate` the cache lacks, before they go to the engine, each as its characters plus 100 (an empty text included); refunded when the node's spend is refused |
+| `social.translate_node_chars` (node) | 5,000,000 characters a day | same, after the address's spend |
 | `social.fed_calls` (signer) | 60 a minute | each signed community federation call |
 | `social.fed_content` (signer) | 30 per 10 minutes | each community post content upload |
 | `shop.trades_source` (client address bucket) | 120 a minute | each signed trade post from a distinct client address, after its signature verifies; an unsigned post is counted only in the process's memory |
