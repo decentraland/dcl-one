@@ -849,7 +849,7 @@ fn embedded_ipv4(v6: &std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     }
 }
 
-/// SSRF guard for scene-controlled URLs (fetch / signedFetch / readFile). Enforces an
+/// SSRF guard for scene-controlled URLs (fetch / signedFetch). Enforces an
 /// http(s)/ws(s) scheme and resolves the host, rejecting if ANY resolved address is
 /// non-public (defeats a literal private IP and static-DNS pointers to internal hosts).
 /// `allow_private` permits the local network for preview and trusted native system scenes,
