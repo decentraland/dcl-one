@@ -571,6 +571,41 @@ async fn an_unconfigured_sender_skips_and_only_a_refused_message_fails() {
     );
 }
 
+/// A receipt the stopped pass did not try spends no attempt.
+#[tokio::test]
+async fn a_refused_key_counts_only_the_receipt_it_was_tried_on() {
+    let Some(db) = OwnDatabase::create("receipt_refused").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let state = receipts_state(&pool, None, Recorder::configured());
+    let app = app(state.clone());
+    for _ in 0..2 {
+        let buyer = scratch_wallet().address;
+        let (_, session) = session_order_fixture(&state, &buyer).await;
+        let paid = session_event(
+            "checkout.session.completed",
+            &session,
+            &unique("pi_receipt"),
+            true,
+            Some("buyer@example.org"),
+        );
+        assert_eq!(deliver(&app, &paid).await.1["detail"], "processed");
+    }
+    let refusing = Recorder::failing(vec![SendFailure::KeyRefused]);
+    let summary = pass(&pool, &sender(refusing), &state).await;
+    assert_eq!(
+        (summary.claimed, summary.retried, summary.key_refused),
+        (2, 1, true)
+    );
+    let attempts: Vec<i32> =
+        sqlx::query_scalar("SELECT attempts FROM credits.purchase_receipts ORDER BY attempts")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(attempts, [0, 1]);
+}
+
 /// A purchase refunded before its receipt went out gets none: the email says
 /// its Credits are ready.
 #[tokio::test]

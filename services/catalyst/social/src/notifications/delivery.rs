@@ -297,6 +297,32 @@ pub async fn record(
     Ok(landed == 1)
 }
 
+/// Gives back the attempt of the rows a stopped pass claimed and did not try, which stay due
+/// when the claim's lease ends.
+async fn uncount(pool: &PgPool, untried: &[Claimed]) -> Result<(), sqlx::Error> {
+    let Some(claim) = untried.first() else {
+        return Ok(());
+    };
+    let (ids, attempts): (Vec<Uuid>, Vec<i32>) = untried
+        .iter()
+        .map(|row| (row.notification_id, row.attempts))
+        .unzip();
+    sqlx::query(
+        r#"
+        UPDATE social.notification_deliveries d SET attempts = d.attempts - 1
+        FROM unnest($1::uuid[], $2::integer[]) AS c(notification_id, attempts)
+        WHERE d.notification_id = c.notification_id AND d.channel = 'email' AND d.state = 'pending'
+          AND d.attempts = c.attempts AND d.next_attempt_at = $3
+        "#,
+    )
+    .bind(ids)
+    .bind(attempts)
+    .bind(claim.lease_until)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PassSummary {
     pub claimed: usize,
@@ -461,7 +487,7 @@ pub async fn run_pass(
         claimed: claimed.len(),
         ..Default::default()
     };
-    for row in &claimed {
+    for (tried, row) in claimed.iter().enumerate() {
         let outcome = match &row.email {
             _ if too_old(row, now_utc(), max_age) => Outcome::Skipped(EXPIRED.to_string()),
             None => Outcome::Skipped("no confirmed email at send time".to_string()),
@@ -501,25 +527,26 @@ pub async fn run_pass(
             outcome => outcome,
         };
         // One bucket per row: an outcome that did not land is `lost`.
-        if !record(pool, row, now_utc(), &outcome).await? {
+        if record(pool, row, now_utc(), &outcome).await? {
+            match &outcome {
+                Outcome::Sent => summary.sent += 1,
+                Outcome::Skipped(reason) => {
+                    summary.skipped += 1;
+                    summary.expired += usize::from(reason == EXPIRED);
+                }
+                Outcome::Failed(_) => summary.failed += 1,
+                Outcome::Retry { .. } => summary.retried += 1,
+                Outcome::Held(_) => summary.held += 1,
+            }
+        } else {
             summary.lost += 1;
             tracing::info!(
                 notification_id = %row.notification_id,
                 "notification email claimed again elsewhere before its outcome; left to that claim"
             );
-            continue;
-        }
-        match &outcome {
-            Outcome::Sent => summary.sent += 1,
-            Outcome::Skipped(reason) => {
-                summary.skipped += 1;
-                summary.expired += usize::from(reason == EXPIRED);
-            }
-            Outcome::Failed(_) => summary.failed += 1,
-            Outcome::Retry { .. } => summary.retried += 1,
-            Outcome::Held(_) => summary.held += 1,
         }
         if summary.key_refused {
+            uncount(pool, &claimed[tried + 1..]).await?;
             break;
         }
     }
@@ -1356,13 +1383,46 @@ mod pg_tests {
         }
         *recorder.fail_with.lock() = None;
         for id in &ids {
-            assert_eq!(delivery_state(&pool, *id).await.unwrap().0, "pending");
+            let (state, attempts, _) = delivery_state(&pool, *id).await.unwrap();
+            assert_eq!((state.as_str(), attempts), ("pending", 0));
             make_due(&pool, *id).await;
         }
         let summary = run_pass(&pool, &recorder, true, Some(DEFAULT_MAX_AGE))
             .await
             .unwrap();
         assert_eq!((summary.sent, summary.key_refused), (3, false));
+    }
+
+    /// Refuses its key and loses the claim of the row it was given.
+    struct LosesTheClaim(PgPool, std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl EmailChannel for LosesTheClaim {
+        async fn send(&self, _: &str, claimed: &Claimed) -> Result<(), SendFailure> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            sqlx::query("UPDATE social.notification_deliveries SET attempts = attempts + 1 WHERE notification_id = $1")
+                .bind(claimed.notification_id)
+                .execute(&self.0)
+                .await
+                .unwrap();
+            Err(SendFailure::KeyRefused)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_stops_the_pass_whose_claim_was_lost_meanwhile() {
+        let Some(pool) = private_pool("dlv-refused-lost").await else {
+            return;
+        };
+        for _ in 0..2 {
+            pending_for(&pool, &fresh_address()).await;
+        }
+        let channel = LosesTheClaim(pool.clone(), Default::default());
+        let summary = run_pass(&pool, &channel, true, Some(DEFAULT_MAX_AGE))
+            .await
+            .unwrap();
+        assert_eq!((summary.lost, summary.key_refused), (1, true));
+        assert_eq!(channel.1.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -373,6 +373,8 @@ pub struct Claimed {
     pub id: i64,
     pub request_id: i64,
     pub attempts: i32,
+    /// With `attempts`, names this claim on the row.
+    pub lease_until: NaiveDateTime,
     pub contract_address: String,
     pub item_id: String,
     pub item_name: Option<String>,
@@ -391,6 +393,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
         i64,
         i64,
         i32,
+        NaiveDateTime,
         String,
         String,
         Option<String>,
@@ -407,7 +410,7 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
          SET attempts = o.attempts + 1, next_attempt_at = $3, updated_at = $1 \
          FROM due JOIN shop.item_notify_requests r ON r.id = due.request_id \
          WHERE o.id = due.id \
-         RETURNING o.id, o.request_id, o.attempts, o.contract_address, o.item_id, o.item_name, r.email, r.status",
+         RETURNING o.id, o.request_id, o.attempts, o.next_attempt_at, o.contract_address, o.item_id, o.item_name, r.email, r.status",
     )
     .bind(now)
     .bind(limit)
@@ -417,11 +420,22 @@ pub async fn claim(pool: &PgPool, now: NaiveDateTime, limit: i64) -> sqlx::Resul
     Ok(rows
         .into_iter()
         .map(
-            |(id, request_id, attempts, contract_address, item_id, item_name, email, status)| {
+            |(
+                id,
+                request_id,
+                attempts,
+                lease_until,
+                contract_address,
+                item_id,
+                item_name,
+                email,
+                status,
+            )| {
                 Claimed {
                     id,
                     request_id,
                     attempts,
+                    lease_until,
                     contract_address,
                     item_id,
                     item_name,
@@ -481,9 +495,11 @@ pub fn outcome_after(attempts: i32, result: Result<Option<String>, SendFailure>)
     }
 }
 
+const OFF_SALE: &str = "the item is no longer on sale";
+
 /// Why this claim's row is not to be sent now: `Some(None)` when nothing speaks
-/// against it, `None` when the claim (`attempts`) no longer holds the pending
-/// row, which was claimed again after this claim's lease ended, or ended.
+/// against it, `None` when the claim no longer holds the pending row, which was
+/// claimed again after this claim's lease ended, or ended.
 /// "On sale" is the watcher's own verdict, so a row dropped for it is enqueued
 /// again by the watcher's next transition. It names the claim, not the time
 /// left on it: a claim whose lease ran out and that nobody took yet still
@@ -494,24 +510,48 @@ pub(super) async fn claim_at_dispatch(
 ) -> sqlx::Result<Option<Option<String>>> {
     sqlx::query_scalar(
         "SELECT CASE WHEN r.status <> 'pending' THEN 'the request is no longer pending' \
-                     WHEN NOT w.on_sale THEN 'the item is no longer on sale' END \
+                     WHEN NOT w.on_sale THEN $4 END \
          FROM shop.item_notify_outbox o \
          JOIN shop.item_notify_requests r ON r.id = o.request_id \
          LEFT JOIN shop.item_availability_watch w \
              ON w.contract_address = o.contract_address AND w.item_id = o.item_id \
-         WHERE o.id = $1 AND o.status = 'pending' AND o.attempts = $2",
+         WHERE o.id = $1 AND o.status = 'pending' AND o.attempts = $2 AND o.next_attempt_at = $3",
     )
     .bind(claimed.id)
     .bind(claimed.attempts)
+    .bind(claimed.lease_until)
+    .bind(OFF_SALE)
     .fetch_optional(pool)
     .await
 }
 
-/// Records an outcome on the row while this claim (`attempts`) still holds
-/// it: a row another pass claimed after this lease ended is left to that
-/// claim. A sent row flips its request to `notified` in the same statement,
-/// guarded on `status = 'pending'`: a concurrent or duplicate delivery can
-/// never re-notify a row. True when this claim's outcome landed.
+/// Gives back the attempt of the rows a stopped pass claimed and did not try, which stay due
+/// when the claim's lease ends.
+async fn uncount(pool: &PgPool, untried: &[Claimed]) -> sqlx::Result<()> {
+    let Some(claim) = untried.first() else {
+        return Ok(());
+    };
+    let (ids, attempts): (Vec<i64>, Vec<i32>) =
+        untried.iter().map(|row| (row.id, row.attempts)).unzip();
+    sqlx::query(
+        "UPDATE shop.item_notify_outbox o SET attempts = o.attempts - 1 \
+         FROM unnest($1::bigint[], $2::integer[]) AS c(id, attempts) \
+         WHERE o.id = c.id AND o.status = 'pending' AND o.attempts = c.attempts \
+           AND o.next_attempt_at = $3",
+    )
+    .bind(ids)
+    .bind(attempts)
+    .bind(claim.lease_until)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Records an outcome on the row while this claim still holds it: a row another
+/// pass claimed after this lease ended is left to that claim, and one whose item
+/// is back on sale is not skipped for it. A sent row flips its request to
+/// `notified` in the same statement, guarded on `status = 'pending'`: a
+/// concurrent or duplicate delivery can never re-notify a row. True when this claim's outcome landed.
 pub async fn record(
     pool: &PgPool,
     claimed: &Claimed,
@@ -525,7 +565,7 @@ pub async fn record(
             sqlx::query(
                 "WITH o AS ( \
                      UPDATE shop.item_notify_outbox SET status = 'sent', sent_at = $2, provider_message_id = $3, last_error = NULL, updated_at = $2 \
-                     WHERE id = $1 AND status = 'pending' AND attempts = $4 RETURNING id, request_id \
+                     WHERE id = $1 AND status = 'pending' AND attempts = $4 AND next_attempt_at = $5 RETURNING id, request_id \
                  ), notified AS ( \
                      UPDATE shop.item_notify_requests r SET status = 'notified', notified_at = $2, updated_at = $2 \
                      FROM o WHERE r.id = o.request_id AND r.status = 'pending' \
@@ -536,9 +576,34 @@ pub async fn record(
             .bind(now)
             .bind(message_id)
             .bind(claimed.attempts)
+            .bind(claimed.lease_until)
             .fetch_optional(pool)
             .await?
             .is_some()
+        }
+        // Locks the watch row as the watcher does before it enqueues: the item's return is
+        // either seen here or finds the row ended and enqueues another.
+        Outcome::Skipped(reason) if reason == OFF_SALE => {
+            sqlx::query(
+                "WITH watch AS ( \
+                     SELECT on_sale FROM shop.item_availability_watch \
+                     WHERE contract_address = $5 AND item_id = $6 FOR UPDATE \
+                 ) \
+                 UPDATE shop.item_notify_outbox SET status = 'skipped', last_error = $2, updated_at = $3 \
+                 WHERE id = $1 AND status = 'pending' AND attempts = $4 AND next_attempt_at = $7 \
+                   AND EXISTS (SELECT FROM watch WHERE NOT on_sale)",
+            )
+            .bind(claimed.id)
+            .bind(reason)
+            .bind(now)
+            .bind(claimed.attempts)
+            .bind(&claimed.contract_address)
+            .bind(&claimed.item_id)
+            .bind(claimed.lease_until)
+            .execute(pool)
+            .await?
+            .rows_affected()
+                == 1
         }
         Outcome::Skipped(reason) | Outcome::Failed(reason) => {
             let state = if matches!(outcome, Outcome::Skipped(_)) {
@@ -546,12 +611,13 @@ pub async fn record(
             } else {
                 "failed"
             };
-            sqlx::query("UPDATE shop.item_notify_outbox SET status = $2, last_error = $3, updated_at = $4 WHERE id = $1 AND status = 'pending' AND attempts = $5")
+            sqlx::query("UPDATE shop.item_notify_outbox SET status = $2, last_error = $3, updated_at = $4 WHERE id = $1 AND status = 'pending' AND attempts = $5 AND next_attempt_at = $6")
                 .bind(claimed.id)
                 .bind(state)
                 .bind(reason)
                 .bind(now)
                 .bind(claimed.attempts)
+                .bind(claimed.lease_until)
                 .execute(pool)
                 .await?
                 .rows_affected()
@@ -559,12 +625,13 @@ pub async fn record(
         }
         Outcome::Retry { after, error, .. } => {
             let next = now + chrono::Duration::from_std(*after).expect("backoff fits");
-            sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = $2, last_error = $3, updated_at = $4 WHERE id = $1 AND status = 'pending' AND attempts = $5")
+            sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = $2, last_error = $3, updated_at = $4 WHERE id = $1 AND status = 'pending' AND attempts = $5 AND next_attempt_at = $6")
                 .bind(claimed.id)
                 .bind(next)
                 .bind(error)
                 .bind(now)
                 .bind(claimed.attempts)
+                .bind(claimed.lease_until)
                 .execute(pool)
                 .await?
                 .rows_affected()
@@ -581,7 +648,8 @@ pub struct PassSummary {
     pub skipped: usize,
     pub failed: usize,
     pub retried: usize,
-    /// Rows claimed again elsewhere before their send or their outcome.
+    /// Rows left `pending`: claimed again elsewhere before their send or their
+    /// outcome, or whose item came back on sale before its skip.
     pub lost: usize,
     /// The provider refused the key: the pass stopped there, and its other rows
     /// are due again when their lease ends.
@@ -634,7 +702,7 @@ pub(super) async fn run_eligible_pass(
         claimed: claimed.len(),
         ..Default::default()
     };
-    for row in &claimed {
+    for (tried, row) in claimed.iter().enumerate() {
         let outcome = if !row.request_pending {
             Outcome::Skipped("the request is no longer pending".to_string())
         } else if matches!(policy, DeliveryPolicy::Skip) {
@@ -668,27 +736,35 @@ pub(super) async fn run_eligible_pass(
             }
         };
         // One bucket per row: an outcome that did not land is `lost`.
-        if !record(pool, row, now_utc(), &outcome).await? {
+        let landed = record(pool, row, now_utc(), &outcome).await?;
+        if matches!(
+            outcome,
+            Outcome::Retry {
+                key_refused: true,
+                ..
+            }
+        ) {
+            summary.key_refused = true;
+            uncount(pool, &claimed[tried + 1..]).await?;
+        }
+        if landed {
+            match &outcome {
+                Outcome::Sent(_) => summary.sent += 1,
+                Outcome::Skipped(_) => summary.skipped += 1,
+                Outcome::Failed(_) => summary.failed += 1,
+                Outcome::Retry { .. } => summary.retried += 1,
+            }
+        } else {
             summary.lost += 1;
             tracing::info!(
                 outbox_id = row.id,
-                "availability alert claimed again elsewhere before its outcome; left to that claim"
+                "availability alert claimed again elsewhere or its item back on sale before its outcome; left pending"
             );
-            continue;
-        }
-        match &outcome {
-            Outcome::Sent(_) => summary.sent += 1,
-            Outcome::Skipped(_) => summary.skipped += 1,
-            Outcome::Failed(_) => summary.failed += 1,
-            Outcome::Retry { key_refused, .. } => {
-                summary.retried += 1;
-                summary.key_refused = *key_refused;
-            }
         }
         if summary.key_refused {
             break;
         }
-        if let Outcome::Failed(e) = &outcome {
+        if landed && let Outcome::Failed(e) = &outcome {
             // The recipient is PII: the row id and the item identify the failure.
             tracing::warn!(outbox_id = row.id, contract = %row.contract_address, item_id = %row.item_id, error = %e, "availability alert failed");
         }

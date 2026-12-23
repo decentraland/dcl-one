@@ -5563,9 +5563,8 @@ with a 300 s lease: the claim counts the attempt and moves `next_attempt_at`.
 The sends of a batch run outside any transaction and can outlast the lease, so
 a row can be claimed again while its first claim is still working.
 
-- A claim is named by what its statement wrote: `attempts` for the Shop outbox,
-  which never gives an attempt back, and (`attempts`, `next_attempt_at`) for
-  Social's, where a held row does.
+- A claim is named by what its statement wrote: (`attempts`, `next_attempt_at`).
+  A row can give its attempt back, so `attempts` alone would name two claims.
 - The claim is read again by primary key just before each send; a row another
   pass claimed, or that ended, is not sent. The read names the claim, not the
   time left on it: a claim whose lease ran out and that nobody took yet still
@@ -5583,11 +5582,13 @@ a row can be claimed again while its first claim is still working.
   `events_starts_soon` and `events_started`; an availability alert ends `skipped`
   when `shop.item_availability_watch.on_sale` is false at its send, which leaves
   its request pending for the watcher's next transition; a receipt has no end.
+  That skip locks the watch row, as the watcher does before it enqueues, so an
+  item that comes back meanwhile keeps its alert `pending`.
 - A refused key (401, 403) refuses every message alike: the pass stops at the
   first one and the job reports an error, so an outage of the key costs one
   provider call a pass. The refused row is due again as after a transient failure
   (Social's in 5 minutes, its attempt uncounted), the other claimed rows when
-  their lease ends. Any other 4xx ends the row `failed`.
+  their lease ends, their attempt uncounted. Any other 4xx ends the row `failed`.
 
 Shop availability watching continues on fleet workers independently of mail credentials
 and the HTTP write gate. By default, only replicas with a configured HTML mailer
