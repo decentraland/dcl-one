@@ -14,17 +14,32 @@ export interface WebLaunchOptions {
   readyTimeoutMs?: number
   /** How long one command may take. */
   commandTimeoutMs?: number
+  /** A folder for Chrome's profile that stays when the client closes; a temporary one by default. */
+  profile?: string
+  /** Called with everything the page says, as it says it. */
+  onMessage?: (message: PageMessage) => void
+  /** Runs once the page takes its own commands, before the engine starts. */
+  onStartScreen?: (page: Console) => Promise<void>
   /** Gives the wait for the app up when aborted: the browser is closed and the launch fails with
    *  `BOOT_ABANDONED`. */
   signal?: AbortSignal
 }
 
+/** Something the page said: a `console.*` call, an exception, the browser's own log entry, or a
+ *  `crash`. */
+export interface PageMessage {
+  at: number
+  target: string
+  kind: string
+  text: string
+}
+
 /** What the suite uses of `local-harness/web-driver/driver.mjs`. */
 interface WebDriver {
-  ready(options?: { timeout?: number }): Promise<void>
-  console(line: string, options?: { timeout?: number }): Promise<string>
+  ready(options?: { timeout?: number; startScreen?: boolean }): Promise<void>
+  console(line: string, options?: { timeout?: number; startScreen?: boolean }): Promise<string>
   frameTargets(): unknown[]
-  consoleMessages(): { at: number; target: string; kind: string; text: string }[]
+  consoleMessages(): PageMessage[]
   screenshot(): Promise<Buffer>
   resizeView(size: [number, number] | null, options?: { timeout?: number }): Promise<void>
   close(): Promise<void> | void
@@ -46,7 +61,7 @@ export class BootError extends Error {
 }
 
 /** A console message as one line. */
-export function consoleLine(message: { at: number; target: string; kind: string; text: string }): string {
+export function consoleLine(message: PageMessage): string {
   return `${new Date(message.at).toISOString().slice(11, 19)} ${message.target} ${message.kind}: ${message.text}`
 }
 
@@ -55,7 +70,7 @@ interface WebDriverModule {
   readonly APP_GONE: string
   /** Whether a command failed with this message because the client is gone. */
   isClientGone(message: string): boolean
-  launch(options: { url: string; chrome?: string; headless?: boolean; args?: string[]; windowSize?: [number, number]; profile?: string }): Promise<WebDriver>
+  launch(options: { url: string; chrome?: string; headless?: boolean; args?: string[]; windowSize?: [number, number]; profile?: string; onMessage?: (message: PageMessage) => void }): Promise<WebDriver>
   findChrome(env?: NodeJS.ProcessEnv): string | undefined
 }
 
@@ -84,17 +99,27 @@ export class DocumentGoneError extends ConsoleError {
   }
 }
 
+/** The page takes its own commands before it loads the engine, so soon. */
+const START_SCREEN_TIMEOUT_MS = 60_000
+
 /** What a boot fails with once its `signal` asked for it to be given up. */
 export const BOOT_ABANDONED = 'the boot was abandoned'
 
 export class WebConsole implements Console {
   readonly kind = 'web' as const
   readonly #driver: WebDriver
+  readonly #startScreen: boolean
   readonly commandTimeoutMs: number
 
-  private constructor(driver: WebDriver, commandTimeoutMs: number) {
+  private constructor(driver: WebDriver, commandTimeoutMs: number, startScreen = false) {
     this.#driver = driver
+    this.#startScreen = startScreen
     this.commandTimeoutMs = commandTimeoutMs
+  }
+
+  /** The browser's name and version. */
+  get product(): string {
+    return this.#driver.product ?? ''
   }
 
   /** Start Chrome on `url` and wait until the app frame answers console commands. */
@@ -107,7 +132,9 @@ export class WebConsole implements Console {
         chrome: options.chrome,
         headless: options.headless ?? false,
         args: options.args ?? [],
-        windowSize: options.windowSize ?? [1600, 900]
+        windowSize: options.windowSize ?? [1600, 900],
+        profile: options.profile,
+        onMessage: options.onMessage
       })
     } catch (error) {
       // the driver closed the browser with the error; what the page said travels on the error
@@ -120,7 +147,12 @@ export class WebConsole implements Console {
     signal?.addEventListener('abort', abandon, { once: true })
     try {
       if (signal?.aborted) throw new Error(BOOT_ABANDONED)
-      await driver.ready({ timeout: options.readyTimeoutMs ?? 300_000 })
+      const timeout = options.readyTimeoutMs ?? 300_000
+      if (options.onStartScreen) {
+        await driver.ready({ timeout: Math.min(timeout, START_SCREEN_TIMEOUT_MS), startScreen: true })
+        await options.onStartScreen(new WebConsole(driver, 30_000, true))
+      }
+      await driver.ready({ timeout })
     } catch (error) {
       if (signal?.aborted) {
         await driver.close()
@@ -139,7 +171,7 @@ export class WebConsole implements Console {
   async run(line: string): Promise<string> {
     const normalized = normalizeLine(line)
     try {
-      return await this.#driver.console(normalized, { timeout: this.commandTimeoutMs })
+      return await this.#driver.console(normalized, { timeout: this.commandTimeoutMs, startScreen: this.#startScreen })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const { APP_GONE, isClientGone } = await webDriverModule()

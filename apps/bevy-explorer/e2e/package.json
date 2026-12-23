@@ -17,6 +17,7 @@
     "gpu-probe": "node scripts/gpu-probe.ts",
     "avatar-sweep": "node scripts/avatar-sweep.ts",
     "loading-time": "node scripts/loading-time.ts",
+    "perf": "node profile/cli.ts",
     "check:environment": "node scripts/check-environment.ts"
   },
   "dependencies": {

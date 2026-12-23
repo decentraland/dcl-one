@@ -1,0 +1,349 @@
+// The scenario runner on a fake engine: what each step records, and every way a run can end.
+import assert from 'node:assert/strict'
+import { beforeEach, describe, it } from 'node:test'
+import { ClientGoneError, FakeConsole } from '../driver/console.ts'
+import { Explorer } from '../driver/explorer.ts'
+import { inRealm, PageMessages, RefusedError, runParams, runScenario, type Phase, type RunResult, type ScenarioClient } from '../driver/run-scenario.ts'
+import { defineScenario, type Scenario } from '../driver/scenario.ts'
+
+const HOME = { url: 'https://dcl.dev', name: 'dcl-one-poc' }
+const PLAZA = { name: 'plaza', position: [0, -1] as const, title: /genesis plaza/i }
+
+/** An engine that travels at once, with a scene wherever the player lands. */
+class FakeEngine {
+  realmName = HOME.name
+  position = [8, 0, 1600]
+  arrivals = 0
+  inWorld = false
+  gone = false
+  rooms = ['scene', 'realm']
+  readonly messages = new PageMessages()
+  readonly console: FakeConsole
+  readonly client: ScenarioClient
+
+  constructor() {
+    const arrive = (): string => {
+      this.arrivals += 1
+      this.inWorld = true
+      return '{}'
+    }
+    const jumpIn = JSON.stringify({ found: true, name: 'Jump In', role: 'button', actionable: true, input: 'trusted' })
+    this.console = new FakeConsole({
+      world_state: () => {
+        if (this.gone) throw new ClientGoneError('/world_state', 'the page crashed')
+        return JSON.stringify({ inWorld: this.inWorld, arrivals: this.arrivals, realm: HOME.url, realmName: this.realmName, position: this.position })
+      },
+      hud_wait: jumpIn,
+      hud_click: () => (arrive(), jumpIn),
+      changerealm: (line) => {
+        const [, world] = /\/world\/(.+)$/.exec(line) ?? []
+        this.realmName = world ?? HOME.name
+        this.position = [8, 0, 8]
+        return arrive()
+      },
+      teleport: (line) => {
+        const [, x, y] = line.split(' ').map(Number)
+        this.position = [x! * 16 + 8, 0, y! * 16 + 8]
+        arrive()
+        return JSON.stringify({ arrived: true })
+      },
+      scene_loading_state: () => JSON.stringify({ outOfWorld: false, isReady: true, state: 'running', sceneHash: 'bafyscene', firstRing: { arrival: this.arrivals, sinceReadyMs: 0 } }),
+      live_scenes: 'Genesis Plaza [bafyscene]',
+      connectivity_state: () => JSON.stringify({ connectionLost: false, rooms: this.rooms.map((scope) => ({ scope, state: 'connected' })) }),
+      pulse_state: JSON.stringify({ state: 'connected', authenticated: true })
+    })
+    this.client = {
+      explorer: new Explorer(this.console),
+      home: HOME,
+      worldUrl: (name) => `https://dcl.dev/worlds-content-server/world/${name}`,
+      messages: this.messages,
+      close: () => this.console.close()
+    }
+  }
+
+  say(text: string, kind = 'error'): void {
+    this.messages.push({ at: Date.now(), target: 'iframe', kind, text })
+  }
+}
+
+const names = (phases: Phase[]): string[] => phases.map((phase) => phase.name)
+const why = (result: RunResult): string => (result.error instanceof Error ? result.error.message : String(result.error))
+
+describe('when a scenario runs', () => {
+  let engine: FakeEngine
+  let result: RunResult
+
+  beforeEach(() => {
+    engine = new FakeEngine()
+  })
+
+  describe('and it goes to a place, does something there and goes to a world and back', () => {
+    beforeEach(async () => {
+      const scenario = defineScenario({
+        name: 'tour',
+        async run({ enter, travel, phase }) {
+          await enter(PLAZA)
+          await phase('stand', { holdSeconds: 60 }, async () => {})
+          await travel({ name: 'flagtag', realm: 'FlagTag.dcl.eth' })
+          await travel(PLAZA)
+        }
+      })
+      result = await runScenario(scenario, engine.client, { hold: 'skip' })
+    })
+
+    it('should pass and record a phase for each step, in order', () => {
+      assert.equal(result.error, undefined)
+      assert.deepEqual(names(result.phases), ['enter plaza', 'stand', 'to flagtag', 'to plaza'])
+    })
+
+    it('should date the arrival and the readiness inside each trip', () => {
+      assert.deepEqual(Object.keys(result.phases[0]!.marks), ['in world', 'arrived', 'ready'])
+      assert.deepEqual(Object.keys(result.phases[2]!.marks), ['arrived', 'ready'])
+    })
+
+    it('should change realm for the world and again to come back', () => {
+      assert.deepEqual(engine.console.sent('changerealm'), ['/changerealm https://dcl.dev/worlds-content-server/world/FlagTag.dcl.eth', '/changerealm https://dcl.dev'])
+    })
+
+    it('should close the client', () => {
+      assert.equal(engine.console.closed, true)
+    })
+  })
+
+  describe('and it holds a phase', () => {
+    beforeEach(async () => {
+      const scenario = defineScenario({ name: 'hold', run: async ({ phase }) => void (await phase('stand', { holdSeconds: 0.1 })) })
+      result = await runScenario(scenario, engine.client)
+    })
+
+    it('should count the hold in the phase', () => {
+      assert.ok(result.phases[0]!.durationMs >= 95, `${result.phases[0]!.durationMs} ms`)
+    })
+  })
+
+  describe('and it samples a value and collects what the page says', () => {
+    let seen: readonly string[]
+
+    beforeEach(async () => {
+      engine.say('before the run: loaded 1', 'log')
+      const scenario = defineScenario({
+        name: 'watch',
+        async run({ lines, phase, sample }) {
+          seen = lines(/loaded \d/g)
+          let reads = 0
+          sample('count', 5, async () => ++reads)
+          await phase('wait', { holdSeconds: 0.05 })
+          engine.say('loaded 2', 'log')
+          engine.say('something else', 'log')
+          engine.say('loaded 3', 'log')
+        }
+      })
+      result = await runScenario(scenario, engine.client)
+    })
+
+    it('should keep the samples in a file, each with its time', () => {
+      const rows = String(result.files['count.jsonl']).trim().split('\n').map((row) => JSON.parse(row) as { atMs: number; value: number })
+      assert.ok(rows.length > 1)
+      assert.deepEqual(rows.map((row) => row.value), rows.map((_, index) => index + 1))
+    })
+
+    it('should give every matching line, the ones said before it asked too', () => {
+      assert.deepEqual(seen, ['before the run: loaded 1', 'loaded 2', 'loaded 3'])
+    })
+  })
+
+  describe('and the place shows another scene', () => {
+    beforeEach(async () => {
+      const scenario = defineScenario({ name: 'lost', run: async ({ enter }) => void (await enter({ ...PLAZA, title: /the moon/ })) })
+      result = await runScenario(scenario, engine.client)
+    })
+
+    it('should fail in that phase, naming both scenes', () => {
+      assert.match(why(result), /the scene at plaza is "Genesis Plaza", not \/the moon\//)
+      assert.equal(result.phases[0]!.error, why(result))
+    })
+  })
+
+  describe('and it needs connections that never come', () => {
+    let ended: boolean
+
+    beforeEach(async () => {
+      engine.rooms = ['realm']
+      ended = false
+      const scenario = defineScenario({ name: 'offline', client: { connections: 'required' }, timeoutMs: 1_500, run: async ({ enter }) => void (await enter(PLAZA), (ended = true)) })
+      result = await runScenario(scenario, engine.client)
+    })
+
+    it('should not go on from the arrival', () => {
+      assert.equal(ended, false)
+      assert.match(why(result), /timed out after 1500 ms waiting for "offline" to finish/)
+    })
+  })
+
+  describe('and it throws after a change it can undo', () => {
+    let undone: string[]
+
+    beforeEach(async () => {
+      undone = []
+      const scenario = defineScenario({
+        name: 'throws',
+        async run({ phase, restore }) {
+          restore(async () => void undone.push('first'))
+          restore(async () => void undone.push('second'))
+          await phase('step', {}, async () => {
+            throw new Error('the mall is closed')
+          })
+        }
+      })
+      result = await runScenario(scenario, engine.client)
+    })
+
+    it('should fail with its error', () => {
+      assert.equal(why(result), 'the mall is closed')
+    })
+
+    it('should undo the changes, the last one first', () => {
+      assert.deepEqual(undone, ['second', 'first'])
+    })
+  })
+
+  describe('and it does nothing', () => {
+    beforeEach(async () => {
+      result = await runScenario(defineScenario({ name: 'empty', run: async () => {} }), engine.client)
+    })
+
+    it('should fail', () => {
+      assert.match(why(result), /the scenario ran nothing/)
+    })
+  })
+
+  describe('and a phase never ends', () => {
+    let endless: Scenario
+
+    beforeEach(() => {
+      endless = { name: 'endless', timeoutMs: 60_000, run: async ({ phase }) => void (await phase('wait', {}, () => new Promise(() => {}))) }
+    })
+
+    it('should fail at its time limit, in that phase', async () => {
+      result = await runScenario({ ...endless, timeoutMs: 50 }, engine.client)
+      assert.match(why(result), /timed out after 50 ms/)
+      assert.match(result.phases[0]!.error!, /timed out/)
+    })
+
+    it('should fail at once when the page crashes', async () => {
+      const running = runScenario(endless, engine.client)
+      engine.gone = true
+      engine.say('the target crashed', 'crash')
+      result = await running
+      assert.ok(result.error instanceof ClientGoneError)
+    })
+
+    it('should fail at once when the content server refuses a file', async () => {
+      const running = runScenario(endless, engine.client)
+      engine.say('Encountered an I/O error while loading asset: [73] failed to retrieve `https://dcl.dev/content/contents/bafyfile`: server responded with status 429 Too Many Requests')
+      result = await running
+      assert.ok(result.error instanceof RefusedError)
+      assert.equal(result.error.url, 'https://dcl.dev/content/contents/bafyfile')
+    })
+
+    it("should go on when a scene's own request is refused", async () => {
+      const running = runScenario({ ...endless, timeoutMs: 50 }, engine.client)
+      engine.say('failed to retrieve `https://scores.example/top`: server responded with status 429 Too Many Requests')
+      result = await running
+      assert.match(why(result), /timed out after 50 ms/)
+    })
+
+    it('should fail at once when the engine panics, in a worker too', async () => {
+      const running = runScenario(endless, engine.client)
+      engine.say('worker: panicked at src/loader.rs:1:1: no memory')
+      result = await running
+      assert.match(why(result), /the engine panicked: worker: panicked at src\/loader.rs/)
+    })
+  })
+
+  describe('and it goes on after its time limit', () => {
+    beforeEach(async () => {
+      const scenario = defineScenario({
+        name: 'stubborn',
+        timeoutMs: 20,
+        async run({ phase }) {
+          await phase('wait', {}, () => new Promise((resolve) => setTimeout(resolve, 60)))
+          await phase('more', {})
+        }
+      })
+      result = await runScenario(scenario, engine.client)
+    })
+
+    it('should record nothing more', () => {
+      assert.deepEqual(names(result.phases), ['wait'])
+      assert.match(why(result), /^timed out after 20 ms/)
+    })
+  })
+
+  describe('and only a frame of another site crashes', () => {
+    beforeEach(async () => {
+      const scenario = defineScenario({ name: 'video', run: async ({ phase }) => void (await phase('watch', {}, async () => engine.say('the target crashed', 'crash'))) })
+      result = await runScenario(scenario, engine.client)
+    })
+
+    it('should go on', () => {
+      assert.equal(result.error, undefined)
+    })
+  })
+
+  describe('and it accepts panics', () => {
+    beforeEach(async () => {
+      const scenario = defineScenario({ name: 'survives', client: { panics: 'record' }, run: async ({ phase }) => void (await phase('break it', {}, async () => engine.say('panicked at src/x.rs:1:1'))) })
+      result = await runScenario(scenario, engine.client)
+    })
+
+    it('should pass', () => {
+      assert.equal(result.error, undefined)
+    })
+  })
+
+  describe('and the client lacks a command it needs', () => {
+    beforeEach(async () => {
+      const scenario = defineScenario({ name: 'needs', needs: ['/teleport', '/fly'], run: async ({ phase }) => void (await phase('go', {})) })
+      result = await runScenario(scenario, engine.client)
+    })
+
+    it('should fail before its first step, naming the command', () => {
+      assert.equal(why(result), 'this client has no /fly')
+      assert.deepEqual(result.phases, [])
+    })
+  })
+})
+
+describe('when the command line gives parameters', () => {
+  let scenario: Scenario
+
+  beforeEach(() => {
+    scenario = { name: 'walk', params: { world: 'flagtag.dcl.eth', laps: '2' }, run: async () => {} }
+  })
+
+  it('should change the ones given and keep the other defaults', () => {
+    assert.deepEqual(runParams(scenario, { laps: '5' }), { world: 'flagtag.dcl.eth', laps: '5' })
+  })
+
+  it('should refuse one the scenario does not have, naming those it has', () => {
+    assert.throws(() => runParams(scenario, { lap: '5' }), /"walk" has no parameter lap; it takes world, laps/)
+  })
+})
+
+describe('when a place is compared with where the player is', () => {
+  const at = (realmName: string | null, realm = HOME.url) => ({ realm, realmName })
+
+  it('should tell a world from the realm whose URL the client keeps while in it', () => {
+    assert.equal(inRealm(at('flagtag.dcl.eth'), {}, { home: HOME }), false)
+    assert.equal(inRealm(at('flagtag.dcl.eth'), { realm: 'flagtag.dcl.eth' }, { home: HOME }), true)
+  })
+
+  it('should match a world whatever its case and with or without its suffix', () => {
+    assert.equal(inRealm(at('FlagTag'), { realm: 'flagtag.dcl.eth' }, { home: HOME }), true)
+  })
+
+  it("should match the target's realm despite a trailing slash", () => {
+    assert.equal(inRealm(at(HOME.name, `${HOME.url}/`), {}, { home: HOME }), true)
+  })
+})
