@@ -5,6 +5,7 @@ import { portalRoot } from '../../portalRoot'
 import { CloseIcon } from '../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { track } from '@/data/lib/creators/analytics'
+import { cx } from '@/data/lib/creators/cx'
 import styles from './Modal.module.css'
 
 // Refcounted scroll lock: modals can stack (add-items + its confirm dialogs), and a
@@ -213,7 +214,7 @@ export function ModalFooter({
   ...rest
 }: { className?: string; children: ReactNode } & Omit<HTMLAttributes<HTMLDivElement>, 'className' | 'children'>) {
   return (
-    <div {...rest} className={[styles.footer, className].filter(Boolean).join(' ')}>
+    <div {...rest} className={cx(styles.footer, className)}>
       {children}
     </div>
   )
