@@ -392,6 +392,8 @@ export async function runCell(driver, o, cell) {
   }
   try {
     await SCENARIOS[cell.scenario].script(k)
+    // a held burst's catch-up outlasts the script
+    if (k.holds) await sleep(SPEC.after_hold_ms)
   } finally {
     for (const code of held) await key(code, 'up').catch(() => {})
     draining = false

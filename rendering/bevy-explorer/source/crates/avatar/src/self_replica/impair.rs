@@ -202,7 +202,15 @@ pub(super) fn impairment(profile: &str, changes: &Changes) -> Result<Impairment,
 
 /// The `current` conditions with `changes` made to them, checked: what the debug panel's numbers
 /// set one at a time. The label keeps what set them, each option given once, at its last value.
+/// The hosts and the reference choose how a case plays, LiveKit and the ways up with it, so they
+/// go with its name.
 pub(super) fn changed(current: &Impairment, changes: &Changes) -> Result<Impairment, String> {
+    if changes.hosts.is_some() || changes.reference.is_some() {
+        return Err(
+            "--hosts and --reference choose how a case plays: name it, as in /net_impair n3 --hosts on"
+                .to_owned(),
+        );
+    }
     Ok(Impairment {
         label: current.label.clone(),
         net: changed_net(current.net, changes)?,
@@ -345,7 +353,7 @@ pub(super) fn from_now(net: &Net, now_ms: f64) -> Net {
 fn spec_json(spec: &LinkSpec) -> serde_json::Value {
     json!({
         "oneWayMs": spec.one_way_ms,
-        "pathMs": spec.path_ms,
+        "pathMs": spec.server_path_ms(),
         "jitterMs": spec.jitter_ms,
         "jitterShape": match spec.jitter_shape {
             Jitter::Uniform => "uniform",
@@ -727,6 +735,40 @@ mod tests {
                 assert_eq!(net.pulse.path_ms, 0.0, "{name}");
                 assert_eq!(net.livekit.path_ms, 0.0, "{name}");
             }
+        }
+        // a delay changes the client's networks, not the path past them
+        let slower = Changes {
+            delay_ms: Some(50.0),
+            ..on("production")
+        };
+        let slower = impairment("n3", &slower).unwrap();
+        for hop in [slower.net.sender_hop(), slower.net.pulse] {
+            assert_eq!((hop.one_way_ms, hop.delay_ms()), (50.0, 114.0));
+        }
+        let running = impairment("n3", &on("production")).unwrap();
+        let delay = Changes {
+            delay_ms: Some(50.0),
+            ..Default::default()
+        };
+        assert_eq!(changed(&running, &delay).unwrap().net, slower.net);
+        let reported = impairment_json(&slower);
+        assert_eq!(reported["senderPulse"]["pathMs"], 64.0);
+        assert_eq!(reported["pulse"]["pathMs"], 64.0);
+        // how a case plays is chosen with its name, not on conditions that run
+        for refused in [
+            on("production"),
+            on("nowhere"),
+            Changes {
+                hosts: Some(true),
+                ..Default::default()
+            },
+            Changes {
+                hosts: Some(false),
+                ..Default::default()
+            },
+        ] {
+            let error = changed(&running, &refused).unwrap_err();
+            assert!(error.contains("name it"), "{error}");
         }
         let error = impairment("clean", &on("nowhere")).unwrap_err();
         assert!(error.contains("local, production"), "{error}");

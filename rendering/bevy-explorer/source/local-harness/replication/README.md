@@ -34,8 +34,9 @@ queue; past it the send is dropped), `tail` (`pct`,
 repeat comes up to `spread_ms` either way from a period after the one before, never within 100 ms
 of the stall before, as the live relay places them; the models draw those points from the run's
 seed, so a seed stalls at the same times on every run. `hold` blocks one hop for `ms` from the
-script's `hold` step. The rig and the live runner record a case with a `hold` for the file's
-`after_hold_ms` past the end of its script, the player standing, so both see the catch-up whole. `sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
+script's `hold` step. The rig, the self replica's recorder and the live runner record a case with a
+`hold` for the file's `after_hold_ms` past the end of its script, the player standing, so each sees
+the catch-up whole. `sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
 observer's, and `script` a key script of the file's `scripts` or `scenarios` (the rig's and the
 recorder's own). `model_gap` says what the rig and the self replica cannot model; every other
 case runs in both. A field the file does not define fails the parse.
@@ -261,6 +262,9 @@ case's `model_gap` is printed beside its runs. Each run is written as `<case>__6
 REPLICATION_SIM_DUMP=rig-spec cargo test -p avatar --lib replication_sim::spec_run::tests::spec_run -- --ignored --exact --nocapture > rig-spec.txt
 uv run local-harness/replication/replication_metrics.py rig-spec/u150-up__60fps_s*.jsonl --cell
 ```
+
+The second command needs the shared metrics (`replication_metrics.py`,
+https://github.com/decentraland/dcl-one/pull/5196).
 
 `REPLICATION_SIM_CASES=clean,u150-up` runs only those cases; `REPLICATION_SIM_SEEDS` sets how many
 seeds each runs. Unset, that is 20, and 60 for `n3`, the least to compare with recorded sessions: over

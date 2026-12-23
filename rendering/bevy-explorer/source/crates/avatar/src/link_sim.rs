@@ -95,6 +95,10 @@ pub struct LinkSpec {
     /// deployed server and the observer's own network, which a stall of that network comes
     /// after. Without a stall it adds to the delay as [`Self::one_way_ms`] does.
     pub path_ms: f64,
+    /// A delay past the stretch the rest of the spec impairs: the production path between the
+    /// sender's own network and a deployed server, which a send crosses after that network and
+    /// any stall of it.
+    pub onward_ms: f64,
     /// How far each send's delay varies: the bound either way under [`Jitter::Uniform`] and
     /// [`Jitter::Fifo`], the standard deviation under [`Jitter::NonReordering`].
     pub jitter_ms: f64,
@@ -243,6 +247,7 @@ impl LinkSpec {
         Self {
             one_way_ms,
             path_ms: 0.0,
+            onward_ms: 0.0,
             jitter_ms: 0.0,
             jitter_shape: Jitter::Uniform,
             tail: None,
@@ -258,10 +263,16 @@ impl LinkSpec {
         }
     }
 
-    /// The delay every send takes before jitter, the path ahead included
-    /// ([`Self::path_ms`]).
+    /// The delay every send takes before jitter, the path to the server included
+    /// ([`Self::server_path_ms`]).
     pub fn delay_ms(&self) -> f64 {
-        self.path_ms + self.one_way_ms
+        self.server_path_ms() + self.one_way_ms
+    }
+
+    /// The path to a deployed server on this hop, whichever side of the impaired stretch it lies
+    /// on ([`Self::path_ms`], [`Self::onward_ms`]).
+    pub fn server_path_ms(&self) -> f64 {
+        self.path_ms + self.onward_ms
     }
 
     /// How long a reordered send is held back beyond its delay: [`Self::reorder_ms`], or by
@@ -294,9 +305,9 @@ impl LinkSpec {
     }
 
     /// A WebTransport connection's round trip: this hop once, as the way back is clean, and the
-    /// path to the server ([`Self::path_ms`]) there and back.
+    /// path to the server ([`Self::server_path_ms`]) there and back.
     fn round_trip_ms(&self) -> f64 {
-        self.one_way_ms + 2.0 * self.path_ms
+        self.one_way_ms + 2.0 * self.server_path_ms()
     }
 }
 
@@ -570,13 +581,13 @@ impl<T> Link<T> {
     /// ([`LinkSpec::path_ms`]). A send carried twice arrives with its first copy.
     fn arrival(&mut self, made_ms: f64, bytes: usize) -> Option<f64> {
         let sent_ms = self.depart(made_ms) + self.spec.path_ms;
-        let first = self.carry(sent_ms, bytes)?;
+        let first = self.carry(sent_ms, bytes)? + self.spec.onward_ms;
         if self.spec.duplicate > 0.0 && self.draw() < self.spec.duplicate {
             self.stats.duplicated += 1;
             // a copy the queue has no room for leaves the first
             return Some(
                 self.carry(sent_ms, bytes)
-                    .map_or(first, |copy| first.min(copy)),
+                    .map_or(first, |copy| first.min(copy + self.spec.onward_ms)),
             );
         }
         Some(first)

@@ -1202,7 +1202,7 @@ mod tests {
     /// tick, the deltas reach the observer at one phase of its frame and the wait shows that
     /// phase. Without the hosts a request leaves on the frame that read the delta.
     #[test]
-    fn the_web_clients_requests_leave_on_its_next_frame() {
+    fn the_web_clients_requests_leave_as_its_frame_reads_the_delta() {
         let requests = |net: &Net| {
             let mut loopback = run_frames(net, 60.0, DRIFTING);
             assert!(
