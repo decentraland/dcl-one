@@ -811,7 +811,8 @@ const REALM_ANSWER_LIMIT: Duration = Duration::from_secs(30);
 /// remembered between them, by about 80 s.
 const LANDING_DEFINITION_WAIT: Duration = Duration::from_secs(20);
 
-/// How many definitions a world's first read asks for at once, below the request slots.
+/// How many definitions a world's first read asks for at once, at most the request slots, so
+/// each waits `LANDING_DEFINITION_WAIT` from when it is asked.
 const LANDING_DEFINITION_WIDTH: usize = 16;
 
 /// The scene definition at `path`, downloaded under `policy` if given: `None` if it is not one,
@@ -919,6 +920,11 @@ impl RealmFallback {
             landing_wait,
             retry_spacing,
         }
+    }
+
+    /// Whether a landing has a way back armed, see [`RealmFallback`].
+    pub fn is_landing(&self) -> bool {
+        self.landing.is_some()
     }
 
     /// How long apart two failed requests must be seen to both be counted, longer than a
@@ -1190,11 +1196,25 @@ pub fn change_realm(
         if result.is_ok() {
             // the way back from this landing, if it cannot fetch the new realm's scenes: where the
             // player was last in the world. A change applied after a later one was asked for lands
-            // the player as well.
+            // the player as well. A change within the realm the player is in has none: going back
+            // would load the same realm from the same content server. Its config is published
+            // before its result.
+            let applied = ipfs.realm_config_receiver.borrow().as_ref().map(|config| {
+                (
+                    config.asked_as.clone(),
+                    config.content_server_override.clone(),
+                )
+            });
             fallback.landing = fallback
                 .last_in_world
                 .clone()
                 .filter(|_| change.arms)
+                .filter(|back| {
+                    applied.as_ref().is_none_or(|(realm, content_server)| {
+                        (realm, content_server)
+                            != (&back.realm.realm, &back.realm.content_server_override)
+                    })
+                })
                 .map(|back| RealmLanding {
                     failed_realm: change.realm.clone(),
                     back,
@@ -2153,16 +2173,16 @@ impl IpfsIo {
     }
 
     /// The scene definitions at `paths`, for a realm that lists its scenes. A definition that
-    /// is gone (a definitive status, or not a definition) is left out. Once the loader has placed
-    /// all of the realm's scenes (`all_placed`), so is any other that cannot be read.
+    /// is gone (a definitive status, or not a definition) is left out; the answer says whether
+    /// one that may come back is unread ([`SceneDefinitions::unread`]).
     ///
-    /// Before that, the loader takes this answer as the realm's scenes and needs to know that
-    /// one is missing, so the answer says whether a definition that may come back is unread
-    /// ([`SceneDefinitions::unread`]). The definitions are read a batch at a time. A quick
-    /// failure is asked again as for any content, but a timeout or a stall is not, so a content
-    /// server that never answers is known in `LANDING_DEFINITION_WAIT` while a slow but
-    /// progressing transfer completes. A batch that reads nothing (the content server down or
-    /// hanging) starts no further one.
+    /// Until the loader has placed all of the realm's scenes (`all_placed`), it may hold a
+    /// landing on what this answers, so the read is bounded. The definitions are read a batch
+    /// at a time. A quick failure is asked again as for any content, but a host slow to answer
+    /// is not waited out, so a content server that never answers is known in
+    /// `LANDING_DEFINITION_WAIT` while a slow but progressing transfer completes. Once that wait
+    /// has passed with no definition answered at all (the content server down or hanging), no
+    /// further batch is started.
     pub fn scene_definitions(
         self: &Arc<Self>,
         paths: Vec<IpfsPath>,
@@ -2173,22 +2193,29 @@ impl IpfsIo {
             let mut answer = SceneDefinitions::default();
             if all_placed {
                 for path in paths.iter() {
-                    if let Ok(Some(ent)) = read_definition(&ipfs, path, None).await {
-                        answer.read.push(ent);
+                    match read_definition(&ipfs, path, None).await {
+                        Ok(ent) => answer.read.extend(ent),
+                        Err(may_pass) => answer.unread |= may_pass,
                     }
                 }
                 return answer;
             }
             let policy = FetchPolicy {
                 headers_timeout: LANDING_DEFINITION_WAIT.min(ipfs.realm_answer_limit),
-                retry_timeouts: false,
+                patient: false,
                 ..FetchPolicy::CONTENT
             };
+            let width = LANDING_DEFINITION_WIDTH.min(ipfs.context.read().await.num_slots.max(1));
+            let started = web_time::Instant::now();
+            let mut answered = false;
             let mut paths = paths.into_iter().peekable();
             while paths.peek().is_some() {
+                if !answered && started.elapsed() >= policy.headers_timeout {
+                    break;
+                }
                 let reads = paths
                     .by_ref()
-                    .take(LANDING_DEFINITION_WIDTH)
+                    .take(width)
                     .map(|path| {
                         let ipfs = ipfs.clone();
                         IoTaskPool::get().spawn_compat(async move {
@@ -2196,18 +2223,17 @@ impl IpfsIo {
                         })
                     })
                     .collect::<Vec<_>>();
-                let mut read_any = false;
                 for read in reads {
                     match read.await {
                         Ok(ent) => {
-                            read_any = true;
+                            answered = true;
                             answer.read.extend(ent);
                         }
-                        Err(may_pass) => answer.unread |= may_pass,
+                        Err(may_pass) => {
+                            answered |= !may_pass;
+                            answer.unread |= may_pass;
+                        }
                     }
-                }
-                if !read_any && answer.unread {
-                    break;
                 }
             }
             // the batches not started
@@ -3911,8 +3937,8 @@ mod tests {
         assert!(started.elapsed() < super::Duration::from_secs(5));
     }
 
-    // A world with more scenes than request slots whose content server never answers fails the
-    // request after its first batch of definitions, and asks for no more.
+    // A world with more scenes than request slots whose content server never answers says so
+    // after its first batch of definitions, as wide as the slots, and asks for no more.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_world_with_many_scenes_that_never_answers_fails_after_one_batch() {
@@ -3925,10 +3951,7 @@ mod tests {
         assert!(first_world_request(content, 40).unread);
         assert!(started.elapsed() < super::Duration::from_secs(5));
         std::thread::sleep(super::Duration::from_millis(200));
-        assert_eq!(
-            ASKED.load(std::sync::atomic::Ordering::SeqCst),
-            super::LANDING_DEFINITION_WIDTH
-        );
+        assert_eq!(ASKED.load(std::sync::atomic::Ordering::SeqCst), 4);
     }
 
     // A world whose definitions fail for different reasons, one gone and one that may come back,
@@ -3966,6 +3989,25 @@ mod tests {
         });
         let answer = first_world_request(content, 3);
         assert_eq!(answer.read.len(), 2);
+        assert!(answer.unread);
+    }
+
+    // A world whose first scenes fail with statuses, the content server answering, reads the
+    // scenes after them.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_world_whose_first_definitions_fail_reads_the_ones_after_them() {
+        let content = silent_realm(|_, line| {
+            if line.contains("bafyscene16 ") {
+                return Some(scene_definition_answer());
+            }
+            Some(
+                "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    .to_owned(),
+            )
+        });
+        let answer = first_world_request(content, 17);
+        assert_eq!(answer.read.len(), 1);
         assert!(answer.unread);
     }
 

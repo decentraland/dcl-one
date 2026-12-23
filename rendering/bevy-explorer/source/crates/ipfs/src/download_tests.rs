@@ -136,7 +136,7 @@ async fn retry_uses_live_priorities_after_another_download_completes_in_backoff(
                         idle_timeout: LIMIT,
                         max_attempts: 4,
                         max_body: None,
-                        retry_timeouts: true,
+                        patient: true,
                     },
                     None,
                     |delay| {
@@ -243,7 +243,7 @@ async fn a_503_without_retry_after_is_retried_after_a_growing_wait() {
                         idle_timeout: LIMIT,
                         max_attempts: 4,
                         max_body: None,
-                        retry_timeouts: true,
+                        patient: true,
                     },
                     None,
                     move |delay| {
@@ -291,7 +291,7 @@ async fn a_broken_body_or_connection_is_asked_for_again_after_a_growing_wait() {
                         idle_timeout: LIMIT,
                         max_attempts: 4,
                         max_body: None,
-                        retry_timeouts: true,
+                        patient: true,
                     },
                     None,
                     move |delay| {

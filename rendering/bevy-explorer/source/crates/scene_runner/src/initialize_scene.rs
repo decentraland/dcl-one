@@ -1060,6 +1060,9 @@ pub struct ScenePointers {
     // listing every active scene), so a parcel none of them covers is empty rather than unknown;
     // there is no pointer request to answer for it.
     all_scenes_known: bool,
+    // A parcel a landing waits on while a scene the realm lists is unread: unresolved whatever
+    // the bounds say, until a scene is placed on it or the realm's scenes are all known.
+    held: Option<IVec2>,
     // each named scene's base parcel by hash, from its `scene.json` as the realm listed it: a far
     // LOD is placed from it without loading the scene's entity definition. Cleared with the
     // pointers; a hash a redeployment replaced keeps its entry until then
@@ -1078,6 +1081,7 @@ impl Default for ScenePointers {
             terrain: Default::default(),
             landscape: None,
             all_scenes_known: false,
+            held: None,
             bases: Default::default(),
             generation: 0,
         }
@@ -1122,6 +1126,14 @@ impl ScenePointers {
             return None;
         }
         let parcel: &IVec2 = parcel.borrow();
+        if self.held == Some(*parcel)
+            && !matches!(
+                self.pointers.get(parcel),
+                Some(PointerResult::Exists { .. })
+            )
+        {
+            return None;
+        }
         if parcel.cmplt(self.realm_bounds.0).any() || parcel.cmpgt(self.realm_bounds.1).any() {
             return Some(&PointerResult::NOTHING);
         }
@@ -1168,8 +1180,20 @@ impl ScenePointers {
         self.all_scenes_known
     }
 
+    /// Holds `parcel` unresolved while a landing waits on it and a scene the realm lists is
+    /// unread, see [`Self::get`].
+    pub fn hold(&mut self, parcel: IVec2) {
+        if self.held != Some(parcel) {
+            self.held = Some(parcel);
+            self.generation += 1;
+        }
+    }
+
     /// The realm's scenes are all placed: parcels none of them covers are empty from now on.
     pub fn set_all_scenes_known(&mut self) {
+        if self.held.take().is_some() {
+            self.generation += 1;
+        }
         if !self.all_scenes_known {
             self.all_scenes_known = true;
             self.generation += 1;
@@ -1185,6 +1209,7 @@ impl ScenePointers {
         };
         self.realm_bounds = (min_bound, max_bound);
         self.all_scenes_known = false;
+        self.held = None;
         self.pointers.clear();
         self.bases.clear();
         self.generation += 1;
@@ -1680,6 +1705,29 @@ impl ListedParcels {
     }
 }
 
+/// A request for the realm's scenes failed. A `counted` failure adds to those in a row, which at
+/// ten give up on the realm; while a landing waits on a parcel the request was to resolve
+/// (`landing_waits`), it counts toward taking the landing's way back.
+fn scene_request_failed(
+    in_a_row: &mut usize,
+    counted: bool,
+    landing_waits: bool,
+    realm_fallback: &mut RealmFallback,
+    commands: &mut Commands,
+    error: anyhow::Error,
+) {
+    if counted {
+        *in_a_row += 1;
+    }
+    if landing_waits {
+        realm_fallback.landing_request_failed(*in_a_row);
+    }
+    if *in_a_row == 10 {
+        warn!("failed to retrieve active scenes 10 times, aborting");
+        commands.send_event(AppError::NetworkFailure(error));
+    }
+}
+
 /// A request [`load_active_entities`] waits on: a content server's active entities at some
 /// pointers, or the scene definitions a realm lists.
 enum SceneRequest {
@@ -2103,21 +2151,19 @@ fn load_active_entities(
                     .parcels
                     .extend(requested_parcels.into_iter().map(|parcel| (0.0, parcel)));
                 *fetch_count = (*fetch_count / 2).max(100);
-                if *fetch_count == 100 {
-                    *consecutive_fetch_fail_count += 1;
-                }
                 // a landing waits on its own parcel: failures while nothing has resolved it, and
                 // no scene list is on its way to, can end a landing in a new realm
-                if !landing.is_empty()
+                let landing_waits = !landing.is_empty()
                     && pointers.get(vec3_to_parcel(focus.translation())).is_none()
-                    && !matches!(*city_scenes, SceneList::Pending { .. })
-                {
-                    realm_fallback.landing_request_failed(*consecutive_fetch_fail_count);
-                }
-                if *consecutive_fetch_fail_count == 10 {
-                    warn!("failed to retrieve active scenes 10 times, aborting");
-                    commands.send_event(AppError::NetworkFailure(e));
-                }
+                    && !matches!(*city_scenes, SceneList::Pending { .. });
+                scene_request_failed(
+                    &mut consecutive_fetch_fail_count,
+                    *fetch_count == 100,
+                    landing_waits,
+                    &mut realm_fallback,
+                    &mut commands,
+                    e,
+                );
                 return;
             }
         };
@@ -2200,29 +2246,39 @@ fn load_active_entities(
             }
         }
 
-        // A scene the realm lists that may still come is missing: no other parcel is known to
-        // be empty yet, and the missing scenes are asked for again once their failure is no
-        // longer remembered (`RealmFallback::retry_spacing`). While the landing parcel is
-        // unresolved, this is a failed request.
+        // A scene the realm lists that may still come is missing, and is asked for again once
+        // its failure is no longer remembered (`RealmFallback::retry_spacing`). A landing with a
+        // way back waits on its parcel while no placed scene covers it, or while the scene it is
+        // to land on (the first listed, with no manifest) is unplaced: that parcel stays
+        // unresolved, no other is taken as empty, and the request has failed. Otherwise the
+        // realm's scenes are taken as placed, as when all are read.
         if unread {
-            report(requested_parcels.len(), false);
-            stored_parcels
-                .parcels
-                .extend(requested_parcels.into_iter().map(|parcel| (0.0, parcel)));
             *ask_unread_after = Some(web_time::Instant::now() + realm_fallback.retry_spacing());
-            if !landing.is_empty() && pointers.get(vec3_to_parcel(focus.translation())).is_none() {
-                *consecutive_fetch_fail_count += 1;
-                realm_fallback.landing_request_failed(*consecutive_fetch_fail_count);
-                if *consecutive_fetch_fail_count == 10 {
-                    warn!("failed to retrieve active scenes 10 times, aborting");
-                    commands.send_event(AppError::NetworkFailure(anyhow::anyhow!(
-                        "a scene definition of the realm could not be read"
-                    )));
-                }
-            } else {
-                *consecutive_fetch_fail_count = 0;
+            let landing_parcel = vec3_to_parcel(focus.translation());
+            let landing_waits = !landing.is_empty()
+                && realm_fallback.is_landing()
+                && ((*pending_teleport
+                    && matches!(*teleport_target, RealmInitialLocation::Base { .. }))
+                    || !matches!(
+                        pointers.pointers.get(&landing_parcel),
+                        Some(PointerResult::Exists { .. })
+                    ));
+            if landing_waits {
+                pointers.hold(landing_parcel);
+                stored_parcels
+                    .parcels
+                    .extend(requested_parcels.into_iter().map(|parcel| (0.0, parcel)));
+                scene_request_failed(
+                    &mut consecutive_fetch_fail_count,
+                    true,
+                    true,
+                    &mut realm_fallback,
+                    &mut commands,
+                    anyhow::anyhow!("a scene definition of the realm could not be read"),
+                );
+                return;
             }
-            return;
+            *consecutive_fetch_fail_count = 0;
         }
 
         // any remaining requested parcels are empty

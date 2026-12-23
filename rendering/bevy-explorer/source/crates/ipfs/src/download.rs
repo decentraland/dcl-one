@@ -31,10 +31,11 @@ pub(crate) struct FetchPolicy {
     pub(crate) max_attempts: u32,
     /// Read the body only this far, dropping the rest of the response.
     pub(crate) max_body: Option<usize>,
-    /// Whether a request whose headers or body did not come in time is asked again. Other
-    /// failures that may pass (a gateway's status, a broken connection) are asked again either
-    /// way.
-    pub(crate) retry_timeouts: bool,
+    /// Whether a host slow to answer is waited out: a request whose headers or body did not come
+    /// in time is asked again, and a host's `Retry-After` is honoured. Other failures that may
+    /// pass (a gateway's status, a broken connection) are asked again either way, after a short
+    /// growing wait.
+    pub(crate) patient: bool,
 }
 
 impl FetchPolicy {
@@ -45,7 +46,7 @@ impl FetchPolicy {
         idle_timeout: Duration::from_secs(10),
         max_attempts: MAX_ATTEMPTS,
         max_body: None,
-        retry_timeouts: true,
+        patient: true,
     };
 }
 
@@ -279,7 +280,7 @@ impl IpfsIo {
                     idle_timeout,
                     max_attempts: MAX_ATTEMPTS,
                     max_body: None,
-                    retry_timeouts: true,
+                    patient: true,
                 },
                 None,
                 async_std::task::sleep,
@@ -313,7 +314,7 @@ impl IpfsIo {
                     idle_timeout,
                     max_attempts: 1,
                     max_body: None,
-                    retry_timeouts: true,
+                    patient: true,
                 },
                 None,
                 async_std::task::sleep,
@@ -389,7 +390,7 @@ impl IpfsIo {
                 Err(platform::FetchError::Status(status, headers)) => {
                     add_saturating(&self.request_metrics.status_failures, 1);
                     server_retry_delay(*status, headers)
-                        .filter(|delay| *delay <= platform::http::MAX_RETRY_AFTER)
+                        .filter(|delay| policy.patient && *delay <= platform::http::MAX_RETRY_AFTER)
                         // A host that is briefly unavailable (a gateway error, a CDN that lost its
                         // origin, or GitHub Pages' 503 under load) answers the same request a
                         // moment later and says nothing usable about when: wait a little longer
@@ -404,13 +405,13 @@ impl IpfsIo {
                 Err(platform::FetchError::Body(_)) => Some(growing_wait(attempt)),
                 Err(platform::FetchError::Send(e)) if send_broke(e) => Some(growing_wait(attempt)),
                 Err(platform::FetchError::Headers | platform::FetchError::Stalled) => {
-                    policy.retry_timeouts.then_some(Duration::ZERO)
+                    policy.patient.then_some(Duration::ZERO)
                 }
                 Err(platform::FetchError::Send(e))
                     if e.downcast_ref::<reqwest::Error>()
                         .is_some_and(reqwest::Error::is_timeout) =>
                 {
-                    policy.retry_timeouts.then_some(Duration::ZERO)
+                    policy.patient.then_some(Duration::ZERO)
                 }
                 _ => None,
             };

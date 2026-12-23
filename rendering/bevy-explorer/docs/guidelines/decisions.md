@@ -2456,18 +2456,23 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   then reads "Teleport was not fully successful to … world!", and the way back reports its own
   outcome. The 30 s keep a short outage from ending a landing, and outlast the HUD's 2 s poll of
   the realm. A city's request fails after its content server's 30 s. A world's, until all its
-  scenes are placed, reads the definitions 16 at a time, and stops after a batch that reads
-  nothing. Quick failures are asked again as for any content, but a definition waits 20 s for its
-  headers once, and a transfer that keeps going is never cut. A definition that is gone is left
-  out. The scenes read are placed, but while one that may come back is unread no other parcel is
-  taken as empty, and the missing ones are asked for again 11 s later: a world with one scene that
-  keeps failing is entered with the others, and the loader never takes a scene it may still get
-  for an empty parcel. Such a request counts as failed only while the landing parcel is
-  unresolved. A world's content server that hangs fails requests at about 20, 50 and 80 s, and
-  sends the player back at about 80 s. A
-  city's may take longer: a failure while its scene list is still on its way is not counted, so a
-  fourth request may be needed, and the loading screen's Connection Error may come first. Failures for other parcels, or
-  while the player is in the world, end nothing, and an arrival in the world ends the landing. A
+  scenes are placed, reads the definitions 16 at a time (fewer with fewer request slots), and
+  starts no further batch once 20 s have passed with no definition answered. Quick failures are
+  asked again as for any content, but a definition waits 20 s for its headers once, a host's
+  Retry-After is not waited out, and a transfer that keeps going is never cut. A definition that
+  is gone is left out; one that may come back is asked for again 11 s later. The scenes read are
+  placed. While one is unread, a landing with a way back waits on its parcel if no placed scene
+  covers it, or if it is to land on the first listed scene (no manifest) and that scene is
+  unread: the parcel stays unresolved even outside the placed scenes, no other parcel is taken as
+  empty, and the request counts as failed. Otherwise the world's scenes are taken as placed, as
+  when all are read: a world with one scene that keeps failing is entered with the others. A
+  world whose spawn is an empty parcel is sent back while another definition keeps failing. A
+  world's content server that hangs fails requests at about 20, 50 and 80 s, and sends the
+  player back at about 80 s. A city whose content server hangs may take longer: a failure while
+  its scene list is still on its way is not counted, so a fourth request may be needed, and the
+  loading screen's Connection Error may come first. A change within the realm the player is in
+  arms no way back. Failures for other parcels, or while the player is in the world, end
+  nothing, and an arrival in the world ends the landing. A
   realm entered from a lobby, or by a way back, has no way back: a landing there that cannot fetch
   its scenes still ends on the 2-minute Connection Error. A landing scene whose definition loads
   but which never starts is not taken back, as in unity-explorer: the loading screen's 2-minute

@@ -1874,32 +1874,18 @@ fn a_landing_whose_world_scenes_cannot_be_read_goes_back() {
 }
 
 // A world one of whose scene definitions keeps failing places the scenes it can read, the
-// landing parcel's among them, and is entered: the landing does not go back, and the realm's
-// scenes are not taken as all known while one is missing.
+// landing parcel's among them, and is entered: the landing does not go back, and once the landing
+// parcel is placed the realm's other parcels are known, so a teleport to an empty one lands.
 #[test]
 fn a_world_with_a_scene_that_keeps_failing_places_the_others() {
     let (mut app, player) = realm_app_taking_changes();
     let world = realm_serving(
-        |address| {
-            serde_json::json!({
-                "configurations": {
-                    "scenesUrn": [
-                        format!("urn:decentraland:entity:bafylanding?=&baseUrl={address}/content/contents/"),
-                        format!("urn:decentraland:entity:bafybroken?=&baseUrl={address}/content/contents/"),
-                    ],
-                },
-                "content": { "healthy": true, "publicUrl": format!("{address}/content") },
-            })
-        },
+        |address| world_listing(address, &["bafylanding", "bafybroken", "bafyfar"]),
         |request_line| {
             if request_line.contains("bafylanding") {
-                let definition = serde_json::json!({
-                    "type": "scene",
-                    "pointers": ["0,0"],
-                    "content": [],
-                    "metadata": { "main": "index.js", "scene": { "base": "0,0", "parcels": ["0,0"] } },
-                });
-                ("200 OK", definition.to_string())
+                ("200 OK", scene_on("0,0"))
+            } else if request_line.contains("bafyfar") {
+                ("200 OK", scene_on("4,4"))
             } else {
                 ("500 Internal Server Error", String::new())
             }
@@ -1907,21 +1893,70 @@ fn a_world_with_a_scene_that_keeps_failing_places_the_others() {
     );
     change_to(&mut app, player, &world);
 
-    let placed = |app: &App| {
-        matches!(
-            app.world().resource::<ScenePointers>().get(IVec2::ZERO),
-            Some(PointerResult::Exists { hash, .. }) if hash == "bafylanding"
-        )
-    };
-    let lines = console_lines_until(&mut app, |app, _| placed(app));
-    assert!(placed(&app), "{lines:?}");
-    // a while longer, with the broken scene asked for again and failing
+    let known = |app: &App| app.world().resource::<ScenePointers>().all_scenes_known();
+    let lines = console_lines_until(&mut app, |app, _| known(app));
+    assert!(known(&app), "{lines:?}");
+    let pointers = app.world().resource::<ScenePointers>();
+    assert!(matches!(
+        pointers.get(IVec2::ZERO),
+        Some(PointerResult::Exists { hash, .. }) if hash == "bafylanding"
+    ));
+    assert!(matches!(
+        pointers.get(IVec2::new(2, 2)),
+        Some(PointerResult::Nothing)
+    ));
+    // a while longer: the broken scene's failure is answered from memory, and ends nothing
     let start = std::time::Instant::now();
     let lines = console_lines_until(&mut app, |_, _| {
         start.elapsed() > std::time::Duration::from_secs(2)
     });
     assert!(!told_the_change_failed(&lines), "{lines:?}");
-    assert!(!app.world().resource::<ScenePointers>().all_scenes_known());
+}
+
+// A landing on a world's scene that keeps failing waits on it, even where no other scene's
+// parcels reach, and goes back: here the world has no manifest, so the player is to land on its
+// first listed scene, which is the broken one.
+#[test]
+fn a_landing_on_a_world_scene_that_keeps_failing_goes_back() {
+    let (mut app, player) = realm_app_taking_changes();
+    let world = realm_serving(
+        |address| world_listing(address, &["bafybroken", "bafyfar"]),
+        |request_line| {
+            if request_line.contains("bafyfar") {
+                ("200 OK", scene_on("5,5"))
+            } else {
+                ("500 Internal Server Error", String::new())
+            }
+        },
+    );
+    change_to(&mut app, player, &world);
+
+    let lines = console_lines_until(&mut app, |_, lines| told_the_change_failed(lines));
+    assert!(told_the_change_failed(&lines), "{lines:?}");
+}
+
+/// A world's about on `address` listing the scenes `ids` on its content server.
+fn world_listing(address: &str, ids: &[&str]) -> serde_json::Value {
+    serde_json::json!({
+        "configurations": {
+            "scenesUrn": ids
+                .iter()
+                .map(|id| format!("urn:decentraland:entity:{id}?=&baseUrl={address}/content/contents/"))
+                .collect::<Vec<_>>(),
+        },
+        "content": { "healthy": true, "publicUrl": format!("{address}/content") },
+    })
+}
+
+/// A scene definition on the one parcel `parcel`.
+fn scene_on(parcel: &str) -> String {
+    serde_json::json!({
+        "type": "scene",
+        "pointers": [parcel],
+        "content": [],
+        "metadata": { "main": "index.js", "scene": { "base": parcel, "parcels": [parcel] } },
+    })
+    .to_string()
 }
 
 // A player in the world is not landing: failed requests for the parcels around them end nothing.
