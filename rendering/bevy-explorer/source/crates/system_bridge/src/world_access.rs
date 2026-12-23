@@ -4,8 +4,11 @@
 use std::{fmt, time::Duration};
 
 use bevy::prelude::*;
+use bevy_console::PrintConsoleLine;
 use common::rpc::RpcStreamSender;
-use common::structs::{StartupScenes, WorldPasswordPrompt, WorldPasswordPrompter};
+use common::structs::{
+    BootWorldRefusal, StartupScenes, WorldPasswordPrompt, WorldPasswordPrompter,
+};
 use serde::{Deserialize, Serialize};
 use system_api_types::{WorldAccessEvent, WorldPasswordRequest};
 use tokio::sync::mpsc;
@@ -51,6 +54,8 @@ fn request(prompt: &WorldPasswordPrompt) -> WorldAccessEvent {
 }
 
 pub fn handle_world_access(
+    mut commands: Commands,
+    refusal: Option<Res<BootWorldRefusal>>,
     mut prompts: ResMut<WorldPasswordPrompts>,
     mut events: EventReader<SystemApi>,
     scenes: Option<Res<StartupScenes>>,
@@ -108,6 +113,32 @@ pub fn handle_world_access(
         prompts.pending = Some(prompt);
     }
 
+    let can_subscribe = scenes.is_some_and(|scenes| {
+        scenes
+            .scenes
+            .iter()
+            .any(|scene| scene.super_user && !scene.failed)
+    });
+
+    // A refused link can predate the HUD. Wait for its popup host even if
+    // chat is hidden. Without a system scene the engine renders its own chat.
+    if let Some(refusal) = refusal {
+        let mut delivered = false;
+        for stream in &prompts.streams {
+            delivered |= stream
+                .send(WorldAccessEvent::EntryRefused {
+                    message: refusal.0.clone(),
+                })
+                .is_ok();
+        }
+        if !delivered && !can_subscribe {
+            commands.send_event(PrintConsoleLine::new(refusal.0.clone()));
+        }
+        if delivered || !can_subscribe {
+            commands.remove_resource::<BootWorldRefusal>();
+        }
+    }
+
     // Web can sign in before the bridge scene has even downloaded. Its stream
     // replays the pending prompt. Bound only the wait for a subscriber, never
     // the player's time to answer. With no UI scene there is no one to ask.
@@ -115,12 +146,6 @@ pub fn handle_world_access(
         *waiting_since = None;
         return;
     }
-    let can_subscribe = scenes.is_some_and(|scenes| {
-        scenes
-            .scenes
-            .iter()
-            .any(|scene| scene.super_user && !scene.failed)
-    });
     let since = waiting_since.get_or_insert(time.elapsed());
     if !can_subscribe || time.elapsed().saturating_sub(*since) >= BRIDGE_WAIT {
         if let Some(prompt) = prompts.pending.take() {
@@ -138,6 +163,7 @@ mod tests {
     fn app() -> App {
         let mut app = App::new();
         app.add_event::<SystemApi>()
+            .add_event::<PrintConsoleLine>()
             .init_resource::<Time<Real>>()
             .add_systems(Update, handle_world_access);
         install_prompter(&mut app);
@@ -172,6 +198,51 @@ mod tests {
             })
             .unwrap();
         reply
+    }
+
+    #[test]
+    fn a_cold_bridge_receives_a_link_refusal_once() {
+        let mut app = starting_bridge();
+        app.insert_resource(BootWorldRefusal("no access".to_owned()));
+        let (closed, receiver) = RpcStreamSender::channel();
+        drop(receiver);
+        app.world_mut()
+            .send_event(SystemApi::GetWorldAccessStream(closed));
+        for _ in 0..4 {
+            app.update();
+        }
+        let (stream, mut events) = RpcStreamSender::channel();
+        app.world_mut()
+            .send_event(SystemApi::GetWorldAccessStream(stream));
+        app.update();
+        assert!(matches!(events.try_recv(),
+            Ok(WorldAccessEvent::EntryRefused { message }) if message == "no access"));
+        app.update();
+        assert!(events.try_recv().is_err());
+        assert!(!app.world().contains_resource::<BootWorldRefusal>());
+        assert!(app
+            .world()
+            .resource::<Events<PrintConsoleLine>>()
+            .is_empty());
+    }
+
+    #[test]
+    fn a_link_refusal_without_a_system_scene_goes_to_engine_chat_once() {
+        let mut app = app();
+        app.insert_resource(BootWorldRefusal("no access".to_owned()));
+        app.update();
+        let printed: Vec<_> = app
+            .world_mut()
+            .resource_mut::<Events<PrintConsoleLine>>()
+            .drain()
+            .map(|event| event.line.to_string())
+            .collect();
+        assert_eq!(printed, ["no access"]);
+        app.update();
+        assert!(app
+            .world()
+            .resource::<Events<PrintConsoleLine>>()
+            .is_empty());
     }
 
     #[test]

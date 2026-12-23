@@ -4,7 +4,7 @@
 use bevy::{prelude::*, tasks::IoTaskPool};
 use common::{sets::SceneSets, util::TaskCompat};
 use ipfs::{
-    world_access::{world_entry, WorldEntry},
+    world_access::{is_world_name, world_entry, WorldEntry},
     IpfsResource,
 };
 use system_bridge::{SystemApi, WorldAccessVerdict};
@@ -19,18 +19,6 @@ impl Plugin for WorldAccessPlugin {
             answer_world_access.in_set(SceneSets::RestrictedActions),
         );
     }
-}
-
-/// A world name (`name.dcl.eth`, `name.eth`, in any case) is one path segment of the worlds
-/// server's routes: non-empty labels of letters, digits and `-`, ending in `.eth`.
-pub(crate) fn is_world_name(world: &str) -> bool {
-    world.to_ascii_lowercase().ends_with(".eth")
-        && world.split('.').all(|label| {
-            !label.is_empty()
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
 }
 
 fn verdict(entry: Result<WorldEntry, String>) -> WorldAccessVerdict {

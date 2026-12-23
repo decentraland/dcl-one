@@ -4,7 +4,7 @@ use bevy::{ecs::event::EventCursor, prelude::*};
 use common::{
     platform_ban::{PlatformBanStatus, REALM_CHANGE_BANNED},
     rpc::{RpcResultReceiver, RpcResultSender},
-    structs::{CurrentRealm, WorldHold},
+    structs::{BootWorldRefusal, CurrentRealm, WorldHold},
 };
 use wallet::Wallet;
 
@@ -21,11 +21,6 @@ pub struct BootWorldRealm {
 /// The lobby starts on main without this marker and keeps its hold on refusal.
 #[derive(Resource)]
 pub struct HeldWorldLink;
-
-/// A direct link has no HUD travel request to answer. Keep its final refusal
-/// until the system scene has subscribed to chat, even on a cold launch.
-#[derive(Resource)]
-pub struct BootWorldRefusal(pub String);
 
 pub struct BootWorldPlugin {
     pub realm: String,

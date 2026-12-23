@@ -770,8 +770,6 @@ pub(crate) fn select_chat_tab(
 }
 
 fn pipe_chats_to_scene(
-    mut commands: Commands,
-    refusal: Option<Res<ipfs::BootWorldRefusal>>,
     mut chat_events: EventReader<ChatEvent>,
     #[cfg(feature = "livekit")] mut dms: EventReader<comms::private_chat::PrivateChatReceived>,
     #[cfg(feature = "livekit")] mut community_chats: EventReader<
@@ -806,25 +804,6 @@ fn pipe_chats_to_scene(
         }
     }));
     senders.retain(|s| !s.is_closed());
-
-    // A boot refusal can predate the first subscription by many frames. Only
-    // retire it once a live stream accepts it. Other chat stays ephemeral.
-    if let Some(refusal) = refusal {
-        let mut delivered = false;
-        for sender in senders.iter() {
-            delivered |= sender
-                .send(ChatMessage {
-                    sender_address: "system".to_owned(),
-                    message: refusal.0.clone(),
-                    channel: "System".to_owned(),
-                    message_id: String::new(),
-                })
-                .is_ok();
-        }
-        if delivered {
-            commands.remove_resource::<ipfs::BootWorldRefusal>();
-        }
-    }
 
     for chat_event in chat_events.read().filter(|ce| {
         !chat_marker_things::ALL
@@ -1097,33 +1076,6 @@ fn react(mut input: ConsoleCommand<ReactCommand>, mut events: EventWriter<System
         });
         input.reply_ok("");
     }
-}
-
-#[cfg(all(test, not(feature = "livekit")))]
-#[test]
-fn a_boot_refusal_reaches_the_first_live_chat_stream_once() {
-    let mut app = App::new();
-    app.add_event::<SystemApi>()
-        .add_event::<ChatEvent>()
-        .add_event::<ChatBubbleRequest>()
-        .insert_resource(ipfs::BootWorldRefusal("no access".to_owned()))
-        .add_systems(Update, pipe_chats_to_scene);
-    let (closed, receiver) = RpcStreamSender::<ChatMessage>::channel();
-    drop(receiver);
-    app.world_mut().send_event(SystemApi::GetChatStream(closed));
-    for _ in 0..4 {
-        app.update();
-    }
-    let (sender, mut receiver) = RpcStreamSender::<ChatMessage>::channel();
-    app.world_mut().send_event(SystemApi::GetChatStream(sender));
-    app.update();
-    let message = receiver.try_recv().unwrap();
-    assert_eq!(message.sender_address, "system");
-    assert_eq!(message.channel, "System");
-    assert_eq!(message.message, "no access");
-    app.update();
-    assert!(receiver.try_recv().is_err());
-    assert!(!app.world().contains_resource::<ipfs::BootWorldRefusal>());
 }
 
 fn pipe_chats_from_scene(

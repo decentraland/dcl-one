@@ -3,7 +3,7 @@
 mod batch_sizes;
 pub mod bevy_variants;
 mod boot_world;
-pub use boot_world::{BootWorldPlugin, BootWorldRealm, BootWorldRefusal, HeldWorldLink};
+pub use boot_world::{BootWorldPlugin, BootWorldRealm, HeldWorldLink};
 pub mod cache_heal;
 pub mod content_hash;
 mod debug_panel;
@@ -1198,7 +1198,7 @@ pub fn map_realm_name(request: &str) -> String {
             common::trusted_realm::is_world_name(request).then(|| {
                 // A name is trusted only on this deployment. An invalid one must
                 // still be refused here, without interpreting it as another URL.
-                if world_access::valid_name(request) {
+                if world_access::is_world_name(request) {
                     request.to_ascii_lowercase()
                 } else {
                     String::new()

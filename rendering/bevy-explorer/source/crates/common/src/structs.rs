@@ -3733,6 +3733,10 @@ pub struct WorldPasswordPrompt {
 #[derive(Resource, Clone)]
 pub struct WorldPasswordPrompter(pub tokio::sync::mpsc::UnboundedSender<WorldPasswordPrompt>);
 
+/// Keep a link refusal until the World access stream is ready on a cold launch.
+#[derive(Resource)]
+pub struct BootWorldRefusal(pub String);
+
 #[cfg(test)]
 mod tests {
     use super::*;

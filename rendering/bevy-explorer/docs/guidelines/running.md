@@ -42,8 +42,10 @@ reads the server list only from a catalyst the gate does not ask about itself: w
 
 A hosted World link on web or interactive desktop starts on main with scene loading and
 realm comms held. The link allows up to 30 seconds for main to answer before trying the World.
-If entry is refused, the player stays on main when it connected. If main also failed, there is
-no connected realm to return to and the loading timeout can show Connection Error.
+If entry is refused, the player stays on main when it connected. The travel error dialog
+shows why even with `?hud=0`. With no system scene the engine shows the reason in chat.
+If main also failed, there is no connected realm to return to and the loading timeout can
+show Connection Error.
 
 Password entry waits up to 30 seconds for a system scene to subscribe. A custom scene that
 does not subscribe can therefore delay refusal by 30 seconds. With no system scene, or a

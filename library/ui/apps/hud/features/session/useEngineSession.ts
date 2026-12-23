@@ -3228,6 +3228,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'worldPasswordWithdrawn':
           setWorldPassword(null)
           break
+        case 'worldEntryRefused':
+          setTravelError(msg.message)
+          break
         case 'itemPurchaseRequest':
           // answered here, on receipt: the engine holds the scene's call until it is. The bridge
           // sends an unanswered request again to a page that says hello; each is answered once.

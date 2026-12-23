@@ -166,13 +166,16 @@ fn world_name_on(realm: &str, worlds: &str) -> Option<String> {
     }
 }
 
-pub(super) fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+/// A world name (`name.dcl.eth`, `name.eth`, in any case) is one path segment of the worlds
+/// server's routes: non-empty labels of letters, digits and `-`, ending in `.eth`.
+pub fn is_world_name(world: &str) -> bool {
+    world.to_ascii_lowercase().ends_with(".eth")
+        && world.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 fn world_route(realm: &str, worlds: &str) -> Option<WorldRoute> {
@@ -194,7 +197,7 @@ fn world_route(realm: &str, worlds: &str) -> Option<WorldRoute> {
             return Some(WorldRoute::Invalid);
         }
         let name = strip_route(path, "/world/")?.split('/').next()?;
-        Some(if !valid_name(name) {
+        Some(if !is_world_name(name) {
             WorldRoute::Invalid
         } else if local {
             WorldRoute::Local(name.to_ascii_lowercase())
@@ -326,7 +329,7 @@ pub async fn world_entry(
     wallet: &Wallet,
     client: &reqwest::Client,
 ) -> Result<WorldEntry, String> {
-    if !valid_name(world) {
+    if !is_world_name(world) {
         return Err("invalid World name".to_owned());
     }
     let worlds = base_domain::service(Service::WorldsServer);
@@ -839,6 +842,9 @@ mod tests {
         for route in [
             "world%2Fclub.dcl.eth",
             "world/bad name",
+            "world/a..dcl.eth",
+            "world/.dcl.eth",
+            "world/no-suffix",
             "world/",
             "world//",
         ] {
