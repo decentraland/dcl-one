@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { ConsoleError, FakeConsole } from '../driver/console.ts'
 import { Explorer } from '../driver/explorer.ts'
-import { CONSOLE_TAIL_LINES, RAIL_MENUS, REST_ESCAPES, closeToRest, failureEvidence, specName, withinBudget } from '../driver/harness.ts'
+import { CONSOLE_TAIL_LINES, failureEvidence, withinBudget } from '../driver/evidence.ts'
+import { specName } from '../driver/harness.ts'
+import { RAIL_MENUS, REST_ESCAPES, closeToRest } from '../driver/rest.ts'
 import { TimeoutError } from '../driver/wait.ts'
 
 const button = (name: string, actionable: boolean, checked = false, reason?: string) =>

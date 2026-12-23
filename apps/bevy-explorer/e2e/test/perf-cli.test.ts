@@ -1,0 +1,113 @@
+// The `perf` command line, and that a scenario file which only gets loaded never counts as run.
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, it } from 'node:test'
+import { scrubCredentials } from '../driver/console.ts'
+import type { ClientFacts } from '../driver/dcl-dev.ts'
+import { PACKAGE_ROOT } from '../driver/paths.ts'
+import { keep, loadScenario, parseCommand, phaseLine, UsageError } from '../profile/cli.ts'
+import { scenarioRan } from '../driver/scenario.ts'
+
+const SCENARIO = path.join(PACKAGE_ROOT, 'profile', 'scenarios', 'there-and-back.ts')
+const PERF = path.join(PACKAGE_ROOT, 'profile', 'cli.ts')
+
+function node(...args: string[]): { status: number | null; output: string } {
+  // a test runner started inside another one would report to it instead of printing
+  const { NODE_TEST_CONTEXT: _, ...env } = process.env
+  const { status, stdout, stderr } = spawnSync(process.execPath, args, { encoding: 'utf8', env })
+  return { status, output: stdout + stderr }
+}
+
+describe('when a command line is read', () => {
+  it('should take the file, the build and the parameters', () => {
+    const { file, app, params, fresh } = parseCommand(['check', 'route.ts', '--app', 'dist/web', '--param', 'world=x.dcl.eth', '--param', 'query=a=b', '--fresh'])
+    assert.deepEqual({ file, app, params, fresh }, { file: 'route.ts', app: 'dist/web', params: { world: 'x.dcl.eth', query: 'a=b' }, fresh: true })
+  })
+
+  for (const [what, args, says] of [
+    ['no command', [], /say what to do/],
+    ['an unknown command', ['fly', 'route.ts'], /there is no command "fly"/],
+    ['no file', ['check'], /takes one scenario file/],
+    ['two files', ['check', 'a.ts', 'b.ts'], /takes one scenario file/],
+    ['a parameter without a value', ['check', 'a.ts', '--param', 'world'], /--param takes name=value/],
+    ['an unknown option', ['check', 'a.ts', '--fast'], /--fast/],
+    ['a window size that is none', ['check', 'a.ts', '--window', 'big'], /--window takes <width>x<height>, not "big"/]
+  ] as const) {
+    it(`should refuse ${what}`, () => {
+      assert.throws(() => parseCommand([...args]), (error: unknown) => error instanceof UsageError && says.test(error.message))
+    })
+  }
+
+  it('should exit with 2 and say how to use it', () => {
+    const { status, output } = node(PERF, 'fly')
+    assert.equal(status, 2)
+    assert.match(output, /usage: pnpm run perf check/)
+  })
+})
+
+describe('when a scenario file is loaded', () => {
+  it('should give the scenario it exports', async () => {
+    const scenario = await loadScenario(SCENARIO)
+    scenarioRan(scenario)
+    assert.equal(scenario.name, 'there and back')
+  })
+
+  it('should refuse a file that is not there', async () => {
+    await assert.rejects(loadScenario('nowhere.ts'), (error: unknown) => error instanceof UsageError && /there is no file nowhere\.ts/.test(error.message))
+  })
+
+  it('should refuse a file that exports none', async () => {
+    await assert.rejects(loadScenario(path.join(PACKAGE_ROOT, 'driver', 'wait.ts')), /exports no scenario/)
+  })
+})
+
+describe('when a scenario file is started without the command', () => {
+  for (const [how, args] of [
+    ['by the test runner', ['--test', SCENARIO]],
+    ['by the test runner without isolation', ['--test', '--test-isolation=none', SCENARIO]],
+    ['by node itself', [SCENARIO]]
+  ] as const) {
+    it(`should fail ${how} and say how to run it`, () => {
+      const { status, output } = node(...args)
+      assert.equal(status, 1)
+      assert.match(output, /"there and back" was defined but never run; run it with: pnpm run perf check/)
+    })
+  }
+})
+
+describe('when what a run says holds a credential', () => {
+  const PLANTED = `access_token=fake-${'planted-'.repeat(6)}token`
+  let dir: string
+
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'perf-test-'))
+  })
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('should not print it', () => {
+    const { output } = node(PERF, 'check', `nowhere?${PLANTED}`)
+    assert.match(output, /there is no file nowhere/)
+    assert.doesNotMatch(output, /planted/)
+  })
+
+  it('should not keep it in any file', async () => {
+    const phase = { name: 'step', startMs: 0, durationMs: 1, marks: {}, error: PLANTED }
+    await keep(dir, { facts: {} as ClientFacts, redact: scrubCredentials }, { phases: [phase], error: new Error(PLANTED), files: { 'console.txt': PLANTED } })
+    const files = await readdir(dir)
+    assert.deepEqual(files.sort(), ['console.txt', 'run.json'])
+    for (const file of files) assert.doesNotMatch(await readFile(path.join(dir, file), 'utf8'), /planted/)
+  })
+})
+
+describe('when a phase is printed', () => {
+  it('should give its duration, its moments and whether it failed', () => {
+    const line = phaseLine({ name: 'to the mall', startMs: 0, durationMs: 7_240, marks: { arrived: 5_900 }, error: 'x' })
+    assert.match(line, /^ {2}to the mall +7\.2 s {3}arrived 5\.9 s {3}FAILED$/)
+  })
+})

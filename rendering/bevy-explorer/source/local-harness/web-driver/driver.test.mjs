@@ -506,6 +506,38 @@ describe('a frame of another origin', { skip: noChrome }, () => {
   });
 });
 
+describe('onMessage', { skip: noChrome || (process.platform === 'win32' && 'no signal ends Chrome there') }, () => {
+  test('hears the page from its start, and a crash when Chrome exits by itself', { timeout: 120_000 }, async () => {
+    const server = await serve({ isolated: true });
+    const heard = [];
+    const driver = await launch({ url: `${server.url}/?mode=protocol`, chrome, onMessage: (message) => heard.push(message) });
+    try {
+      await driver.ready({ timeout: 60_000 });
+      await driver.console('/fixture_say 400');
+      const said = heard.filter((message) => message.text.startsWith('line '));
+      assert.equal(said.length, 400);
+      assert.ok(driver.consoleMessages().length <= 300);
+      assert.ok(!heard.some((message) => message.kind === 'crash'));
+      process.kill(driver.pid, 'SIGKILL');
+      await assert.rejects(driver.console('/fixture_state'), /Chrome exited/);
+      assert.match(heard.at(-1).text, /Chrome exited/);
+      assert.equal(heard.at(-1).kind, 'crash');
+    } finally {
+      await driver.close();
+      await server.close();
+    }
+  });
+
+  test('hears no crash when the driver closes Chrome', { timeout: 120_000 }, async () => {
+    const server = await serve({ isolated: true });
+    const heard = [];
+    const driver = await launch({ url: `${server.url}/?mode=protocol`, chrome, onMessage: (message) => heard.push(message) });
+    await driver.close();
+    await server.close();
+    assert.ok(!heard.some((message) => message.kind === 'crash'));
+  });
+});
+
 describe('ready', { skip: noChrome }, () => {
   test('keeps its timeout while the page is too busy to answer', { timeout: 120_000 }, async () => {
     const server = await serve({ isolated: true });

@@ -349,10 +349,12 @@ class Driver {
   #secrets = new Set();
   #queue = Promise.resolve();
   #closing = null;
+  #onMessage;
   /** Chrome's own name and version, once launched, e.g. `Chrome/156.0.8078.48`. */
   product = '';
 
-  constructor(proc, profile, keepProfile, url) {
+  constructor(proc, profile, keepProfile, url, onMessage) {
+    this.#onMessage = onMessage;
     this.#proc = proc;
     this.#profile = profile;
     this.#keepProfile = keepProfile;
@@ -374,11 +376,17 @@ class Driver {
     this.#exit = new Promise((resolve) => {
       const done = (info) => {
         this.#pipe.fail(new Error(this.#goneMessage(info)));
+        if (!this.#closing) this.#log(undefined, 'crash', this.#goneMessage(info));
         resolve(info);
       };
       proc.on('error', (error) => done({ error }));
       proc.once('exit', (code, signal) => setTimeout(() => done({ code, signal }), 250));
     });
+  }
+
+  /** Chrome's own process. */
+  get pid() {
+    return this.#proc.pid;
   }
 
   #goneMessage({ error, code, signal } = {}) {
@@ -558,8 +566,10 @@ class Driver {
 
   #log(sessionId, kind, text) {
     const target = this.#sessions.get(sessionId)?.type ?? 'page';
-    this.#console.push({ at: Date.now(), target, kind, text: this.#redactSecrets(String(text)).slice(0, 2000) });
+    const message = { at: Date.now(), target, kind, text: this.#redactSecrets(String(text)).slice(0, 2000) };
+    this.#console.push(message);
     if (this.#console.length > CONSOLE_KEEP) this.#console.splice(0, this.#console.length - CONSOLE_KEEP);
+    this.#onMessage?.({ ...message });
   }
 
   /** What the page said so far, every frame's: `console.*` calls, uncaught exceptions and the
@@ -967,7 +977,7 @@ class Driver {
  *  `profile` names a directory for Chrome's profile that is kept when the driver closes, so the
  *  page's storage and caches carry over to the next launch with it; without one, each launch
  *  has a temporary profile of its own. One Chrome at a time uses a profile. */
-export async function launch({ url, chrome, headless = true, args = [], windowSize = [1600, 900], profile: kept } = {}) {
+export async function launch({ url, chrome, headless = true, args = [], windowSize = [1600, 900], profile: kept, onMessage } = {}) {
   if (typeof url !== 'string' || url === '') throw new TypeError('launch needs the url to open');
   const executable = chrome ?? findChrome();
   if (executable == null) throw new Error(noChromeMessage(process.env));
@@ -989,7 +999,7 @@ export async function launch({ url, chrome, headless = true, args = [], windowSi
     ...args
   ];
   const proc = spawn(executable, flags, { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
-  const driver = new Driver(proc, profile, kept != null, url);
+  const driver = new Driver(proc, profile, kept != null, url, onMessage);
   try {
     await driver.open();
   } catch (error) {

@@ -1,0 +1,46 @@
+# Explorer scenarios say what a player does, not what is measured
+
+**Accepted on 2026-12-23**
+
+Checking or profiling the web client on real scenes took a new script each time. Each script had its
+own sign-in, travel, waits and page patches, and each made its own mistakes. A script that drove the
+live page could also pass while it tested a different build.
+
+## Decision
+
+A scenario is one file in `apps/bevy-explorer/e2e` that says what a player does (`defineScenario`).
+It names no measurement. A command runs it: `perf check` says whether it passes, and anything that
+measures runs the same file.
+
+- **`phase` is the only place to measure.** `enter` and `travel` record phases of their own, so
+  loading is covered without the scenario saying so.
+- **A target is either the live page or a build folder** served on loopback. Both use dcl.dev.
+  The build's link names dcl.dev as its gateway and takes the Pulse server and the converted assets'
+  address from the live page at each run. A missing one fails the run.
+- **A run proves what it tested.** The engine's version must be the one the folder names in
+  `build-info.json`, the feature flags must have been read, and converted assets must come from the
+  live page's address. A folder is served uncached, so a kept profile never runs an earlier build.
+- **Two `decentraland.org` hosts are allowed,** for converted assets and feature flags, because
+  dcl.dev has no copy of either. The browser resolves no other `.org` host.
+- **A guest and a browser profile are reused** by every checkout of a user. dcl.dev gives a
+  network 3,000 scene files an hour and Genesis Plaza alone has 1,600, so runs that each start with an
+  empty cache soon get a world with holes in it. A refused file fails the run and says when the limit
+  ends. Each pair has a loopback port that is its page's address and its lock, so two runs never share
+  a guest and an ended run never blocks the next one.
+- **A loaded scenario that never ran is a failure,** since the test runner reports a file with no test
+  in it as passed.
+
+Feature tests keep `spec()` and `scenario()` (`driver/harness.ts`): they need the shared client, the
+automation account and the visual references.
+
+## Feasibility and platforms
+
+| Environment | Outcome | Evidence |
+| --- | --- | --- |
+| macOS, Chrome 159 | Works | The same scenario passes on the live page and on a CI build, with Pulse and the rooms connected |
+| Windows and Linux, Chrome | Expected to work, not run | The driver and the server are the ones the test suite runs there |
+| Standalone client | Not covered | It has no page to serve or to patch. Scenarios don't name the browser, so a target can be added |
+| Avatar preview | Not covered | It has no world or sign-in. It keeps `rendering/avatar-preview/tools/contract-check.mjs` |
+
+Real scenes change. A scenario on dcl.dev can fail because a scene was deployed, so it is a tool to
+investigate with, not a merge gate.

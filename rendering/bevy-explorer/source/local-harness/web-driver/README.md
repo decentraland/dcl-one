@@ -66,6 +66,8 @@ exceptions, the browser's own log entries (a request that failed, a worker that 
 register) and a target that crashed, oldest first, the last 300, each cut at 2000 characters once
 the credentials of the lines run were replaced. `screenshot()` is the page as a
 JPEG. Both are for a boot that does not become ready: what `ready()`'s timeout cannot say.
+`launch`'s `onMessage` is called with each of those messages as it comes, past the last 300 too,
+and with a `crash` when Chrome exits without being closed.
 `resizeView([width, height])` lays the page out at that size in CSS px inside the same window,
 as a resized window would, and `resizeView(null)` returns it to the window's size. It resolves once
 the app frame has drawn two frames at the new size (an app frame that filled the page fills it

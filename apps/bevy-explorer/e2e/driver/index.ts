@@ -13,6 +13,7 @@ export { PACKAGE_ROOT, REPO_ROOT, SCENES_DIR, REFERENCES_DIR, REPORT_DIR } from 
 export { decodePng, encodePng, type Image } from './png.ts'
 export { compareImages, comparePng, type Comparison } from './compare.ts'
 export { openSession, openExplorer, closeSession, closeSessions, enterWorld, signIn, type OpenOptions } from './session.ts'
-export { scenario, spec, closeToRest, type ScenarioContext, type ScenarioOptions } from './harness.ts'
+export { scenario, spec, type ScenarioContext, type ScenarioOptions } from './harness.ts'
+export { closeToRest } from './rest.ts'
 export { ScenarioReport } from './report.ts'
 export { serveGatekeeperStub, sharedGatekeeperStub, closeGatekeeperStubs, bannedReply, refusal, NOT_BANNED, type GatekeeperStub, type StubReply } from './gatekeeper-stub.ts'

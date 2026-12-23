@@ -90,6 +90,8 @@ export interface WorldState {
    *  none (the engine's `Option<String>`). */
   realmName: string | null
   realmConnected: boolean
+  /** Where the realm's content comes from. */
+  contentOrigin?: string | null
   worldHeld: boolean
   outOfWorld: boolean | null
   position: [number, number, number] | null

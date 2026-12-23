@@ -19,5 +19,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["driver/**/*.ts", "specs/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
+  "include": ["driver/**/*.ts", "specs/**/*.ts", "test/**/*.ts", "scripts/**/*.ts", "profile/**/*.ts"]
 }

@@ -19,6 +19,7 @@
     /fixture_log      console.log the text ({"text": "..."}), for the driver's console capture
     /fixture_reload   load the whole page again and never answer, as a confirmed sign-out does
     /fixture_hang     never answer
+    /fixture_say <n>  write n lines to the console
 -->
 <html lang="en">
 <head>
@@ -97,6 +98,7 @@
           size: [window.innerWidth, window.innerHeight]
         })
       },
+      '/fixture_say': { args: [], help: 'write that many lines to the console', run: async (rest) => { for (let i = 1; i <= Number(rest); i++) console.log(`line ${i}`) } },
       '/fixture_hang': { args: [], help: 'never answer', run: () => new Promise(() => {}) }
     }
     const pageCommand = (line) => {
