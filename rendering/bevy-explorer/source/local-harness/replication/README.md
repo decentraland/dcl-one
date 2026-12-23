@@ -126,7 +126,7 @@ A rig cell whose network or scenario is missing here fails.
 
 The `shuttle` script sprints 40 m back and forth at 10 m/s and `shuttle-6` covers 24 m at 6 m/s, both
 turning every 4 s, so read their Δv split into the straight and after a turn: most of their samples lie
-within 2 s of a turn.
+within 2 s of a turn. The engine zeroes the player's velocity at the end of each `shuttle-6` leg.
 
 Every network a rig cell runs under is the case of the same name (`n0` to `n10`, `weak-sender`,
 `drifting-sender`, `u150-up`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --
@@ -134,7 +134,8 @@ link_cases every_network_of_the_cells` fails when the two differ or a case the m
 does not map to the link model. `/net_impair <case>` sets a case's network in the self replica,
 so `self-replica.mjs --profiles` takes case names too, and serves the ghost at the case's `tier`. It refuses
 the cases the self replica cannot run (a deployed realm, a wait for a distance, a stall at random times),
-and a case with a `hold` under a script without the step (`--scenarios j4p` has it).
+a case with a `hold` under a script without the step (`--scenarios j4p` has it), and a single stall (`n4`,
+`gap-2s`) under a script that stays in place.
 
 ## Reproducing the measurements
 
