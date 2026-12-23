@@ -223,6 +223,8 @@ describe("listing import is restricted to eligible primary inventory", () => {
 
   describe("what it tells of the old listing's cancellation", () => {
     const HASH = `0x${"a".repeat(64)}`;
+    /** What `fakeWallet` answers its first send with. */
+    const SENT = `0x${"1".padStart(64, "0")}`;
     const answered = (body: unknown, status = 200) => async () => new Response(JSON.stringify(body), { status });
     const noAnswer = async () => {
       throw new TypeError("Failed to fetch");
@@ -239,6 +241,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
       ["signs in-app, and the relay says it sent nothing", { relay: answered({ ok: false, error: "quota_reached", not_sent: true }, 429), relayOnly: true }, ["may-be-sent", "not-sent"]],
       ["signs in-app, and the relay refuses without saying so", { relay: answered({ ok: false, error: "quota_reached" }, 429), relayOnly: true }, ["may-be-sent"]],
       ["signs in-app, and the review ends before the relay is handed it", { relay: noAnswer, relayOnly: true, endsOnceSigned: true }, ["may-be-sent", "not-sent"]],
+      ["signs, the relay sends nothing, and what the wallet then sends reverts", { relay: answered({ ok: false, error: "relay_disabled", not_sent: true }, 503), reverts: true }, ["may-be-sent", "may-be-sent"]],
       ["signs, and it reverts", { relay: answered({ ok: true, txHash: HASH }), reverts: true }, ["may-be-sent", "not-sent"]],
       ["signs in-app, relay only, and it reverts", { relay: answered({ ok: true, txHash: HASH }), reverts: true, relayOnly: true }, ["may-be-sent", "not-sent"]],
       ["signs, and it is confirmed", { relay: answered({ ok: true, txHash: HASH }) }, ["may-be-sent", "confirmed"]],
@@ -250,7 +253,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
           [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
           [BOOK.collection]: { abi: (await import("@shop/market/lib/contracts")).COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? true : 0n) },
         },
-        reverted: new Set(reverts ? [HASH] : []),
+        reverted: new Set(reverts ? [HASH, SENT] : []),
       });
       const old = await classicOrder(wallet);
       const shop = fakeShop([
@@ -303,6 +306,42 @@ describe("listing import is restricted to eligible primary inventory", () => {
         expect(through.every((r) => r.own)).toBe(true);
         expect(posted[0]).toBe(posted[1]);
       } finally {
+        setShopClient(null);
+      }
+    });
+
+    it.each([
+      ["through the wallet itself, reporting nothing", true, 0],
+      ["through the new listing's binding, which would report it", false, 1],
+    ])("%s, for a browser wallet", async (_, direct, reported) => {
+      const wallet = fakeWallet();
+      const market = latestOffChainMarketplace(CHAIN.POLYGON);
+      restore = fakeChain({ contracts: { [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
+      const trade = await classicOrder(wallet);
+      const shop = fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: trade } }) }]);
+      const { setShopClient } = await import("@shop/api/document-client");
+      const { confirmIntent, intentProvider } = await import("@shop/market/lib/intentProvider");
+      const { setIntentMismatchReporter } = await import("@shop/market/lib/intentReports");
+      setShopClient(shop.client);
+      globalThis.fetch = noAnswer as typeof fetch;
+      const reports: unknown[] = [];
+      setIntentMismatchReporter((r) => reports.push(r));
+      const listing = confirmIntent({
+        kind: "listing",
+        account: wallet.address,
+        chainId: CHAIN.POLYGON,
+        asset: { kind: "item", contract: BOOK.collection, itemId: 7n },
+        price: { kind: "usdPegged", wei: 1n },
+        beneficiary: wallet.address,
+        uses: 1,
+        expiresAtMs: Date.now() + DAY,
+      });
+      try {
+        const provider = intentProvider(wallet, listing, () => true);
+        await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider, wallet: direct ? wallet : undefined, wait: noWait })).rejects.toThrow("Failed to fetch");
+        expect(reports).toHaveLength(reported);
+      } finally {
+        setIntentMismatchReporter(null);
         setShopClient(null);
       }
     });

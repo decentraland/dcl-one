@@ -235,6 +235,17 @@ describe('UpdatePriceFlow', () => {
       expect(screen.queryByTestId('sale-error-retry')).not.toBeInTheDocument()
     })
 
+    it("should not say the old price was removed when the review ended before that", async () => {
+      let live = true
+      prepared = { kind: 'ready', order: ORDER, review: { live: () => live } }
+      renderFlow('managed')
+      await submitPrice('80')
+      live = false
+      await act(async () => last(update.mutate)[1].onError?.(new Error('ended')))
+      expect(screen.getByTestId('sale-error-modal-description')).not.toHaveTextContent(/no longer on sale|removed/i)
+      expect(screen.getByTestId('sale-error-retry')).toBeInTheDocument()
+    })
+
     it.each<['unread' | 'changed', string, string]>([
       ['unread', 'prepared-order-retry', 'couldn’t check this listing'],
       ['changed', 'prepared-order-refresh', 'This listing changed']

@@ -13,7 +13,7 @@ import { ReviewEndedError } from '@shop/model/review'
 import { signTypedData } from './auth'
 import { encodeContractCall } from './chain/contracts'
 import { MetaTransactionError, sendMetaTransaction } from './chain/metaTransaction'
-import type { ItemListing } from './listings'
+import { fetchCollectionListings, type ItemListing } from './listings'
 import {
   OFFCHAIN_MARKETPLACE_TYPES,
   TradeConflictError,
@@ -815,6 +815,20 @@ describe("an email account's prepared order", () => {
       const listing: ItemListing = { itemId: '3', tradeId: 'trade-1', currency: 'mana', manaWei: price.kind === 'mana' ? price.manaWei : 0n }
       await expect(prepare(await resigned(built), listing)).resolves.toMatchObject({ address: SIGNER })
     }
+  })
+
+  it('is the order of a listing on sale at a discount, as the page reads it', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const data = url.includes('/v1/items')
+          ? [{ itemId: '3', price: creditsToUsdWei(50), isOnSale: true, tradeId: 'trade-1' }]
+          : [{ itemId: '3', priceCredits: 45, compareAtCredits: 50, source: 'native' }]
+        return new Response(JSON.stringify({ data }))
+      })
+    )
+    const listing = (await fetchCollectionListings(REF.contractAddress).finally(() => vi.unstubAllGlobals())).get('3')!
+    await expect(prepare(await signedByCreator(storedTrade), listing)).resolves.toMatchObject({ address: SIGNER })
   })
 
   it.each<[string, (trade: Trade) => Partial<Trade>, ItemListing?]>([

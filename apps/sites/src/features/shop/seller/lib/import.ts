@@ -316,6 +316,11 @@ export async function importListing(
      * `provider`, bound to that one cancellation. `opts.provider` is bound to the new listing alone.
      */
     prepared?: { trade: Trade; provider: Eip1193Provider };
+    /**
+     * What a browser wallet's cancellation is asked through: the wallet itself, since `provider` is bound to the new listing
+     * alone and would report the cancellation as a mismatch. `provider` when not given.
+     */
+    wallet?: Eip1193Provider;
     now?: () => number;
     wait?: WaitOptions;
     sleep?: (ms: number) => Promise<void>;
@@ -338,7 +343,7 @@ export async function importListing(
     if (old) {
       opts.onPhase?.({ step: "cancelling" });
       // Watched outside the cancellation's own binding: what it tells is what the bound signer did.
-      const watch = watched(opts.prepared?.provider ?? opts.provider, (step) => opts.onCancellation?.(step));
+      const watch = watched(opts.prepared?.provider ?? opts.wallet ?? opts.provider, (step) => opts.onCancellation?.(step));
       const cancelled = cancelTrade({ provider: watch.provider, review: opts.review, trade: old, mode: opts.relayOnly ? "gasless-only" : "auto", wait: opts.wait, onPosted: watch.onPosted });
       opts.onPhase?.({ step: "confirming-cancel" });
       try {

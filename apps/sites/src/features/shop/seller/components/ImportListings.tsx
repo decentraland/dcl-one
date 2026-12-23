@@ -18,7 +18,7 @@ import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import type { ChainId } from "@shop/model/chain";
-import { liveWhile } from "@shop/model/review";
+import { liveWhile, ReviewEndedError } from "@shop/model/review";
 import { signedInAs } from "@/data/lib/auth/typed-data";
 import { relayLimitText } from "@shop/checkout/lib/errors";
 import { relayRefused } from "../../market/purchase/outcome";
@@ -73,10 +73,14 @@ const HOLD_TEXT: Record<string, string> = { down: DOWN_ELSEWHERE_ROW, unsure: UN
 /** The relay took nothing, for no limit it names: the old listing is as it was. */
 const UNSENT_ROW = "We couldn't remove its old listing right now, so nothing changed. Try again in a moment.";
 
+/** The sign-in was replaced while the rows went one by one. */
+const ENDED_ROW = "Your sign-in changed before this listing was moved, so nothing changed. Try again.";
+
 /** What a row says of a failure with its old listing still up. An email account has no wallet to check. */
 function rowFailureText(e: unknown, inApp: boolean, mayBeSent: boolean): string {
   const cause = e instanceof GaslessCancelFailedError ? e.original : e;
   if (inApp && mayBeSent) return UNSURE_ROW;
+  if (cause instanceof ReviewEndedError) return ENDED_ROW;
   if (inApp && relayRefused(cause)) return relayLimitText(cause) ?? UNSENT_ROW;
   return writeFailureText(cause);
 }
@@ -270,6 +274,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
         await importListing(item, price, {
           provider: intentProvider(provider, confirmed, () => review.live()),
           prepared: cancel,
+          wallet: inApp ? undefined : provider,
           review,
           expiresAtMs,
           cancelOld: !removed[item.oldTradeId],

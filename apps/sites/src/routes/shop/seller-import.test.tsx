@@ -18,6 +18,7 @@ import { importListing, OLD_LISTING_CHANGED_MESSAGE, OldListingChangedError, pre
 import type { Trade } from "@/features/shop/market/lib/trades";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
+import { ReviewEndedError } from "@shop/model/review";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { MetaTransactionError } from "@/features/shop/market/lib/metaTx";
 import { GaslessCancelFailedError } from "@/features/shop/market/lib/trades";
@@ -440,6 +441,7 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       fireEvent.click(within(dialog).getByRole("button", { name: "List 1 item" }));
       expect(await within(dialog).findByText("Listed in the Shop")).toBeInTheDocument();
       expect(vi.mocked(importListing).mock.calls.map(([, , opts]) => opts.cancelOld)).toEqual([true, true]);
+      expect(vi.mocked(importListing).mock.calls.every(([, , opts]) => !!opts.wallet && opts.wallet !== opts.provider)).toBe(true);
     });
   });
 
@@ -585,6 +587,8 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       fireEvent.click(listButton(dialog, 1));
       await waitFor(() => expect(importListing).toHaveBeenCalledTimes(1));
       expect(vi.mocked(importListing).mock.calls[0]![2].review.live()).toBe(true);
+      // Its cancellation goes only through its own binding, never through the bare wallet.
+      expect(vi.mocked(importListing).mock.calls[0]![2].wallet).toBeUndefined();
     });
 
     it("sends nothing more for a row whose cancellation may have gone out with no word of how it ended", async () => {
@@ -601,6 +605,17 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       expect(within(dialog).getByRole("checkbox", { name: "Include Neon Jacket" })).toBeDisabled();
       expect(within(dialog).getByRole("button", { name: "List 0 items" })).toBeDisabled();
       expect(importListing).toHaveBeenCalledTimes(1);
+    });
+
+    it("says the sign-in changed, in a listing's words, when that ends a row before its turn", async () => {
+      importable([listing("o1", "Neon Jacket")]);
+      vi.mocked(prepareImportRow).mockImplementation(async (item) => read(item.oldTradeId));
+      vi.mocked(importListing).mockRejectedValueOnce(new GaslessCancelFailedError(new ReviewEndedError()));
+      const dialog = await mount("web2");
+      await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
+      fireEvent.click(listButton(dialog, 1));
+      expect(await within(dialog).findByText("Your sign-in changed before this listing was moved, so nothing changed. Try again.")).toBeInTheDocument();
+      expect(within(dialog).queryByText(/purchase/i)).toBeNull();
     });
 
     it.each([

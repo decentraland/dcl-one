@@ -56,7 +56,7 @@
 
 .status {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--dcl-font-size-body-sm);
   line-height: 1.5;
   color: var(--dcl-neutrals-gray);
 }
