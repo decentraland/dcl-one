@@ -671,7 +671,7 @@ bevy_ecss = { git = "https://github.com/decentraland/dcl-one", rev = "da37b8fbfd
 bevy_kira_audio = { git = "https://github.com/decentraland/dcl-one", rev = "343c72eb0e0e4b232aea96a4f5210209d06e113b" }
 bevy_simple_text_input = { git = "https://github.com/decentraland/dcl-one", rev = "0cc0431d0a0e851ca5297033bb992aae70053a9b" }
 copypwasmta = { git = "https://github.com/decentraland/dcl-one", rev = "b12a199f1848ee22054d4e0aa7b5dd33a3c60cf7" }
-kira = { git = "https://github.com/decentraland/dcl-one", rev = "a9e580ad83cff7007e37962e3760f2baa52c1e51" }
+kira = { git = "https://github.com/decentraland/dcl-one", rev = "afe993e5e34020052f324b11a71969513adbcf60" }
 opener = { git = "https://github.com/decentraland/dcl-one", rev = "9fec930b69093f45e4a75e21d8a51d864639dc62" }
 
 # The manifests of bevy_dui, bevy_ecss, bevy_simple_text_input and boimp name three former forks

@@ -71,4 +71,13 @@ mod tests {
         let sound = StaticSoundData::from_cursor(Cursor::new(bytes)).unwrap();
         assert_eq!(sound.frames.len(), 34560);
     }
+
+    /// `one_page.ogg` holds 2205 samples and 99 of padding at its end, which symphonia reports as
+    /// a delay at its start: trimming that would cut the start of the sound.
+    #[test]
+    fn an_ogg_with_one_audio_page_is_not_trimmed() {
+        let bytes = include_bytes!("testdata/one_page.ogg");
+        let sound = StaticSoundData::from_cursor(Cursor::new(bytes)).unwrap();
+        assert_eq!(sound.frames.len(), 2304);
+    }
 }
