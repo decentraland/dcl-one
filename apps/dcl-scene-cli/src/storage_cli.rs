@@ -405,7 +405,7 @@ async fn send(
             TrySteps::one("run this from the folder dcl-scene-cli start serves, or pass --dir <that folder>")
                 .and("--preview <url> names the preview when it is not on port 8000"),
         )
-        .why("a preview takes storage writes only with its token, which it leaves in the project's .dcl-one while it runs")
+        .why("a preview answers storage requests only with its token, which it leaves in the project's .dcl-one while it runs")
         .into());
     }
     if reply.status == 401 || reply.status == 403 {
