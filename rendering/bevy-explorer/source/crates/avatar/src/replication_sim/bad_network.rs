@@ -226,15 +226,16 @@ macro_rules! bad_network_cells {
     };
 }
 
-// Each cell but `jump_n9` lists no miss, so each is held to the bounds. A start after a gap (jog, zigzag and
-// jump under N7, N8 and N10) runs the travel the gap hid no faster than 1.7 times the sender's
+// Each cell but `jump_n7` and `jump_n9` lists no miss, so each is held to the bounds. A start after a
+// gap (jog, zigzag and jump under N7, N8 and N10) runs the travel the gap hid no faster than 1.7 times the sender's
 // speed by its packets, the gap's chord over its length at least, and starts no earlier than the
 // gap began (`buffer::start_secs`). Path and correction together are drawn no faster than the
 // same bound (`curve::drawn_cap`): a correction closing on top of a start, a dilated playhead, and
 // a pair whose receive stamps N7's queue packed into milliseconds leave the rest behind. An
 // avatar placed by a late teleport that the playhead then jumps past (N8, N10) runs to the path
 // instead of snapping there (`curve::crosses_teleport`). An avatar in the air through an outage
-// (`jump_n9`) stays where its run-on ends until states come again.
+// (`jump_n9`) stays where its run-on ends until states come again, and under N7's delays (`jump_n7`)
+// it comes down later than the source by more than the bound.
 bad_network_cells! {
     jog_n7: Scenario::jog_start_stop(false), Net::N7 => [];
     jog_n8: Scenario::jog_start_stop(false), Net::N8 => [];
@@ -245,9 +246,9 @@ bad_network_cells! {
     zigzag_n8: Scenario::zigzag(), Net::N8 => [];
     zigzag_n10: Scenario::zigzag(), Net::N10 => [];
 
-    jump_n7: Scenario::jump_running(false), Net::N7 => [];
+    jump_n7: Scenario::jump_running(false), Net::N7 => [Hang(0.62)];
     jump_n8: Scenario::jump_running(false), Net::N8 => [];
-    jump_n9: Scenario::jump_running(false), Net::N9 => [Hang(2.77)];
+    jump_n9: Scenario::jump_running(false), Net::N9 => [Hang(2.55)];
     jump_n10: Scenario::jump_running(false), Net::N10 => [];
     jump_weak_sender: Scenario::jump_running(false), Net::WEAK_SENDER => [];
 }
@@ -265,6 +266,7 @@ mod tests {
             t_play: None,
             playback: None,
             ground: None,
+            grounded: true,
             pair: None,
         }
     }

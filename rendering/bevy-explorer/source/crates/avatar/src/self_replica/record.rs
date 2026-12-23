@@ -193,7 +193,7 @@ pub(super) fn point_json(point: &Point, offset_east: f32) -> Value {
 }
 
 /// A heading in radians, as unwrapped as it comes, in degrees within `[-180, 180)`.
-fn yaw_degrees(radians: f32) -> f32 {
+pub(crate) fn yaw_degrees(radians: f32) -> f32 {
     (radians.to_degrees() + 180.0).rem_euclid(360.0) - 180.0
 }
 

@@ -25,7 +25,8 @@
 // cell's meta records where the player started (`replies.startPosition`).
 //
 // `--pulse` and `--cert` name the Pulse server the page connects to (`pulseServer`,
-// `pulseCertificateHash`), as the live sessions do. A cell of a cases.json case is refused unless
+// `pulseCertificateHash`), as the live sessions do; the recorder answers the page's launch gate for
+// those two values and no other. A cell of a cases.json case is refused unless
 // `/self_replica start` replies `overPulse: true`: the client's Pulse connection carries the scene
 // animation, as the live clients' does, so its clips go in its Pulse inputs and not in the
 // animation packet.
@@ -255,10 +256,47 @@ const sameRealm = (state, want) => {
   return [state.realm, state.realmName].some((r) => r && (norm(r) === norm(want) || norm(r).endsWith(`/world/${norm(want)}`)))
 }
 
+/**
+ * Answers the page's launch gate for the values of `--pulse` and `--cert`, which the page accepts from
+ * no link unasked. Whoever ran the recorder gave them, so it continues past the gate when every row the
+ * gate shows is one of them (the server in lower case, as the page reads it), for this launch only;
+ * any other row is refused. Without either option it does nothing, and a gate that shows stays up.
+ */
+export async function answerLaunchGate(driver, o) {
+  const given = new Map([['pulseServer', o.pulse?.toLowerCase()], ['pulseCertificateHash', o.cert]].filter(([, value]) => value))
+  if (!given.size) return
+  // a page that trusts the values shows no gate and starts the engine
+  let end
+  const started = driver.ready({ timeout: 300_000 }).then(() => { end = {} }, (error) => { end = { error } })
+  const page = (command, selector) => driver.console(`${command} ${JSON.stringify(selector)}`, { timeout: 300_000, startScreen: true })
+  const dialog = { name: 'This Launch Link Is Not Trusted', role: 'alertdialog' }
+  for (;;) {
+    // the page has no commands until its document has loaded
+    const gate = await Promise.race([started, page('/hud_read', dialog).then(JSON.parse).catch(() => undefined)])
+    if (end?.error) throw end.error
+    if (end) return
+    if (gate?.found) {
+      const rows = [...gate.text.matchAll(/(\w+) = (\S+)/g)].map(([, name, value]) => [name, value])
+      const others = rows.filter(([name, value]) => given.get(name) !== value)
+      if (!rows.length || others.length) {
+        throw new Error(`refused: the page's launch gate asks about ${others.map((row) => row.join(' = ')).join(', ') || 'no value it names'}, ` +
+          'and the recorder answers it only for the values of --pulse and --cert')
+      }
+      for (const name of ['Advanced', 'Continue anyway']) {
+        await page('/hud_wait', { name, role: 'button', state: 'actionable' })
+        await page('/hud_click', { name, role: 'button' })
+      }
+      return
+    }
+    await sleep(500)
+  }
+}
+
 /** A driver Chrome signed in as a guest, in the world, on `--realm`. */
 async function boot(o) {
   const driver = await launch({ url: pageUrl(o), headless: !o.headed, args: CHROME_FLAGS })
   try {
+    await answerLaunchGate(driver, o)
     await driver.ready({ timeout: 300_000 })
     const world = async () => JSON.parse(await driver.console('/world_state'))
     let state = await waitFor('the world', 300_000, async () => { const s = await world(); return s.inWorld && s })
@@ -398,7 +436,7 @@ export async function runCell(driver, o, cell) {
   const k = {
     down: async (code) => { held.add(code); await key(code, 'down') },
     up: async (code) => { held.delete(code); await key(code, 'up') },
-    tap: async (code, ms = 80) => { await key(code, 'down'); await sleep(ms); await key(code, 'up') },
+    tap: async (code) => { await key(code, 'down'); await sleep(SPEC.tap_ms); await key(code, 'up') },
     until: async (T) => {
       const left = t0 + T - now()
       if (left > 20) await sleep(left - 15)
