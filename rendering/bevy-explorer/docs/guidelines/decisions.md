@@ -1218,10 +1218,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     input modifier whose flags are all off, lists nothing.
   - A row opens a stored rule, never "This visit": that answer forgets the rules of every
     level and would not end what the scene is doing.
-  - The popover lists the scene the player stands in. What a portable experience or a
-    neighbouring scene's area does to the player is reported under that scene and is not
-    shown there; `/permissions_in_force` has it.
-  - A rule changed from the row applies from the next visit to the scene.
+  - The popover lists the scene the player stands in and, under its own name, each running
+    portable experience, startup ones included: what it is doing to the player, its "This visit"
+    answers and its scene rules. The super-user scenes (the HUD's own, the scene editor's) are
+    left out. What a neighbouring scene's area does to the player is reported under that scene
+    and is not shown there; `/permissions_in_force` has it.
+  - A rule changed from the row applies from the next visit to the scene, and for a portable,
+    which the player never leaves, from the next time it starts.
 - **Smart wearable permissions are asked on use, not at equip.** unity-explorer asks once, when a
   smart wearable is equipped (or at login for one already worn), to allow the permissions its
   `requiredPermissions` declares, and refuses what it did not declare. Here a smart wearable is a

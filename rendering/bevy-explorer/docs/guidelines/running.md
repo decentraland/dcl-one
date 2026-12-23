@@ -476,7 +476,8 @@ State, in every build:
   neighbour's included) and `type` (`ForceCamera` while the scene holds the camera,
   `HideAvatarsNametags` while it hides the player's avatar, passport or nametag,
   `SetLocomotion` while it changes or blocks the player's movement). The HUD's permissions
-  popover lists the ones of the scene the player stands in under "In force now".
+  popover lists the ones of the scene the player stands in, and of each running portable, under
+  "In force now".
 - `/voice_state`: the mic (`available`, `enabled`, and `sceneBlocked` while the scene the player
   stands in turns nearby voice off or its room refuses the player) and, in LiveKit builds, each voice room's state
   and the addresses speaking.
