@@ -118,9 +118,9 @@ describe("when an email account sells its token on Ethereum", () => {
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
     expect(allow.getByTestId("shop-allow-covers")).toHaveTextContent("every parcel you have");
     expect(s.seen.filter(Boolean).at(-1)).toMatchObject({ kind: "action", action: { name: "allowSales", args: { owner: SELLER, collection: LAND.toLowerCase(), marketplace: MARKET.toLowerCase() } } });
-    allowed = true;
-    confirm.mockImplementationOnce(async () => (show({ review: null, done: { kind: "allowed", steps: [] } }), true));
+    confirm.mockImplementationOnce(async () => ((allowed = true), show({ review: null, done: { kind: "allowed", steps: [] } }), true));
     fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     // The mocked store tells nobody: the page draws again.
     act(() => primeRemoteFlags({ ...ON }));
     expect(await screen.findByTestId("shop-sell-confirm")).toBeInTheDocument();
@@ -128,6 +128,44 @@ describe("when an email account sells its token on Ethereum", () => {
     await press();
     await screen.findByTestId("shop-sell-done");
     expect(posted).toHaveLength(1);
+  });
+
+  /** On the permission's step, with it pressed after `change`. */
+  async function pressAllow(change: () => void) {
+    allowed = false;
+    mount();
+    await fill();
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    change();
+    fireEvent.click(allow);
+  }
+
+  it.each<[string, () => void, string]>([
+    ["it was sold meanwhile", () => (owner = `0x${"b2".repeat(20)}`), "This isn't in your account anymore. Nothing was listed."],
+    ["it went on sale meanwhile", () => (onSale = true), "This item is already on sale. Nothing was listed."],
+    ["its date passed meanwhile", () => { const later = Date.now() + 40 * 86_400_000; vi.spyOn(Date, "now").mockImplementation(() => later); }, "The expiration date has already passed."],
+  ])("should pay for no permission when %s", async (_, change, text) => {
+    await pressAllow(change);
+    expect(await screen.findByText(new RegExp(text.replace(/[.']/g, ".")))).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should go on to the review, paying for nothing, when the permission was given meanwhile", async () => {
+    await pressAllow(() => (allowed = true));
+    expect(await screen.findByTestId("shop-sell-confirm")).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should send the permission once it is read again as still missing, and keep it on screen when the switch goes off", async () => {
+    await pressAllow(() => {});
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    show({ review: null, send: { kind: "sending", steps: [{ step: "allow", state: "waiting" }] }, mustStayOpen: true });
+    act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false }));
+    expect(await screen.findByRole("dialog", { name: /^Allowing/ })).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-sell-blocked")).toBeNull();
+    show();
+    act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false, "example-other": true }));
+    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Selling from this account isn't available right now.");
   });
 
   it.each<[string, () => void, string]>([

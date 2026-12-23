@@ -133,12 +133,31 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
               ? { text: estate.empty }
               : null;
 
-  /** The token as it is now: this account's, not on sale, and the marketplace still allowed to move it. */
-  async function check(self: string): Promise<`0x${string}` | undefined> {
+  /** Holds the token to this account and off sale as it is now, and answers whether the marketplace may move it. */
+  async function standing(self: string): Promise<boolean> {
     const [live, orders, mayMove] = await Promise.all([fetchToken(shopClient(), token.contractAddress, token.tokenId), fetchOwnListings(shopClient(), self, token), allowed()]);
     if (!live || !sameToken(live, token) || !sameAddress(live.owner, self)) throw new ListingStoppedError("This isn't in your account anymore.");
     if (listingOf(live, dead) !== null || liveOrders(orders, dead).length > 0) throw new ListingStoppedError("This item is already on sale.");
-    if (!mayMove) {
+    return mayMove;
+  }
+
+  /** The permission asked for as it is pressed: only while the listing it is for could still be made, and it is missing. */
+  async function stillNeeded(): Promise<boolean> {
+    try {
+      const mayMove = await standing(seller!);
+      if (!dateOpen()) throw new ListingStoppedError(DATE_PASSED);
+      if (!mayMove) return true;
+      qc.setQueryData(approvalKey, true);
+      setStage({ kind: "review" });
+    } catch (error) {
+      setStage({ kind: "error", message: whyNot(error, false) });
+    }
+    return false;
+  }
+
+  /** The token as it is now: this account's, not on sale, and the marketplace still allowed to move it. */
+  async function check(self: string): Promise<`0x${string}` | undefined> {
+    if (!(await standing(self))) {
       qc.setQueryData(approvalKey, false);
       throw new ListingStoppedError("The Marketplace isn't allowed to move this item yet. Try again to allow it.");
     }
@@ -195,12 +214,21 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
     }
   }
 
-  if (stage.kind === "allow" && !block)
+  const stopped =
+    editing && block ? (
+      <DialogShell title="Sell item" subject={name} testId="shop-sell" busy={false} onClose={onClose} phase={stage.kind} status="">
+        <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-sell-blocked" />
+      </DialogShell>
+    ) : null;
+  // A permission on its way stays on screen whatever stops the listing.
+  if (stage.kind === "allow")
     return (
       <AllowMarketplace
         token={token}
         reviewed={allow}
         title="Sell item"
+        blocked={stopped}
+        beforeAllow={stillNeeded}
         onAllowed={() => {
           qc.setQueryData(approvalKey, true);
           setStage({ kind: "review" });
@@ -208,15 +236,15 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         onClose={onClose}
       />
     );
+  if (stopped) return stopped;
 
   const usd = manaInUsd(amount, rate);
   const label = amount === null ? "" : formatMana(amount, { group: true });
   const title = stage.kind === "done" ? "Your item is on sale!" : stage.kind === "error" ? "Oops! Something went wrong" : stage.kind === "unknown" ? "Check your listing" : stage.kind === "review" ? "Check the price" : "Sell item";
-  const blocked = editing && block !== null;
   const toMyItems = () => navigate(myItemsRouteFor([token.category]));
   return (
     <DialogShell
-      title={blocked ? "Sell item" : title}
+      title={title}
       titleIcon={stage.kind === "done" ? <GeneralVerified size={32} /> : undefined}
       subject={name}
       testId="shop-sell"
@@ -226,9 +254,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
       phase={stage.kind}
       status={stage.kind === "working" ? stage.text : stage.kind === "done" ? `${name} is now on sale.` : stage.kind === "unknown" ? "We couldn't tell how it ended." : ""}
     >
-      {blocked ? <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-sell-blocked" /> : null}
-
-      {stage.kind === "form" && !blocked ? (
+      {stage.kind === "form" ? (
         <DialogBody>
           <p className={styles.lead}>Set a price for your item and choose an expiration date.</p>
           <TokenAsset token={token} />
@@ -284,7 +310,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         </DialogBody>
       ) : null}
 
-      {stage.kind === "review" && !blocked && amount !== null ? (
+      {stage.kind === "review" && amount !== null ? (
         <DialogBody testId="shop-sell-confirm">
           <TokenAsset token={token} />
           <dl className={styles.terms}>
