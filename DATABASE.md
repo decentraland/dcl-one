@@ -6754,11 +6754,27 @@ Invariants:
   stays. A backlog or failed passes can delay removal beyond the retention window.
 - a picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` applies to copies
   of the origin's pictures (`source = 'origin'`), which the origin may have drawn again. The
-  byte budget `PROFILE_IMAGES_CACHE_MAX_BYTES` bounds both, oldest first. It is 0, unbounded, by
-  default: where a worker runs, set it on the worker and on `serve`, or every profile ever
-  drawn keeps its two rows and blobs (the blob collector counts `blob_cid` as a reference).
-  Each process sweeps only after its own writes: the worker after the pictures it draws,
-  `serve` after the origin's pictures it copies;
+  byte budget `PROFILE_IMAGES_CACHE_MAX_BYTES` bounds both. Profiles with the same avatar share
+  a blob, which counts once and whose rows go together. Over the budget, a sweep drops the blobs
+  of which no entity has a live `content.deployments` row (`entity_id`, `deleter_deployment IS
+  NULL`) first, oldest first, then the oldest of the rest, down to 90%. Every `NODE_POSTURE` sets
+  it to 5 GiB; without one it is 0, unbounded, and every current profile drawn keeps its two rows
+  and blobs (the blob collector counts `blob_cid` as a reference). Each process sweeps only after
+  its own writes, once per 64 MiB: the worker after the pictures it draws, `serve` after the
+  origin's pictures it copies. The budget bounds bytes, not rows: a profile deployed again with
+  the same avatar adds two rows and no blob. The handler above therefore also walks the primary
+  key once a day, up to 5,000 rows a batch, and deletes the rows stored more than 30 days ago
+  whose profile was replaced more than 30 days ago (`local_timestamp` of the deployment its
+  `deleter_deployment` names) or has no `content.deployments` row, whatever the budget. Where
+  the history prune runs, that row goes a day after the replacement, so a picture already 30
+  days old goes a day or two after it. Once a profile's rows are gone, `/profile-images`
+  answers 404 for it unless the origin has its picture. The
+  walk's position is in memory: a process that takes the job over starts from the first row.
+  On 240,000 generated rows a batch took 20 ms. A sweep under the budget
+  reads `social.profile_images` once and no deployment; one over it also reads every live row of
+  `content.deployments`. On generated data with 60,000 pictures that took 0.3 to 1.0 s with
+  200,000 live deployments, read from `deployments_active_entity_timestamp_idx`, and 0.7 to 1.1 s
+  with 1,200,000 of 2,000,000 live, read sequentially;
 - the pictures of a job commit with its `done` or `reused` status, never after it;
 - the workload reads `content.deployments`, `content.content_files` and
   `content.active_pointers` and writes none of them. The trigger is the one object it adds to
