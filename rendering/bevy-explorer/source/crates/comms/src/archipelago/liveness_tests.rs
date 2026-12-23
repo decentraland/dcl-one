@@ -8,6 +8,10 @@ use std::{
 
 use tungstenite::{
     handshake::server::{Request, Response},
+    protocol::frame::{
+        coding::{Data, OpCode},
+        Frame, FrameSocket,
+    },
     WebSocket,
 };
 
@@ -17,9 +21,9 @@ use dcl_component::proto_components::kernel::comms::v3::{IslandChangedMessage, W
 const FAST: Liveness = Liveness {
     handshake: Duration::from_secs(2),
     ping_interval: Duration::from_millis(100),
-    silence: Duration::from_secs(1),
+    answer: Duration::from_secs(1),
 };
-/// Several times `FAST.silence`.
+/// Several times `FAST.answer`.
 const A_WHILE: Duration = Duration::from_secs(3);
 /// For what must happen: far more than it takes.
 const PLENTY: Duration = Duration::from_secs(20);
@@ -147,6 +151,58 @@ fn a_server_that_only_answers_pings_is_kept() {
     });
     assert!(connect(address, A_WHILE).0.is_none());
     assert!(pings.try_iter().count() > 3);
+}
+
+/// Acknowledges the client's next request, as the connector does, if there is one before it leaves.
+/// It sends no pong, which is all a page knows.
+fn acknowledge(socket: &mut FrameSocket<TcpStream>) -> Option<()> {
+    loop {
+        let frame = socket.read(None).ok()??;
+        if frame.header().opcode != OpCode::Data(Data::Binary) {
+            continue;
+        }
+        let mask = frame.header().mask.unwrap();
+        let sent = frame.payload().iter().zip(mask.iter().cycle());
+        let sent: Vec<u8> = sent.map(|(byte, mask)| byte ^ mask).collect();
+        let sent = ClientPacket::decode(sent.as_slice()).unwrap();
+        if sent.request_sequence == 0 {
+            continue;
+        }
+        assert!(sent.message.is_none());
+        let reply = ServerPacket {
+            request_sequence: sent.request_sequence,
+            message: Some(server_packet::Message::Ack(Default::default())),
+        };
+        let reply = Frame::message(reply.encode_to_vec(), OpCode::Data(Data::Binary), true);
+        return socket.send(reply).ok();
+    }
+}
+
+#[test]
+fn a_server_that_vanishes_is_given_up_where_no_pong_is_seen() {
+    let address = server(|stream| {
+        let _socket = admit(stream.try_clone().unwrap());
+        let mut frames = FrameSocket::new(stream);
+        for _ in 0..2 {
+            acknowledge(&mut frames).unwrap();
+        }
+        std::thread::sleep(PLENTY * 2);
+    });
+    assert_gave_up(connect(address, PLENTY).0);
+}
+
+#[test]
+fn a_server_that_only_acknowledges_is_kept() {
+    let (sender, answered) = mpsc::channel();
+    let address = server(move |stream| {
+        let _socket = admit(stream.try_clone().unwrap());
+        let mut frames = FrameSocket::new(stream);
+        while acknowledge(&mut frames).is_some() {
+            sender.send(()).unwrap();
+        }
+    });
+    assert!(connect(address, A_WHILE).0.is_none());
+    assert!(answered.try_iter().count() > 3);
 }
 
 #[test]

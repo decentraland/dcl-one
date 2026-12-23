@@ -1,4 +1,4 @@
-use std::{future::Future, time::Duration};
+use std::{future::Future, sync::Mutex, time::Duration};
 
 use anyhow::{anyhow, bail};
 use bevy::{
@@ -16,6 +16,7 @@ use tokio::sync::mpsc::{Receiver, Sender};
 use common::{
     rpc::{RpcCall, RpcCallEvent, RpcEventSender},
     structs::{CurrentRealm, WorldHold},
+    sync::MutexExt,
     util::TaskExt,
 };
 use wallet::Wallet;
@@ -112,24 +113,26 @@ struct Liveness {
     /// challenge and 60 s to sign it.
     handshake: Duration,
     ping_interval: Duration,
-    /// Longer than two intervals, so that one lost or late pong doesn't end a working socket.
-    silence: Duration,
+    /// For any frame after a ping. It runs from the ping, not from the last frame: a suspended page
+    /// sends none, and its socket may still work.
+    answer: Duration,
 }
 
 const LIVENESS: Liveness = Liveness {
     handshake: Duration::from_secs(60),
     ping_interval: Duration::from_secs(15),
-    silence: Duration::from_secs(40),
+    answer: Duration::from_secs(25),
 };
+
+/// Names the empty packet sent with each ping. A server that knows it acknowledges it in a frame a
+/// page can see; others ignore it.
+const PING_REQUEST: u64 = 1;
 
 /// `next`, given up on after `limit`.
 async fn heard_within<T>(
-    limit: Option<Duration>,
+    limit: Duration,
     next: impl Future<Output = T>,
 ) -> Result<T, AdmissionError> {
-    let Some(limit) = limit else {
-        return Ok(next.await);
-    };
     platform::http::within(limit, next)
         .await
         .ok_or(AdmissionError::new(FailureKind::Transient))
@@ -642,7 +645,7 @@ async fn archipelago_handler_inner(
         HeaderValue::from_static("archipelago"),
     );
 
-    let mut stream = heard_within(Some(liveness.handshake), platform::websocket(request))
+    let mut stream = heard_within(liveness.handshake, platform::websocket(request))
         .await?
         .map_err(refused_upgrade)?;
     debug!("<< stream connected");
@@ -665,7 +668,7 @@ async fn archipelago_handler_inner(
     // challenge / welcome
     loop {
         // One limit for the step, whatever pings come meanwhile.
-        let response = heard_within(Some(liveness.handshake), async {
+        let response = heard_within(liveness.handshake, async {
             loop {
                 match stream.next().await {
                     Some(Ok(ping)) if ping.is_ping() => {}
@@ -696,13 +699,26 @@ async fn archipelago_handler_inner(
 
     let (mut write, mut read) = stream.split();
 
+    // when the first ping went out that no frame has followed
+    let unanswered = Mutex::new(None);
+    let unanswered = &unanswered;
+
     // wrap and transmit outbound heartbeat, and ping between them
     let f_write = async move {
+        let request = ClientPacket {
+            request_sequence: PING_REQUEST,
+            message: None,
+        };
+        let request = request.encode_to_vec();
         let mut next_ping = Instant::now();
         loop {
             let until_ping = next_ping.saturating_duration_since(Instant::now());
             if until_ping.is_zero() {
+                unanswered
+                    .lock_ignore_poison()
+                    .get_or_insert_with(Instant::now);
                 write.ping().await?;
+                write.send(request.clone().into()).await?;
                 next_ping = Instant::now() + liveness.ping_interval;
                 continue;
             }
@@ -747,13 +763,26 @@ async fn archipelago_handler_inner(
 
     // unwrap and forward inbound messages
     let f_read = async move {
-        // Unset until a pong comes: a browser shows none, and a server may answer none.
-        let mut silence = None;
-        while let Some(next) = heard_within(silence, read.next()).await? {
+        // Unset until a pong or an acknowledgement comes: a server may answer neither.
+        let mut answers = false;
+        loop {
+            let waited = unanswered.lock_ignore_poison().map(|ping| ping.elapsed());
+            let left = match waited {
+                Some(waited) if answers => liveness.answer.saturating_sub(waited),
+                _ => liveness.ping_interval,
+            };
+            let Some(next) = platform::http::within(left, read.next()).await else {
+                if left.is_zero() {
+                    return Err(AdmissionError::new(FailureKind::Transient).into());
+                }
+                continue;
+            };
+            let Some(next) = next else {
+                break;
+            };
             let next = next?;
-            if next.is_pong() {
-                silence = Some(liveness.silence);
-            }
+            *unanswered.lock_ignore_poison() = None;
+            answers |= next.is_pong();
             // a ping has been answered by the socket itself
             if next.is_ping() || next.is_pong() {
                 continue;
@@ -782,9 +811,8 @@ async fn archipelago_handler_inner(
                 server_packet::Message::Kicked(kicked) => {
                     return Err(kick_error(kicked.reason).into());
                 }
-                server_packet::Message::LeftIsland(_)
-                | server_packet::Message::JoinIsland(_)
-                | server_packet::Message::Ack(_) => {}
+                server_packet::Message::Ack(_) => answers = true,
+                server_packet::Message::LeftIsland(_) | server_packet::Message::JoinIsland(_) => {}
                 server_packet::Message::Error(error) => {
                     warn!(
                         code = error.code,
