@@ -10,11 +10,11 @@ import { SIGNED_OUT, type Session } from "@shop/model/settlement";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import type { MarketplaceAudience } from "@shop/market/access-rule";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { fixtureHost, type SessionKind } from "../discovery/fixtures";
 import { MarketplaceGate } from "./MarketplaceGate";
 import { marketplaceAccess, marketplaceSession } from "@shop/market/access-rule";
 import { marketplaceOn } from "./testing-flags";
-import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 
 const ME = evmAddress("0x0000000000000000000000000000000000000b0b");
 const web3: Session = { kind: "web3", wallet: ME };
@@ -139,6 +139,54 @@ describe("a web3-only Marketplace page (selling)", () => {
     expect(router.state.location.pathname).toBe("/shop/token/x/1/sell");
     expect(screen.queryByText("SELL PAGE")).toBeNull();
     expect(screen.queryByText("OVERVIEW")).toBeNull();
+  });
+});
+
+describe("a page an email account may open while it can send on Ethereum", () => {
+  beforeEach(() => vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {}))));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setThirdwebSession(null);
+  });
+
+  function page(flags: Record<string, boolean> | null) {
+    primeRemoteFlags(flags);
+    const router = createMemoryRouter(
+      [
+        { path: "/shop/page", element: <MarketplaceGate audience="web3" ethereumByEmail><p>PAGE</p></MarketplaceGate> },
+        { path: "/shop/overview", element: <p>OVERVIEW</p> },
+      ],
+      { initialEntries: ["/shop/page"] },
+    );
+    const host = fixtureHost("web2");
+    setThirdwebSession({ token: "example-session-1", address: host.identity!.signer });
+    const view = render(<ShopWalletProvider host={host}><RouterProvider router={router} /></ShopWalletProvider>);
+    onTestFinished(() => {
+      view.unmount();
+      router.dispose();
+    });
+    return () => router.state.location.pathname;
+  }
+  const ON = { "dapps-shop-marketplace-features": true, "dapps-shop-ethereum-by-email": true };
+
+  it("draws it, and keeps it once a switch goes off", () => {
+    const at = page(ON);
+    expect(screen.getByText("PAGE")).toBeInTheDocument();
+    act(() => primeRemoteFlags({ ...ON, "dapps-shop-ethereum-by-email": false }));
+    expect(screen.getByText("PAGE")).toBeInTheDocument();
+    expect(at()).toBe("/shop/page");
+  });
+
+  it.each(Object.keys(ON))("sends it to the overview with %s off", (flag) => {
+    expect(page({ ...ON, [flag]: false })()).toBe("/shop/overview");
+  });
+
+  it("waits while the switches haven't answered", () => {
+    expect(page(null)()).toBe("/shop/page");
+    expect(screen.queryByText("PAGE")).toBeNull();
+    // Nor while the host declares the Marketplace's own, and only this one is unread.
+    onTestFinished(marketplaceOn(true));
+    expect(page(null)()).toBe("/shop/page");
   });
 });
 

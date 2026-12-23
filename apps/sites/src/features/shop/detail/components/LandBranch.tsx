@@ -868,6 +868,11 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
           <LinkButton to={shopPath("tokenManage", params)} testId="land-manage" variant="secondary">
             Manage
           </LinkButton>
+        ) : isOwner && offersHere && order?.tradeId ? (
+          // An email account takes down what it signed, from its own address; the rest of the manage page is a web3 wallet's.
+          <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="secondary">
+            Remove listing
+          </LinkButton>
         ) : null}
         {/* Not while it is on sale or the Rentals contract holds it: the transfer dialog refuses it then. */}
         {isOwner && !web3 && byEmail && nft.chainId === landChainId() && !order && !isHeldByRentals(asset) ? (

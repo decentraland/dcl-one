@@ -342,6 +342,21 @@ describe("an email account on a LAND for sale", () => {
   });
 
   it.each([
+    ["what it signed, where it can send on Ethereum", "trade", true, true],
+    ["nothing while it can't", "trade", false, false],
+    ["not a legacy order, which is a web3 wallet's", "legacy order", true, false],
+  ] as const)("takes its own LAND off sale: %s", async (_, kind, on, shown) => {
+    capability.on = on;
+    listing = kind;
+    const own = parcel(BOUGHT);
+    page({ ...own, nft: { ...own.nft, owner: BOOK.buyer } });
+    await screen.findByTestId("land-price");
+    if (shown) expect(await screen.findByTestId("land-remove")).toHaveAttribute("href", `/shop/token/${BOOK.land}/${BOUGHT}/cancel`);
+    else expect(screen.queryByTestId("land-remove")).toBeNull();
+    expect(screen.queryByTestId("land-manage")).toBeNull();
+  });
+
+  it.each([
     ["its own offer", BOOK.buyer, true, 1],
     ["its own offer while it can't send on Ethereum", BOOK.buyer, false, 0],
     ["somebody else's offer", BOOK.reseller, true, 0],

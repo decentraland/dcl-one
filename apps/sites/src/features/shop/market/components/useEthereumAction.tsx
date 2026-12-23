@@ -2,7 +2,7 @@
 // review again as it opens, stays on what it started, and shows the screens of the purchase store under way. The dialog
 // brings what is reviewed, its words and how it ended.
 import { ShopEthereumFundsCheck, ShopEthereumNotice, ShopEthereumSend, formatEth, shopEthereumChecks, type ShopEthereumPurpose } from "@dcl/one-ui";
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { readsAgainOnOpen } from "../../detail/lib/ethereumPay";
@@ -28,14 +28,15 @@ type Options<T> = {
 };
 
 export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ reviewed, account, purpose, done: ends, feeTestId, onClose, env }: Options<T>) {
-  // Once something of it was sent, or it ended, the dialog stays on that action, whatever its page reads meanwhile.
-  const started = useRef<T | null>(null);
-  const action = started.current ?? reviewed;
-  const view = useEthereumPurchase(action?.purchase ?? null, env);
+  // While something of it is being sent, or it ended, the dialog stays on that action, whatever its page reads meanwhile.
+  // Back at a review nothing is under way, so it is the page's own again: what is confirmed is what is chosen there.
+  const [started, setStarted] = useState<T | null>(null);
+  const action = started ?? reviewed;
+  const view = useEthereumPurchase(action?.purchase ?? null, env, { staysOnceSent: true });
   const done = view.done?.kind === ends;
   const under = view.send !== null || done;
   useLayoutEffect(() => {
-    if (under) started.current ??= action;
+    setStarted((now) => (under ? (now ?? action) : null));
   }, [under, action]);
   useLeaveHold(view.mustStayOpen);
   const opened = useRef<EthereumPurchase | null>(null);

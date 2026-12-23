@@ -837,6 +837,8 @@ export default function ItemDetail() {
   const canTransfer = marketplaceWeb3 || (marketplacePublic && (transfersByEmail || relayedTransfer({ chainId: current.chainId, category: current.category })));
   const canSell = marketplaceWeb3 || emailTrades;
   const canAccept = canSell || tradesOnEthereum;
+  // What an email account signed on Ethereum it takes down from its own address there (RemoveEthereumListing).
+  const canRemove = canSell || (sendsOnEthereum && !!listingRef.tradeId);
   const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
@@ -1096,14 +1098,14 @@ export default function ItemDetail() {
                           </div>
                         ) : null}
                         {canSell ? (
-                          <>
-                            <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
-                              {pdpText("itemDetail.editPrice")}
-                            </LinkButton>
-                            <LinkButton to={shopPath("tokenCancel", params2)} variant="dark" testId="owner-remove">
-                              {t("itemDetail.manageCancel")}
-                            </LinkButton>
-                          </>
+                          <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
+                            {pdpText("itemDetail.editPrice")}
+                          </LinkButton>
+                        ) : null}
+                        {canRemove ? (
+                          <LinkButton to={shopPath("tokenCancel", params2)} variant="dark" testId="owner-remove">
+                            {t("itemDetail.manageCancel")}
+                          </LinkButton>
                         ) : null}
                       </>
                     ) : (

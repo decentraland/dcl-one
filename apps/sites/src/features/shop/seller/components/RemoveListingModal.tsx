@@ -4,6 +4,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 // Taking a token off sale, in the purchase modal over the token's page (token/:contractAddress/:tokenId/cancel). A trade on
 // Polygon is cancelled through the relay, with no fee; when the relay sends nothing, the owner may send it and pay the fee.
+// An email account's listing on Ethereum is taken down from its own address: RemoveEthereumListing's.
 
 import { type CancellationAttempt, matchesCancellation } from "../../market/store/cancellationAttempts";
 import { cancellationFailure, cancellationTarget, removeOnce, useRemovalBlock } from "./listingCancellation";
@@ -48,6 +49,7 @@ import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../../ma
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
 import { cancelTrade, onChainTrade, TradeNotFoundError, type CancelMode } from "../../market/lib/trades";
+import type { EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurchase";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
@@ -57,6 +59,7 @@ import { ListingNotShownError, matchListing, sameSignedListing } from "../lib/em
 import { patchManageCaches } from "../lib/manage-cache";
 import { forResale, resaleEnded, resaleHolds, reviewResale } from "../lib/resaleAuthority";
 import { usePreparedListing } from "../lib/usePreparedListing";
+import { RemoveEthereumListing, useRemovesOnEthereum } from "./RemoveEthereumListing";
 
 /** The token has no such listing any more: somebody bought it, or it was removed elsewhere. */
 class ListingGoneError extends Error {
@@ -444,10 +447,19 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   );
 }
 
-export function RemoveListingDialog({ contractAddress, tokenId, onClose, wait }: { contractAddress: string; tokenId: string; onClose: () => void; wait?: WaitOptions }) {
+/** Which of the two takes it down is settled as the dialog opens for the account: one under way never turns into the other. */
+function RemoveListingBody(props: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; env?: EthereumPurchaseEnv }) {
+  const { wait, env, ...rest } = props;
+  const now = useRemovesOnEthereum(props.token);
+  const [onEthereum, setOnEthereum] = useState(now);
+  if (now && !onEthereum) setOnEthereum(true);
+  return now || onEthereum ? <RemoveEthereumListing {...rest} env={env} /> : <RemoveListing {...rest} wait={wait} />;
+}
+
+export function RemoveListingDialog({ contractAddress, tokenId, onClose, wait, env }: { contractAddress: string; tokenId: string; onClose: () => void; wait?: WaitOptions; env?: EthereumPurchaseEnv }) {
   return (
     <TokenDialog contractAddress={contractAddress} tokenId={tokenId} title="Remove listing" testId="shop-remove" onClose={onClose}>
-      {(token, { key, keep }) => <RemoveListing key={key} token={token} keep={keep} onClose={onClose} wait={wait} />}
+      {(token, { key, keep }) => <RemoveListingBody key={key} token={token} keep={keep} onClose={onClose} wait={wait} env={env} />}
     </TokenDialog>
   );
 }
