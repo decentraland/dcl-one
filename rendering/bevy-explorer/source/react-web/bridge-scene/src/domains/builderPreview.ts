@@ -34,7 +34,10 @@ export const refreshTiming = {
   /** Failed listings in a row before the page is told the preview is not updating. */
   unreachableAfter: 3,
   /** Refreshes after an item was applied with new files that have the engine read them again. */
-  rereads: 2
+  rereads: 2,
+  /** The longest a refresh waits for a listing: the scene's fetch has no deadline of its own, and
+   *  one that never answers would hold every collection's refresh. */
+  listingTimeoutMs: 10_000
 }
 
 /** A builder item as `/v1/collections/:id/items` lists it; unchecked JSON. */
@@ -378,6 +381,7 @@ export function nudgeBuilderCollection(id: string): void {
 // one refresh at a time across collections, so one that drops an item can first hear whether
 // another collection took it
 let queue: Promise<void> = Promise.resolve()
+const TIMED_OUT = Symbol('timed out')
 
 async function refresh(id: string, why: 'poll' | 'nudge'): Promise<void> {
   const watch = watches.get(id)
@@ -416,7 +420,12 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
   if (builder == null) return missed(watch)
   let listed: BuilderItem[] | null
   try {
-    listed = await listItems(builder, id)
+    const answer = await Promise.race([listItems(builder, id), waitMs(refreshTiming.listingTimeoutMs).then(() => TIMED_OUT)])
+    if (answer === TIMED_OUT) {
+      if (started !== generation) return
+      return missed(watch)
+    }
+    listed = answer
   } catch (e) {
     if (started !== generation) return
     const status = statusOf(e)

@@ -2198,18 +2198,16 @@ fn clip_node(
     mask: AnimationMask,
 ) -> Option<(AnimationNodeIndex, bool)> {
     // look up by &str first — the entry api would allocate a String per call
+    let replaced = clip_replaced(nodes, urn, graphs, graph, &clip);
     if let Some((ix, played)) = nodes.get_mut(urn) {
         *played = now;
         let ix = *ix;
-        let same = graphs.get(graph).and_then(|g| g.get(ix)).is_some_and(
-            |node| matches!(&node.node_type, AnimationNodeType::Clip(c) if *c == clip),
-        );
-        if !same {
+        if replaced {
             let node = graphs.get_mut(graph)?.get_mut(ix)?;
             node.node_type = AnimationNodeType::Clip(clip);
             node.mask = mask;
         }
-        return Some((ix, !same));
+        return Some((ix, replaced));
     }
 
     // only mutate the graph when it changes: `get_mut` re-threads it
@@ -2355,28 +2353,26 @@ fn play_slot(
         return Err(Hold::NoPlayer);
     };
     let now = params.time.elapsed_secs();
+    let nodes = match &slot {
+        Slot::FullBody { .. } => clips.as_ref().map(|clips| &clips.named),
+        Slot::UpperBody { clips, .. } => Some(&**clips),
+    };
+    if let (Some(nodes), Some(graph)) = (nodes, graph) {
+        if clip_replaced(nodes, playback.urn.as_str(), &params.graphs, graph, &clip) {
+            restart_sound_in(
+                emote,
+                params,
+                extras,
+                avatar,
+                default_mark,
+                clip_duration,
+                playback.repeat,
+            )?;
+        }
+    }
     let (clip_ix, restart) = match &mut slot {
         Slot::FullBody { .. } => {
             let mut clips = clips.unwrap();
-            if graph.is_some_and(|graph| {
-                clip_replaced(
-                    &clips.named,
-                    playback.urn.as_str(),
-                    &params.graphs,
-                    graph,
-                    &clip,
-                )
-            }) {
-                restart_sound_in(
-                    emote,
-                    params,
-                    extras,
-                    avatar,
-                    default_mark,
-                    clip_duration,
-                    playback.repeat,
-                )?;
-            }
             // the avatar's `Clips` durations (unused here) hold when each node was last played
             let (clip_ix, swapped) = graph
                 .and_then(|graph| {
@@ -2399,19 +2395,6 @@ fn play_slot(
             (clip_ix, playback.restart || !running || swapped)
         }
         Slot::UpperBody { clips, .. } => {
-            if graph.is_some_and(|graph| {
-                clip_replaced(clips, playback.urn.as_str(), &params.graphs, graph, &clip)
-            }) {
-                restart_sound_in(
-                    emote,
-                    params,
-                    extras,
-                    avatar,
-                    default_mark,
-                    clip_duration,
-                    playback.repeat,
-                )?;
-            }
             let Some((clip_ix, swapped)) = graph.and_then(|graph| {
                 clip_node(
                     clips,

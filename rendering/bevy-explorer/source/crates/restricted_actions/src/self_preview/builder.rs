@@ -166,7 +166,8 @@ fn held_elsewhere(collections: &[Registered], at: usize) -> Vec<Held> {
     collections
         .iter()
         .enumerate()
-        .filter(|(i, _)| *i != at)
+        // a failed collection is never listed again, so it cannot tell whether it still holds an item
+        .filter(|(i, c)| *i != at && !matches!(c.state, CollectionState::Failed(_)))
         .flat_map(|(_, c)| c.registered.iter().cloned())
         .collect()
 }

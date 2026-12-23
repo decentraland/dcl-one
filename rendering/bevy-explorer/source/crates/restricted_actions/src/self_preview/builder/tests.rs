@@ -1215,3 +1215,30 @@ fn a_repeat_registers_an_unchanged_draft_again_only_after_a_read_of_it_failed() 
         [builder_preview_urn(ITEM)]
     );
 }
+
+#[test]
+fn a_failed_collection_does_not_keep_an_item_held_for_another() {
+    let held = |id: &str| Held {
+        kind: PreviewItemKind::Wearable,
+        id: id.to_owned(),
+        print: 0,
+        hash: item_hash(id),
+        retired: None,
+        failed: false,
+    };
+    let mut failed = entry(
+        String::new(),
+        CollectionState::Failed(PreviewFailureReason::Unavailable),
+        None,
+    );
+    failed.registered = vec![held(ITEM)];
+    let mut live = entry(String::new(), CollectionState::Registered, None);
+    live.registered = vec![held(EMOTE)];
+    let current = entry(String::new(), CollectionState::Registered, None);
+    let collections = [failed, live, current];
+    let ids: Vec<_> = held_elsewhere(&collections, 2)
+        .into_iter()
+        .map(|h| h.id)
+        .collect();
+    assert_eq!(ids, vec![EMOTE.to_owned()]);
+}

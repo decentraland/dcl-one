@@ -39,14 +39,14 @@ type Api = {
 const api = vi.hoisted(() => ({ BevyApi: {} as Api }))
 vi.mock('../../bridge-scene/src/bevy-api', () => api)
 const streams = vi.hoisted(() => ({ open: null as null | (() => Promise<AsyncIterable<unknown>>), onItem: null as null | ((item: unknown) => Promise<void>) }))
-const clock = vi.hoisted(() => ({ waits: [] as Array<() => void> }))
+const clock = vi.hoisted(() => ({ waits: [] as Array<() => void>, deadlines: [] as Array<() => void> }))
 vi.mock('../../bridge-scene/src/system-helpers', () => ({
   relay: (_name: string, open: () => Promise<AsyncIterable<unknown>>, onItem: (item: unknown) => Promise<void>) => {
     streams.open = open
     streams.onItem = onItem
   },
-  // the thumbnail wait ends only when a test ends it
-  waitMs: async () => await new Promise<void>((resolve) => clock.waits.push(resolve))
+  // a wait ends only when a test ends it; a listing's deadline is far longer than the picture wait
+  waitMs: async (ms: number) => await new Promise<void>((resolve) => (ms >= 10_000 ? clock.deadlines : clock.waits).push(resolve))
 }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
 const look = vi.hoisted(() => ({ unequipped: [] as string[][], order: [] as string[], onUnequip: null as (() => void) | null }))
@@ -206,6 +206,7 @@ beforeEach(() => {
   look.order.length = 0
   answers.byCollection.clear()
   clock.waits.length = 0
+  clock.deadlines.length = 0
   host.builder = BUILDER
   account.player = '0xme'
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -940,6 +941,21 @@ describe('refreshing a collection', () => {
       const last = s.page.sent.filter((m) => m.kind === 'emotes').at(-1)
       expect(last?.kind === 'emotes' ? last.emotes.at(-1) : null).toMatchObject({ name: 'Bow Draft', thumbnail: PICTURE })
     })
+  })
+
+  it('counts a listing that never answers as a miss, so the notice shows and other refreshes go on', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(new Promise(() => {}))
+    for (let i = 0; i < s.builder.refreshTiming.unreachableAfter; i++) {
+      await s.poll()
+      await vi.waitFor(() => expect(clock.deadlines.length).toBeGreaterThan(0))
+      for (const end of clock.deadlines.splice(0)) end()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    expect(s.updates().at(-1)).toMatchObject({ error: 'unreachable' })
+    s.answer(listing(wearable(ITEM_A, 'Cap')))
+    await s.poll()
+    await vi.waitFor(() => expect(registered.at(-1)?.items.map((i) => JSON.parse(i.metadata).name)).toEqual(['Cap']))
   })
 
   it('never refreshes before the first load ends', async () => {
