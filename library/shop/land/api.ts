@@ -195,13 +195,16 @@ export async function fetchLandNfts(
   return { results: body?.data ?? [], total: body?.total ?? 0 };
 }
 
-/** One LAND, estate or NAME token with its open order and rental (upstream `fetchOne`). */
+/**
+ * One LAND, estate or NAME token with its open order and rental (upstream `fetchOne`). The rental is the newest one open or
+ * taken: the node answers only an open one unless it is asked, and an ended one is how its lessor claims the LAND back.
+ */
 export async function fetchNftResult(
   contractAddress: string,
   tokenId: string,
   { client, signal }: { client: ShopClient; signal?: AbortSignal },
 ): Promise<NftResult | null> {
-  const body = await client.market.nfts<NftsResponseBody>({ contractAddress: contractAddress.toLowerCase(), tokenId, first: 1 }, { signal });
+  const body = await client.market.nfts<NftsResponseBody>({ contractAddress: contractAddress.toLowerCase(), tokenId, first: 1, rentalStatus: ["open", "executed"] }, { signal });
   return body?.data?.[0] ?? null;
 }
 

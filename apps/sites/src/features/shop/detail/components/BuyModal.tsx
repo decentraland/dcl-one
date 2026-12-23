@@ -41,6 +41,8 @@ import {
 import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../checkout/services";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
+import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
+import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
@@ -147,7 +149,7 @@ function buyNowCart(account: string | null, lineId: string): CartStore {
   const key = storeKey(account, lineId);
   let cart = stores.get(key);
   if (!cart) {
-    cart = createCartStore({ storage: sessionStorageFor(`dcl-shop-buynow:v1:${lineId}:`) });
+    cart = createCartStore({ storage: sessionStorageFor(buyNowNamespace(lineId)) });
     cart.scopeTo(account);
     stores.set(key, cart);
   }
@@ -415,7 +417,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
 
   const title = phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
   const processingText = resume ? TEXT.completingResume : TEXT.completing;
-  const pendingText = (splitSent && combined.unsent) || TEXT.stillConfirming;
+  const lost = unanswered(co.checkout?.groups[0], !!services.locks);
+  const pendingText = splitSent ? combined.unsent || TEXT.stillConfirming : lost ? UNANSWERED_TEXT[lost] : TEXT.stillConfirming;
   // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
   // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
   const status = phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : "";

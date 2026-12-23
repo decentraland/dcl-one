@@ -46,7 +46,8 @@ export type ShopEthereumCompleteSteps =
  * transfer may offer (`too-many-tries`), the address is one of Decentraland's contracts, on any chain, which the Shop
  * never sends a token to (`decentraland-contract`), it is an Estate with no parcels (`estate-empty`) or with other ones
  * than were reviewed (`estate-changed`), or a NAME whose record went to its recipient isn't theirs anymore (`record-moved`).
- * For a listing taken down: someone bought it before (`bought`).
+ * For a listing taken down: someone bought it before (`bought`), or rented it (`rented`), which also keeps a LAND from being
+ * claimed back.
  * For an offer the account accepts: it was taken, cancelled or ran out (`offer-ended`), or who made it can't pay it now
  * (`bidder-short`).
  */
@@ -63,6 +64,7 @@ export type ShopEthereumRefusal =
   | 'estate-changed'
   | 'record-moved'
   | 'bought'
+  | 'rented'
   | 'offer-ended'
   | 'bidder-short'
 
@@ -98,10 +100,10 @@ export type ShopEthereumSendState =
 
 /**
  * What is being sent: a purchase, the approval an offer needs, the approval of the open offers alone, the cancellation of
- * an offer, a token to another account, a listing of the account's taken down, the permission a sale needs, or an offer
- * accepted.
+ * an offer, a token to another account, a listing of the account's taken down, the permission a sale needs, an offer
+ * accepted, or a LAND of the account's claimed back after a rental.
  */
-export type ShopEthereumPurpose = 'purchase' | 'offer' | 'approval' | 'cancel' | 'transfer' | 'unlist' | 'allow' | 'accept'
+export type ShopEthereumPurpose = 'purchase' | 'offer' | 'approval' | 'cancel' | 'transfer' | 'unlist' | 'allow' | 'allow-rentals' | 'accept' | 'take-back'
 
 export type ShopEthereumSendProps = {
   state: ShopEthereumSendState
@@ -204,21 +206,35 @@ const TITLE = {
     unconfirmed: 'Not confirmed yet',
     complete: 'Marketplace allowed'
   },
+  'allow-rentals': {
+    sending: 'Allowing the Rentals contract',
+    'fee-moved': 'The network fee went up',
+    failed: "The Rentals contract wasn't allowed",
+    unconfirmed: 'Not confirmed yet',
+    complete: 'Rentals contract allowed'
+  },
   accept: {
     sending: 'Accepting the offer',
     'fee-moved': 'The network fee went up',
     failed: "The offer wasn't accepted",
     unconfirmed: 'Not confirmed yet',
     complete: 'Offer accepted!'
+  },
+  'take-back': {
+    sending: 'Claiming your LAND back',
+    'fee-moved': 'The network fee went up',
+    failed: "Your LAND wasn't claimed back",
+    unconfirmed: 'Not confirmed yet',
+    complete: 'LAND claimed back'
   }
 } as const
 
 /** What is sent, inside a sentence. */
-const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation', transfer: 'your transfer', unlist: 'the removal', allow: 'the permission', accept: 'your acceptance' } as const
+const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation', transfer: 'your transfer', unlist: 'the removal', allow: 'the permission', 'allow-rentals': 'the permission', accept: 'your acceptance', 'take-back': 'the claim' } as const
 
-const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred', record: 'ENS record handed over', unlist: 'Listing removed', allow: 'Marketplace allowed', accept: 'Offer accepted' } as const
-const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring', record: 'Handing over its ENS record', unlist: 'Removing the listing', allow: 'Allowing the marketplace', accept: 'Accepting the offer' } as const
-const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down', unlist: 'Removal turned down', allow: 'Permission turned down', accept: 'Acceptance turned down' } as const
+const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred', record: 'ENS record handed over', unlist: 'Listing removed', allow: 'Marketplace allowed', 'allow-rentals': 'Rentals contract allowed', accept: 'Offer accepted', 'take-back': 'Claimed back' } as const
+const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring', record: 'Handing over its ENS record', unlist: 'Removing the listing', allow: 'Allowing the marketplace', 'allow-rentals': 'Allowing the Rentals contract', accept: 'Accepting the offer', 'take-back': 'Claiming it back' } as const
+const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down', unlist: 'Removal turned down', allow: 'Permission turned down', 'allow-rentals': 'Permission turned down', accept: 'Acceptance turned down', 'take-back': 'Claim turned down' } as const
 
 function stepLabel(sent: ShopEthereumSentStep): string {
   const { step, state } = sent
@@ -275,6 +291,7 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   'estate-changed': "This Estate's parcels changed since you reviewed it",
   'record-moved': 'Control of the NAME changed after it was handed over',
   bought: 'Someone already bought it',
+  rented: 'Someone rented it',
   'offer-ended': 'This offer is no longer available',
   'bidder-short': "The buyer can't pay this offer right now"
 }
@@ -286,7 +303,9 @@ const TURNED_DOWN_LEAD = {
   transfer: "The network turned the transfer down, so it didn't go to that address.",
   unlist: "The network turned the removal down, so your listing wasn't removed.",
   allow: "The network turned the permission down, so the marketplace can't move your items.",
-  accept: "The network turned the sale down, so the item wasn't sold."
+  'allow-rentals': "The network turned the permission down, so your LAND can't be listed for rent yet.",
+  accept: "The network turned the sale down, so the item wasn't sold.",
+  'take-back': "The network turned the claim down, so your LAND is still in the Rentals contract."
 } as const
 
 /**

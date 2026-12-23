@@ -37,7 +37,8 @@
     text-align: left;
     cursor: pointer;
   }
-  .head:hover {
+  .head:hover,
+  .head[data-selected] {
     background: var(--dcl-bg-hover);
   }
   /* A header that is only a title (My Items): nothing to press. */

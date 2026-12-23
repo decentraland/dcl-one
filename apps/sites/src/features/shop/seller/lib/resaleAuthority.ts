@@ -38,6 +38,7 @@ import { WalletError } from "@/data/lib/auth/wallet";
 export type ReviewedListing = {
   /** The marketplace it was signed on, lowercase: any deployed one. */
   venue: string;
+  /** In MANA; in dollars, for a listing read as `usdPegged` (`emailResale.ts`), which is only ever taken down. */
   priceWei: bigint;
   /** Its expiry as signed, in seconds. */
   expiration: bigint;

@@ -29,7 +29,8 @@
 //!   and computes nothing.
 //! - A document with under half the held one's occupied parcels is not
 //!   published until it has been computed for [`SHRINK_HOLD`] without a
-//!   break. A restart or lease change starts the count again.
+//!   break. The marker records when the count began, so the next holder of
+//!   the lease goes on with it.
 //! - No occupied parcel is no manifest: nothing is written, and a held one
 //!   is removed after the same hold, so the route answers unavailable.
 //!
@@ -198,6 +199,9 @@ pub struct Report {
     pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<Computed>,
+    /// When the shrink hold began (UTC), while it lasts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_since: Option<NaiveDateTime>,
 }
 
 /// The row a pass's inputs follow.
@@ -348,9 +352,13 @@ async fn waiting_for_content(state: &Shared) -> Option<String> {
 /// The job's memory between passes.
 #[derive(Default)]
 pub struct Watcher {
-    /// When the shrink guard first held the manifest it still holds. Any
-    /// pass that does not compute the smaller manifest again clears it.
-    shrink_since: Option<Instant>,
+    /// When the shrink guard first held the manifest it still holds, on the
+    /// job's clock and the database's. Any pass that does not compute the
+    /// smaller manifest again clears it.
+    shrink_since: Option<(Instant, NaiveDateTime)>,
+    /// A pass has ended: only the first one goes on with an earlier
+    /// holder's shrink hold ([`stored_hold`]).
+    started: bool,
     /// The report last recorded on the marker, and when.
     recorded: Option<(Instant, String)>,
     /// The last pass that left nothing to do: its input digest, its report
@@ -408,11 +416,15 @@ impl Watcher {
         ctx: &JobContext,
         now: Instant,
     ) -> anyhow::Result<Report> {
-        match self.pass(state, ctx, now).await {
+        let result = self.pass(state, ctx, now).await;
+        self.started = true;
+        match result {
             Ok(report) => {
                 self.record(state, ctx, &report, now).await;
                 Ok(report)
             }
+            // A pass that a stop cut short is not a failure: the next holder goes on with its hold.
+            Err(error) if ctx.is_cancelled() => Err(error),
             Err(error) => {
                 self.failed_pass(state, ctx, &error).await;
                 Err(error)
@@ -435,6 +447,7 @@ impl Watcher {
                 state: Outcome::Waiting,
                 detail: Some(why),
                 native: None,
+                held_since: None,
             });
         }
         let served = state.world_manifest.snapshot().map(|held| held.cid.clone());
@@ -520,6 +533,7 @@ impl Watcher {
             state: outcome,
             detail,
             native: Some(native.clone()),
+            held_since: None,
         };
         if let Some(row) = &row
             && row.cid == native.blob
@@ -547,7 +561,10 @@ impl Watcher {
         });
         if let Some(row) = row.as_ref().filter(|_| shrunk) {
             let hold = state.settings.world_manifest_shrink_hold;
-            let since = *self.shrink_since.get_or_insert_with(|| {
+            if self.shrink_since.is_none() && !self.started {
+                self.shrink_since = stored_hold(&state.pool, row, clock, now).await?;
+            }
+            let (since, began) = *self.shrink_since.get_or_insert_with(|| {
                 tracing::error!(
                     computed = native.occupied,
                     held = row.occupied,
@@ -555,18 +572,21 @@ impl Watcher {
                     "the computed world manifest has under half the held one's occupied parcels; \
                      keeping the held one"
                 );
-                now
+                (now, clock)
             });
             if now.duration_since(since) < hold {
-                return Ok(report(
-                    Outcome::ShrinkHeld,
-                    Some(format!(
-                        "{} occupied parcels computed against {} held: kept back until computed for {} s",
-                        native.occupied,
-                        row.occupied,
-                        hold.as_secs()
-                    )),
-                ));
+                return Ok(Report {
+                    held_since: Some(began),
+                    ..report(
+                        Outcome::ShrinkHeld,
+                        Some(format!(
+                            "{} occupied parcels computed against {} held: kept back until computed for {} s",
+                            native.occupied,
+                            row.occupied,
+                            hold.as_secs()
+                        )),
+                    )
+                });
             }
             tracing::warn!(
                 computed = native.occupied,
@@ -744,6 +764,36 @@ impl Watcher {
     }
 }
 
+/// The shrink hold of the marker's last pass, when that pass completed and is
+/// recent enough that no holder of the lease stopped computing meanwhile. One
+/// begun before `held` was published guarded an earlier manifest.
+async fn stored_hold(
+    pool: &PgPool,
+    held: &HeldRow,
+    clock: NaiveDateTime,
+    now: Instant,
+) -> anyhow::Result<Option<(Instant, NaiveDateTime)>> {
+    let cursor: Option<String> = sqlx::query_scalar(
+        "SELECT cursor FROM explore_api.mirror_passes
+         WHERE mirror = $1 AND last_error IS NULL AND completed_at >= $2",
+    )
+    .bind(MIRROR)
+    .bind(clock - RETRY_MAX)
+    .fetch_optional(pool)
+    .await
+    .context("reading the stored shrink hold")?
+    .flatten();
+    let report = recorded_report(cursor.as_deref());
+    let began: Option<NaiveDateTime> =
+        serde_json::from_value(report["heldSince"].clone()).unwrap_or_default();
+    Ok(began
+        .filter(|began| *began >= held.fetched_at)
+        .and_then(|began| {
+            let age = (clock - began).to_std().ok()?;
+            Some((now.checked_sub(age)?, began))
+        }))
+}
+
 /// A failed pass on the marker: started and not complete, with its error.
 async fn record_failure(pool: &PgPool, ctx: &JobContext, error: &str) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
@@ -906,6 +956,7 @@ mod tests {
                 roads: 2,
                 empty: 1,
             }),
+            held_since: None,
         };
         let cursor = serde_json::to_string(&report).unwrap();
         assert_eq!(

@@ -1,5 +1,5 @@
 //! What `serve` hands Shop from Social and from Builder, Shop's answer Comms
-//! asks for, the population Comms gives Explore, Shop's LAND listings
+//! asks for, the operator's deny list entries Explore holds for Comms, the population Comms gives Explore, Shop's LAND listings
 //! Explore's map grid reads, the world layouts Worlds gives Explore's Registry
 //! route and Shop's catalogue Social's first-wear notices read: those crates
 //! build without each other, so these wrappers connect them here.
@@ -490,6 +490,15 @@ impl comms::interfaces::NameOwnerReader for ShopNameOwners {
     }
 }
 
+/// The operator's entries on Explore's wallet deny list, as Comms' admission reads them.
+pub(super) struct ExplorerDenyListEntries(pub(super) Arc<explore::api::denylist::Snapshot>);
+
+impl comms::interfaces::DenyListEntries for ExplorerDenyListEntries {
+    fn entry(&self, wallet: &str) -> Option<bool> {
+        self.0.local(wallet)
+    }
+}
+
 /// The worlds core, Genesis City content, the LAND index and the NAME
 /// authority as what a scene reward is judged on
 /// (`shop::credits::scene_rewards`). Each read runs on the grant's own
@@ -958,7 +967,6 @@ mod credits_room_event_tests {
                     shop::credits::Sources {
                         market: None,
                         price: None,
-                        economy: None,
                     },
                     None,
                 ));

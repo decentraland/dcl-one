@@ -9,6 +9,7 @@ import { Button } from "@dcl/one-ui";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { sameAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
 import { fetchNftResult, indexOutage, landData } from "@shop/land/api";
 import { landCategoryOf } from "@shop/land/contracts";
@@ -23,10 +24,18 @@ import {
 } from "./LandSections";
 import RentalListingModal from "./RentalListingModal";
 import SignInGate from "./SignInGate";
+import EthereumRentalAction from "./EthereumRentalAction";
+import RentOnEthereum from "./RentOnEthereum";
 import RentalTxModal, { type RentalTxKind } from "./RentalTxModal";
+import { waitUntilClaimed, waitUntilRentalCloses } from "./rentals";
+import { REVERTED } from "./txText";
+import { TxRevertedError, txHref, waitForReceipt } from "@dcl/one-ui/apps/shop/land/evm";
+import { useSendsOnEthereum } from "../detail/lib/useEthereumPay";
+import { useTradesOnEthereum } from "../market/emailTrading";
 import {
   canBeClaimed,
   hasRentalEnded,
+  isHeldByRentals,
   isLandLocked,
   isOwnedBy,
   isRentalCancelled,
@@ -62,7 +71,10 @@ export type ManageAssetProps = {
   timing?: { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number } };
 };
 
-type Dialog = { kind: "list"; again: boolean } | { kind: RentalTxKind } | null;
+/** `rental` and `openRentalId` as they were when it opened, which the page's reads don't change under it. */
+type Dialog = ({ kind: "list"; again: boolean; rental: RentalListing | null } | { kind: RentalTxKind; rental: RentalListing }) & { openRentalId: string | null };
+/** A claim or a removal that went out from here and may still go through. */
+type Sent = { kind: RentalTxKind; rental: RentalListing; txHash: string };
 
 export default function ManageAsset(props: ManageAssetProps) {
   const params = useParams();
@@ -72,9 +84,15 @@ export default function ManageAsset(props: ManageAssetProps) {
   const asset = useResource((signal) => fetchNftResult(contractAddress, tokenId, { client: props.client ?? shopClient(), signal }), [contractAddress, tokenId, props.client, wallet.revision]);
   const land = useMemo(() => landCategoryOf(contractAddress), [contractAddress]);
   const tiles = useResource<TilesResult>(land ? (signal) => (props.loadTiles ? props.loadTiles(signal) : fetchTiles({ signal })) : null, [!!land]);
-  const [dialog, setDialog] = useState<Dialog>(null);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
   const dialogOpener = useRef<HTMLButtonElement>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [sent, setSent] = useState<Sent | null>(null);
+  // What an email account does from its own address: `rental` as it was when it opened, which the page's reads don't change.
+  const [byEmail, setByEmail] = useState<{ kind: RentalTxKind; rental: RentalListing } | null>(null);
+  const [renting, setRenting] = useState(false);
+  const sendsHere = useSendsOnEthereum(asset.data?.nft);
+  const tradesHere = useTradesOnEthereum(asset.data?.nft ?? null);
   const now = (props.now ?? Date.now)();
 
   const tokenHref = `/shop/token/${contractAddress}/${tokenId}`;
@@ -87,7 +105,9 @@ export default function ManageAsset(props: ManageAssetProps) {
       </div>
     );
   }
-  if (asset.status === "error") {
+  // Read again while it shows, a failure keeps what it shows: a dialog over it may be sending.
+  const shown = asset.data?.nft;
+  if (asset.status === "error" && !(shown?.tokenId === tokenId && shown.contractAddress.toLowerCase() === contractAddress)) {
     const outage = indexOutage(asset.error);
     return (
       <div className="shop-land-page">
@@ -111,10 +131,26 @@ export default function ManageAsset(props: ManageAssetProps) {
 
   if (!land) return <NonLandManage result={result} tokenHref={tokenHref} />;
 
-  const rental = result.rental;
   const owner = { chainId: result.nft.chainId, contractAddress, tokenId, owner: result.nft.owner };
   const account = wallet.account;
+  // A LAND back in its account after its rental ended was claimed: the rental can show as claimed a moment later.
+  const claimedBack = isRentalExecuted(result.rental) && !!result.rental && hasRentalEnded(result.rental, now) && sameAddress(owner.owner, account);
+  const rental = claimedBack ? null : result.rental;
   if (!account) return <ManageSignIn onSignIn={wallet.host?.onSignIn} />;
+  // No rental says whose it is: one claimed back shows as claimed a moment before the LAND shows back in its account.
+  if (!rental && isHeldByRentals(owner)) {
+    return (
+      <div className="shop-land-page">
+        <div className="shop-land-note" role="status">
+          <p>{result.nft.name} is still in the Rentals contract. If you just claimed it back, it can take a few minutes to show here.</p>
+          <Button size="sm" variant="secondary" onClick={asset.reload}>
+            Check again
+          </Button>
+          <Link to={tokenHref}>View {result.nft.name}</Link>
+        </div>
+      </div>
+    );
+  }
   if (!isOwnedBy(owner, account, rental)) {
     return (
       <div className="shop-land-page">
@@ -133,6 +169,7 @@ export default function ManageAsset(props: ManageAssetProps) {
   const assetWord = d.kind === "estate" ? "Estate" : "Parcel";
   const canTransact = !!wallet.provider && !!wallet.signer;
   const chainId = result.nft.chainId;
+  const openRentalId = result.nft.openRentalId;
   const wrongNetwork = canTransact && !wallet.onChain(chainId);
   const order = result.order && result.order.status === "open" ? result.order : null;
 
@@ -141,10 +178,44 @@ export default function ManageAsset(props: ManageAssetProps) {
     setNotice(null);
     setDialog(next);
   };
-  const finished = (text: string) => {
+  const openByEmail = (next: { kind: RentalTxKind; rental: RentalListing }) => {
+    setNotice(null);
+    setByEmail(next);
+  };
+  // Until the page shows what it did, the same rental isn't acted on again: a second transaction would pay a second fee.
+  const waiting = sent && rental && sent.rental.id === rental.id && (sent.kind === "claim" ? claimable : isRentalOpen(rental)) ? sent : null;
+  const sentFrom = (kind: RentalTxKind, of: RentalListing) => (txHash: string | null) => setSent(txHash ? { kind, rental: of, txHash } : null);
+  const finished = (text: string, { reads = true } = {}) => {
     setDialog(null);
+    setByEmail(null);
+    setRenting(false);
     setNotice(text);
+    if (reads) asset.reload();
+  };
+
+  // An email account takes down only a signed listing: the older marketplace's isn't sent from here.
+  const olderSale = sendsHere && !!order && !order.tradeId;
+
+  // The listing shows what the chain did once the node read it: asked for as it ends, and shown as it is known.
+  const settled = ({ kind, rental: of }: { kind: RentalTxKind; rental: RentalListing }) =>
+    void (kind === "claim" ? waitUntilClaimed(of, result.nft, { client: props.client, ...props.timing?.poll }) : waitUntilRentalCloses(of.id, { client: props.client, ...props.timing?.poll })).then(asset.reload, asset.reload);
+  // A dialog that stopped may have found the LAND isn't as this page shows it.
+  const closed = () => {
+    setByEmail(null);
+    setRenting(false);
     asset.reload();
+  };
+
+  const dismissed = () => {
+    setDialog(null);
+    asset.reload();
+    if (!sent || !wallet.provider) return;
+    settled(sent);
+    waitForReceipt(wallet.provider, sent.txHash, props.timing?.wait).catch((e: unknown) => {
+      if (!(e instanceof TxRevertedError)) return;
+      setSent((now) => (now === sent ? null : now));
+      setNotice(REVERTED.text);
+    });
   };
 
   return (
@@ -153,13 +224,39 @@ export default function ManageAsset(props: ManageAssetProps) {
         ← Back to {result.nft.name}
       </Link>
 
+      {asset.status === "error" ? (
+        <div className="shop-land-note shop-land-note--warn" role="alert">
+          <p>We couldn&apos;t update this page, so it may show old details.</p>
+          <Button size="sm" variant="secondary" onClick={asset.reload}>
+            Try again
+          </Button>
+        </div>
+      ) : null}
+
       {notice ? (
         <div className="shop-land-note" role="status">
           <p>{notice}</p>
         </div>
       ) : null}
 
-      {!canTransact ? (
+      {waiting && !dialog && !notice ? (
+        <div className="shop-land-note" role="status">
+          <p>
+            Your {waiting.kind === "claim" ? "claim" : "listing's removal"} was sent, and this page doesn&apos;t show it yet. If you cancelled it in your wallet, reload the page to try again.
+          </p>
+          <Button size="sm" variant="secondary" href={txHref(chainId, waiting.txHash)} target="_blank" rel="noreferrer">
+            View transaction
+          </Button>
+        </div>
+      ) : null}
+
+      {tradesHere ? null : sendsHere ? (
+        <div className="shop-land-note" role="note">
+          <p>
+            You can claim your {assetWord.toLowerCase()} back and remove its rental listing from this account. Listing it for rent or for sale needs a web3 wallet.
+          </p>
+        </div>
+      ) : !canTransact ? (
         <div className="shop-land-note shop-land-note--warn" role="note">
           <p>
             Listing, renting out, claiming and transferring LAND are {chainLabel(chainId)} transactions: they need a web3 wallet for {account} with some{" "}
@@ -222,8 +319,12 @@ export default function ManageAsset(props: ManageAssetProps) {
           <section className="shop-land-box" aria-labelledby="shop-land-sell">
             <div className="shop-land-box__head">
               <h2 id="shop-land-sell">{order ? "Selling" : "Sell"}</h2>
-              {locked ? (
-                <Button size="sm" disabled title={`Locked until the rent has finished and the ${assetWord.toLowerCase()} has been claimed back.`}>
+              {olderSale && !locked ? null : sendsHere && order && !locked ? (
+                <Button size="sm" variant="secondary" href={`${tokenHref}/cancel`}>
+                  Remove listing
+                </Button>
+              ) : locked || (sendsHere && !tradesHere) ? (
+                <Button size="sm" disabled title={locked ? `Locked until the rent has finished and the ${assetWord.toLowerCase()} has been claimed back.` : "Listing it for sale needs a web3 wallet."}>
                   {order ? "Edit listing" : "List for sale"}
                 </Button>
               ) : (
@@ -244,17 +345,25 @@ export default function ManageAsset(props: ManageAssetProps) {
                 </div>
               </div>
             ) : null}
+            {olderSale ? <p className="shop-land-page__sub">It&apos;s on sale with an older kind of listing, so it can&apos;t be removed from this account.</p> : null}
           </section>
 
           <RentBox
             rental={rental}
+            earlier={isRentalOpen(rental) && !sameAddress(rental?.lessor, account)}
             assetWord={assetWord}
             claimable={claimable}
             now={now}
             tokenHref={tokenHref}
-            disabled={!canTransact || wrongNetwork}
-            onList={(event) => openDialog({ kind: "list", again: listAgain }, event.currentTarget)}
-            onClaim={(event) => openDialog({ kind: "claim" }, event.currentTarget)}
+            disabled={!!waiting || (!sendsHere && (!canTransact || wrongNetwork))}
+            onRemove={sendsHere ? () => rental && openByEmail({ kind: "remove", rental }) : undefined}
+            lists={!sendsHere || tradesHere}
+            onList={(event) => {
+              if (!sendsHere) return openDialog({ kind: "list", again: listAgain, rental: isRentalOpen(rental) || listAgain ? rental : null, openRentalId }, event.currentTarget);
+              setNotice(null);
+              setRenting(true);
+            }}
+            onClaim={(event) => rental && (sendsHere ? openByEmail({ kind: "claim", rental }) : openDialog({ kind: "claim", rental, openRentalId }, event.currentTarget))}
           />
 
           {d.kind === "estate" ? <EstateParcels parcels={d.parcels} total={d.size} /> : null}
@@ -262,35 +371,62 @@ export default function ManageAsset(props: ManageAssetProps) {
         </div>
       </div>
 
+      {renting ? (
+        <RentOnEthereum
+          asset={{ chainId, contractAddress, tokenId, name: result.nft.name, image: result.nft.image, category: d.kind === "estate" ? "estate" : "parcel" }}
+          empty={d.kind === "estate" && d.size === 0}
+          held={isHeldByRentals(owner)}
+          client={props.client}
+          onClose={(listed) => (listed ? finished(`${result.nft.name} is listed for rent.`) : closed())}
+        />
+      ) : null}
+
+      {byEmail ? (
+        <EthereumRentalAction
+          kind={byEmail.kind}
+          asset={{ chainId, contractAddress, tokenId, name: result.nft.name, image: result.nft.image, category: d.kind === "estate" ? "estate" : "parcel" }}
+          rental={byEmail.rental}
+          onEnded={() => settled(byEmail)}
+          onClose={(ended) => {
+            if (!ended) return closed();
+            // A claim is read once the node shows all of it (`settled`): before, the LAND would seem to be nobody's.
+            if (byEmail.kind === "claim") finished(`${result.nft.name} is back in your account.`, { reads: false });
+            else finished("The rental listing was removed.");
+          }}
+        />
+      ) : null}
+
       {dialog && wallet.provider && wallet.signer ? (
         dialog.kind === "list" ? (
           <RentalListingModal
-            asset={{ chainId, contractAddress, tokenId, openRentalId: result.nft.openRentalId, name: result.nft.name }}
-            rental={isRentalOpen(rental) || dialog.again ? rental : null}
+            asset={{ chainId, contractAddress, tokenId, openRentalId: dialog.openRentalId, name: result.nft.name, image: result.nft.image }}
+            rental={dialog.rental}
             listForRentAgain={dialog.again}
             account={wallet.signer}
             provider={wallet.provider}
             client={props.client}
             returnFocusRef={dialogOpener}
             timing={props.timing}
-            onClose={() => setDialog(null)}
-            onRemove={() => setDialog({ kind: "remove" })}
+            onClose={dismissed}
+            onRemove={() => dialog.rental && setDialog({ kind: "remove", rental: dialog.rental, openRentalId: dialog.openRentalId })}
+            onSent={dialog.rental ? sentFrom("remove", dialog.rental) : undefined}
             onDone={() => finished(`${result.nft.name} is listed for rent.`)}
           />
-        ) : rental ? (
+        ) : (
           <RentalTxModal
             kind={dialog.kind}
-            asset={{ chainId, contractAddress, tokenId, openRentalId: result.nft.openRentalId, category: d.kind === "estate" ? "estate" : "parcel" }}
-            rental={rental}
+            asset={{ chainId, contractAddress, tokenId, openRentalId: dialog.openRentalId, category: d.kind === "estate" ? "estate" : "parcel", name: result.nft.name, image: result.nft.image }}
+            rental={dialog.rental}
+            onSent={sentFrom(dialog.kind, dialog.rental)}
             account={wallet.signer}
             provider={wallet.provider}
             client={props.client}
             returnFocusRef={dialogOpener}
             timing={props.timing}
-            onClose={() => setDialog(null)}
+            onClose={dismissed}
             onDone={() => finished(dialog.kind === "claim" ? `${result.nft.name} is back in your wallet.` : "The rental listing was removed.")}
           />
-        ) : null
+        )
       ) : null}
     </div>
   );
@@ -298,22 +434,31 @@ export default function ManageAsset(props: ManageAssetProps) {
 
 function RentBox({
   rental,
+  earlier,
   assetWord,
   claimable,
   now,
   tokenHref,
   disabled,
+  lists,
   onList,
   onClaim,
+  onRemove,
 }: {
   rental: RentalListing | null;
+  /** Its open listing is an earlier owner's, which this account can't take down and nobody can rent it from. */
+  earlier: boolean;
   assetWord: string;
   claimable: boolean;
   now: number;
   tokenHref: string;
   disabled: boolean;
+  /** Whether this account may put it up for rent from here. */
+  lists: boolean;
   onList(event: MouseEvent<HTMLButtonElement>): void;
   onClaim(event: MouseEvent<HTMLButtonElement>): void;
+  /** An email account's way to end an open listing, which it can't edit: another price is another listing. */
+  onRemove?(): void;
 }) {
   const open = isRentalOpen(rental);
   const executed = isRentalExecuted(rental);
@@ -331,7 +476,11 @@ function RentBox({
               View listing
             </Button>
           ) : null}
-          {!rental || (isRentalCancelled(rental) && !claimable) ? (
+          {earlier ? null : open && onRemove ? (
+            <Button size="sm" variant="secondary" onClick={onRemove}>
+              Remove listing
+            </Button>
+          ) : !lists ? null : !rental || (isRentalCancelled(rental) && !claimable) ? (
             <Button size="sm" onClick={onList} disabled={disabled}>
               List for rent
             </Button>
@@ -342,6 +491,7 @@ function RentBox({
           ) : null}
         </div>
       </div>
+      {earlier ? <p className="shop-land-page__sub">An earlier owner listed it for rent. Nobody can rent it from that listing while it&apos;s yours, and it will stop showing here by itself.</p> : null}
       {rental && executed && !ended && end ? (
         <p>
           Rented until {dateText(end.getTime())} by {rental.tenant}
@@ -357,7 +507,7 @@ function RentBox({
           <Button size="sm" onClick={onClaim} disabled={disabled}>
             Claim {assetWord}
           </Button>
-          {!open ? (
+          {!open && lists ? (
             <Button size="sm" variant="secondary" onClick={onList} disabled={disabled}>
               List for rent again
             </Button>

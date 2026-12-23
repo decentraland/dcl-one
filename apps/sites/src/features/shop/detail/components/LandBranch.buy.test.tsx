@@ -37,11 +37,21 @@ vi.mock("@/features/shop/detail/components/EthereumPay", () => ({
     !open ? null : !listing ? <div data-testid="ethereum-pay">kept {kept?.key}</div> : <div data-testid="ethereum-pay">{`${listing.tokenId} for ${listing.price} | ${subject} | ${item.kind} | ${listing.orderId} | ${JSON.stringify(listing.parcels)}`}</div>,
 }));
 
-const { PRICE } = vi.hoisted(() => ({ PRICE: "4000000000000000000000" }));
+/** `SOLD.contract`: the registry of the token the listing gives, when it isn't the LAND registry. */
+const { PRICE, SOLD } = vi.hoisted(() => ({ PRICE: "4000000000000000000000", SOLD: { contract: null as string | null } }));
 vi.mock("@/features/shop/market/lib/trades", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../market/lib/trades")>();
-  // The listing the dialog reads: the order's own trade, priced in MANA on Ethereum.
-  const trade = (id: string) => ({ id, contract: `0x${"4".repeat(40)}`, chainId: 1, sent: [], received: [{ assetType: actual.TRADE_ASSET.ERC20, amount: PRICE }] }) as unknown as Trade;
+  const { manaToken } = await import("@shop/market/lib/contracts");
+  // The listing the dialog reads: the order's own trade, that token for MANA on Ethereum.
+  const trade = (id: string) =>
+    ({
+      id,
+      type: "public_nft_order",
+      contract: `0x${"4".repeat(40)}`,
+      chainId: 1,
+      sent: [{ assetType: actual.TRADE_ASSET.ERC721, contractAddress: SOLD.contract ?? BOOK.land, tokenId: "77", extra: "" }],
+      received: [{ assetType: actual.TRADE_ASSET.ERC20, contractAddress: manaToken(1).address, amount: PRICE, extra: "", beneficiary: RESELLER }],
+    }) as unknown as Trade;
   return { ...actual, fetchTrade: vi.fn(async (id: string) => trade(id)) };
 });
 
@@ -74,6 +84,7 @@ beforeEach(() => {
   invalidateShopQueries();
   reads = {};
   replaced = false;
+  SOLD.contract = null;
 });
 
 afterEach(() => {
@@ -143,6 +154,7 @@ describe("an Estate bought from its page with a wallet", () => {
     ["trade", "isn't sold when the registry holds others", false],
   ])("through a %s, %s", async (kind, _what, asShown) => {
     listing = kind;
+    SOLD.contract = estate;
     const executor = vi.mocked(kind === "trade" ? buyTradeWithMana : executeLegacyOrder);
     executor.mockClear();
     const fingerprint = `0x${"ab".repeat(32)}` as const;
@@ -332,26 +344,42 @@ describe("an email account on a LAND for sale", () => {
     ["while it may sell there", true, null, "", true],
     ["not with the email trading switch off", false, null, "", false],
     ["not while that switch is unknown", undefined, null, "", false],
-    ["not one already on sale", true, "keep", "", false],
-    ["not one the Rentals contract holds", true, null, "rented", false],
-    ["not a parcel inside an Estate", true, null, "inside", false],
-    ["not an Estate with no LAND", true, null, "empty", false],
+    ["one already on sale", true, "keep", "", true],
+    ["one the Rentals contract holds", true, null, "rented", true],
     ["an Estate with LAND", true, null, "estate", true],
-  ])("puts its own LAND up for sale: %s", async (_, trading, order, where, shown) => {
+  ])("sends the owner to its manage page to put its LAND up for sale or for rent: %s", async (_, trading, order, where, shown) => {
     const rented = where === "rented";
     capability.on = true;
     onTestFinished(marketplaceOn());
     const own = parcel(BOUGHT);
-    const estate = where === "estate" || where === "empty";
+    const estate = where === "estate";
     const { rentals, ...net } = landNetwork(1);
     const land = estate ? net.estate : net.land;
-    const parcels = where === "estate" ? [{ x: 12, y: -4 }] : [];
-    const as = estate ? { category: "estate", data: { estate: { size: parcels.length, parcels, description: null } } } : where === "inside" ? { data: INSIDE } : {};
+    const as = estate ? { category: "estate", data: { estate: { size: 1, parcels: [{ x: 12, y: -4 }], description: null } } } : {};
     const rental = rented ? rentalListing({ status: "executed", tenant: RESELLER, startedAt: Date.now(), rentedDays: 7, tokenId: BOUGHT, contractAddress: land, lessor: BOOK.buyer } as never) : null;
     page({ ...own, ...(order ? {} : { order: null }), rental, nft: { ...own.nft, contractAddress: land, owner: rented ? rentals : BOOK.buyer, ...as } } as never, land, [], trading === undefined ? undefined : { "dapps-shop-email-trading": trading });
     await screen.findByTestId("land-sale-box");
-    if (shown) expect(await screen.findByRole("link", { name: "List for sale" })).toHaveAttribute("href", `/shop/token/${land}/${BOUGHT}/sell`);
-    else expect(screen.queryByTestId("land-sell")).toBeNull();
+    if (shown) expect(await screen.findByTestId("land-manage")).toHaveAttribute("href", `/shop/token/${land}/${BOUGHT}/manage`);
+    else expect(screen.queryByTestId("land-manage")).toBeNull();
+    // What sells it is there.
+    expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();
+  });
+
+  it.each([
+    ["a listing to remove", { status: "open", nonces: ["0", "0", "0"] }, false, true, true],
+    ["a LAND to claim back", { status: "executed", tenant: RESELLER, startedAt: Date.UTC(2026, 0, 1), rentedDays: 7 }, true, true, true],
+    ["a rental still under way", { status: "executed", tenant: RESELLER, startedAt: Date.now(), rentedDays: 7 }, true, true, false],
+    ["an ended listing", { status: "cancelled" }, false, true, false],
+    ["a listing, while it can't send on Ethereum", { status: "open", nonces: ["0", "0", "0"] }, false, false, false],
+  ] as const)("sends the owner to its manage page for %s: %#", async (_, over, inContract, on, shown) => {
+    capability.on = on;
+    listing = "trade";
+    const own = parcel(BOUGHT);
+    const rental = rentalListing({ ...over, tokenId: BOUGHT, contractAddress: BOOK.land, lessor: BOOK.buyer } as never);
+    page({ ...own, nft: { ...own.nft, owner: inContract ? landNetwork(1).rentals : BOOK.buyer }, rental } as never);
+    await screen.findByTestId("land-sale-box");
+    if (shown) expect(await screen.findByTestId("land-manage")).toHaveAttribute("href", `/shop/token/${BOOK.land}/${BOUGHT}/manage`);
+    else expect(screen.queryByTestId("land-manage")).toBeNull();
   });
 
   it.each([

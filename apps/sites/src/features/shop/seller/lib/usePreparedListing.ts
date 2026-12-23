@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { signedInAs } from "@/data/lib/auth/typed-data";
 
 import type { SellerOrder } from "../../market/purchase/ownListing";
-import { ListingNotShownError, prepareListing, sameSignedListing, type ListedToken, type PreparedListing } from "./emailResale";
+import { ListingNotShownError, prepareListing, sameSignedListing, type ListedToken, type ListingTerms, type PreparedListing } from "./emailResale";
 
 /**
  * `off`: nothing to prepare. `ready`: the listing, and the sign-in it was read under. `unread`: the read failed. `changed`:
@@ -19,7 +19,7 @@ export type Prepared = { kind: "off" } | { kind: "reading" } | { kind: "ready"; 
  * read again under it, and a late answer for an earlier row is dropped. The first one prepared for a listing is the one the
  * dialog reviews: another signature under the same id later is a listing that changed, which a new dialog reviews.
  */
-export function usePreparedListing(order: SellerOrder | null, token: ListedToken, account: string | null | undefined): { prepared: Prepared; again: () => void } {
+export function usePreparedListing(order: SellerOrder | null, token: ListedToken, account: string | null | undefined, { usdPegged = false }: ListingTerms = {}): { prepared: Prepared; again: () => void } {
   const [prepared, setPrepared] = useState<Prepared>({ kind: "off" });
   const [reads, setReads] = useState(0);
   const first = useRef(new Map<string, PreparedListing>());
@@ -39,7 +39,7 @@ export function usePreparedListing(order: SellerOrder | null, token: ListedToken
     const abort = new AbortController();
     const signedIn = signedInAs(account);
     setPrepared({ kind: "reading" });
-    prepareListing(row, latest.current.token, account, abort.signal).then(
+    prepareListing(row, latest.current.token, account, abort.signal, { usdPegged }).then(
       (listing) => {
         if (!current) return;
         if (!signedIn()) return again();
@@ -58,6 +58,6 @@ export function usePreparedListing(order: SellerOrder | null, token: ListedToken
       current = false;
       abort.abort();
     };
-  }, [on, account, terms, reads, again]);
+  }, [on, account, terms, usdPegged, reads, again]);
   return { prepared, again };
 }
