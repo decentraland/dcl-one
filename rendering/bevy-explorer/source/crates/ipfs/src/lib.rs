@@ -1326,7 +1326,7 @@ impl IpfsIo {
                 .unwrap(),
             #[cfg(not(target_arch = "wasm32"))]
             entity_url_client: common::scene_http::scene_client_builder(is_preview)
-                .redirect(download::public_only_redirect(is_preview))
+                .redirect(common::scene_http::public_only_redirect(is_preview))
                 .build()
                 .unwrap(),
             in_flight: Default::default(),
@@ -2322,6 +2322,15 @@ pub enum ActiveEntitiesRequest {
 pub struct ActiveEntitiesResponse(Vec<EntityDefinitionJson>);
 
 impl IpfsIo {
+    /// The url `ipfs_path` is fetched from when an entity named it in place of a file it
+    /// deploys (`IpfsType::unlisted_url`). One under the variants base is the engine's own (a
+    /// LOD), not the entity's.
+    fn entity_url<'a>(&self, ipfs_path: &'a IpfsPath, context: &IpfsContext) -> Option<&'a str> {
+        ipfs_path
+            .unlisted_url(context)
+            .filter(|url| !self.bevy_variants.serves(url))
+    }
+
     /// Whether `url`, which an entity named in place of a file it deploys, may be fetched for
     /// `ipfs_path`. Only an image may: a texture's source can be an external url, while a
     /// model, a sound or any other file is one the entity deploys. The url must be http(s) and
@@ -2398,9 +2407,7 @@ impl IpfsIo {
             // is the engine's own (a LOD); any other is the entity's
             let entity_url = {
                 let context = self.context.read().await;
-                ipfs_path
-                    .unlisted_url(&context)
-                    .filter(|url| !self.bevy_variants.serves(url))
+                self.entity_url(&ipfs_path, &context)
                     .map(|url| self.entity_url_permitted(&ipfs_path, url))
             };
             let entity_url = match entity_url {
@@ -2462,6 +2469,19 @@ impl IpfsIo {
 
             let context = self.context.read().await;
             let remote = ipfs_path.to_url(&context).map_err(wrap_err);
+            // the content map may have changed since the read was classified above: what is
+            // fetched is what was classified, or nothing
+            let reclassified = self.entity_url(&ipfs_path, &context).is_some();
+            let remote = remote.and_then(|remote| {
+                if reclassified == entity_url {
+                    Ok(remote)
+                } else {
+                    Err(wrap_err(anyhow!(
+                        "the content map changed while `{}` was read",
+                        path.display()
+                    )))
+                }
+            });
 
             if remote.is_err() {
                 // check for default file

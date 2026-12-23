@@ -210,6 +210,20 @@ The native scene HTTP client ignores automatic proxy settings so the engine chec
 the addresses it dials. Native scene Fetch fails where an HTTP proxy is required
 for outbound connections. This policy is separate from the backend URL guard.
 
+An asset load fetches a URL that an entity names in place of a file it deploys only for an
+image: a texture source, or an image a glTF references by URI
+([`IpfsIo::read`](../../source/crates/ipfs/src/lib.rs)). A model, a sound, a font or any other
+file named that way is not found, including an image listed for preloading. The URL must be
+`http` or `https` and must not name this machine or its network; preview allows loopback and LAN
+addresses, never link-local. On desktop a client built on the scene HTTP base fetches the image,
+so the addresses a hostname resolves to and each redirect are checked as well, and automatic
+proxy settings are ignored. On the web the browser resolves names and follows redirects, so the
+check covers only what the URL itself says. A URL under the asset variants base, such as a
+remote LOD mesh, is the engine's own and uses the general content client. The authoritative
+server and offline captures fetch no URL named in place of a content file. The rule for when a
+file name is fetched as a URL has one definition, `IpfsType::unlisted_url`, which both the URL
+resolution and this check use.
+
 On the web, the service worker adds a `Content-Security-Policy` to the
 sandbox script's response that allows `eval` and wasm while blocking script, module, worker and
 font loads. The [sandbox policy check](../../source/deploy/web/engine/sandbox_policy.js) verifies

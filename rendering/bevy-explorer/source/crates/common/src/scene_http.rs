@@ -44,3 +44,22 @@ pub fn scene_client_builder(allow_private: bool) -> reqwest::ClientBuilder {
         .user_agent(crate::util::USER_AGENT)
         .dns_resolver(std::sync::Arc::new(PublicOnlyResolver { allow_private }))
 }
+
+/// The redirect policy of a scene http client that follows redirects, as a browser would, but
+/// never onto a URL its first request could not name either
+/// ([`assert_public_literal`](crate::util::assert_public_literal)): reqwest dials an address
+/// literal with no DNS lookup, so the builder's resolver, which vets every host name at connect,
+/// never sees it. `allow_private` (preview or a native system scene) permits the local network
+/// but never link-local / metadata.
+pub fn public_only_redirect(allow_private: bool) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        // a custom policy replaces reqwest's own cap of 10 hops
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        match crate::util::assert_public_literal(attempt.url().as_str(), allow_private) {
+            Ok(()) => attempt.follow(),
+            Err(e) => attempt.error(e.to_string()),
+        }
+    })
+}

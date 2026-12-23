@@ -20,7 +20,9 @@ impl SharedReader {
     }
 }
 
-pub(super) type InFlightDownloads = Mutex<HashMap<String, Weak<SharedDownload>>>;
+// by url and by whether the entity url client sends it (`IpfsIo::download_client`): a read joins
+// only a download made by the client it would use itself
+pub(super) type InFlightDownloads = Mutex<HashMap<(String, bool), Weak<SharedDownload>>>;
 
 /// How a download is attempted: its headers and body-inactivity timeouts, and how many attempts
 /// it may make.
@@ -45,23 +47,6 @@ impl FetchPolicy {
 }
 
 const MAX_ATTEMPTS: u32 = 4;
-
-/// The redirects of the entity url client: followed, but never onto an address its first url
-/// could not name either ([`common::util::assert_public_literal`]). The client's resolver vets
-/// the names; an address literal is dialled without it.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn public_only_redirect(allow_private: bool) -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(move |attempt| {
-        // a custom policy replaces reqwest's own cap of 10 hops
-        if attempt.previous().len() >= 10 {
-            return attempt.error("too many redirects");
-        }
-        match common::util::assert_public_literal(attempt.url().as_str(), allow_private) {
-            Ok(()) => attempt.follow(),
-            Err(e) => attempt.error(e.to_string()),
-        }
-    })
-}
 
 /// The wait before asking again after a failure that may pass a moment later: longer each time.
 fn growing_wait(attempt: u32) -> Duration {
@@ -154,8 +139,9 @@ impl IpfsIo {
         SharedReader,
         Option<impl ConditionalSendFuture<Output = ()> + 'static>,
     ) {
+        let in_flight_key = (remote.clone(), entity_url);
         let mut entries = self.in_flight.lock_ignore_poison();
-        if let Some(download) = entries.get(&remote).and_then(Weak::upgrade) {
+        if let Some(download) = entries.get(&in_flight_key).and_then(Weak::upgrade) {
             if let Some(reader) = download.readers.try_register(scene.clone()) {
                 debug!("[{token:?}]: remote url: `{remote}` joining in-flight download");
                 return (
@@ -181,7 +167,7 @@ impl IpfsIo {
             result,
         });
         let identity = Arc::downgrade(&download);
-        entries.insert(remote.clone(), identity.clone());
+        entries.insert(in_flight_key.clone(), identity.clone());
         drop(entries);
 
         let io = self.clone();
@@ -197,10 +183,10 @@ impl IpfsIo {
             // Another reader may already have started a new generation for the same URL.
             let mut entries = io.in_flight.lock_ignore_poison();
             if entries
-                .get(&remote)
+                .get(&in_flight_key)
                 .is_some_and(|entry| entry.ptr_eq(&identity))
             {
-                entries.remove(&remote);
+                entries.remove(&in_flight_key);
             }
             drop(entries);
             if let Some(result) = result {

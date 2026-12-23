@@ -123,6 +123,15 @@ certificates are checked against the operating system's trust store.
 Native scene Fetch ignores automatic proxy settings, including proxy environment variables.
 It requires a direct connection on networks that mandate an HTTP proxy.
 
+A scene can load an image from a URL it does not deploy, as a texture source or as an image a
+glTF references by URI; other asset types load only from the scene's deployed files. On
+desktop, that image request follows the native Fetch address rule: a public address after name
+resolution and after every redirect, with loopback and LAN addresses also reachable in preview
+and link-local and metadata addresses never. It also ignores automatic proxy settings, so
+external images need a direct connection on networks that mandate an HTTP proxy. On web, the
+browser resolves names and follows redirects, so the rule covers only an address or `localhost`
+written in the URL.
+
 On web, a scene's Fetch and WebSocket go through the same permission, the same limits (five
 requests and thirty-two sockets a scene, the caps on what a socket buffers and receives, and on
 a scene server the request deadline and response size) and the same `wss://` rule. The browser

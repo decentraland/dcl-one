@@ -1432,6 +1432,41 @@ async fn preview_reads_an_image_url_on_the_local_network_but_follows_no_redirect
 }
 
 #[tokio::test]
+async fn a_read_joins_only_a_download_its_own_client_sends() {
+    timeout(LIMIT, async {
+        let mut io = ipfs();
+        Arc::get_mut(&mut io).unwrap().is_preview = true;
+        io.preview_delay_ms.store(60_000, Ordering::Relaxed);
+        let server = Server::start().await;
+        let share = |entity_url: bool| {
+            let (reader, task) = io.share_download(
+                CacheKey::Url("probe.png".to_owned()),
+                1,
+                "probe.png".into(),
+                server.url("probe.png"),
+                None,
+                entity_url,
+            );
+            (reader, task.is_some())
+        };
+        let (general, started) = share(false);
+        assert!(started);
+        let (entity, started) = share(true);
+        assert!(
+            started,
+            "an entity url read joined the general client's download"
+        );
+        assert!(!Arc::ptr_eq(&general.download, &entity.download));
+        let (joined, started) = share(true);
+        assert!(!started);
+        assert!(Arc::ptr_eq(&entity.download, &joined.download));
+        assert_eq!(io.in_flight.lock_ignore_poison().len(), 2);
+    })
+    .await
+    .expect("sharing did not settle");
+}
+
+#[tokio::test]
 async fn a_url_under_the_variants_base_is_the_engines_own() {
     let server = Server::start().await;
     let io = ipfs();
