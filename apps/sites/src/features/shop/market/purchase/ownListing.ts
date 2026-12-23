@@ -28,11 +28,16 @@ export const sameListing = (a: ListingRef | null, b: ListingRef | null): boolean
 
 /** `seller`'s signed listing `id` of `token`, at one of its chain's marketplaces. */
 export async function fetchOwnTrade(id: string, seller: string, token: ListedToken, signal?: AbortSignal): Promise<Trade | null> {
-  const trade = await fetchTrade(id, signal).catch((e: unknown) => {
+  return verifyOwnTrade(id, seller, token, signal).catch((e: unknown) => {
     // Gone from the node: it was sold, or taken down.
     if (e instanceof TradeNotFoundError) return null;
     throw e;
   });
+}
+
+/** Preserve a 404 for callers that distinguish an absent trade from a mismatched response. */
+export async function verifyOwnTrade(id: string, seller: string, token: ListedToken, signal?: AbortSignal): Promise<Trade | null> {
+  const trade = await fetchTrade(id, signal);
   if (!trade) return null;
   const isIt =
     trade.id === id &&
