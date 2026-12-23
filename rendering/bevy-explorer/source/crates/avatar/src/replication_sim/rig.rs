@@ -5,7 +5,7 @@
 use alloy_core::primitives::Address;
 use bevy::{math::Vec3, platform::time::Instant};
 use common::seeded_draws::SeededDraws;
-use comms::pulse::PulseParcelGrid;
+use comms::{link_sim::SenderFrames, pulse::PulseParcelGrid};
 
 use super::{
     sender::Sender,
@@ -14,7 +14,6 @@ use super::{
 };
 use crate::{
     foreign_dynamics::PlaybackProbe,
-    link_sim::SenderFrames,
     self_replica::{
         loopback::Loopback,
         server::{CLOCK_START_MS, TICK_SECS},
@@ -108,6 +107,11 @@ pub struct Probes {
     pub stops_lost: u64,
     /// When the receiver asked for the source's state, on the run's clock, seconds.
     pub at: Vec<f64>,
+}
+
+/// The mean time the Pulse path of `net` takes over both hops, seconds.
+pub fn pulse_delay(net: &Net) -> f64 {
+    (net.sender_hop().delay_ms() + net.pulse.delay_ms()) / 1000.0
 }
 
 /// Play `scenario` under `net` into `receiver`, with the observer's frames at `frames` and the
@@ -265,7 +269,7 @@ fn play(
         Recording {
             source,
             observer,
-            path_delay: net.pulse_delay(),
+            path_delay: pulse_delay(net),
         },
         Probes {
             stops_lost: loopback.stops_lost(),

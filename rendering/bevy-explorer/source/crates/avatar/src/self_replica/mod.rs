@@ -56,6 +56,7 @@ use comms::{
         movement_sync, position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent,
         PulseCarriesSceneAnimation, RemoteAnimState,
     },
+    link_sim::{LinkSpec, Net, SenderFrames},
     pulse::{input_state, PulseParcelGrid, PulseReceipt, SceneContentIndices},
 };
 use console::{
@@ -71,7 +72,6 @@ use wallet::Wallet;
 use crate::{
     animate::{ActiveEmote, ActiveEmoteSource, AvatarAnimPlayer},
     foreign_dynamics::{RemotePlayback, RemoteTimeline, SENDER_CLOCK_EPOCH},
-    link_sim::{LinkSpec, Net, SenderFrames},
     remote_timeline::buffer::Point,
     AvatarSelection, AvatarShape,
 };
@@ -1839,13 +1839,13 @@ mod tests {
 
     use bevy::ecs::event::{EventCursor, Events};
     use clap::Parser as _;
-    use comms::pulse::plugin::SilenceProbe;
+    use comms::{
+        link_sim::{LinkSpec, Net},
+        pulse::plugin::SilenceProbe,
+    };
 
     use super::*;
-    use crate::{
-        foreign_dynamics::{add_playback_systems, PlaybackProbe},
-        link_sim::{LinkSpec, Net},
-    };
+    use crate::foreign_dynamics::{add_playback_systems, PlaybackProbe};
 
     /// 60 frames a second.
     const FRAME: Duration = Duration::from_micros(16_667);

@@ -37,11 +37,11 @@
 use std::sync::{Arc, LazyLock};
 
 use bevy::math::Vec3;
+use comms::link_sim::Net;
 
 use super::source::{Held, Key, Moved, Scenario, Track};
 use crate::{
     link_cases::{self, Case, Reference, Step, Tier as CaseTier, SCENARIOS},
-    link_sim::Net,
     self_replica::server::Tier,
 };
 
@@ -441,7 +441,7 @@ mod tests {
     /// the live tools play runs the same network with and without the script named.
     #[test]
     fn a_rig_case_on_a_key_script_runs_as_its_live_session() {
-        use crate::link_sim::{HostPath, LinkSpec};
+        use comms::link_sim::{HostPath, LinkSpec};
         for name in ["n3", "j30-both"] {
             let case = link_cases::find(name).unwrap();
             assert!(scenario(case, None, production()).is_err(), "{name}");

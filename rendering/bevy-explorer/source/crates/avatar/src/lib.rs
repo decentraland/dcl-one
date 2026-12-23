@@ -74,8 +74,6 @@ mod ik_debug;
 pub mod jump_marker;
 #[cfg(feature = "explorer")]
 pub(crate) mod link_cases;
-#[cfg(feature = "explorer")]
-pub(crate) mod link_sim;
 pub mod mask_material;
 pub mod material_cache;
 #[cfg(feature = "explorer")]

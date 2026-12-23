@@ -36,9 +36,10 @@
 
 use std::f32::consts::{PI, TAU};
 
+use comms::link_sim::{LinkSpec, Stall};
+
 use crate::{
     foreign_dynamics::{remote_playback::edges_name, PlaybackProbe},
-    link_sim::{LinkSpec, Stall},
     remote_timeline::curve::EdgeMode,
     self_replica::server::{Tier, CLOCK_START_MS},
 };
@@ -48,7 +49,7 @@ use super::{
     dump,
     metrics::{measure_from, Metrics, Playhead},
     perception::{self, Perception},
-    rig::{run, run_stamped_on_arrival, Frames, SOURCE_WALLET},
+    rig::{pulse_delay, run, run_stamped_on_arrival, Frames, SOURCE_WALLET},
     source::{Scenario, SourceFrame, SOURCE_FRAME},
     Arrival, Net, Receiver, RemotePose,
 };
@@ -647,8 +648,27 @@ fn measure_cell<R: Receiver>(
         .expect("a cell has runs")
 }
 
+/// Whether the conditions of `net` are clean enough for the stricter thresholds.
+fn clean(net: &Net) -> bool {
+    let quiet = |spec: &LinkSpec| spec.jitter_ms <= 10.0 && spec.loss == 0.0;
+    quiet(&net.pulse)
+        && quiet(&net.sender_hop())
+        && quiet(&net.livekit)
+        && net.observer_stall.is_none()
+        && net.sender_fps.is_none()
+}
+
+/// The bad networks are held to the thresholds of a poor network, not a clean one's.
+#[test]
+fn the_bad_networks_are_not_clean() {
+    for net in [Net::N7, Net::N8, Net::N9, Net::N10, Net::WEAK_SENDER] {
+        assert!(!clean(&net), "{}", net.name);
+    }
+    assert!(clean(&Net::N0));
+}
+
 fn bar(net: &Net, edges: EdgeMode) -> Bar {
-    let base = if net.clean() { CLEAN } else { POOR };
+    let base = if clean(net) { CLEAN } else { POOR };
     Bar {
         level: level(net),
         edges,
@@ -1238,7 +1258,7 @@ impl Receiver for ExactCopy {
 /// itself or what the frame rate makes of it.
 #[test]
 fn an_exact_copy_scores_next_to_nothing() {
-    let delay = Net::N0.pulse_delay() + 0.1;
+    let delay = pulse_delay(&Net::N0) + 0.1;
     let runs = [
         (1, Frames::at(60.0)),
         (2, Frames::at(30.0)),
@@ -1758,7 +1778,14 @@ fn every_network_and_scenario_of_the_rig_is_in_the_spec() {
             .collect()
     };
     let nets = [
-        defined(include_str!("../link_sim.rs"), "pub const ", ": Net = "),
+        defined(
+            include_str!(concat!(
+                env!("DCL_ONE_ROOT"),
+                "/rendering/bevy-explorer/source/crates/comms/src/link_sim.rs"
+            )),
+            "pub const ",
+            ": Net = ",
+        ),
         defined(include_str!("cells.rs"), "const ", ": Net = "),
         defined(include_str!("bad_network.rs"), "const ", ": Net = "),
         defined(include_str!("silence.rs"), "const ", ": Net = "),

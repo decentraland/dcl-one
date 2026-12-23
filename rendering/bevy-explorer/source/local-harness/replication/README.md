@@ -143,7 +143,7 @@ local server compare with `local`; on a deployed server the path is real and the
 models, as the live tools meet them under every case: a browser client hands each Pulse input to
 its network some milliseconds after the frame that made it (a Gaussian of σ 1.6 ms, and 11 % of
 the inputs held a further 6 ms on average), measured from the relays' logs of five clean headed
-sessions (`crates/avatar/src/link_sim.rs`, `HostPath`), and the clients' WebTransport connection
+sessions (`crates/comms/src/link_sim.rs`, `HostPath`), and the clients' WebTransport connection
 probes on both Pulse hops: when no other datagram follows a lost one within the probe timeout (the
 round trip and 25 ms), QUIC sends two probes, and a burst of losses spends itself on them as the
 relay's loss chain meets every datagram; a lost reliable message goes again once the probes are

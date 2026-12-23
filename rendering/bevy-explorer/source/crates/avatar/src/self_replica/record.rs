@@ -252,7 +252,7 @@ pub(super) fn frame_line(
     .to_string()
 }
 
-fn link_json(stats: &crate::link_sim::LinkStats) -> Value {
+fn link_json(stats: &comms::link_sim::LinkStats) -> Value {
     json!({
         "sent": stats.sent,
         "lost": stats.lost,

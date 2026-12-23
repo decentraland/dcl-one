@@ -1,10 +1,11 @@
 //! A seeded model of one network path, for replaying the movement and animation of another player
 //! under chosen network conditions: delay, jitter, rare long delays, loss in bursts, reordering,
-//! duplicates, a bottleneck with a queue, stalls, and the timing the end host itself gives its sends ([`HostPath`]). It knows nothing of
-//! Bevy or of what it carries, and draws from a seeded generator ([`SeededDraws`]), so the same
-//! seed gives the same deliveries on every run and platform. The replication rig's tests replay
-//! scripted players through it, and the self replica (`crate::self_replica`) sends this client's
-//! own player through it.
+//! duplicates, a bottleneck with a queue, stalls, and the timing the end host itself gives its
+//! sends ([`HostPath`]). It knows nothing of Bevy or of what it carries, and draws from a seeded
+//! generator ([`SeededDraws`]), so the same seed gives the same deliveries on every run and
+//! platform. The replication rig's tests in `avatar` replay scripted players through it, the self
+//! replica there (`avatar::self_replica`) sends this client's own player through it, and the tests
+//! of the native Pulse uplink carry the datagrams of two real ENet hosts over it.
 //!
 //! A [`Link`] is one direction of one connection, and each send names the delivery of its channel:
 //! Pulse inputs and deltas go unreliable and sequenced, Pulse joins, full states, emotes and
@@ -19,9 +20,10 @@
 //! after a lost transmission are transmissions too, and step the chain as they go, and a lost
 //! reliable send goes again once they are acknowledged.
 //!
-//! It models each channel's delivery rather than running ENet's own wire, as the Pulse transport's
-//! seeded tests in `comms` do: a model is fast enough to replay many runs in a unit test, and it
-//! delivers the same in every build.
+//! For the players it models each channel's delivery rather than running ENet's own wire: a model
+//! is fast enough to replay many runs in a unit test, and it delivers the same in every build. The
+//! uplink's tests put every datagram on the unreliable channel instead, and ENet's own
+//! reliability, ordering and retransmission run on top.
 //!
 //! Times are milliseconds on the caller's clock, as `f64`.
 
@@ -30,7 +32,7 @@ use std::collections::VecDeque;
 use common::seeded_draws::SeededDraws;
 
 /// How far a non-reordering jitter's draws may fall from the mean, in standard deviations.
-pub(crate) const TRUNCATION_STD: f64 = 3.0;
+pub const TRUNCATION_STD: f64 = 3.0;
 
 /// How each send's delay varies around [`LinkSpec::one_way_ms`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
@@ -895,23 +897,6 @@ impl Net {
         }
     }
 
-    /// Whether the conditions are clean enough for the stricter thresholds.
-    #[cfg(test)]
-    pub fn clean(&self) -> bool {
-        let quiet = |spec: &LinkSpec| spec.jitter_ms <= 10.0 && spec.loss == 0.0;
-        quiet(&self.pulse)
-            && quiet(&self.sender_hop())
-            && quiet(&self.livekit)
-            && self.observer_stall.is_none()
-            && self.sender_fps.is_none()
-    }
-
-    /// The mean time the Pulse path takes over both hops, seconds.
-    #[cfg(test)]
-    pub fn pulse_delay(&self) -> f64 {
-        (self.sender_hop().delay_ms() + self.pulse.delay_ms()) / 1000.0
-    }
-
     /// No delay, jitter or loss on either path.
     pub const CLEAN: Net = Net::both("clean", LinkSpec::delay(0.0));
     /// N0: a clean path, 5 ms each hop.
@@ -1745,7 +1730,6 @@ mod tests {
         assert_eq!(Net::N10.observer_stall, Net::N9.observer_stall);
         assert_eq!(Net::N10.sender_fps, Net::WEAK_SENDER.sender_fps);
         for net in [Net::N7, Net::N8, Net::N9, Net::N10, Net::WEAK_SENDER] {
-            assert!(!net.clean(), "{}", net.name);
             // a non-reordering jitter within a third of its delay
             for spec in [net.pulse, net.livekit] {
                 assert!(

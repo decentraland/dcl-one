@@ -14,9 +14,8 @@
 
 use std::{collections::BTreeMap, sync::LazyLock};
 
+use comms::link_sim::{self, Bottleneck, Jitter, LinkSpec, Net, Tail};
 use serde::Deserialize;
-
-use crate::link_sim::{self, Bottleneck, Jitter, LinkSpec, Net, Tail};
 
 const SOURCE: &str = include_str!(concat!(
     env!("DCL_ONE_ROOT"),

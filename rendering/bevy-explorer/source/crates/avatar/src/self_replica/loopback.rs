@@ -18,12 +18,14 @@ use std::{collections::VecDeque, time::Duration};
 
 use alloy_core::primitives::Address;
 use bevy::platform::time::Instant;
-use comms::pulse::{PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt};
+use comms::{
+    link_sim::{Delivery, Link, LinkSpec, LinkStats, Net, Stall},
+    pulse::{PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt},
+};
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 use prost::Message as _;
 
 use super::server::{InputBudget, Server, Tier};
-use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net, Stall};
 
 /// What reaches the observer's avatar from the network. The transports have done their own
 /// decoding (the Pulse decoder has rebuilt the state from its deltas); nothing of the avatar's
@@ -1027,6 +1029,29 @@ mod tests {
         assert!(at.iter().any(|t| (5000.0..11_000.0).contains(t)));
     }
 
+    /// The stalls of a hop of `spec` in its first minute, as (start, end): when a path with
+    /// nothing else on it holds a send made each millisecond.
+    fn stalls_in_a_minute(spec: LinkSpec) -> Vec<(f64, f64)> {
+        let mut link = Link::new(
+            LinkSpec {
+                stall: spec.stall,
+                ..LinkSpec::delay(0.0)
+            },
+            0,
+        );
+        for sent in (0..60_000).map(f64::from) {
+            link.send(sent, Delivery::Unreliable, sent);
+        }
+        let mut stalls: Vec<(f64, f64)> = link
+            .deliver(f64::INFINITY)
+            .into_iter()
+            .filter(|(arrival, sent)| arrival > sent)
+            .map(|(end, start)| (start, end))
+            .collect();
+        stalls.dedup_by_key(|(_, end)| *end);
+        stalls
+    }
+
     /// A stall of random times holds the links down to the observer at the same times, placed by
     /// the run's seed, and the sender's connection at times of its own. The live tools' relay
     /// stalls only the way down, so the observer's resync requests go up unstalled
@@ -1041,13 +1066,8 @@ mod tests {
             .net()
             .unwrap();
         let stalls = |net: &Net, seed| {
-            let mut loopback = Loopback::new(net, Tier::Near, seed, WALLET, Instant::now());
-            [
-                loopback.down.stalls_before(60_000.0),
-                loopback.resyncs.stalls_before(60_000.0),
-                loopback.livekit_down.stalls_before(60_000.0),
-                loopback.inputs.stalls_before(60_000.0),
-            ]
+            let hops = hops(net, seed);
+            [hops.down, hops.resyncs, hops.livekit_down, hops.inputs].map(stalls_in_a_minute)
         };
         let [down, resyncs, livekit, inputs] = stalls(&wifi, 3);
         assert!(down.len() >= 4, "{down:?}");
@@ -1071,7 +1091,7 @@ mod tests {
     /// them has the server place each state at its sample time, which takes most of it off.
     #[test]
     fn the_browsers_send_path_is_the_only_spread_of_the_sends() {
-        use crate::link_sim::HostPath;
+        use comms::link_sim::HostPath;
         let late = |net: &Net, sample_times: bool| {
             let loopback = Loopback::new(net, Tier::Near, 1, WALLET, Instant::now());
             let loopback = if sample_times {
@@ -1253,7 +1273,7 @@ mod tests {
         assert_eq!(burst.stats().resyncs_up.retransmits, 0);
         // a request inside one of the observer's stalls goes up at once, over the path alone
         let mut wifi = Loopback::new(&case("wifi-spike"), Tier::Near, 3, WALLET, Instant::now());
-        let (start, end) = wifi.down.stalls_before(60_000.0)[0];
+        let (start, end) = stalls_in_a_minute(hops(&case("wifi-spike"), 3).down)[0];
         let inside = (start + end) / 2.0;
         assert_eq!(requests(&mut wifi, &[inside])[0].0, inside + path);
         // the rig's own burst conditions delay and lose them as they do the deltas

@@ -11,6 +11,7 @@ pub mod community_chat;
 pub mod connectivity;
 mod gait;
 pub mod global_crdt;
+pub mod link_sim;
 #[cfg(feature = "livekit")]
 pub mod livekit;
 /// Publishes the messages queued on the LiveKit rooms; without LiveKit there is none to publish.

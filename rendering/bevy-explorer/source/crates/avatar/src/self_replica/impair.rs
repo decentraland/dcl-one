@@ -2,9 +2,8 @@
 //! name, their non-reordering twins, and any of their parameters changed.
 
 use bevy::prelude::*;
+use comms::link_sim::{HostPath, Jitter, LinkSpec, Net, Stall, Tail, TRUNCATION_STD};
 use serde_json::json;
-
-use crate::link_sim::{HostPath, Jitter, LinkSpec, Net, Stall, Tail, TRUNCATION_STD};
 
 /// The conditions by name: `clean`, the replication rig's N0 to N6, its very bad networks N7 to
 /// N10 and its weak sender (`weak-sender`), and `custom`, which starts clean with the
