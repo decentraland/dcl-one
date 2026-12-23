@@ -746,7 +746,8 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(code, 1)
         for metric in ('lag_ms_med', 'pos_p95_cm', 'dv_p99_steady', 'jumps04_pm'):
             r = rows['clean', metric]
-            self.assertEqual((r['ok'], r['why']), (False, "missing in 4 of the layer's 5 runs"), metric)
+            self.assertEqual((r['ok'], r['why']), (False, "missing in 80% of the layer's repeats or holds, 0% of the reference's"),
+                             metric)
         # too few runs decide nothing, a missing value neither
         code, rows = self.check(directory / 'clean__60fps_s1.jsonl')
         self.assertEqual((code, rows['clean', 'lag_ms_med']['ok'], rows['clean', 'lag_ms_med']['why']),
@@ -892,6 +893,54 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual((code, rows['freeze_s_med']), (1, False))
         # another case's holds are not a pause's
         self.assertFalse(set(own) & set(verdicts('stall', case='sender-stall-2s')[1]))
+
+    def repeats(self, name, case, *repeats):
+        """MIN_RUNS live traces, each with these repeats of `case` (lists of frames) one after the other."""
+        directory = self.dir / name
+        directory.mkdir()
+        frames, marks = [], []
+        for i, repeat in enumerate(repeats):
+            k0 = len(frames)
+            frames += [(k0 + n, (k0 + n) / FPS, a, b) for n, (_, _, a, b) in enumerate(repeat)]
+            marks += [{'name': f'k={case}#{i}', 'w': 1000.0 * (1000.0 + k0 / FPS)},
+                      {'name': f'k={case}#{i}:done', 'w': 1000.0 * (1000.0 + (len(frames) - 1) / FPS)}]
+        for run in range(rm.MIN_RUNS):
+            write_trace(directory / f'r{run}', frames)
+            meta = json.loads((directory / f'r{run}/meta.json').read_text(encoding='utf-8'))
+            (directory / f'r{run}/meta.json').write_text(json.dumps({**meta, 'marks': marks}), encoding='utf-8')
+        return [directory / f'r{run}' for run in range(rm.MIN_RUNS)]
+
+    def test_repeats_without_a_value_disagree_though_every_run_has_one(self):
+        good = trajectory(hitch=(0, 0), extrap=(0, 0))
+        late = [(k, t, a, b and {**b, 'pos': player(t - 1.2)}) for k, t, a, b in good]
+        hold = held()
+        frozen = [(k, t, a, {**b, 'pos': hold[int(3.5 * FPS)][3]['pos']} if t > 3.5 else b) for k, t, a, b in hold]
+        short = [(k, t, a, {**b, 'pos': (min(b['pos'][0], 13.0), 0.0)}) for k, t, a, b in hold]
+        for case, whole, repeats, metrics in (
+                ('clean', good, (good, late, late), ('lag_ms_med', 'pos_p95_cm', 'dv_p99_steady', 'jumps04_pm')),
+                ('pause-2.0', hold, (hold, hold, frozen), ('freeze_s_med', 'rel_late_s_med')),
+                ('pause-2.0', hold, (hold, hold, short), ('rel_late_s_med',))):
+            with self.subTest(case=case, metrics=metrics):
+                name = f'{case}-{len(metrics)}'
+                headed = self.repeats(f'{name}-headed', case, whole, whole, whole)
+                run_cli([*map(str, headed), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+                code, rows = self.check(*self.repeats(f'{name}-same', case, whole, whole, whole))
+                self.assertEqual(code, 0, rows)
+                code, rows = self.check(*self.repeats(f'{name}-broken', case, *repeats))
+                self.assertEqual(code, 1, rows)
+                for metric in metrics:
+                    r = rows[case, metric]
+                    self.assertIsNotNone(r['layer'], metric)
+                    self.assertIs(r['ok'], False, metric)
+                    self.assertRegex(r['why'], r"missing in (33|67)% of the layer's repeats or holds, 0% of", metric)
+
+    def test_a_reference_whose_repeats_lack_a_value_as_often_agrees(self):
+        good = trajectory(hitch=(0, 0), extrap=(0, 0))
+        late = [(k, t, a, b and {**b, 'pos': player(t - 1.2)}) for k, t, a, b in good]
+        headed = self.repeats('headed-partly', 'clean', good, good, late)
+        run_cli([*map(str, headed), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        rows = self.check(*self.repeats('partly', 'clean', late, good, good))[1]
+        self.assertIs(rows['clean', 'lag_ms_med']['ok'], True, rows)
 
     @unittest.skipUnless((SCRIPT.parent / 'cases.json').exists(), 'the shared case spec is not in this tree')
     def test_every_case_that_holds_a_hop_past_the_threshold_is_a_pause(self):

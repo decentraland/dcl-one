@@ -132,14 +132,16 @@ drew fewer frames a second and lists them.
    "sha": {"client": "...", "server": "..."},               from --sha, at least one
    "cases": {"<case>": {
      "n": 5,                                                 runs
-     "values": {"lag_ms": 199, "lag_ms_med": 199, ...},      the cell (`cell`), null where it has no value
+     "values": {"lag_ms": 199, "lag_ms_med": 199, ...},      the cell (`cell`), null where it has no value, and
+                                                             `share_with`, the share of repeats with one
      "spread": {"lag_ms": [197, 202], ...},                  smallest and largest of the runs' own values
      "runs": [{"input": "<name>", "lag_ms": 199, ...}],      each run's own values
      "dropped": [{"input": "<name>", "b_fps": 57.1}]}}}      runs left out by --min-fps, or with a `why` in place
                                                              of `b_fps`, inputs that gave no window
 
 `--reference` tests the inputs' cells against it with `agree`, a JSON line per case and metric. It exits 1 when a
-metric disagrees, or a smaller share of the layer's runs than of the reference's has a value of it; 3 when a case is
+metric disagrees, or a smaller share of the layer's repeats (on a pause's own metrics, of its holds) than of the reference's
+has a value of it (`share_with`; a repeat without one is left out of the pooled value); 3 when a case is
 not in the reference, no metric of it could be decided (too few runs), the reference's runs lack a value that the
 layer's have or neither has a lag, an input gave no window or stopped early (its
 shortest window under 80 % of the reference runs', 40 % on a pause), or a case of the reference has no input (`--subset`
@@ -944,6 +946,8 @@ def pool(raws):
         return None
     out = {}
     for key in raws[0]:
+        if key == 'shares':  # one run's own, see `case_runs`
+            continue
         if key in LISTS:
             out[key] = [v for r in raws for v in r[key]]
         elif key in MAXES:
@@ -1028,6 +1032,16 @@ def median(values):
     return s[h] if len(s) % 2 else (s[h - 1] + s[h]) / 2
 
 
+def shares(raws):
+    """{field: the share of a run's windows, or for a pause's own fields of their holds, that have a value of it}:
+    pooled, the ones without a value would not show. A window without a hold counts as a hold without values."""
+    own = [summarize(r) for r in raws]
+    out = {f: sum(1 for m in own if m[f] == m[f]) / len(own) for f in FIELDS}
+    holds = [h for r in raws for h in r['holds'] or [dict.fromkeys(PAUSE, math.nan)]]
+    out.update({f: sum(1 for h in holds if h[f] == h[f]) / len(holds) for f in PAUSE})
+    return out
+
+
 FIELDS = ['secs', 'lag_ms', 'pos_p50_cm', 'pos_p95_cm', 'dv_p50_steady', 'dv_p95_steady', 'dv_p99_steady',
           *(f for p in PARTS for f in (f'dv_p50_{p}', f'dv_p95_{p}', f'dv_p99_{p}', f'dv_{p}_s')),
           'jumps04_pm', 'steady_s', 'hitch_share', 'back_pm', 'back_max_cm', 'back_straight_pm',
@@ -1042,7 +1056,7 @@ def cell(raws, extra=None):
     every run's values and seconds, and as `<field>_med`, the median of the runs' own; `stop_over_share20`, the
     share of the runs with stops whose largest overshoot passes 20 cm; `b_frames20_runs`, each run's share of
     observer frames longer than 20 ms, the covariate of its jumps; `runs_with`, per field, how many runs have a
-    value of it. `extra` ({key: value}) adds what the
+    value of it; `share_with`, per field, the mean of the runs' `shares`. `extra` ({key: value}) adds what the
     session measures outside the recordings, as the median of Pulse resyncs per run or a binary outcome's share."""
     raws = [r for r in raws if r]
     runs = [summarize(r) for r in raws]
@@ -1055,6 +1069,9 @@ def cell(raws, extra=None):
     out['stop_over_share20'] = sum(1 for v in overs if v > OVERSHOOT) / len(overs) if overs else math.nan
     out['b_frames20_runs'] = [r['b_frames20'] for r in runs]
     out['runs_with'] = {f: sum(1 for r in runs if r[f] == r[f]) for f in FIELDS}
+    if raws:
+        own = [r.get('shares') or shares([r]) for r in raws]
+        out['share_with'] = {f: sum(s[f] for s in own) / len(own) for f in FIELDS}
     out.update(extra or {})
     return out
 
@@ -1065,15 +1082,25 @@ MIN_RUNS = 5   # runs on each side before a comparison counts
 EPS = 1e-9
 
 
+def field_of(metric):
+    return 'stop_over_max_cm' if metric == 'stop_over_share20' else metric.removesuffix('_med')
+
+
 def runs_with(c, metric):
     """How many of a cell's runs have a value of `metric`; all of them for what the cell does not count."""
-    field = 'stop_over_max_cm' if metric == 'stop_over_share20' else metric.removesuffix('_med')
-    return (c.get('runs_with') or {}).get(field, c.get('n', 0))
+    return (c.get('runs_with') or {}).get(field_of(metric), c.get('n', 0))
+
+
+def share_with(c, metric):
+    """The share of a cell's repeats or holds with a value of `metric`, each run weighing the same; of its runs, for a
+    cell or a reference that does not record it."""
+    share = (c.get('share_with') or {}).get(field_of(metric))
+    return runs_with(c, metric) / c['n'] if share is None and c.get('n') else share or 0.0
 
 
 def lacking(layer, headed, metric):
-    """Whether a smaller share of the layer's runs than of the headed ones has a value of `metric`."""
-    return runs_with(layer, metric) * headed.get('n', 0) < runs_with(headed, metric) * layer.get('n', 0)
+    """Whether a smaller share of the layer's repeats or holds than of the headed ones has a value of `metric`."""
+    return share_with(layer, metric) < share_with(headed, metric) - EPS
 
 
 class Rule:
@@ -1162,7 +1189,7 @@ def agree(layer, headed, case=None, shift_ms=0.0, rules=AGREE, layer_name=None):
     {metric: {'ok': True | False | None, 'margin', 'tol', 'layer', 'headed', 'why'}}. `margin` is the room
     left (tolerance less the difference; negative when it fails), in the metric's unit. `ok` is None,
     with `why`, when either side lacks the value or has it in fewer runs than the rule asks (the margin still says
-    how it would stand), when more of the layer's runs lack it than of the headed ones, or when the metric is only
+    how it would stand), when more of the layer's repeats or holds lack it than of the headed ones, or when the metric is only
     diagnostic."""
     out = {}
     for rule in rules:
@@ -1190,7 +1217,8 @@ def agree(layer, headed, case=None, shift_ms=0.0, rules=AGREE, layer_name=None):
         if kind == 'diag':
             r['why'] = 'diagnostic'
         elif min(layer.get('n', 0), headed.get('n', 0)) >= rule.runs and lacking(layer, headed, rule.metric):
-            r['why'] = f"missing in {layer['n'] - runs_with(layer, rule.metric)} of the layer's {layer['n']} runs"
+            r['why'] = (f"missing in {1 - share_with(layer, rule.metric):.0%} of the layer's repeats or holds, "
+                        f"{1 - share_with(headed, rule.metric):.0%} of the reference's")
         elif min(runs_with(layer, rule.metric), runs_with(headed, rule.metric)) < rule.runs:
             r['why'] = f"n<{rule.runs}: would {'pass' if ok else 'fail'}"
         else:
@@ -1263,7 +1291,7 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=()):
         runs.setdefault(case, [])
         dropped.setdefault(case, [])
         for name, raws in inputs.items():
-            raw = pool(raws)
+            raw = {**pool(raws), 'shares': shares(raws)}
             fps = summarize(raw)['b_fps']
             if min_fps and not fps >= min_fps:
                 dropped[case].append({'input': input_name(name), 'b_fps': fps})
@@ -1304,7 +1332,7 @@ def read_reference(path):
 
 def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=False, runs=None):
     """(rows, exit code) of a layer's {case: cell} against `read_reference`'s: the code is 1 when a metric
-    disagrees or more of the layer's runs lack it, 3 when a case could not be judged, a metric that both sides have
+    disagrees or more of the layer's repeats or holds lack it, 3 when a case could not be judged, a metric that both sides have
     runs enough for has too few values of the reference's (or neither side has a lag), an input gave no window or, unless
     `subset`, a case of the reference has no input, else 0. `dropped` and `runs` are `case_runs`'; a run that
     stopped early beside the reference's (FULL_RUN) is named and makes the code 3 too."""

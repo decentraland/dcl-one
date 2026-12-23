@@ -217,7 +217,7 @@ and each fraction lies just above the worst noise of the median over the cases.
 Percentages are of the reference's value. A comparison counts only with at least five runs on each
 side that have a value of the metric (ten for the longest hole, whose median of five runs one lossy run
 moves); with fewer, `agree` reports how it would stand without deciding. A layer with enough runs, more of
-which lack a value than of the reference's, does not agree. Resyncs and disconnects
+whose repeats or holds lack a value than of the reference's, does not agree. Resyncs and disconnects
 come from the session, not the recordings, so the caller adds them to a cell (`cell(raws, extra)`).
 
 The reference is a JSON file with one cell per case: its values, the spread of the runs' own, the
@@ -230,7 +230,7 @@ uv run local-harness/replication/replication_metrics.py <layer's run>... --refer
 ```
 
 A run's case is its mark's label up to `#`, or without marks the file name up to `__`. The check prints
-a line per case and metric and exits 1 when a metric disagrees or more of the layer's runs lack it, and 3
+a line per case and metric and exits 1 when a metric disagrees or more of the layer's repeats or holds lack it, and 3
 when a case is not in the reference or has too few runs to decide any metric, when the reference lacks a
 value the layer has, when an input gave no window to measure or stopped early (under 80 % of the reference
 runs' length, 40 % on a pause), or when a case of the reference has no input
