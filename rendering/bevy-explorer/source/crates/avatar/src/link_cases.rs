@@ -770,6 +770,7 @@ mod tests {
     /// with a real client, and says what the rig lacks of it
     #[test]
     fn the_environment_cases_run_on_the_local_scene_with_a_real_client() {
+        use crate::self_replica::server::Tier as ServedTier;
         // the Locomotion Track, 10 by 8 parcels of 16 m
         let on_track = |[x, y, z]: [f64; 3]| {
             (320.0..480.0).contains(&x) && (640.0..768.0).contains(&z) && (0.0..=10.0).contains(&y)
@@ -802,7 +803,11 @@ mod tests {
             let away = (x - observer._at[0]).hypot(z - observer._at[2]);
             let says = case._distance_m.unwrap();
             assert!((away - says).abs() < 0.1, "{name}: {away} m, not {says}");
-            assert!(away < 30.0, "{name}: {away} m is past the near tier");
+            assert_eq!(
+                ServedTier::at_distance(away as f32),
+                Some(ServedTier::Near),
+                "{name}: {away} m"
+            );
         }
     }
 

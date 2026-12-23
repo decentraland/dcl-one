@@ -5,7 +5,8 @@
 //
 //   node local-harness/replication/self-replica.mjs [--url http://localhost:5173/] [--out <dir>]
 //     [--profiles clean,n1-nr,n2-nr,n4-nr]
-//     [--scenarios startstop,stairs] (key scripts of cases.json; without it, every case of its self-replica layer)
+//     [--scenarios startstop,stairs] (key scripts of cases.json; without it, those named after a case of the
+//      self-replica layer; the ones with a start of their own only in the realm of that place)
 //     [--realm sdk7testscenes.dcl.eth] [--base-domain decentraland.zone] [--position 20,40] [--start x,z]
 //     [--seed 1] [--offset 1] [--fps 60] [--impair '--hosts on'] [--headed] [--no-table] [--dry-run]
 //     [--pulse 127.0.0.1:7743] [--cert <sha-256 of a self-signed Pulse certificate>]
@@ -72,7 +73,8 @@ const caseOf = (name) => SPEC.cases.find((c) => c.name === name)
 /** Plays a script: a step's mark, its hold, tap and keys, then its move, `during` and `ms`, and the keys
  * go up. A one-off stall of the conditions is set again at the first motion, so it lands in motion
  * (n4, n4-nr: 2.0-2.5 s after they are set), and a hold's at the start of the script, whose clock it is on.
- * A step that waits for the wall clock moves the rest of the script on by as long as it waited. */
+ * A step that waits for the wall clock moves the rest of the script on by as long as it waited, and so does
+ * setting the stall again, so that no key is held for less than its step. */
 async function play(steps, k) {
   let T = 0
   let armed = stepsOf(steps).some((s) => s.hold)
@@ -80,7 +82,7 @@ async function play(steps, k) {
   const run = async (some) => {
     for (const s of some) {
       if (s.mark) k.mark(s.mark)
-      if (!armed && (s.move_to || (s.keys ?? []).some((c) => DIRECTIONS.includes(c)))) { armed = true; await k.restall() }
+      if (!armed && (s.move_to || (s.keys ?? []).some((c) => DIRECTIONS.includes(c)))) { armed = true; T = await k.restall(T) }
       if (s.until_clock) T = await k.untilClock(s.until_clock, T)
       if (s.tap) await k.tap(s.tap)
       for (const c of s.keys ?? []) await k.down(c)
@@ -106,14 +108,16 @@ export const SCENARIOS = Object.fromEntries(Object.entries(SPEC.scripts).map(([n
   script: (k) => play(steps, k),
 }]))
 
-/** The scenarios of a run that names none: one manoeuvre each, the cases that have to run here. */
+/** The scenarios of a run that names none: the cases that have to run here and have a script of their own. */
 export const DEFAULT_SCENARIOS = SPEC.cases
   .filter((c) => c.layers.includes('self-replica') && c.script === c.name).map((c) => c.name)
+
+const inLocalRealm = (realm) => sameRealm({ realm }, SPEC.references.local.realm)
 
 /** The scenarios of a run that names none, in `realm`: one that starts at a place of its own needs the
  * scene it is in. */
 const defaultScenarios = (realm) =>
-  DEFAULT_SCENARIOS.filter((s) => !SCENARIOS[s].start || realm === SPEC.references.local.realm)
+  DEFAULT_SCENARIOS.filter((s) => !SCENARIOS[s].start || inLocalRealm(realm))
 
 /** A scenario's marks and length without a browser, for `--dry-run`, as if no wait for the clock took time. */
 export async function nominal(name) {
@@ -122,7 +126,7 @@ export async function nominal(name) {
   const k = {
     down: async (code) => { keys.push([t, code, 'down']) }, up: async (code) => { keys.push([t, code, 'up']) },
     tap: async (code) => { keys.push([t, code, 'tap']) }, moveTo: async (to) => { moves.push([t, to]) },
-    restall: async () => {}, hold: async () => {}, untilClock: async (clock, T) => { clocks.push([T, clock]); return T },
+    restall: async (T) => T, hold: async () => {}, untilClock: async (clock, T) => { clocks.push([T, clock]); return T },
     until: async (T) => { t = Math.max(t, T) }, mark: (label) => marks.push({ label, t: t / 1000 }),
   }
   await SCENARIOS[name].script(k)
@@ -173,7 +177,7 @@ export function parseArgs(argv) {
   for (const s of o.scenarios) {
     if (!SCENARIOS[s]) throw new Error(`scenario ${s}: one of ${Object.keys(SCENARIOS).join(', ')}`)
     if (SCENARIOS[s].unplayed) throw new Error(`scenario ${s}: ${SCENARIOS[s].unplayed}`)
-    if (SCENARIOS[s].start && o.realm !== SPEC.references.local.realm) {
+    if (SCENARIOS[s].start && !inLocalRealm(o.realm)) {
       throw new Error(`scenario ${s}: it starts at a place of ${SPEC.references.local.realm}, not of ${o.realm}`)
     }
   }
@@ -286,12 +290,13 @@ export async function runCell(driver, o, cell) {
   if (world.keyboardClaimed === true) await con('/press_key Escape')
   // /world_state's position: x east, y up, z north
   meta.replies.startPosition = world.position ?? null
-  if (o.start && !start) {
+  const from = start ? [start.at[0], start.at[2]] : o.start
+  if (from) {
     const [x, , z] = world.position ?? []
-    const off = Math.hypot(x - o.start[0], z - o.start[1])
+    const off = Math.hypot(x - from[0], z - from[1])
     if (!(off <= 1)) {
       throw new Error(`refused: the player starts at ${JSON.stringify(world.position)}, ${off.toFixed(1)} m from ` +
-        `--start ${o.start.join(',')}`)
+        `${start ? "the scenario's start" : '--start'} ${from.join(',')}`)
     }
   }
 
@@ -386,9 +391,11 @@ export async function runCell(driver, o, cell) {
       await con(`/move_player_to ${x0 + x} ${y0} ${z0 + z}${ms ? ` ${ms / 1000}` : ''}`, ms + 30_000)
     },
     mark: (label) => meta.marks.push({ label, t: +((now() - tStart) / 1000).toFixed(3) }),
-    restall: async () => {
+    restall: async (T) => {
       // a stall that comes from a random point of its period needs no aim
-      if (meta.replies.netImpair?.stall && !meta.replies.netImpair.stallStartSpreadMs) await again()
+      if (!meta.replies.netImpair?.stall || meta.replies.netImpair.stallStartSpreadMs) return T
+      await again()
+      return Math.max(T, now() - t0)
     },
     // the model blocks the hop at the script's hold step, counted from when the conditions are set
     hold: async () => { if (caseOf(cell.profile)?.hold) await again() },

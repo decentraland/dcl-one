@@ -48,7 +48,7 @@ test('a moved shuttle is eight legs from where the player stood, one straight af
   assert.deepEqual(moves.map(([t, to]) => [t, to.z]), [0, 1, 2, 3, 4, 5, 6, 7].map((n) => [3000 + 4000 * n, n % 2 ? 0 : 24]))
 })
 
-test('a run that names no scenario plays the single manoeuvres, and every case is a profile', () => {
+test('a run that names no scenario plays the manoeuvres and the scenery, and every case is a profile', () => {
   assert.deepEqual(DEFAULT_SCENARIOS, [...MANOEUVRES, ...ENVIRONMENT])
   assert.deepEqual(parseArgs([]).scenarios, DEFAULT_SCENARIOS)
   for (const { name } of SPEC.cases) assert(PROFILES.includes(name), name)
@@ -60,6 +60,9 @@ test('the scripts of the environment start at places of the local scene, and pla
     assert.throws(() => parseArgs(['--scenarios', name, '--realm', 'other.dcl.eth']), /starts at a place of/, name)
   }
   assert.deepEqual(parseArgs(['--realm', 'other.dcl.eth']).scenarios, MANOEUVRES)
+  for (const realm of ['SDK7TestScenes.dcl.eth', 'https://worlds.example/world/sdk7testscenes.dcl.eth/']) {
+    assert.deepEqual(parseArgs(['--realm', realm]).scenarios, DEFAULT_SCENARIOS, realm)
+  }
 })
 
 test('a step onto a platform waits for the clock the platform runs on', async () => {
@@ -70,12 +73,14 @@ test('a step onto a platform waits for the clock the platform runs on', async ()
   const { clocks, keys } = await nominal('platform-ride')
   assert.deepEqual(clocks[0], [3000, clock])
   assert.deepEqual(keys[0], [3000, 'KeyW', 'down'])
-  // the wait moves what follows on by as long as it took
-  const downs = []
+  // the wait, and the time it takes to set the stall again, move what follows on by as long as they took
+  const presses = []
   let t = 0
   const none = async () => {}
-  await SCENARIOS['platform-ride'].script({ mark: () => {}, tap: none, up: none, restall: none, hold: none,
-    down: async (code) => { downs.push([t, code]) }, until: async (T) => { t = Math.max(t, T) },
-    untilClock: async (_, T) => { t = T + 5000; return t } })
-  assert.deepEqual(downs, [[8000, 'KeyW'], [8000 + 450 + 10000 + 5000, 'KeyS']])
+  await SCENARIOS['platform-ride'].script({ mark: () => {}, tap: none, hold: none, restall: async (T) => T + 30,
+    down: async (code) => { presses.push([t, code, 'down']) }, up: async (code) => { presses.push([t, code, 'up']) },
+    until: async (T) => { t = Math.max(t, T) }, untilClock: async (_, T) => { t = T + 5000; return t } })
+  // the stall is set just before the first press, which then lasts its whole step
+  assert.deepEqual(presses.slice(0, 2), [[8000, 'KeyW', 'down'], [8550, 'KeyW', 'up']])
+  assert.deepEqual(presses[2], [8550 + 10000 + 5000, 'KeyS', 'down'])
 })

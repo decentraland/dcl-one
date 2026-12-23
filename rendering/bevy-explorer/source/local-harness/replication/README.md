@@ -352,8 +352,8 @@ the sender or the playback. The recorder below opens the page with `?preview`.
 Scenarios (`--scenarios`) are the key scripts of `cases.json`, plain key input relative to the camera.
 Without the option it plays the single manoeuvres above (`startstop`, `reverse`, `turn90`, `zigzag`,
 `turn-stop` and `cold-start`) and, on the Locomotion Track, the cases of its scenery from `platform-ride` to
-`wall`, each from its own `start`; in another realm it refuses those. `aoi-exit` waits for the observer at a distance, which the ghost never is, so
-the recorder refuses it.
+`wall`, each from its own `start`. In another realm it leaves those out, and refuses one named in `--scenarios`.
+`aoi-exit` waits for the observer at a distance, which the ghost never is, so the recorder refuses it.
 
 Conditions (`--profiles`, any `/net_impair` name); the default four:
 
@@ -385,7 +385,7 @@ The table gives, per condition, the median over the scenarios of:
 `self-replica-table.py --help` gives the exact definitions and the frames left out around
 teleports; `--cells` adds one row per recording.
 
-To judge a change, record the same matrix on the build before it and print both with
+To judge a change, record the same matrix, with the same `--scenarios`, on the build before it and print both with
 `--before`. The profiles with loss vary from run to run, so compare their rows over several runs.
 
 By hand, in a page opened with `?preview` (natively, `--preview`): `/net_impair n2-nr`, then
