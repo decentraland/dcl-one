@@ -60,8 +60,20 @@ export type EthereumPurchaseView = {
   /**
    * Another purchase of this account is on its way (its transaction, on the block explorer, when this browser has it: not
    * while another tab is about to send it), so this one can't be reviewed or sent until that one ends. `refresh` looks again. Set with no review, or once a send was refused for it.
+   * `earlierTransfer`: it is an earlier transfer of the same token to someone else, which may not end by itself.
    */
-  waitsForAnother: { txUrl: string | null } | null;
+  waitsForAnother: { txUrl: string | null; earlierTransfer: boolean } | null;
+  /**
+   * A transfer refused, or found gone, because the token isn't the account's anymore: the recipient of another transfer of
+   * the account's who has it now. Null when none does: it left the account some other way.
+   */
+  wentTo: string | null;
+  /** A transfer that stopped before it was sent: who the account's earlier ones that can still go through are for. */
+  stillOut: readonly string[];
+  /** A NAME's transfer that stopped with only its record given: whether the account still has the NAME. Null when that isn't known. */
+  stillHeld: boolean | null;
+  /** The same transfer: whether its recipient still controls the NAME's record. Null when that isn't known. */
+  stillGiven: boolean | null;
   txUrl: string | null;
   mustStayOpen: boolean;
   busy: boolean;
@@ -156,7 +168,11 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     lost: view.replaceable,
     dismiss: store && view.replaceable ? store.dismiss : null,
     historyBlocked: view.historyBlocked,
-    waitsForAnother: view.waitsForAnother && chainId !== null ? { txUrl: view.waitsForAnother.hash && explorerTxUrl(chainId, view.waitsForAnother.hash) } : null,
+    waitsForAnother: view.waitsForAnother && chainId !== null ? { txUrl: view.waitsForAnother.hash && explorerTxUrl(chainId, view.waitsForAnother.hash), earlierTransfer: view.waitsForAnother.earlierTransfer } : null,
+    wentTo: view.wentTo,
+    stillOut: view.stillOut,
+    stillHeld: view.stillHeld,
+    stillGiven: view.stillGiven,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,
     busy: view.busy,

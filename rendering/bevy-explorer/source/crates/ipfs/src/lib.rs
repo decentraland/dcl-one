@@ -1868,25 +1868,7 @@ impl IpfsIo {
                     )
                     .await
                     .map_err(|e| fetch_error(e, "active-entities"))?;
-                    let active_entities: ActiveEntitiesResponse =
-                        serde_json::from_slice(&fetched.body).map_err(|e| anyhow!(e))?;
-                    let mut res = Vec::default();
-                    for entity in active_entities.0 {
-                        // return active entity struct
-                        res.push(EntityDefinition {
-                            id: entity.id.unwrap(),
-                            pointers: entity.pointers,
-                            metadata: entity.metadata,
-                            content: ContentMap::from_content(
-                                entity
-                                    .content
-                                    .into_iter()
-                                    .map(|ipfs| (ipfs.file, ipfs.hash)),
-                            ),
-                        });
-                    }
-
-                    Ok(res)
+                    active_entities_from_response(&fetched.body)
                 })
             }
             ActiveEntitiesRequest::Urns(paths) => {
@@ -1988,10 +1970,6 @@ impl IpfsIo {
 
     pub fn client(&self) -> reqwest::Client {
         self.client.clone()
-    }
-
-    pub async fn ipfs_hash(&self, ipfs_path: &IpfsPath) -> Option<String> {
-        ipfs_path.hash(&*self.context.read().await)
     }
 
     pub async fn entity_definition(&self, hash: &str) -> Option<(IpfsEntity, String)> {
@@ -2144,6 +2122,36 @@ impl IpfsIo {
             .unwrap_or_default();
         files.sort();
         files
+    }
+
+    /// The path [`Self::read`] takes for a scene's `readFile` of `file`, with the file's content
+    /// hash. A scene reads only what its own content map names. A name shaped as a url is refused
+    /// before the map is consulted: an asset load fetches such a name as itself when the map lacks
+    /// it (`IpfsType::url_target`), and refusing it here keeps that path out of reach even if the
+    /// map changes before the read.
+    pub async fn scene_file(
+        &self,
+        scene_hash: &str,
+        file: &str,
+    ) -> Result<(PathBuf, String), anyhow::Error> {
+        let read_path = PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
+            scene_hash.to_owned(),
+            file.to_owned(),
+        )));
+        // check what the reader will take from the path: the content server chose the scene's id,
+        // and with a separator in it that is another scene and file
+        let path = IpfsPath::new_from_path(&read_path)?
+            .filter(|path| path.scene_hash() == Some(scene_hash))
+            .ok_or_else(|| {
+                anyhow!("readFile: {file:?} has no path of its own in the scene's content")
+            })?;
+        if path.content_path().is_some_and(ipfs_path::is_url) {
+            anyhow::bail!("readFile: {file:?} is a url; a scene reads only its own content files");
+        }
+        let hash = path
+            .hash(&*self.context.read().await)
+            .ok_or_else(|| anyhow!("readFile: {file:?} is not in the scene's content"))?;
+        Ok((read_path, hash))
     }
 
     /// Re-fetch the current scene's entity from its content server and replace the collection. A
@@ -2387,6 +2395,37 @@ pub enum ActiveEntitiesRequest {
 
 #[derive(Deserialize, Debug)]
 pub struct ActiveEntitiesResponse(Vec<EntityDefinitionJson>);
+
+/// The entities of an active-entities answer. An entity the server sent without an id is left
+/// out with a warning and its pointers go unanswered; the other entities of the answer stand.
+fn active_entities_from_response(body: &[u8]) -> Result<Vec<EntityDefinition>, anyhow::Error> {
+    let active_entities: ActiveEntitiesResponse =
+        serde_json::from_slice(body).map_err(|e| anyhow!(e))?;
+    Ok(active_entities
+        .0
+        .into_iter()
+        .filter_map(|entity| {
+            let Some(id) = entity.id else {
+                warn!(
+                    "active entity without an id left out, pointers {:?}",
+                    entity.pointers
+                );
+                return None;
+            };
+            Some(EntityDefinition {
+                id,
+                pointers: entity.pointers,
+                metadata: entity.metadata,
+                content: ContentMap::from_content(
+                    entity
+                        .content
+                        .into_iter()
+                        .map(|ipfs| (ipfs.file, ipfs.hash)),
+                ),
+            })
+        })
+        .collect())
+}
 
 impl IpfsIo {
     /// Read an asset: a plain path from the default reader, an ipfs path from the cache or the
@@ -2919,8 +2958,27 @@ fn file_url_path(remote: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        b64_split_at_key, ContentMap, EndpointConfig, IpfsContext, IpfsModifier, ServerAbout,
+        active_entities_from_response, b64_split_at_key, ContentMap, EndpointConfig, IpfsContext,
+        IpfsModifier, ServerAbout,
     };
+
+    #[test]
+    fn an_active_entity_without_an_id_is_left_out_and_the_others_stay() {
+        let body = br#"[
+            {"pointers":["urn:decentraland:matic:collections-v2:0xabc:0"],"content":[],"metadata":{}},
+            {"id":"bafy-hat","pointers":["urn:decentraland:matic:collections-v2:0xabc:1"],
+             "content":[{"file":"hat.glb","hash":"bafy-glb"}],"metadata":{}}
+        ]"#;
+
+        let entities = active_entities_from_response(body).expect("a valid answer");
+
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].id, "bafy-hat");
+        assert_eq!(
+            entities[0].pointers,
+            ["urn:decentraland:matic:collections-v2:0xabc:1"]
+        );
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn read_request_headers(stream: &std::net::TcpStream) {
@@ -3764,6 +3822,107 @@ mod tests {
         assert_eq!(super::file_url_path(&local), Some(path.clone()));
         let named = local.replacen("file:///", "file://localhost/", 1);
         assert_eq!(super::file_url_path(&named), Some(path));
+    }
+
+    /// A scene whose content map holds `data/Config.json` and a key spelled as a url.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn scene_with_a_file(name: &str) -> (std::sync::Arc<super::IpfsIo>, std::path::PathBuf) {
+        let (ipfs, cache) = ipfs_with_cache(name);
+        ipfs.add_collection_async(
+            "bafyscene".to_owned(),
+            ContentMap::from_content([
+                ("data/Config.json".to_owned(), "bafyconfig".to_owned()),
+                ("https://evil.example/x".to_owned(), "bafyurlkey".to_owned()),
+            ]),
+            None,
+            None,
+        )
+        .await;
+        (ipfs, cache)
+    }
+
+    // a url, in any shape the loader would fetch as itself on a map miss, is refused before any
+    // lookup, even one the content map holds as a key: the map can change before the read
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn a_scene_never_reads_a_url() {
+        let (ipfs, cache) = scene_with_a_file("scene-file-url").await;
+        for name in [
+            "http://169.254.169.254/latest/meta-data/",
+            "https://evil.example/x",
+            "HTTPS://EVIL.EXAMPLE/x",
+            " http://127.0.0.1:8080/",
+            "http:169.254.169.254",
+            "\thttps://evil.example\n",
+            "/https://evil.example/x",
+            "\\https://evil.example/x",
+            "file:///etc/passwd",
+            "ws://127.0.0.1:9000",
+        ] {
+            let refusal = ipfs.scene_file("bafyscene", name).await.unwrap_err();
+            assert!(
+                refusal.to_string().contains("is a url"),
+                "{name}: {refusal}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    // a name the scene's content map lacks is refused, and so is any name of a scene with no map
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn a_scene_reads_nothing_outside_its_content() {
+        let (ipfs, cache) = scene_with_a_file("scene-file-outside").await;
+        for (scene, name) in [
+            ("bafyscene", "data/other.json"),
+            ("bafyscene", "../bafyother/scene.json"),
+            ("bafyscene", "bafyconfig"),
+            ("bafyscene", ""),
+            ("bafyunknown", "data/config.json"),
+        ] {
+            let refusal = ipfs.scene_file(scene, name).await.unwrap_err();
+            assert!(
+                refusal.to_string().contains("not in the scene's content"),
+                "{scene} {name}: {refusal}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    // a content server chooses the scene's id, and a separator in it moves part of the id into the
+    // file the reader takes from the path, or the whole path out of the scene's content
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn a_scene_id_cannot_redirect_a_mapped_file() {
+        let (ipfs, cache) = ipfs_with_cache("scene-file-id");
+        let absolute = cache.to_str().unwrap();
+        // the scene and file that `bafyscene/models` and `tree.glb` read back as
+        ipfs.add_collection_async(
+            "bafyscene".to_owned(),
+            ContentMap::new_single("models/tree.glb".to_owned(), "bafyother".to_owned()),
+            None,
+            None,
+        )
+        .await;
+        for (scene, name) in [
+            ("bafyscene/http:", "127.0.0.1/private"),
+            ("bafyscene\\https:", "evil.example/x"),
+            ("bafyscene/models", "tree.glb"),
+            (absolute, "secret"),
+        ] {
+            ipfs.add_collection_async(
+                scene.to_owned(),
+                ContentMap::new_single(name.to_owned(), "bafyfile".to_owned()),
+                None,
+                None,
+            )
+            .await;
+            assert!(
+                ipfs.scene_file(scene, name).await.is_err(),
+                "{scene} {name}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     // a glTF names its buffers and images by uri: one the item's map lacks must not be fetched as
