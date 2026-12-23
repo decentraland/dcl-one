@@ -50,7 +50,7 @@ import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
 import { BlockedBody, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
-import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../../market/emailTrading";
+import { emailTradingStopped, inAppFailureText, OLDER_LISTINGS_TEXT, useEmailTrading } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { MetaTransactionError, relayRejectsCall } from "../../market/lib/metaTx";
@@ -218,7 +218,8 @@ function SellApprovalNotice({ chainId, contract, asks }: { chainId: ChainId; con
         <>Selling first lets it transfer all your items in this collection until you revoke that permission in the Shop settings.</>
       ) : (
         <>If you haven&apos;t approved it, selling first lets it transfer all your items in this collection until you revoke that permission in the Shop settings.</>
-      )}
+      )}{" "}
+      {OLDER_LISTINGS_TEXT}
     </DialogHint>
   );
 }

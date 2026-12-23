@@ -19,7 +19,7 @@ import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import type { SigningIntent } from "@shop/market/lib/signingIntent";
 import { ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import type { Bid } from "@shop/market/lib/api";
-import { ensureManaAllowance } from "../lib/mana";
+import { ensureManaAllowance, readManaAllowance, readManaBalance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, onChainTrade, postTrade, relayAcceptTrade, signedBySigner, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
 import { readContract } from "../lib/rpc";
 import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
@@ -371,6 +371,20 @@ export class OfferUnsupportedError extends Error {
   }
 }
 
+/** The bidder can't pay the offer now: it holds less MANA than it offered, or lets the marketplace take less. */
+export class BidderShortError extends Error {
+  override name = "BidderShortError";
+  constructor() {
+    super("The buyer can't pay this offer right now.");
+  }
+}
+
+/** Throws `BidderShortError` when the bidder couldn't pay `reviewed` now; a read that fails throws as itself. */
+async function checkBidderPays({ bidder, venue, priceWei }: ReviewedOffer, chainId: ChainId): Promise<void> {
+  const [held, allowed] = await Promise.all([readManaBalance(chainId, bidder), readManaAllowance(chainId, bidder, venue)]);
+  if (held < priceWei || allowed < priceWei) throw new BidderShortError();
+}
+
 /** Whether an email account may take an offer of this kind at all, by its row: a signed one on Polygon's current marketplace. */
 export function relayedAccept(bid: Bid): boolean {
   return isBidTrade(bid) && isPolygon(bid.chainId) && sameAddress(bid.tradeContractAddress, latestOffChainMarketplace(bid.chainId).address);
@@ -419,7 +433,8 @@ export const sameSignedOffer = (a: PreparedOffer, b: PreparedOffer): boolean => 
 /**
  * ACCEPT_BID for an email account: the marketplace's permission over the collection when it is missing, then the acceptance
  * of `prepared`, both signed by its in-app wallet and sent by the relay, never by the wallet. The offer and the token are
- * read again before each, only to confirm that they are still the ones reviewed. Failures read as `guardStep` says.
+ * read again before each, only to confirm that they are still the ones reviewed, and so is what the bidder can pay: the
+ * permission outlives an offer that can't settle. Failures read as `guardStep` says.
  */
 export async function acceptPreparedOffer(opts: {
   provider: Eip1193Provider;
@@ -449,6 +464,7 @@ export async function acceptPreparedOffer(opts: {
   const recheck = async () => {
     await opts.checkToken();
     if (!sameSignedOffer(await prepareOfferAccept(bid, account), prepared)) throw new OfferChangedError();
+    await checkBidderPays(reviewed, chainId);
   };
   let asked = false;
   const pendingIsThePermission = (e: unknown): never => {

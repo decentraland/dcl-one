@@ -30,11 +30,11 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Er
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { useSellerListings } from "../../seller/components/ActiveListings";
 import { forResale, resaleEnded, resaleHolds, reviewResale } from "../../seller/lib/resaleAuthority";
-import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../emailTrading";
+import { emailTradingStopped, inAppFailureText, OLDER_LISTINGS_TEXT, useEmailTrading } from "../emailTrading";
 import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
-import { acceptablePrice, acceptBid, acceptPreparedOffer, isBidExpired, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, OfferUnsupportedError, type AcceptStep } from "../purchase/bids";
+import { BidderShortError, acceptablePrice, acceptBid, acceptPreparedOffer, isBidExpired, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, OfferUnsupportedError, type AcceptStep } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { liveTradeId } from "../lib/dead-listings";
 import { liveOrders } from "../purchase/ownListing";
@@ -91,6 +91,7 @@ function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord
   const unsent = permissionGiven ? "You still have your item." : "Nothing was sent.";
   const gone = (title: string, message: string): Phase => ({ kind: "gone", title, message: `${message}${stays}` });
   if (error instanceof OfferClosedError) return gone("Offer no longer available", permissionGiven ? "The offer ended before it could be accepted." : "It expired or was withdrawn before you confirmed. Nothing was sent.");
+  if (error instanceof BidderShortError) return gone("Offer can't be accepted", `The buyer can't pay this offer right now${permissionGiven ? ", so it wasn't accepted." : ". Nothing was sent."}`);
   if (error instanceof OfferConditionsError) return gone("Offer can't be accepted", `It has conditions the Shop can't meet. ${unsent}`);
   if (error instanceof OfferUnsupportedError) return gone("Offer can't be accepted", error.message);
   if (error instanceof OfferChangedError || error instanceof OfferMismatchError) return gone("This offer changed", "It isn't the offer you reviewed anymore, so it wasn't accepted.");
@@ -177,7 +178,8 @@ function ApprovalNotice({ bid, contract, version, asks, managed }: { bid: Bid; c
           <>Accepting it first lets it transfer all your items in this collection until you revoke that permission in the Shop settings.</>
         ) : (
           <>If you haven&apos;t approved it, accepting first lets it transfer all your items in this collection until you revoke that permission in the Shop settings.</>
-        )}
+        )}{" "}
+        {OLDER_LISTINGS_TEXT}
       </DialogHint>
     );
   return (
