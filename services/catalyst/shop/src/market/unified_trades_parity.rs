@@ -169,7 +169,7 @@ mod previous {
             listable = listable("t", now_p),
             backed = nft_trade_backed_sql(now_p, &token_num, eth, matic, true),
             counted = crate::market::trades::counted_sql("t.", since_p),
-            item_checks = item_order_checks_sql("sent.contract_address", &item_num, false),
+            item_checks = item_order_checks_sql("sent.contract_address", &item_num, None),
             reads = reads.map(|p| format!(" AND {p}")).unwrap_or_default(),
         )
     }
@@ -213,7 +213,7 @@ mod previous {
             listable = listable("t", now_p),
             backed = nft_leg_backed_sql(now_p, eth, matic, true),
             counted = crate::market::trades::counted_sql("t.", since_p),
-            item_checks = item_order_checks_sql("t.contract_address_sent", "t.item_num", false),
+            item_checks = item_order_checks_sql("t.contract_address_sent", "t.item_num", None),
             reads = reads.map(|p| format!(" AND {p}")).unwrap_or_default(),
         )
     }
