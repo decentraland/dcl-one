@@ -1133,6 +1133,16 @@ pub(super) async fn used_credit_index(
     pledge: &str,
     used: u128,
 ) -> super::usage::UsageIndex {
+    sized_used_credit_index(Credits::new(pool.clone()), wallet, pledge, used).await
+}
+
+/// [`used_credit_index`] settling through `credits`.
+async fn sized_used_credit_index(
+    credits: Credits,
+    wallet: &str,
+    pledge: &str,
+    used: u128,
+) -> super::usage::UsageIndex {
     let chain_id: i64 = 137;
     let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
     let chain: SharedChain = Arc::new(std::sync::Mutex::new(ChainStub {
@@ -1160,7 +1170,7 @@ pub(super) async fn used_credit_index(
         .with_state(chain);
     tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
     super::usage::UsageIndex::new(
-        Credits::new(pool.clone()).with_usage_index(chain_id),
+        credits.with_usage_index(chain_id),
         Outbound::for_tests(),
         usage_settings(&rpc, chain_id, &contract, 50),
     )
@@ -1211,6 +1221,75 @@ async fn a_used_credit_above_half_the_balance_debits_once_in_one_pass() {
     );
     assert_eq!(credit_used_spends(&pool, &pledge).await, 1);
     db.drop().await;
+}
+
+/// A 6.00 USD pledge at 0.30 USD/MANA signed with the 2% buffer and 150%
+/// headroom: 20 MANA of need, 20.4 with the buffer, 30.6 signed.
+async fn pledge_with_headroom(pool: &PgPool, addr: &str) -> String {
+    let pledge = salt();
+    let later = super::store::now() + chrono::Duration::minutes(10);
+    authorization(pool, &pledge, addr, 600, "authorized", later).await;
+    sqlx::query(
+        "UPDATE credits.authorizations SET amount_wei = 30600000000000000000, \
+         oracle_rate = 300000000000000000, oracle_decimals = 18 WHERE id = $1",
+    )
+    .bind(&pledge)
+    .execute(pool)
+    .await
+    .unwrap();
+    pledge
+}
+
+/// Headroom costs the same in whichever log it is spent: a first use that
+/// consumes 30 MANA of a credit signed for a 20 MANA purchase debits the
+/// purchase's 60 credits and the 9.6 MANA above its buffered share (2.88 USD:
+/// 29 credits), in the purchase's one ledger row. A first use inside the
+/// buffered share debits the charge alone, and so does every first use while
+/// credits are signed without headroom.
+#[tokio::test]
+async fn a_first_use_into_the_headroom_debits_it_with_the_purchase() {
+    let mana = 10u128.pow(18);
+    // The sizing credits are signed with, the MANA the first use consumed,
+    // and what it debits of the wallet's 100 credits.
+    let cases = [
+        (Some((200, 150)), 30 * mana, "89"),
+        (Some((200, 150)), 204 * mana / 10, "60"),
+        (None, 30 * mana, "60"),
+    ];
+    for (sizing, used, debit) in cases {
+        let Some(db) = OwnDatabase::create("usage_first_use_headroom").await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let wallet = scratch_wallet();
+        seed_wallet(&pool, &wallet.address, "0", "100").await;
+        let pledge = pledge_with_headroom(&pool, &wallet.address).await;
+        let credits = match sizing {
+            Some((buffer_bps, headroom_pct)) => {
+                Credits::new(pool.clone()).with_credit_sizing(buffer_bps, headroom_pct)
+            }
+            None => Credits::new(pool.clone()),
+        };
+        let index = sized_used_credit_index(credits, &wallet.address, &pledge, used).await;
+        let out = index.run_pass(None, true).await.unwrap();
+        assert!(out.consumed == 1 && out.failed == 0, "{out:?}");
+        let (kind, debited): (String, String) = sqlx::query_as(
+            "SELECT kind, debited_credits::text FROM credits.usage_settlements WHERE authorization_id = $1",
+        )
+        .bind(&pledge)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (kind.as_str(), debited.as_str()),
+            ("purchase", debit),
+            "{sizing:?} with {used} wei used"
+        );
+        assert_eq!(credit_used_spends(&pool, &pledge).await, 1);
+        let left = (100 - debit.parse::<i64>().unwrap()).to_string();
+        assert!(balance_is(&pool, &wallet.address, &left).await);
+        db.drop().await;
+    }
 }
 
 /// A job context under a lease another process has since claimed: what a

@@ -19,7 +19,10 @@
 //!   transaction of the debit). The first log of a salt settles the group's
 //!   purchase (its charged cents, the ledger key `credit-used:<salt>`), any
 //!   later log a remainder the buyer spent directly, at the credit's oracle
-//!   rate rounded up to whole credits. The authorization becomes `consumed`
+//!   rate rounded up to whole credits. A first log that consumed more than
+//!   the purchase's share of a credit signed with headroom adds that part to
+//!   the purchase's debit, priced as a remainder is
+//!   ([`first_use_excess_credits`]). The authorization becomes `consumed`
 //!   whatever it was (`retired`, `released`, `expired`: a cancel or an expiry
 //!   is not proof a signed credit went unused), and its hash is queued for
 //!   revocation. A debit the balance cannot cover rolls back and is retried
@@ -700,6 +703,45 @@ pub fn remainder_credits(
     })
 }
 
+/// Whole credits a credit's first use costs on top of its purchase's charge:
+/// the part of `value_wei` above the purchase's share of the signed
+/// `amount_wei`, priced as [`remainder_credits`] prices a later use, so
+/// headroom costs the same in whichever log it is spent. The share is the
+/// signed value without `headroom_pct`, and never less than the charge's MANA
+/// at the oracle rate with `buffer_bps`: the oracle margin stays inside the
+/// charge, and a credit signed without headroom (a Credits part, one signed
+/// under another setting) adds nothing. `None` when credits carry no headroom
+/// or the row has no rate to price with.
+pub fn first_use_excess_credits(
+    value_wei: &str,
+    amount_wei: &str,
+    usd_cents: i64,
+    oracle_rate: Option<&str>,
+    oracle_decimals: Option<i16>,
+    buffer_bps: u32,
+    headroom_pct: u32,
+) -> Option<i64> {
+    if headroom_pct <= 100 {
+        return None;
+    }
+    let value = U256::from_str_radix(value_wei, 10).ok()?;
+    let signed = U256::from_str_radix(amount_wei, 10).ok()?;
+    let without_headroom = signed
+        .checked_mul(U256::from(100u64))?
+        .div_ceil(U256::from(headroom_pct));
+    let charged = ManaWei::from_usd_cents(
+        UsdCents::new(usd_cents),
+        U256::from_str_radix(oracle_rate?, 10).ok()?,
+        u8::try_from(oracle_decimals?).ok()?,
+        buffer_bps,
+    )?;
+    let excess = value.saturating_sub(without_headroom.max(charged.get()));
+    if excess.is_zero() {
+        return Some(0);
+    }
+    remainder_credits(&excess.to_string(), oracle_rate, oracle_decimals)
+}
+
 /// The kind of a log left for later: an earlier use of its credit is not
 /// settled yet, and the purchase must be the credit's first use.
 pub const DEFERRED: &str = "deferred";
@@ -863,7 +905,7 @@ impl Credits {
             .execute(&mut *tx)
             .await?;
         let row = sqlx::query(
-            "SELECT address, usd_cents, oracle_rate::text AS oracle_rate, oracle_decimals, credit_hash, status, trade_id \
+            "SELECT address, usd_cents, amount_wei::text AS amount_wei, oracle_rate::text AS oracle_rate, oracle_decimals, credit_hash, status, trade_id \
              FROM credits.authorizations WHERE id = $1 FOR UPDATE",
         )
         .bind(&c.salt)
@@ -871,6 +913,7 @@ impl Credits {
         .await?;
         let address: String = row.get("address");
         let usd_cents: i64 = row.get("usd_cents");
+        let amount_wei: String = row.get("amount_wei");
         let oracle_rate: Option<String> = row.get("oracle_rate");
         let oracle_decimals: Option<i16> = row.get("oracle_decimals");
         let credit_hash: Option<String> = row.get("credit_hash");
@@ -962,7 +1005,23 @@ impl Credits {
             tracing::warn!(credit = %c.salt, %address, sender = %c.sender, "credits-settlement: a credit this node signed for one wallet was used by another; debiting the signer's wallet");
         }
         let (paid_as, credits) = if settled == 0 {
-            ("purchase", UsdCents::new(usd_cents).credits_ceil())
+            // Headroom spent in the purchase's own log is paid with it.
+            let excess = first_use_excess_credits(
+                &c.value_wei,
+                &amount_wei,
+                usd_cents,
+                oracle_rate.as_deref(),
+                oracle_decimals,
+                self.credit_buffer_bps,
+                self.credit_cap_headroom_pct,
+            )
+            .unwrap_or(0);
+            (
+                "purchase",
+                UsdCents::new(usd_cents)
+                    .credits_ceil()
+                    .saturating_add(excess),
+            )
         } else {
             match remainder_credits(&c.value_wei, oracle_rate.as_deref(), oracle_decimals) {
                 Some(credits) => ("remainder", credits),
@@ -2003,6 +2062,38 @@ mod tests {
         );
         assert_eq!(remainder_credits("3000000000000000000", None, None), None);
         assert_eq!(remainder_credits("x", Some("1"), Some(18)), None);
+    }
+
+    #[test]
+    fn a_first_use_pays_for_the_headroom_it_consumed() {
+        // 6.00 USD at 0.30 USD/MANA: 20 MANA, 20.4 with the 2% buffer, 30.6 signed at 150%.
+        let (rate, signed) = (Some("300000000000000000"), "30600000000000000000");
+        let excess = |value: &str, amount: &str, headroom| {
+            first_use_excess_credits(value, amount, 600, rate, Some(18), 200, headroom)
+        };
+        assert_eq!(
+            excess("30000000000000000000", signed, 150),
+            Some(29),
+            "9.6 MANA over the buffered share is 2.88 USD: 29 credits"
+        );
+        assert_eq!(excess("20400000000000000000", signed, 150), Some(0));
+        assert_eq!(excess("20400000000000000001", signed, 150), Some(1));
+        assert_eq!(
+            excess("20400000000000000000", "20400000000000000000", 150),
+            Some(0),
+            "a credit signed without headroom is never above its charge's share"
+        );
+        assert_eq!(
+            excess("10000000000000000000", "10000000000000000000", 150),
+            Some(0),
+            "nor is one signed for less than its charge"
+        );
+        assert_eq!(excess("30000000000000000000", signed, 100), None);
+        assert_eq!(
+            first_use_excess_credits("30000000000000000000", signed, 600, None, None, 200, 150),
+            None,
+            "no rate, nothing to price with"
+        );
     }
 
     #[test]

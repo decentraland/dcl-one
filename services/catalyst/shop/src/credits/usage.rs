@@ -26,7 +26,8 @@
 //!   CreditUsed log in `(folded_block, target]` whose salt is a credit this
 //!   node signed becomes one ledger effect, keyed by the log
 //!   (`credits.usage_settlements`): the first log of a salt debits the
-//!   group's charged cents and moves the authorization to `consumed`
+//!   group's charged cents (and any headroom it consumed, priced as a
+//!   remainder) and moves the authorization to `consumed`
 //!   whatever it was (`retired`, `released` or `expired` too: a cancel or an
 //!   expiry is not proof a signed credit went unused), a later log debits
 //!   the remainder it spent at the credit's oracle rate. A replay finds the
