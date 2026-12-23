@@ -19,6 +19,7 @@ import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import type { SigningIntent } from "@shop/market/lib/signingIntent";
 import { ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import type { Bid } from "@shop/market/lib/api";
+import type { EthereumAction } from "@shop/market/lib/ethereumActions";
 import { ensureManaAllowance, readManaAllowance, readManaBalance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, onChainTrade, postTrade, relayAcceptTrade, signedBySigner, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
 import { readContract } from "../lib/rpc";
@@ -254,6 +255,32 @@ async function checkLegacyBid(bid: Bid, contract: string): Promise<void> {
   if (!sameAddress(bidder, bid.bidder) || price !== acceptablePrice(bid)) throw new OfferMismatchError();
   if (expiresAt <= BigInt(wholeSeconds(Date.now()))) throw new OfferClosedError();
   if (!Number.isSafeInteger(bid.expiresAt) || expiresAt !== BigInt(wholeSeconds(bid.expiresAt))) throw new OfferMismatchError();
+}
+
+/**
+ * What an email account sends on Ethereum to accept `bid` for its `token`: the acceptance of exactly the offer its row shows,
+ * with the permission its marketplace needs over the collection. Nothing is asked for an offer that isn't the row's, that its
+ * bidder didn't sign, or that the marketplace would refuse; a legacy one is taken by another contract.
+ */
+export async function prepareAcceptance(bid: Bid, token: { contractAddress: string; tokenId: string; chainId: number }, account: string): Promise<{ accept: Extract<EthereumAction, { name: "acceptOffer" }>; allow: Extract<EthereumAction, { name: "allowSales" }> }> {
+  const price = acceptablePrice(bid);
+  if (price === null || !isBidTrade(bid) || !sameAddress(bid.contractAddress, token.contractAddress) || bid.tokenId !== token.tokenId || bid.chainId !== token.chainId) throw new OfferMismatchError();
+  const trade = frozenCopy(
+    await fetchTrade(bid.tradeId!).catch((e: unknown) => {
+      throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
+    }),
+  );
+  const market = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
+  if (!market || !sameAddress(market.address, bid.tradeContractAddress) || !isBidsTrade(trade, bid) || !Number.isSafeInteger(trade.checks.expiration)) throw new OfferMismatchError();
+  if (wholeSeconds(trade.checks.expiration) <= wholeSeconds(Date.now())) throw new OfferClosedError();
+  if (hasOwnConditions(trade)) throw new OfferConditionsError();
+  if (startsSoon(trade)) throw new OfferNotYetEffectiveError();
+  if (!(await signedBySigner(trade))) throw new OfferMismatchError();
+  const [marketplace, owner, contract] = [market.address.toLowerCase(), account.toLowerCase(), token.contractAddress.toLowerCase()];
+  return {
+    accept: { name: "acceptOffer", args: { marketplace, token: { contract, tokenId: BigInt(token.tokenId) }, price, trade: onChainTrade(trade, owner) as unknown as OnChainTrade } },
+    allow: { name: "allowSales", args: { owner, collection: contract, marketplace } },
+  };
 }
 
 /** `approve`: the marketplace may take the collection's tokens. `accept`: the token goes to the bidder. */

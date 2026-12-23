@@ -5,7 +5,7 @@
 // to accept. An email account's in-app wallet asks nobody (`useEmailTrading`): the signed offer is read and matched before the
 // press, that one is what it confirms, and both steps go through the relay. An acceptance that went out, or may have, is never sent again from this page, for any offer on that token.
 
-import { Alert, cardRarity, InputWebCreatorTools, ShopCollectionBadge, ShopContractLink, ShopManaMark } from "@dcl/one-ui";
+import { Alert, InputWebCreatorTools, ShopContractLink, ShopManaMark } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -15,9 +15,7 @@ import { useNavigate } from "react-router";
 
 import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
-import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
-import { SHOP_BASE } from "@shop/route-aliases";
 import { useCollectionName } from "../../discovery/components/filterNames";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchToken, type Bid } from "@shop/market/lib/api";
@@ -27,22 +25,19 @@ import { liveWhile, ReviewEndedError } from "@shop/model/review";
 import { sameAddress } from "@shop/model/address";
 import { formatMana, parseRetypedMana, retypedManaProblem } from "@shop/model/money";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
-import { patchManageCaches } from "../../seller/lib/manage-cache";
-import { useSellerListings } from "../../seller/components/ActiveListings";
 import { forResale, resaleEnded, resaleHolds, reviewResale } from "../../seller/lib/resaleAuthority";
 import { emailTradingStopped, inAppFailureText, OLDER_LISTINGS_TEXT, useEmailTrading } from "../emailTrading";
 import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
-import { BidderShortError, acceptablePrice, acceptBid, acceptPreparedOffer, isBidExpired, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, OfferUnsupportedError, type AcceptStep } from "../purchase/bids";
+import { BidderShortError, acceptablePrice, acceptBid, acceptPreparedOffer, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, OfferUnsupportedError, type AcceptStep } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
-import { liveTradeId } from "../lib/dead-listings";
-import { liveOrders } from "../purchase/ownListing";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
 import { listingLabel } from "./AssetTile";
-import { ManaAmount, manaNetworkOf, useRelaysOnly, useShopProvider } from "./kit";
+import { manaNetworkOf, useRelaysOnly, useShopProvider } from "./kit";
+import { forgetSold, OfferReview } from "./offerReview";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
-import { AddressLines, BlockedBody, NewTabLink, DialogHint, DialogLead, SummaryRows, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
+import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
 import { usePreparedOffer } from "./usePreparedOffer";
 
 type Phase =
@@ -195,25 +190,6 @@ function ApprovalNotice({ bid, contract, version, asks, managed }: { bid: Bid; c
 }
 
 /**
- * An email account's own listing of the token, which accepting the offer doesn't remove: said whenever there is one, or it
- * can't be told that there is none.
- */
-function OwnListingNotice({ token }: { token: TokenRecord }) {
-  const qc = useQueryClient();
-  const listings = useSellerListings(token);
-  // One this page saw cancelled is down, whatever the index still says of it; one past its date sells nothing.
-  const live = liveOrders(listings.data ?? [], (tradeId) => !liveTradeId(qc, tradeId)).filter((order) => order.expiresAt === null || !isBidExpired({ expiresAt: order.expiresAt }));
-  if (listings.isSuccess && live.length === 0) return null;
-  return (
-    <DialogHint testId="shop-accept-listed">
-      {listings.isSuccess
-        ? "This item is also for sale. Accepting the offer doesn't remove that listing: if you get this item back before it expires, it can be bought at that price."
-        : "If this item is also for sale, accepting the offer doesn't remove that listing."}
-    </DialogHint>
-  );
-}
-
-/**
  * Why this account can't accept it now; null when it can. `moved`: another account signed in since the dialog opened.
  * `managed`: an email account's in-app wallet signs, where the web Shop lets it accept offers on this token. `stopped`: an
  * email account that the web Shop doesn't let accept them now (`emailTradingStopped`).
@@ -352,16 +328,8 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
       // Confirmed: held for the page's life before anything else, which can't undo that.
       hold.sent();
       setPhase({ kind: "done", txHash });
-      try {
-        // The account that sold it, which the wallet may have left during a long wait for the network.
-        patchManageCaches(qc, { address: openedAs, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
-      } catch {
-        // The sale is confirmed: a list of this page that can't be updated says nothing about it, and the reads below still go.
-      }
-      void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
-      void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
-      // The offer's MANA reaches the seller's wallet: the header's balances read it again.
-      void qc.invalidateQueries({ queryKey: [MANA_BALANCE_QUERY_KEY] });
+      // The account that sold it, which the wallet may have left during a long wait for the network.
+      forgetSold(qc, openedAs, token);
       // The permission may have been given on the way: the next offer on this collection reads it again.
       void qc.invalidateQueries({ queryKey: approvalKey });
     } catch (error) {
@@ -451,27 +419,7 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
         <DialogBody testId="shop-accept-confirm">
           <DialogLead>Review the offer before accepting. This action can&apos;t be undone.</DialogLead>
           <TokenAsset token={token} price={token.isOnSale ? listingLabel(token) : null} />
-          <SummaryRows
-            testId="shop-accept-summary"
-            rows={[
-              { label: "You send", value: name },
-              { label: "Offer amount", value: <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />, testId: "shop-accept-price" },
-              // Anyone can pick a name, so who gets the token is also said by their whole address, which no name can change.
-              { label: "To", value: <AddressLines address={bid.bidder} testId="shop-accept-bidder" /> },
-              // The collection the token is from, apart from the contract that takes it: two collections can share a name.
-              {
-                label: "Collection",
-                value: <ShopCollectionBadge linkComponent={NewTabLink} href={`${SHOP_BASE}/collection/${bid.contractAddress}`} name={collectionName ?? bid.contractAddress} image={token.image || null} rarity={cardRarity(token.rarity)} />,
-                testId: "shop-accept-collection",
-                centered: true,
-              },
-              ...(contract ? [{ label: "Marketplace", value: <ShopContractLink name={contract.name} href={explorerAddressUrl(bid.chainId, contract.address)} />, testId: "shop-accept-contract" }] : []),
-            ]}
-          />
-          <DialogHint>Fees and royalties, if any, are taken from the offer amount before it reaches your {managed ? "account" : "wallet"}.</DialogHint>
-          {managed ? <OwnListingNotice token={token} /> : null}
-          {token.isOnSale && !managed ? <DialogHint>Your open listing for this item stops working once it is sold.</DialogHint> : null}
-          {token.openRentalId ? <DialogHint>This LAND has an open rental listing, and accepting ends it.</DialogHint> : null}
+          <OfferReview token={token} bid={bid} price={price} collectionName={collectionName} contract={contract} managed={managed} />
           {needed ? (
             <Alert tone="warning" role="alert" data-testid="shop-accept-approval-needed">
               The Marketplace needs your permission first. Review it and accept again.

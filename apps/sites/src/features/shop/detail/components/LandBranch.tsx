@@ -70,6 +70,7 @@ import userIcon from "./landbranch-assets/user.svg";
 import { CancelEthereumOffer } from "../../market/components/CancelEthereumOffer";
 import { useCancelledOffers } from "../../market/store/cancelledOffers";
 import { EnsureQueryClient } from "../../market/components/kit";
+import { useTradesOnEthereum } from "../../market/emailTrading";
 import { useEthereumPay, useSendsOnEthereum } from "../lib/useEthereumPay";
 import { useReadOnClose } from "../lib/useReadOnClose";
 import backIcon from "./landbranch-assets/onBack.png";
@@ -1207,6 +1208,8 @@ function BidList({
   const actions = useLandActions();
   // An email account cancels its own from its address, in a dialog that says what it costs.
   const pays = useSendsOnEthereum({ chainId, contractAddress });
+  // And it accepts the ones it gets, once it may sell.
+  const trades = useTradesOnEthereum({ chainId, contractAddress });
   const [cancelling, setCancelling] = useState<Bid | null>(null);
   const cancelled = useCancelledOffers();
   const rows: Bid[] = bids.data?.results ?? [];
@@ -1226,7 +1229,7 @@ function BidList({
           const canUpdate = actions && isBidder && !bid.tradeId && !locked;
           const cancels = !actions && pays && isBidder && !!bid.tradeId;
           const gone = cancels && cancelled.has(bid.tradeId!);
-          const answer = !actions ? null : isSeller && !locked ? "Accept" : isBidder ? "Cancel" : null;
+          const answer = !actions ? (trades && isSeller && !!bid.tradeId && !locked ? "Accept" : null) : isSeller && !locked ? "Accept" : isBidder ? "Cancel" : null;
           return (
             <div key={bid.id} className="shop-landtoken__bid-row">
               <div className="shop-landtoken__stat">

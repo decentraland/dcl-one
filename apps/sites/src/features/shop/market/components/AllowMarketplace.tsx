@@ -1,0 +1,64 @@
+// The permission an email account gives a marketplace on Ethereum before it sells there, from its own address
+// (market/ethereum/actions.ts `allowSales`): a send of its own, with its fee, confirmed apart from the sale. It covers every
+// token the account has in the collection, and says so.
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { useEffect, type ReactNode } from "react";
+
+import type { SalesPermission } from "@shop/market/lib/ethereumActions";
+import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
+import { OLDER_LISTINGS_TEXT } from "../emailTrading";
+import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
+import { DialogHint, TokenAsset, tokenKind, tokenName } from "./tokenDialog";
+import type { TokenRecord } from "./TokenAction";
+import { useEthereumAction } from "./useEthereumAction";
+
+const COVERS: Record<string, string> = { parcel: "every parcel you have", estate: "every Estate you have" };
+
+export function AllowMarketplace({ token, reviewed, title, onAllowed, onClose, env }: {
+  token: TokenRecord;
+  /** The same object while it is the same permission. */
+  reviewed: { purchase: { kind: "action"; chainId: number; action: { name: "allowSales"; args: SalesPermission }; item: { name: string; kind: string } } };
+  /** What it is the first step of. */
+  title: string;
+  onAllowed: () => void;
+  onClose: () => void;
+  env?: EthereumPurchaseEnv;
+}): ReactNode {
+  const { account } = useShopWallet();
+  const { view, done, close, screen, fee, ready } = useEthereumAction({ reviewed, account, purpose: "allow", done: "allowed", feeTestId: "shop-allow-fee", onClose, env });
+  useEffect(() => {
+    if (done) onAllowed();
+    // Once, as it ends.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [done]);
+  if (screen) return screen;
+  const shell = { title, subject: tokenName(token), testId: "shop-allow", onClose: close, phase: "review", status: "" };
+  if (done)
+    return (
+      <DialogShell {...shell} busy={false}>
+        <ProcessingBody text="The Marketplace is allowed. Getting the next step ready…" />
+      </DialogShell>
+    );
+  return (
+    <DialogShell {...shell} busy={view.busy}>
+      <DialogBody testId="shop-allow-confirm">
+        <TokenAsset token={token} />
+        <DialogNote>Step 1 of 2: allow the Decentraland Marketplace to move your {tokenKind(token)} when it sells.</DialogNote>
+        <DialogHint testId="shop-allow-covers">
+          This permission covers {COVERS[token.category] ?? "every item you have in this collection"}, now and later. It doesn&apos;t sell anything by itself, and you can&apos;t turn it off from the Shop yet.
+        </DialogHint>
+        <DialogHint testId="shop-allow-older">{OLDER_LISTINGS_TEXT}</DialogHint>
+        {fee}
+        <DialogCtas stack>
+          <DialogButton variant="secondary" onClick={close} disabled={view.busy}>
+            Cancel
+          </DialogButton>
+          <DialogButton variant="primary" onClick={() => void view.confirm()} disabled={!ready}>
+            Allow
+          </DialogButton>
+        </DialogCtas>
+        {view.review ? <DialogHint>No wallet pop-up: confirming here sends it from your email account.</DialogHint> : null}
+      </DialogBody>
+    </DialogShell>
+  );
+}
