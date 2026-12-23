@@ -56,11 +56,11 @@ For each layer that can repeat the work, write this trace, once with ordinary va
 | first | | | |
 | repeat | | | |
 
-Keep the traces in `.agent-work/`. The description gets one line per layer, or one for layers with the same proof and boundary. A layer without a test is an open item:
+Keep the traces in `.agent-work/`. The description gets one line per layer, or one for layers with the same proof and boundary. A layer without a test is an open item, unless an automated test cannot reach it: then the line names, in place of the test, what stops one, what you checked by hand and the result you saw.
 
-`<layer> repeats: recomputes <values>; leaves <records> after a repeat across <boundary>; <test name>`
+`<layer> repeats: recomputes <values>; leaves <records> after a repeat across <boundary>; <test name | no automated test because <reason>, checked by hand: <steps and result>>`
 
-Fix a combination that breaks the guarantee. If you cannot fix it here, it stays an open item, however unlikely or harmless it looks, until it is fixed or the person who owns the contract accepts a change to it. Rewording is the answer only when this change's own text claimed more than was ever agreed; correct it everywhere it is written and tell the reviewer. Never reword a wire, authorization or crash/resume contract to fit the code.
+Fix a combination that breaks the guarantee. If you cannot fix it here, it stays an open item, however unlikely or harmless it looks, until it is fixed or the person who owns the contract accepts a change to it. A gap that was there before and that this change neither worsens, relies on nor claims to fix closes with a linked follow-up issue instead, written within the same public limits; show in `.agent-work/` that the base has it too. Rewording is the answer only when this change's own text claimed more than was ever agreed; correct it everywhere it is written and tell the reviewer. Never reword a wire, authorization or crash/resume contract to fit the code.
 
 ## 4. Test where it fails
 
