@@ -274,19 +274,54 @@ pub struct ExploreConfig {
     #[arg(long, env = "OPENSEA_IPFS_GATEWAYS", default_value = "")]
     pub opensea_ipfs_gateways: String,
 
-    /// The realm document's `comms.adapter` (the deploy tree sets
-    /// `fixed-adapter:archipelago:<ws>://<domain>/ws` while Pulse and NATS run).
-    #[arg(long, env = "COMMS_ADAPTER", default_value = "offline:offline")]
-    pub comms_adapter: String,
+    /// The realm document's `comms.adapter`. Supply a connection address here
+    /// or in `COMMS_FIXED_ADAPTER` to enable multiplayer. A public URL alone
+    /// leaves the adapter offline. With this setting alone, entry depends
+    /// on content health and discovery reports zero users. Set `offline:offline`
+    /// to disable Genesis multiplayer even when a fixed address is configured.
+    /// Worlds keep their own Comms settings.
+    #[arg(long, env = "COMMS_ADAPTER")]
+    comms_adapter: Option<String>,
 
-    /// The realm document's optional `fixedAdapter`. Also enables the content
-    /// server's `/about` comms block. Blank values count as unset.
+    /// The realm document's optional `fixedAdapter`. A nonblank value enables
+    /// the content server's `/about` comms block and attaches the local Comms
+    /// probe for realm health and user counts unless Genesis is offline.
+    /// A probeable fixed address also supplies the SFU health check for Worlds.
     #[arg(long, env = "COMMS_FIXED_ADAPTER")]
-    pub comms_fixed_adapter: Option<String>,
+    comms_fixed_adapter: Option<String>,
 
     /// The realm document's `bff.publicUrl`.
     #[arg(long, env = "BFF_URL", default_value = "/bff")]
     pub bff_url: String,
+}
+
+impl ExploreConfig {
+    /// Worlds can still need the SFU health check while Genesis is offline.
+    /// Use `realm_adapters` for the addresses clients can discover.
+    pub fn configured_fixed_adapter(&self) -> Option<&str> {
+        self.comms_fixed_adapter
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Primary and fixed addresses shared by realm discovery and content `/about`.
+    /// An explicit offline choice hides the fixed address from both readers.
+    pub fn realm_adapters(&self) -> (Option<&str>, Option<&str>) {
+        let primary = self
+            .comms_adapter
+            .as_deref()
+            .map(|s| s.trim().trim_end_matches('/'))
+            .filter(|s| !s.is_empty());
+        let fixed = self.configured_fixed_adapter();
+        if let Some(adapter) = primary.or(fixed) {
+            let adapter = adapter.strip_prefix("v3:").unwrap_or(adapter);
+            if matches!(adapter, "offline:offline" | "fixed-adapter:offline:offline") {
+                return (primary, None);
+            }
+        }
+        (primary, fixed)
+    }
 }
 
 /// The imposter store and its bakes.
@@ -542,6 +577,35 @@ fn absolute_dir(value: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_offline_hides_the_fixed_address_for_both_about_documents() {
+        let fixed = "signed-login:https://node.example/login";
+        let primary = "archipelago:archipelago:wss://external.example/ws";
+        for (configured, expected) in [
+            (None, (None, Some(fixed))),
+            (Some(" "), (None, Some(fixed))),
+            (Some(" offline:offline "), (Some("offline:offline"), None)),
+            (Some(primary), (Some(primary), Some(fixed))),
+        ] {
+            let mut vars = vec![
+                ("DATABASE_URL", "postgres://x/y"),
+                ("COMMS_FIXED_ADAPTER", fixed),
+            ];
+            if let Some(value) = configured {
+                vars.push(("COMMS_ADAPTER", value));
+            }
+            let config = crate::config::Config::parse_env_for_tests(vars).unwrap();
+            assert_eq!(config.explore.realm_adapters(), expected);
+            assert_eq!(config.explore.configured_fixed_adapter(), Some(fixed));
+        }
+        let offline = crate::config::Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres://x/y"),
+            ("COMMS_FIXED_ADAPTER", "offline:offline"),
+        ])
+        .unwrap();
+        assert_eq!(offline.explore.realm_adapters(), (None, None));
+    }
+
     #[test]
     fn publication_directories_are_opt_in_and_absolute() {
         let unset =

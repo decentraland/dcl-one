@@ -245,7 +245,11 @@ impl Projection {
             let response = reqwest::get(format!("{base}/realm-provider-ea/{alias}"))
                 .await
                 .unwrap();
-            assert_eq!(response.status(), 200);
+            assert_eq!(
+                response.status().as_u16(),
+                if healthy { 200 } else { 503 },
+                "{alias}"
+            );
             let doc: Value = response.json().await.unwrap();
             assert_eq!(doc["healthy"], healthy, "{alias}");
             assert_eq!(doc["acceptingUsers"], healthy, "{alias}");

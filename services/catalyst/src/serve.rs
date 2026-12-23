@@ -778,12 +778,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         grid.upgrade().is_some_and(|api| api.map.is_ready())
     }));
 
-    // The /about comms block (the old COMMS_WS_CONNECTOR_URL/COMMS_STATS_URL
-    // probes): archipelago's core status as a module call, advertised when
-    // COMMS_FIXED_ADAPTER is set.
+    // Worlds still use the configured SFU probe when Genesis is offline.
+    let (_, genesis_fixed) = config.explore.realm_adapters();
+    let attach_genesis = genesis_fixed.is_some();
     let about_comms = content::about_comms::Settings::resolve(content::about_comms::RawSettings {
         protocol: &config.about_comms.comms_protocol,
-        fixed_adapter: config.explore.comms_fixed_adapter.as_deref(),
+        fixed_adapter: config.explore.configured_fixed_adapter(),
         version: config.about_comms.comms_version.as_deref(),
         commit_hash: config.about_comms.comms_commit_hash.as_deref(),
         max_users: config.about_comms.max_users,
@@ -1453,14 +1453,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     samples.comms.get_or_init(|| {
         comms::metrics::ServeSample::new(Arc::downgrade(&comms_stage.archipelago), pool.clone())
     });
-    match about_comms {
+    if let Some(about) = &about_comms {
+        about.spawn_jobs(&jobs, http_client.raw().clone());
+    }
+    match about_comms.filter(|_| attach_genesis) {
         Some(about) => {
             about.attach_core(comms_stage.archipelago.statistics.clone());
-            about.spawn_jobs(&jobs, http_client.raw().clone());
             tracing::info!(adapter = %about.settings.fixed_adapter, sfu_probe = %about.sfu.target(), "/about advertises comms");
             content.attach_about_comms(about);
         }
-        None => tracing::info!("COMMS_FIXED_ADAPTER unset: /about carries no comms block"),
+        None => tracing::info!("no active fixed adapter: /about carries no comms block"),
     }
 
     let outfits = shop::outfits::State::new(

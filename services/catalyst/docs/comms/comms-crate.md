@@ -547,8 +547,37 @@ and `/lambdas/explore/realms` (`usersCount`, `userParcels`). `usersCount` is the
 the Genesis realm's parcel counts. While the view is `Unavailable` the count is unknown and
 these shapes keep their integers: `usersCount` is 0 and `userParcels` is empty. `comms.healthy`
 stays true until the view's last update is older than 90 seconds (false before any update
-and after that age), `acceptingUsers` follows it, and the `MAX_USERS` gate does not
+and after that age), and the `MAX_USERS` gate does not
 refuse on an unknown count. `/realms` lists no realm while `comms.healthy` is false.
+
+The [realm provider](../../../../docs/adr/2026-12-23-realm-discovery.md)
+describes the serving deployment. Its `/main/about`, `/main` and `/about` handlers
+return the same document. Both `healthy` and `acceptingUsers` require content in
+the `Syncing` state and a healthy Comms probe when attached. A healthy document
+returns HTTP 200. An unhealthy one returns HTTP 503 with the diagnostic fields intact.
+The accepting-users switch on the root content document is independent of
+these provider checks.
+
+Set `COMMS_ADAPTER` or `COMMS_FIXED_ADAPTER` to advertise a connection address.
+The local probe supplies health and population counts to both documents only
+when the fixed setting is active. Without that probe the provider checks
+content health and reports zero users regardless of Pulse activity.
+
+| `COMMS_ADAPTER` | `COMMS_FIXED_ADAPTER` | Realm provider | Root content `/about` |
+|---|---|---|---|
+| Unset or blank | Unset or blank | Offline | No Comms block |
+| Unset or blank | `offline:offline` | Offline, omit `fixedAdapter` | No Comms block or local probe |
+| Unset or blank | Connection address | Derive the adapter from the fixed address and include `fixedAdapter` | Comms block and local probe |
+| Connection address | Unset or blank | Advertise the primary address alone | No Comms block |
+| Connection address | `offline:offline` | Advertise the primary address and the offline fixed field | Offline adapter with a local probe |
+| `offline:offline` | Connection address | Offline, omit `fixedAdapter` | No Comms block or local probe |
+
+To restore a fixed connection after disabling multiplayer, remove the explicit
+offline setting. Keep any explicitly configured online addresses consistent.
+Avoid pairing an online primary with an offline fixed setting. Clients that
+read different fields can disagree about whether multiplayer is enabled.
+This switch controls Genesis discovery. Worlds use their own Comms settings
+and retain the SFU health check when the configured fixed address supports it.
 
 Stats and connector requests use the shared HTTP metrics on the serve process's private `/metrics` endpoint. Readiness reports the `server` check from the listener lifecycle. Serve samples connector diagnostics on scrape at most once every five seconds. Pulse registers simulation and cluster metrics in its own process. See the [scrape addresses and recording conventions](../../../../docs/adr/2026-11-24-shared-service-metrics.md).
 
