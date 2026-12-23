@@ -14,7 +14,7 @@ import { BOOK } from "@shop/payment/fixtures";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { MANA, nftRow } from "@/features/shop/market/fixtures";
 import type { EthereumPurchase } from "@/features/shop/market/ethereum/venue";
-import { createManaListing, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
+import { createManaListing, createUsdPeggedListing, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
 import { fakeChain, fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
 import * as manageCache from "@/features/shop/seller/lib/manage-cache";
 import { clearPendingManaOrder, writePendingManaOrder } from "@/features/shop/mana/pendingManaOrder";
@@ -86,6 +86,14 @@ const reads = (...answers: Trade[]): FakeRoute => {
   let n = 0;
   return { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: answers[Math.min(n++, answers.length - 1)] } }) };
 };
+/** The parcel's listing at 12.50 dollars, signed by `wallet`. */
+async function signedInDollars(wallet: FakeWallet, over: Partial<Trade> = {}): Promise<Trade> {
+  const made = await createUsdPeggedListing({ review: reviewAttempt(), provider: Object.assign(wallet, { chainId: 1 }), nft: { contractAddress: BOOK.land, tokenId: ID, chainId: CHAIN.ETHEREUM }, usdCents: 1250, expiresAtMs: LISTED_UNTIL });
+  wallet.signed.length = 0;
+  return { ...made, id: "old-1", contract: MARKET, ...over } as Trade;
+}
+const IN_DOLLARS = { price: (125n * 10n ** 17n).toString() };
+const RATE = "This price is set in dollars. The buyer pays that value in MANA.";
 function account() {
   const wallet = fakeWallet({ chainId: 1 });
   setThirdwebSession({ token: "example-session-1", address: wallet.address });
@@ -118,6 +126,48 @@ describe("when an email account takes its listing on Ethereum down from its own 
     const wallet = account();
     mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet, over)), reads(await signedListing(wallet))]);
     expect(await blocked()).toHaveTextContent("We couldn't match the listing of Parcel 12,-4 to the one shown here, so nothing was sent. Open it again to see how it is now.");
+    expect(handed()).toBeUndefined();
+  });
+
+  it("should take down a listing priced in dollars, at the price it was signed for", async () => {
+    const wallet = account();
+    const trade = await signedInDollars(wallet);
+    // The Shop's token still names 5 MANA.
+    mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet, IN_DOLLARS)), reads(trade)]);
+    const dialog = await confirm();
+    expect(dialog.getByText("$12.50")).toBeInTheDocument();
+    expect(dialog.queryByText("5")).toBeNull();
+    expect(dialog.queryByText("12.5")).toBeNull();
+    expect(dialog.getByText(RATE)).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("button", { name: "Remove listing" }));
+    expect(did.confirm).toHaveBeenCalledOnce();
+    expect(handed()!.action.args.trade.signature).toBe(trade.signature);
+  });
+
+  it("should say how a listing in dollars is paid only while that one is chosen", async () => {
+    const wallet = account();
+    const [inMana, inDollars] = [await signedListing(wallet), await signedInDollars(wallet, { id: "old-2" })];
+    const other: FakeRoute = { method: "GET", path: /^\/v1\/trades\/old-2$/, reply: () => ({ body: { ok: true, data: inDollars } }) };
+    mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet), rowOf(wallet, { id: "order-2", tradeId: "old-2", ...IN_DOLLARS })), reads(inMana), other]);
+    const dialog = await confirm();
+    expect(await dialog.findByText("$12.50")).toBeInTheDocument();
+    expect(dialog.queryByText(RATE)).toBeNull();
+    fireEvent.click(dialog.getAllByRole("radio")[1]!);
+    expect(await dialog.findByText(RATE)).toBeInTheDocument();
+    expect(handed()!.action.args.trade.signature).toBe(inDollars.signature);
+    fireEvent.click(dialog.getAllByRole("radio")[0]!);
+    await waitFor(() => expect(handed()!.action.args.trade.signature).toBe(inMana.signature));
+    expect(dialog.queryByText(RATE)).toBeNull();
+  });
+
+  it.each([
+    ["was signed for another amount", async (wallet: FakeWallet) => reads(await signedInDollars(wallet)), "We couldn't match the listing of Parcel 12,-4"],
+    ["can't be read", async (): Promise<FakeRoute> => ({ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ status: 503, body: { error: "down" } }) }), "We couldn't verify your active listings."],
+  ])("should show no price and hand nothing over when the listing %s", async (_, trade, text) => {
+    const wallet = account();
+    mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet, { price: MANA(13) })), await trade(wallet)]);
+    expect(await blocked()).toHaveTextContent(text);
+    expect(within(await blocked()).getByText("Price unavailable")).toBeInTheDocument();
     expect(handed()).toBeUndefined();
   });
 
