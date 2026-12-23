@@ -1013,7 +1013,8 @@
       "observer": { "at": [465.5, 0, 669], "look_at": [466, 1, 650] },
       "tier": "near",
       "distance_m": 28.0,
-      "script": "platform-ride"
+      "script": "platform-ride",
+      "model_gap": "the rig's platforms carry the player at their exact velocity: a live scene's ticks are uneven, and so is the velocity its sender adds"
     },
     {
       "name": "platform-walk",
@@ -1026,7 +1027,8 @@
       "observer": { "at": [465.5, 0, 669], "look_at": [466, 1, 650] },
       "tier": "near",
       "distance_m": 28.0,
-      "script": "platform-walk"
+      "script": "platform-walk",
+      "model_gap": "the rig's platforms carry the player at their exact velocity: a live scene's ticks are uneven, and so is the velocity its sender adds"
     },
     {
       "name": "platform-lift",
@@ -1052,7 +1054,8 @@
       "observer": { "at": [448, 0, 746], "look_at": [458, 1, 746] },
       "tier": "near",
       "distance_m": 11.3,
-      "script": "platform-rotate"
+      "script": "platform-rotate",
+      "model_gap": "the rig's platforms carry the player at their exact velocity: a live scene's ticks are uneven, and so is the velocity its sender adds"
     },
     {
       "name": "stairs",

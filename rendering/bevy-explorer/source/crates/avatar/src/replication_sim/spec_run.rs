@@ -23,7 +23,8 @@
 //! needs: 20, and 60 for `n3`) at 60 observer frames a second, writes each run as
 //! `<case>__60fps_s<seed>.jsonl` ([`super::dump`]) and prints its report as
 //! `spec <case> s<seed> | …`, or why a case is left out as `spec <case> | left out: …`.
-//! `REPLICATION_SIM_SCRIPT` plays that key script in every case instead of the case's own, for the
+//! `REPLICATION_SIM_SCRIPT` plays that key script in every case instead of the case's own, but in
+//! those of the scenery, which play only theirs, for the
 //! cases of the rig's scenarios that a live session ran with a key script, as that session ran
 //! them: with the live rig's hosts, LiveKit as the live tools leave it and the observer's uplink
 //! unimpaired ([`Case::net_live`]). `REPLICATION_SIM_REFERENCE=production` runs the cases as the
@@ -114,14 +115,6 @@ fn expand(
             }
             out.hold = Some(*at);
         }
-        match step._tap.as_deref() {
-            Some(WALK_TOGGLE) => *walk = !*walk,
-            Some(JUMP) => out.jumps.push(*at / 1000.0),
-            Some(other) => {
-                return Err(format!("a tap of `{other}`, which the rig has no move for"))
-            }
-            None => {}
-        }
         if step.until_farther_m.is_some() || step.until_closer_m.is_some() {
             return Err(
                 "a step that lasts until the observer is at a distance: the rig places no \
@@ -138,6 +131,14 @@ fn expand(
                 walk: *walk,
             });
             *at += wait;
+        }
+        match step._tap.as_deref() {
+            Some(WALK_TOGGLE) => *walk = !*walk,
+            Some(JUMP) => out.jumps.push(*at / 1000.0),
+            Some(other) => {
+                return Err(format!("a tap of `{other}`, which the rig has no move for"))
+            }
+            None => {}
         }
         let outer = keys.len();
         for code in &step._keys {
@@ -697,6 +698,7 @@ mod tests {
         let speed =
             |mark: &str, after: f64| slopes.frames[at(mark, after)].vel.with_y(0.0).length();
         assert!((speed("jog-up-10", 1.5) - 7.49).abs() < 0.05);
+        assert!((speed("jog-down-20", 1.0) - 9.02).abs() < 0.05);
         assert!(slopes.frames[at("jog-down-20", 1.0)].vel.y < -2.0);
 
         let (bumps, at) = on_scenery("bumps");

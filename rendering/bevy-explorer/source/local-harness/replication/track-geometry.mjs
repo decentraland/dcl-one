@@ -144,7 +144,7 @@ if (flag === '--check') {
   }
   console.log(`${boxes.length} boxes and ${platforms.length} platforms, as the scene builds them`)
 } else {
-  if (git('status', '--porcelain', '--', 'src')) throw new Error('the scene has uncommitted changes: the file names its commit')
+  if (git('status', '--porcelain', '--', 'src', 'scene.json')) throw new Error('the scene has uncommitted changes: the file names its commit')
   writeFileSync(FILE, print(built, git('rev-parse', 'HEAD')))
   console.log(`${FILE}: ${built.boxes.length} boxes, ${built.platforms.length} platforms`)
 }

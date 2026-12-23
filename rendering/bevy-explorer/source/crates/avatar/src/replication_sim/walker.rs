@@ -32,7 +32,9 @@ use bevy::{
     prelude::*,
 };
 use common::{
-    dynamics::{MAX_GROUND_INCLINE, PLAYER_COLLIDER_OVERLAP, PLAYER_COLLIDER_RADIUS as R},
+    dynamics::{
+        walkable, MAX_GROUND_INCLINE, PLAYER_COLLIDER_OVERLAP, PLAYER_COLLIDER_RADIUS as R,
+    },
     structs::{
         AppConfig, AvatarDynamicState, EngineMovementControl, GroundCarry, PlayerTeleported,
         PrimaryPlayerRes, PrimaryUser,
@@ -74,11 +76,6 @@ const LANDING_CAST_HEIGHT: f32 = MAX_STEP_HEIGHT + 0.1;
 const WALL_CONTACT_DISTANCE: f32 = 0.02;
 const SNAP_MIN: f32 = 1e-3;
 
-/// The least height of a walkable face's unit normal.
-fn walkable_y() -> f32 {
-    MAX_GROUND_INCLINE.cos()
-}
-
 /// The tangent of a face's angle, by the height of its unit normal.
 fn slope_of(normal: Vec3) -> f32 {
     if normal.y > 0.0 {
@@ -97,7 +94,7 @@ struct Hit {
 impl Hit {
     /// The hit of a cast down from the lower sphere's centre is ground to stand on.
     fn grounds(&self) -> bool {
-        self.length < R + GROUNDED_HEIGHT && self.normal.y >= walkable_y()
+        self.length < R + GROUNDED_HEIGHT && walkable(self.normal.as_dvec3())
     }
 }
 
@@ -122,7 +119,7 @@ struct Casts {
 
 impl Casts {
     fn walkable_ray(&self) -> Option<(f32, Vec3)> {
-        self.ray.filter(|(_, normal)| normal.y >= walkable_y())
+        self.ray.filter(|(_, normal)| walkable(normal.as_dvec3()))
     }
 
     /// The centre of the player is over the ground it stands on.
@@ -133,7 +130,7 @@ impl Casts {
 
     /// The step ahead to climb, by its height above the feet; `None` for no step.
     fn step(&self) -> Option<f32> {
-        let ahead = self.ahead.filter(|hit| hit.normal.y <= walkable_y())?;
+        let ahead = self.ahead.filter(|hit| !walkable(hit.normal.as_dvec3()))?;
         let past = self.tread_from + LANDING_CAST_INSET - ahead.length;
         if past <= 0.0 || past > LANDING_CAST_INSET + LANDING_CAST_SLACK {
             return None;
@@ -148,7 +145,7 @@ impl Casts {
     /// The face ahead too steep to walk, no step: its unit normal across the ground and how far
     /// the capsule is from it.
     fn face(&self) -> Option<(Vec3, f32, f32)> {
-        let ahead = self.ahead.filter(|hit| hit.normal.y <= walkable_y())?;
+        let ahead = self.ahead.filter(|hit| !walkable(hit.normal.as_dvec3()))?;
         if self.step().is_some() {
             return None;
         }
@@ -358,7 +355,7 @@ impl Walker {
             tread: tread.map(|(length, normal)| {
                 (
                     LANDING_CAST_HEIGHT - length,
-                    length > 1e-4 && normal.y >= walkable_y(),
+                    length > 1e-4 && walkable(normal.as_dvec3()),
                 )
             }),
             tread_from,
@@ -394,7 +391,7 @@ impl Walker {
         self.leave_edge(&casts, supported, dt);
         self.snap = 0.0;
         if self.climb.is_none() && self.was_grounded && supported {
-            let to = if casts.normal.y >= walkable_y() {
+            let to = if walkable(casts.normal.as_dvec3()) {
                 casts.distance
             } else {
                 casts.ray.map_or(0.0, |(below, _)| below)
@@ -409,7 +406,7 @@ impl Walker {
         }
 
         // the slope along the move, by the ground the capsule stands on, else under the centre
-        let ground = if casts.normal.y >= walkable_y() {
+        let ground = if walkable(casts.normal.as_dvec3()) {
             Some(casts.normal)
         } else {
             casts.walkable_ray().map(|(_, normal)| normal)
@@ -541,7 +538,7 @@ impl Walker {
             ask.y = (was + self.fall) / 2.0;
             uncut = Some(ask.y);
             // the fall ends on the ground it reaches within the frame, wherever the move takes it
-            if let Some(hit) = casts.capsule.filter(|hit| hit.normal.y >= walkable_y()) {
+            if let Some(hit) = casts.capsule.filter(|hit| walkable(hit.normal.as_dvec3())) {
                 let follow = -(hit.normal.x * ask.x + hit.normal.z * ask.z) / hit.normal.y;
                 let stop = (follow - (hit.length - R).max(0.0) / dt).min(0.0);
                 ask.y = ask.y.max(stop);
@@ -564,7 +561,7 @@ impl Walker {
         self.stood_on = self.grounded.then(|| match casts.ray {
             Some((below, _)) if casts.centre_on_ground() => self.pos.y - below,
             _ => {
-                let rim = if casts.normal.y >= walkable_y() {
+                let rim = if walkable(casts.normal.as_dvec3()) {
                     R * (1.0 - casts.normal.y)
                 } else {
                     0.0

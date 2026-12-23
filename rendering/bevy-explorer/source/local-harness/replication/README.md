@@ -53,8 +53,8 @@ into a period of `every_ms`: a scene that moves its platforms by that clock has 
 `layers` names what a case is meant for: `ci` (the rig), `self-replica`, `live` (every live run) and
 `on-request` (a live run that names it). `ci` is not yet coverage: the rig's cells run the networks `n0` to
 `n10`, `weak-sender`, `drifting-sender`, `u150-up` and `gap-2s`, and their own scenarios of the movements
-below but `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`, `cold-start`, `turn-into-jump`, `teleport-run`,
-`ledge` and the scenery from `platform-lift` down, and the tests of the spec run (below) play `clean`, `wifi-spike`, `pause-1.0`, `pause-3.0` and, with `s62`,
+below but `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`, `cold-start`, `turn-into-jump` and
+`teleport-run`, the scenery from `ledge` down under `n0` and `n1`, and the tests of the spec run (below) play `clean`, `wifi-spike`, `pause-1.0`, `pause-3.0` and, with `s62`,
 `n3`. Of every other `ci` case, CI checks only that it maps to the link model or names its `model_gap`. `references` are the recorded sessions the layers compare with:
 `local`, our own server on the measuring machine, and `production`, a deployed one. `path_ms` there is the
 one-way delay to that server. It belongs to the reference, so no case has it, and only a comparison with
@@ -304,7 +304,7 @@ https://github.com/decentraland/dcl-one/pull/5196).
 `REPLICATION_SIM_CASES=clean,u150-up` runs only those cases; `REPLICATION_SIM_SEEDS` sets how many
 seeds each runs. Unset, that is 20, and 60 for `n3`, the least to compare with recorded sessions: over
 ten, the spread between seeds alone can put a case outside the agreement. `REPLICATION_SIM_SCRIPT=s62`
-plays that script in every case in place of its own, for a network of the rig's own scenarios (`n3`,
+plays that script in every case but those of the scenery in place of its own, for a network of the rig's own scenarios (`n3`,
 `j30-both`) that live sessions ran with `s62`, as those sessions ran it: under the hosts, LiveKit as
 they leave it and the observer's resync requests up unimpaired. `REPLICATION_SIM_REFERENCE=production`
 adds the path to the deployed server, to compare with its sessions. The looped cells repeat a one-off stall in every play, every 5 to 8 s, so

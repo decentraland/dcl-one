@@ -892,7 +892,9 @@ mod tests {
             for layer in [Layer::Ci, Layer::SelfReplica, Layer::Live] {
                 assert!(case._layers.contains(&layer), "{name}: {layer:?}");
             }
-            assert!(case._model_gap.is_none(), "{name}");
+            // the rig carries a player at a platform's exact velocity, a live client does not
+            let carried = ["platform-ride", "platform-walk", "platform-rotate"].contains(&name);
+            assert_eq!(case._model_gap.is_some(), carried, "{name}");
             assert_eq!(case._tier, Tier::Near, "{name}");
             let sender = case._start.as_ref().unwrap();
             let observer = case._observer.as_ref().unwrap();
