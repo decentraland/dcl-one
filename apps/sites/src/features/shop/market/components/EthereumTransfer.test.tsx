@@ -54,6 +54,7 @@ const show = (over: Partial<EthereumPurchaseView> = {}) => {
     stillOut: [],
     stillHeld: null,
     stillGiven: null,
+    halfway: false,
     txUrl: null,
     mustStayOpen: false,
     busy: false,
@@ -376,6 +377,13 @@ describe("an email account's transfer on Ethereum", () => {
       await toAddress();
       fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
       expect(did.refresh).toHaveBeenCalled();
+    });
+
+    it("should say that a NAME was left halfway when neither of its reads answered", async () => {
+      show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] }, halfway: true });
+      open();
+      await toAddress();
+      expect(await screen.findByRole("status")).toHaveTextContent("We couldn't check who has the NAME or who controls it now.");
     });
 
     it.each([

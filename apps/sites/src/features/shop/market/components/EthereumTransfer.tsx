@@ -171,6 +171,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         stillOut={view.stillOut}
         stillHeld={view.stillHeld}
         stillGiven={view.stillGiven}
+        halfway={view.halfway}
         onConfirmFee={() => void view.confirmFee()}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
