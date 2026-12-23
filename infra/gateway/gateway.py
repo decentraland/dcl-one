@@ -660,6 +660,8 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     locations += pair("/cast-presenter-service", primary)
     # The connector socket also answers under the two connector hosts' prefixes; their
     # other routes read no socket and stay on every process.
+    # The packaged nginx then also gives up on a peer that acknowledges nothing for 30 s.
+    socket_options += "\nproxy_socket_keepalive on;"
     locations += pair("/ws", connector, extra=socket_options)
     for socket_path in ("/archipelago-ea-ws-connector/ws", "/archipelago-ea-stats/ws"):
         locations += pair(socket_path, connector, True, socket_options)
