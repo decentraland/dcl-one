@@ -64,8 +64,9 @@ iframes.
 `consoleMessages()` is what the page said so far, every frame's: `console.*` calls, uncaught
 exceptions, the browser's own log entries (a request that failed, a worker that would not
 register) and a target that crashed, oldest first, the last 300, each cut at 2000 characters once
-the credentials of the lines run were replaced. `screenshot()` is the page as a
-JPEG. Both are for a boot that does not become ready: what `ready()`'s timeout cannot say.
+the credentials of the lines run were replaced and a line's `%c` colours left out. `screenshot()` is
+the page as a JPEG, in the screen's pixels or, with `{ pageSize: true }`, in the page's own. Both tell
+what `ready()`'s timeout cannot say when a boot does not become ready.
 `launch`'s `onMessage` is called with each of those messages as it comes, past the last 300 too,
 and with a `crash` when Chrome exits without being closed. `processes()` lists the browser's processes
 as `{ id, type, cpuTime }`, so a caller can ask the system what each one uses. `display()` tells what

@@ -36,6 +36,8 @@ export interface ArrivalOptions {
 /** Someone in the world: a guest in a browser of its own. */
 export interface Player {
   readonly explorer: Explorer
+  /** Whether it has left the lobby. */
+  readonly entered: boolean
   /** Leave the lobby for `place`, once and first. */
   enter(place: Place, options?: ArrivalOptions): Promise<WorldState>
   /** Go from one place to another. */
@@ -45,7 +47,7 @@ export interface Player {
 }
 
 /** The run is its own player's: each `enter`, from the lobby's Jump In on, and each `travel` of it
- *  is a phase. */
+ *  is a phase, or part of the phase it is made in. */
 export interface RunContext extends Player {
   /** The scenario's `params`, with the values the command line gave. */
   readonly params: Readonly<Record<string, string>>

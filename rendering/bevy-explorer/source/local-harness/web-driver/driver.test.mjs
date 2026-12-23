@@ -777,6 +777,16 @@ describe('console and screenshot', { skip: noChrome }, () => {
     const shot = await page.driver.screenshot();
     assert.deepEqual([...shot.subarray(0, 2)], [0xff, 0xd8]);
   });
+
+  test("leaves the colours out of a line, and nothing else that looks like one", async () => {
+    await page.driver.console('/fixture_log {"text":"%cINFO%c a.rs:1%c loaded /%c3%a9","styles":["color: whitesmoke","color: gray","color: inherit"]}');
+    assert.equal(page.driver.consoleMessages().at(-1).text, 'INFO a.rs:1 loaded /%c3%a9');
+  });
+
+  test("takes a picture in the page's own pixels, whatever the screen's ratio", async () => {
+    const { width, height } = await page.driver.display();
+    assert.deepEqual(jpegSize(await page.driver.screenshot({ pageSize: true })), [width, height]);
+  });
 });
 
 // The width and height a baseline or progressive JPEG's frame header gives.

@@ -3,33 +3,29 @@
 // `compare` runs two builds in pairs, `report` shows measured runs on one page and `doctor` says
 // whether this machine can measure.
 // profile/README.md is its guide.
-import { mkdtempSync, rmSync } from 'node:fs'
 import { access, copyFile, mkdir, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { scrubCredentials } from '../driver/console.ts'
-import { openDclDev, readBuild, refusedUntil, type DclDevClient } from '../driver/dcl-dev.ts'
-import { PACKAGE_ROOT, REPORT_DIR } from '../driver/paths.ts'
-import { safeName } from '../driver/report.ts'
-import { message, RefusedError, runParams, runScenario, type RunResult } from '../driver/run-scenario.ts'
+import { readBuild, refusedUntil } from '../driver/dcl-dev.ts'
+import { PACKAGE_ROOT } from '../driver/paths.ts'
+import { message, RefusedError, runParams, runScenario } from '../driver/run-scenario.ts'
 import { scenarioRan, type Scenario } from '../driver/scenario.ts'
-import { freshSlot, shareSlot, type Slot, slotsDir, takeSlot } from '../driver/slot.ts'
+import { shareSlot, slotsDir, takeSlot } from '../driver/slot.ts'
 import { parseWindowSize } from '../driver/target.ts'
 import { BootError, findChrome } from '../driver/web.ts'
-import { closeOnSignal } from '../scripts/drive.ts'
 import { comparedLines, comparePairs, type Launched, METRICS, pairLine, type Side } from './compare.ts'
 import { clientFindings, contentFinding, type Finding, findingLine, freeGiB, lobby, machineFindings } from './doctor.ts'
-import { explain, type Explained } from './explain.ts'
-import { namesFunctions, TraceMeasure } from './explain-run.ts'
+import { NAMED_BUILD, namesFunctions, TraceMeasure } from './explain-run.ts'
 import { gpuObjectsProbe } from './gpu-objects.ts'
+import { type ClientOptions, explainRun, keep, privateFolder, recorder, resultsFolder, say, type Slots, UsageError, withClient } from './launch.ts'
 import { PhaseMeasure } from './measure.ts'
 import { memoryProbes } from './probes.ts'
-import { engineDigest, loadPerCore, machine, makeRecord, readRecord, type RunRecord } from './record.ts'
+import { loadPerCore, readRecord } from './record.ts'
 import { reportPage } from './report.ts'
+import { ask, type AskCommand, type OpenCommand, openSession, parseSession, SESSION_TAKES, type SessionCommand } from './session-cli.ts'
 import { explainedLines, phaseLine, summary } from './summary.ts'
-import { readTrace } from './trace.ts'
 
 const USAGE = `usage: pnpm run perf doctor [options]               can this computer measure?
        pnpm run perf check <scenario> [options]     does it pass?
@@ -38,6 +34,18 @@ const USAGE = `usage: pnpm run perf doctor [options]               can this comp
        pnpm run perf compare [scenario] --base <folder> --change <folder> --metric <name>
                                                     does a build keep more memory than another?
        pnpm run perf report <results>... [--out f]  put measured runs on one page
+
+  A client that stays open, driven one command at a time:
+       pnpm run perf open [options]                 open it, in the lobby
+       pnpm run perf go <place>                     genesis, x.dcl.eth, -71,-18 or a realm's address
+       pnpm run perf do <line | snippet | ->        run a console line, or a scenario's JavaScript
+       pnpm run perf look                           a picture, the place, the players, the controls
+       pnpm run perf logs [pattern] [--last n]      what the page and its workers said
+       pnpm run perf profile start [name] [--trace | --gpu-objects]
+       pnpm run perf profile stop                   what it measured, or what filled the slow frames
+       pnpm run perf status                         what it is doing, and did last
+       pnpm run perf save <file>                    write its steps as a scenario
+       pnpm run perf close
 
   A scenario is a file, or one of the tool's own: stand (the default), tour (compare's default),
   there-and-back, meet.
@@ -52,17 +60,15 @@ const USAGE = `usage: pnpm run perf doctor [options]               can this comp
   --fresh               a new guest in an empty browser profile, instead of this machine's
   --headless            no window; the browser may then draw with a slower renderer
   --window <WxH>        the window's size, 1280x800 by default
-  --gpu-objects         run only: also count the buffers, textures and pipelines on the GPU
+  --gpu-objects         run, profile start: also count the buffers, textures and pipelines on the GPU
   --keep-trace          explain only: keep the browser's trace too; it may hold credentials
+  --session <name>      an open client's name, for more than one at a time
+  --idle <minutes>      open: close it after this long without a command, 30 by default
+  --timeout <seconds>   do: how long to wait for it, 300 by default
+  --trace               profile start: record what fills the slow frames, instead of measuring
+  --json                an open client's reply for a program: ok, text, value and news
   --out <folder>        where to keep the results; report/perf/<scenario>/<time> by default.
                         For a report, the page's file; comparison.html in the first folder by default`
-
-export interface ClientOptions {
-  app?: string
-  fresh: boolean
-  headless: boolean
-  windowSize?: [number, number]
-}
 
 export interface ScenarioCommand extends ClientOptions {
   command: 'check' | 'run' | 'explain'
@@ -82,29 +88,25 @@ export interface CompareCommand extends Omit<ScenarioCommand, 'command' | 'app' 
   pairs: number
 }
 
-export type Command = ScenarioCommand | CompareCommand | (ClientOptions & { command: 'doctor' }) | { command: 'report'; runs: string[]; out?: string }
-
-export class UsageError extends Error {}
-
-/** `main`'s build is optimized, which drops the names, and a pull request that leaves the engine as
- *  it is takes `main`'s. */
-const NAMED_BUILD = "the CI build of a pull request that changes the engine, or yours from `make web-dev`"
+export type Command = ScenarioCommand | CompareCommand | OpenCommand | AskCommand | (ClientOptions & { command: 'doctor' }) | { command: 'report'; runs: string[]; out?: string }
 
 /** The options each command takes. */
-const TAKES: Record<Command['command'], readonly string[]> = {
+const TAKES: Record<Exclude<Command['command'], 'ask'> | SessionCommand, readonly string[]> = {
   doctor: ['app', 'fresh', 'headless', 'window'],
   check: ['app', 'param', 'fresh', 'headless', 'window', 'out'],
   run: ['app', 'gpu-objects', 'hold', 'param', 'fresh', 'headless', 'window', 'out'],
   explain: ['app', 'hold', 'param', 'fresh', 'headless', 'window', 'out', 'keep-trace'],
   compare: ['base', 'change', 'metric', 'pairs', 'hold', 'param', 'headless', 'window', 'out'],
-  report: ['out']
+  report: ['out'],
+  ...SESSION_TAKES
 }
 
 export function parseCommand(argv: string[]): Command {
   let parsed
   try {
     parsed = parseArgs({
-      args: argv,
+      // a parcel west of the centre begins as an option does
+      args: argv.map((given) => (/^-\d+,-?\d+$/.test(given) ? ` ${given}` : given)),
       allowPositionals: true,
       options: {
         app: { type: 'string' },
@@ -119,6 +121,12 @@ export function parseCommand(argv: string[]): Command {
         headless: { type: 'boolean' },
         window: { type: 'string' },
         'keep-trace': { type: 'boolean' },
+        session: { type: 'string' },
+        idle: { type: 'string' },
+        timeout: { type: 'string' },
+        last: { type: 'string' },
+        trace: { type: 'boolean' },
+        json: { type: 'boolean' },
         out: { type: 'string' }
       }
     })
@@ -142,10 +150,12 @@ export function parseCommand(argv: string[]): Command {
     headless: values.headless ?? false,
     windowSize: values.window === undefined ? undefined : parseWindowSize(values.window)
   }
+  if (Object.hasOwn(SESSION_TAKES, command)) return parseSession(command as SessionCommand, rest, values, client)
   if (command === 'doctor') {
     if (rest.length > 0) throw new UsageError('doctor takes no scenario')
     return { command, ...client }
   }
+  if (command !== 'check' && command !== 'run' && command !== 'explain' && command !== 'compare') throw new UsageError(`there is no command "${command}"`)
   const file = rest[0] ?? { check: undefined, run: 'stand', explain: 'stand', compare: 'tour' }[command]
   if (!file || rest.length > 1) throw new UsageError(`${command} takes one scenario`)
   if (command === 'explain' && !values.app) throw new UsageError(`explain needs --app <folder>: the live page's engine doesn't name its functions. Give it ${NAMED_BUILD}`)
@@ -166,7 +176,7 @@ export function parseCommand(argv: string[]): Command {
   return { command, builds: { base, change }, metric, pairs: Number(pairs), file, holdSeconds, params, out: values.out, headless: client.headless, windowSize: client.windowSize }
 }
 
-function isCommand(name: string): name is Command['command'] {
+function isCommand(name: string): name is keyof typeof TAKES {
   return Object.hasOwn(TAKES, name)
 }
 
@@ -184,67 +194,6 @@ export async function loadScenario(name: string): Promise<Scenario> {
 
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`
 
-/** Keep everything a run leaves, without credentials; gives its record without them too. */
-export async function keep(dir: string, client: Pick<DclDevClient, 'redact'>, said: RunRecord, files: RunResult['files']): Promise<RunRecord> {
-  await mkdir(dir, { recursive: true })
-  // before it is put into HTML, whose escaped quotes hide a credential's field
-  const record = JSON.parse(JSON.stringify(said), (_, value) => (typeof value === 'string' ? client.redact(value) : value)) as RunRecord
-  const all: RunResult['files'] = { ...files, 'run.json': `${JSON.stringify(record, null, 2)}\n` }
-  if (record.kind === 'measure') {
-    all['summary.txt'] = `${summary(record).join('\n')}\n`
-    all['report.html'] = reportPage([{ name: path.basename(path.resolve(dir)), record }])
-  }
-  for (const [name, content] of Object.entries(all)) await writeFile(path.join(dir, name), typeof content === 'string' ? client.redact(content) : content)
-  return record
-}
-
-/** The one way out for text: a page's message can quote a credential. */
-function say(line: string, client?: DclDevClient): void {
-  process.stdout.write(`${client ? client.redact(line) : scrubCredentials(line)}\n`)
-}
-
-/** The profile and guest of each player of a launch. */
-type Slots = (player: number) => Promise<Slot>
-
-/** Open the client in this machine's profile and give it to `use`, with what opens another player's.
- *  Whatever ends the program closes them all. Gives undefined when a signal did: its own exit
- *  follows, so nothing may start after it. */
-async function withClient<T>(
-  options: ClientOptions & { slots?: Slots },
-  use: (client: DclDevClient, ending: { readonly ended: boolean }, open: (signal: AbortSignal) => Promise<DclDevClient>) => Promise<T | undefined>
-): Promise<T | undefined> {
-  const slots = options.slots ?? (() => (options.fresh ? freshSlot() : takeSlot(slotsDir())))
-  const giveUp = new AbortController()
-  const clients: Promise<DclDevClient>[] = []
-  const open = (signal: AbortSignal): Promise<DclDevClient> => {
-    const player = clients.length
-    const opening = slots(player).then((slot) =>
-      openDclDev({ app: options.app, slot, headless: options.headless, windowSize: options.windowSize, guestName: player === 0 ? undefined : `e2etester${player + 1}`, signal })
-    )
-    clients.push(opening)
-    return opening
-  }
-  const opened = open(giveUp.signal)
-  const ending = closeOnSignal(async () => {
-    giveUp.abort()
-    await Promise.all(clients.map((opening) => opening.then((client) => client.close(), () => {})))
-  })
-  try {
-    const client = await opened
-    try {
-      const used = await use(client, ending, (signal) => open(AbortSignal.any([giveUp.signal, signal])))
-      return ending.ended ? undefined : used
-    } finally {
-      await client.close()
-    }
-  } catch (error) {
-    if (ending.ended) return undefined
-    throw error
-  } finally {
-    ending.release()
-  }
-}
-
 /** The scenario and its parameters, checked before a browser opens for a run that cannot start. */
 async function ready({ file, params }: Pick<ScenarioCommand, 'file' | 'params'>): Promise<{ scenario: Scenario; params: Record<string, string> }> {
   const scenario = await loadScenario(file)
@@ -256,15 +205,13 @@ async function ready({ file, params }: Pick<ScenarioCommand, 'file' | 'params'>)
   }
 }
 
-const resultsFolder = (scenario: Scenario): string => path.join(REPORT_DIR, 'perf', safeName(scenario.name), new Date().toISOString().replace(/[:.]/g, '-'))
-
 async function start(options: ScenarioCommand): Promise<number> {
   const { scenario, params } = await ready(options)
   if (options.command === 'explain') {
     await readBuild(options.app!)
     if (!(await namesFunctions(options.app!))) throw new Error(`the engine in ${options.app} doesn't name its functions. Give explain ${NAMED_BUILD}`)
   }
-  const launched = await launch(options, scenario, params, options.out ?? resultsFolder(scenario))
+  const launched = await launch(options, scenario, params, options.out ?? resultsFolder(scenario.name))
   return launched && launched.error === undefined ? 0 : 1
 }
 
@@ -282,7 +229,7 @@ async function launch(options: ScenarioCommand & { slots?: Slots }, scenario: Sc
     if (options.app && !facts.versionChecked) tell('  the folder has no build-info.json, so nothing says which build this is')
     const measures = options.command === 'run'
     const hold = options.command === 'check' ? 'skip' : (options.holdSeconds ?? 'scenario')
-    const { gpu, ...view } = await client.display()
+    const toRecord = await recorder(client, options)
     const notes = new Set<string>()
     const note = (problem: string): void => void notes.add(problem)
     // last: the garbage it has the browser collect must not count in the other readings of its phase
@@ -301,15 +248,13 @@ async function launch(options: ScenarioCommand & { slots?: Slots }, scenario: Sc
       measure: tracing ?? (measures ? new PhaseMeasure(probes) : undefined)
     })
     if (ending.ended) return undefined
-    const record = makeRecord({
+    const record = toRecord({
       kind: explains ? 'explain' : measures ? 'measure' : 'check',
       scenario: scenario.name,
       params,
       startedAt: new Date(startedAt).toISOString(),
-      settings: { gpu, view, headless: options.headless, holdSeconds: hold === 'skip' ? 0 : (options.holdSeconds ?? null) },
-      client: { ...facts, ...(options.app ? { engine: await engineDigest(options.app) } : {}) },
-      machine: machine(),
-      load: { before: load, after: loadPerCore() },
+      holdSeconds: hold === 'skip' ? 0 : (options.holdSeconds ?? null),
+      loadBefore: load,
       phases: result.phases,
       notes: [...notes],
       error: result.error
@@ -317,7 +262,7 @@ async function launch(options: ScenarioCommand & { slots?: Slots }, scenario: Sc
     let error = result.error
     if (tracing) {
       try {
-        const explained = await explainRun(tracing, traceFile!, record)
+        const explained = await explainRun(tracing, traceFile!, record.phases)
         record.invalid.push(...explained.missing.map((part) => `the trace misses ${part}`))
         const text = `${explainedLines(explained, record).join('\n')}\n`
         Object.assign(result.files, { 'explain.json': `${JSON.stringify(explained, null, 2)}\n`, 'summary.txt': text })
@@ -339,20 +284,6 @@ async function launch(options: ScenarioCommand & { slots?: Slots }, scenario: Sc
     tell(`  results in ${out}`)
     return { record: kept, error }
   })
-}
-
-/** A folder that goes with this program, however it ends: a trace can hold credentials. */
-function privateFolder(): string {
-  const folder = mkdtempSync(path.join(tmpdir(), 'explorer-trace-'))
-  process.once('exit', () => rmSync(folder, { recursive: true, force: true }))
-  return folder
-}
-
-async function explainRun(tracing: TraceMeasure, file: string, { phases }: RunRecord): Promise<Explained> {
-  if (tracing.lost === undefined) throw new Error(`there is no trace: ${tracing.problem === undefined ? 'the run ended before its first phase' : message(tracing.problem)}`)
-  const explained = explain(await readTrace(file), phases)
-  if (tracing.lost) explained.missing.push('events that Chrome dropped')
-  return explained
 }
 
 async function keepTrace(file: string, out: string): Promise<void> {
@@ -404,7 +335,7 @@ async function compare(options: CompareCommand): Promise<number> {
 }
 
 async function comparePairsIn(slots: Slots, { builds, metric, pairs, ...options }: CompareCommand, scenario: Scenario, params: Record<string, string>, unsure: boolean): Promise<number> {
-  const out = options.out ?? resultsFolder(scenario)
+  const out = options.out ?? resultsFolder(scenario.name)
   const folders: string[] = []
   const once = async (side: Side, command: 'check' | 'run', name: string): Promise<Launched | undefined> => {
     const folder = path.join(out, name)
@@ -457,6 +388,10 @@ async function main(argv: string[]): Promise<number> {
         return await compare(options)
       case 'report':
         return await report(options)
+      case 'open':
+        return await openSession(options)
+      case 'ask':
+        return await ask(options)
       default:
         return await start(options)
     }

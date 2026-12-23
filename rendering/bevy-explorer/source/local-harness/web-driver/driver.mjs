@@ -102,6 +102,15 @@ const CONSOLE_KEEP = 300;
 /** A console argument as text: a primitive's value, else what DevTools would show. */
 const argumentText = (arg) => (arg.value !== undefined ? String(arg.value) : (arg.description ?? arg.type));
 
+/** A console call as text, without its colours: each `%c` in the first argument takes the next of
+ *  the others as its style. */
+function consoleText([first, ...others]) {
+  if (first === undefined) return '';
+  const text = argumentText(first);
+  const plain = first.type === 'string' ? text.replace(/%c/g, (mark) => (others.shift() === undefined ? mark : '')) : text;
+  return [plain, ...others.map(argumentText)].join(' ');
+}
+
 /** The Chrome to run: `CHROME_PATH` when set (null when nothing is there, as the benchmark
  *  runner refuses it rather than choosing another), else the first install it knows of. */
 export function findChrome(env = process.env) {
@@ -620,7 +629,7 @@ class Driver {
         this.#forgetSession(sessionId);
         break;
       case 'Runtime.consoleAPICalled':
-        this.#log(sessionId, params.type, params.args.map(argumentText).join(' '));
+        this.#log(sessionId, params.type, consoleText(params.args));
         break;
       case 'Runtime.exceptionThrown': {
         const details = params.exceptionDetails;
@@ -726,9 +735,14 @@ class Driver {
     return this.#console.map((message) => ({ ...message }));
   }
 
-  /** The page as a JPEG, for a boot that does not become ready. */
-  async screenshot() {
-    const { data } = await this.#send('Page.captureScreenshot', { format: 'jpeg', quality: 80 }, this.#page);
+  /** The page as a JPEG, in the screen's pixels or, with `pageSize`, in the page's own. */
+  async screenshot({ pageSize = false } = {}) {
+    let clip;
+    if (pageSize) {
+      const { width, height, pixelRatio } = await this.display();
+      clip = { x: 0, y: 0, width, height, scale: 1 / pixelRatio };
+    }
+    const { data } = await this.#send('Page.captureScreenshot', { format: 'jpeg', quality: 80, clip }, this.#page);
     return Buffer.from(data, 'base64');
   }
 

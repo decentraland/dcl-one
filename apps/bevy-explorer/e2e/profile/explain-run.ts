@@ -64,13 +64,14 @@ export class TraceMeasure implements Measure {
       messages,
       worldUrl: (name) => client.worldUrl(name),
       close: async () => {
-        await this.#write()
+        await this.finish()
         await client.close()
       }
     }
   }
 
-  async #write(): Promise<void> {
+  /** Writes the trace: it needs the client. */
+  async finish(): Promise<void> {
     const recording = this.#recording
     this.#recording = undefined
     if (!recording) return
@@ -81,6 +82,10 @@ export class TraceMeasure implements Measure {
     }
   }
 }
+
+/** `main`'s build is optimized, which drops the names, and a pull request that leaves the engine as
+ *  it is takes `main`'s. */
+export const NAMED_BUILD = "the CI build of a pull request that changes the engine, or yours from `make web-dev`"
 
 /** Whether the engine in a build's folder names its functions: `wasm-opt` drops the names unless it
  *  is asked to keep them. It reads only the headers of the file's sections. */

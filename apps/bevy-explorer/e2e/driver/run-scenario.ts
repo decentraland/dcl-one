@@ -52,6 +52,8 @@ export interface RunOptions {
   hold?: 'skip' | 'scenario' | number
   onPhase?: (phase: Phase) => void
   measure?: Measure
+  /** A run that does nothing passes: a session that was opened and closed. */
+  mayDoNothing?: boolean
   /** Bring another player to its lobby. It gives up, and leaves nothing open, once `signal` aborts. */
   open?: (name: string, signal: AbortSignal) => Promise<ScenarioClient>
 }
@@ -67,7 +69,10 @@ export interface RunResult {
 /** Date a moment of a phase. */
 type Mark = (name: string, atMs?: number) => void
 
-const PANIC = /\bpanicked at\b/
+/** Going somewhere: it dates its moments with `mark` and tells which scene it arrived at. */
+type Trip = (mark: Mark, record: Pick<Phase, 'scene'>) => Promise<void>
+
+export const PANIC = /\bpanicked at\b/
 const REFUSED = /failed to retrieve `([^`]+\/contents\/[^`]+)`: server responded with status 429\b/
 
 /** The content server has given this network all the files it gives it for now. What is left is a
@@ -149,7 +154,7 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
   const opened: [string, ScenarioClient][] = []
   /** Ends the opening of the others. Their undos come first. */
   const leaving = new AbortController()
-  let current: { name: string; end(error?: unknown): void } | undefined
+  let current: { name: string; mark: Mark; end(error?: unknown): void } | undefined
 
   const pause = (ms: number): Promise<void> =>
     new Promise((resolve) => {
@@ -180,8 +185,8 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
       current = undefined
       options.onPhase?.(record)
     }
-    current = { name, end }
     const mark = (event: string, at = performance.now()): void => void (record.marks[event] = Math.max(0, Math.round(at - start)))
+    current = { name, mark, end }
     try {
       await options.measure?.begin()
       start = performance.now()
@@ -201,6 +206,13 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
       end(error)
       throw error
     }
+  }
+
+  /** A trip is a phase of its own. Made inside a phase it is part of that one, and dates its moments there. */
+  const trip = async (name: string, go: Trip): Promise<void> => {
+    if (!current) return phase(name, 0, go)
+    const { mark } = current
+    await go((event, at) => mark(`${name}: ${event}`, at), {})
   }
 
   /** Be at `place`, with its scene running and everything around it loaded. */
@@ -224,7 +236,7 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
   }
 
   /** What anyone in the world can do. `step` runs each trip. */
-  const player = (client: ScenarioClient, step: (name: string, trip: (mark: Mark, record: Pick<Phase, 'scene'>) => Promise<void>) => Promise<void>): Player => {
+  const player = (client: ScenarioClient, step: (name: string, go: Trip) => Promise<void>): Player => {
     const { explorer } = client
     let entered = false
     const go = async (name: string, place: Place, { warmupSeconds = 0 }: ArrivalOptions, leave: (mark: Mark) => Promise<void>): Promise<WorldState> => {
@@ -238,13 +250,16 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
     }
     return {
       explorer,
+      get entered() {
+        return entered
+      },
       async enter(place, arrival = {}) {
         if (entered) throw new Error('enter() leaves the lobby, once: use travel() from then on')
-        entered = true
         await explorer.hud.wait(JUMP_IN, { state: 'actionable', timeoutMs: 90_000 })
         return go(`enter ${place.name}`, place, arrival, async (mark) => {
           await explorer.hud.click(JUMP_IN)
           await explorer.waitInWorld(ARRIVAL_TIMEOUT_MS)
+          entered = true
           mark('in world')
         })
       },
@@ -262,8 +277,7 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
     }
   }
 
-  const context: RunContext = {
-    ...player(client, (name, trip) => phase(name, 0, trip)),
+  const context: RunContext = Object.assign(player(client, trip), {
     params,
     async open(name) {
       if (!options.open) throw new Error('no other player can be opened here')
@@ -274,9 +288,9 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
       const other = await opening
       opened.push([name, other])
       watch(other, name)
-      return player(other, async (trip, go) => {
+      return player(other, async (step, go) => {
         await go(() => {}, {}).catch((error: unknown) => {
-          throw new Error(`${name}, ${trip}: ${message(error)}`, { cause: error })
+          throw new Error(`${name}, ${step}: ${message(error)}`, { cause: error })
         })
       })
     },
@@ -305,7 +319,7 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
     restore(undo) {
       undos.push(undo)
     }
-  }
+  } satisfies Omit<RunContext, keyof Player>)
 
   /** Rejects once a client is lost, even while the scenario only waits. */
   let lose!: (error: unknown) => void
@@ -333,7 +347,7 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
   const body = (async () => {
     await checkNeeds(explorer, scenario.needs ?? [])
     await scenario.run(context)
-    if (phases.length === 0) throw new Error('the scenario ran nothing: it entered no place and recorded no phase')
+    if (phases.length === 0 && !options.mayDoNothing) throw new Error('the scenario ran nothing: it entered no place and recorded no phase')
   })()
   try {
     await withinBudget(Promise.race([body, lost]), timeoutMs, `"${scenario.name}" to finish`)

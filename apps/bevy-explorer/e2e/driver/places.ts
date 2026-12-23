@@ -11,16 +11,20 @@ const GUIDE_START_MS = 10_000
 
 export const PLAZA: Place = { name: 'genesis plaza', position: [0, -1], title: /genesis.*plaza/i, prepare: endGuide }
 
-/** The places a parameter lists, with spaces between: `genesis`, a world (`x.dcl.eth`) or a parcel
- *  (`-71,-18`). */
+/** `genesis`, a world (`x.dcl.eth`), a parcel (`-71,-18`) or a realm's address, such as the preview
+ *  of a scene on this computer. */
+export function place(name: string): Place {
+  if (name === 'genesis') return PLAZA
+  if (isWorld(name)) return { name, realm: name }
+  if (/^https?:\/\/[^\s/]/.test(name)) return { name, realm: name }
+  const parcel = /^(-?\d+),(-?\d+)$/.exec(name)
+  if (!parcel) throw new Error(`"${name}" is no place: use genesis, a world such as x.dcl.eth, a parcel such as -71,-18, or a realm's address`)
+  return { name, position: [Number(parcel[1]), Number(parcel[2])] }
+}
+
+/** The places a parameter lists, with spaces between. */
 export function parsePlaces(list: string): Place[] {
-  return list.trim().split(/\s+/).filter(Boolean).map((name): Place => {
-    if (name === 'genesis') return PLAZA
-    if (isWorld(name)) return { name, realm: name }
-    const parcel = /^(-?\d+),(-?\d+)$/.exec(name)
-    if (!parcel) throw new Error(`"${name}" is no place: use genesis, a world such as x.dcl.eth, or a parcel such as -71,-18`)
-    return { name, position: [Number(parcel[1]), Number(parcel[2])] }
-  })
+  return list.trim().split(/\s+/).filter(Boolean).map(place)
 }
 
 /** The clients whose guide has ended or never came: a guest who ended it is not shown it again. */

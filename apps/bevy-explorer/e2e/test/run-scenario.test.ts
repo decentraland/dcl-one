@@ -1,70 +1,10 @@
 // The scenario runner on a fake engine: what each step records, and every way a run can end.
 import assert from 'node:assert/strict'
 import { beforeEach, describe, it } from 'node:test'
-import { ClientGoneError, FakeConsole } from '../driver/console.ts'
-import { Explorer } from '../driver/explorer.ts'
-import { inRealm, PageMessages, RefusedError, runParams, runScenario, type Measure, type Phase, type RunResult, type ScenarioClient } from '../driver/run-scenario.ts'
+import { ClientGoneError } from '../driver/console.ts'
+import { inRealm, RefusedError, runParams, runScenario, type Measure, type Phase, type RunResult, type ScenarioClient } from '../driver/run-scenario.ts'
 import { defineScenario, type Scenario } from '../driver/scenario.ts'
-
-const HOME = { url: 'https://dcl.dev', name: 'dcl-one-poc' }
-const PLAZA = { name: 'plaza', position: [0, -1] as const, title: /genesis plaza/i }
-
-/** An engine that travels at once, with a scene wherever the player lands. */
-class FakeEngine {
-  realmName = HOME.name
-  position = [8, 0, 1600]
-  arrivals = 0
-  inWorld = false
-  gone = false
-  rooms = ['scene', 'realm']
-  readonly messages = new PageMessages()
-  readonly console: FakeConsole
-  readonly client: ScenarioClient
-
-  constructor() {
-    const arrive = (): string => {
-      this.arrivals += 1
-      this.inWorld = true
-      return '{}'
-    }
-    const jumpIn = JSON.stringify({ found: true, name: 'Jump In', role: 'button', actionable: true, input: 'trusted' })
-    this.console = new FakeConsole({
-      world_state: () => {
-        if (this.gone) throw new ClientGoneError('/world_state', 'the page crashed')
-        return JSON.stringify({ inWorld: this.inWorld, arrivals: this.arrivals, realm: HOME.url, realmName: this.realmName, position: this.position })
-      },
-      hud_wait: jumpIn,
-      hud_click: () => (arrive(), jumpIn),
-      changerealm: (line) => {
-        const [, world] = /\/world\/(.+)$/.exec(line) ?? []
-        this.realmName = world ?? HOME.name
-        this.position = [8, 0, 8]
-        return arrive()
-      },
-      teleport: (line) => {
-        const [, x, y] = line.split(' ').map(Number)
-        this.position = [x! * 16 + 8, 0, y! * 16 + 8]
-        arrive()
-        return JSON.stringify({ arrived: true })
-      },
-      scene_loading_state: () => JSON.stringify({ outOfWorld: false, isReady: true, state: 'running', sceneHash: 'bafyscene', firstRing: { arrival: this.arrivals, sinceReadyMs: 0 } }),
-      live_scenes: 'Genesis Plaza [bafyscene]',
-      connectivity_state: () => JSON.stringify({ connectionLost: false, rooms: this.rooms.map((scope) => ({ scope, state: 'connected' })) }),
-      pulse_state: JSON.stringify({ state: 'connected', authenticated: true })
-    })
-    this.client = {
-      explorer: new Explorer(this.console),
-      home: HOME,
-      worldUrl: (name) => `https://dcl.dev/worlds-content-server/world/${name}`,
-      messages: this.messages,
-      close: () => this.console.close()
-    }
-  }
-
-  say(text: string, kind = 'error'): void {
-    this.messages.push({ at: Date.now(), target: 'iframe', kind, text })
-  }
-}
+import { FakeEngine, HOME, PLAZA } from './fake-engine.ts'
 
 const names = (phases: Phase[]): string[] => phases.map((phase) => phase.name)
 const why = (result: RunResult): string => (result.error instanceof Error ? result.error.message : String(result.error))
@@ -118,6 +58,71 @@ describe('when a scenario runs', () => {
 
     it('should count the hold in the phase', () => {
       assert.ok(result.phases[0]!.durationMs >= 95, `${result.phases[0]!.durationMs} ms`)
+    })
+  })
+
+  describe('and it travels inside a phase', () => {
+    beforeEach(async () => {
+      const scenario = defineScenario({
+        name: 'away and back',
+        async run({ enter, phase, travel }) {
+          await enter(PLAZA)
+          await phase('away and back', {}, async () => {
+            await travel({ name: 'flagtag', realm: 'flagtag.dcl.eth' })
+            await travel(PLAZA)
+          })
+        }
+      })
+      result = await runScenario(scenario, engine.client)
+    })
+
+    it('should make the trips part of that phase', () => {
+      assert.equal(result.error, undefined)
+      assert.deepEqual(names(result.phases), ['enter plaza', 'away and back'])
+    })
+
+    it('should date the moments of each trip in it', () => {
+      assert.deepEqual(Object.keys(result.phases[1]!.marks), ['to flagtag: arrived', 'to flagtag: ready', 'to plaza: arrived', 'to plaza: ready'])
+    })
+  })
+
+  describe('and a phase starts inside another', () => {
+    beforeEach(async () => {
+      const scenario = defineScenario({ name: 'nested', run: async ({ phase }) => void (await phase('outer', {}, () => phase('inner', {}))) })
+      result = await runScenario(scenario, engine.client)
+    })
+
+    it('should fail, naming both', () => {
+      assert.match(why(result), /the phase "inner" starts inside "outer"/)
+    })
+  })
+
+  describe('and Jump In fails the first time', () => {
+    let entered: boolean[]
+
+    beforeEach(async () => {
+      let clicks = 0
+      const jumpIn = engine.replies.hud_click!
+      engine.replies.hud_click = (line) => {
+        if (++clicks === 1) throw new Error('the button moved')
+        return typeof jumpIn === 'function' ? jumpIn(line) : jumpIn
+      }
+      entered = []
+      const scenario = defineScenario({
+        name: 'again',
+        async run(context) {
+          await context.enter(PLAZA).catch(() => {})
+          entered.push(context.entered)
+          await context.enter(PLAZA)
+          entered.push(context.entered)
+        }
+      })
+      result = await runScenario(scenario, engine.client)
+    })
+
+    it('should let it enter again', () => {
+      assert.equal(result.error, undefined)
+      assert.deepEqual(entered, [false, true])
     })
   })
 
@@ -214,6 +219,10 @@ describe('when a scenario runs', () => {
 
     it('should fail', () => {
       assert.match(why(result), /the scenario ran nothing/)
+    })
+
+    it('should pass when a run may do nothing', async () => {
+      assert.equal((await runScenario(defineScenario({ name: 'idle', run: async () => {} }), engine.client, { mayDoNothing: true })).error, undefined)
     })
   })
 

@@ -119,7 +119,8 @@ export function shareSlot(slot: Slot): { readonly each: Slot; release(): Promise
   }
 }
 
-async function privateDir(dir: string): Promise<void> {
+/** Make `dir`, for this user alone. */
+export async function privateDir(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 })
   // one made before with wider permissions; Windows keeps its own
   if (process.platform !== 'win32' && ((await stat(dir)).mode & 0o077) !== 0) await chmod(dir, 0o700)

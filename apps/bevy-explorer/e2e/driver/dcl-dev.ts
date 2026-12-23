@@ -43,6 +43,8 @@ export interface DclDevClient extends ScenarioClient {
   readonly facts: ClientFacts
   processes(): Promise<BrowserProcess[]>
   display(): Promise<Display>
+  /** The page as a player sees it, the HUD included, as a JPEG at the page's size. */
+  screenshot(): Promise<Buffer>
   trace(categories: readonly string[]): Promise<TraceRecording>
   liveObjects<Class extends string>(reads: Record<Class, string>): Promise<LiveObjects<Class>>
   /** `text` without any credential, for a log or a file. */
@@ -158,6 +160,7 @@ export async function openDclDev(options: DclDevOptions): Promise<DclDevClient> 
       facts,
       processes: () => console_!.processes(),
       display: () => console_!.display(),
+      screenshot: () => console_!.screenshot(),
       trace: (categories) => console_!.trace(categories),
       liveObjects: (reads) => console_!.liveObjects(reads),
       redact,

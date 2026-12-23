@@ -67,7 +67,7 @@ interface WebDriver {
   console(line: string, options?: { timeout?: number; startScreen?: boolean }): Promise<string>
   frameTargets(): unknown[]
   consoleMessages(): PageMessage[]
-  screenshot(): Promise<Buffer>
+  screenshot(options?: { pageSize?: boolean }): Promise<Buffer>
   processes(): Promise<BrowserProcess[]>
   display(): Promise<Display>
   trace(categories: readonly string[]): Promise<TraceRecording>
@@ -230,6 +230,11 @@ export class WebConsole implements Console {
       if (isClientGone(message)) throw new ClientGoneError(normalized, message)
       throw new ConsoleError(normalized, message)
     }
+  }
+
+  /** The page as a player sees it, the HUD included, as a JPEG at the page's size. */
+  screenshot(): Promise<Buffer> {
+    return this.#driver.screenshot({ pageSize: true })
   }
 
   /** What the page said and how it looks now: for a boot that opened but never arrived. */
