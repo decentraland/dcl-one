@@ -536,8 +536,8 @@ holds at once:
 | `catalyst-message-router`, each replica | `MESSAGE_ROUTER_DB_MAX_CONNECTIONS` (4) |
 
 The budget beside the pools covers the job lease session, the credits balance listener
-(two while a stalled one closes) and the lock session of an index build. Each `serve` can
-also open one shared listener for periodic jobs. A pool opens connections as requests need
+(two while a stalled one closes) and the lock session of an index build. Every `serve` process
+opens one shared listener for job wakes and wallet flag observations. A pool opens connections as requests need
 them and closes one idle for 60 s. These figures are ceilings.
 
 With the defaults, one primary that syncs, three API replicas and an indexer can hold
@@ -568,36 +568,27 @@ Past the server's limit PostgreSQL refuses the new connection. The pool keeps tr
 acquire timeout, 10 s, and the request then fails as it does while the database is unreachable.
 A request also waits those 10 s when every connection of its own pool is in use.
 
-## Switching wallet flags to the admin API
+## Wallet flag decisions
 
-Before switching, inspect the multi-accounting detector as well as manual
-scripts. Its PostgreSQL transport sends both flags and unflags in the
-detector transaction. For the API transport, persist each outgoing decision
-and its key atomically with that transaction, then send after commit. Give
-each batch of up to 100 addresses a separate key. Retain pending decisions
-across restarts until acknowledged and preserve order for overlapping wallets.
+Send flag and unflag decisions through the credits admin API. PostgreSQL
+notifications cannot change a wallet flag. With `CREDITS_WALLET_FLAGS_API_ONLY=true`,
+a writer requires the admin bearer at startup. With the default `false`,
+a writer without the bearer warns at startup and cannot accept wallet decisions.
 
-Monitor `credits_wallet_flags_received_total` on all writers before cutover.
-An increase on any replica means the channel was still in use. The leased
-listener counts each received message before validation, once across internal
-retries. This measures traffic, including malformed messages. Use the audit
-history to verify applied decisions. A quiet period alone cannot establish
-that producers have switched, particularly during listener downtime.
-
-1. Inventory all producers, including manual scripts. Keep detection policy,
-   exemptions and enrollment checks upstream. A raw `addressesLinked`
-   report may require no action. Send only a final decision through an
+1. Keep detection policy, exemptions and enrollment checks upstream.
+   A raw `addressesLinked` report may require no action.
+   Send only a final decision through an
    authorized admin service. Keep `CATALYRST_CREDITS_ADMIN_TOKEN` inside that
    trusted service and send it as the bearer to a writer.
-2. Run `catalyst schema migrate` and upgrade every writer before relying on
-   retries. An older writer ignores the header and can apply a command again.
-   Verify that proxies forward `Idempotency-Key` on POST and DELETE. Test a
-   duplicate on a second replica in staging and check the audit history.
+2. Store each automated decision and its key together in the producer's
+   transaction. Send after commit and retain pending decisions
+   across restarts until acknowledged. Give each batch its own key.
+   Proxies must forward `Idempotency-Key` on both POST and DELETE.
 3. Send `POST /credits/admin/flags` with `{"addresses":["<wallet>"],"source":"<source>"}`
    and an optional `ip`, or `DELETE /credits/admin/flags/{address}`. POST
    flags every listed wallet, up to 100. The same handlers also serve
-   `/shop-api/admin/flags`. Persist a unique operation ID before dispatch
-   and send it as a single `Idempotency-Key` header (1–200 ASCII letters,
+   `/shop-api/admin/flags`. Send the operation ID as a single
+   `Idempotency-Key` header (1–200 ASCII letters,
    digits or `._:-`). Use a UUID or prefix a stable event ID with its
    producer name. Reuse that key only for retries of the same decision.
    Wallet handlers do not trim the header and reject empty, repeated or
@@ -613,27 +604,40 @@ that producers have switched, particularly during listener downtime.
    flag or deletes a newer one. A key cannot order different decisions.
    Resolve a lost response by retrying the identical keyed request before
    sending a later decision. Stop and reconcile a conflict (409), a missing
-   `replayed` field or an unresolved delivery against the current flag list
-   and audit rows. Unkeyed operator requests retain their original behavior
-   and can write another audit entry on retry.
-5. Stop channel sends and drain outstanding writes before switching each
-   producer. Never submit the same decision by both transports. Compare the
-   intended wallet set with `GET /credits/admin/flags`. Once every producer
-   uses HTTP, set `CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving
-   replica. Writers require the admin bearer. Verify that no replica can
-   acquire the `credits-wallet-flags` job.
+   `replayed` field or an unresolved delivery against `GET /credits/admin/flags`
+   and the audit rows. A retry of an unkeyed operator request can write
+   another audit entry.
 
-For rollback, pause producers and reconcile unconfirmed decisions first.
-Keep the receipt table. Restore the leased writer and verify its subscription
-before resuming notifications. Messages sent without a subscribed writer
-cannot be replayed. Disable automated HTTP retries before restoring an
-older binary.
+Automated and manual decisions sent with the bearer share one audit actor,
+`token:CATALYRST_CREDITS_ADMIN_TOKEN`. An unflag records no source, so tell
+them apart by `idempotencyKeyHash` in the row's detail: it is present only
+on keyed decisions and is the SHA-256 of the producer's key. Keep manual
+decisions unkeyed.
 
-In API-only mode the shared `job-wakes` listener warns once per process and
+The shared `job-wakes` listener warns once per process and
 increments `credits_wallet_flags_ignored_total` for each message it receives.
 Check for increases on any serving replica. Each subscribed replica sees
 the same notifications. A quiet counter during a disconnect is inconclusive.
 The observer never applies a command or logs wallet details.
+Load [the wallet alert](../monitoring/credits.rules.yml) before the cutover.
+Use the ignored counter for producer monitoring. Remove the received-counter
+panel when the last listener that applies decisions leaves the fleet.
+
+Verify the admin token on each writer before switching producers. Keep the
+leased notification writer running until every producer uses the keyed API
+or has stopped and all prior decisions have been reconciled. Then set
+`CREDITS_WALLET_FLAGS_API_ONLY=true` across the serving fleet and confirm
+the old writer has released its lease before deploying this release.
+
+To roll back to notification delivery, pause producers and disable automated
+HTTP retries before restoring a release with the leased wallet writer.
+Retain the receipt table and reconcile outstanding commands. A release that
+ignores `Idempotency-Key` can apply a retried decision twice. Set
+`CREDITS_WALLET_FLAGS_API_ONLY=false` on the restored release. Confirm the
+writer holds its lease and is listening. Restrict database access to trusted
+roles because any connected role can send flag or unflag notifications to
+that writer. Reconcile missed decisions against the detector and admin audit
+before resuming delivery. PostgreSQL does not replay notifications.
 
 ## Magic account deletion
 

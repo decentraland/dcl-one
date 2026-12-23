@@ -100,10 +100,11 @@ promtool test rules index.test.yml
 Every `catalyst serve` process exposes `/metrics` on `SERVE_METRICS_BIND`,
 `127.0.0.1:5006` by default. Scrape it every minute with the Prometheus job
 name `catalyst-serve`, from a collector in the same network namespace or
-through a private scrape proxy, as for the index. Keep the scrape target's
-`job`, `instance` and, when present, `cluster` labels: every node reports the
-loopback default as its `instance`, so `cluster` is what tells nodes of
-different clusters apart, and the rules group by it. Load `reads.rules.yml`
+through a private scrape proxy, as for the index. Set `cluster` for each
+deployment. Within a cluster, give every serving process a distinct
+`instance` value or add a unique `replica` label. The loopback address
+alone repeats across replicas. Preserve these labels through remote write
+so counters from different processes stay separate. Load `reads.rules.yml`
 through `rule_files` and add this child route beside the index one.
 
 ```yaml
@@ -178,4 +179,24 @@ commits before resuming.
 ```sh
 promtool check rules camera.rules.yml
 promtool test rules camera.test.yml
+```
+
+## Wallet flag alerts
+
+Load `credits.rules.yml` and route `CatalystWalletDecisionIgnored` to the
+operators responsible for credits. Scrape each serving replica under
+`job="catalyst-serve"`. Use a unique `instance` or `replica` per process
+within each cluster. Overlapping counters with identical labels can look
+like resets. The rule evaluates every minute and groups by cluster and job
+after checking each series. The ignored counter starts at zero. An increase
+or a positive value that differs from the last sample before the 15-minute
+window raises one alert per cluster. The rule looks back an extra 15 minutes
+for that sample. A positive value without a baseline also alerts, including
+after a prolonged scrape outage. Verify the detector and reconcile flag and
+unflag decisions using the [wallet procedure](../containers/README.md#wallet-flag-decisions).
+Silence during a listener disconnect does not establish a successful cutover.
+
+```sh
+promtool check rules credits.rules.yml
+promtool test rules credits.test.yml
 ```

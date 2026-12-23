@@ -243,6 +243,7 @@ mod metrics_tests {
             "worlds_access_log_rows_dropped_total{reason=\"queue_closed\"} 0",
             "worlds_access_log_rows_dropped_total{reason=\"insert_error\"} 0",
             "dcl_content_server_sync_state 0",
+            "credits_wallet_flags_ignored_total 0",
         ] {
             assert!(rendered.contains(sample), "missing {sample}: {rendered}");
         }
@@ -261,14 +262,10 @@ fn serve_jobs(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<jobs::
     } else {
         jobs
     };
-    let jobs = if config.shop.credits_wallet_flags_api_only {
-        jobs.with_channel_observer(
-            shop::credits::wallet_flags::CHANNEL,
-            shop::credits::wallet_flags::observe_stray,
-        )
-    } else {
-        jobs
-    };
+    let jobs = jobs.with_channel_observer(
+        shop::credits::wallet_flags::CHANNEL,
+        shop::credits::wallet_flags::observe_stray,
+    );
     Ok(Arc::new(jobs))
 }
 
@@ -277,27 +274,21 @@ mod wallet_flags_tests {
     use super::*;
 
     #[tokio::test]
-    async fn serve_jobs_counts_wallet_flag_notifications_on_an_api_only_replica() {
+    async fn serve_jobs_counts_ignored_wallet_notifications() {
         let Some(pool) = db::scratch::isolated_pool(1).await else {
             return;
         };
-        let jobs_for = |api_only| {
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let jobs = {
             let config = Config::parse_env_for_tests([
                 ("DATABASE_URL", "postgres://unused@127.0.0.1:1/postgres"),
                 ("FLEET_JOBS_ENABLED", "false"),
-                ("CREDITS_WALLET_FLAGS_API_ONLY", api_only),
             ])
             .unwrap();
             serve_jobs(&config, &pool).unwrap()
         };
-        let legacy = jobs_for("false");
-        assert!(!legacy.report().iter().any(|job| job.name == "job-wakes"));
-        assert!(legacy.shutdown(Duration::from_secs(1)).await.is_empty());
-
-        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
-        let handle = recorder.handle();
-        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
-        let jobs = jobs_for("true");
         tokio::time::timeout(Duration::from_secs(10), async {
             // Wait until LISTEN has committed before sending the two messages.
             while !jobs
@@ -308,8 +299,8 @@ mod wallet_flags_tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             sqlx::query(
-                "SELECT pg_notify('credits.wallet_flags', 'first'),
-                                pg_notify('credits.wallet_flags', 'second')",
+                r#"SELECT pg_notify('credits.wallet_flags', '{"action":"flag","addresses":["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"source":"fixture"}'),
+                          pg_notify('credits.wallet_flags', 'malformed')"#,
             )
             .execute(&pool)
             .await
@@ -323,7 +314,7 @@ mod wallet_flags_tests {
             }
         })
         .await
-        .expect("the API-only observer should count both wallet flag messages");
+        .expect("the shared observer should count both wallet flag messages");
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 }

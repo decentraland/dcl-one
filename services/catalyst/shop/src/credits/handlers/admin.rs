@@ -1,6 +1,5 @@
 //! The operator routes behind [`RequireAdmin`]: grants, revokes, the claim
-//! block, the multi-accounting flags (notified over `wallet_flags.rs` or
-//! posted by an operator), the pack
+//! block, the multi-accounting flags, the pack
 //! catalogue, the purchase/ledger pages, the reconciler and the test send of
 //! the purchase receipt. Every mutation and every test send audits into
 //! `ops.admin_audit` with the server-chosen actor.
@@ -220,9 +219,7 @@ fn wallet_key(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
     Err(ApiError::bad_request("invalid Idempotency-Key"))
 }
 
-/// `POST /admin/flags`: an operator's flag by hand, the body the
-/// `credits.wallet_flags` notification carries (`FlagBody`). Every address
-/// of the body is flagged, the body being each row's linked set.
+/// `POST /admin/flags` flags every address in the linked set.
 async fn flag_wallets(
     admin: RequireAdmin,
     State(state): State<SharedState>,
@@ -236,7 +233,7 @@ async fn flag_wallets(
     let key = wallet_key(&headers)?;
     let outcome = state
         .credits
-        .wallet_decision(WalletDecision::Flag(&flag), &actor, key, None)
+        .wallet_decision(WalletDecision::Flag(&flag), &actor, key)
         .await?;
     Ok(Json(FlagOut {
         flagged: flag.addresses,
@@ -263,7 +260,7 @@ async fn unflag_wallet(
     let key = wallet_key(&headers)?;
     let outcome = state
         .credits
-        .wallet_decision(WalletDecision::Unflag(&address), &actor, key, None)
+        .wallet_decision(WalletDecision::Unflag(&address), &actor, key)
         .await?;
     Ok(Json(UnflagOut {
         address,

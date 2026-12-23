@@ -53,11 +53,9 @@ pub struct WalletRow {
     pub available_cents: i64,
     pub earned_cents: i64,
     /// The operator's block (`credits.wallets.is_blocked_for_claiming`) or a
-    /// multi-accounting flag (`credits.wallet_flags`, notified on its channel
-    /// or posted through `POST /admin/flags`). The flag blocks claiming only:
-    /// this row and the captcha claim fold it in, the spend and the
-    /// reservation read the operator's block alone, so paid credits are
-    /// never held by a flag. The admin's unflag and the operator's unblock
+    /// multi-accounting flag (`credits.wallet_flags`, posted through `POST /admin/flags`).
+    /// Flags block claims, studio grants, scene rewards and goal progress.
+    /// Spending and reservations read the operator's block alone. The admin's unflag and the operator's unblock
     /// delete the wallet's flag.
     pub is_blocked_for_claiming: bool,
 }

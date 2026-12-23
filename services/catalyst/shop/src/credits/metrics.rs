@@ -46,23 +46,17 @@ use tokio_util::sync::CancellationToken;
 use super::errors::ApiError;
 use super::store::Credits;
 
-const RECEIVED_WALLET_FLAGS: CounterFamily<0> = CounterFamily::new(
-    "credits_wallet_flags_received_total",
-    "Wallet flag messages received by the leased listener before validation or retries.",
-    None,
-    &[],
-);
-
-pub(super) fn received_wallet_flag() {
-    RECEIVED_WALLET_FLAGS.handle([]).increment(1);
-}
-
 const STRAY_WALLET_FLAGS: CounterFamily<0> = CounterFamily::new(
     "credits_wallet_flags_ignored_total",
-    "Wallet flag notifications ignored by this serving replica in API-only mode.",
+    "Wallet flag notifications ignored by this serving replica.",
     None,
     &[],
 );
+
+/// Publish a baseline on every serving replica, including read-only nodes.
+pub fn register_series() {
+    STRAY_WALLET_FLAGS.handle([]).increment(0);
+}
 
 pub(super) fn stray_wallet_flag() {
     STRAY_WALLET_FLAGS.handle([]).increment(1);
@@ -148,7 +142,6 @@ const REVOCATIONS_PENDING: GaugeFamily<0> = GaugeFamily::new(
 );
 
 pub const FAMILIES: &[Descriptor] = &[
-    RECEIVED_WALLET_FLAGS.descriptor,
     STRAY_WALLET_FLAGS.descriptor,
     PURCHASES.descriptor,
     PURCHASE_USD_CENTS.descriptor,

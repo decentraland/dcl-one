@@ -345,8 +345,8 @@ pub struct NodeConfig {
 /// closes) and the lock session of one index build.
 pub const PG_CONNECTIONS_BESIDE_POOLS: u32 = 4;
 
-/// Budget for one shared LISTEN session per serve process. This is an
-/// upper bound. An API-only process opens it only with a cache subscriber.
+/// Each serve process opens one shared LISTEN session, including API-only
+/// replicas observing wallet flag notifications.
 const SERVE_CONNECTIONS_BESIDE_POOLS: u32 = PG_CONNECTIONS_BESIDE_POOLS + 1;
 
 impl NodeConfig {

@@ -94,6 +94,37 @@ pub async fn record<'e, E: PgExecutor<'e>>(executor: E, entry: &Entry<'_>) -> sq
     .await
 }
 
+/// Record a single decision for each target, in order. Send the shared
+/// detail once even when it contains the entire linked set.
+pub async fn record_targets<'e, 'a, E>(
+    executor: E,
+    entry: Entry<'a>,
+    targets: &'a [String],
+) -> sqlx::Result<()>
+where
+    E: PgExecutor<'e>,
+{
+    known_domain(&entry)?;
+    if targets.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO ops.admin_audit (actor, domain, action, target, detail, result)
+         SELECT $1, $2, $3, t.target, $5, $6
+         FROM unnest($4::text[]) WITH ORDINALITY AS t(target, n)
+         ORDER BY t.n",
+    )
+    .bind(entry.actor)
+    .bind(entry.domain)
+    .bind(entry.action)
+    .bind(targets)
+    .bind(&entry.detail)
+    .bind(entry.result)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
 /// [`record`] for many rows in one statement (a bulk operator command),
 /// in `entries` order. Any domain outside [`AUDIT_DOMAINS`] refuses the
 /// whole batch before anything is written.
@@ -149,6 +180,29 @@ pub async fn record_after(pool: &PgPool, entry: &Entry<'_>) -> Option<i64> {
                 "failed to write the ops.admin_audit row (mutation already applied)"
             );
             None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn empty_and_invalid_audit_batches_do_not_need_a_connection() {
+        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        pool.close().await;
+        let entry = Entry::new("test", "credits", "flag");
+        record_targets(&pool, entry, &[]).await.unwrap();
+        let invalid = Entry::new("test", "unknown", "flag");
+        let targets = ["first".to_owned(), "second".to_owned()];
+        for batch in [&targets[..0], &targets[..1], &targets[..]] {
+            let error = record_targets(&pool, invalid.clone(), batch)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, sqlx::Error::Protocol(message) if message.contains("unknown domain"))
+            );
         }
     }
 }

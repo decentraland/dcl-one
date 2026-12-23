@@ -308,11 +308,9 @@ to the shared database. A different configured chain skips this handler.
 
 ## Periodic job wake-ups
 
-A `serve` process with eligible subscribers opens one extra PostgreSQL
-session for `job-wakes`. It shares that session across jobs, including on
-standbys. The connection budget reserves this slot on every server.
-Plain API replicas open it only when a local subscriber such as the
-shared feature flag cache is installed.
+Every `serve` process reserves one PostgreSQL session for `job-wakes`.
+The observer for stray `credits.wallet_flags` messages opens it on API
+replicas and standbys too. All job subscribers share that session.
 Fleet runners also listen to `new_deployment`, and with badge processing
 enabled, `social.client_events`. The listener recognizes the `profile:`
 prefix and discards the payloads. It never logs client event data.
@@ -7188,17 +7186,10 @@ retained data is not a supported application feature.
 
 ## Credits wallet flags workload
 
-`credits.wallet_flags` (`schemas/60_ops.sql`) is the multi-accounting flag
-notified on the `credits.wallet_flags` channel, `{action: "flag", addresses,
-source, ip}` (`shop/src/credits/wallet_flags.rs`), or posted through the
-admin, `POST /credits/admin/flags {addresses, source, ip}` (the shape the
-events-notifier posted to the credits server's `/flag`): one row per flagged
-wallet, keyed by address, with the source that raised it, the IP it reported
-and the wallets it was linked with (`linked_addresses`, the body's list). The
-node stores flags supplied by producers. When enabled, the writer retries
-connection-pool acquisition timeouts and known rolled-back transactions in arrival
-order while it holds the lease. Producers that require acknowledgement across
-listener restarts can submit flags through the admin HTTP endpoint.
+The admin API records final multi-accounting decisions in
+`credits.wallet_flags` (`schemas/60_ops.sql`). For each wallet in a request
+it stores the source, optional IP and linked addresses. The primary key
+is the wallet address. The caller supplies the decision.
 
 For HTTP callers that can lose a response, one `Idempotency-Key` identifies
 one final wallet decision across both admin route prefixes, all writers and
@@ -7222,52 +7213,35 @@ and optional IP. An unflag includes its action and address. The audit detail
 records the key digest in `idempotencyKeyHash`. Keep receipts after an unflag
 or operator unblock so replaying an acknowledged decision cannot undo a
 later one. Distinct keys convey no ordering. Coordinate commands per wallet
-as described in [the cutover procedure](infra/containers/README.md#switching-wallet-flags-to-the-admin-api).
+as described in [Wallet flag decisions](infra/containers/README.md#wallet-flag-decisions).
 
-With `CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving replica, only
-the admin API accepts flag commands. Writers require an admin bearer.
-The shared listener counts ignored messages without applying them or
-logging their contents. A writer left in the default mode can still
-acquire the lease and apply notifications.
+The shared listener counts stray messages without applying them. A release
+with a notification writer trusts every role that can connect to the
+database. PostgreSQL has no per-channel permission for `NOTIFY`. Keep
+receipts and pause HTTP retries before restoring such a writer. Setting
+`CREDITS_WALLET_FLAGS_API_ONLY=true` requires the admin bearer on writers.
+With the setting off, a writer without a bearer warns at startup and
+cannot accept wallet flag changes through the admin API.
 
-Writers are the leased `credits-wallet-flags` listener (where
-`OPS_WRITES_ENABLED` is on and `CREDITS_WALLET_FLAGS_API_ONLY` is off) and the admin's `POST /credits/admin/flags`, the
-same upsert per address with one `ops.admin_audit` row per wallet in the same
-transaction (the listener's actor is `pg:credits.wallet_flags`), the notified
-or admin unflag (`DELETE /credits/admin/flags/{address}`) and the credits
-operator's unblock
+`POST /credits/admin/flags` upserts the flags and writes one
+`ops.admin_audit` row per wallet in the same transaction. A linked set
+uses one audit insert in normalized address order. The request detail
+is sent once and retained on every row. A flag is removed
+by `DELETE /credits/admin/flags/{address}` or the credits operator's unblock
 (`admin_store.rs` `admin_set_blocked`), which deletes the wallet's flag in the
 transaction that clears its block. Readers are the credits claim (`EXISTS` by
 address, folded into the captcha claim and the balance reports as
 `is_blocked_for_claiming`; the spend and the reservation read the operator's
 block alone, so a flag never holds credits a wallet has), a studio's grant
 (`studio_grants.rs`, `EXISTS` by address under the studio's lock, after the
-studio's own checks) and the admin list
+studio's own checks), a scene reward (`scene_rewards.rs`, after its other
+checks), goal progress (`goals::wallet_refusal`) and the admin list
 (`GET /credits/admin/flags`, by address or paged by `flagged_at`). Rows are
 small and few: a flag per wallet reported.
 
-When enabled, the writer checks its lease's fence ("Fleet job leases") in
-each flag and unflag transaction. A listener whose lease another process took stays
-subscribed until it notices, and both would apply each notification: two audit
-rows, and a flag possibly committed after the unflag that followed it. The
-stale listener rolls back the refused write and drops its subscription. The job
-backs off and returns to standby until it can acquire the lease again. Neither
-listener applies a notification that commits between the new holder's claim
-and its `LISTEN`, as happens when no listener is up. The admin routes take no
-lease and make no check. Workload: one keyed `FOR SHARE` read per notification.
-
-When a leased writer is enabled, every database role can raise or release
-a flag because Postgres has no per-channel `NOTIFY` privilege. The writer
-applies it as an audited admin action. The roles are the node's own
-and the flagging service's; a role granted to anyone else can flag wallets, and
-a notification sent without a subscribed writer is lost. A queue table under `GRANT
-INSERT` to one role, or a `SECURITY DEFINER` function, would name the writer
-and keep the flags raised while no listener is up: the next step if the
-database gains other roles.
-
-Invariants: a flag is a signal, not a verdict: it holds the credits claim and
-refuses a studio's grant to the wallet, nothing else, and the admin's unflag
-or the operator's unblock deletes it; nothing
+Invariants: a flag is a signal, not a verdict: it holds the credits claim,
+refuses the wallet's studio grants and scene rewards and stops its goal
+progress. The admin's unflag or the operator's unblock deletes it; nothing
 else does, and a flag never expires. A wallet has at most one flag (the
 primary key); flagging it again keeps `flagged_at` and takes the new source,
 IP and links. Addresses are lower-cased and checked by the table; the handler

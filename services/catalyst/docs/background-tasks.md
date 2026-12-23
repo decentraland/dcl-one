@@ -159,7 +159,6 @@ by one fleet leader when it holds local users, queues or sockets.
 | `storage/src/gc/handoff.rs#streaming_pin` | process | The first active stream starts one renewal loop for local pins. | Preserve renewals during long downloads and test that the loop exits after the last body closes. |
 | `worlds/src/scene_state/delegation.rs#renewal_loop` | scene | Renew scoped credentials for a running scene. | Preserve per-scene expiry, cancellation and refresh isolation. |
 | `jobs/src/wake.rs#listen` | framework | A shared PostgreSQL listener reconnects and signals local consumers. | Keep one listener per process with catch-up after reconnect. |
-| `shop/src/credits/wallet_flags.rs#run_fenced` | registered | The leased listener retries eligible failures in order. Notifications are commands, so collapsing them could drop decisions. | Keep fencing until all producers can replay durable commands. |
 | `shop/src/mana/feed_rate.rs#spawn_refresher` | registered | Each serving replica keeps a local exchange rate with adaptive delay. | Share published observations only with a bounded stale-price policy. |
 | `chain-index/src/runtime/admission.rs#solo` | operation | A timer bounds each solo admission attempt. | Keep the idle deadline and total cap independent. |
 | `shop/src/market/chain_jobs.rs#dispatch` | registered | ShopDriver issues lease requests and dispatches independent chain attempts. | Preserve per-projection failure isolation. |
