@@ -154,7 +154,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
       const posted: unknown[] = [];
       mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish(posted)] });
       const confirm = await review("3");
-      await waitFor(() => expect(within(confirm).getByTestId("shop-sell-approval")).toHaveTextContent("Selling first lets it transfer all your items in this collection, and that permission stays on after the sale."));
+      await waitFor(() => expect(within(confirm).getByTestId("shop-sell-approval")).toHaveTextContent("Selling first lets it transfer all your items in this collection until you revoke that permission in the Shop settings."));
       expect(confirm).not.toHaveTextContent(/your wallet/i);
       press(confirm);
       expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();

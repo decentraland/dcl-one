@@ -738,6 +738,38 @@ describe("creations and sale state", () => {
     expect(sanitizeCollectionName("dcl://neon_nights")).toBe("Neon Nights");
   });
 
+  it.each([
+    [{}, 730, false],
+    [{ cap: 250 }, 250, true],
+  ])("reads a seller's sales past the 100 rows the server gives at once (%o)", async (opts, read, truncated) => {
+    const rows = Array.from({ length: 730 }, (_, i) => ({ id: `s${i}`, itemId: "7", contractAddress: BOOK.collection, buyer: BOOK.buyer, chainId: 137, network: "MATIC", price: "1", seller: BOOK.creator, timestamp: NOW, tokenId: "1", txHash: "0x", type: "mint" }));
+    const shop = fakeShop([{ method: "GET", path: /^\/v1\/sales$/, reply: ({ url }) => {
+      const skip = Number(url.searchParams.get("skip") ?? 0);
+      return { body: { data: rows.slice(skip, skip + Math.min(100, Number(url.searchParams.get("first")))), total: rows.length } };
+    } }]);
+    const out = await fetchSellerSales({ seller: BOOK.creator }, opts, shop.client);
+    expect(out).toMatchObject({ total: 730, truncated });
+    expect(out.rows.map((row) => row.id)).toEqual(rows.slice(0, read).map((row) => row.id));
+  });
+
+  it("asks for a seller's sales one page at a time, and says so when it stops before the server's own count does", async () => {
+    let [running, most, asked] = [0, 0, 0];
+    const client = {
+      market: {
+        sales: async ({ first }: { first: number }) => {
+          most = Math.max(most, ++running);
+          asked += 1;
+          await Promise.resolve();
+          running -= 1;
+          // A seller of more: the server counts to 5,000 and no further.
+          return { data: Array.from({ length: Math.min(100, first) }, (_, i) => ({ id: `s${i}`, contractAddress: BOOK.collection, price: "1", timestamp: NOW })), total: 5000 };
+        },
+      },
+    } as unknown as Parameters<typeof fetchSellerSales>[2];
+    const out = await fetchSellerSales({ seller: BOOK.creator }, {}, client);
+    expect([out.rows.length, out.truncated, asked, most]).toEqual([2000, true, 20, 1]);
+  });
+
   it("caps a seller's sales read and says it was cut short", async () => {
     const rows = Array.from({ length: 3 }, (_, i) => ({ id: `s${i}`, itemId: "7", contractAddress: BOOK.collection, buyer: BOOK.buyer, chainId: 137, network: "MATIC", price: "1", seller: BOOK.creator, timestamp: NOW, tokenId: "1", txHash: "0x", type: "mint" }));
     const shop = fakeShop([{ method: "GET", path: /^\/v1\/sales$/, reply: ({ url }) => ({ body: { data: rows.slice(0, Number(url.searchParams.get("first"))), total: 10 } }) }]);

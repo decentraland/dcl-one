@@ -198,7 +198,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
 
 /**
  * What selling asks of an email account first when the Marketplace can't move the collection's items yet: a permission
- * that covers the whole collection and stays on after the sale. `asks`: it is missing, so it will be asked for.
+ * that covers the whole collection until it is revoked in the settings. `asks`: it is missing, so it will be asked for.
  * Otherwise it may be: the permission couldn't be read.
  */
 function SellApprovalNotice({ chainId, contract, asks }: { chainId: ChainId; contract: string; asks: boolean }) {
@@ -207,9 +207,9 @@ function SellApprovalNotice({ chainId, contract, asks }: { chainId: ChainId; con
     <DialogHint testId="shop-sell-approval">
       Selling uses <ShopContractLink name={name} href={explorerAddressUrl(chainId, contract)} /> on {chainLabel(chainId)}.{" "}
       {asks ? (
-        <>Selling first lets it transfer all your items in this collection, and that permission stays on after the sale.</>
+        <>Selling first lets it transfer all your items in this collection until you revoke that permission in the Shop settings.</>
       ) : (
-        <>If you haven&apos;t approved it, selling first lets it transfer all your items in this collection, and that permission stays on after the sale.</>
+        <>If you haven&apos;t approved it, selling first lets it transfer all your items in this collection until you revoke that permission in the Shop settings.</>
       )}
     </DialogHint>
   );

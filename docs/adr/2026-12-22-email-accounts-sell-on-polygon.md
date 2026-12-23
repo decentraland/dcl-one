@@ -122,8 +122,15 @@ take-down, another try only lists.
 ## Consequences
 
 - The Marketplace's permission covers all the account's items in the collection
-  and stays on after the sale. The screen says so before it is asked for. An
-  email account can't revoke it from the Shop's settings yet. That is the next
-  work, before the switch goes on.
+  until it is revoked. The screen says so before it is asked for.
+- An email account revokes it from the Shop's settings, whether this switch and
+  the Marketplace are on or off, so turning either off never traps a permission.
+  There it can only turn off a permission to sell a Polygon collection, through
+  the relay. Its in-app wallet signs an exact revocation on a plain request,
+  because it hands nothing over.
+- The settings look for those permissions in the collections of the first 1,000
+  items the account holds, and of its latest 1,000 sales by listing and 1,000 by
+  offer. They say when they couldn't read them all. A collection whose items all
+  left the account without a sale isn't found.
 - A sale pays MANA to the account's address on Polygon.
 - The switch is off by default, and an unread switch counts as off.
