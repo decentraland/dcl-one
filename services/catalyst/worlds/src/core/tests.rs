@@ -904,6 +904,21 @@ async fn a_name_transfer_ends_the_previous_owners_grants() {
             .unwrap(),
         crate::policy::Access::NotAllowed
     );
+    // Neither listed as a scene admin nor kept from the new holder's bans.
+    assert_eq!(
+        policy
+            .world_grantees(&world, &parcels(&["0,0"]))
+            .await
+            .unwrap(),
+        std::collections::BTreeSet::new()
+    );
+    assert_eq!(
+        policy
+            .protected_addresses(&world, &parcels(&["0,0"]))
+            .await
+            .unwrap(),
+        std::collections::BTreeSet::from([new.address.clone()])
+    );
     assert_eq!(stored_grants(&f.pool, &world).await.len(), 3);
 
     let report = super::owners::reconcile_owners(&f.state).await.unwrap();
@@ -929,12 +944,89 @@ async fn a_name_transfer_ends_the_previous_owners_grants() {
     )
     .await;
     assert!(holds(Permission::Deployment, &deployer).await);
+    assert_eq!(
+        policy
+            .world_grantees(&world, &parcels(&["0,0"]))
+            .await
+            .unwrap(),
+        std::collections::BTreeSet::from([deployer.address.clone()])
+    );
     post_entity(
         &f.app,
         &deployment(&deployer, &world, "Regranted", "0,0", &["0,0"]).await,
         200,
     )
     .await;
+}
+
+/// A mirrored row that stores an owner and carries no "set here" mark
+/// follows a NAME transfer on the next mirror pass: the pass asks for the
+/// holder, records it, drops the previous owner's grants and copies the
+/// source's allow-list under the new holder, so the listed guest is admitted.
+#[tokio::test]
+async fn a_mirror_pass_records_the_new_holder_of_an_unmarked_row() {
+    let Some(f) = fixture().await else { return };
+    let world = world_name();
+    let (old, new) = (Wallet::random(), Wallet::random());
+    let (streamer, guest) = (Wallet::random(), Wallet::random());
+    f.names.set(&old.address, world.label());
+    sqlx::query(
+        "INSERT INTO worlds.worlds (name, owner, mirror_source, access_type) \
+         VALUES ($1, $2, 'https://upstream.example', 'allow-list')",
+    )
+    .bind(world.key())
+    .bind(&old.address)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO worlds.world_permissions (world_name, permission, address) \
+         VALUES ($1, 'streaming', $2)",
+    )
+    .bind(world.key())
+    .bind(&streamer.address)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let policy = &f.state.policy;
+    let source = AccessSetting::AllowList {
+        wallets: vec![guest.address.as_str().to_owned()],
+        communities: Vec::new(),
+    };
+    let pass = async || {
+        let holder = crate::mirror::name_holder(&f.pool, Some(policy), &world).await;
+        let mut tx = f.pool.begin().await.unwrap();
+        store::replace_mirrored_access(&mut tx, &world, &source, holder.as_ref())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        holder
+    };
+    assert_eq!(pass().await, Some(old.address.clone()));
+    assert_eq!(stored_grants(&f.pool, &world).await.len(), 2);
+
+    f.names.forget(&old.address);
+    f.names.set(&new.address, world.label());
+    f.market.graph.names.clear();
+    f.market.graph.name_owner.clear();
+
+    assert_eq!(pass().await, Some(new.address.clone()));
+    assert_eq!(
+        stored_owner(&f.pool, &world).await.as_deref(),
+        Some(new.address.as_str())
+    );
+    assert_eq!(
+        stored_grants(&f.pool, &world).await,
+        vec![("access".to_owned(), guest.address.as_str().to_owned())]
+    );
+    let now = chrono::Utc::now().naive_utc();
+    assert_eq!(
+        policy
+            .can_access(&world, &guest.address, None, None, None, now)
+            .await
+            .unwrap(),
+        crate::policy::Access::Allowed(crate::policy::AccessGrant::AllowListed)
+    );
 }
 
 /// The new holder's first permission edit, and its first publish, each

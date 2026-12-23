@@ -1966,14 +1966,20 @@ impl Policy {
     }
 
     /// The deployment/streaming grantees of `world` whose grant is
-    /// world-wide or touches `parcels`, without the owner.
+    /// world-wide or touches `parcels`, without the owner. Only the current
+    /// owner's grants count ([`Self::grants_stand`], the holder read as
+    /// admission reads it): after a NAME transfer the previous owner's
+    /// grantees are not listed. While the holder is undetermined the stored
+    /// grantees are returned, as [`Self::protected_addresses`] keeps the
+    /// stored owner then.
     pub async fn world_grantees(
         &self,
         world: &WorldName,
         parcels: &ParcelSet,
     ) -> Result<BTreeSet<Address>, AuthorityNotEstablished> {
-        let grantees: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT wp.address FROM worlds.world_permissions wp \
+        let grantees: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT DISTINCT wp.address, w.owner FROM worlds.world_permissions wp \
+             LEFT JOIN worlds.worlds w ON w.name = wp.world_name \
              WHERE wp.world_name = $1 AND wp.permission IN ('deployment', 'streaming') \
                AND (NOT EXISTS (SELECT 1 FROM worlds.world_permission_parcels wpp \
                                  WHERE (wpp.world_name, wpp.permission, wpp.address) = (wp.world_name, wp.permission, wp.address)) \
@@ -1986,9 +1992,21 @@ impl Policy {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| store_unavailable("worlds.world_permissions", &e))?;
+        if let Some((_, issuer)) = grantees.first() {
+            let stand = self
+                .grants_stand(None, world, issuer.as_deref(), true)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%world, %error, "world owner undetermined; stored grantees kept");
+                    true
+                });
+            if !stand {
+                return Ok(BTreeSet::new());
+            }
+        }
         Ok(grantees
             .iter()
-            .filter_map(|a| Address::parse(a).ok())
+            .filter_map(|(a, _)| Address::parse(a).ok())
             .collect())
     }
 }
