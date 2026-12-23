@@ -3,6 +3,8 @@
 // exact MANA amounts, the outage explanation for a route whose index has not caught up, the wrong-network
 // notice (switching only on the owner's click), and the progress of a wallet write.
 
+import { relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
+import { MetaTransactionError } from "../lib/metaTx";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
@@ -207,6 +209,11 @@ export type WriteState = { kind: "idle" } | { kind: "working"; label: string } |
 
 /** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. */
 export function writeFailureText(error: unknown): string {
+  if (error instanceof MetaTransactionError && !error.notSent) {
+    return ["We couldn't confirm whether the transaction went through. Check your wallet before trying again.", relayWaitText(error)].filter(Boolean).join(" ");
+  }
+  const limit = relayLimitText(error);
+  if (limit) return limit;
   if (declined(error)) return "You declined in your wallet. Nothing was sent.";
   if (isTxPending(error)) return "The transaction is still pending. It may still complete; check again before trying anything else.";
   if (isTxReverted(error)) return "The transaction was reverted on chain. Nothing changed.";

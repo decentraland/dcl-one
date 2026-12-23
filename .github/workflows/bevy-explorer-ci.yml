@@ -444,14 +444,25 @@ jobs:
       - name: Test the patched Bevy crates
         run: |
           cp Cargo.lock ../bevy/Cargo.lock
-          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
-            --features bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests \
+          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
+            --features bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests.jsonl
-          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
-            --features bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests
+          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
+            --features bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-pbr.jsonl
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests
+      # The crate the colliders use. Its code is the same on every system, so one job tests it.
+      - name: Test the patched parry crate
+        if: runner.os == 'Linux'
+        env:
+          DCL_PATCHED_SOURCES_CACHE: ${{ github.workspace }}/.cache/patched-sources
+        run: |
+          python3 "$GITHUB_WORKSPACE/tooling/patched-sources.py" materialise parry
+          cp Cargo.lock ../forks/parry/Cargo.lock
+          cargo test --manifest-path ../forks/parry/Cargo.toml -p parry3d-f64 --lib --target-dir target/fork-tests \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-parry.jsonl
+          cargo test --manifest-path ../forks/parry/Cargo.toml -p parry3d-f64 --lib --target-dir target/fork-tests
       - name: Take the scene runtime from its job
         if: runner.os == 'Linux'
         uses: ./.github/actions/bevy-explorer-scene-runtime
@@ -506,16 +517,44 @@ jobs:
           grep -Fx 'test debug_imposters::tests::debug_imposter_colors_render ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
           grep -Fx 'test floor_imposter::test::floor_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
           grep -Fx 'test bake_scene::test::text_bake_pipeline_compiles ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
-      - name: Test scene material emission
+      - name: Test scene material emission and LOD cross-fades
+        if: runner.os == 'Linux'
+        env:
+          WGPU_BACKEND: vulkan
+          CAPTURE_LOD: ${{ contains(github.event.pull_request.labels.*.name, 'ci:engine') }}
+        run: |
+          set -o pipefail
+          if [[ "$CAPTURE_LOD" == "true" ]]; then
+            export LOD_CAPTURE_GIF="$RUNNER_TEMP/lod-crossfade.gif"
+          fi
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl scene_material \
+            lod::gpu::textured_lod_crossfade lod::gpu::lod_blue_noise_coverage lod::gpu::lod_blue_noise_web_limits \
+            test::blended_emission_takes_the_alpha_once -- --ignored --exact --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test test::blended_emission_takes_the_alpha_once ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test lod::gpu::textured_lod_crossfade ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test lod::gpu::lod_blue_noise_coverage ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test lod::gpu::lod_blue_noise_web_limits ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+      - name: Test the storage-free LOD shader used by Avatar Preview
         if: runner.os == 'Linux'
         env:
           WGPU_BACKEND: vulkan
         run: |
           set -o pipefail
-          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl scene_material \
-            test::blended_emission_takes_the_alpha_once -- --ignored --exact --test-threads=1 \
-            | tee "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
-          grep -Fx 'test test::blended_emission_takes_the_alpha_once ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          cargo test --locked --profile ci-test -p scene_material --features webgl2 --lib \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/webgl2-lod.jsonl
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/webgl2-lod.jsonl scene_material \
+            lod::gpu::lod_webgl2_coverage -- --ignored --exact --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-webgl2-lod.log"
+          grep -Fx 'test lod::gpu::lod_webgl2_coverage ... ok' "$RUNNER_TEMP/explorer-webgl2-lod.log"
+      - name: Upload the LOD cross-fade on request
+        if: runner.os == 'Linux' && contains(github.event.pull_request.labels.*.name, 'ci:engine')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lod-crossfade
+          path: ${{ runner.temp }}/lod-crossfade.gif
+          if-no-files-found: error
+          retention-days: 14
       - name: Test particle shader pipelines
         if: runner.os == 'Linux'
         env:

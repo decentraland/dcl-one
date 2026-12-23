@@ -9,7 +9,7 @@ import type { Hex } from "viem";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { headBlock, knowsTransaction, minedNonceAt, pendingNonce, receiptOf, type Receipt } from "./chain";
 import { onChain, unresolved, type SendRecord } from "./records";
-import { isCancel } from "./venue";
+import { isCancel, transferredToken } from "./venue";
 
 /** How far below the head the mined count is read: a node that lags by fewer blocks still has the receipt. */
 export const DROPPED_DEPTH = 5n;
@@ -81,6 +81,11 @@ export async function standingOf(chainId: EthereumChainId, record: SendRecord, n
  * was reviewed on doesn't hold until that one ends: it may spend the allowance or the MANA this one counts on, and this one
  * would revert, its fee paid. Waiting costs nothing, as it couldn't be mined before that one anyway. `hash`: the step it
  * waits for. A cancel takes no MANA, so it goes behind anything, and nothing waits for one.
+ *
+ * A transfer is also `behind` (`earlierTransfer`) any unresolved transfer of the same token to someone else, at any nonce
+ * and whatever the node knows of it: a step this node lost may still be held by others, and be mined once the nonces below
+ * it are used, so both could go through. Only one lost at the very nonce this one takes can't be: one of the two is mined
+ * there. That wait may not end by itself: a step below the other transfer may have to be sent again first.
  */
 export async function nonceFor(
   chainId: EthereumChainId,
@@ -88,7 +93,7 @@ export async function nonceFor(
   all: readonly SendRecord[],
   purchase: string,
   now: number,
-): Promise<{ kind: "free"; nonce: number } | { kind: "taken" } | { kind: "reaching" | "behind"; hash: Hex }> {
+): Promise<{ kind: "free"; nonce: number } | { kind: "taken" } | { kind: "reaching"; hash: Hex } | { kind: "behind"; hash: Hex; earlierTransfer: boolean }> {
   const here = all.filter((r) => onChain(r, chainId));
   const open = here.filter(unresolved);
   // A node that lags behind a mined step of ours still counts its nonce as free.
@@ -102,6 +107,9 @@ export async function nonceFor(
   while (known.some((r) => r.nonce === nonce)) nonce++;
   const beside = open.some((r, i) => r.purchase === purchase && (standings[i] !== "lost" || r.nonce !== nonce));
   if (beside) return { kind: "taken" };
+  const token = transferredToken(purchase);
+  const rival = token === null ? undefined : open.find((r, i) => r.purchase !== purchase && transferredToken(r.purchase) === token && !(standings[i] === "lost" && r.nonce === nonce));
+  if (rival) return { kind: "behind", hash: rival.hash, earlierTransfer: true };
   const first = isCancel(purchase) ? undefined : known.find((r) => r.nonce < nonce && !isCancel(r.purchase));
-  return first ? { kind: "behind", hash: first.hash } : { kind: "free", nonce };
+  return first ? { kind: "behind", hash: first.hash, earlierTransfer: false } : { kind: "free", nonce };
 }

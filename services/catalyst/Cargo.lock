@@ -1760,6 +1760,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "web-transport-quinn",
+ "zeroize",
 ]
 
 [[package]]
@@ -1908,6 +1909,7 @@ dependencies = [
  "regex",
  "reqwest 0.13.5",
  "roxmltree",
+ "rustix 1.1.6",
  "rustls",
  "rustls-native-certs",
  "rustls-pemfile",
@@ -1932,6 +1934,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "web-transport-quinn",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -2187,6 +2190,7 @@ dependencies = [
  "dcl-metrics",
  "getrandom 0.4.4",
  "livekit",
+ "livekit-signaling",
  "prost",
  "prost-build",
  "protox",

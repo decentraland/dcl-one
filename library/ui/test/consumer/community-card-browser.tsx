@@ -22,7 +22,8 @@ createRoot(document.getElementById('root')!).render(
             picture: '',
             name: 'Builders Guild',
             href: '#builders',
-            copyHref: 'https://decentraland.org/social/communities/builders',
+            ownerName: 'Jane',
+            privacy,
             joined: params.has('joined')
           }
         ]}

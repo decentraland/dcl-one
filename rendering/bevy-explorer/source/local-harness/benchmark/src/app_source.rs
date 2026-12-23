@@ -318,9 +318,14 @@ pub fn is_device_name(segment: &str) -> bool {
         upper.as_str(),
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
     ) || ["COM", "LPT"].iter().any(|prefix| {
-        upper
-            .strip_prefix(prefix)
-            .is_some_and(|digit| digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit())
+        upper.strip_prefix(prefix).is_some_and(|digit| {
+            // Windows also reserves the superscripts `¹`, `²` and `³`
+            let mut chars = digit.chars();
+            matches!(
+                (chars.next(), chars.next()),
+                (Some('0'..='9' | '¹' | '²' | '³'), None)
+            )
+        })
     })
 }
 
@@ -502,10 +507,21 @@ mod tests {
 
     #[test]
     fn windows_devices_are_names_wherever_they_stand() {
-        for device in ["con", "NUL", "nul.txt", "Com1", "lpt9.x", "aux ", "CONIN$"] {
+        for device in [
+            "con", "NUL", "nul.txt", "Com1", "lpt9.x", "aux ", "CONIN$", "COM¹", "lpt³.x",
+        ] {
             assert!(is_device_name(device), "{device}");
         }
-        for plain in ["index.html", "console", "com", "com10", "lpt", "a.con"] {
+        for plain in [
+            "index.html",
+            "console",
+            "com",
+            "com10",
+            "lpt",
+            "a.con",
+            "com⁴",
+            "com¹¹",
+        ] {
             assert!(!is_device_name(plain), "{plain}");
         }
     }

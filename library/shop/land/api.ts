@@ -8,6 +8,7 @@
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { NftsResponseBody } from "@catalyst-api/market/NftsResponseBody";
 import { isShopApiError } from "../api/client";
+import { readPages, type PagesOptions } from "../api/pages";
 import { type ShopClient } from "../api/shop";
 
 export type { NftResult };
@@ -205,9 +206,12 @@ export async function fetchNftResult(
 }
 
 /** The account's own LAND, parcels and estates, for the map's "Owned by me" layer. */
-export async function fetchOwnedLand(owner: string, { client, signal }: { client: ShopClient; signal?: AbortSignal }): Promise<NftResult[]> {
-  const body = await client.market.nfts<NftsResponseBody>({ owner: owner.toLowerCase(), isLand: true, first: 1000, skip: 0 }, { signal });
-  return body?.data ?? [];
+export async function fetchOwnedLand(owner: string, { client, signal, sleep }: { client: ShopClient } & PagesOptions): Promise<NftResult[]> {
+  const { rows } = await readPages(async (page) => {
+    const body = await client.market.nfts<NftsResponseBody>({ owner: owner.toLowerCase(), isLand: true, ...page }, { signal });
+    return { data: body?.data ?? [], total: body?.total ?? 0 };
+  }, 1000, { signal, sleep });
+  return rows;
 }
 
 export type LandNftData =
