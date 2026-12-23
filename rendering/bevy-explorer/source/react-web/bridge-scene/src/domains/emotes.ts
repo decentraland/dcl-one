@@ -188,7 +188,8 @@ export function registerEmotes(ctx: Ctx): void {
     }
     if (previewUrns != null) {
       const seen = new Set(baseEmotes.map((e) => itemUrn(e.urn)))
-      const items = [...new Set(previewUrns.map(itemUrn))].filter((urn) => !seen.has(urn))
+      // The slots keep the player's own emotes, which the wheel and the Backpack find in this list.
+      const items = [...new Set([...previewUrns.map(itemUrn), ...slotByItem.keys()])].filter((urn) => !seen.has(urn))
       const { defs, failed } = await resolveDefsByUrnChecked('emotes', base, items)
       const previewed = items.flatMap((urn): Emote[] => {
         const def = defs.get(urn)
