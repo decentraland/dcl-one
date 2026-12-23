@@ -2096,7 +2096,9 @@ count and byte sums read `pending_scenes (world_name, created_at)`. The blob
 collector keeps every file a pending row names, and a leased job reclaims
 expired uploads under the exclusive store lock, unlinking only files a
 batch of that upload wrote (`pending_scene_files.written`), in further holds
-for up to a minute a run when one doesn't reach them all. Local content
+for up to a minute a run when one doesn't reach them all; a hold that leaves
+files clears `written` on those it settled, so the next starts from the rest.
+Local content
 deploys (`POST /entities` and partial publication) and world scene deploys
 take that lock's shared side in their write transaction and re-check every
 file they name, so an unlink batch never removes a file such a deployment

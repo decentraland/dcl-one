@@ -802,6 +802,86 @@ async fn cleanup_without_old_files_keeps_the_lock_and_rechecks_expiry_during_an_
     std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();
 }
 
+/// Stores more files than one hold takes, old enough to reclaim.
+async fn store_old_files(f: &Fixture) -> Vec<String> {
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+    let mut keys = Vec::new();
+    for i in 0..=catalyst_storage::gc::UNLINK_BATCH {
+        let bytes = bytes::Bytes::from(format!("file-{i}"));
+        let key = hash_bytes_v1(&bytes);
+        f.storage.store(&key, bytes).await.unwrap();
+        let path = f.storage.file_path(&key).await.unwrap().unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(old).unwrap();
+        keys.push(key);
+    }
+    keys
+}
+
+async fn pending_upload(pool: &PgPool, entity_id: &str, hours_old: i32, keys: &[String]) {
+    sqlx::query(
+        "WITH upload AS (
+             INSERT INTO worlds.pending_scenes (entity_id, world_name, parcels, entity, deployer, created_at)
+             VALUES ($1, 'test', '{}', '{}', 'owner', timezone('UTC', now()) - make_interval(hours => $2))
+             RETURNING entity_id)
+         INSERT INTO worlds.pending_scene_files (entity_id, hash, size, stored, written)
+         SELECT entity_id, hash, 1, true, true FROM upload, unnest($3::text[]) hash",
+    )
+    .bind(entity_id)
+    .bind(hours_old)
+    .bind(keys)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A run stopped during its first hold, which it finishes and takes no other.
+async fn stopped_in_its_first_hold(f: &Fixture) -> partial::ExpiredUploadsCleanup {
+    let stopping = CancellationToken::new();
+    let mut writer = f.pool.begin().await.unwrap();
+    catalyst_storage::gc::lock_store_shared(&mut writer)
+        .await
+        .unwrap();
+    let (report, ()) = tokio::join!(
+        partial::delete_expired_uploads(&f.state, stopping.clone()),
+        async {
+            trying_exclusive(&f.pool).await;
+            stopping.cancel();
+            writer.commit().await.unwrap();
+        }
+    );
+    report
+}
+
+/// A file another upload still names stays, and settling it is not repeated by the next run.
+#[tokio::test]
+async fn a_stopped_run_keeps_its_progress_over_files_still_in_use() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let f = fixture_on_pool(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    let keys = store_old_files(&f).await;
+    pending_upload(&f.pool, "many-files", 2, &keys).await;
+    pending_upload(&f.pool, "live", 0, &keys).await;
+
+    assert_eq!(stopped_in_its_first_hold(&f).await.removed, 0);
+    assert_eq!(pending_count(&f.pool, "many-files").await, 1);
+    assert_eq!(stopped_in_its_first_hold(&f).await.removed, 1);
+    assert_eq!(pending_count(&f.pool, "many-files").await, 0);
+    assert_eq!(pending_count(&f.pool, "live").await, 1);
+    for key in &keys {
+        assert!(f.storage.exist(key).await.unwrap(), "{key}");
+    }
+    std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();
+}
+
 /// A run takes as many holds as an upload's files need; a stopped job takes none.
 #[tokio::test]
 async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
@@ -816,29 +896,8 @@ async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
         "",
     )
     .await;
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
-    let mut keys = Vec::new();
-    for i in 0..=catalyst_storage::gc::UNLINK_BATCH {
-        let bytes = bytes::Bytes::from(format!("file-{i}"));
-        let key = hash_bytes_v1(&bytes);
-        f.storage.store(&key, bytes).await.unwrap();
-        let path = f.storage.file_path(&key).await.unwrap().unwrap();
-        let file = std::fs::File::options().write(true).open(path).unwrap();
-        file.set_modified(old).unwrap();
-        keys.push(key);
-    }
-    sqlx::query(
-        "WITH upload AS (
-             INSERT INTO worlds.pending_scenes (entity_id, world_name, parcels, entity, deployer, created_at)
-             VALUES ('many-files', 'test', '{}', '{}', 'owner', timezone('UTC', now()) - interval '2 hours')
-             RETURNING entity_id)
-         INSERT INTO worlds.pending_scene_files (entity_id, hash, size, stored, written)
-         SELECT entity_id, hash, 1, true, true FROM upload, unnest($1::text[]) hash",
-    )
-    .bind(&keys)
-    .execute(&f.pool)
-    .await
-    .unwrap();
+    let keys = store_old_files(&f).await;
+    pending_upload(&f.pool, "many-files", 2, &keys).await;
 
     let stopped = CancellationToken::new();
     stopped.cancel();
@@ -847,20 +906,7 @@ async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
     assert_eq!(pending_count(&f.pool, "many-files").await, 1);
     assert!(f.storage.exist(&keys[0]).await.unwrap());
 
-    // Stopped during its first hold, a run finishes that hold and takes no other.
-    let stopping = CancellationToken::new();
-    let mut writer = f.pool.begin().await.unwrap();
-    catalyst_storage::gc::lock_store_shared(&mut writer)
-        .await
-        .unwrap();
-    let (report, ()) = tokio::join!(
-        partial::delete_expired_uploads(&f.state, stopping.clone()),
-        async {
-            trying_exclusive(&f.pool).await;
-            stopping.cancel();
-            writer.commit().await.unwrap();
-        }
-    );
+    let report = stopped_in_its_first_hold(&f).await;
     assert_eq!(
         (report.outcome, report.removed, report.failed),
         ("deferred", 0, 0)

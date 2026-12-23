@@ -1906,7 +1906,7 @@ async fn reclaim_hold(
             broken.insert(entity_id.clone());
         }
     }
-    candidates.drain(..settled);
+    let settled: Vec<(String, String)> = candidates.drain(..settled).collect();
     candidates.retain(|(entity_id, _)| !broken.contains(entity_id));
     let unreached: HashSet<&String> = candidates.iter().map(|(id, _)| id).collect();
     if !unreached.is_empty() {
@@ -1923,12 +1923,25 @@ async fn reclaim_hold(
             .fetch_all(&mut *lock)
             .await
             .map_err(|e| failed(&e))?;
+        // The files this hold settled are done: the next hold, or run, starts from the rest.
+        let (ids, hashes): (Vec<&String>, Vec<&String>) =
+            settled.iter().map(|(id, hash)| (id, hash)).unzip();
+        sqlx::query(
+            "UPDATE worlds.pending_scene_files f SET written = false \
+             FROM unnest($1::text[], $2::text[]) AS s(entity_id, hash) \
+             WHERE f.entity_id = s.entity_id AND f.hash = s.hash",
+        )
+        .bind(ids)
+        .bind(hashes)
+        .execute(&mut *lock)
+        .await
+        .map_err(|e| failed(&e))?;
     }
     lock.commit().await.map_err(|e| failed(&e))?;
     report.reclaimed(gone.len() - broken.len() - unreached.len());
     report.failures(broken.len());
     entity_ids.retain(|id| unreached.contains(id));
-    Ok(settled)
+    Ok(settled.len())
 }
 
 /// Prunes completion receipts and rate windows and refreshes the staging gauges.
