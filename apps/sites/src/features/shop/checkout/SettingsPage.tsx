@@ -35,6 +35,7 @@ import {
   type ShopAuthorizationDescriptor,
 } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
+import { isRevertedTxError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { provedNotSent } from "@shop/checkout/chain/metatx";
 import { friendlyError, isRejection, relayLimitText } from "@shop/checkout/lib/errors";
 import { readPages } from "@shop/api/pages";
@@ -139,8 +140,8 @@ type Control = "change" | "revoke" | "none";
 
 const SIGN_IN_AGAIN = "Sign in again to turn this off. It's still on.";
 
-/** Whether a revocation that failed with `e` may still land. A confirmation that ended is read right before the relay is asked: nothing was handed over. */
-const mayHaveLanded = (e: unknown, signed: boolean) => signed && !provedNotSent(e) && !(e instanceof ReviewEndedError);
+/** Whether a revocation that failed with `e` may still land. A confirmation that ended is read right before the relay is asked: nothing was handed over. One the network rejected changed nothing. */
+const mayHaveLanded = (e: unknown, signed: boolean) => signed && !provedNotSent(e) && !isRevertedTxError(e) && !(e instanceof ReviewEndedError);
 
 /** Why an email account's permission wasn't turned off. `sent`: this press, or one before it, may have reached the relay. */
 function revokeFailure(e: unknown, sent: boolean, signedIn: boolean): string {
@@ -174,7 +175,7 @@ function Authorization({ grant, account, control }: { grant: Grant; account: str
   /** An email account's: only ever off, only through the relay, and only under the sign-in that pressed it. */
   async function revoke() {
     const provider = wallet.host?.provider?.() ?? null;
-    if (!provider) return setError({ text: SIGN_IN_AGAIN });
+    if (!provider) return setError({ text: revokeFailure(null, sent.current, false) });
     setBusy(true);
     setError(null);
     const signedIn = signedInAs(account);

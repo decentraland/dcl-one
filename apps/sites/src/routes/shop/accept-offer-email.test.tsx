@@ -39,6 +39,9 @@ let relayed: Hex[];
 /** What the relay answers a call; `accept` and `setApprovalForAll` by name. */
 let answer: (fn: string) => Response;
 let approved: boolean;
+/** What the bidder holds and lets the marketplace take, in MANA wei; `down`: the reads fail. */
+let funds: { balance: bigint; allowance: bigint; down?: boolean };
+const EIGHT_MANA = 8n * 10n ** 18n;
 
 const innerCall = (call: Hex) => {
   if (call.startsWith(COLLECTION_META_TX)) {
@@ -58,6 +61,7 @@ beforeEach(() => {
   relayed = [];
   answer = sent;
   approved = true;
+  funds = { balance: EIGHT_MANA, allowance: EIGHT_MANA };
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (!String(url).endsWith("/transactions")) throw new Error(`unexpected fetch ${String(url)}`);
     const call = (JSON.parse(String(init?.body)) as { transactionData: { params: [string, Hex] } }).transactionData.params[1];
@@ -68,7 +72,12 @@ beforeEach(() => {
     contracts: {
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
-      [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
+      [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn, args) => {
+        if (fn !== "balanceOf" && fn !== "allowance") return 0n;
+        if (funds.down) throw new Error("down");
+        expect(args.map((a) => String(a).toLowerCase())).toEqual([bidder.address, ...(fn === "allowance" ? [MARKET] : [])].map((a) => a.toLowerCase()));
+        return fn === "balanceOf" ? funds.balance : funds.allowance;
+      } },
     },
   });
   primeRemoteFlags({ [FLAG]: true });
@@ -163,10 +172,53 @@ describe("when an email account accepts an offer on its wearable", () => {
     approved = false;
     const { wallet } = await open();
     const confirm = await review();
-    await waitFor(() => expect(within(confirm).getByTestId("shop-accept-approval")).toHaveTextContent("Accepting it first lets it transfer all your items in this collection until you revoke that permission in the Shop settings."));
+    await waitFor(() => expect(within(confirm).getByTestId("shop-accept-approval")).toHaveTextContent("Accepting it first lets it transfer all your items in this collection until you revoke that permission in the Shop settings. If you have older listings in this collection that you never removed and that haven't expired, they can be bought again at those prices."));
     press(confirm);
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect([relayedCalls(), wallet.sent.length]).toEqual([["setApprovalForAll", "accept"], 0]);
+  });
+
+  describe.each<[string, () => void]>([
+    ["holds less MANA than it offered", () => void (funds.balance = EIGHT_MANA - 1n)],
+    ["lets the Marketplace take less MANA than it offered", () => void (funds.allowance = EIGHT_MANA - 1n)],
+  ])("and the buyer %s", (_, short) => {
+    it.each([
+      ["before the permission it needs", false],
+      ["with the permission held", true],
+    ])("should send nothing %s", async (_when, held) => {
+      approved = held;
+      short();
+      const { wallet } = await open();
+      press(await review());
+      const gone = await screen.findByTestId("shop-accept-gone");
+      expect(gone).toHaveTextContent("The buyer can't pay this offer right now. Nothing was sent.");
+      expect(gone).not.toHaveTextContent(STAYS);
+      expect(screen.getByText("Offer can't be accepted")).toBeInTheDocument();
+      nothing(wallet);
+    });
+
+    it("should accept nothing once the permission went out, and say that the permission stays", async () => {
+      approved = false;
+      answer = () => {
+        short();
+        return sent();
+      };
+      const { wallet } = await open();
+      press(await review());
+      const gone = await screen.findByTestId("shop-accept-gone");
+      expect(gone).toHaveTextContent(`The buyer can't pay this offer right now, so it wasn't accepted. ${STAYS}`);
+      expect(gone).not.toHaveTextContent("Nothing was sent");
+      expect([relayedCalls(), signatures(wallet)]).toEqual([["setApprovalForAll"], 1]);
+    });
+  });
+
+  it("should ask for no permission when what the buyer can pay can't be read", async () => {
+    approved = false;
+    funds.down = true;
+    const { wallet } = await open();
+    press(await review());
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't check this offer, so nothing was sent. Try again in a moment.");
+    nothing(wallet);
   });
 
   it("should ask for no permission it didn't show", async () => {
