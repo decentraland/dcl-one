@@ -25,8 +25,9 @@ const IDENTITIES: usize = 64;
 const QUANTUM: Duration = Duration::from_secs(20);
 /// How long one claim starts reading rooms, well inside [`QUANTUM`].
 const DISCOVERY: Duration = Duration::from_secs(2);
-/// The same for a cause that names its rooms: longer than a read LiveKit fails after about 3 s.
-const NAMED_DISCOVERY: Duration = Duration::from_secs(4);
+/// The same for a cause that names its rooms: longer than one LiveKit request may take (5 s), so
+/// a room that does not answer leaves time for the next.
+const NAMED_DISCOVERY: Duration = Duration::from_secs(7);
 const CLAIM_SECONDS: i64 = 60;
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -1364,7 +1365,8 @@ mod tests {
             f.rooms = serde_json::json!({"rooms":[{"name":"a","sid":"A"},{"name":"b","sid":"B"}]});
             f.rosters
                 .insert("b".into(), serde_json::json!({"participants":participants}));
-            f.unreachable = Some(("a", DISCOVERY + Duration::from_millis(500)));
+            // Just under the 5 s one LiveKit request may take.
+            f.unreachable = Some(("a", Duration::from_millis(4500)));
         }
         assert_eq!(step(&state, &root_key).await, 1);
         assert_eq!(step(&state, &root_key).await, 0);
