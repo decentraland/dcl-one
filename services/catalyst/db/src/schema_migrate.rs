@@ -1031,6 +1031,8 @@ async fn is_unlogged(conn: &mut sqlx::PgConnection, table: &str) -> sqlx::Result
     reason = "PostgreSQL's own names for the lock modes"
 )]
 enum TableLock {
+    /// Each table a new view reads: conflicts only with ACCESS EXCLUSIVE.
+    AccessShare,
     /// Autovacuum storage parameters and `COMMENT ON`: conflicts with no
     /// reader or writer, only with autovacuum and DDL.
     ShareUpdateExclusive,
@@ -1046,6 +1048,7 @@ impl TableLock {
     /// The mode as `LOCK TABLE … IN <mode> MODE` spells it.
     fn sql(self) -> &'static str {
         match self {
+            TableLock::AccessShare => "ACCESS SHARE",
             TableLock::ShareUpdateExclusive => "SHARE UPDATE EXCLUSIVE",
             TableLock::ShareRowExclusive => "SHARE ROW EXCLUSIVE",
             TableLock::AccessExclusive => "ACCESS EXCLUSIVE",
@@ -1055,6 +1058,7 @@ impl TableLock {
     /// The mode as `pg_locks.mode` names it.
     fn mode(self) -> &'static str {
         match self {
+            TableLock::AccessShare => "AccessShareLock",
             TableLock::ShareUpdateExclusive => "ShareUpdateExclusiveLock",
             TableLock::ShareRowExclusive => "ShareRowExclusiveLock",
             TableLock::AccessExclusive => "AccessExclusiveLock",
@@ -2520,7 +2524,7 @@ async fn create_trigger_bounded(
     table: &str,
     sql: &str,
 ) -> Result<(), MigrateError> {
-    if run_bounded(conn, name, table, TableLock::ShareRowExclusive, sql).await? {
+    if run_bounded(conn, name, &[table], TableLock::ShareRowExclusive, sql).await? {
         tracing::info!(trigger = %name, %table,
             "schema migrate: trigger created; its table's writes wait for this run's commit");
         return Ok(());
@@ -2553,7 +2557,7 @@ async fn update_view(
     if view_unchanged(conn, view, sql).await?.ok_or_else(refused)? {
         return Ok(());
     }
-    if !run_bounded(conn, view, view, TableLock::AccessExclusive, &replace).await? {
+    if !run_bounded(conn, view, &[view], TableLock::AccessExclusive, &replace).await? {
         return Err(refused());
     }
     tracing::info!(%view, "schema migrate: view replaced; its reads wait for this run's commit");
@@ -2573,10 +2577,21 @@ async fn view_unchanged(
 ) -> Result<Option<bool>, MigrateError> {
     let probe = format!("{view}_probe");
     let create = sql.replacen(view, &probe, 1);
+    // As the stored definition has them: what the probe waits for.
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT d.refobjid::regclass::text FROM pg_rewrite r \
+         JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid \
+         WHERE r.ev_class = to_regclass($1) AND d.refclassid = 'pg_class'::regclass \
+           AND d.refobjid <> r.ev_class ORDER BY 1",
+    )
+    .bind(view)
+    .fetch_all(&mut *conn)
+    .await?;
+    let tables: Vec<&str> = tables.iter().map(String::as_str).collect();
     sqlx::raw_sql("SAVEPOINT view_probe")
         .execute(&mut *conn)
         .await?;
-    if !run_bounded(conn, &probe, view, TableLock::AccessExclusive, &create).await? {
+    if !run_bounded(conn, &probe, &tables, TableLock::AccessShare, &create).await? {
         return Ok(None);
     }
     let same: bool = sqlx::query_scalar(
@@ -2594,17 +2609,17 @@ async fn view_unchanged(
     Ok(Some(same))
 }
 
-/// Runs `sql`, which takes `lock` on `relation` for `object`, in bounded
+/// Runs `sql`, which takes `lock` on `relations` for `object`, in bounded
 /// attempts; whether one succeeded. Each waits at most
 /// [`TRIGGER_LOCK_TIMEOUT`]; one that times out is rolled back to its
-/// savepoint, the sessions holding a conflicting lock on `relation` are
+/// savepoint, the sessions holding a conflicting lock on `relations` are
 /// logged, the others go on for [`TRIGGER_LOCK_PAUSE`], and the next attempt
 /// starts. The statements after it wait with the session's own `lock_timeout`
 /// again, as after [`run_exclusive`].
 async fn run_bounded(
     conn: &mut sqlx::PgConnection,
     object: &str,
-    relation: &str,
+    relations: &[&str],
     lock: TableLock,
     sql: &str,
 ) -> Result<bool, MigrateError> {
@@ -2641,9 +2656,16 @@ async fn run_bounded(
                 sqlx::raw_sql("ROLLBACK TO SAVEPOINT bounded_lock")
                     .execute(&mut *conn)
                     .await?;
-                let holders = table_holders(conn, relation, lock).await;
-                tracing::warn!(%object, %relation, attempt, attempts = TRIGGER_LOCK_ATTEMPTS,
-                    timeout = TRIGGER_LOCK_TIMEOUT, holders = %holders_text(&holders),
+                let mut holders = Vec::new();
+                for relation in relations {
+                    let text = holders_text(&table_holders(conn, relation, lock).await);
+                    if !text.is_empty() {
+                        holders.push(text);
+                    }
+                }
+                tracing::warn!(%object, relation = %relations.join(", "), attempt,
+                    attempts = TRIGGER_LOCK_ATTEMPTS, timeout = TRIGGER_LOCK_TIMEOUT,
+                    holders = %holders.join("; "),
                     "schema migrate: a lock wait timed out; retrying after the other sessions go on");
                 if attempt < TRIGGER_LOCK_ATTEMPTS {
                     tokio::time::sleep(TRIGGER_LOCK_PAUSE).await;
@@ -6464,12 +6486,41 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
         .execute(&mut *ddl)
         .await
         .unwrap();
+        let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *ddl)
+            .await
+            .unwrap();
+        // It holds the view and waits for the table: not what the run waits for.
+        let blocked = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                sqlx::raw_sql("SELECT count(*) FROM cx.wider")
+                    .execute(&pool)
+                    .await
+            }
+        });
+        lock_waiter(&pool, "SELECT count(*) FROM cx.wider%").await;
+        let (logs, capture) = crate::test_logs::capture();
         let failed = run().await.unwrap_err();
+        drop(capture);
         assert!(
             matches!(failed, MigrateError::ViewLock { .. }),
             "{failed:?}"
         );
+        let text = logs.text();
+        let line = text
+            .lines()
+            .find(|line| line.contains("a lock wait timed out"))
+            .unwrap();
+        assert!(
+            line.contains("relation=cx.t ")
+                && line.contains(&format!("holders={holder} "))
+                && line.contains("AccessExclusiveLock")
+                && !line.contains("AccessShareLock"),
+            "{line}"
+        );
         ddl.rollback().await.unwrap();
+        blocked.await.unwrap().unwrap();
 
         let done = run().await.unwrap();
         let replaced = ["cx.wider", "cx.over"].map(|view| Object::Relation(view.into()));
