@@ -9,7 +9,7 @@ import type { Hex } from "viem";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { headBlock, knowsTransaction, minedNonceAt, pendingNonce, receiptOf, type Receipt } from "./chain";
 import { onChain, unresolved, type SendRecord } from "./records";
-import { leavingToken, transferredToken, waitsForNobody } from "./venue";
+import { rivals, transferredToken, waitsForNobody } from "./venue";
 
 /** How far below the head the mined count is read: a node that lags by fewer blocks still has the receipt. */
 export const DROPPED_DEPTH = 5n;
@@ -72,9 +72,6 @@ export async function standingOf(chainId: EthereumChainId, record: SendRecord, n
   if (record.nonce < next || (await knowsTransaction(chainId, record.hash))) return "known";
   return now - record.sentAt < LOST_AFTER_MS ? "reaching" : "lost";
 }
-
-/** Whether two purchases both take the same token out of the account: once one is mined, the other reverts. */
-const rivals = (one: string, other: string): boolean => one !== other && leavingToken(one) !== null && leavingToken(one) === leavingToken(other);
 
 /**
  * Another send of `purchase`'s token out of the account that may still be mined, whatever this one pays (`nonceFor` has the

@@ -33,6 +33,7 @@ const permission = (over: Partial<EthereumActionArgs["allowSales"]> = {}): Ether
 const offer = (over: Partial<OnChainTrade> = {}): OnChainTrade => ({
   ...listing(),
   signer: OTHER,
+  signature: `0x${"11".repeat(64)}1b`,
   sent: [{ assetType: 1n, contractAddress: MANA, value: 5n * 10n ** 18n, beneficiary: ACCOUNT, extra: "0x" }],
   received: [{ assetType: 3n, contractAddress: LAND, value: 7n, beneficiary: OTHER, extra: "0x" }],
   ...over,
@@ -83,6 +84,8 @@ const ROWS: { [N in EthereumActionName]: { good: EthereumAction; call: Hex; else
     refused: [
       ["the account's own offer", accepting({ signer: ACCOUNT }), "from"],
       ["one with no signature", accepting({ signature: "0x" }), "message"],
+      ["one whose signature ends in 0, which the contract refuses", accepting({ signature: `0x${"11".repeat(64)}00` }), "message"],
+      ["one with its signature's twin in the upper half", accepting({ signature: `0x${"11".repeat(32)}${"ee".repeat(32)}1b` }), "message"],
       ["one with a condition of its own", accepting({ checks: { ...offer().checks, externalChecks: [{ contractAddress: OTHER, selector: "0x00000000", value: "0x", required: true }] } }), "externalChecks"],
       ["one for named accounts", accepting({ checks: { ...offer().checks, allowedRoot: `0x${"01".repeat(32)}` } }), "allowedRoot"],
       ["one with a proof", accepting({ checks: { ...offer().checks, allowedProof: [`0x${"02".repeat(32)}`] } }), "allowedRoot"],

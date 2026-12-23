@@ -98,6 +98,9 @@ export function leavingToken(key: string): string | null {
   return found && `${found[1]}:${found[2]}`;
 }
 
+/** Whether two purchases both take the same token out of the account: once one is mined, the other reverts. */
+export const rivals = (one: string, other: string): boolean => one !== other && leavingToken(one) !== null && leavingToken(one) === leavingToken(other);
+
 /** The account's transfers of one token in its records, each with who it was for. */
 export function transfersOf(records: readonly SendRecord[], chainId: number, contract: string, tokenId: string): { record: SendRecord; to: string }[] {
   const all = `${chainId}:transfer:${tokenOf(contract, tokenId)}:`;

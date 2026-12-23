@@ -161,7 +161,10 @@ token's offers page.
   date and the bidder's own signature. The chain then says whether it is still
   open, whether the bidder can pay and whether the account holds the token. An
   offer that can't be accepted, the account's own included, is refused there,
-  before any permission is asked for.
+  before any permission is asked for. So is one whose signature the marketplace
+  can't read, even when it recovers the bidder off chain: the marketplace takes
+  65 bytes that end in 27 or 28, with `s` in the lower half. The offer is read
+  once more when the seller presses Allow.
 - The permission is a transaction of its own, with its own review and fee. It
   covers every token the account has in that collection until it is taken back,
   and the review says so. It is asked for only when the chain says that it is
@@ -174,7 +177,12 @@ token's offers page.
   may still go through, this browser accepts no other offer on it and sends it
   to nobody else, after a reload and from another tab too. The sender reads it
   again under the account's lock, right before it signs. The offer on its way
-  can be opened again to see how it ends.
+  can be opened again to see how it ends. Once it failed, the page takes other
+  offers again, even when that one is no longer listed.
+- An acceptance may take the nonce of another send of the token that the network
+  lost. It then offers at least an eighth more per gas, up to a transfer's
+  highest tip, and the review says that the earlier one can still go through. A
+  transfer offers more than a lost acceptance too.
 - An offer with conditions of its own, one signed by a contract wallet and one
   of the older kind still need a web3 wallet.
 

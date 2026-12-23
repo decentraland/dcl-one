@@ -18,8 +18,10 @@ let offers: Offers = EMPTY;
 const listeners = new Set<() => void>();
 /** Writes that went out, or may have. */
 const sent: Record<Lane, Set<string>> = { accept: new Set(), cancel: new Set() };
-/** Writes being sent now, each by the attempt that holds it, and the offer it is for when it said so. */
-const held: Record<Lane, Map<string, { hold: OfferReservation; offer?: string }>> = { accept: new Map(), cancel: new Map() };
+/** An acceptance as this browser's records keep it: its `purchase` key, and `since` when, as one that failed before may have the same key. */
+export type AcceptanceSend = { purchase: string; since: number };
+/** Writes being sent now, each by the attempt that holds it, with the offer and the send it is for when it said so. */
+const held: Record<Lane, Map<string, { hold: OfferReservation; offer?: string; send?: AcceptanceSend }>> = { accept: new Map(), cancel: new Map() };
 
 function publish(next: Offers): void {
   offers = next;
@@ -35,7 +37,7 @@ function publishLocks(): void {
 /** A write's lock: `sent` keeps it for the page's life; `release` ends it, and only while this attempt holds it. */
 export type OfferReservation = { sent(): void; release(): void };
 
-function reserve(lane: Lane, key: string, offer?: string): OfferReservation | null {
+function reserve(lane: Lane, key: string, offer?: string, send?: AcceptanceSend): OfferReservation | null {
   if (sent[lane].has(key) || held[lane].has(key)) return null;
   const drop = () => held[lane].get(key)?.hold === hold && held[lane].delete(key);
   const hold: OfferReservation = {
@@ -49,7 +51,7 @@ function reserve(lane: Lane, key: string, offer?: string): OfferReservation | nu
       if (drop()) publishLocks();
     },
   };
-  held[lane].set(key, { hold, offer });
+  held[lane].set(key, { hold, offer, send });
   publishLocks();
   return hold;
 }
@@ -74,10 +76,17 @@ export function markOfferCancelled(key: string): void {
 
 /**
  * Locks the acceptance of an offer on the token of `key` (its `tokenKey`); null when one is being sent, or went out, or may
- * have. `offer` (its `offerKey`): whose it is, when its dialog can be opened again to see how it ends.
+ * have. `offer` (its `offerKey`): whose it is, when its dialog can be opened again to see how it ends. `purchase`: the key its
+ * records are kept under, which say how it ended when that dialog can't be opened any more.
  */
-export function reserveOfferAccept(key: string, offer?: string): OfferReservation | null {
-  return reserve("accept", key, offer);
+export function reserveOfferAccept(key: string, by?: { offer: string; purchase?: string }): OfferReservation | null {
+  return reserve("accept", key, by?.offer, by?.purchase === undefined ? undefined : { purchase: by.purchase, since: Date.now() });
+}
+
+/** The lock on the token of `key` with the send it is for; null when it holds none, or didn't say. */
+export function heldAcceptance(key: string): { hold: OfferReservation; send: AcceptanceSend } | null {
+  const now = held.accept.get(key);
+  return now?.send ? { hold: now.hold, send: now.send } : null;
 }
 
 /** The lock `offer`'s own acceptance still holds on the token of `key`, for its dialog opened again; null when it holds none. */
