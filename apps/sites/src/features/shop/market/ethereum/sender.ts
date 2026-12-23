@@ -209,11 +209,11 @@ export function createEthereumSender(deps: SenderDeps) {
         stillAllowed();
         throw new SendRefusedError(e instanceof SignInEndedError ? "capability" : "signer");
       }
-      // Read again before the signature is: a wrong one is the wallet's only while the attempt still holds, as in the catch.
+      const exact = await signedExactly(raw, signable, self);
+      // From here to the broadcast nothing is waited for. A wrong signature is the wallet's only while the attempt still
+      // holds, as in the catch.
       stillAllowed();
-      if (!(await signedExactly(raw, signable, self))) throw new SendRefusedError("signer");
-      // From here to the broadcast nothing is waited for.
-      stillAllowed();
+      if (!exact) throw new SendRefusedError("signer");
 
       const hash = keccak256(raw);
       // The same nonce, call and fees can sign to the same bytes: then it is the same transaction, kept as one record.

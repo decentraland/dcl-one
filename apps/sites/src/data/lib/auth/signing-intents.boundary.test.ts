@@ -145,9 +145,14 @@ function magicClientUse(path: string, code: string): { networked: boolean; indir
     if (args.length >= 2) networked = true;
   };
   // The imports first: what the module calls the function, and its namespace (`import kept = require(...)` is one too).
-  for (const node of program.body as Node[]) {
+  for (const top of program.body as Node[]) {
+    // `export import kept = require(...)` comes inside its export, and hands the whole module on.
+    const node = top.type === "ExportNamedDeclaration" && isNode(top.declaration) ? top.declaration : top;
     const reference = node.type === "TSImportEqualsDeclaration" && node.importKind !== "type" && isNode(node.moduleReference) ? node.moduleReference : undefined;
-    if (reference?.type === "TSExternalModuleReference" && MAGIC_SESSION.test(staticPath(reference.expression) ?? "")) modules.add(nameOf(node.id)!);
+    if (reference?.type === "TSExternalModuleReference" && MAGIC_SESSION.test(staticPath(reference.expression) ?? "")) {
+      modules.add(nameOf(node.id)!);
+      if (node !== top) flag(top, "re-export");
+    }
     if (node.type !== "ImportDeclaration" || !fromSession(node) || node.importKind === "type") continue;
     for (const spec of node.specifiers as Node[]) {
       if (spec.type === "ImportNamespaceSpecifier" || spec.type === "ImportDefaultSpecifier") modules.add(nameOf(spec.local)!);
@@ -499,6 +504,8 @@ describe("signing intents", () => {
       ["a named re-export", 'export { magicClient } from "./magic-session";'],
       ["a renamed re-export", 'export { magicClient as connect } from "@/data/lib/auth/magic-session";'],
       ["a re-export of the whole module", 'export * from "./magic-session";'],
+      ["an exported require of the module", 'export import kept = require("./magic-session");'],
+      ["an exported require of the module, called on a network", 'export import kept = require("./magic-session");\nconst c = kept.magicClient(key, network);'],
       ["a local export", "export { magicClient as connect };"],
       ["an alias", "const make = magicClient;\nconst c = make(key, network);"],
       ["an import alias", "import make = magicClient;\nconst c = make(key, network);"],
