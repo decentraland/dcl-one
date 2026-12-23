@@ -69,12 +69,21 @@ pub struct Sample {
     pub pair: Option<DrawnPair>,
 }
 
-/// The source's time a server time stands for, seconds on the rig's clock. The server stamps each
-/// input with its arrival, on a clock that starts at [`CLOCK_START_MS`], so it is when the source
-/// sent the input plus its time up the sender's hop, taken here at the hop's set delay. The hop's
-/// jitter stays in: it misplaces the states in time, and a receiver's path shows it.
-fn source_time(server_secs: f64, net: &Net) -> f64 {
-    server_secs - (CLOCK_START_MS + net.sender_hop().one_way_ms) / 1000.0
+/// The source's time a server time stands for, seconds on the rig's clock. The server places each
+/// state at the time the sender sampled it, read on the server's clock (which starts at
+/// [`CLOCK_START_MS`]) through the fastest the sender's inputs have come up its hop: when the
+/// source sent the state, which the loopback keeps ([`Loopback::sent_ms_at`]). A sender that sends
+/// no sample time ([`run_stamped_on_arrival`]) has each state stamped with its arrival: when the
+/// source sent it plus its time up the sender's hop, taken then at the hop's set delay, so the
+/// hop's jitter stays in, misplaces the states in time, and a receiver's path shows it.
+fn source_time(server_secs: f64, net: &Net, loopback: &Loopback) -> f64 {
+    let on_arrival = server_secs - (CLOCK_START_MS + net.sender_hop().one_way_ms) / 1000.0;
+    if !loopback.sends_sample_times() {
+        return on_arrival;
+    }
+    loopback
+        .sent_ms_at(server_secs)
+        .map_or(on_arrival, |sent_ms| sent_ms / 1000.0)
 }
 
 pub struct Recording {
@@ -103,7 +112,19 @@ pub fn run(
     seed: u64,
     receiver: &mut impl Receiver,
 ) -> Recording {
-    play(scenario, net, frames, seed, receiver, false).0
+    play(scenario, net, frames, seed, receiver, false, true).0
+}
+
+/// [`run`], from a sender that sends no sample times, as a client older than them does: the server
+/// stamps each state on its arrival, so the jitter of the sender's hop moves the states in time.
+pub fn run_stamped_on_arrival(
+    scenario: &Scenario,
+    net: &Net,
+    frames: Frames,
+    seed: u64,
+    receiver: &mut impl Receiver,
+) -> Recording {
+    play(scenario, net, frames, seed, receiver, false, false).0
 }
 
 /// [`run`], with every delta that stops the source lost on the observer's hop besides the
@@ -115,7 +136,7 @@ pub fn run_losing_stops(
     seed: u64,
     receiver: &mut impl Receiver,
 ) -> (Recording, Probes) {
-    play(scenario, net, frames, seed, receiver, true)
+    play(scenario, net, frames, seed, receiver, true, true)
 }
 
 fn play(
@@ -125,6 +146,7 @@ fn play(
     seed: u64,
     receiver: &mut impl Receiver,
     lose_stops: bool,
+    sample_times: bool,
 ) -> (Recording, Probes) {
     let mut tick_t = first_tick(seed);
     let mut sender = Sender::new(
@@ -135,6 +157,9 @@ fn play(
     // a weak sender's client runs its sender only on the frames it renders
     let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
     let mut loopback = Loopback::new(net, scenario.tier, seed, SOURCE_WALLET, Instant::now());
+    if !sample_times {
+        loopback = loopback.without_sample_times();
+    }
     if lose_stops {
         loopback.lose_stops();
     }
@@ -193,12 +218,12 @@ fn play(
                     t_play: pose
                         .playback
                         .and_then(|playback| playback.t_play)
-                        .map(|server_secs| source_time(server_secs, net)),
+                        .map(|server_secs| source_time(server_secs, net, &loopback)),
                     playback: pose.playback,
                     ground: None,
                     pair: pose.pair.map(|pair| DrawnPair {
-                        from: source_time(pair.from, net),
-                        to: source_time(pair.to, net),
+                        from: source_time(pair.from, net, &loopback),
+                        to: source_time(pair.to, net, &loopback),
                         ..pair
                     }),
                 });
@@ -263,7 +288,7 @@ mod tests {
         for (i, frame) in Scenario::stand().frames.iter().enumerate() {
             if let Some(sent) = sender.frame(frame) {
                 inputs += 1;
-                server.input(frame.t * 1000.0, sent.state.expect("on the grid"));
+                server.input(frame.t * 1000.0, sent.state.expect("on the grid"), None);
             }
             if i % frames_a_tick == 0 {
                 messages.extend(server.tick());

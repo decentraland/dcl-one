@@ -1,7 +1,8 @@
 //! The network between a sending client and an observing one, as both the replication rig and the
-//! self replica run it: the sender's Pulse inputs cross its hop of the Pulse path to a model of the
-//! Pulse server ([`Server`]), whose ticks cross the observer's hop to the Pulse decoder; its
-//! scene-driven animation packets cross both hops of the LiveKit path; the observer's resync
+//! self replica run it: the sender's Pulse inputs, each with the time the sender sampled it on its
+//! own clock, cross its hop of the Pulse path to a model of the Pulse server ([`Server`]), which
+//! places each state at that time and whose ticks cross the observer's hop to the Pulse decoder;
+//! its scene-driven animation packets cross both hops of the LiveKit path; the observer's resync
 //! requests go back up its own hop. Each hop is a [`Link`] of the [`Net`]'s conditions. What comes
 //! out is what the observer's transports hand on ([`Arrival`]), each with its arrival time.
 //!
@@ -19,7 +20,7 @@ use comms::pulse::{PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt};
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 use prost::Message as _;
 
-use super::server::{Server, Tier};
+use super::server::{InputBudget, Server, Tier};
 use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net};
 
 /// What reaches the observer's avatar from the network. The transports have done their own
@@ -39,6 +40,9 @@ pub enum Arrival {
     },
     /// A scene-driven animation packet of the source, as LiveKit delivers it.
     SceneAnim(rfc4::SceneDrivenAnimation),
+    /// The server said the source left the observer's sight: the client shows it no more until it
+    /// joins again.
+    Left,
 }
 
 /// What each hop did with its sends.
@@ -65,8 +69,9 @@ fn observer_hop(net: &Net, spec: LinkSpec) -> LinkSpec {
 
 /// What the sender sends up its Pulse connection.
 enum Input {
-    /// A movement input, unreliable and sequenced.
-    State(pulse::PlayerState),
+    /// A movement input, unreliable and sequenced, with the time the sender sampled it
+    /// (`PlayerStateInput.sample_ms`).
+    State(pulse::PlayerState, Option<u32>),
     /// A teleport, reliable.
     Teleport(pulse::TeleportRequest),
     /// A scene file its inputs name by index, reliable.
@@ -77,7 +82,13 @@ impl Input {
     /// The bytes the input takes in its datagram or stream, ahead of the wire's own.
     fn wire_size((_, input): &(f64, Input)) -> usize {
         match input {
-            Input::State(state) => state.encoded_len(),
+            // the sample time is a field of its own beside the state
+            Input::State(state, sampled) => {
+                state.encoded_len()
+                    + sampled.map_or(0, |ms| {
+                        1 + prost::encoding::encoded_len_varint(u64::from(ms))
+                    })
+            }
             Input::Teleport(request) => request.encoded_len(),
             Input::Registration(registration) => registration.encoded_len(),
         }
@@ -110,9 +121,12 @@ pub struct Loopback {
     wallet: Address,
     decoder: PulseDecoder,
     clock: Instant,
-    /// The server time of each state the server took (seconds) and when the sender sent it
-    /// (milliseconds), oldest first.
+    /// The time the server placed each state it took at (seconds on its clock) and when the
+    /// sender sent it (milliseconds, whole as its sample time reads them), oldest first.
     published: VecDeque<(f64, f64)>,
+    /// Whether the sender sends the time it sampled each input, as every client does; an older
+    /// one sends none, and the server stamps its states on their arrival.
+    sample_times: bool,
     /// Whether the delta that stops the subject is lost on the observer's hop, whatever the
     /// link's own losses ([`Self::lose_stops`]).
     #[cfg(test)]
@@ -122,6 +136,9 @@ pub struct Loopback {
     stops_lost: u64,
     /// The probes sent up the observer's hop ([`Self::probe`]).
     probes_sent: u64,
+    /// How far east of the sender's first state the observer stands, until the server places it
+    /// there ([`Self::observe_east`]).
+    observer_east: Option<f32>,
 }
 
 impl Loopback {
@@ -146,12 +163,52 @@ impl Loopback {
             decoder: PulseDecoder::new(PulseParcelGrid::default()),
             clock,
             published: VecDeque::new(),
+            sample_times: true,
             #[cfg(test)]
             lose_stops: false,
             #[cfg(test)]
             stops_lost: 0,
             probes_sent: 0,
+            observer_east: None,
         }
+    }
+
+    /// This network, its server holding the sender's inputs to `budget`.
+    pub fn with_input_budget(self, budget: InputBudget) -> Self {
+        Self {
+            server: self.server.with_input_budget(budget),
+            ..self
+        }
+    }
+
+    /// This network, its sender sending no sample times, as a client older than them: the server
+    /// stamps each state on its arrival, and the jitter of the sender's hop moves the states in
+    /// time.
+    #[cfg(test)]
+    pub fn without_sample_times(self) -> Self {
+        Self {
+            sample_times: false,
+            ..self
+        }
+    }
+
+    /// Whether the sender sends the time it sampled each input ([`Self::without_sample_times`]).
+    #[cfg(test)]
+    pub fn sends_sample_times(&self) -> bool {
+        self.sample_times
+    }
+
+    /// Place the observer `east` metres east of the sender's first state, on the server's ground,
+    /// once the server has that state: from then on the server picks the tier by their distance
+    /// ([`Server::observe_from`]). `None` keeps the tier the network was made with.
+    pub fn observe_east(&mut self, east: Option<f32>) {
+        self.observer_east = east;
+    }
+
+    /// The tier the server sends the observer the sender at now, `None` while it is out of the
+    /// observer's sight ([`Server::tier_now`]).
+    pub fn tier_now(&self) -> Option<Tier> {
+        self.server.tier_now()
     }
 
     /// From now on, lose every delta that stops the subject on its way down to the observer, as
@@ -198,7 +255,7 @@ impl Loopback {
     }
 
     /// What the sender sends at `now_ms`: its Pulse input (`None` off the Pulse grid, where the
-    /// sender drops it) and its scene-driven animation packet, if any.
+    /// sender drops it), sampled then, and its scene-driven animation packet, if any.
     pub fn send(
         &mut self,
         now_ms: f64,
@@ -206,10 +263,11 @@ impl Loopback {
         anim: Option<rfc4::SceneDrivenAnimation>,
     ) {
         if let Some(state) = state {
+            let sample_ms = self.sample_times.then(|| sample_ms(now_ms));
             self.inputs.send(
                 now_ms,
                 Delivery::UnreliableSequenced,
-                (now_ms, Input::State(state)),
+                (now_ms, Input::State(state, sample_ms)),
             );
         }
         if let Some(anim) = anim {
@@ -254,20 +312,34 @@ impl Loopback {
     /// and sends the observer what changed.
     pub fn tick(&mut self, now_ms: f64) {
         for (at, (sent_ms, input)) in self.inputs.deliver(now_ms) {
-            let published = match input {
-                Input::State(state) => self.server.input(at, state),
-                Input::Teleport(request) => Some(self.server.teleport(at, request)),
-                Input::Registration(registration) => self.server.register(at, registration),
+            let (published, sent_ms) = match input {
+                Input::State(state, sample_ms) => {
+                    (self.server.input(at, state, sample_ms), sent_ms)
+                }
+                Input::Teleport(request) => (self.server.teleport(at, request), sent_ms),
+                // publishes the newest state again, which the sender sent when it sent that one
+                Input::Registration(registration) => (
+                    self.server.register(at, registration),
+                    self.published.back().map_or(sent_ms, |(_, sent)| *sent),
+                ),
             };
             if let Some(server_secs) = published {
                 if self.published.len() == PUBLISHED_KEPT {
                     self.published.pop_front();
                 }
-                self.published.push_back((server_secs, sent_ms));
+                // the whole millisecond its sample time reads, which the server places from
+                self.published.push_back((server_secs, sent_ms.round()));
             }
         }
         for (_, request) in self.resyncs.deliver(now_ms) {
             self.server.resync(request);
+        }
+        if let Some(east) = self.observer_east {
+            if let Some(first) = self.server.subject_ground() {
+                self.server
+                    .observe_from(Some(first + bevy::math::Vec2::X * east));
+                self.observer_east = None;
+            }
         }
         #[cfg(test)]
         let stop = self.lose_stops && self.server.stops();
@@ -340,6 +412,7 @@ impl Loopback {
                         self.resyncs
                             .send(now_ms, Delivery::ReliableOrdered, request)
                     }
+                    PulseEvent::Left { .. } => arrivals.push((at_ms, Arrival::Left)),
                     _ => {}
                 }
             }
@@ -353,9 +426,9 @@ impl Loopback {
         arrivals
     }
 
-    /// When the sender sent what the server holds at `server_secs`, milliseconds: between two
-    /// states the server took, in proportion; before the first or past the last it remembers, at
-    /// that one's offset. `None` before the server took any.
+    /// When the sender sent what the server places at `server_secs`, whole milliseconds at each
+    /// state the server took and in proportion between two; before the first or past the last it
+    /// remembers, at that one's offset. `None` before the server took any.
     pub fn sent_ms_at(&self, server_secs: f64) -> Option<f64> {
         let after = self
             .published
@@ -387,6 +460,13 @@ impl Loopback {
     fn instant(&self, ms: f64) -> Instant {
         self.clock + Duration::try_from_secs_f64(ms / 1000.0).unwrap_or_default()
     }
+}
+
+/// The sender's clock at `now_ms`, as `PlayerStateInput.sample_ms` carries it: whole
+/// milliseconds, modulo 2^16. Rounded as the server's model rounds an arrival ([`Server`]), so a
+/// hop of a whole delay takes the same time for every send, as on a real clock.
+fn sample_ms(now_ms: f64) -> u32 {
+    (now_ms.max(0.0).round() as u64 % (1 << 16)) as u32
 }
 
 #[cfg(test)]
@@ -448,7 +528,7 @@ mod tests {
 
     /// A clip the sender names in its Pulse inputs, by a file it registered, reaches the observer
     /// with its movements: its key first, so the join that names it resolves, and a clip changed
-    /// between two ticks as a state of its own, stamped when the server took the change in.
+    /// between two ticks as a state of its own, stamped when the sender sampled the change.
     #[test]
     fn a_clip_in_the_pulse_inputs_reaches_the_observer_with_its_movements() {
         let mut loopback = Loopback::new(&Net::N0, Tier::Near, 1, WALLET, Instant::now());
@@ -487,13 +567,13 @@ mod tests {
                     ..
                 } => Some((
                     receipt.kind,
-                    // when the server took the state in, on the sender's clock, milliseconds
+                    // the state's time on the server's clock, from its start, milliseconds
                     (timestamp * 1000.0).round() - super::super::server::CLOCK_START_MS,
                     movement
                         .scene_driven_animation
                         .and_then(|animation| animation.content_hash),
                 )),
-                Arrival::SceneAnim(_) => None,
+                Arrival::SceneAnim(_) | Arrival::Left => None,
             })
             .collect();
         assert_eq!(
@@ -554,7 +634,7 @@ mod tests {
                         Some((animation.content_hash?, animation.sound_content_hashes))
                     }),
                 )),
-                Arrival::SceneAnim(_) => None,
+                Arrival::SceneAnim(_) | Arrival::Left => None,
             })
             .collect();
         assert_eq!(
@@ -575,6 +655,46 @@ mod tests {
                 (PulseSampleKind::Delta, 95.0, 0.4, None),
             ]
         );
+    }
+
+    /// A registration that arrives after later inputs publishes the newest of them again: the
+    /// state keeps the time that input was sent, so the send times never run backwards.
+    #[test]
+    fn a_late_registration_keeps_the_send_time_of_the_state_it_publishes_again() {
+        let mut loopback = Loopback::new(&Net::N0, Tier::Near, 1, WALLET, Instant::now());
+        let playing = |x: f32, clip: u32| pulse::PlayerState {
+            scene_animation: Some(pulse::SceneAnimation {
+                clip: Some(clip),
+                ..Default::default()
+            }),
+            ..state(x)
+        };
+        loopback.send(0.0, Some(playing(0.0, 1)), None);
+        // the registration is held up its hop past the inputs sent after it
+        loopback.set_net(&Net::both("held", LinkSpec::delay(320.0)));
+        loopback.register(
+            50.0,
+            pulse::SceneContentRegistration {
+                index: 1,
+                scene_hash: "scene".into(),
+                content_hash: "Walk".into(),
+            },
+        );
+        loopback.set_net(&Net::N0);
+        for sent in 1..=5 {
+            let t = f64::from(sent) * 100.0;
+            loopback.send(t, Some(playing(sent as f32 * 0.2, 1)), None);
+        }
+        for tick in 1..=11 {
+            loopback.tick(f64::from(tick) * 50.0);
+        }
+        let sent: Vec<f64> = loopback.published.iter().map(|(_, sent)| *sent).collect();
+        assert_eq!(sent, [0.0, 100.0, 200.0, 300.0, 300.0, 400.0, 500.0]);
+        let first = loopback.published[0].0;
+        let read: Vec<f64> = (0..=500)
+            .filter_map(|ms| loopback.sent_ms_at(first + f64::from(ms) / 1000.0))
+            .collect();
+        assert!(read.windows(2).all(|w| w[0] <= w[1]), "{read:?}");
     }
 
     /// what the player sends comes back as another player's movement and animation, the first
@@ -653,6 +773,7 @@ mod tests {
                         receipt.seq, receipt.kind, movement.position_x
                     ),
                     Arrival::SceneAnim(anim) => format!("{at} a {}", anim.sequence()),
+                    Arrival::Left => format!("{at} l"),
                 });
             }
             if t % 100.0 == 0.0 {
@@ -684,10 +805,10 @@ mod tests {
     #[test]
     fn the_deliveries_of_a_seed_are_as_recorded() {
         let recorded: [(&Net, u64, usize, u64); 4] = [
-            (&Net::N1, 1, 200, 8060780293596321232),
-            (&Net::N2, 7, 181, 16892605241087558035),
-            (&Net::N3, 2, 153, 7155731098186326524),
-            (&Net::N4, 3, 197, 13981445260359750671),
+            (&Net::N1, 1, 200, 11749385240553297327),
+            (&Net::N2, 7, 181, 13730228156752899575),
+            (&Net::N3, 2, 153, 15908799120732407616),
+            (&Net::N4, 3, 197, 8954079377879199187),
         ];
         let mut got = Vec::new();
         for (net, seed, _, _) in recorded {

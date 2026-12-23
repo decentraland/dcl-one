@@ -334,7 +334,7 @@
       "tier": "mid",
       "distance_m": 45,
       "script": "s62",
-      "model_gap": "the models hold the tier fixed for a run; the server switches it by distance"
+      "model_gap": "the rig and the recorder hold the tier fixed for a run; the server switches it by distance"
     },
     {
       "name": "clean-far",
@@ -346,7 +346,7 @@
       "tier": "far",
       "distance_m": 158,
       "script": "s62",
-      "model_gap": "the models hold the tier fixed for a run; the server switches it by distance"
+      "model_gap": "the rig and the recorder hold the tier fixed for a run; the server switches it by distance"
     },
     {
       "name": "u100-up",
@@ -361,7 +361,7 @@
     },
     {
       "name": "u150-up",
-      "about": "150 ± 30 ms on the sender's uplink alone: the server stamps each state on arrival",
+      "about": "150 ± 30 ms on the sender's uplink alone: the server places each state at the sender's sample time",
       "layers": ["ci", "live"],
       "up": { "delay_ms": 150, "jitter_ms": 30 },
       "down": {},
@@ -413,7 +413,7 @@
       "tier": "far",
       "distance_m": 158,
       "script": "s62",
-      "model_gap": "the models hold the tier fixed for a run; the server switches it by distance"
+      "model_gap": "the rig and the recorder hold the tier fixed for a run; the server switches it by distance"
     },
     {
       "name": "j30-both",
@@ -570,7 +570,7 @@
       "tier": "near",
       "distance_m": 17,
       "script": "s62",
-      "model_gap": "the link model repeats a stall at a fixed period from a set start, and the model server has no input rate bucket"
+      "model_gap": "the link model repeats a stall at a fixed period from a set start"
     },
     {
       "name": "pause-0.5",
@@ -582,8 +582,7 @@
       "hold": { "hop": "up", "ms": 500 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "script": "j4p"
     },
     {
       "name": "pause-1.0",
@@ -595,8 +594,7 @@
       "hold": { "hop": "up", "ms": 1000 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "script": "j4p"
     },
     {
       "name": "pause-1.3",
@@ -608,8 +606,7 @@
       "hold": { "hop": "up", "ms": 1300 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "script": "j4p"
     },
     {
       "name": "pause-1.5",
@@ -621,8 +618,7 @@
       "hold": { "hop": "up", "ms": 1500 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "script": "j4p"
     },
     {
       "name": "pause-1.7",
@@ -634,8 +630,7 @@
       "hold": { "hop": "up", "ms": 1700 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "script": "j4p"
     },
     {
       "name": "pause-1.8",
@@ -647,8 +642,7 @@
       "hold": { "hop": "up", "ms": 1800 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "script": "j4p"
     },
     {
       "name": "pause-2.0",
@@ -660,8 +654,7 @@
       "hold": { "hop": "up", "ms": 2000 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "script": "j4p"
     },
     {
       "name": "pause-3.0",
@@ -673,8 +666,7 @@
       "hold": { "hop": "up", "ms": 3000 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "script": "j4p"
     },
     {
       "name": "aoi-exit",
@@ -686,7 +678,7 @@
       "tier": "far",
       "distance_m": 158,
       "script": "aoi-exit",
-      "model_gap": "the models hold the tier fixed for a run and have no area of interest"
+      "model_gap": "the rig and the recorder hold the tier fixed for a run and place no observer, so the subject never leaves its area of interest"
     },
     {
       "name": "shuttle",

@@ -2308,6 +2308,7 @@ async fn run_uses_the_configured_simulation_base_tick() {
 }
 
 mod listener_grant;
+mod model_conformance;
 mod population;
 mod scene_animation;
 mod scene_listener;
