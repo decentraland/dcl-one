@@ -148,7 +148,11 @@ pub fn derive(
 ) -> Option<DerivedPlace> {
     let m = scene_json(metadata);
     let scene = m.get("scene")?;
+    // The pointers are where the entity is deployed; the metadata is the
+    // scene's own text. A stored row is not re-validated, so the declared base
+    // counts only as one of the pointers, and an entity on none is no place.
     let base = non_empty(scene.get("base").and_then(Value::as_str))
+        .filter(|base| pointers.contains(base))
         .or_else(|| pointers.first().cloned())?;
     let display = m.get("display");
     let title = non_empty(display.and_then(|d| d.get("title")).and_then(Value::as_str));
@@ -165,9 +169,10 @@ pub fn derive(
             .and_then(|p| p.get("contentRating"))
             .and_then(Value::as_str),
     );
+    // The declared parcels keep their order when they are exactly the pointers.
     let mut positions = str_array(scene.get("parcels"));
-    if positions.is_empty() {
-        positions.push(base.clone());
+    if positions.len() != pointers.len() || positions.iter().any(|p| !pointers.contains(p)) {
+        positions = pointers.to_vec();
     }
     let tags = str_array(m.get("tags"));
     let image = thumbnail_hash.map(|h| {
@@ -2254,11 +2259,16 @@ mod tests {
         }})
     }
 
+    /// The pointers of a deployment whose metadata this is.
+    fn parcels_of(metadata: &Value) -> Vec<String> {
+        str_array(metadata["v"]["scene"].get("parcels"))
+    }
+
     #[test]
     fn derives_from_v_wrapped_scene() {
         let p = derive(
             "0xABC",
-            &["135,2".to_string()],
+            &parcels_of(&wrapped()),
             None,
             &wrapped(),
             Some("hash123"),
@@ -2279,7 +2289,16 @@ mod tests {
         assert_eq!(p.raw["source"], "content");
         assert_eq!(p.raw["world"], false);
         assert!(p.raw.get("local").is_none());
-        let local = derive("0xABC", &[], None, &wrapped(), None, "/content", true).unwrap();
+        let local = derive(
+            "0xABC",
+            &parcels_of(&wrapped()),
+            None,
+            &wrapped(),
+            None,
+            "/content",
+            true,
+        )
+        .unwrap();
         assert_eq!(local.raw["local"], true);
     }
 
@@ -2290,7 +2309,16 @@ mod tests {
         metadata["v"]["runtimeVersion"] = json!("6");
         metadata["v"]["tags"] =
             json!(["poi", "game", "game", "art", "social", "music", "featured"]);
-        let mut place = derive("0xDEPLOYER", &[], None, &metadata, None, "/content", true).unwrap();
+        let mut place = derive(
+            "0xDEPLOYER",
+            &parcels_of(&metadata),
+            None,
+            &metadata,
+            None,
+            "/content",
+            true,
+        )
+        .unwrap();
         // The entity metadata names no creator: the signed deployer is served,
         // and `metadata_creator` still says the scene named none.
         assert_eq!(place.creator_address.as_deref(), Some("0xdeployer"));
@@ -2329,7 +2357,16 @@ mod tests {
         apply_scene_file(&mut place, &json!({ "creator": "0xAUTHOR" }), &metadata);
         assert_eq!(place.creator_address.as_deref(), Some("0xAUTHOR"));
         // Without a stored scene.json the entity metadata's creator is served.
-        let unread = derive("0xDEPLOYER", &[], None, &metadata, None, "/content", true).unwrap();
+        let unread = derive(
+            "0xDEPLOYER",
+            &parcels_of(&metadata),
+            None,
+            &metadata,
+            None,
+            "/content",
+            true,
+        )
+        .unwrap();
         assert_eq!(unread.creator_address.as_deref(), Some("0xMETA"));
         assert_eq!(unread.raw["creator_address"], "0xMETA");
         for place in [&place, &unread] {
@@ -2344,8 +2381,16 @@ mod tests {
         blank["v"]["owner"] = json!("  ");
         blank["v"]["creator"] = json!("");
         for metadata in [wrapped(), blank] {
-            let place =
-                derive("0xDEPLOYER", &[], None, &metadata, None, "/content", false).unwrap();
+            let place = derive(
+                "0xDEPLOYER",
+                &parcels_of(&metadata),
+                None,
+                &metadata,
+                None,
+                "/content",
+                false,
+            )
+            .unwrap();
             assert_eq!(place.raw["owner"], "0xdeployer");
             assert_eq!(place.raw["creator_address"], "0xdeployer");
             assert_eq!(place.creator_address.as_deref(), Some("0xdeployer"));
@@ -2354,7 +2399,16 @@ mod tests {
             assert_eq!(place.raw["metadata_creator"], Value::Null);
             assert_eq!(place.raw["deployer"], "0xdeployer");
             // A deployment without a deployer has nobody to serve.
-            let unsigned = derive(" ", &[], None, &metadata, None, "/content", false).unwrap();
+            let unsigned = derive(
+                " ",
+                &parcels_of(&metadata),
+                None,
+                &metadata,
+                None,
+                "/content",
+                false,
+            )
+            .unwrap();
             assert_eq!(unsigned.raw["owner"], Value::Null);
             assert_eq!(unsigned.raw["creator_address"], Value::Null);
             assert_eq!(unsigned.creator_address, None);
@@ -2368,8 +2422,16 @@ mod tests {
         let mut metadata = wrapped();
         metadata["v"]["owner"] = json!(over);
         metadata["v"]["creator"] = json!(longest);
-        let mut place =
-            derive("0xDEPLOYER", &[], None, &metadata, None, "/content", false).unwrap();
+        let mut place = derive(
+            "0xDEPLOYER",
+            &parcels_of(&metadata),
+            None,
+            &metadata,
+            None,
+            "/content",
+            false,
+        )
+        .unwrap();
         // Served: the signed deployer instead of the overlong owner, which is not kept.
         assert_eq!(place.raw["owner"], "0xdeployer");
         assert_eq!(place.raw["metadata_owner"], Value::Null);
@@ -2444,14 +2506,32 @@ mod tests {
         let mut meta = wrapped();
         meta["v"]["scene"]["base"] = json!("-149,77");
         meta["v"]["scene"]["parcels"] = json!(["-149,77"]);
-        let mut derived = derive(deployer, &[], None, &meta, None, "/content", false).unwrap();
+        let mut derived = derive(
+            deployer,
+            &parcels_of(&meta),
+            None,
+            &meta,
+            None,
+            "/content",
+            false,
+        )
+        .unwrap();
         apply_scene_file(&mut derived, &json!({ "creator": author }), &meta);
         let derived_id = derived.id.clone();
         // A second scene names no creator: its own deployer is served.
         let lone_deployer = "0x00000000000000000000000000000000000D0002";
         meta["v"]["scene"]["base"] = json!("-149,79");
         meta["v"]["scene"]["parcels"] = json!(["-149,79"]);
-        let mut unnamed = derive(lone_deployer, &[], None, &meta, None, "/content", false).unwrap();
+        let mut unnamed = derive(
+            lone_deployer,
+            &parcels_of(&meta),
+            None,
+            &meta,
+            None,
+            "/content",
+            false,
+        )
+        .unwrap();
         apply_scene_file(&mut unnamed, &json!({}), &meta);
         let unnamed_id = unnamed.id.clone();
         upsert_page(&pool, vec![derived, unnamed], None)
@@ -2615,7 +2695,16 @@ mod tests {
         meta["v"]["scene"]["base"] = json!(base);
         meta["v"]["scene"]["parcels"] = json!(parcels);
         meta["v"]["owner"] = json!(owner);
-        let mut place = derive(deployer, &[], None, &meta, None, "/content", false).unwrap();
+        let mut place = derive(
+            deployer,
+            &parcels_of(&meta),
+            None,
+            &meta,
+            None,
+            "/content",
+            false,
+        )
+        .unwrap();
         apply_scene_file(&mut place, &json!({ "creator": creator }), &meta);
         place
     }
@@ -2856,7 +2945,7 @@ mod tests {
             meta["v"]["contact"] = json!({ "name": contact });
             derive(
                 deployer,
-                &[],
+                &parcels_of(&meta),
                 None,
                 &meta,
                 Some("hash123"),
@@ -3028,14 +3117,34 @@ mod tests {
         );
         meta["v"]["scene"]["base"] = json!(base);
         meta["v"]["scene"]["parcels"] = json!([base]);
-        let place = derive("0xauthor", &[], None, &meta, None, "/content", true).unwrap();
+        let place = derive(
+            "0xauthor",
+            &parcels_of(&meta),
+            None,
+            &meta,
+            None,
+            "/content",
+            true,
+        )
+        .unwrap();
         let id = place.id.clone();
         upsert_page(&pool, vec![place], None).await.unwrap();
         sqlx::query("UPDATE explore.place SET categories = array_append(categories, 'featured') WHERE id = $1").bind(&id).execute(&pool).await.unwrap();
         meta["v"]["tags"] = json!(["music"]);
         upsert_page(
             &pool,
-            vec![derive("0xauthor", &[], None, &meta, None, "/content", true).unwrap()],
+            vec![
+                derive(
+                    "0xauthor",
+                    &parcels_of(&meta),
+                    None,
+                    &meta,
+                    None,
+                    "/content",
+                    true,
+                )
+                .unwrap(),
+            ],
             None,
         )
         .await
@@ -3050,7 +3159,18 @@ mod tests {
         meta["v"]["tags"] = json!(["unknown", "poi"]);
         upsert_page(
             &pool,
-            vec![derive("0xauthor", &[], None, &meta, None, "/content", true).unwrap()],
+            vec![
+                derive(
+                    "0xauthor",
+                    &parcels_of(&meta),
+                    None,
+                    &meta,
+                    None,
+                    "/content",
+                    true,
+                )
+                .unwrap(),
+            ],
             None,
         )
         .await
@@ -3078,7 +3198,18 @@ mod tests {
         );
         meta["v"]["scene"]["base"] = json!(base);
         meta["v"]["scene"]["parcels"] = json!([base]);
-        let derived = || derive("0xauthor", &[], None, &meta, None, "/content", true).unwrap();
+        let derived = || {
+            derive(
+                "0xauthor",
+                &parcels_of(&meta),
+                None,
+                &meta,
+                None,
+                "/content",
+                true,
+            )
+            .unwrap()
+        };
         let id = derived().id.clone();
         upsert_page(&pool, vec![derived()], None).await.unwrap();
         let image = |pool: PgPool, id: String| async move {
@@ -3129,7 +3260,16 @@ mod tests {
         let at = DateTime::parse_from_rfc3339("2026-03-01T10:00:00Z")
             .expect("parse")
             .naive_utc();
-        let p = derive("0x1", &[], Some(at), &wrapped(), None, "/content", false).expect("derives");
+        let p = derive(
+            "0x1",
+            &parcels_of(&wrapped()),
+            Some(at),
+            &wrapped(),
+            None,
+            "/content",
+            false,
+        )
+        .expect("derives");
         let wire = json!(DateTime::<Utc>::from_naive_utc_and_offset(at, Utc));
         assert_eq!(p.raw["deployed_at"], wire);
         assert_eq!(p.raw["created_at"], wire);
@@ -3138,8 +3278,26 @@ mod tests {
 
     #[test]
     fn id_is_stable_for_base_position() {
-        let a = derive("0x1", &[], None, &wrapped(), None, "/content", false).unwrap();
-        let b = derive("0x2", &[], None, &wrapped(), None, "/content", false).unwrap();
+        let a = derive(
+            "0x1",
+            &parcels_of(&wrapped()),
+            None,
+            &wrapped(),
+            None,
+            "/content",
+            false,
+        )
+        .unwrap();
+        let b = derive(
+            "0x2",
+            &parcels_of(&wrapped()),
+            None,
+            &wrapped(),
+            None,
+            "/content",
+            false,
+        )
+        .unwrap();
         assert_eq!(a.id, b.id);
         assert_eq!(a.id, super::super::parcel_place_id("135,2"));
     }
@@ -3147,6 +3305,38 @@ mod tests {
     #[test]
     fn no_scene_yields_none() {
         assert!(derive("0x1", &[], None, &json!({"v": {}}), None, "/content", false).is_none());
+    }
+
+    #[test]
+    fn the_entity_pointers_decide_where_a_place_stands() {
+        let ptrs = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let scene = |base: &str, parcels: Value| json!({ "v": { "scene": { "base": base, "parcels": parcels } } });
+        let place = |pointers: &[&str], meta: &Value| {
+            derive("0x1", &ptrs(pointers), None, meta, None, "/content", false)
+        };
+
+        // Metadata naming parcels the entity is not deployed to is not followed.
+        let elsewhere = place(&["10,10"], &scene("0,0", json!(["0,0", "0,1"]))).unwrap();
+        assert_eq!(elsewhere.base_position, "10,10");
+        assert_eq!(elsewhere.id, super::super::parcel_place_id("10,10"));
+        assert_eq!(elsewhere.raw["base_position"], "10,10");
+        assert_eq!(elsewhere.raw["positions"], json!(["10,10"]));
+
+        // A wider or narrower parcel list gives way to the pointers; a base
+        // among them is kept.
+        let wider = place(&["5,5", "5,6"], &scene("5,6", json!(["5,5", "5,6", "5,7"]))).unwrap();
+        assert_eq!(wider.base_position, "5,6");
+        assert_eq!(wider.raw["positions"], json!(["5,5", "5,6"]));
+        let narrower = place(&["5,5", "5,6"], &scene("5,6", json!(["5,6"]))).unwrap();
+        assert_eq!(narrower.raw["positions"], json!(["5,5", "5,6"]));
+
+        // Metadata that names exactly the pointers keeps its own order.
+        let same = place(&["5,5", "5,6"], &scene("5,6", json!(["5,6", "5,5"]))).unwrap();
+        assert_eq!(same.base_position, "5,6");
+        assert_eq!(same.raw["positions"], json!(["5,6", "5,5"]));
+
+        // An entity on no pointer stands nowhere.
+        assert!(place(&[], &scene("0,0", json!(["0,0"]))).is_none());
     }
 
     #[test]
@@ -3469,7 +3659,16 @@ mod tests {
 
     #[test]
     fn stored_categories_match_only_the_creator_prefix_and_unique_editorial_suffix() {
-        let mut scene = derive("0xabc", &[], None, &wrapped(), None, "/content", false).unwrap();
+        let mut scene = derive(
+            "0xabc",
+            &parcels_of(&wrapped()),
+            None,
+            &wrapped(),
+            None,
+            "/content",
+            false,
+        )
+        .unwrap();
         scene.raw["categories"] = json!(["art", "music"]);
         let mut stored = StoredScene {
             id: scene.id.clone(),
@@ -5140,11 +5339,9 @@ mod tests {
         let scene_meta =
             |base: &str| json!({ "v": { "scene": { "base": base, "parcels": [base] } } });
         let no_scene = json!({ "v": { "display": { "title": "no scene" } } });
-        for (entity, meta, hours_ago) in [
-            ("bafyinvalid", scene_meta("7,7"), 1),
-            ("bafyoldinvalid", scene_meta("8,8"), 48),
-        ] {
-            let id = raw_scene(&pool, entity, meta, &[], hours_ago).await;
+        for (entity, base, hours_ago) in [("bafyinvalid", "7,7", 1), ("bafyoldinvalid", "8,8", 48)]
+        {
+            let id = raw_scene(&pool, entity, scene_meta(base), &[base], hours_ago).await;
             sqlx::query("INSERT INTO content.content_files (deployment, content_hash, key) VALUES ($1, $2, 'scene.json')")
                 .bind(id).bind(&hash).execute(&pool).await.unwrap();
         }
@@ -5182,7 +5379,7 @@ mod tests {
         );
         // The invalid scene redeployed within the hour is another entity on
         // the same place: its error is not reported again.
-        let again = raw_scene(&pool, "bafyinvalidagain", scene_meta("7,7"), &[], 0).await;
+        let again = raw_scene(&pool, "bafyinvalidagain", scene_meta("7,7"), &["7,7"], 0).await;
         sqlx::query("INSERT INTO content.content_files (deployment, content_hash, key) VALUES ($1, $2, 'scene.json')")
             .bind(again).bind(&hash).execute(&pool).await.unwrap();
         sqlx::query("UPDATE content.deployments SET deleter_deployment = $1 WHERE entity_id = 'bafyinvalid'")
