@@ -5,7 +5,7 @@
 import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopCreatorBadge, ShopNameCardArt, cardRarity, shopModalIllustrationErrorUrl, shopModalIllustrationSuccessUrl, type ShopCardLinkProps } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { useLayoutEffect, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { accountLabel, accountName, shortAddress } from "@shop/model/address";
@@ -80,7 +80,12 @@ export function TokenNameText({ token }: { token: Pick<DialogAsset, "category" |
   );
 }
 
-export type Block = { text: ReactNode; action?: ReactNode };
+/** Why a listing wasn't taken down when the chain rejects it, or the relay says it would (`callRejected`). */
+export function CancelRejectedText({ token }: { token: Pick<DialogAsset, "category" | "name"> }) {
+  return <>The network rejected it. <TokenNameText token={token} /> may have been sold or taken off sale already.</>;
+}
+
+export type Block = { text: ReactNode; action?: ReactNode; closeLabel?: "Close" };
 
 /**
  * Why this account's wallet can't sign for `what` now, and what would let it; null when it can. `managed`: a web2 account's
@@ -141,7 +146,7 @@ export function BlockedBody({ asset, block, onClose, testId }: { asset: ReactNod
       <DialogWarning>{block.text}</DialogWarning>
       <DialogCtas stack>
         <DialogButton variant="secondary" onClick={onClose}>
-          {block.action ? "Cancel" : "Close"}
+          {block.closeLabel ?? (block.action ? "Cancel" : "Close")}
         </DialogButton>
         {block.action}
       </DialogCtas>
@@ -258,6 +263,24 @@ export function useKeptScreen(keep: TokenDialogSlot["keep"], on: boolean): boole
   const [openedAs] = useState(account);
   useLayoutEffect(() => keep(on ? { account: openedAs } : null), [keep, on, openedAs]);
   return account !== openedAs;
+}
+
+/**
+ * Which of a dialog's two screens an account gets, the one of its own Ethereum address (`here`) or the other, settled as it
+ * opens. The first may still take over once the page can tell, but never from a write under way or from how one ended.
+ */
+export function useEthereumScreen(here: boolean, hold: TokenDialogSlot["keep"]): { onEthereum: boolean; keep: TokenDialogSlot["keep"] } {
+  const [onEthereum, setOnEthereum] = useState(here);
+  const [held, setHeld] = useState(false);
+  const keep = useCallback<TokenDialogSlot["keep"]>(
+    (kept) => {
+      setHeld(kept !== null);
+      hold(kept);
+    },
+    [hold],
+  );
+  if (here && !onEthereum && !held) setOnEthereum(true);
+  return { onEthereum, keep };
 }
 
 /** A dialog over a token's page, once the token is read. Another token starts over, and so does another account (`useKeptScreen`). */

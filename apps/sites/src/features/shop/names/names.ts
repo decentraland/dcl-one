@@ -338,7 +338,7 @@ export function relayedUseCreditsSubmitter(
       return txHash;
     } catch (e) {
       if (isGaslessUnavailable(e) && e.reason === "relayer-unreachable") {
-        const unreachable = new Error(e.message);
+        const unreachable = Object.assign(new Error(e.message), { refusal: e.refusal });
         unreachable.name = "RelayerUnreachableError";
         throw unreachable;
       }

@@ -24,7 +24,7 @@ pub(super) fn recorder() -> (PrometheusHandle, impl Drop) {
     (handle, guard)
 }
 
-async fn enet_transports(capacity: u32) -> Transports {
+pub(super) async fn enet_transports(capacity: u32) -> Transports {
     let host = Host::bind(HostConfig {
         bind: "127.0.0.1:0".parse().unwrap(),
         max_peers: 4,
@@ -155,6 +155,8 @@ async fn a_disconnect_is_counted_once_per_connection() {
             .await
             .unwrap();
     }
+    server.flush_metrics(&mut transports);
+    assert_only(&handle.render(), DisconnectReason::PacketCorrupted, 1);
     server.on_oversized_frame(&mut transports, 1).await.unwrap();
     server
         .on_corrupt_frame(&mut transports, 1, 1000)
@@ -171,6 +173,33 @@ async fn a_disconnect_is_counted_once_per_connection() {
         .unwrap();
     server.on_oversized_frame(&mut transports, 1).await.unwrap();
     assert_only(&handle.render(), DisconnectReason::PacketCorrupted, 2);
+}
+
+#[tokio::test]
+async fn a_relay_delivery_to_a_client_that_already_left_counts_no_server_disconnect() {
+    use crate::protocol::pulse::decentraland::pulse::ApplicationPeerLeft;
+    use crate::pulse::application_relay::state::Delivery;
+
+    let (handle, _guard) = recorder();
+    let mut transports = enet_transports(4).await;
+    let mut server = PulseServer::new();
+    // A WebTransport peer the worker already removed: the send finds no peer to write to.
+    let gone = crate::pulse::server::ENET_CAPACITY_U32 + 1;
+    server.admitted_connections.insert(gone);
+    let notice = Delivery {
+        target: gone,
+        unreliable: false,
+        message: ServerMessage {
+            message: Some(server_message::Message::ApplicationPeerLeft(
+                ApplicationPeerLeft::default(),
+            )),
+        },
+    };
+    let _ = server
+        .deliver_application(&mut transports, vec![notice], vec![])
+        .await;
+    server.flush_metrics(&mut transports);
+    assert_only(&handle.render(), DisconnectReason::AuthFailed, 0);
 }
 
 #[test]
@@ -655,6 +684,33 @@ impl AvatarAuthority for NobodyAdmitted {
 }
 
 #[tokio::test]
+async fn input_from_a_never_admitted_webtransport_peer_counts_under_webtransport() {
+    let (handle, _guard) = recorder();
+    let mut transports = enet_transports(4).await;
+    let mut server = PulseServer::new();
+    // A WebTransport session refused in `on_connect` never enters `connections`, but
+    // frames already in flight from it still arrive: its slot id starts at the ENet capacity.
+    let peer = crate::pulse::server::ENET_CAPACITY_U32;
+    let input = client_msg(client_message::Message::Input(PlayerStateInput {
+        state: Some(PlayerState::default()),
+        sample_ms: None,
+    }));
+    assert_eq!(
+        server.dispatch(peer, channel::UNRELIABLE_SEQUENCED, &input, 0, 0),
+        Action::Ignore
+    );
+    server.flush_metrics(&mut transports);
+
+    let rendered = handle.render();
+    for (transport, want) in [("webtransport", 1), ("enet", 0)] {
+        let series = format!(
+            "pulse_messages_ignored_total{{transport=\"{transport}\",reason=\"unauthenticated\"}}"
+        );
+        assert_eq!(reading(&rendered, &series), want, "{series}");
+    }
+}
+
+#[tokio::test]
 async fn every_ignored_reason_is_counted_where_the_server_ignores() {
     use crate::protocol::pulse::decentraland::pulse::{ApplicationJoin, SceneContentRegistration};
 
@@ -693,7 +749,10 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
         ),
         (
             IgnoredReason::NotPendingAuth,
-            Box::new(pending_disconnect),
+            Box::new(|server| {
+                server.peers.get_mut(&1).unwrap().connection_state =
+                    PeerConnectionState::Disconnecting;
+            }),
             channel::RELIABLE,
             &handshake,
         ),
@@ -795,6 +854,27 @@ async fn a_handshake_from_a_peer_whose_state_was_removed_counts_pending_disconne
         ),
         2
     );
+}
+
+#[tokio::test]
+async fn a_handshake_from_a_peer_being_ended_counts_pending_disconnect() {
+    let (handle, _guard) = recorder();
+    let (bytes, _, now_ms) = signed_handshake_request().await;
+    let (mut server, mut transports) = server_with_peer(pending_disconnect).await;
+    for data in [player_handshake(&[]), listener_handshake(&bytes)] {
+        assert_eq!(
+            server.dispatch(1, channel::RELIABLE, &data, now_ms, 0),
+            Action::Ignore
+        );
+    }
+    server.flush_metrics(&mut transports);
+
+    let rendered = handle.render();
+    for (reason, want) in [("pending_disconnect", 2), ("not_pending_auth", 0)] {
+        let series =
+            format!("pulse_messages_ignored_total{{transport=\"enet\",reason=\"{reason}\"}}");
+        assert_eq!(reading(&rendered, &series), want, "{series}");
+    }
 }
 
 #[test]

@@ -963,7 +963,7 @@ describe('resolveComponent', () => {
       })
 
       it('should not take the inherited member as text', () => {
-        expect(result.ok && result.resolved.usage).toBe('<Button kind="">toString</Button>')
+        expect(result.ok && result.resolved.usage).toBe('<Button>toString</Button>')
       })
     })
   })

@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use catalyst_shared::casts::ApproxF64;
-pub use catalyst_shared::casts::{count_u64 as non_negative, len_i64, micros, millis};
+pub use catalyst_shared::casts::{count_u64 as non_negative, len_i64, len_u64, micros, millis};
 
 /// A count or size as a float, for metrics and ratios.
 #[inline]
@@ -23,12 +23,6 @@ pub fn i64_f64(n: i64) -> f64 {
 #[inline]
 pub fn u64_f64(n: u64) -> f64 {
     n.approx_f64()
-}
-
-/// A size as a counter increment.
-#[inline]
-pub fn usize_u64(n: usize) -> u64 {
-    u64::try_from(n).unwrap_or(u64::MAX)
 }
 
 /// Whole microseconds, saturated to `u32` (about 71 minutes).

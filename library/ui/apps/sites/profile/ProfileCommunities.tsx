@@ -1,10 +1,5 @@
-import { Button, CommunityCard, CopyFeedback, EmptyState, JumpInCTA, Tag } from '../../../index'
-import {
-  GeneralCheck,
-  GeneralCopy,
-  MenusCommunity,
-  NavbarCommunities
-} from '../../../foundations/icons'
+import { Button, CommunityCard, EmptyState, JumpInCTA, Tag } from '../../../index'
+import { GeneralCheck, MenusCommunity, NavbarCommunities } from '../../../foundations/icons'
 
 import styles from './ProfileCommunities.module.css'
 import { useProfileCopy } from './profile-copy'
@@ -13,7 +8,7 @@ type CommunityCardInfo = {
   id: string
   picture: string
   href: string
-  copyHref: string
+  ownerName?: string
   name: string
   joined: boolean
   role?: string
@@ -27,7 +22,9 @@ function ProfileCommunityCard({ community }: { community: CommunityCardInfo }) {
   return (
     <li>
       <CommunityCard
+        wideCover
         name={community.name}
+        ownerName={community.ownerName ? `${text.placeBy} ${community.ownerName}` : undefined}
         href={community.href}
         openLabel={
           community.joined
@@ -47,31 +44,6 @@ function ProfileCommunityCard({ community }: { community: CommunityCardInfo }) {
           ) : undefined
         }
         viewIcon={community.joined ? <GeneralCheck size={16} aria-hidden="true" /> : undefined}
-        secondaryAction={
-          <CopyFeedback
-            value={community.copyHref}
-            copiedLabel={text.placeDetail.copied}
-            successAnnouncement={text.communityLinkCopied}
-            errorAnnouncement={text.communityLinkCopyFailed}
-          >
-            {(copy, state) => (
-              <Button
-                variant="secondaryLight"
-                size="md"
-                viewport="responsive"
-                iconOnly
-                aria-label={text.copyCommunityLink(community.name)}
-                onClick={copy}
-              >
-                {state === 'copied' ? (
-                  <GeneralCheck size={16} aria-hidden="true" />
-                ) : (
-                  <GeneralCopy size={16} aria-hidden="true" />
-                )}
-              </Button>
-            )}
-          </CopyFeedback>
-        }
       />
     </li>
   )
@@ -141,7 +113,7 @@ export function ProfileCommunities({
         <ul className={styles.grid} aria-hidden="true">
           {Array.from({ length: LOADING_CARDS }, (_, index) => (
             <li key={index}>
-              <CommunityCard loading />
+              <CommunityCard wideCover loading />
             </li>
           ))}
         </ul>

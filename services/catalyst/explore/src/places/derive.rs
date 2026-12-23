@@ -4629,6 +4629,164 @@ mod tests {
         db.drop().await;
     }
 
+    /// The moderation flag is a projected column outside raw. An unchanged
+    /// entity must not hide a change to that column or trigger a redeploy notice.
+    #[tokio::test]
+    async fn a_world_highlight_alone_is_written_once_by_either_refresh() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "world_highlight",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let name = "highlight.dcl.eth";
+        world(pool, name, None, "unrestricted").await;
+        let cfg = notices();
+        let read = || {
+            sqlx::query_as::<_, (bool, String, Value)>(
+                "SELECT highlighted, xmin::text, raw FROM explore.place_world_local WHERE id = $1",
+            )
+            .bind(name)
+            .fetch_one(pool)
+        };
+        pass(pool, Some(&cfg)).await;
+        let (highlighted, original, raw) = read().await.unwrap();
+        assert!(!highlighted);
+        sqlx::query(
+            "INSERT INTO explore.place_moderation (place_id, highlighted, set_by)
+             VALUES ($1, true, '0x00000000000000000000000000000000000000aa')",
+        )
+        .bind(name)
+        .execute(pool)
+        .await
+        .unwrap();
+        mark_world_dirty(&mut pool.acquire().await.unwrap(), name)
+            .await
+            .unwrap();
+        assert_eq!(
+            refresh_queued_worlds(pool, "/content", Some(&cfg))
+                .await
+                .unwrap(),
+            1
+        );
+        let (highlighted, edited, same) = read().await.unwrap();
+        assert!(highlighted);
+        assert_ne!(edited, original);
+        assert_eq!(same, raw);
+        pass(pool, Some(&cfg)).await;
+        assert_eq!(read().await.unwrap().1, edited);
+
+        sqlx::query("DELETE FROM explore.place_moderation WHERE place_id = $1")
+            .bind(name)
+            .execute(pool)
+            .await
+            .unwrap();
+        pass(pool, Some(&cfg)).await;
+        let (highlighted, cleared, same) = read().await.unwrap();
+        assert!(!highlighted);
+        assert_ne!(cleared, edited);
+        assert_eq!(same, raw);
+        assert_eq!(queued(pool).await, vec![("new".into(), name.into())]);
+        db.drop().await;
+    }
+
+    /// A queued deployment must wait from the moment the full pass collects
+    /// its projected ids until the stale-row delete has finished using them.
+    #[tokio::test]
+    async fn a_world_deployed_during_pruning_survives_the_queued_retry() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "world_prune",
+            crate::db::scratch::Schema::Full,
+            4,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        world(pool, "old.dcl.eth", None, "unrestricted").await;
+        let edited = "edited.dcl.eth";
+        world(pool, edited, None, "unrestricted").await;
+        pass(pool, None).await;
+        sqlx::query("DELETE FROM worlds.world_scenes WHERE world_name = 'old.dcl.eth'")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE worlds.worlds SET title = 'Renamed' WHERE name = $1")
+            .bind(edited)
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let hold_row = async |name: &str| {
+            let mut tx = pool.begin().await.unwrap();
+            let pid: i32 = sqlx::query_scalar(
+                "SELECT pg_backend_pid() FROM explore.place_world_local WHERE id = $1 FOR UPDATE",
+            )
+            .bind(name)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            (tx, pid)
+        };
+        let (upsert, upsert_pid) = hold_row(edited).await;
+        let (prune, prune_pid) = hold_row("old.dcl.eth").await;
+        let full = tokio::spawn({
+            let pool = pool.clone();
+            async move { pass(&pool, None).await }
+        });
+        let blocked_by = async |pid: i32| {
+            crate::shared::test_wait::until(async || {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+                )
+                .bind(pid)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+            }).await
+        };
+
+        // The current upsert's snapshot cannot see this deployment. If it
+        // could refresh before the prune, its projected row would be lost.
+        assert!(blocked_by(upsert_pid).await, "upsert did not block");
+        let new = "new.dcl.eth";
+        world(pool, new, None, "unrestricted").await;
+        mark_world_dirty(&mut pool.acquire().await.unwrap(), new)
+            .await
+            .unwrap();
+        let expect_timeout = async || {
+            let error = refresh_queued_worlds(pool, "/content", None)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.as_database_error().unwrap().code().as_deref(),
+                Some("55P03")
+            );
+        };
+        expect_timeout().await;
+        upsert.rollback().await.unwrap();
+        assert!(blocked_by(prune_pid).await, "prune did not block");
+        expect_timeout().await;
+        prune.rollback().await.unwrap();
+        assert_eq!(full.await.unwrap().pruned, 1);
+        assert_eq!(
+            refresh_queued_worlds(pool, "/content", None).await.unwrap(),
+            1
+        );
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM explore.place_world_local ORDER BY id")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(ids, [edited, new]);
+        db.drop().await;
+    }
+
     /// A world this node publishes is a catalogue row of the local leg, keyed by
     /// its name as upstream keys worlds, and the only row of that world: the
     /// mirrored one goes and the places mirror does not bring it back. A world

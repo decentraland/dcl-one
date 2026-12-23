@@ -166,6 +166,7 @@ fn the_buffers_are_reused_across_takes() {
     tick_at(&mut sim, &mut w, 2, 36);
     let first = sim.take_delivery_metrics();
     assert_eq!(first.staleness_ms[0].len(), 1);
+    let buffer = first.staleness_ms[0].as_ptr();
     sim.recycle_delivery_metrics(first);
     let after_one = sim.take_delivery_metrics();
     sim.recycle_delivery_metrics(after_one);
@@ -174,7 +175,44 @@ fn the_buffers_are_reused_across_takes() {
     tick_at(&mut sim, &mut w, 3, 52);
     let again = sim.take_delivery_metrics();
     assert_eq!(again.staleness_ms[0].len(), 1);
-    assert!(again.staleness_ms[0].capacity() >= 1);
+    assert_eq!(
+        again.staleness_ms[0].as_ptr(),
+        buffer,
+        "the first take's buffer is filled again, not a new allocation"
+    );
+}
+
+#[test]
+fn staleness_is_measured_from_arrival_not_from_the_sender_clock() {
+    let (mut sim, mut w) = joined_pair(false);
+    // The input arrives at tick 40 but was sampled 10 ms earlier on the subject's own clock.
+    w.board.observe_sample(1, 40, Some(40));
+    w.board.observe_sample(1, 40, Some(30));
+    w.publish_state_at(
+        1,
+        40,
+        PlayerState {
+            parcel_index: 0,
+            position_x: spec::POSITION_X.encode(10.0),
+            position_y: spec::POSITION_Y.encode(8.0),
+            position_z: spec::POSITION_Z.encode(8.0),
+            ..Default::default()
+        },
+    );
+    let published = w.board.try_read(1).unwrap();
+    assert_eq!(published.server_tick, 40);
+    assert!(
+        published.sample_tick < published.server_tick,
+        "the sample lies before the arrival"
+    );
+
+    let rendered = rendered_after(|| {
+        tick_at(&mut sim, &mut w, 2, 56);
+        record(&mut sim);
+    });
+    assert_eq!(staleness(&rendered, "0", "count", None), 1.0);
+    // 56 - 40 from arrival; from the sample it would be 26 ms.
+    assert_eq!(staleness(&rendered, "0", "sum", None), 0.016);
 }
 
 #[test]

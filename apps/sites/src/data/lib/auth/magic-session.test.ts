@@ -79,9 +79,13 @@ describe("what Magic says of an account's login", () => {
   it.each<[string, unknown, unknown]>([
     ["Magic is logged out", false, [ACCOUNT]],
     ["Magic holds no account", true, []],
-    ["Magic holds another address", true, [OTHER]],
   ])("should be ended when %s", async (_, loggedIn, accounts) => {
     await expect(magicAccountState(magic(loggedIn, accounts), ACCOUNT)).resolves.toBe("ended");
+  });
+
+  it("should be another, not ended, when Magic holds another address, in any case", async () => {
+    await expect(magicAccountState(magic(true, [OTHER]), ACCOUNT)).resolves.toBe("another");
+    await expect(magicAccountState(magic(true, [OTHER.toUpperCase().replace("0X", "0x")]), ACCOUNT)).resolves.toBe("another");
   });
 
   it.each<[string, unknown, unknown]>([

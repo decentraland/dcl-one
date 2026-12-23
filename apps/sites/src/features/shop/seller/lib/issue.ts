@@ -45,7 +45,7 @@ export async function issueTokens(opts: {
       });
       return await waitForReceipt(opts.chainId, hash, "The mint", opts.wait);
     } catch (e) {
-      if (declined(e) || isTxPending(e) || !(e instanceof MetaTransactionError) || opts.relayOnly) throw e;
+      if (declined(e) || isTxPending(e) || !(e instanceof MetaTransactionError) || opts.relayOnly || !e.notSent || e.code === "rate_limited") throw e;
     }
   }
   const hash = await sendCall(opts.provider, { review: opts.review, chainId: opts.chainId, to: opts.contractAddress, abi: COLLECTION_V2_ABI, functionName: "issueTokens", args });

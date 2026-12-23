@@ -1,0 +1,41 @@
+// Which chains and fingerprints a listing to take down may have (`matchListing`). The rest of the match is tested through the
+// dialogs (routes/shop/seller-email-trading.test.tsx, seller-ethereum-removal.test.tsx).
+import { describe, expect, it, vi } from "vitest";
+
+import { landNetwork } from "@shop/land/contracts";
+import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { CHAIN, type ChainId } from "@shop/model/chain";
+import { reviewAttempt } from "@shop/model/review";
+
+import { createManaListing } from "../../market/lib/trades";
+import type { SellerOrder } from "../../market/purchase/ownListing";
+import { fakeWallet } from "../../market/testing";
+import { matchListing } from "./emailResale";
+
+vi.mock("@/data/lib/shop/land-chain", () => ({ landChainId: () => 1 }));
+
+const FINGERPRINT = `0x${"ab".repeat(32)}` as const;
+const WEARABLES = `0x${"c0".repeat(20)}`;
+
+/** A listing at 5 MANA signed on `chainId`, and the row of the account's list that names it. */
+async function listing(chainId: ChainId, contractAddress: string, fingerprint?: `0x${string}`) {
+  const wallet = fakeWallet({ chainId });
+  const expiresAt = Date.UTC(2099, 0, 15);
+  const made = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress, tokenId: "7", chainId }, priceWei: 5n * 10n ** 18n, expiresAtMs: expiresAt, fingerprint });
+  const marketplaceAddress = latestOffChainMarketplace(chainId).address;
+  const trade = { ...made, id: "t-1", contract: marketplaceAddress } as Parameters<typeof matchListing>[0];
+  const order = { id: "o-1", tradeId: "t-1", marketplaceAddress, contractAddress, tokenId: "7", chainId, owner: wallet.address, price: (5n * 10n ** 18n).toString(), expiresAt } as SellerOrder;
+  return matchListing(trade, order, { contractAddress, tokenId: "7", chainId }, wallet.address);
+}
+
+describe("when matching a listing an email account signed", () => {
+  it.each([
+    ["on this build's Ethereum", CHAIN.ETHEREUM, landNetwork(1).land, undefined, true],
+    ["on this build's Ethereum, an Estate with its fingerprint", CHAIN.ETHEREUM, landNetwork(1).estate, FINGERPRINT, true],
+    ["not on the other Ethereum chain", CHAIN.SEPOLIA, landNetwork(CHAIN.SEPOLIA).land, undefined, false],
+    ["on Polygon", CHAIN.POLYGON, WEARABLES, undefined, true],
+    ["not on Polygon with a fingerprint", CHAIN.POLYGON, WEARABLES, FINGERPRINT, false],
+  ] as const)("should take one %s", async (_, chainId, contract, fingerprint, taken) => {
+    expect((await listing(chainId, contract, fingerprint)) !== null).toBe(taken);
+  });
+});

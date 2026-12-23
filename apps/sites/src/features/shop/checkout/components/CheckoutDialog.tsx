@@ -583,12 +583,12 @@ export function LoadingBody() {
  * A purchase sent and not confirmed yet: the logo, what to expect, and the screen's buttons. `checking`: the dialog keeps
  * asking the network, and says so with a spinner in the logo's place.
  */
-export function PendingBody({ text, testId, checking = false, children }: { text: ReactNode; testId?: string; checking?: boolean; children: ReactNode }) {
+export function PendingBody({ text, wait, testId, checking = false, children }: { text: ReactNode; wait?: string; testId?: string; checking?: boolean; children: ReactNode }) {
   return (
     <DialogBody testId={testId}>
       <div className={styles.outcome}>
         {checking ? <Spinner variant="light" size={64} label="Checking with the network" /> : <DclLogo size={48} />}
-        <p className={styles.outcomeText}>{text}</p>
+        <p className={styles.outcomeText}>{text}{wait && ` ${wait}`}</p>
       </div>
       {children}
     </DialogBody>

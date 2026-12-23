@@ -416,6 +416,14 @@ impl Host {
             .map(|addr| addr.ip().to_string())
     }
 
+    /// ENet's smoothed round-trip time to `peer`; `None` for a slot with no connected peer.
+    pub fn peer_rtt(&mut self, peer: PeerId) -> Option<Duration> {
+        self.inner
+            .get_peer_mut(to_enet_peer(peer))
+            .filter(|peer| peer.state() == enet::PeerState::Connected)
+            .map(|peer| peer.round_trip_time())
+    }
+
     pub fn connect(&mut self, addr: SocketAddr, channels: u8) -> std::io::Result<PeerId> {
         let peer = self
             .inner
@@ -536,6 +544,11 @@ impl Host {
         self.queue_application(peer, packet, false).await
     }
 
+    /// Bytes of the global data and control send budgets held by queued application packets.
+    pub(super) fn application_budget_used(&self) -> (usize, usize) {
+        self.application_global.used()
+    }
+
     pub(super) async fn queue_application(
         &mut self,
         peer: PeerId,
@@ -579,7 +592,7 @@ impl Host {
         self.sends.sent_bytes = self
             .sends
             .sent_bytes
-            .saturating_add(crate::casts::usize_u64(bytes));
+            .saturating_add(crate::casts::len_u64(bytes));
         self.sends.sent_packets += 1;
     }
 

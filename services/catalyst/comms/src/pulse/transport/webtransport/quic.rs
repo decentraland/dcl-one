@@ -8,8 +8,7 @@
 //! This crate is a *generic* byte pipe: it does no framing or sequencing. Pulse channel
 //! semantics (length framing on the stream, datagram sequencing/dedup) live in the C# layer.
 
-use parking_lot::Mutex;
-use std::collections::HashMap;
+use dashmap::DashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -141,7 +140,7 @@ struct PeerHandle {
 pub struct Host {
     runtime: Option<Runtime>,
     events_rx: Receiver<Event>,
-    peers: Arc<Mutex<HashMap<u64, PeerHandle>>>,
+    peers: Arc<DashMap<u64, PeerHandle>>,
     local_addr: SocketAddr,
 }
 
@@ -175,7 +174,7 @@ impl Host {
             .map_err(|e| HostError::Endpoint(e.to_string()))?;
 
         let (events_tx, events_rx) = std::sync::mpsc::channel::<Event>();
-        let peers: Arc<Mutex<HashMap<u64, PeerHandle>>> = Arc::new(Mutex::new(HashMap::new()));
+        let peers = Arc::new(DashMap::new());
         let accept_peers = peers.clone();
         let counters = config.stream_counters;
 
@@ -222,8 +221,7 @@ impl Host {
 
     /// Retains the byte owner's allocation and queue permits until the stream write completes.
     pub fn send_stream_bytes(&self, peer_id: u64, data: Bytes) -> SendOutcome {
-        let peers = self.peers.lock();
-        match peers.get(&peer_id) {
+        match self.peers.get(&peer_id) {
             Some(handle) if handle.cmd_tx.send(PeerCommand::Stream(data)).is_ok() => {
                 SendOutcome::Sent
             }
@@ -235,8 +233,7 @@ impl Host {
     /// Send an unreliable datagram to the peer. `Refused` covers a session that rejects it
     /// (closed, too large).
     pub fn send_datagram(&self, peer_id: u64, data: &[u8]) -> SendOutcome {
-        let peers = self.peers.lock();
-        match peers.get(&peer_id) {
+        match self.peers.get(&peer_id) {
             Some(handle) => {
                 if handle
                     .session
@@ -254,8 +251,7 @@ impl Host {
 
     /// Close the peer's session with an application error code. Returns `false` if gone.
     pub fn disconnect(&self, peer_id: u64, reason: u32) -> bool {
-        let peers = self.peers.lock();
-        match peers.get(&peer_id) {
+        match self.peers.get(&peer_id) {
             Some(handle) => {
                 // `Session::close` must run inside the tokio runtime context.
                 if let Some(runtime) = self.runtime.as_ref() {
@@ -270,8 +266,7 @@ impl Host {
 
     /// Current smoothed RTT to the peer in microseconds, if still connected.
     pub fn rtt_us(&self, peer_id: u64) -> Option<u64> {
-        let peers = self.peers.lock();
-        peers
+        self.peers
             .get(&peer_id)
             .map(|handle| crate::casts::micros(handle.session.rtt()))
     }
@@ -291,7 +286,7 @@ async fn serve_connection(
     request: Request,
     peer_id: u64,
     events_tx: Sender<Event>,
-    peers: Arc<Mutex<HashMap<u64, PeerHandle>>>,
+    peers: Arc<DashMap<u64, PeerHandle>>,
     counters: StreamCounters,
 ) {
     let session = match request.ok().await {
@@ -302,7 +297,7 @@ async fn serve_connection(
     let remote_addr = session.remote_address().to_string();
 
     let (cmd_tx, cmd_rx) = unbounded_channel::<PeerCommand>();
-    peers.lock().insert(
+    peers.insert(
         peer_id,
         PeerHandle {
             session: session.clone(),
@@ -328,7 +323,7 @@ async fn serve_connection(
     // This task is the disconnect monitor.
     let _ = session.closed().await;
     let _ = events_tx.send(Event::Disconnect { peer_id, reason: 0 });
-    peers.lock().remove(&peer_id);
+    peers.remove(&peer_id);
 }
 
 /// Forward inbound datagrams as [`Event::Datagram`] until the session closes.
@@ -423,7 +418,7 @@ async fn write_commands<C, W: FrameWriter>(
         let Some(PeerCommand::Stream(bytes)) = command else {
             break;
         };
-        let payload = crate::casts::usize_u64(bytes.len().saturating_sub(STREAM_HEADER_SIZE));
+        let payload = crate::casts::len_u64(bytes.len().saturating_sub(STREAM_HEADER_SIZE));
         if writer.write(bytes).await {
             counters.sent_bytes.fetch_add(payload, Ordering::Relaxed);
             counters.sent_packets.fetch_add(1, Ordering::Relaxed);
@@ -492,6 +487,12 @@ fn transport_config(idle_timeout: Duration) -> Result<quinn::TransportConfig, Ho
         .max_idle_timeout(Some(max_idle))
         .keep_alive_interval(Some(idle_timeout / 3));
     Ok(transport)
+}
+
+/// Refuses a PEM certificate chain and private key that [`Host::new`] would refuse.
+pub(crate) fn check_pem(cert_pem: &str, key_pem: &str) -> Result<(), HostError> {
+    let (certs, key) = parse_pem(cert_pem, key_pem)?;
+    server_config(certs, key, Duration::from_secs(1)).map(drop)
 }
 
 /// Parse a PEM certificate chain and private key into the rustls types
