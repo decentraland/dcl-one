@@ -20,6 +20,7 @@
 use bevy::math::{Vec3, Vec3Swizzles};
 
 use super::{
+    cells::assert_in_the_spec,
     current::CurrentReceiver,
     rig::{run, Frames, Recording, SOURCE_WALLET},
     source::{Scenario, START},
@@ -189,6 +190,7 @@ const RUNS: [(u64, Frames); 3] = [
 ];
 
 fn hold(name: &str, scenario: Scenario, net: Net, known: &[(Known, f64)]) {
+    assert_in_the_spec(&scenario, &net);
     let d = RUNS
         .iter()
         .map(|(seed, frames)| {
