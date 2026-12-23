@@ -365,8 +365,9 @@ pub(crate) mod input {
     /// Click at a window position, in logical pixels from the top left (or, with --normalized,
     /// 0 to 1 of the window from the top left), as the mouse would: the HUD gets it where it is
     /// opaque, the world elsewhere. Moves the system cursor there. Refused while a /drag_at holds
-    /// the mouse. Replies JSON {"x", "y"} in pixels, "normalized" {"x", "y"}, "button" and the
-    /// window's "screen" {"width", "height", "scale"}
+    /// the mouse, and on the web while a /click_at, /hud_click or /hud_fill is still running.
+    /// Replies JSON {"x", "y"} in pixels, "normalized" {"x", "y"}, "button", the window's
+    /// "screen" {"width", "height", "scale"} and, on the web, "input": "trusted" or "synthetic"
     #[derive(clap::Parser, ConsoleCommand)]
     #[command(name = "/click_at")]
     pub struct ClickAtCommand {
@@ -517,15 +518,21 @@ pub(crate) mod input {
     /// Drag the mouse: press at x1 y1, move to x2 y2 over --frames frames, one move a frame, and
     /// release there. Positions are logical pixels from the top left (or, with --normalized, 0 to
     /// 1 of the window from the top left), both inside the window. Each move sets the system
-    /// cursor and is reported as mouse motion, as a moving mouse is, so the HUD, scene UI, an
-    /// entity's PetDrag and the left-drag camera (when its setting is on) get it as a person's
-    /// drag. The release is queued with the press, so it is always played. The drag holds the
-    /// mouse: until it has replied, /drag_at, /click_at, /hud_click, /hud_fill, /hover_entity and
-    /// /click_entity are refused with {"refused", "cause": {"holder": "drag_at"}}, and it is
-    /// refused itself, the cause naming the holder, while /hover_entity or /click_entity runs or
-    /// holds a press and while a /hud_click or /hud_fill has not replied. Replies, once
-    /// the release has been played, JSON "from" and "to" {"x", "y"} in pixels, "normalized"
-    /// {"from", "to"}, "frames", "button" and the window's "screen" {"width", "height", "scale"}
+    /// cursor and is reported as mouse motion, as a moving mouse is, so the HUD, scene UI and an
+    /// entity's PetDrag get it as a person's drag, and with the left-drag camera's setting on a
+    /// drag over the world starts that camera's pan. The release is queued with the press, so it
+    /// is always played. The drag holds the mouse: until it has replied, /drag_at, /click_at,
+    /// /hud_click, /hud_fill, /hover_entity and /click_entity are refused with {"refused",
+    /// "cause": {"holder": "drag_at"}}, and it is refused itself, the cause naming the holder,
+    /// while /hover_entity or /click_entity runs or holds a press and while a /hud_click or
+    /// /hud_fill has not replied. On the web the page runs the drag: it and the two entity
+    /// commands do not refuse each other, a /click_at that is still running holds the mouse as
+    /// well, the left-drag camera's pan lasts only while the browser grants the pointer lock
+    /// (/left_drag_state says why a pan ended), and with no test runner the drag is DOM events,
+    /// which the browser grants no pointer lock. Replies, once the release has been played, JSON
+    /// "from" and "to" {"x", "y"} in pixels, "normalized" {"from", "to"}, "frames", "button", the
+    /// window's "screen" {"width", "height", "scale"} and, on the web, "input": "trusted" or
+    /// "synthetic"
     #[derive(clap::Parser, ConsoleCommand)]
     #[command(name = "/drag_at")]
     pub struct DragAtCommand {
