@@ -333,7 +333,7 @@ async fn websocket_room_handler_inner(
                 Outgoing::Ping => {
                     // Nothing on the web, where a server that vanished stays unnoticed: the
                     // protocol has no request a page could send instead.
-                    write.ping().await?;
+                    watch.sending(next_ping, write.ping()).await?;
                     continue;
                 }
                 Outgoing::Message(next) => next,
@@ -351,7 +351,7 @@ async fn websocket_room_handler_inner(
             };
             let mut buf = Vec::default();
             packet.encode(&mut buf)?;
-            watch.sending(write.send(buf.into())).await?;
+            watch.sending(next_ping, write.send(buf.into())).await?;
         }
 
         Ok::<(), anyhow::Error>(())

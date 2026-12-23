@@ -67,12 +67,13 @@ fn flood() -> Receiver<NetworkMessage> {
 
 /// Runs the client: why it ended, if it did within `limit`, and how many peers joined.
 fn connect(address: String, limit: Duration) -> (Option<anyhow::Error>, usize) {
-    connect_sending(positions(), address, limit)
+    connect_sending(positions(), address, FAST, limit)
 }
 
 fn connect_sending(
     messages: Receiver<NetworkMessage>,
     address: String,
+    liveness: Liveness,
     limit: Duration,
 ) -> (Option<anyhow::Error>, usize) {
     let (sender, mut updates) = tokio::sync::mpsc::unbounded_channel();
@@ -83,7 +84,7 @@ fn connect_sending(
         messages,
         sender,
         ConnectionHealth::default(),
-        FAST,
+        liveness,
     );
     let ended = ended(client, limit);
     (
@@ -134,20 +135,26 @@ fn a_server_that_vanishes_during_a_send_is_given_up() {
             }
             std::thread::sleep(PLENTY * 2);
         });
-        assert_gave_up(connect_sending(flood(), address, PLENTY).0);
+        assert_gave_up(connect_sending(flood(), address, FAST, PLENTY).0);
     }
 }
 
 #[test]
-fn a_server_slow_to_read_is_kept() {
+fn a_server_slow_to_read_gets_its_time_for_the_ping_after() {
+    let liveness = Liveness {
+        answer: Duration::from_secs(5),
+        ..FAST
+    };
     let address = server(|stream| {
         let mut socket = admit(stream);
-        loop {
-            answer_pings(&mut socket, 1);
-            std::thread::sleep(FAST.ping_interval * 3);
-        }
+        answer_pings(&mut socket, 2);
+        std::thread::sleep(Duration::from_secs(4));
+        while !socket.read().unwrap().is_ping() {}
+        // too late for a ping due when the send got stuck
+        std::thread::sleep(Duration::from_secs(3));
+        answer_pings(&mut socket, u32::MAX);
     });
-    let ended = connect_sending(flood(), address, A_WHILE).0;
+    let ended = connect_sending(flood(), address, liveness, Duration::from_secs(10)).0;
     assert!(ended.is_none(), "{ended:?}");
 }
 

@@ -24,6 +24,9 @@ use crate::{
 #[cfg(test)]
 pub(crate) mod test_server;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Liveness {
     /// For the upgrade and each step after it. The connector gives this client 10 s to ask for its
@@ -116,18 +119,24 @@ impl Watch {
         Some(Outgoing::Ping)
     }
 
-    /// Waits for `send`. No ping goes out while it does, so once one is due the server has to be
-    /// heard as if it had.
-    pub async fn sending<T>(&self, send: impl Future<Output = T>) -> T {
+    /// Waits for `send`. No ping goes out meanwhile, so from `next_ping` on the server has to be
+    /// heard as if one had.
+    pub async fn sending<T>(&self, next_ping: Instant, send: impl Future<Output = T>) -> T {
+        let started = Instant::now();
+        let mut wait = next_ping.saturating_duration_since(started);
         let mut send = pin!(send);
         loop {
-            let wait = platform::http::within(self.liveness.ping_interval, send.as_mut());
-            if let Some(sent) = wait.await {
+            if let Some(sent) = platform::http::within(wait, send.as_mut()).await {
+                if started.elapsed() > self.liveness.ping_interval {
+                    // The server took it. A ping is due, and its answer gets the whole time.
+                    *self.unanswered.lock_ignore_poison() = None;
+                }
                 return sent;
             }
             self.unanswered
                 .lock_ignore_poison()
                 .get_or_insert_with(Instant::now);
+            wait = self.liveness.ping_interval;
         }
     }
 
