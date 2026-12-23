@@ -228,13 +228,15 @@ async fn sweep_activity(
     sqlx::query(
         "UPDATE credits.shop_activity SET state='expired',
             due=CASE WHEN canonical?'pendingHeader' AND batch IS NULL THEN 0 ELSE due END
-         WHERE live=$1 AND state='pending' AND kind<>ALL($3) AND (occurred <= $2 OR batch IN
+         WHERE live=$1 AND state='pending' AND kind<>ALL($3)
+           AND (occurred <= CASE WHEN kind='sale' AND data->>'network'='ethereum' THEN $4::bigint ELSE $2::bigint END OR batch IN
            (SELECT batch FROM credits.shop_activity WHERE live=$1 AND state='pending'
-              AND batch IS NOT NULL AND occurred <= $2))",
+              AND batch IS NOT NULL AND occurred <= CASE WHEN kind='sale' AND data->>'network'='ethereum' THEN $4::bigint ELSE $2::bigint END))",
     )
     .bind(s.live)
     .bind(now - FRESH)
     .bind(&FINANCIAL[..])
+    .bind(now - super::ETH_SALE_WINDOW)
     .execute(&mut *conn)
     .await?;
     sqlx::query("SELECT set_config('lock_timeout',$1,true)")
@@ -618,7 +620,7 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
                 WHERE live=$1 AND epoch=$2 AND identity=$3 AND coalesce(canonical,'null'::jsonb)=$4
                   AND state='pending' AND batch IS NULL")
                 .bind(s.live).bind(s.activation).bind(&row.identity).bind(&row.data["validation"])
-                .bind(now+60).bind(FRESH-15).execute(pool).await?;
+                .bind(now+60).bind(row.lifetime()-15).execute(pool).await?;
             return Ok(0);
         }
         if matches!(valid, Ok(Ok(Some(false)))) {
