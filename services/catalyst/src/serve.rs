@@ -257,7 +257,9 @@ fn serve_jobs(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<jobs::
             config.node.comms_cleanup_standby,
         ));
     let jobs = if config.node.connector_primary() {
+        // Losing this lease closes every `/ws`, so the other jobs' session must not carry it.
         jobs.with_standby_jobs(&[comms::gatekeeper::CONNECTOR_ROLE_JOB])
+            .with_own_lease_session(comms::gatekeeper::CONNECTOR_ROLE_JOB)
     } else {
         jobs
     };
@@ -270,6 +272,64 @@ fn serve_jobs(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<jobs::
         jobs
     };
     Ok(Arc::new(jobs))
+}
+
+#[cfg(test)]
+mod connector_lease_tests {
+    use super::*;
+    use comms::gatekeeper::CONNECTOR_ROLE_JOB;
+
+    #[tokio::test]
+    async fn a_stalled_lease_session_leaves_the_connector_lease_and_the_reverse() {
+        for stalled in ["housekeeping", CONNECTOR_ROLE_JOB] {
+            let Some(pool) = db::scratch::isolated_pool(4).await else {
+                return;
+            };
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres://unused@127.0.0.1:1/postgres"),
+                ("FLEET_JOBS_ENABLED", "true"),
+                ("JOB_LEASE_KEEPALIVE_MS", "3000"),
+                ("JOB_LEASE_POLL_MS", "3000"),
+            ])
+            .unwrap();
+            let jobs = serve_jobs(&config, &pool).unwrap();
+            let (taken, mut leases) = tokio::sync::mpsc::unbounded_channel();
+            for name in ["housekeeping", CONNECTOR_ROLE_JOB] {
+                let taken = taken.clone();
+                jobs.spawn_leased_fallback(name, move |ctx| {
+                    let taken = taken.clone();
+                    async move {
+                        let _ = taken.send((name, ctx.lease().unwrap().clone()));
+                        ctx.cancel.cancelled().await;
+                        Ok(())
+                    }
+                });
+            }
+            let mut held = std::collections::HashMap::new();
+            while held.len() < 2 {
+                let (name, lease) = tokio::time::timeout(Duration::from_secs(10), leases.recv())
+                    .await
+                    .expect("both leases are free")
+                    .unwrap();
+                held.insert(name, lease);
+            }
+            let slow = held.remove(stalled).unwrap();
+            let (name, other) = held.into_iter().next().unwrap();
+            // Holds that lease session past its keepalive.
+            slow.with_connection(|_| Box::pin(std::future::pending::<sqlx::Result<()>>()))
+                .await
+                .unwrap_err();
+            assert!(slow.lost().is_cancelled(), "{stalled} is fenced at once");
+            assert!(!other.lost().is_cancelled(), "{name} went with {stalled}");
+            other
+                .with_connection(|session| {
+                    Box::pin(async move { sqlx::query("SELECT 1").execute(session).await })
+                })
+                .await
+                .unwrap_or_else(|error| panic!("{name} lost its session: {error}"));
+            assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1933,10 +1993,12 @@ fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
 fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
     jobs.register_file_sweep_with_delay(
         storage::STAGING_SWEEP_JOB,
-        jobs::PeriodicCfg::every(storage::STAGING_SWEEP_INTERVAL),
+        // A walk picks its own next time; this one is for failed passes.
+        jobs::PeriodicCfg::every(Duration::from_secs(5))
+            .with_error_backoff(Duration::from_secs(5 * 60)),
         move |ctx| {
             let storage = storage.clone();
-            async move { Ok(storage.sweep_due_staging(ctx.cancel).await) }
+            async move { Ok(storage.sweep_due_staging(ctx.cancel).await?) }
         },
     );
 }

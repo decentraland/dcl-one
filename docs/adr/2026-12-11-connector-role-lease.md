@@ -23,6 +23,7 @@ Every connector candidate takes the `comms-connector-primary` job lease, includi
 - A healthy sample pauses the handoff. Only consecutive healthy samples spanning half the grace period reset the outage clock. Sample every quarter of that recovery window or every 500 ms, whichever is shorter. At the default grace of ten seconds, a link that is down for eight seconds and recovers for only three seconds yields when the next outage is observed.
 - A candidate that sees a healthy broker before a lease attempt can contend immediately unless it just yielded. Any candidate that sees its broker unavailable, even before its first term, waits for the full recovery window. A voluntary yield requires the same stable recovery after the normal standby wait.
 - `/health` does not depend on the role. Its `server` check fails only on shutdown.
+- The role's lease has a database session and keeper of its own. A slow or lost session of the other fleet jobs does not end a term, and losing the role's session does not stop those jobs.
 
 `CONNECTOR_ENABLED` defaults to `FLEET_JOBS_ENABLED`. Every candidate requires `JOB_LEASES_ENABLED=true`. API candidates also require `CONNECTOR_ROLE_LEASED=true` and `NATS_URL`. Leaving `CONNECTOR_ROLE_LEASED` unset on the primary still requires it to acquire the lease.
 
@@ -57,13 +58,13 @@ A crash or a lost lease releases nothing. The successor then waits for the lapse
 
 ## Consequences
 
-We accept a signalling reconnect even on a single primary to prevent overlapping ownership when another candidate starts. A PostgreSQL restart, failover or keepalive timeout that loses the lease closes every signalling socket on the holder with code 1012. Players can remain in their LiveKit rooms but receive no island changes until they reconnect. The process also loses its other fleet leases on that session.
+We accept a signalling reconnect even on a single primary to prevent overlapping ownership when another candidate starts. A PostgreSQL restart, failover or keepalive timeout that loses the lease closes every signalling socket on the holder with code 1012. Players can remain in their LiveKit rooms but receive no island changes until they reconnect. A failure of the role's session alone leaves the other fleet leases of the process in place, and the reverse. Each candidate opens one more PostgreSQL connection for this.
 
 After a clean handoff the successor claims every wallet again, players who stayed on their island included, and sends each a new credential for the same room. Without the release it does the same work once the rows lapse. Until it reaches a wallet, that wallet's `/island-refresh` answers 403, as for any lapsed row. Nobody is removed from a room.
 
 Upgrades receive 503 until a candidate acquires the lease. After the database recovers, the standby poll can add up to `JOB_LEASE_POLL_MS` plus 25% jitter. Discovery and client retries add further delay. The polling interval alone cannot bound recovery time.
 
-An isolated NATS outage can leave PostgreSQL reachable. Voluntary release lets another candidate serve those players while other leases on the original session continue. A short interruption can recover with existing sockets. Sustained loss also closes sockets in a single-primary deployment with a configured broker.
+An isolated NATS outage can leave PostgreSQL reachable. Voluntary release lets another candidate serve those players while the other leases of the original process continue. A short interruption can recover with existing sockets. Sustained loss also closes sockets in a single-primary deployment with a configured broker.
 
 During a shared broker outage all candidates can enter the recovery wait. If every recovery is shorter than half the grace period, the connector can remain unowned and upgrades receive 503 until a link stabilizes. This avoids repeated socket restarts during short-lived recoveries. Increasing the grace period also lengthens the recovery wait.
 

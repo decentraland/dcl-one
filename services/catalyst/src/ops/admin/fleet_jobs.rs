@@ -162,7 +162,7 @@ impl Publisher {
         reports.extend(jobs.delivery_reports());
         reports.extend(jobs.cache_reports());
         reports.extend(jobs.group_reports());
-        let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
+        let mut held = jobs.lease_observations();
         held.sort_unstable_by_key(|l| l.acquisition);
         let full =
             self.details_due.is_none_or(|due| now >= due) || self.material_change(&reports, &held);
