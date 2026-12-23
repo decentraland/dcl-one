@@ -721,10 +721,70 @@ async fn an_unsent_revocation_is_retried_until_its_credit_expires() {
         Some("the credit expired before it was revoked: rpc down")
     );
 
-    let (url, _chain) = fake_chain().await;
-    let out = revoker(&db.pool, &url, &key).run_pass(None).await.unwrap();
+    // One an older version gave up on is sent too, with its attempts ahead of it.
+    sqlx::query("UPDATE credits.revocations SET attempts = 10 WHERE credit_hash = $1")
+        .bind(&live)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (url, chain) = fake_chain().await;
+    let up = revoker(&db.pool, &url, &key);
+    let out = up.run_pass(None).await.unwrap();
     assert_eq!((out.sent, out.errors), (1, 0));
     assert!(!out.all_failed());
+    let (status, tx_hash, _, attempts) = state(&db.pool, &live).await;
+    assert_eq!((status.as_str(), attempts), ("sent", 0));
+    chain
+        .lock()
+        .unwrap()
+        .receipts
+        .insert(tx_hash.unwrap(), "0x1");
+    let out = up.run_pass(None).await.unwrap();
+    assert_eq!((out.confirmed, out.errors), (1, 0));
+    db.drop().await;
+}
+
+/// Closing expired rows is upkeep: when it fails, live revocations still go out.
+#[tokio::test]
+async fn a_failing_close_does_not_hold_back_live_revocations() {
+    let Some(db) = OwnDatabase::create("revoke_close_fails").await else {
+        return;
+    };
+    let hash = credit_hash(0xf4);
+    enqueue(&db.pool, &hash).await;
+    let expired = credit_hash(0xf5);
+    enqueue(&db.pool, &expired).await;
+    sqlx::query(
+        "INSERT INTO credits.authorizations (id, address, usd_cents, amount_wei, status, expires_at) \
+         VALUES ('expired', $1, 500, 1, 'consumed', timezone('UTC', now()) - interval '1 second')",
+    )
+    .bind(MANAGER)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE credits.revocations SET authorization_id = 'expired' WHERE credit_hash = $1",
+    )
+    .bind(&expired)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION credits.refuse_close() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN RAISE EXCEPTION 'close refused'; END; $$; \
+         CREATE TRIGGER refuse_close BEFORE UPDATE ON credits.revocations FOR EACH ROW \
+         WHEN (NEW.status = 'failed') EXECUTE FUNCTION credits.refuse_close()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    let (url, _chain) = fake_chain().await;
+    let out = (revoker(&db.pool, &url, &random_key()).run_pass(None))
+        .await
+        .unwrap();
+    assert_eq!(out.expired, 0);
+    assert_eq!(state(&db.pool, &hash).await.0, "sent");
     db.drop().await;
 }
 

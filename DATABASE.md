@@ -7272,7 +7272,8 @@ database for sandbox. Production requires Polygon and the positive numeric
 `IAP_DAILY_LIMIT_CENTS`. Zero closes issuance. Wallet daily and lifetime
 limits are separate. A closed trial excludes IAP. Verify that the authorized
 revoker is draining `credits.revocations` before enabling issuance and
-alert on stalled rows or exhausted retries.
+alert on stalled rows and on `credits_revocations_total{status="expired"}`,
+the revocations whose credit expired before they were sent.
 
 Mount only independently checked Apple roots as read-only DER files. Stage
 the old and new anchors together before a rotation, reload all replicas,
@@ -16021,12 +16022,12 @@ Invariants:
   matches no row sends nothing, so overlapping passes broadcast one
   transaction per row. A failure before the record (an unreachable RPC, a
   reverting estimate) notes `last_error`, fenced on `pending`, and spends no
-  attempt; only a row that can never be sent (a malformed hash or manager) does.
+  attempt: a `pending` row stays in the sweep whatever its attempts, and the
+  record starts them again at 0.
 - Each pass first closes the `pending` rows whose credit has expired
   (`credits.authorizations.expires_at`, joined by `authorization_id`) as
-  `failed`, whatever their attempts: an expired credit cannot be spent. A row at
-  the attempt limit is not sent again and stays in `credits_revocations_pending`
-  until then. `credits_revocations_total{status="expired"}`
+  `failed`: an expired credit cannot be spent. A failure to close them is
+  logged and does not stop the pass. `credits_revocations_total{status="expired"}`
   counts the closed ones.
 - A pass in which every row failed reports an error and is retried within a
   minute.

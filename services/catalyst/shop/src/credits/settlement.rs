@@ -74,6 +74,7 @@ pub const GATE_TTL: Duration = Duration::from_secs(60);
 pub const JOB_NAME: &str = "credits-settlement";
 /// Revocations one pass drives at most.
 const REVOCATIONS_PER_PASS: i64 = 20;
+/// Failures after which a `sent` row leaves the sweep. A `pending` one stays until its credit expires.
 const REVOCATION_MAX_ATTEMPTS: i32 = 10;
 const REVOCATION_GAS_CAP: u64 = 300_000;
 /// How far apart two dead looks at a recorded revocation must be before the
@@ -1279,7 +1280,8 @@ pub struct RevocationOutcome {
 }
 
 impl RevocationOutcome {
-    /// Every row the pass drove failed: the RPC is down or the revoker cannot send.
+    /// Every row the pass drove failed, as while the RPC is down. A recorded send the node
+    /// refuses to take again (a revoker without funds) counts as waiting, not as failed.
     pub(super) fn all_failed(&self) -> bool {
         self.errors > 0
             && self.sent + self.confirmed + self.failed + self.released + self.waiting == 0
@@ -1361,10 +1363,12 @@ impl Revoker {
     /// One durable bounded sweep page: broadcast a `pending` row, poll a
     /// `sent` row; every chain call runs with no transaction open.
     pub async fn run_pass(&self, ctx: Option<&JobContext>) -> Result<RevocationOutcome, ApiError> {
-        let mut outcome = RevocationOutcome {
-            expired: close_expired(&self.credits.pool, self.chain_id).await?,
-            ..Default::default()
-        };
+        let mut outcome = RevocationOutcome::default();
+        // Upkeep: its failure must not hold back the revocations that still count.
+        match close_expired(&self.credits.pool, self.chain_id).await {
+            Ok(closed) => outcome.expired = closed,
+            Err(e) => tracing::warn!(error = %e, "closing expired credit revocations failed"),
+        }
         let rows = revocation_batch(&self.credits.pool, self.chain_id).await?;
         for r in rows {
             if ctx.is_some_and(|c| c.is_cancelled()) {
@@ -1450,7 +1454,7 @@ impl Revoker {
         let (to, data) = match call {
             Ok(call) => call,
             Err(e) => {
-                self.note_pending_error(&row.credit_hash, &e, true).await?;
+                self.note_pending_error(&row.credit_hash, &e).await?;
                 return Ok(RevocationStep::Error);
             }
         };
@@ -1496,7 +1500,7 @@ impl Revoker {
                 Ok(RevocationStep::Error)
             }
             (Err(e), _) => {
-                self.note_pending_error(&row.credit_hash, &e.to_string(), false)
+                self.note_pending_error(&row.credit_hash, &e.to_string())
                     .await?;
                 Ok(RevocationStep::Error)
             }
@@ -1604,23 +1608,14 @@ impl Revoker {
         Ok(res.rows_affected() == 1)
     }
 
-    /// Notes a failure before anything was recorded, on a row still `pending`;
-    /// `count` spends an attempt, for a row that can never be sent.
-    async fn note_pending_error(
-        &self,
-        credit_hash: &str,
-        error: &str,
-        count: bool,
-    ) -> Result<(), ApiError> {
+    /// Notes a failure before anything was recorded, on a row still `pending`.
+    async fn note_pending_error(&self, credit_hash: &str, error: &str) -> Result<(), ApiError> {
         sqlx::query(
-            "UPDATE credits.revocations SET last_error = $2, \
-                 attempts = attempts + CASE WHEN $3 THEN 1 ELSE 0 END, \
-                 updated_at = timezone('UTC', now()) \
+            "UPDATE credits.revocations SET last_error = $2, updated_at = timezone('UTC', now()) \
              WHERE credit_hash = $1 AND status = 'pending'",
         )
         .bind(credit_hash)
         .bind(error)
-        .bind(count)
         .execute(&self.credits.pool)
         .await?;
         Ok(())
@@ -1650,8 +1645,8 @@ impl Revoker {
     }
 }
 
-/// Closes as `failed` every `pending` row whose credit has expired, past the
-/// attempt limit too: nothing of it is on chain, and nothing is left to revoke.
+/// Closes as `failed` every `pending` row whose credit has expired: nothing of
+/// it is on chain, and nothing is left to revoke.
 async fn close_expired(pool: &sqlx::PgPool, chain: i64) -> sqlx::Result<usize> {
     let res = sqlx::query(
         "UPDATE credits.revocations r SET status = 'failed', updated_at = timezone('UTC', now()), \
@@ -1667,8 +1662,8 @@ async fn close_expired(pool: &sqlx::PgPool, chain: i64) -> sqlx::Result<usize> {
 }
 
 /// The record step of a revocation's broadcast: `pending` to `sent` with the
-/// signed transaction, before it is sent. `false` when the row is no longer
-/// `pending`, and then nothing may be sent.
+/// signed transaction, before it is sent, with every attempt ahead of it.
+/// `false` when the row is no longer `pending`, and then nothing may be sent.
 pub(super) async fn record_revocation_send(
     pool: &sqlx::PgPool,
     credit_hash: &str,
@@ -1677,7 +1672,7 @@ pub(super) async fn record_revocation_send(
     let res = sqlx::query(
         "UPDATE credits.revocations SET status = 'sent', tx_hash = $2, signed_tx = $3, \
              sent_at = timezone('UTC', now()), dead_seen_at = NULL, last_error = NULL, \
-             updated_at = timezone('UTC', now()) \
+             attempts = 0, updated_at = timezone('UTC', now()) \
          WHERE credit_hash = $1 AND status = 'pending'",
     )
     .bind(credit_hash)
@@ -1705,7 +1700,7 @@ pub(super) async fn release_dead_revocation(
     )
     .bind(credit_hash)
     .bind(tx_hash)
-    .bind(format!("recorded transaction {tx_hash} can never mine; signed again"))
+    .bind(format!("recorded transaction {tx_hash} can never mine"))
     .bind(f64::from(REVOCATION_DEAD_CONFIRM_SECS))
     .execute(pool)
     .await?;
@@ -2130,7 +2125,7 @@ async fn revocation_batch(
     chain: i64,
 ) -> sqlx::Result<Vec<sqlx::postgres::PgRow>> {
     if !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM credits.revocations WHERE status IN ('pending','sent') AND chain_id = $1 AND attempts < $2)"
+        "SELECT EXISTS(SELECT FROM credits.revocations WHERE status IN ('pending','sent') AND chain_id = $1 AND (status = 'pending' OR attempts < $2))"
     ).bind(chain).bind(REVOCATION_MAX_ATTEMPTS).fetch_one(pool).await? {
         return Ok(Vec::new());
     }
@@ -2142,11 +2137,11 @@ async fn revocation_batch(
             sweep.started_at = sqlx::query_scalar("SELECT timezone('UTC', clock_timestamp())")
                 .fetch_one(&mut *sweep.tx)
                 .await?;
-            let upper: Option<String> = sqlx::query_scalar("SELECT max(credit_hash) FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND attempts < $2 AND created_at <= $3")
+            let upper: Option<String> = sqlx::query_scalar("SELECT max(credit_hash) FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND (status = 'pending' OR attempts < $2) AND created_at <= $3")
                 .bind(chain).bind(REVOCATION_MAX_ATTEMPTS).bind(sweep.started_at).fetch_one(&mut *sweep.tx).await?;
             sweep.key_ceiling = vec![upper.unwrap_or_default()];
         }
-        rows = sqlx::query("SELECT credit_hash, contract, status, tx_hash, signed_tx, attempts FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND attempts < $2 AND credit_hash > $3 AND credit_hash <= $4 AND created_at <= $6 ORDER BY credit_hash LIMIT $5")
+        rows = sqlx::query("SELECT credit_hash, contract, status, tx_hash, signed_tx, attempts FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND (status = 'pending' OR attempts < $2) AND credit_hash > $3 AND credit_hash <= $4 AND created_at <= $6 ORDER BY credit_hash LIMIT $5")
             .bind(chain).bind(REVOCATION_MAX_ATTEMPTS).bind(&sweep.key_position[0]).bind(&sweep.key_ceiling[0]).bind(REVOCATIONS_PER_PASS).bind(sweep.started_at)
             .fetch_all(&mut *sweep.tx).await?;
         if let Some(last) = rows.last() {
