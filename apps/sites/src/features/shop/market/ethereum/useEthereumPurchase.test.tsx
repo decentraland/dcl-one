@@ -34,6 +34,7 @@ vi.mock("@dcl/one-ui/apps/shop/wallet-account", () => ({
 }));
 
 const { purchaseStore, resetEthereumPurchasesForTests, useEthereumPurchase } = await import("./useEthereumPurchase");
+const { useEthereumAction } = await import("../components/useEthereumAction");
 
 const ORDER = parseAbi(["function orderByAssetId(address,uint256) view returns (bytes32,address,address,uint256,uint256)"]);
 const NAME: EthereumPurchase = { kind: "name", name: "juanito", item: { name: "juanito", kind: "NAME" } };
@@ -155,9 +156,9 @@ describe("useEthereumPurchase", () => {
     });
 
     it.each([
-      ["stay on what it sent", true],
-      ["go back to idle", false],
-    ])("should %s when the capability goes mid-way (staysOnceSent: %s), and sign nothing more", async (_, staysOnceSent) => {
+      ["stay on what it sent, in an action's dialog", true],
+      ["go back to idle, anywhere else", false],
+    ])("should %s, when the capability goes mid-way, and sign nothing more", async (_, action) => {
       const { env } = paying(() => capability.on);
       // Its first step waits for its block until `mine`.
       const mined = chain.broadcast;
@@ -170,15 +171,17 @@ describe("useEthereumPurchase", () => {
         return hash;
       };
       const slow = { ...env, sleep: () => new Promise<void>((resolve) => setTimeout(resolve, 5)) };
-      const { result, rerender } = renderHook(() => useEthereumPurchase(NAME, slow, { staysOnceSent }), { wrapper });
+      const reviewed = { purchase: NAME };
+      const useDialog = () => useEthereumAction({ reviewed, account: wallet.account, purpose: "unlist", done: "unlisted", feeTestId: "fee", onClose: () => {}, env: slow }).view;
+      const { result, rerender } = renderHook(action ? useDialog : () => useEthereumPurchase(NAME, slow), { wrapper });
       await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "register"]));
       act(() => void result.current.confirm());
       await waitFor(() => expect(chain.sent).toHaveLength(1));
       capability.on = false;
       rerender();
-      expect(result.current).toMatchObject(staysOnceSent ? { send: { kind: "sending" }, mustStayOpen: true } : { send: null, mustStayOpen: false });
+      expect(result.current).toMatchObject(action ? { send: { kind: "sending" }, mustStayOpen: true } : { send: null, mustStayOpen: false });
       mine();
-      if (staysOnceSent) await waitFor(() => expect(result.current.send?.kind).toBe("failed"));
+      if (action) await waitFor(() => expect(result.current.send?.kind).toBe("failed"));
       else await new Promise((resolve) => setTimeout(resolve, 50));
       expect(chain.sent).toHaveLength(1);
     });
