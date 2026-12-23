@@ -22,6 +22,7 @@ one way: Lag, Position P95 at the lag, Δv P50, P95 and P99 steady, Jumps > 0.4 
 ≥ 0.3 s per min (its docstring defines them; its own rows also split Δv by the sender's motion).
 `--playhead` gives instead the table's own numbers, E P95 and Extrap (below), which read the ghost at the
 playhead only a self replica's or a live recording carries.
+A median that not every scenario has a value for says how many do: `300 (1/3)`.
 `--before` prints `before → after` for the same rows. `--cells` adds one row per recording.
 
 One recording (a self replica's, or a live pair already merged) gets the same numbers and the
@@ -272,10 +273,6 @@ class Path:
         return (self.at(np.asarray(tau) + h) - self.at(np.asarray(tau) - h)) / (2 * h)
 
 
-def _vec_ok(v):
-    return isinstance(v, list) and len(v) == 3 and all(isinstance(x, (int, float)) for x in v)
-
-
 def _num(v):
     return NAN if not isinstance(v, (int, float)) or isinstance(v, bool) else float(v)
 
@@ -310,14 +307,14 @@ class Recording:
                 if replication_metrics.obj(d.get("io")).get("teleports"):
                     self.arrivals.append(t)
                 p = replication_metrics.obj(d.get("player"))
-                if _vec_ok(p.get("pos")):
+                if replication_metrics.point(p.get("pos")):
                     P["t"].append(t)
                     P["pos"].append(p["pos"])
                     P["yaw"].append(_num(p.get("yaw")))
                     P["grounded"].append(p.get("grounded") is not False)
                 g = replication_metrics.obj(d.get("ghost"))
                 play = replication_metrics.obj(g.get("play"))
-                if _vec_ok(g.get("pos")):
+                if replication_metrics.point(g.get("pos")):
                     G["t"].append(t)
                     G["pos"].append(g["pos"])
                     G["tsrc"].append(NAN if play.get("tSrc") is None else play["tSrc"])
@@ -1342,8 +1339,14 @@ def median(values):
 
 
 def rows(cells):
-    return {key: {k: median([m[k] for m in by.values()]) for k, _, _ in METRICS} | {"n": len(by)}
-            for key, by in cells.items()}
+    """Per profile the medians over its `n` scenarios and, where some have no value, `with`: how many have one."""
+    out = {}
+    for key, by in cells.items():
+        out[key] = {k: median([m[k] for m in by.values()]) for k, _, _ in METRICS} | {"n": len(by)}
+        some = {k: sum(math.isfinite(m[k]) for m in by.values()) for k, _, _ in METRICS}
+        if any(c < len(by) for c in some.values()):
+            out[key]["with"] = {k: c for k, c in some.items() if c < len(by)}
+    return out
 
 
 def fmt(v, dec):
@@ -1354,12 +1357,18 @@ def order(profile):
     return (profile != "clean", profile)
 
 
+def row_fmt(row, k, dec):
+    """A row's median, with how many of its scenarios have a value when some do not."""
+    some = row.get("with", {}).get(k)
+    return fmt(row[k], dec) + (f" ({some}/{row['n']})" if some is not None else "")
+
+
 def table(after, before=None):
     head = "| Network | Scenarios | " + " | ".join(label for _, label, _ in METRICS) + " |"
     out = [head, "|" + "---|" * (2 + len(METRICS))]
     for key in sorted(after, key=order):
         a, b = after[key], (before or {}).get(key)
-        cells = [f"{fmt(b[k], d)} → {fmt(a[k], d)}" if b else fmt(a[k], d) for k, _, d in METRICS]
+        cells = [f"{row_fmt(b, k, d)} → {row_fmt(a, k, d)}" if b else row_fmt(a, k, d) for k, _, d in METRICS]
         out.append(f"| {key} | {a['n']} | " + " | ".join(cells) + " |")
     return "\n".join(out)
 

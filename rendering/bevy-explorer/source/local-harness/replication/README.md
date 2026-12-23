@@ -101,7 +101,8 @@ there rather than meet the table's numbers.
 Each cell starts the ghost with every playback setting at its default, after
 `/remote_playback reset`.
 
-The table gives, per condition, the median over the scenarios of the reference metrics, the ones
+The table gives, per condition, the median over the scenarios (with how many have a value, as `300 (1/3)`,
+when some have none) of the reference metrics, the ones
 `replication_metrics.py` computes for every layer (its docstring defines them):
 
 - **Lag**, ms: the one shift of the player's path closest on average to the ghost while the player
@@ -149,7 +150,8 @@ build. A live pair dir holds the two clients' recordings, `a.jsonl` by the one t
 `b.jsonl` by the one that watches, and may hold a `meta.json` whose marks split the run by case. The
 script's docstring lists the fields it reads.
 
-The lag is searched up to 0.9 s. A fit that ends on that edge is no measurement: the lag and every
+The lag is searched up to 0.9 s. A fit that ends there, or at 0 as when two wall clocks disagree, is no
+measurement: the lag and every
 metric read at it are then left empty. A hole of 0.75 s or more is a hold, a link that delivers
 nothing while the player runs on: the lag is fitted outside it and the catch-up after it, and the row
 adds how long the ghost froze (`freeze_s`), how fast it was drawn after the release (`rel_peak`,
@@ -178,7 +180,7 @@ the observer draw past the newest state more often, so on lossy links with littl
 moves the jumps and Δv P99. A headless observer draws fewer such frames than a headed one, so its jumps
 on those links compare with a wider tolerance.
 
-`agree(layer, headed, case, shift, layer_name)` in the script tests a layer's cell against the headed
+`agree(layer, headed, case, shift, layer_name=...)` in the script tests a layer's cell against the headed
 two-client reference of the same case and build. Its thresholds, the `AGREE` table, come from the
 reference's run-to-run spread: each floor is the noise of the quietest case or the metric's quantum,
 and each fraction lies just above the worst noise of the median over the cases.
@@ -230,7 +232,8 @@ uv run local-harness/replication/replication_metrics.py <layer's run>... --refer
 A run's case is its mark's label up to `#`, or without marks the file name up to `__`. The check prints
 a line per case and metric and exits 1 when a metric disagrees or more of the layer's runs lack it, and 3
 when a case is not in the reference or has too few runs to decide any metric, when the reference lacks a
-value the layer has, when an input gave no window to measure, or when a case of the reference has no input
+value the layer has, when an input gave no window to measure or stopped early (under 80 % of the reference
+runs' length, 40 % on a pause), or when a case of the reference has no input
 (`--subset` allows that). An input it cannot read exits 2. It allows no constant lag
 shift unless `--lag-shift` gives one. The docstring describes the file and the other options.
 

@@ -558,6 +558,14 @@ class LivePairTest(unittest.TestCase):
         write_pair(self.dir / 'named', self.frames, names=('sender', 'observer'))
         self.assertEqual(self.measure(self.dir / 'named'), want)
 
+    def test_two_wall_clocks_that_disagree_measure_no_lag(self):
+        write_pair(self.dir / 'pair', self.frames)
+        b = self.dir / 'pair/b.jsonl'
+        b.write_text(b.read_text(encoding='utf-8').replace(f'"wallAtZero": {1000.0 + LATE}', f'"wallAtZero": {999.5 + LATE}'),
+                     encoding='utf-8')
+        (_, m), = self.measure(self.dir / 'pair')
+        self.assertTrue(math.isnan(m['lag_ms']) and math.isnan(m['pos_p50_cm']), m)
+
     def test_half_a_pair_or_another_peer_is_refused(self):
         write_pair(self.dir / 'pair', self.frames)
         with self.assertRaisesRegex(SystemExit, 'one client of a live pair'):
@@ -640,6 +648,15 @@ class HoldTest(unittest.TestCase):
         m = self.measure(stuck)
         self.assertEqual(m['holds'], 1)
         self.assertTrue(math.isnan(m['freeze_s']), m['freeze_s'])
+
+    def test_a_run_back_and_a_run_past_after_a_hold(self):
+        # caught up and standing at A's 16 m, B goes 0.2 m past it, then 0.5 m back from there
+        def pos(t, x):
+            return x + (0.2 if 7.0 <= t < 7.2 else -0.3 if 7.2 <= t < 7.4 else 0.0)
+
+        m = self.measure([(k, t, a, {**b, 'pos': (pos(t, b['pos'][0]), 0.0)}) for k, t, a, b in held()])
+        self.assertAlmostEqual(m['rel_over_cm'], 20, delta=1)
+        self.assertAlmostEqual(m['rel_back_cm'], 50, delta=1)
 
     def test_a_short_hole_is_no_hold(self):
         m = self.measure(held(secs=0.7))
@@ -768,8 +785,49 @@ class ReferenceTest(unittest.TestCase):
     def test_an_unreadable_input_has_its_own_exit_code(self):
         write_trace(self.dir / 'trace', trajectory())
         (self.dir / 'trace/meta.json').write_text('{"marks": null}', encoding='utf-8')
-        for path in ('trace', 'nowhere'):
-            self.assertEqual(run_cli([str(self.dir / path), '--reference', str(self.ref)], rm.cli)[0], 2)
+        good = self.headed / 'clean__60fps_s0.jsonl'
+        whole = gzip.compress(good.read_bytes())
+        (self.dir / 'cut.jsonl.gz').write_bytes(whole[:len(whole) // 2])
+        (self.dir / 'corrupt.jsonl.gz').write_bytes(whole[:200] + bytes(200) + whole[400:])
+        (self.dir / 'text.json').write_text('no json', encoding='utf-8')
+        (self.dir / 'bare.json').write_text(json.dumps({'format': rm.REFERENCE_FORMAT}), encoding='utf-8')
+        for path, ref in (('trace', self.ref), ('nowhere', self.ref), ('cut.jsonl.gz', self.ref),
+                          ('corrupt.jsonl.gz', self.ref), (good, 'nowhere.json'), (good, 'text.json'),
+                          (good, 'bare.json')):
+            with self.subTest(path=path, ref=ref):
+                self.assertEqual(run_cli([str(self.dir / path), '--reference', str(self.dir / ref)], rm.cli)[0], 2)
+
+    def test_a_frame_time_that_is_no_number_is_none(self):
+        lines = [json.loads(x) for x in (self.headed / 'clean__60fps_s0.jsonl').read_text(encoding='utf-8').splitlines()]
+        lines[200]['dt'] = '0.016'
+        self.assertEqual(rm.measure(rm.from_recording(lines))[0][1]['lag_ms'], 200)
+
+    def test_a_recording_that_stopped_early_is_no_agreement(self):
+        def shuttle(name, secs, shaky=False):
+            """MIN_RUNS runs, `secs` s each, of a jog there and back every 8 s, drawn 0.2 s late; `shaky` from 18 s on."""
+            def at(t):
+                u = max(t, 0.0) % 8.0
+                return 4.0 * (u if u < 4.0 else 8.0 - u), 0.0
+
+            directory = self.dir / name
+            directory.mkdir()
+            for seed, end in enumerate(secs):
+                rows = []
+                for t in (k / FPS for k in range(end * FPS)):
+                    off = 0.15 * math.sin(2 * math.pi * 3 * t) if shaky and t > 18 else 0.0
+                    rows.append((round(t * FPS), t, at(t), {'pos': (at(t - 0.2)[0], off), 'extrap': False, 'corr': 0.0}))
+                write_recording(directory / f'clean__60fps_s{seed}.jsonl', rows)
+            return directory
+
+        full, short = 26, 17  # whole legs in both, so that nothing but the length differs
+        run_cli([str(shuttle('long', [full] * 5)), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        self.assertEqual(self.check(shuttle('same', [full] * 5))[0], 0)
+        self.assertEqual(self.check(shuttle('shaky', [full] * 5, shaky=True))[0], 1)
+        for name, secs in (('cut', [short] * 5), ('one cut', [full] * 4 + [short])):
+            code, rows = self.check(shuttle(name, secs, shaky=name == 'cut'))
+            self.assertEqual((code, rows['clean', None]['input'], rows['clean', None]['why']),
+                             (3, 'clean__60fps_s4', 'stopped early: 15.0 s of 24.0 s'), name)
+            self.assertNotIn(False, [r['ok'] for r in rows.values()])
 
     def test_a_lost_run_or_an_untested_case_is_no_agreement(self):
         both = [str(self.headed), str(self.layer('headed-n3', case='n3'))]
@@ -893,7 +951,11 @@ class AgreeTest(unittest.TestCase):
         ('corr025_pm', None, 2.0, 2.5), ('corr025_pm', None, 10.0, 3.0), ('corr025_pm', 'n3', 10.0, 5.0),
         ('tier_pm', 'j30-up-far', 10.0, 4.0), ('tier_pm', 'j30-up-far', 20.0, 7.0),
         ('corr025_per_hold', 'pause-1.0', 1.0, 0.5), ('corr025_per_hold', 'pause-3.0', 2.0, 0.6),
-        ('tier_per_hold', 'pause-1.0', 0.0, 0.5),
+        ('tier_per_hold', 'pause-1.0', 0.0, 0.5), ('tier_per_hold', 'pause-1.0', 3.0, 0.9),
+        ('dv_p99_steady', 'wifi-spike', 1.0, 1.4), ('dv_p99_steady', 'dl-burst', 1.0, 1.4),
+        ('corr025_pm', 'n3', 2.0, 2.5), ('rel_peak_med', 'pause-1.0', 5.0, 1.0), ('rel_dv_max_med', 'pause-1.0', 5.0, 1.5),
+        ('rel_back_cm_med', 'pause-3.0', 2.0, 5.0), ('rel_back_cm_med', 'pause-1.0', 20.0, 10.0),
+        ('rel_over_cm_med', 'pause-1.0', 20.0, 10.0),
         ('freeze_s_med', 'pause-1.0', 0.43, 0.10), ('freeze_s_med', 'pause-3.0', 2.45, 0.1225),
         ('rel_peak_med', 'pause-1.0', 13.7, 1.37), ('rel_dv_max_med', 'pause-1.0', 12.9, 1.935),
         ('rel_fast_s_med', 'pause-3.0', 0.0, 0.10), ('rel_fast_s_med', 'pause-2.0', 1.2, 0.12),
@@ -920,6 +982,21 @@ class AgreeTest(unittest.TestCase):
                 past = tol * 0.01 + min(0.001, tol)
                 self.assertLess(self.check(metric, case, headed, headed + tol + past, False)['margin'], 0)
                 self.check(metric, case, headed, headed - tol - past, False)
+
+    def test_the_table_reaches_the_floor_and_the_fraction_of_every_rule(self):
+        for rule in rm.AGREE:
+            for case in {None, *rule.cases}:
+                if isinstance(case, tuple):  # one layer's own, below
+                    continue
+                kind, floor, frac = rule.at(case)
+                if kind not in ('tol', 'zero'):
+                    continue
+                rows = [(headed, tol) for metric, c, headed, tol in self.TABLE if metric == rule.metric
+                        and (c == case if case else c not in rule.cases)]
+                if floor:
+                    self.assertTrue(any(tol == floor > frac * h for h, tol in rows), (rule.metric, case, 'floor'))
+                if frac:
+                    self.assertTrue(any(tol > floor for _, tol in rows), (rule.metric, case, 'fraction'))
 
     def test_headless_jumps_on_n3_and_dl_burst_allow_35_percent(self):
         # headless observers draw fewer slow frames, so their jumps run lower on lossy links with little jitter

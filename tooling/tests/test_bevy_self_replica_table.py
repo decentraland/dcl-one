@@ -274,6 +274,23 @@ class SelfReplicaTableTest(unittest.TestCase):
                 self.assertTrue(math.isfinite(want[k]), (name, k))
                 self.assertEqual(cells[profile][scenario][k], want[k], (name, k))
 
+    def test_a_median_says_when_scenarios_have_no_value(self):
+        # two of three scenarios fall 1.2 s behind, past the lag search: their missing lag must not read as no change
+        before, after = self.dir / 'before', self.dir / 'after'
+        for directory, delays in ((before, (0.3, 0.3, 0.3)), (after, (0.3, 1.2, 1.2))):
+            directory.mkdir()
+            for i, delay in enumerate(delays):
+                write_perfect(directory / f'clean__s{i}.jsonl', run_along_x, 12, delay=delay)
+        out = self.dir / 'out.json'
+        code, text = run(after, '--before', before, '--json', out)
+        self.assertEqual(code, 0)
+        # these ghosts play the player exactly, so the whole default row is known
+        self.assertEqual(text.decode('utf-8').splitlines()[2],
+                         '| clean | 3 | 300 → 300 (1/3) | 0.0 → 0.0 (1/3) | 0.000 → 0.000 (1/3) | 0.00 → 0.00 (1/3) | '
+                         '0.00 → 0.00 (1/3) | 0.0 → 0.0 (1/3) | 0.00 → 0.00 |')
+        row = json.loads(out.read_text(encoding='utf-8'))['rows']['clean']
+        self.assertEqual((row['n'], row['with']['lag_ms']), (3, 1))
+
     def test_cells_are_for_a_matrix_only(self):
         one, a, b = self.split()
         for argv in ((one, '--cells'), ('--live', a, b, '--cells')):

@@ -44,8 +44,8 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
                  where A, shifted, moves (>= 0.5 m/s); at least 30 such points. The shift is searched in whole
                  grid steps k/60 s (0 <= k < 54), then between k - 1 and k + 1 with A's path linear between
                  grid points, over the same points, to 0.2 ms: a change of the lag under one frame shows. A
-                 window with a hold (below) fits it outside the hold. A fit that ends on the last step is no
-                 measurement: the lag and every metric read at it are NaN then
+                 window with a hold (below) fits it outside the hold. A fit that ends on the first (two
+                 clocks that disagree) or the last step is no measurement: the lag and every metric read at it are NaN then
   pos_p50_cm, pos_p95_cm   that distance at the whole-step shift k: it carries the drift of B's delay around it.
                  Below, "at the lag" reads A at that shift k too. A window of 30 s or more leaves out its first
                  8 s here: B still draws at the delay the case before left it with (40-70 ms more after a
@@ -87,6 +87,7 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
   undrawn_share  the share of the window in which B rendered frames without drawing A: its samples lie more than
                  0.1 s apart, and more than 1.5 of its frame times there, or the first comes late or the last
                  early. Every other metric leaves that time out
+  window_s       the window's length; of a run's several windows (repeats of its case), the shortest
   b_fps, b_hitch_frames   B's frames per second and the share of its frames that are hitches
   b_frames20     the share of B's frames longer than 20 ms: frames the hitch rule keeps still let B's
                  drawing pass the newest state more often, so it covaries with the jumps and Δv P99 of
@@ -140,7 +141,8 @@ drew fewer frames a second and lists them.
 `--reference` tests the inputs' cells against it with `agree`, a JSON line per case and metric. It exits 1 when a
 metric disagrees, or a smaller share of the layer's runs than of the reference's has a value of it; 3 when a case is
 not in the reference, no metric of it could be decided (too few runs), the reference's runs lack a value that the
-layer's have or neither has a lag, an input gave no window, or a case of the reference has no input (`--subset`
+layer's have or neither has a lag, an input gave no window or stopped early (its
+shortest window under 80 % of the reference runs', 40 % on a pause), or a case of the reference has no input (`--subset`
 allows that); 2 when an input cannot be read; 0 otherwise. A case without any lag makes no reference. A metric decides only with enough runs on each side
 that have a value of it; with fewer runs even a missing value decides nothing. `--layer headless` takes that layer's own rules.
 `--lag-shift` is the layer's constant lag shift, 0 unless given; `fit` takes the median over the cases, which
@@ -155,6 +157,7 @@ import math
 import os
 import pathlib
 import sys
+import traceback
 
 STEP = 1 / 60
 VEL = 6                # grid points in a velocity's and a velocity change's 0.1 s
@@ -187,6 +190,8 @@ PAUSE = {'freeze_s': 2, 'rel_peak': 2, 'rel_fast_s': 2, 'rel_late_s': 2, 'rel_dv
 PAUSE_CASES = ('pause-1.0', 'pause-1.3', 'pause-1.5', 'pause-1.7', 'pause-1.8', 'pause-2.0',
                'pause-3.0')  # the cases of `cases.json` that hold a hop for HOLD or longer, once in a straight run
 PAUSE_WORST = ('rel_back_cm', 'rel_over_cm')  # of several holds the largest counts, of the others the median
+FULL_RUN = 0.8         # a run whose shortest window is under this share of the reference runs' stopped early
+FULL_PAUSE = 0.4       # the same on the pause cases: how long the stand after a pause is recorded may differ
 LAG_TOL = 0.01         # the sub-step lag fit ends within this many grid steps
 FAR_INTERVAL = 0.17    # a delta interval above this puts A in the far band, s: the far band sends every 0.2 s,
                        # the nearer ones every 0.1 s
@@ -333,7 +338,7 @@ def from_trace(run):
         v = next((val for k, val in r.items() if not wallet or k.lower() == wallet), None)
         if not point(v):
             continue
-        B['t'].append(t); B['x'].append(v[0]); B['z'].append(v[2]); B['dt'].append(o.get('dt', 0.0))
+        B['t'].append(t); B['x'].append(v[0]); B['z'].append(v[2]); B['dt'].append(o['dt'] if number(o.get('dt')) else 0.0)
         B['far'].append(band_flag(v[4]) if len(v) > 4 else -1)
         B['ex'].append(int(v[5]) if len(v) > 5 and v[5] in (0, 1) else -1)
         B['delay'].append(v[6] if len(v) > 6 and number(v[6]) else -1)
@@ -499,7 +504,7 @@ def from_recording(lines):
         play = g.get('play') if isinstance(g.get('play'), dict) else {}
         if point(g.get('pos')) and (not B['t'] or t > B['t'][-1]):
             B['t'].append(float(t)); B['x'].append(g['pos'][0]); B['z'].append(g['pos'][2])
-            B['dt'].append(d.get('dt') or 0.0)
+            B['dt'].append(d['dt'] if number(d.get('dt')) else 0.0)
             B['far'].append(far_band(play['interval']) if 'interval' in play else flag(play.get('farTier')))
             B['ex'].append(flag(play.get('extrapolating')))
             B['delay'].append(1000.0 * play['d'] if isinstance(play.get('d'), (int, float)) else -1)
@@ -774,8 +779,8 @@ def window_raw(A, B, t0, t1):
         return None
     k = best[0] if best else LAG_STEPS - 1
     fine = fine_lag(ax, az, bx, bz, moving, k, held)
-    # on the last step the best shift may lie past the search: no lag, and nothing that reads A at it
-    measured = best is not None and fine < LAG_STEPS - 1 - LAG_TOL
+    # at either end the best shift may lie past the search: no lag, and nothing that reads A at it
+    measured = best is not None and LAG_TOL < fine < LAG_STEPS - 1 - LAG_TOL
     lag = k * STEP  # every metric but the lag itself reads A at the whole-step shift
     run_k = k if measured else min(n, round(percentile(delays, 50) / 1000 / STEP)) if delays else n
     if not measured:
@@ -909,7 +914,7 @@ def window_raw(A, B, t0, t1):
     b_s = bt[i1 - 1] - bt[i0] - STEP * sum(1 for m in range(n) if gone[m] and bt[i0] < g[m] < bt[i1 - 1]) if i1 - i0 > 60 and any(number(B['corr'][i]) for i in range(i0, i1)) else 0.0
 
     return {
-        'runs': 1, 'secs': t1 - t0, 'undrawn_s': undrawn_s, 'lags': [fine * STEP] if measured else [], 'errs': errs,
+        'runs': 1, 'secs': t1 - t0, 'window_s': t1 - t0, 'undrawn_s': undrawn_s, 'lags': [fine * STEP] if measured else [], 'errs': errs,
         'holds': [pause(h, ax, az, bx, bz, va, speed, speed_b, vb) for h in holds],
         'dvs': dvs, 'jumps': jumps,
         **{f'dvs_{p}': dv_parts[p] for p in PARTS},
@@ -928,6 +933,7 @@ def window_raw(A, B, t0, t1):
 
 
 LISTS = ('lags', 'holds', 'errs', 'dvs', 'overs', 'holes', 'delays', *(f'dvs_{p}' for p in PARTS))
+MINS = ('window_s',)
 MAXES = ('back_max', 'back_straight_max', 'corr_max')
 
 
@@ -942,6 +948,8 @@ def pool(raws):
             out[key] = [v for r in raws for v in r[key]]
         elif key in MAXES:
             out[key] = max(r[key] for r in raws)
+        elif key in MINS:
+            out[key] = min(r[key] for r in raws)
         else:
             out[key] = sum(r[key] for r in raws)
     return out
@@ -959,6 +967,7 @@ def summarize(raw):
 
     return {
         'secs': round(raw['secs'], 1),
+        'window_s': round(raw['window_s'], 1),
         'undrawn_share': round(raw['undrawn_s'] / raw['secs'], 4),
         'lag_ms': rounded(1000 * median(raw['lags']), None),
         'pos_p50_cm': rounded(100 * percentile(raw['errs'], 50), 1),
@@ -1024,7 +1033,7 @@ FIELDS = ['secs', 'lag_ms', 'pos_p50_cm', 'pos_p95_cm', 'dv_p50_steady', 'dv_p95
           'jumps04_pm', 'steady_s', 'hitch_share', 'back_pm', 'back_max_cm', 'back_straight_pm',
           'back_straight_max_cm', 'back_stop_n', 'back_turn_n', 'stops', 'stop_over_max_cm', 'hole_pm',
           'hole300_pm', 'hole_max_ms', 'extrap_moving', 'corr025_pm', 'corr_max_m', 'far_share', 'tier_pm',
-          'delay_p50_ms', 'b_fps', 'b_hitch_frames', 'b_frames20', 'undrawn_share', 'holds', 'corr025_per_hold', 'tier_per_hold', *PAUSE]
+          'delay_p50_ms', 'b_fps', 'b_hitch_frames', 'b_frames20', 'undrawn_share', 'window_s', 'holds', 'corr025_per_hold', 'tier_per_hold', *PAUSE]
 OVERSHOOT = 20.0  # cm: a stop drawn this far past A's rest point is an overshoot episode
 
 
@@ -1293,11 +1302,12 @@ def read_reference(path):
             for case, c in ref['cases'].items()}
 
 
-def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=False):
+def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=False, runs=None):
     """(rows, exit code) of a layer's {case: cell} against `read_reference`'s: the code is 1 when a metric
     disagrees or more of the layer's runs lack it, 3 when a case could not be judged, a metric that both sides have
     runs enough for has too few values of the reference's (or neither side has a lag), an input gave no window or, unless
-    `subset`, a case of the reference has no input, else 0. `dropped` is `case_runs`'."""
+    `subset`, a case of the reference has no input, else 0. `dropped` and `runs` are `case_runs`'; a run that
+    stopped early beside the reference's (FULL_RUN) is named and makes the code 3 too."""
     if shift_ms == 'fit':
         shift_ms = lag_shift([(c, {k: math.nan if v is None else v for k, v in reference[case].items()})
                               for case, c in cells.items() if case in reference])
@@ -1307,6 +1317,13 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
             why = d.get('why') or f"dropped: {d['b_fps']} fps"
             rows.append({'case': case, 'metric': None, 'ok': None, 'input': d['input'], 'why': why})
             unjudged |= why == NO_WINDOW
+    for case, named in sorted((runs or {}).items()):
+        full = (reference.get(case) or {}).get('window_s_med')
+        for name, raw in named if full else ():
+            if raw['window_s'] < (FULL_PAUSE if case in PAUSE_CASES else FULL_RUN) * full:
+                why = f"stopped early: {raw['window_s']:.1f} s of {full} s"
+                rows.append({'case': case, 'metric': None, 'ok': None, 'input': name, 'why': why})
+                unjudged = True
     for case in sorted(set(reference) - set(cells)):
         rows.append({'case': case, 'metric': None, 'ok': None, 'why': 'no input of this case'})
         unjudged |= not subset
@@ -1372,13 +1389,7 @@ def main():
     except ValueError:
         ap.error(f'--lag-shift takes milliseconds or `fit`, not {a.lag_shift}')
     windows, lost = [], []
-    def loaded(path):
-        try:
-            return load(path)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError) as e:
-            raise SystemExit(f'{path}: not readable as an input: {e!r}') from e
-
-    for name, samples in (x for i in a.inputs for x in loaded(i)):
+    for name, samples in (x for i in a.inputs for x in load(i)):
         none = []
         windows += [(name, label, raw) for label, raw in measure_raw(samples, none)]
         lost += [(name, label) for label in none]
@@ -1402,21 +1413,23 @@ def main():
             pathlib.Path(a.write_reference).write_text(json.dumps(ref, indent=1) + '\n', encoding='utf-8', newline='\n')
         else:
             cells = {case: cell([raw for _, raw in named]) for case, named in runs.items()}
-            rows, code = compare(cells, read_reference(a.reference), a.layer, shift, dropped, a.subset)
+            rows, code = compare(cells, read_reference(a.reference), a.layer, shift, dropped, a.subset, runs)
     for row in finite(rows):
         print(json.dumps(row))
     return code
 
 
 def cli():
-    """`main`, with exit code 2 for an input it refuses: 1 means that a metric disagrees."""
+    """`main`, with exit code 2 for an input it refuses or fails on: 1 means that a metric disagrees."""
     try:
         return main()
     except SystemExit as e:
         if not isinstance(e.code, str):
             raise
         print(e.code, file=sys.stderr)
-        return 2
+    except Exception:  # a broken file fails in many ways, none of which is a disagreement
+        traceback.print_exc()
+    return 2
 
 
 if __name__ == '__main__':
