@@ -525,8 +525,12 @@ async fn the_node_forwards_at_most_its_own_bound_whatever_the_sources() {
     let (fake, url) = FakeNewsletter::start().await;
     let Some(node) = node_tuned(Some(url), |state| {
         let hour = std::time::Duration::from_secs(3_600);
-        state.limits.newsletter_node = crate::limits::newsletter_node(2, hour);
-        state.limits.newsletter_emails = crate::limits::newsletter_emails(1, hour * 24);
+        // A refund that misses the store's deadline on a slow runner is lost.
+        let wait = std::time::Duration::from_secs(30);
+        state.limits.newsletter_node =
+            crate::limits::newsletter_node(2, hour).with_store_deadline(wait);
+        state.limits.newsletter_emails =
+            crate::limits::newsletter_emails(1, hour * 24).with_store_deadline(wait);
     })
     .await
     else {
