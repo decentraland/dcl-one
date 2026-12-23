@@ -54,7 +54,7 @@ const JUMP: &str = "Space";
 #[derive(Debug, Default)]
 pub(super) struct Timeline {
     pub held: Vec<Held>,
-    /// When the jump key goes down, seconds.
+    /// When the jump key is tapped, seconds.
     pub jumps: Vec<f64>,
     /// The stretches over which the engine moves the player.
     pub moves: Vec<Moved>,
@@ -126,11 +126,7 @@ fn expand(
         }
         let outer = keys.len();
         for code in &step._keys {
-            let key = key(code)?;
-            if key == Key::Jump {
-                out.jumps.push(*at / 1000.0);
-            }
-            keys.push(key);
+            keys.push(key(code)?);
         }
         if let Some(to) = step.move_to {
             if to.ms <= 0.0 {
