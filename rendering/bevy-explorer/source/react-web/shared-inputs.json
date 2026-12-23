@@ -14614,7 +14614,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHost.test.tsx",
-      "sha256": "77e0ed417900879e02249250a4e28281fd18e844ca8949c12b1f22e43424114d"
+      "sha256": "070ba4841aefb60fb019dd9c482dbc29e860b2bcd8723f21c808c90dd5b06366"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
@@ -15110,7 +15110,7 @@
     },
     {
       "path": "library/explorer-core/features/editorHost/host/host.ts",
-      "sha256": "835af3271c6fdbb3b773c4787f3c5d141ce28eb03f9cfd591c16a740f0e0a18f"
+      "sha256": "f441ab1993500977d5fc7f84c97555aa4c36a04c18a89d55f76b67cfd90d9e42"
     },
     {
       "path": "library/explorer-core/features/editorHost/host/sign.ts",
@@ -17890,7 +17890,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/editorHost/EditorHost.tsx",
-      "sha256": "34704b4788072bba5e16a6e98ba49707987605c7a0e4e598866fb9c9a36cab3e"
+      "sha256": "e03308ab7009786e20acb69bab63157b809c304c3e04fa20647532ea66235527"
     },
     {
       "path": "library/ui/apps/hud/features/editorHost/EditorOffered.ts",
@@ -18786,7 +18786,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "1583740e9574fe4931f19a9d49f14718369995052ffbb189847401540e0ed638"
+      "sha256": "c34cb44a37983d1749df5adef261e6fbad89f47be71bfc8c5bf10021a4e23e3e"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19650,7 +19650,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCreate.test.tsx",
-      "sha256": "bfa04c38111eaccfafb66010606ef105ee192de580aa018412e7cdf9ef86107b"
+      "sha256": "85b18445a1eb2e48608f2b1747582a451ab01aa169b85f01ed639ebdf407dc91"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyFriendLocations.test.tsx",
