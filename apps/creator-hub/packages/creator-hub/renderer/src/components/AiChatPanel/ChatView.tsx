@@ -527,6 +527,17 @@ export function ChatView(props: ChatViewProps) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   // Follow the reply as it is written, unless the user scrolled up to read something.
   const followReply = useRef(true);
+  const lastScrollTop = useRef(0);
+  // Also called before following, since an update can land before the scroll event of a small
+  // scroll and would undo it.
+  const noteScroll = (el: HTMLElement) => {
+    const toEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
+    // Moving up yet still at the very end is the content or the panel changing size.
+    if (el.scrollTop < lastScrollTop.current && toEnd > 1) followReply.current = false;
+    else if (el.scrollTop > lastScrollTop.current && toEnd < FOLLOW_REPLY_PX)
+      followReply.current = true;
+    lastScrollTop.current = el.scrollTop;
+  };
   const panelRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -636,11 +647,16 @@ export function ChatView(props: ChatViewProps) {
   const lastSentId = messages.findLast(m => m.role === 'user')?.id;
   useEffect(() => {
     followReply.current = true;
+    lastScrollTop.current = 0;
   }, [lastSentId, currentSessionId]);
 
   useEffect(() => {
     const el = transcriptRef.current;
-    if (el !== null && followReply.current) el.scrollTop = el.scrollHeight;
+    if (el === null) return;
+    noteScroll(el);
+    if (!followReply.current) return;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTop.current = el.scrollTop;
   }, [messages, busy]);
 
   // No CLI installed? Reveal the scene's MCP server so a tool the user already has (Claude
@@ -1265,10 +1281,7 @@ export function ChatView(props: ChatViewProps) {
         <div
           className={styles.transcript}
           ref={transcriptRef}
-          onScroll={e => {
-            const { scrollHeight, scrollTop, clientHeight } = e.currentTarget;
-            followReply.current = scrollHeight - scrollTop - clientHeight < FOLLOW_REPLY_PX;
-          }}
+          onScroll={e => noteScroll(e.currentTarget)}
         >
           {available ? renderTranscript() : renderSetup()}
         </div>

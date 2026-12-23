@@ -16,6 +16,11 @@ export class LiveText {
   /** `replaces` is how many characters at the end of the text sent so far `text` takes the place of. */
   constructor(private readonly send: (text: string, replaces: number) => void) {}
 
+  /** Whether a block is being written: pieces of it are in, the whole of it is not. */
+  get open(): boolean {
+    return this.shown !== '';
+  }
+
   /** A new block starts: anything shown of one that never completed is dropped. */
   begin(): void {
     if (this.shown === '') return;
@@ -36,6 +41,12 @@ export class LiveText {
     this.append(text.slice(this.shown.length));
     this.shown = '';
     this.flush();
+  }
+
+  /** No more text is coming: keep what was shown of a block that never completed. */
+  end(): void {
+    this.flush();
+    this.shown = '';
   }
 
   /** Send what is waiting now, so an event that follows keeps its place after the text. */

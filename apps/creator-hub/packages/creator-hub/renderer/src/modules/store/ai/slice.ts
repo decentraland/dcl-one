@@ -599,7 +599,8 @@ const slice = createSlice({
             if (last?.kind === 'text') {
               const kept = Math.max(0, last.text.length - (payload.replaces ?? 0));
               last.text = last.text.slice(0, kept) + payload.text;
-            } else msg.parts.push({ kind: 'text', text: payload.text });
+              if (last.text === '') msg.parts.pop();
+            } else if (payload.text !== '') msg.parts.push({ kind: 'text', text: payload.text });
           }
           break;
         }

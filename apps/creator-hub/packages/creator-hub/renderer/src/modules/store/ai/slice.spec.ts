@@ -361,6 +361,13 @@ describe('applyEvent chronological parts', () => {
     expect(s.messages[0].parts).toEqual([{ kind: 'text', text: 'Hello' }]);
   });
 
+  it('should leave no empty part when text is dropped and nothing takes its place', () => {
+    let s = reducer(undefined, apply({ kind: 'started', turnId: 't1' }));
+    s = reducer(s, apply({ kind: 'text', turnId: 't1', text: 'Aband' }));
+    s = reducer(s, apply({ kind: 'text', turnId: 't1', text: '', replaces: 5 }));
+    expect(s.messages[0].parts).toEqual([]);
+  });
+
   it('should replace the end of the reply when the text says so', () => {
     let s = reducer(undefined, apply({ kind: 'started', turnId: 't1' }));
     s = reducer(s, apply({ kind: 'text', turnId: 't1', text: 'Kept. Aband' }));

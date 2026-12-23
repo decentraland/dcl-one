@@ -165,7 +165,8 @@ describe('ChatView transcript scrolling', () => {
     view = renderChat({ busy: true, messages: [userMessage, reply('One')] });
     transcript = screen.getByText('One').closest<HTMLElement>('[class*="transcript"]')!;
     Object.defineProperty(transcript, 'scrollHeight', { value: HEIGHT });
-    Object.defineProperty(transcript, 'clientHeight', { value: 200 });
+    Object.defineProperty(transcript, 'clientHeight', { value: 200, configurable: true });
+    view.update({ busy: true, messages: [userMessage, reply('One more')] });
   });
 
   afterEach(cleanup);
@@ -173,6 +174,42 @@ describe('ChatView transcript scrolling', () => {
   it('should follow a reply as it is written', () => {
     view.update({ busy: true, messages: [userMessage, reply('One two')] });
     expect(transcript.scrollTop).toBe(HEIGHT);
+  });
+
+  describe('when the user scrolls up slowly', () => {
+    const END = HEIGHT - 200;
+
+    it('should stop following within a few pixels of the end', () => {
+      transcript.scrollTop = END - 10;
+      fireEvent.scroll(transcript);
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(END - 10);
+    });
+
+    it('should stop following even if the reply grows before the scroll event', () => {
+      transcript.scrollTop = END - 10;
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(END - 10);
+    });
+
+    it('should follow again once they scroll back down to the end', () => {
+      transcript.scrollTop = END - 100;
+      fireEvent.scroll(transcript);
+      transcript.scrollTop = END - 5;
+      fireEvent.scroll(transcript);
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(HEIGHT);
+    });
+  });
+
+  describe('when the panel grows and moves the end up', () => {
+    it('should keep following', () => {
+      Object.defineProperty(transcript, 'clientHeight', { value: 300 });
+      transcript.scrollTop = HEIGHT - 300;
+      fireEvent.scroll(transcript);
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(HEIGHT);
+    });
   });
 
   describe('when the user scrolled up', () => {

@@ -475,12 +475,14 @@ interface ProviderDef {
   // Parse one NDJSON stdout line. Emit chat events; return a session id to remember
   // (for --resume) when the line carries one, else undefined. `image` is a data-URL an
   // MCP tool returned (e.g. an Explorer/editor screenshot), rendered inline in the chat.
+  // `aside` marks output that is not the reply itself (a subagent's, a tool's result), which can
+  // arrive while a block of the reply is still being written.
   // `live` takes the pieces of a text block still being written, from a CLI that sends them;
   // the whole block still goes to `emit`.
   parseLine: (
     line: string,
     projectDir: string,
-    emit: (text: string, tool?: [string, string], image?: string) => void,
+    emit: (text: string, tool?: [string, string], image?: string, aside?: boolean) => void,
     live?: LiveText,
   ) => string | undefined;
   needsLogin: (output: string) => boolean;
@@ -716,9 +718,10 @@ export const PROVIDERS: Record<AiProvider, ProviderDef> = {
         return undefined; // non-JSON chatter — ignore
       }
       if (obj.type === 'system' && obj.subtype === 'init') return obj.session_id;
+      const fromSubagent = typeof obj.parent_tool_use_id === 'string';
       if (obj.type === 'stream_event') {
         // A subagent writes alongside the reply: only the reply itself is shown in pieces.
-        if (typeof obj.parent_tool_use_id === 'string') return undefined;
+        if (fromSubagent) return undefined;
         const { type, delta } = obj.event ?? {};
         if (type === 'message_start' || type === 'content_block_start') live?.begin();
         else if (delta?.type === 'text_delta' && delta.text !== undefined) live?.append(delta.text);
@@ -727,9 +730,10 @@ export const PROVIDERS: Record<AiProvider, ProviderDef> = {
       if (obj.type === 'assistant' && obj.message?.content !== undefined) {
         for (const block of obj.message.content) {
           if (block.type === 'text' && block.text !== undefined && block.text !== '')
-            emit(block.text);
+            emit(block.text, undefined, undefined, fromSubagent);
           else if (block.type === 'tool_use' && block.name !== undefined) {
-            emit('', [block.name, toolDetail(block.name, block.input ?? {}, projectDir)]);
+            const chip = toolDetail(block.name, block.input ?? {}, projectDir);
+            emit('', [block.name, chip], undefined, fromSubagent);
           }
         }
       }
@@ -738,7 +742,7 @@ export const PROVIDERS: Record<AiProvider, ProviderDef> = {
       if (obj.type === 'user' && obj.message?.content !== undefined) {
         for (const block of obj.message.content) {
           if (block.type === 'tool_result') {
-            for (const url of extractImages(block.content)) emit('', undefined, url);
+            for (const url of extractImages(block.content)) emit('', undefined, url, true);
           }
         }
       }
@@ -1561,6 +1565,14 @@ export async function aiSend(
   const live = new LiveText((text, replaces) =>
     emit({ kind: 'text', turnId, text, ...(replaces > 0 ? { replaces } : {}) }),
   );
+  // Output that arrived beside an open block of the reply: shown once the block is whole, so it
+  // neither splits nor replaces the text being written.
+  let held: Array<() => void> = [];
+  const showHeld = (): void => {
+    const ready = held;
+    held = [];
+    for (const show of ready) show();
+  };
 
   const finish = (
     ok: boolean,
@@ -1569,7 +1581,8 @@ export async function aiSend(
   ): void => {
     if (turn.done) return;
     turn.done = true;
-    live.flush();
+    live.end();
+    showHeld();
     const cancelled = errorKind === 'cancelled';
     const mutations = getTurnMutations();
     if (ok) providersNeedingLogin.delete(params.provider);
@@ -1645,25 +1658,35 @@ export async function aiSend(
     }
     const lineInfo = readTurnInfo(params.provider, line);
     if (lineInfo !== undefined) Object.assign(info, stripUndefined(lineInfo));
-    const onOutput = (text: string, tool?: [string, string], image?: string): void => {
+    const onOutput = (
+      text: string,
+      tool?: [string, string],
+      image?: string,
+      aside = false,
+    ): void => {
       if (text !== '') {
         textCount++;
-        live.complete(friendlyCliError(text));
         recorder?.onText(text);
       }
       if (tool !== undefined) {
         toolCount++;
-        live.flush();
-        emit({ kind: 'tool', turnId, tool: tool[0], detail: tool[1] });
         recorder?.onTool(tool[0], tool[1]);
       }
-      if (image !== undefined) {
-        imageCount++;
+      if (image !== undefined) imageCount++;
+      const show = (): void => {
+        if (text !== '') live.complete(friendlyCliError(text));
+        if (tool === undefined && image === undefined) return;
+        // A block still open here never completed: the CLI retried without streaming.
+        live.begin();
         live.flush();
-        emit({ kind: 'image', turnId, dataUrl: image });
-      }
+        if (tool !== undefined) emit({ kind: 'tool', turnId, tool: tool[0], detail: tool[1] });
+        if (image !== undefined) emit({ kind: 'image', turnId, dataUrl: image });
+      };
+      if (aside && live.open) held.push(show);
+      else show();
     };
     const session = def.parseLine(line, projectDir, onOutput, live);
+    if (!live.open) showHeld();
     if (session !== undefined) {
       const store = getSessions();
       const proj = (store[projectDir] ??= {});

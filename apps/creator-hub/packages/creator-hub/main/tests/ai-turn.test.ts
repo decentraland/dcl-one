@@ -250,6 +250,54 @@ describe('when running AI turns', () => {
       expect(texts()).toMatchObject([{ text: 'Hello' }]);
     });
 
+    describe('and a subagent writes while a block is open', () => {
+      const fromSubagent = (...content: object[]) => ({
+        type: 'assistant',
+        parent_tool_use_id: 'toolu_1',
+        message: { content },
+      });
+      const shown = () =>
+        events.flatMap(e =>
+          e.kind === 'text' ? [e.text] : e.kind === 'tool' ? [`[${e.tool}]`] : [],
+        );
+
+      beforeEach(() => {
+        vi.advanceTimersByTime(LIVE_TEXT_BATCH_MS);
+        writeLines(
+          child,
+          fromSubagent(
+            { type: 'tool_use', name: 'Read', input: {} },
+            { type: 'text', text: 'inner' },
+          ),
+          piece(' there'),
+        );
+      });
+
+      it('should show its output after the block, which stays whole', () => {
+        writeLines(child, assistantText('Hello there'));
+        expect(shown()).toEqual(['Hello', ' there', '[Read]', 'inner']);
+        expect(texts().some(e => e.kind === 'text' && e.replaces !== undefined)).toBe(false);
+      });
+
+      it('should still show its output when the turn ends before the block does', () => {
+        aiStop();
+        expect(shown()).toEqual(['Hello', ' there', '[Read]', 'inner']);
+      });
+    });
+
+    it('should drop an unfinished block when a retry starts with a tool', () => {
+      vi.advanceTimersByTime(LIVE_TEXT_BATCH_MS);
+      writeLines(child, {
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', name: 'Read', input: {} }] },
+      });
+      expect(events.slice(1)).toMatchObject([
+        { kind: 'text', text: 'Hello' },
+        { kind: 'text', text: '', replaces: 5 },
+        { kind: 'tool', tool: 'Read' },
+      ]);
+    });
+
     it('should show what was written so far when the user stops the turn', () => {
       aiStop();
       expect(events.map(e => e.kind)).toEqual(['started', 'text', 'done']);
