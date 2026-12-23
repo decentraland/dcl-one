@@ -3793,6 +3793,7 @@
             "name",
             "operatorGrant",
             "purchase",
+            "tradeCancel",
             "transfer",
             "unknown"
           ],
@@ -3835,6 +3836,7 @@
         "typed_kind": {
           "kind": "enum-string",
           "values": [
+            "cancel",
             "grant",
             "legacy",
             "purchase",
