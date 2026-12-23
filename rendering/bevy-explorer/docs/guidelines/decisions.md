@@ -1003,6 +1003,50 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   D-pad up and down and cycles it with the right stick pressed down. Here the D-pad is the scene's
   actions 1 and 3 and the right stick turns the camera, so the bumpers step the level, as they
   zoomed before, and the cycle is the V key only.
+- **The entity under the cursor takes only the button edges its scene's entries leave open.**
+  unity-explorer writes every button that goes down or up to the hovered entity when the last of
+  its entries is within its distance, and then sends that scene no root events for the frame. Here
+  ([interaction](interaction.md#where-a-press-goes)):
+  - *Reach.* The entity qualifies when the cursor reaches any of its entries, the gate of its
+    hover feedback, so the result does not depend on the order of the entries. An entry that names
+    the button, or no button, keeps its own distance: a `PetDown` entry out of its reach leaves
+    the press at the root, a `PetUp` entry the release, and so does one that lost to another
+    entity's `priority`. The button's other edge follows. A release with no `PetUp` entry goes by
+    the entity's `PetDown` entries for the button: to the entity only where one of them would
+    take a press when the button is let go, in reach and not outbid on `priority`. With no
+    `PetDown` entry the drag entries place the release, and a `PetUp` entry or the drag entries
+    place a press: at the root when every one of them is out of its reach, on the entity when
+    one is in reach. The SDK runs `onPointerDown` on any matching result for the entity, with no
+    distance check of its own, so without this a callback limited to 3 m beside a hover entry at
+    10 m would run from 8 m. And `onClick` registers `PetDown` alone and fires on a `PetUp` for
+    the entity, pairing it with the latest `PetDown` the entity got before, even one an earlier
+    click used. So the release goes to the entity where a `PetDown` entry in reach takes the
+    press, whatever a nearer-limited `PetDown` or drag entry for the button says, and stays the
+    root's where the entity's `PetDown` entry is out of reach or outbid, even with a drag entry
+    in reach: `onClick` would otherwise run again from where the scene does not offer it. The
+    release is placed where the pointer is when the button is let go, not where its press went:
+    a press made on empty ground and let go over the entity sends the release there, and
+    `onClick` can pair it with an older press on the entity.
+  - *Roots.* A scene's root is silent for an edge one of its entities got, not for the whole
+    frame, and the other scenes around the player still hear the edge at their roots, where
+    unity-explorer writes root events only to the current scene. A scene next door that listens
+    at its root for a key must not lose it to an entity it cannot see.
+  - *Proximity.* With nothing under the cursor, unity-explorer gives every button to the
+    proximity entity in range. Here a proximity entity gets only the buttons its entries name,
+    so a click near a "press E" prompt still reaches a root listener. A proximity entry that
+    names the button can beat the entity under the cursor by `priority`, where unity-explorer
+    always picks the cursor entity; the entity under the cursor then takes the edge only for a
+    scene that did not hear it.
+  - *Player action.* Only an entry that names the button, or no button, makes the edge a player
+    action for the scene (the window for signing requests, clipboard copies, Explorer UI and
+    purchases). An edge taken as the entity under the cursor does not, so pointing at a sign and
+    tapping a movement key opens nothing.
+  - *Scene UI* takes no edge this way: a key pressed while the mouse rests on scene UI stays the
+    root's.
+  - *Players' avatars* take none either: an avatar gets only the results the scenes' entries on
+    it ask for. The SDK's `onPlayerClickedObservable` reports a click for every result on a
+    player, whatever its button or state, so an edge no entry asked for would report a second
+    click on the release, and one for each movement key tapped while aiming at a player.
 - **A tap of the walk key toggles walking.** unity-explorer walks only while the key is held. Here,
   on every platform, a tap of the walk key (left Ctrl, `IaWalk`; let go within 0.25 s, as a
   right-button tap toggles the camera lock) turns walking on until the next tap, and a hold walks
@@ -1024,8 +1068,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   does not see `IaWalk` held, and a scene left behind does not get its up. A scene that reads
   `IA_WALK` at its root as a button (its down events) sees a down only on every second tap. The
   SDK's `isPressed` takes the latest down or up from the scene's root and its entities together, so
-  in a scene with an entity that listens for the up of `IA_WALK` (or of any button), the up of a
-  tap reads the key let go while walking stays toggled on. The scene roots get the toggle's down
+  when an entity gets the up of `IA_WALK` (one that listens for it or for any button, or the
+  entity under the cursor), the up of a tap reads the key let go while walking stays toggled on. The scene roots get the toggle's down
   and up whatever entity took the key, so in such a scene a hold's down and up each come twice,
   once at the root and once at the entity. The toggle alone does not remove the hazard: a tap of
   Ctrl to stop walking while W is held is still Ctrl+W. So on the web, while a bound Ctrl is held
