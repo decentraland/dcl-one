@@ -116,6 +116,23 @@ describe("when an email account puts its LAND up for rent", () => {
     expect(await screen.findByText("Parcel 12,-4 is listed for rent.")).toBeInTheDocument();
   });
 
+  it.each<["removes" | "claims", string]>([
+    ["removes", "List for rent"],
+    ["claims", "List for rent again"],
+  ])("should say no more that it is listed once its owner %s it", async (then, list) => {
+    const held = then === "claims" ? { owner: NET.rentals } : { owner: OWNER };
+    if (then === "claims") Object.assign(s, { held: { lessor: OWNER, until: NOW - 60n, index: 4n, time: NOW }, owner: NET.rentals });
+    const before = parcelResult({ ...held, ...(then === "claims" ? { rental: rentalListing({ status: "executed", lessor: OWNER, tenant: TENANT, startedAt: Date.now() - 8 * 86_400_000, rentedDays: 7 }) } : {}) });
+    const listed = parcelResult({ ...held, rental: rentalListing({ lessor: OWNER }) });
+    manage(before, { "GET /shop-api/v1/nfts": () => ({ body: { data: [posted.length ? listed : before], total: 1 } }) });
+    await fill("5", list);
+    await press();
+    fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+    expect(await screen.findByText("Parcel 12,-4 is listed for rent.")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: then === "claims" ? "Claim Parcel" : "Remove listing" }));
+    expect(screen.queryByText("Parcel 12,-4 is listed for rent.")).toBeNull();
+  });
+
   it("should ask for the missing permission first, for the Rentals contract, with its fee", async () => {
     s.allowed = false;
     manage();

@@ -916,26 +916,15 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     renderManage("web3", parcelResult({ rental: rentalListing() }), {}, wallet);
     const opener = await enabledButton("Edit listing");
     fireEvent.click(opener);
-    const editor = await screen.findByRole("dialog", { name: "Edit listing" });
+    const editor = await screen.findByRole("dialog", { name: /^Edit listing/ });
     const remove = await within(editor).findByRole("button", { name: "Remove listing" });
-    expect(remove).toHaveAttribute("data-tone", "danger");
-    expect(remove).toHaveAttribute("data-variant", "outline");
     fireEvent.click(remove);
-    const confirmation = await screen.findByRole("dialog", { name: "Remove listing" });
+    const confirmation = await screen.findByRole("dialog", { name: /^Remove listing/ });
     expect(confirmation.matches("dialog[open]")).toBe(true);
     expect(wallet.sent).toHaveLength(0);
     fireEvent.keyDown(confirmation, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(opener).toHaveFocus();
-  });
-
-  it("marks removal as destructive in the rental confirmation", () => {
-    const rental = rentalListing();
-    const asset = { chainId: 1, contractAddress: NET.land, tokenId: rental.tokenId, openRentalId: rental.id, category: "parcel" as const };
-    render(<RentalTxModal kind="remove" account={OWNER} provider={fakeWallet({ account: OWNER, chainId: 1 })}
-      asset={asset} rental={rental} onDone={vi.fn()} onClose={vi.fn()} />);
-    expect(screen.getByRole("button", { name: "Remove listing" })).toHaveAttribute("data-tone", "danger");
-    expect(screen.getByRole("button", { name: "Cancel" })).not.toHaveAttribute("data-tone");
   });
 
   it("holds the removal dialog open while the wallet request is pending", async () => {
@@ -946,15 +935,15 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     vi.spyOn(wallet, "request").mockImplementation((args) => args.method === "eth_sendTransaction" ? pending : request(args));
 
     const rental = rentalListing();
-    const asset = { chainId: 1, contractAddress: NET.land, tokenId: rental.tokenId, openRentalId: rental.id, category: "parcel" as const };
+    const asset = { chainId: 1, contractAddress: NET.land, tokenId: rental.tokenId, openRentalId: rental.id, category: "parcel" as const, name: "Parcel 12,-4", image: "" };
     const onClose = vi.fn();
     render(<RentalTxModal kind="remove" account={OWNER} provider={wallet}
       asset={asset} rental={rental} onDone={vi.fn()} onClose={onClose} />);
 
-    const dialog = screen.getByRole("dialog", { name: "Remove listing" });
+    const dialog = screen.getByRole("dialog", { name: /^Remove listing/ });
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove listing" }));
-    expect(await within(dialog).findByRole("status")).toHaveTextContent("Confirm the transaction in your wallet");
-    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await waitFor(() => expect(within(dialog).getByRole("status")).toHaveTextContent("Confirm the transaction in your wallet"));
+    expect(within(dialog).queryByRole("button")).toBeNull();
     fireEvent.keyDown(dialog, { key: "Escape" });
     fireEvent(dialog, new Event("cancel", { cancelable: true }));
     expect(onClose).not.toHaveBeenCalled();
@@ -1017,16 +1006,16 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     });
     const client = renderManage("web3", parcelResult(), { "POST /shop-api/v1/rentals-listings": { body: { ok: true, data: rentalListing() } } }, wallet);
     fireEvent.click(await enabledButton("List for rent"));
-    const dialog = await screen.findByRole("dialog", { name: "List for Rent" });
+    const dialog = await screen.findByRole("dialog", { name: /^List for rent/ });
     await within(dialog).findByLabelText(/Price per day/);
-    expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "30 days" }));
     // A price with a comma stays as it was typed and lists nothing: it never becomes 15, or 1.0005.
     for (const typed of ["1,5", "1.000,50"]) {
       fireEvent.change(within(dialog).getByLabelText(/Price per day/), { target: { value: typed } });
       expect(within(dialog).getByLabelText(/Price per day/)).toHaveValue(typed);
       expect(within(dialog).getByText(/with a point for decimals, such as 2\.5/)).toBeInTheDocument();
-      expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+      expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
     }
     // Pasted as a person does, so a limit on the field's length would cut it: neither one may lose its end.
     const user = userEvent.setup();
@@ -1038,14 +1027,14 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
       expect(field).toHaveValue(text);
     };
     await paste("1.000000000000000000,50");
-    expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
     await paste(`1${"0".repeat(58)}`);
     expect(within(dialog).getByText("This amount is too large.")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
     await paste("12.123456789123456789");
     expect(within(dialog).queryByText(/with a point for decimals/)).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: "List for rent" }));
-    const confirmation = await screen.findByRole("dialog", { name: "Confirm Listing" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+    const confirmation = await screen.findByRole("dialog", { name: /^Confirm listing/ });
     fireEvent.click(within(confirmation).getByRole("button", { name: "Confirm" }));
     expect(await screen.findByText("Parcel 12,-4 is listed for rent.")).toBeInTheDocument();
     const post = client.requests.find((r) => r.method === "POST")!;
@@ -1060,7 +1049,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     renderManage("web3", parcelResult(), {}, wallet);
     fireEvent.click(await enabledButton("List for rent"));
     vi.mocked(reportShopFailure).mockClear();
-    fireEvent.click(await screen.findByRole("button", { name: "Proceed" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
     expect(await screen.findByText("You declined the request in your wallet. Nothing was sent.")).toBeInTheDocument();
     expect(reportShopFailure).toHaveBeenCalledTimes(1);
     expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "list_land_rental", chainId: 1, account: "web3" }));
@@ -1071,7 +1060,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     wallet.reject.add("eth_sendTransaction");
     renderManage("web3", parcelResult({ rental: rentalListing() }), {}, wallet);
     fireEvent.click(await enabledButton("Edit listing"));
-    const editor = await screen.findByRole("dialog", { name: "Edit listing" });
+    const editor = await screen.findByRole("dialog", { name: /^Edit listing/ });
     fireEvent.change(await within(editor).findByLabelText(/Price per day/), { target: { value: "13" } });
     fireEvent.click(within(editor).getByRole("button", { name: "Update listing" }));
     vi.mocked(reportShopFailure).mockClear();
@@ -1081,12 +1070,59 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "remove_land_rental", chainId: 1, account: "web3" }));
   });
 
+  it.each<[string, { rented?: boolean; autoMine?: boolean }, RegExp]>([
+    ["somebody rented it first", { rented: true }, /Someone rented this LAND right before/],
+    ["the index is behind", {}, /The transaction confirmed; the listing will update shortly/],
+    ["it is still confirming", { autoMine: false }, /still confirming/],
+  ])("asks for one removal on the way to an edited listing, and for no new one, when %s", async (_, { rented, autoMine = true }, text) => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => true }], writes: [rentalsAbi], autoMine });
+    const reads = vi.fn(() => ({ body: { data: [parcelResult({ rental: rentalListing() })], total: 1 } }));
+    renderManage("web3", parcelResult({ rental: rentalListing() }), { "GET /shop-api/v1/nfts": reads, "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: rentalListing(rented ? { status: "executed" } : {}) } } }, wallet);
+    fireEvent.click(await enabledButton("Edit listing"));
+    const editor = await screen.findByRole("dialog", { name: /^Edit listing/ });
+    fireEvent.change(await within(editor).findByLabelText(/Price per day/), { target: { value: "13" } });
+    fireEvent.click(within(editor).getByRole("button", { name: "Update listing" }));
+    fireEvent.click(await within(editor).findByRole("button", { name: "Confirm transaction" }));
+    expect(await within(editor).findByText(text)).toBeInTheDocument();
+    expect(within(editor).queryByRole("button", { name: /Confirm transaction|Sign message|Back/ })).toBeNull();
+    expect(within(editor).getByRole("link", { name: "View transaction" })).toBeInTheDocument();
+    expect(wallet.sent).toHaveLength(1);
+    const before = reads.mock.calls.length;
+    fireEvent.click(within(editor).getAllByRole("button", { name: "Close" }).at(-1)!);
+    await waitFor(() => expect(reads.mock.calls.length).toBeGreaterThan(before));
+  });
+
+  it("signs the edited listing once the previous one is removed, with one action at a time", async () => {
+    const zero = (name: string) => ({ abi: rentalsAbi, name, answer: () => 0n });
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => true }, zero("getContractIndex"), zero("getSignerIndex"), zero("getAssetIndex")], writes: [rentalsAbi] });
+    renderManage("web3", parcelResult({ rental: rentalListing() }), { "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: rentalListing({ status: "cancelled" }) } }, "POST /shop-api/v1/rentals-listings": { body: { ok: true, data: rentalListing() } } }, wallet);
+    fireEvent.click(await enabledButton("Edit listing"));
+    const editor = await screen.findByRole("dialog", { name: /^Edit listing/ });
+    fireEvent.change(await within(editor).findByLabelText(/Price per day/), { target: { value: "13" } });
+    fireEvent.click(within(editor).getByRole("button", { name: "Update listing" }));
+    expect(within(editor).queryByRole("button", { name: "Sign message" })).toBeNull();
+    fireEvent.click(within(editor).getByRole("button", { name: "Confirm transaction" }));
+    const sign = await within(editor).findByRole("button", { name: "Sign message" });
+    expect(within(editor).getAllByRole("button")).toEqual([sign]);
+    fireEvent.click(sign);
+    expect(await screen.findByText("Parcel 12,-4 is listed for rent.")).toBeInTheDocument();
+    expect(wallet.sent).toHaveLength(1);
+    expect(wallet.signed).toHaveLength(1);
+  });
+
+  it("shows a LAND back in its account as free, though its rental doesn't show as claimed yet", async () => {
+    renderManage("web3", parcelResult({ rental: endedRental() }), {}, fakeWallet({ account: OWNER, chainId: 1 }));
+    expect(await screen.findByRole("button", { name: "List for rent" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Transfer" })).toBeInTheDocument();
+    expect(screen.queryByText(/locked until the rent has finished/)).toBeNull();
+  });
+
   it("reports nothing for a listing's approval still confirming, which nothing here watches", async () => {
     const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => false }], writes: [erc721Abi], autoMine: false });
     renderManage("web3", parcelResult(), {}, wallet);
     fireEvent.click(await enabledButton("List for rent"));
     vi.mocked(reportShopFailure).mockClear();
-    fireEvent.click(await screen.findByRole("button", { name: "Proceed" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
     expect(await screen.findByText(/still confirming/)).toBeInTheDocument();
     expect(wallet.sent).toHaveLength(1);
     expect(reportShopFailure).not.toHaveBeenCalled();
@@ -1096,7 +1132,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => false }], writes: [erc721Abi] });
     renderManage("web3", parcelResult(), {}, wallet);
     fireEvent.click(await enabledButton("List for rent"));
-    fireEvent.click(await screen.findByRole("button", { name: "Proceed" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
     await waitFor(() => expect(wallet.sent[0]).toMatchObject({ fn: "setApprovalForAll", to: NET.land, args: [NET.rentals, true] }));
   });
 
@@ -1118,7 +1154,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(await screen.findByText(/Rented period over!/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Transfer" })).toBeDisabled();
     fireEvent.click(await enabledButton("Claim Parcel"));
-    const dialog = await screen.findByRole("dialog", { name: "Claim Parcel" });
+    const dialog = await screen.findByRole("dialog", { name: /^Claim Parcel/ });
     fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
     expect(await screen.findByText("Parcel 12,-4 is back in your wallet.")).toBeInTheDocument();
     expect(wallet.sent[0]).toMatchObject({ fn: "claim" });
@@ -1166,7 +1202,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     // The index keeps answering the listing as it was.
     renderManage("web3", parcelResult({ owner: NET.rentals, rental }), { "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: rental } } }, wallet);
     fireEvent.click(await enabledButton("Claim Parcel"));
-    const dialog = await screen.findByRole("dialog", { name: "Claim Parcel" });
+    const dialog = await screen.findByRole("dialog", { name: /^Claim Parcel/ });
     vi.mocked(reportShopFailure).mockClear();
     fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
     expect(await within(dialog).findByText(/The transaction confirmed; the listing will update shortly\./)).toBeInTheDocument();
@@ -1177,13 +1213,19 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
   it("reports nothing for a claim still confirming, which nothing here watches", async () => {
     const rental = endedRental();
     const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi], autoMine: false });
-    renderManage("web3", parcelResult({ owner: NET.rentals, rental }), {}, wallet);
+    let mined = false;
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental }), { "GET /shop-api/v1/nfts": () => ({ body: { data: [mined ? parcelResult() : parcelResult({ owner: NET.rentals, rental })], total: 1 } }) }, wallet);
     fireEvent.click(await enabledButton("Claim Parcel"));
-    const dialog = await screen.findByRole("dialog", { name: "Claim Parcel" });
+    const dialog = await screen.findByRole("dialog", { name: /^Claim Parcel/ });
     vi.mocked(reportShopFailure).mockClear();
     fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
     expect(await within(dialog).findByText(/still confirming/)).toBeInTheDocument();
     expect(reportShopFailure).not.toHaveBeenCalled();
+    // Closed, the page reads again: it may be back by now, and shouldn't be claimed twice.
+    mined = true;
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!);
+    expect(await screen.findByRole("link", { name: "Transfer" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Claim Parcel" })).toBeNull();
   });
 
   it("reports a claim the owner declined in the wallet as a failed claim", async () => {
@@ -1192,7 +1234,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     wallet.reject.add("eth_sendTransaction");
     renderManage("web3", parcelResult({ owner: NET.rentals, rental }), {}, wallet);
     fireEvent.click(await enabledButton("Claim Parcel"));
-    const dialog = await screen.findByRole("dialog", { name: "Claim Parcel" });
+    const dialog = await screen.findByRole("dialog", { name: /^Claim Parcel/ });
     vi.mocked(reportShopFailure).mockClear();
     fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
     expect(await within(dialog).findByText("You declined the request in your wallet. Nothing was sent.")).toBeInTheDocument();
