@@ -17,8 +17,9 @@
 //!
 //! The run is opt-in: the ignored test [`tests::spec_run`], with `REPLICATION_SIM_DUMP` set, plays
 //! every case that maps to the rig (`REPLICATION_SIM_CASES`, comma separated, for some of them)
-//! over seeds 1 to `REPLICATION_SIM_SEEDS` (5 when unset) at 60 observer frames a second, writes
-//! each run as `<case>__60fps_s<seed>.jsonl` ([`super::dump`]) and prints its report as
+//! over seeds 1 to `REPLICATION_SIM_SEEDS` (unset, as many as a comparison with the headed sessions
+//! needs: 20, and 60 for `n3`) at 60 observer frames a second, writes each run as
+//! `<case>__60fps_s<seed>.jsonl` ([`super::dump`]) and prints its report as
 //! `spec <case> s<seed> | …`, or why a case is left out as `spec <case> | left out: …`.
 //! `REPLICATION_SIM_SCRIPT` plays that key script in every case instead of the case's own, for the
 //! cases of the rig's scenarios that a live session ran with a key script, as that session ran
@@ -291,6 +292,17 @@ mod tests {
         let case = &file["cases"][case];
         assert!(case["n"].as_u64().is_some_and(|n| n >= 5), "{case}");
         case["values"][metric].as_f64().unwrap()
+    }
+
+    /// How many seeds of `case` a comparison with the headed sessions plays, at least. The jumps of
+    /// one build spread so much from seed to seed that over ten of them `dl-burst` left the
+    /// agreement's tolerance by chance in one draw of ten, and `n3`, with a tenth lost each way, in
+    /// three of ten; over sixty `n3` still does in one of ten.
+    fn seeds(case: &str) -> u64 {
+        match case {
+            "n3" => 60,
+            _ => 20,
+        }
     }
 
     /// The deployed server's sessions, whose path to the server a play against them adds.
@@ -915,15 +927,15 @@ mod tests {
     }
 
     /// Without impairment the rig's observer jumps on steady motion as often as the headed
-    /// sessions' observers: over ten seeds its jumps a minute stand within the agreement's 8 (or a
-    /// fifth, whichever is more) of theirs. With the player's positions kept on the exact frames,
-    /// whatever the time its client rendered them at, they came to twice as many.
+    /// sessions' observers: over its [`seeds`] its jumps a minute stand within the agreement's 8
+    /// (or a fifth, whichever is more) of theirs. With the player's positions kept on the exact
+    /// frames, whatever the time its client rendered them at, they came to twice as many.
     #[test]
     fn the_rig_on_clean_jumps_as_the_local_sessions_do() {
         let clean = link_cases::find("clean").unwrap();
         let (scenario, net) = scenario(clean, None, local()).unwrap();
         let (mut jumps, mut secs) = (0, 0.0);
-        for seed in 1..=10 {
+        for seed in 1..=seeds("clean") {
             let recording = run(
                 &scenario,
                 &net,
@@ -944,7 +956,7 @@ mod tests {
     }
 
     /// Without impairment the rig's observer draws the player as far off its path as the headed
-    /// sessions' observers do: over ten seeds the median distance at the one lag (the analyzers'
+    /// sessions' observers do: over its [`seeds`] the median distance at the one lag (the analyzers'
     /// `pos_p50_cm`) stands within the agreement's 0.6 cm (or a fifth, whichever is more) of
     /// theirs. Started on a point of the position grid, the player was sent exactly across its way,
     /// and the median came to 3.6 cm.
@@ -952,7 +964,7 @@ mod tests {
     fn the_rig_on_clean_draws_the_player_as_far_off_as_the_local_sessions_do() {
         let clean = link_cases::find("clean").unwrap();
         let (scenario, net) = scenario(clean, None, local()).unwrap();
-        let mut off: Vec<f64> = (1..=10)
+        let mut off: Vec<f64> = (1..=seeds("clean"))
             .flat_map(|seed| {
                 let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
                 analyzer_window(&run(&scenario, &net, Frames::at(60.0), seed, &mut receiver)).off
@@ -1024,10 +1036,10 @@ mod tests {
         );
     }
 
-    /// The median lag of ten seeds of `scenario` over `net`, as the analyzers read a run's,
-    /// milliseconds.
-    fn median_lag(scenario: &Scenario, net: &Net) -> f64 {
-        let mut lags: Vec<f64> = (1..=10)
+    /// The median lag of the first `seeds` seeds of `scenario` over `net`, as the analyzers read a
+    /// run's, milliseconds.
+    fn median_lag(scenario: &Scenario, net: &Net, seeds: u64) -> f64 {
+        let mut lags: Vec<f64> = (1..=seeds)
             .map(|seed| {
                 let recording = run(
                     scenario,
@@ -1040,7 +1052,7 @@ mod tests {
             })
             .collect();
         lags.sort_by(f64::total_cmp);
-        (lags[4] + lags[5]) / 2.0
+        (lags[(lags.len() - 1) / 2] + lags[lags.len() / 2]) / 2.0
     }
 
     /// The rig lags as the headed sessions on a local server do, within the agreement's 17 ms, on
@@ -1052,7 +1064,7 @@ mod tests {
         for name in ["clean", "n3"] {
             let case = link_cases::find(name).unwrap();
             let (scenario, net) = scenario(case, Some("s62"), local()).unwrap();
-            let lag = median_lag(&scenario, &net);
+            let lag = median_lag(&scenario, &net, seeds(name));
             let live = recorded(name, "lag_ms_med");
             assert!(
                 (lag - live).abs() <= 17.0,
@@ -1068,7 +1080,7 @@ mod tests {
         let clean = link_cases::find("clean").unwrap();
         let lag = |reference| {
             let (scenario, net) = scenario(clean, None, reference).unwrap();
-            median_lag(&scenario, &net)
+            median_lag(&scenario, &net, 10)
         };
         let (without, on_path) = (lag(local()), lag(production()));
         assert!(
@@ -1085,16 +1097,15 @@ mod tests {
     }
 
     /// The spec run (see the module): every case that maps to the rig, or those of
-    /// `REPLICATION_SIM_CASES`, over seeds 1 to `REPLICATION_SIM_SEEDS`, each run written to
-    /// `REPLICATION_SIM_DUMP`.
+    /// `REPLICATION_SIM_CASES`, over seeds 1 to `REPLICATION_SIM_SEEDS` or the case's [`seeds`],
+    /// each run written to `REPLICATION_SIM_DUMP`.
     #[test]
     #[ignore = "the spec run: set REPLICATION_SIM_DUMP and run it by name"]
     fn spec_run() {
         let dir = dump::dir().expect("REPLICATION_SIM_DUMP names the directory to write to");
-        let seeds: u64 = std::env::var("REPLICATION_SIM_SEEDS")
+        let asked: Option<u64> = std::env::var("REPLICATION_SIM_SEEDS")
             .ok()
-            .map(|s| s.parse().expect("REPLICATION_SIM_SEEDS is a count"))
-            .unwrap_or(5);
+            .map(|s| s.parse().expect("REPLICATION_SIM_SEEDS is a count"));
         let only = env_list("REPLICATION_SIM_CASES");
         let script = std::env::var("REPLICATION_SIM_SCRIPT")
             .ok()
@@ -1123,7 +1134,7 @@ mod tests {
                 ._model_gap
                 .as_deref()
                 .map_or(String::new(), |gap| format!(" | model gap: {gap}"));
-            for seed in 1..=seeds {
+            for seed in 1..=asked.unwrap_or_else(|| seeds(&case.name)) {
                 let recording = run(
                     &scenario,
                     &net,

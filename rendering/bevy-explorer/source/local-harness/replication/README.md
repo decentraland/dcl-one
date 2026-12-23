@@ -251,16 +251,17 @@ model cannot place, a script step that waits for the observer at a distance (`ao
 case's `model_gap` is printed beside its runs. Each run is written as `<case>__60fps_s<seed>.jsonl`:
 
 ```sh
-REPLICATION_SIM_DUMP=rig-spec REPLICATION_SIM_SEEDS=10 cargo test -p avatar --lib replication_sim::spec_run::tests::spec_run -- --ignored --exact --nocapture > rig-spec.txt
+REPLICATION_SIM_DUMP=rig-spec cargo test -p avatar --lib replication_sim::spec_run::tests::spec_run -- --ignored --exact --nocapture > rig-spec.txt
 uv run local-harness/replication/replication_metrics.py rig-spec/u150-up__60fps_s*.jsonl --cell
 ```
 
-`REPLICATION_SIM_CASES=clean,u150-up` runs only those cases; `REPLICATION_SIM_SEEDS` sets how
-many seeds each runs (5 when unset), and `REPLICATION_SIM_SCRIPT=s62` plays that script in every
-case in place of its own, for a network of the rig's own scenarios (`n3`, `j30-both`) that live
-sessions ran with `s62`, as those sessions ran it: under the hosts, LiveKit as they leave it and the
-observer's resync requests up unimpaired. `REPLICATION_SIM_REFERENCE=production` adds the path to the
-deployed server, to compare with its sessions. The looped cells repeat a one-off stall in every play, every 5 to 8 s, so
+`REPLICATION_SIM_CASES=clean,u150-up` runs only those cases; `REPLICATION_SIM_SEEDS` sets how many
+seeds each runs. Unset, that is 20, and 60 for `n3`, the least to compare with recorded sessions: over
+ten, the spread between seeds alone can put a case outside the agreement. `REPLICATION_SIM_SCRIPT=s62`
+plays that script in every case in place of its own, for a network of the rig's own scenarios (`n3`,
+`j30-both`) that live sessions ran with `s62`, as those sessions ran it: under the hosts, LiveKit as
+they leave it and the observer's resync requests up unimpaired. `REPLICATION_SIM_REFERENCE=production`
+adds the path to the deployed server, to compare with its sessions. The looped cells repeat a one-off stall in every play, every 5 to 8 s, so
 they are no stand-in for a case whose stall comes once or at random.
 
 `REPLICATION_SIM_SCRIPT=s62-genesis` plays `s62` over the ground the live sessions on a deployed
