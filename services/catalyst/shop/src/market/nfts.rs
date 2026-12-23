@@ -98,6 +98,7 @@ impl NftErrors {
     pub const INVALID_SEARCH_BY_TENANT_AND_OWNER: &'static str =
         "Owner or tenant can be set, but not both.";
     pub const INVALID_TOKEN_ID: &'static str = "Invalid token id, token ids must be numbers";
+    pub const INVALID_ITEM_ID: &'static str = "Invalid item id, item ids must be numbers";
     pub const MISSING_CONTRACT_ADDRESS: &'static str =
         "NFTs can't be queried by token id if no contract address is provided";
 }
@@ -1049,6 +1050,15 @@ fn validate(f: &NftFilters) -> Result<(), Response> {
             return Err(ApiError::bad_request(NftErrors::MISSING_CONTRACT_ADDRESS).into_response());
         }
     }
+    // Plain (`7`), or behind its contract (`0x…-7`).
+    if let Some(id) = &f.item_id {
+        let number = id
+            .rsplit_once('-')
+            .map_or(id.as_str(), |(_, number)| number);
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ApiError::bad_request(NftErrors::INVALID_ITEM_ID).into_response());
+        }
+    }
     Ok(())
 }
 
@@ -1409,6 +1419,24 @@ mod tests {
         assert!(v["rental"].is_null() && v["nft"]["openRentalId"].is_null());
         let expired = nft_from_graph(&n, Network::Matic, 1_900_000_000_000);
         assert!(expired.order.is_none() && expired.nft.active_order_id.is_none());
+    }
+
+    #[test]
+    fn an_item_id_that_is_not_a_number_is_a_bad_request() {
+        let check = |id: &str| validate(&parse_filters(&pairs(&[("itemId", id)])).unwrap());
+        for good in ["7", "007", "0xab-7", "0xab-1-7"] {
+            assert!(check(good).is_ok(), "{good}");
+        }
+        for bad in ["", "abc", "0xab-", "0xab-x", "1e3", " 7"] {
+            let Err(resp) = check(bad) else {
+                panic!("{bad:?} is refused")
+            };
+            assert_eq!(
+                resp.status(),
+                axum::http::StatusCode::BAD_REQUEST,
+                "{bad:?}"
+            );
+        }
     }
 
     /// The rental filters no longer answer a deferred envelope: `isOnRent`
