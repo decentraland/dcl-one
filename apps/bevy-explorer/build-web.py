@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import gzip
+import hashlib
 import importlib.util
 import json
 import os
@@ -87,17 +88,19 @@ def compile_wasm(no_opt, features, env):
             run('wasm-opt', str(wasm), '-O', *keep, '-o', str(optimized), env=env)
             optimized.replace(wasm)
             if keep:
-                keep_names(symbols)
+                keep_names(symbols, wasm)
 
 
-def keep_names(symbols):
+def keep_names(symbols, wasm):
     """The optimized engine doesn't name its functions. Their names stay out of the build, for whoever
     explains its slow frames (`--names` in e2e/profile)."""
-    # As the engine's own version (build.rs), which tells whose names they are.
+    # Whose names they are: the engine's own version (build.rs) and the digest of its file.
+    with wasm.open('rb') as engine:
+        digest = hashlib.file_digest(engine, 'sha256').hexdigest()
     revision = subprocess.run(('git', 'rev-parse', 'HEAD'), cwd=SOURCE, capture_output=True, text=True, check=True).stdout.strip()
     NAMES.parent.mkdir(exist_ok=True)
     with symbols.open('rb') as source, gzip.open(NAMES, 'wb', compresslevel=6) as names:
-        names.write(f'engine {revision}\n'.encode())
+        names.write(f'engine {revision} {digest}\n'.encode())
         shutil.copyfileobj(source, names, 1 << 20)
     symbols.unlink()
 

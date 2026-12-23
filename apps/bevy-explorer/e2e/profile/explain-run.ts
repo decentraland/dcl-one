@@ -2,12 +2,12 @@
 // phase begins and ends.
 import { open } from 'node:fs/promises'
 import path from 'node:path'
-import type { DclDevClient } from '../driver/dcl-dev.ts'
+import { type DclDevClient, ENGINE_WASM } from '../driver/dcl-dev.ts'
 import { withinBudget } from '../driver/evidence.ts'
 import type { Measure, Reading, ScenarioClient } from '../driver/run-scenario.ts'
 import type { TraceRecording } from '../driver/web.ts'
 import { phaseMarks } from './explain.ts'
-import { readEngineNames } from './engine-names.ts'
+import { checkNamesOfBuild, readEngineNames } from './engine-names.ts'
 import { TRACE_CATEGORIES } from './trace.ts'
 
 /** What the page needs after a trace starts, which holds all its threads still for about a second. */
@@ -91,7 +91,8 @@ const NAMED_BUILD = '--app with the CI build of a pull request that changes the 
 /** Why the slow frames of a client can't be explained: nothing names its engine's functions. */
 export async function unexplainable({ app, names }: { app?: string; names?: string }): Promise<string | undefined> {
   if (names) {
-    await readEngineNames(names, { only: 'revision' })
+    const owner = await readEngineNames(names, { only: 'owner' })
+    if (app) await checkNamesOfBuild(owner, app)
     return undefined
   }
   if (app && (await namesFunctions(app))) return undefined
@@ -101,7 +102,7 @@ export async function unexplainable({ app, names }: { app?: string; names?: stri
 /** Whether the engine in a build's folder names its functions: `wasm-opt` drops the names unless it
  *  is asked to keep them. It reads only the headers of the file's sections. */
 export async function namesFunctions(folder: string): Promise<boolean> {
-  const file = await open(path.join(folder, 'engine/pkg/webgpu_build_bg.wasm'))
+  const file = await open(path.join(folder, ENGINE_WASM))
   try {
     const { size } = await file.stat()
     const header = Buffer.alloc(16)

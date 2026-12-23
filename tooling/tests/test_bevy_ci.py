@@ -2,6 +2,7 @@
 import importlib.util
 import fnmatch
 import gzip
+import hashlib
 import shlex
 import re
 import json
@@ -654,10 +655,13 @@ class WorkflowTest(unittest.TestCase):
             build.NAMES = Path(folder) / 'dist/engine-names.txt.gz'
             symbols = Path(folder) / 'engine.symbols'
             symbols.write_text('0:a\n1:b\n')
-            build.keep_names(symbols)
+            wasm = Path(folder) / 'engine.wasm'
+            wasm.write_bytes(b'\0asm')
+            build.keep_names(symbols, wasm)
             self.assertFalse(symbols.exists())
             head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ci.ROOT, capture_output=True, text=True, check=True).stdout
-            self.assertEqual(gzip.decompress(build.NAMES.read_bytes()).decode(), f'engine {head}0:a\n1:b\n')
+            self.assertEqual(gzip.decompress(build.NAMES.read_bytes()).decode(),
+                             f"engine {head.strip()} {hashlib.sha256(b'\0asm').hexdigest()}\n0:a\n1:b\n")
 
     def test_the_avatar_preview_is_compiled_once_per_input_and_only_main_saves_its_target(self):
         workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
