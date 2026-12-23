@@ -149,7 +149,7 @@ if [[ "$*" == *"$EMPTY_SUITE"* ]]; then count=0; fi
 echo "test result: ok. $count passed; 0 failed"
 """)
             cargo.chmod(0o755)
-            for suite in ["absent", "collections_index::tests", "chain_walk::tests", "index_tests",
+            for suite in ["absent", "collections_index::tests", "curation_attestation::tests", "chain_walk::tests", "index_tests",
                           "nft_index::tests", "committee_index::tests", "sale_fold::settlements::tests",
                           "dispatch::tests::leased_group_", "cancelling_an_acquisition", "cancelling_release_before",
                           "shop::tests::data_plane_defaults_are_the_old_binaries_values_and_writes_are_off",
