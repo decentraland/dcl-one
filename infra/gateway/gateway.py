@@ -379,7 +379,10 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
             # pool answers locally, including aliases and variable proxy_pass.
             return ("\n".join(f"server {peer} max_fails=0;" for peer in members[name])
                     or f"server unix:{folder}/status.sock;")
-        return "\n".join(f"server {host} resolve max_fails=2 fail_timeout=10s;" for host in cfg[name])
+        # nginx blames a process for what a request can cause, such as a response header over the
+        # buffer. With several Sites processes that would withdraw them all, one odd request each.
+        limits = "max_fails=0" if name == "sites" else "max_fails=2 fail_timeout=10s"
+        return "\n".join(f"server {host} resolve {limits};" for host in cfg[name])
 
     upstreams = ""
     for name in ("apis", "sites", "scene_insights", "primary"):
@@ -452,6 +455,9 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
 
     def proxy(route, extra="", *, stream=False, suffix=""):
         target = route
+        if route == "sites":
+            # A redirect can repeat the whole query.
+            extra = "proxy_buffer_size 16k; proxy_busy_buffers_size 16k;\n" + extra
         if route in buffered and not stream:
             target = buffered[route]
             if active:
@@ -713,8 +719,15 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     # The Content Policy page on the apex host; on every other host (peer., worlds., content.)
     # /content stays the content server's.
     locations += location("= /content", proxy("content_root"))
-    for path in ("/assets/", "/fonts/", "/errors/"):
+    for path in ("/fonts/", "/errors/"):
         locations += location("^~ " + path, proxy("sites"))
+    # During a rolling release a page can ask a process of the other build for its file. Ask
+    # the others before answering 404: two replicas and one surge pod are three processes.
+    locations += location("^~ /assets/", proxy("sites", """
+        if ($request_method !~ "^(GET|HEAD)$") { return 405; }
+        proxy_next_upstream error timeout http_404;
+        proxy_next_upstream_tries 3;
+        proxy_next_upstream_timeout 5s;"""))
     # The hosted component gallery: static files the Sites image carries (infra/packages/sites.nix),
     # with no route file to claim the prefix.
     locations += pair("/ui-gallery", "sites", True)
