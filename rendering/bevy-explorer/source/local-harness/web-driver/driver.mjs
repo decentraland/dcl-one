@@ -488,8 +488,9 @@ class Driver {
         break;
       }
       case 'Inspector.targetCrashed':
-        this.#log(sessionId, 'crash', 'the target crashed');
+        // marked first: who hears of it may ask the client whether it went too
         this.#crashed(sessionId);
+        this.#log(sessionId, 'crash', 'the target crashed');
         break;
       case 'Runtime.bindingCalled': {
         if (params.name !== BINDING) break;
