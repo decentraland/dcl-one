@@ -233,8 +233,9 @@ async fn pulse_reads_its_certificate_again_after_the_wait() {
         std::env::temp_dir().join(format!("{audience}.crt")),
         std::env::temp_dir().join(format!("{audience}.key")),
     );
-    std::fs::write(&cert, "old").unwrap();
-    std::fs::write(&key, "old").unwrap();
+    let signed = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    std::fs::write(&cert, signed.cert.pem()).unwrap();
+    std::fs::write(&key, signed.signing_key.serialize_pem()).unwrap();
     let mut pulse = Pulse::start_with(
         away.as_str(),
         &audience,
@@ -307,6 +308,28 @@ async fn pulse_exits_at_once_on_a_setting_that_waiting_cannot_fix() {
     let (status, error) = wrong_bind.exits().await;
     assert!(!status.success());
     assert!(error.contains("invalid socket address"), "{error}");
+
+    let signed =
+        ["one", "two"].map(|name| rcgen::generate_simple_self_signed(vec![name.into()]).unwrap());
+    for (cert, reason) in [
+        ("old".to_owned(), "no certificates found in PEM"),
+        (signed[1].cert.pem(), "certificate error"),
+    ] {
+        let mut wrong_certificate = Pulse::start_with(
+            &format!("postgres://postgres@127.0.0.1:{}/postgres", free_port()),
+            &audience(),
+            "127.0.0.1:0",
+            &[
+                ("PULSE_WT_ENABLED", "true"),
+                ("PULSE_WT_BIND", "127.0.0.1:0"),
+                ("PULSE_WT_CERT_PEM", &cert),
+                ("PULSE_WT_KEY_PEM", &signed[0].signing_key.serialize_pem()),
+            ],
+        );
+        let (status, error) = wrong_certificate.exits().await;
+        assert!(!status.success());
+        assert!(error.contains(reason), "{error}");
+    }
 
     database.set_path("/no-such-database");
     let mut wrong_database = Pulse::start(database.as_str(), &audience(), "127.0.0.1:0");

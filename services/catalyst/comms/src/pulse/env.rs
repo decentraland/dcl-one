@@ -33,6 +33,7 @@ use super::transport::webtransport::WtConfig;
 use super::transport::webtransport::config::{
     DEFAULT_MAX_DATAGRAM_BYTES, DEFAULT_MAX_MESSAGE_BYTES, DEFAULT_SERVICE_TIMEOUT_MS,
 };
+use super::transport::webtransport::quic::check_pem;
 
 const DEFAULT_BIND: &str = "0.0.0.0:9000";
 const DEFAULT_WT_BIND: &str = "0.0.0.0:7743";
@@ -383,7 +384,9 @@ impl Startup {
             .unwrap_or_else(|_| DEFAULT_BIND.to_string())
             .parse()?;
         // Only a check: `run` reads the certificate again, since it can be renewed during the wait.
-        webtransport_config_from_env()?;
+        if let Some(wt) = webtransport_config_from_env()? {
+            check_pem(&wt.cert_pem, &wt.key_pem)?;
+        }
         let aoi = aoi_options_from_env()?;
         let avatar_authority = match env_value(
             "PULSE_AVATAR_ADMISSION_URL",
