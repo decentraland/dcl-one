@@ -42,24 +42,20 @@ fn particle_state(
     emitters: Query<&ParticleEmitter>,
 ) {
     if let Some(Ok(_)) = cmd.take() {
-        let mut live = 0_u64;
+        let active_emitters = || {
+            emitters
+                .iter()
+                .filter(|emitter| active.contains(&emitter.scene_root))
+        };
         let mut capacity = 0_u64;
         let mut count = 0;
-        for emitter in emitters
-            .iter()
-            .filter(|emitter| active.contains(&emitter.scene_root))
-        {
+        for emitter in active_emitters() {
             count += 1;
-            live += u64::from(emitter.ring.alive());
             capacity += u64::from(emitter.capacity);
         }
         let mut scene_live = HashMap::new();
-        scene_live_particles(
-            emitters
-                .iter()
-                .filter(|emitter| active.contains(&emitter.scene_root)),
-            &mut scene_live,
-        );
+        scene_live_particles(active_emitters(), &mut scene_live);
+        let live: u64 = scene_live.values().copied().map(u64::from).sum();
         let fullest = scene_live.values().copied().max().unwrap_or(0);
         cmd.reply_ok(
             serde_json::json!({
