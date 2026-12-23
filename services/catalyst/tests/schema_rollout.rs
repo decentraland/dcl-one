@@ -123,8 +123,9 @@ async fn base_database(tag: &str, base: &std::path::Path) -> (OwnedDatabase, Str
 /// to its definition. A column is `nullable` or not, and `defaulted`; without
 /// a default a NOT NULL one is `filled` when its table has a BEFORE INSERT row
 /// trigger, else `required`. A generated column is its expression. A foreign
-/// key without a referential action on delete is also a `reference` of the
-/// table it points to, whose deletes it can fail.
+/// key without a referential action on delete or on update is also a
+/// `reference` of the table it points to, whose deletes or key updates it can
+/// fail; one with an action `carries` them on to its own table.
 type Contract = BTreeMap<(String, String, String), String>;
 
 async fn contract(pool: &sqlx::PgPool) -> Contract {
@@ -160,7 +161,12 @@ async fn contract(pool: &sqlx::PgPool) -> Contract {
          UNION ALL
          SELECT 'reference', t.name, o.name || '.' || c.conname, pg_get_constraintdef(c.oid)
          FROM tables t JOIN pg_constraint c ON c.confrelid = t.oid JOIN tables o ON o.oid = c.conrelid
-         WHERE c.contype = 'f' AND c.confdeltype IN ('a', 'r') AND c.conparentid = 0
+         WHERE c.contype = 'f' AND c.conparentid = 0
+           AND (c.confdeltype IN ('a', 'r') OR c.confupdtype IN ('a', 'r'))
+         UNION ALL
+         SELECT 'carries', o.name, t.name, ''
+         FROM tables t JOIN pg_constraint c ON c.confrelid = t.oid JOIN tables o ON o.oid = c.conrelid
+         WHERE c.contype = 'f' AND NOT (c.confdeltype IN ('a', 'r') AND c.confupdtype IN ('a', 'r'))
          UNION ALL
          SELECT 'trigger', t.name, t.name || '.' || g.tgname, pg_get_triggerdef(g.oid)
          FROM tables t JOIN pg_trigger g ON g.tgrelid = t.oid WHERE NOT g.tgisinternal
@@ -216,6 +222,18 @@ fn column_change(was: Option<&str>, state: &str) -> Option<&'static str> {
 /// object and says why that build keeps working.
 fn refused(before: &Contract, after: &Contract, notes: &[&str]) -> Vec<String> {
     let known: BTreeSet<&str> = before.keys().map(|(_, r, _)| &**r).collect();
+    // The tables a delete or an update of the running build ends up in.
+    let mut reached = known.clone();
+    loop {
+        let carried = after.keys().filter(|(kind, table, from)| {
+            kind == "carries" && reached.contains(&**from) && !reached.contains(&**table)
+        });
+        let carried: Vec<&str> = carried.map(|(_, table, _)| &**table).collect();
+        if carried.is_empty() {
+            break;
+        }
+        reached.extend(carried);
+    }
     let noted = |name: &str| {
         notes.iter().any(|note| {
             note.split_once(' ')
@@ -225,7 +243,12 @@ fn refused(before: &Contract, after: &Contract, notes: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     for (key @ (kind, relation, name), state) in after {
         let was = before.get(key).map(String::as_str);
-        if was == Some(state) || !known.contains(&**relation) {
+        let met = if kind == "reference" {
+            &reached
+        } else {
+            &known
+        };
+        if was == Some(state) || kind == "carries" || !met.contains(&**relation) {
             continue;
         }
         let why = match (&**kind, was, &**state) {
@@ -241,7 +264,7 @@ fn refused(before: &Contract, after: &Contract, notes: &[&str]) -> Vec<String> {
                 None => continue,
             },
             ("reference", ..) => {
-                "is a new or changed foreign key that can refuse the running build's deletes"
+                "is a new or changed foreign key that can refuse the running build's deletes or key updates"
             }
             ("function", None, _) => continue,
             ("function", ..) => "is a function the running build's statements may call, changed",
@@ -320,7 +343,9 @@ async fn the_running_build_check_refuses_what_breaks_a_write() {
         "ALTER TABLE r.t ADD COLUMN plain text, ADD COLUMN counted int NOT NULL DEFAULT 0;
          CREATE INDEX t_a_idx ON r.t (a);
          CREATE TABLE r.new (id int PRIMARY KEY, c int, x text NOT NULL CHECK (x <> ''),
-                             FOREIGN KEY (id, c) REFERENCES r.t (id, c) ON DELETE CASCADE);
+                             FOREIGN KEY (id, c) REFERENCES r.t (id, c) ON DELETE CASCADE ON UPDATE CASCADE);
+         CREATE TABLE r.apart (id int PRIMARY KEY);
+         CREATE TABLE r.apart_child (id int REFERENCES r.apart (id));
          CREATE FUNCTION r.g() RETURNS int LANGUAGE sql AS 'SELECT 1'",
     )
     .execute(&db.pool)
@@ -338,6 +363,8 @@ async fn the_running_build_check_refuses_what_breaks_a_write() {
          CREATE UNIQUE INDEX t_a_key ON r.t (a);
          CREATE UNIQUE INDEX t_b_uidx ON r.t (b);
          CREATE TABLE r.child (b text REFERENCES r.t (b));
+         CREATE TABLE r.moved (id int REFERENCES r.t (id) ON DELETE CASCADE);
+         CREATE TABLE r.leaf (id int REFERENCES r.new (id) ON UPDATE CASCADE);
          ALTER TABLE r.t ADD COLUMN made int GENERATED ALWAYS AS (c + 1) STORED, ALTER COLUMN d DROP DEFAULT;
          CREATE OR REPLACE FUNCTION r.f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
          CREATE TRIGGER late AFTER INSERT ON r.t FOR EACH ROW EXECUTE FUNCTION r.f()",
@@ -354,6 +381,8 @@ async fn the_running_build_check_refuses_what_breaks_a_write() {
         "r.t.made",
         "r.t.t_b_uidx",
         "r.child.child_b_fkey",
+        "r.moved.moved_id_fkey",
+        "r.leaf.leaf_id_fkey",
         "r.filled.x",
         "r.t.t_c_check",
         "r.f",
