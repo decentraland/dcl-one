@@ -1036,6 +1036,54 @@ async fn a_seeded_player_whose_mint_failed_is_assigned_within_seconds() {
     fixture.finish().await;
 }
 
+/// Between renewals a reconnect may have to mint again. The player is due until that assignment is
+/// written, and not due once it is, or once the stored one is found current.
+#[tokio::test]
+async fn a_recovery_between_renewals_leaves_the_player_due_until_it_finishes() {
+    use catalyst::comms::gatekeeper::admission::cluster::fence::AssignmentFence;
+    let fixture = Fixture::new()
+        .await
+        .expect("required disposable PostgreSQL");
+    let harness = RecoveryHarness::new(&fixture, SESSION).await;
+    let source = harness.source.lock().unwrap().clone();
+    harness
+        .fence
+        .observe_selected_hint(WALLET, &RetirementHarness::change(&source));
+    let connect = async |occupant: IslandOccupant| {
+        *harness.gateway.occupant.lock().unwrap() = Some(occupant);
+        harness.connect(SESSION);
+        harness.settle().await;
+        let fences = harness.gateway.fences.lock().unwrap().len();
+        let due = harness.fence.selected_reconciliation_batch(8, 8).await;
+        (fences, due)
+    };
+    let current = || IslandOccupant::Session(SESSION.into());
+    assert_eq!(connect(current()).await, (1, vec![]), "first assignment");
+    assert_eq!(connect(current()).await, (1, vec![]), "still current");
+
+    // Another session holds the room under an expired token: the assignment is minted again.
+    let expire = async || {
+        let lease = harness.claim().await;
+        let mut document = super::assignment(&fixture.pool, "island-current", None).await;
+        document.pulse_admission = serde_json::from_value(
+            row_state(&fixture.pool).await.2.unwrap()["pulseAdmission"].clone(),
+        )
+        .unwrap();
+        document.token_expires_at_unix = Some(1);
+        lease.commit(document).await.unwrap();
+    };
+    expire().await;
+    let failing = &harness.gateway.failing_mints;
+    failing.store(1, std::sync::atomic::Ordering::SeqCst);
+    let due = vec![(WALLET.to_string(), SESSION.to_string())];
+    let stale = || IslandOccupant::Session(STALE_SESSION.into());
+    assert_eq!(connect(stale()).await, (2, due), "the mint failed");
+    assert_eq!(connect(stale()).await, (3, vec![]), "assigned again");
+    harness.subscriber.stop().await;
+    drop(harness);
+    fixture.finish().await;
+}
+
 #[tokio::test]
 async fn started_selected_periodic_retirement_reclaims_capacity_across_native_and_legacy_churn() {
     use catalyst::comms::gatekeeper::admission::cluster::fence::AssignmentFence;

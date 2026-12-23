@@ -950,7 +950,7 @@ impl SelectedRetirementTarget {
 #[derive(Default)]
 struct SelectedBinding {
     renewed_at: Option<tokio::time::Instant>,
-    /// The row was renewed and its assignment is neither committed nor confirmed yet:
+    /// The row was leased and its assignment is neither committed nor confirmed yet:
     /// maintenance stays due, so work that stopped in between is retried.
     unsettled: bool,
     allocator_below: Option<i64>,
@@ -1310,13 +1310,14 @@ impl PgAssignmentFence {
             }
             tx.commit().await.map_err(|_| FenceError::Unavailable)?;
             slot.renewed_at = Some(tokio::time::Instant::now());
-            slot.unsettled = true;
             slot.owned = Some(after.compact());
             slot.attempt = None;
             slot.key = Some(key);
         } else {
             tx.commit().await.map_err(|_| FenceError::Unavailable)?;
         }
+        // Also without a renewal: this lease may have to mint again.
+        slot.unsettled = true;
         let owned = slot.owned.clone().ok_or(FenceError::Conflict)?;
         drop(slot);
         let mut lease = self.lock(&snapshot.wallet, &snapshot.session).await?;
