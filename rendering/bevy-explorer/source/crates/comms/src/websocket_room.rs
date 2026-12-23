@@ -351,7 +351,7 @@ async fn websocket_room_handler_inner(
             };
             let mut buf = Vec::default();
             packet.encode(&mut buf)?;
-            write.send(buf.into()).await?;
+            watch.sending(write.send(buf.into())).await?;
         }
 
         Ok::<(), anyhow::Error>(())

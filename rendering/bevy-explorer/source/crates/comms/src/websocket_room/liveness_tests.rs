@@ -46,14 +46,41 @@ fn admit(stream: TcpStream) -> WebSocket<TcpStream> {
     socket
 }
 
+/// More than the buffers of a socket hold, so that sending it needs a server that reads.
+fn flood() -> Receiver<NetworkMessage> {
+    let (sender, receiver) = tokio::sync::mpsc::channel(1);
+    std::thread::spawn(move || {
+        let scene = rfc4::Packet {
+            message: Some(rfc4::packet::Message::Scene(rfc4::Scene {
+                data: vec![0; 8 << 20],
+                ..Default::default()
+            })),
+            protocol_version: 100,
+        };
+        while sender
+            .blocking_send(NetworkMessage::reliable(&scene))
+            .is_ok()
+        {}
+    });
+    receiver
+}
+
 /// Runs the client: why it ended, if it did within `limit`, and how many peers joined.
 fn connect(address: String, limit: Duration) -> (Option<anyhow::Error>, usize) {
+    connect_sending(positions(), address, limit)
+}
+
+fn connect_sending(
+    messages: Receiver<NetworkMessage>,
+    address: String,
+    limit: Duration,
+) -> (Option<anyhow::Error>, usize) {
     let (sender, mut updates) = tokio::sync::mpsc::unbounded_channel();
     let client = websocket_room_handler(
         Entity::PLACEHOLDER,
         address,
         wallet(),
-        positions(),
+        messages,
         sender,
         ConnectionHealth::default(),
         FAST,
@@ -92,6 +119,36 @@ fn a_server_that_vanishes_is_given_up() {
         std::thread::sleep(PLENTY * 2);
     });
     assert_gave_up(connect(address, PLENTY).0);
+}
+
+#[test]
+fn a_server_that_vanishes_during_a_send_is_given_up() {
+    // at once, or after some frames while the send already waits
+    for frames in [0, 5] {
+        let address = server(move |stream| {
+            let mut socket = admit(stream);
+            answer_pings(&mut socket, 2);
+            for _ in 0..frames {
+                std::thread::sleep(FAST.ping_interval);
+                ping(&mut socket);
+            }
+            std::thread::sleep(PLENTY * 2);
+        });
+        assert_gave_up(connect_sending(flood(), address, PLENTY).0);
+    }
+}
+
+#[test]
+fn a_server_slow_to_read_is_kept() {
+    let address = server(|stream| {
+        let mut socket = admit(stream);
+        loop {
+            answer_pings(&mut socket, 1);
+            std::thread::sleep(FAST.ping_interval * 3);
+        }
+    });
+    let ended = connect_sending(flood(), address, A_WHILE).0;
+    assert!(ended.is_none(), "{ended:?}");
 }
 
 #[test]

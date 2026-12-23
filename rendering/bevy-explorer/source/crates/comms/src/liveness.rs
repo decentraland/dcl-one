@@ -3,6 +3,7 @@
 
 use std::{
     future::Future,
+    pin::pin,
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
@@ -113,6 +114,21 @@ impl Watch {
             .get_or_insert_with(Instant::now);
         *next_ping = Instant::now() + self.liveness.ping_interval;
         Some(Outgoing::Ping)
+    }
+
+    /// Waits for `send`. No ping goes out while it does, so once one is due the server has to be
+    /// heard as if it had.
+    pub async fn sending<T>(&self, send: impl Future<Output = T>) -> T {
+        let mut send = pin!(send);
+        loop {
+            let wait = platform::http::within(self.liveness.ping_interval, send.as_mut());
+            if let Some(sent) = wait.await {
+                return sent;
+            }
+            self.unanswered
+                .lock_ignore_poison()
+                .get_or_insert_with(Instant::now);
+        }
     }
 
     /// The server answers what is sent with each ping. A pong says so by itself.
