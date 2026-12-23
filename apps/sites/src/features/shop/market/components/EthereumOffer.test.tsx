@@ -151,6 +151,24 @@ describe("the wallet an offer is held to", () => {
     await send();
     await waitFor(() => expect(did.confirmWith).toHaveBeenCalledOnce());
     expect(did.confirmWith.mock.calls[0]![1]).toBe(REVIEW);
+    expect(screen.queryByText(/We just updated the network fee/)).toBeNull();
+  });
+
+  it("should say above its button that the fee was updated when that is why nothing was sent, until the next press", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => (onUpdated(), false));
+    await mount();
+    await type();
+    await send();
+    const line = await screen.findByText("We just updated the network fee, so nothing was sent. Check it and try again.");
+    expect(line.closest('[role="status"]')).not.toBeNull();
+    expect(line.compareDocumentPosition(sendButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    did.confirmWith.mockResolvedValue(false);
+    await send();
+    await waitFor(() => expect(did.confirmWith).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(screen.queryByText(/We just updated the network fee/)).toBeNull();
+    expect(api.sign).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -166,7 +184,7 @@ describe("the wallet an offer is held to", () => {
     if (again) signsInAgainOnTheCheck();
     await send();
     await waitFor(() => expect(did.confirmWith).toHaveBeenCalledOnce());
-    expect(did.confirmWith).toHaveBeenCalledWith(pressed, REVIEW);
+    expect(did.confirmWith).toHaveBeenCalledWith(pressed, REVIEW, expect.any(Function));
     if (again) {
       expect(await screen.findByRole("button", { name: /^(Offer|Send offer)/ })).toBeInTheDocument();
       expect(api.sign).not.toHaveBeenCalled();

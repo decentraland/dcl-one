@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, buying: null as unknown }));
@@ -26,20 +26,58 @@ describe("AllowMarketplace", () => {
     expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
   });
 
-  it("should confirm the review of the press, not one read again while it is checked", async () => {
-    s.buying = null;
-    const confirmWith = vi.fn(async (_wallet: unknown, _reviewed?: unknown) => false);
+  describe("and its review is read again while it is checked", () => {
     const review = (max: bigint) => ({ fee: { likely: 1n, max }, steps: ["allow"] });
-    const seen = review(2n);
-    s.view = { funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n } }, review: seen, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, refresh: vi.fn(async () => false), confirmWith };
-    let checked: (needed: boolean) => void = () => {};
-    const page = () => <AllowMarketplace token={token} reviewed={reviewed} title="Sell item" beforeAllow={() => new Promise((resolve) => (checked = resolve))} onAllowed={vi.fn()} onClose={vi.fn()} />;
-    const { rerender } = render(page());
-    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-    s.view = { ...s.view, review: review(4n) };
-    rerender(page());
-    await act(async () => checked(true));
-    expect(confirmWith).toHaveBeenCalledOnce();
-    expect(confirmWith.mock.calls[0]![1]).toBe(seen);
+    const LINE = "We just updated the network fee, so nothing was sent. Check it and try again.";
+    let checked: (needed: boolean) => void;
+    let seen: ReturnType<typeof review>;
+    let confirmWith: ReturnType<typeof vi.fn>;
+    let rerender: (over?: object) => void;
+    beforeEach(() => {
+      s.buying = null;
+      seen = review(2n);
+      // What the store does of a review that isn't its own any more.
+      confirmWith = vi.fn(async (_wallet: unknown, reviewed: unknown, onUpdated: () => void) => (reviewed !== (s.view as { review: unknown }).review && onUpdated(), false));
+      s.view = { funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n } }, review: seen, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, refresh: vi.fn(async () => false), confirmWith };
+      const page = () => <AllowMarketplace token={token} reviewed={reviewed} title="Sell item" beforeAllow={() => new Promise((resolve) => (checked = resolve))} onAllowed={vi.fn()} onClose={vi.fn()} />;
+      const shown = render(page());
+      rerender = (over = {}) => {
+        s.view = { ...s.view, ...over };
+        shown.rerender(page());
+      };
+    });
+    const press = () => fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    async function pressedOnTheOldOne() {
+      press();
+      rerender({ review: review(4n) });
+      await act(async () => checked(true));
+    }
+
+    it("should confirm the review of the press, and say that the fee was updated until the next press", async () => {
+      await pressedOnTheOldOne();
+      expect(confirmWith).toHaveBeenCalledOnce();
+      expect(confirmWith.mock.calls[0]![1]).toBe(seen);
+      expect(screen.getByText(LINE).closest('[role="status"]')).not.toBeNull();
+      press();
+      expect(screen.queryByText(LINE)).toBeNull();
+    });
+
+    it("should leave its place to what stops the action, and not come back after it", async () => {
+      await pressedOnTheOldOne();
+      const next = review(4n);
+      rerender({ review: null, busy: true });
+      rerender({ review: next, busy: false, funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 20n, balance: 10n } } });
+      expect(screen.queryByText(LINE)).toBeNull();
+      rerender({ funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 4n, balance: 10n } } });
+      expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+      expect(screen.queryByText(LINE)).toBeNull();
+    });
+
+    it("should say nothing when the review is the one pressed", async () => {
+      press();
+      await act(async () => checked(true));
+      expect(confirmWith).toHaveBeenCalledOnce();
+      expect(screen.queryByText(LINE)).toBeNull();
+    });
   });
 });
