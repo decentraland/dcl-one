@@ -255,6 +255,44 @@ describe("an email account's transfer on Ethereum", () => {
         await waitFor(() => expect(did.refresh).toHaveBeenCalledOnce());
       });
 
+      it("should keep the failed screen of a resumed transfer when its fingerprint arrives, reviewing nothing over it", async () => {
+        const kept = { kind: "transfer", chainId: TEST_CHAIN, contractAddress: landNetwork(1).estate.toLowerCase(), tokenId: "66", to: OTHER, item: { name: "Thing", kind: "Estate" } } as const;
+        const records = memoryRecords();
+        show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } });
+        open({
+          category: "estate",
+          records,
+          before: (account) => records.write(account, [{ purchase: purchaseKey(kept, TEST_CHAIN), step: "buy", attempt: "a", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: Date.now() }]),
+        });
+        await waitFor(() => expect(lastPurchase()).toMatchObject({ kind: "transfer", fingerprint: FINGERPRINT }));
+        expect(await screen.findByRole("dialog", { name: "The transfer didn't go through" })).toBeInTheDocument();
+        expect(did.refresh).not.toHaveBeenCalled();
+      });
+
+      it("should say once that the Estate couldn't be read, whichever read failed", async () => {
+        const { EstateCheckError } = await vi.importActual<typeof import("./useOfferedEstate")>("./useOfferedEstate");
+        estateHook.retry = () => {};
+        estateHook.fingerprint = async () => {
+          throw new EstateCheckError("We couldn't read this Estate's parcels.", true);
+        };
+        open({ category: "estate" });
+        const review = await toReview();
+        await waitFor(() => expect(within(review).getAllByText("We couldn't read this Estate's parcels.")).toHaveLength(1));
+        await new Promise((r) => setTimeout(r, 20));
+        expect(within(review).getAllByText("We couldn't read this Estate's parcels.")).toHaveLength(1);
+      });
+
+      it("should say so, with Try again, when its parcels couldn't be read before its fingerprint", async () => {
+        let retried = 0;
+        estateHook.ready = false;
+        estateHook.retry = () => void retried++;
+        open({ category: "estate" });
+        const review = await toReview();
+        expect(within(review).getByTestId("shop-transfer-estate")).toHaveTextContent("We couldn't read this Estate's parcels.");
+        fireEvent.click(within(review).getByRole("button", { name: "Try again" }));
+        expect(retried).toBe(1);
+      });
+
       it("should hold it, with why, when the Estate isn't the one its page shows, and read it again on Try again", async () => {
         const { EstateCheckError } = await vi.importActual<typeof import("./useOfferedEstate")>("./useOfferedEstate");
         let reads = 0;

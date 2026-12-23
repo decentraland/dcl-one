@@ -184,6 +184,10 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   const review = view.review;
   const read = review?.transfer;
   const fundsReady = view.funds !== "checking" && shopEthereumChecks(view.funds).eth.state === "ready";
+  // Why the Estate can't go yet, once: its parcels' read and its fingerprint's can both fail.
+  const estateWhy = !isEstate || fingerprint
+    ? null
+    : (estate.empty ?? (estateRead && "why" in estateRead ? estateRead.why : estate.retry ? "We couldn't read this Estate's parcels." : null));
   const other = chainLabel(otherChain(token.chainId));
   const twoSteps = review?.steps.length === 2;
   return (
@@ -213,14 +217,9 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
             )}
           </DialogWarning>
         ) : null}
-        {isEstate && (estate.empty || estateRead !== null) && !fingerprint ? (
+        {estateWhy ? (
           <DialogWarning testId="shop-transfer-estate" alert>
-            {estate.empty ?? (estateRead && "why" in estateRead ? estateRead.why : null)}
-          </DialogWarning>
-        ) : null}
-        {isEstate && estate.retry ? (
-          <DialogWarning testId="shop-transfer-estate" alert>
-            We couldn&apos;t read this Estate&apos;s parcels.
+            {estateWhy}
           </DialogWarning>
         ) : null}
         {fundsReady ? null : (
