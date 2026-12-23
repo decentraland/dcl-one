@@ -8,10 +8,11 @@
 // arriving.
 
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
-import { DETAIL_BASE_LEVEL, PARCEL_METERS, atlasPx, tileRect, tileUrl, type Chunk, type ParcelRect, type ParcelTile } from '@explorer-core/features/map/atlas'
+import { DETAIL_BASE_LEVEL, PARCEL_METERS, atlasPx, baseChunkUrl, tileRect, type Chunk, type ParcelRect, type ParcelTile } from '@explorer-core/features/map/atlas'
 import { layerBox } from '@explorer-core/features/minimap/minimapLayers'
 import { useOptionalSession } from '../session/SessionContext'
 import { satelliteDetailForHost, type DetailView } from '@explorer-core/features/map/satelliteTiles'
+import { useBaseChunkSource } from '../map/useBaseChunkSource'
 import styles from './Minimap.module.css'
 
 /**
@@ -35,6 +36,7 @@ function LayerImage({ rect, src }: { rect: ParcelRect; src: string }): React.JSX
 export function SatelliteTiles({ chunks, detail }: { chunks: Chunk[]; detail: DetailView | null }): React.JSX.Element {
   const reader = useOptionalSession()?.fetchSatelliteTile
   const store = useMemo(() => satelliteDetailForHost(reader), [reader])
+  const baseSource = useBaseChunkSource()
   useEffect(() => () => store.setView(null), [store])
   useEffect(() => {
     store.setView(detail)
@@ -42,8 +44,12 @@ export function SatelliteTiles({ chunks, detail }: { chunks: Chunk[]; detail: De
   const newer = useSyncExternalStore(store.subscribe, store.getSnapshot)
   return (
     <>
-      {chunks.map(({ col, row }) => (
-        <LayerImage key={`${col},${row}`} rect={tileRect({ level: DETAIL_BASE_LEVEL, i: col, j: row })} src={tileUrl(col, row)} />
+      {baseSource.ready && chunks.map(({ col, row }) => (
+        <LayerImage
+          key={`${col},${row}`}
+          rect={tileRect({ level: DETAIL_BASE_LEVEL, i: col, j: row })}
+          src={baseChunkUrl(col, row, baseSource.prefix)}
+        />
       ))}
       {newer.map((t) => (
         <LayerImage key={t.key} rect={t.rect} src={t.url} />

@@ -246,6 +246,11 @@ pub async fn op_get_satellite_view(state: &WorkerContext) -> Result<JsValue, Was
 }
 
 #[wasm_bindgen]
+pub async fn op_get_realm_kind(state: &WorkerContext) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_get_realm_kind(state.rc()).await)
+}
+
+#[wasm_bindgen]
 pub fn op_set_lobby_stage(state: &WorkerContext, stage: JsValue) -> Result<(), WasmError> {
     // map_err rather than serde_parse!'s unwrap: a malformed stage throws in JS, as on Deno.
     let stage = serde_wasm_bindgen::from_value(stage)

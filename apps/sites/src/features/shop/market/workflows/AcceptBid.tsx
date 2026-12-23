@@ -10,6 +10,7 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useHref, useLinkClickHandler, useNavigate, useSearchParams } from "react-router";
 
+import { relayedBid } from "@shop/market/access-rule";
 import { sameAddress } from "@shop/model/address";
 import { shopPath } from "@shop/route-pages";
 import { AccountCell } from "../../components/AccountName";
@@ -18,8 +19,9 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
 import { AcceptOfferDialog } from "../components/AcceptOfferDialog";
 import { CancelOfferDialog } from "../components/CancelOfferDialog";
-import { acceptablePrice, bidPrice, isBidExpired } from "../purchase/bids";
-import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, useShopProvider } from "../components/kit";
+import { useEmailTrading } from "../emailTrading";
+import { acceptablePrice, bidPrice, isBidExpired, isBidTrade, relayedAccept } from "../purchase/bids";
+import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, useRelaysOnly, useShopProvider } from "../components/kit";
 import { useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
 import { distanceToNow, TokenActionRoot } from "../pages/tokenActionUi";
 import { offerKey, tokenKey, useCancelledOffers, useCancelLockedOffers, useOfferAcceptLocked } from "../store/cancelledOffers";
@@ -44,17 +46,23 @@ function dateAndMonth(ms: number): string {
   return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
 }
 
+/** A signed offer on Polygon, whose cancellation the relay sends. */
+const cancelsByRelay = (bid: Bid) => relayedBid(bid) && isBidTrade(bid);
+
 /**
  * A bid's MANA and what can be done with it here: its owner accepts it, its bidder cancels it. A cancellation on its way, or
  * that went out or may have, isn't offered again: the row says so until the page is reloaded or the list drops the bid.
  */
 function BidOffer({ bid, canAccept, isMine, onAccept, onCancel }: { bid: Bid; canAccept: boolean; isMine: boolean; onAccept: () => void; onCancel: () => void }) {
-  const provider = useShopProvider();
+  // An email account cancels its signed offer on Polygon through the relay, and accepts only one the relay can take.
+  const relaysOnly = useRelaysOnly();
+  const provider = useShopProvider({ managed: relaysOnly && cancelsByRelay(bid) });
   const gone = useCancelledOffers().has(offerKey(bid));
   const cancelSent = useCancelLockedOffers().has(offerKey(bid));
   const price = bidPrice(bid);
   const offered = canAccept && !isBidExpired(bid);
   const unreadable = offered && acceptablePrice(bid) === null;
+  const older = offered && !unreadable && relaysOnly && !relayedAccept(bid);
   const reasonId = useId();
   return (
     <>
@@ -69,7 +77,7 @@ function BidOffer({ bid, canAccept, isMine, onAccept, onCancel }: { bid: Bid; ca
             </Button>
           ) : null}
           {offered ? (
-            <Button size="sm" onClick={onAccept} aria-disabled={unreadable || undefined} aria-describedby={unreadable ? reasonId : undefined}>
+            <Button size="sm" onClick={onAccept} aria-disabled={unreadable || older || undefined} aria-describedby={unreadable || older ? reasonId : undefined}>
               Accept
             </Button>
           ) : null}
@@ -79,6 +87,10 @@ function BidOffer({ bid, canAccept, isMine, onAccept, onCancel }: { bid: Bid; ca
         <p id={reasonId} className="shop-bids__reason">
           {price === null ? "We can't read this offer's price, so it can't be accepted." : "This offer is for 0 MANA, so it can't be accepted."}
         </p>
+      ) : older ? (
+        <p id={reasonId} className="shop-bids__reason">
+          This offer was made with an older version of the Marketplace, so it can&apos;t be accepted from this account.
+        </p>
       ) : null}
     </>
   );
@@ -87,6 +99,10 @@ function BidOffer({ bid, canAccept, isMine, onAccept, onCancel }: { bid: Bid; ca
 export function AcceptBidView({ token }: { token: TokenRecord }) {
   const owner = useIsOwner(token);
   const { account } = useShopWallet();
+  // An email account accepts offers only where the web Shop lets it trade this token (`useEmailTrading`).
+  const relaysOnly = useRelaysOnly();
+  const trades = useEmailTrading(token) === "on";
+  const accepts = owner && (!relaysOnly || trades);
   const navigate = useNavigate();
   const [reviewing, setReviewing] = useState<Bid | null>(null);
   const [cancelling, setCancelling] = useState<Bid | null>(null);
@@ -113,15 +129,20 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = bids;
   // The bid a link names can be on any page: the next ones are read until it shows, or there are no more.
   useEffect(() => {
-    if (opened.current || !owner || !linkedId || !bids.data) return;
+    if (opened.current || !accepts || !linkedId || !bids.data) return;
     const bid = rows.find((b) => b.id === linkedId);
     if (!bid && hasNextPage) {
       if (!isFetching && !isFetchNextPageError) void fetchNextPage();
       return;
     }
+    // While an acceptance on this token may go out, the link waits, found or not: it opens once that lock is released, and
+    // never while it lasts.
+    if (accepted) return;
+    // A bid the list doesn't show yet may come with the read on its way.
+    if (!bid && isFetching) return;
     opened.current = true;
-    if (bid && !accepted && !isBidExpired(bid) && acceptablePrice(bid) !== null) setReviewing(bid);
-  }, [owner, accepted, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+    if (bid && !isBidExpired(bid) && acceptablePrice(bid) !== null && (!relaysOnly || relayedAccept(bid))) setReviewing(bid);
+  }, [accepts, relaysOnly, accepted, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
   // A bid picked by hand settles the link too: its bid, found later, never takes the place of this one or opens after it.
   const review = (bid: Bid) => {
     opened.current = true;
@@ -152,7 +173,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
           { id: "published", header: "Published date", cell: (bid: Bid) => dateAndMonth(bid.createdAt) },
           { id: "expires", header: "Expiration date", cell: (bid: Bid) => (isBidExpired(bid) ? "Expired" : distanceToNow(bid.expiresAt, { addSuffix: true })) },
         ]),
-    { id: "offer", header: "Offer", cell: (bid) => <BidOffer bid={bid} canAccept={owner && !accepted} isMine={isMine(bid)} onAccept={() => review(bid)} onCancel={() => setCancelling(bid)} /> },
+    { id: "offer", header: "Offer", cell: (bid) => <BidOffer bid={bid} canAccept={accepts && !accepted} isMine={isMine(bid)} onAccept={() => review(bid)} onCancel={() => setCancelling(bid)} /> },
   ];
 
   return (
@@ -208,7 +229,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
           )}
         </section>
         {reviewing ? <AcceptOfferDialog key={reviewing.id} token={token} bid={reviewing} onClose={() => setReviewing(null)} /> : null}
-        {cancelling ? <CancelOfferDialog key={cancelling.id} asset={token} bid={cancelling} managed={false} onClose={() => setCancelling(null)} /> : null}
+        {cancelling ? <CancelOfferDialog key={cancelling.id} asset={token} bid={cancelling} managed={relaysOnly && cancelsByRelay(cancelling)} onClose={() => setCancelling(null)} /> : null}
       </div>
     </TokenActionRoot>
   );

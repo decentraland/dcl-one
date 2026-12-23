@@ -230,7 +230,7 @@ async function relayOrSend(
       return txHash;
     } catch (e) {
       if (isSignatureDeclined(e) || isMetaTxPending(e)) throw e;
-      if (isGaslessUnavailable(e) && e.reason === "relayer-unreachable") throw e;
+      if (isGaslessUnavailable(e) && (e.reason === "relayer-unreachable" || e.refusal?.error === "rate_limited")) throw e;
       if (!isGaslessUnavailable(e) || !canPayGasItself(ctx.walletKind) || ctx.relayOnly) throw e;
     }
   }
@@ -467,7 +467,7 @@ async function payGapWithManaNow(ctx: RailContext, target: PurchaseTarget, opts:
         opts.onUnobservable?.();
         throw e;
       }
-      if (!canPayGasItself(ctx.walletKind)) throw e;
+      if (e.refusal?.error === "rate_limited" || !canPayGasItself(ctx.walletKind)) throw e;
     }
   }
   let handedOff = false;

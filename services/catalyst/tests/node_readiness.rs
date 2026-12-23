@@ -475,7 +475,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
         "translation-cache-prune",
         "storage-staging-sweep",
     ];
-    // The backend holding all leases, and their generations in job name order.
+    // The backend holding these leases, and their generations in job name order.
     let holder = || async {
         sqlx::query_as::<_, (i32, Vec<i64>)>(
             "SELECT l.pid, array_agg(f.generation ORDER BY f.name) FROM pg_locks l
@@ -506,6 +506,19 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
             .unwrap()
         }
     };
+    // The connector's lease has a session of its own.
+    let connector = || async {
+        sqlx::query_scalar::<_, i32>(
+            "SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=2
+             AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+             AND classid=hashtext($1)::oid AND objid=hashtext($2)::oid",
+        )
+        .bind(db.name())
+        .bind(catalyst_comms::gatekeeper::CONNECTOR_ROLE_JOB)
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap()
+    };
     // The connector can still be waiting on broker readiness when the
     // general leases are held. Start the standby only after both are held.
     let connector_key: i64 = sqlx::query_scalar("SELECT hashtext($1)::oid::bigint")
@@ -517,7 +530,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     let (original, generations) = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if let Some(held) = holder().await
-                && leases(held.0).await.contains(&connector_key)
+                && connector().await.is_some_and(|pid| pid != held.0)
             {
                 break held;
             }
@@ -555,9 +568,8 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     assert_eq!(holder().await, Some((original, generations.clone())));
     // The default primary also owns the connector. A fleet-only standby
     // must take every other lease without becoming a connector candidate.
-    let mut fleet_leases = leases(original).await;
-    assert!(fleet_leases.contains(&connector_key));
-    fleet_leases.retain(|key| *key != connector_key);
+    let fleet_leases = leases(original).await;
+    assert!(!fleet_leases.contains(&connector_key));
     assert!(fleet_leases.len() > jobs.len());
 
     let started = tokio::time::Instant::now();
@@ -660,11 +672,12 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
 }
 
 /// With a leased connector role the primary admits sockets only while it holds the lease:
-/// losing the lease session closes them with 1012, and it admits again once it has the lease
-/// back, under a later fence generation. `/health` stays ready throughout.
+/// losing the role's session closes them with 1012, and it admits again once it has the lease
+/// back, under a later fence generation. Losing the session the other jobs share does not.
+/// `/health` stays ready throughout.
 #[tokio::test]
 async fn a_leased_connector_role_closes_its_sockets_when_the_lease_is_lost() {
-    use futures::StreamExt;
+    use futures::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::{Error, Message, protocol::frame::coding::CloseCode};
 
     let Some((_broker, nats_url)) = nats_broker::isolated() else {
@@ -730,6 +743,58 @@ async fn a_leased_connector_role_closes_its_sockets_when_the_lease_is_lost() {
     };
     let mut socket = admitted().await;
     let (pid, generation) = holder().await.expect("the primary holds the role's lease");
+
+    let housekeeping = || async {
+        sqlx::query_scalar::<_, i32>(
+            "SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=2
+             AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+             AND classid=hashtext($1)::oid AND objid=hashtext('fleet-rate-limit-sweep')::oid",
+        )
+        .bind(db.name())
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap()
+    };
+    let moved_from = |old: Option<i32>| async move {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Some(pid) = housekeeping().await
+                    && Some(pid) != old
+                {
+                    break pid;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the primary holds the housekeeping leases")
+    };
+    let shared = moved_from(None).await;
+    sqlx::query("SELECT pg_terminate_backend($1)")
+        .bind(shared)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    moved_from(Some(shared)).await;
+    socket
+        .send(Message::Ping("still here".into()))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Pong(_))) => break,
+                Some(Ok(Message::Close(frame))) => {
+                    panic!("losing the housekeeping session closed the socket: {frame:?}")
+                }
+                Some(Ok(_)) => {}
+                other => panic!("losing the housekeeping session ended the socket: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("the socket still answers");
+    assert_eq!(holder().await, Some((pid, generation)));
 
     let killed: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
         .bind(pid)

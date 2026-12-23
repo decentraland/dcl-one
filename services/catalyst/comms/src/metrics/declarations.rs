@@ -236,6 +236,36 @@ pub(crate) const ISLAND_CLEANUP_MAINTENANCE_FAILED: CounterFamily<0> = CounterFa
     Some(Unit::Count),
     &[],
 );
+pub(crate) const ISLAND_SUPERSEDED_TAKEOVER_WALLETS: GaugeFamily<0> = GaugeFamily::new(
+    "comms_island_superseded_takeover_wallets",
+    "Database-wide wallets held by an unfinished island takeover of a replaced Pulse, uncertain removals excluded.",
+    Some(Unit::Count),
+    &[],
+);
+pub(crate) const ISLAND_SUPERSEDED_TAKEOVER_OLDEST_AGE_SECONDS: GaugeFamily<0> = GaugeFamily::new(
+    "comms_island_superseded_takeover_oldest_age_seconds",
+    "Seconds since the oldest of those takeovers was recorded, zero when there are none.",
+    Some(Unit::Seconds),
+    &[],
+);
+pub(crate) const ISLAND_UNCERTAIN_CLEANUP_WALLETS: GaugeFamily<0> = GaugeFamily::new(
+    "comms_island_uncertain_cleanup_wallets",
+    "Database-wide wallets held by an island removal whose outcome is unknown.",
+    Some(Unit::Count),
+    &[],
+);
+pub(crate) const ISLAND_UNCERTAIN_CLEANUP_OLDEST_AGE_SECONDS: GaugeFamily<0> = GaugeFamily::new(
+    "comms_island_uncertain_cleanup_oldest_age_seconds",
+    "Seconds since the oldest of those removals was dispatched, zero when there are none.",
+    Some(Unit::Seconds),
+    &[],
+);
+pub(crate) const ISLAND_CLEANUP_SAMPLE_OK: GaugeFamily<0> = GaugeFamily::new(
+    "comms_island_cleanup_sample_ok",
+    "Whether this replica's latest held-wallet sample succeeded; failed samples retain prior values.",
+    None,
+    &[],
+);
 pub(crate) const NATS_CONNECTED: GaugeFamily<0> = GaugeFamily::new(
     "comms_nats_connected",
     "Whether the current NATS connection has completed a broker round trip (1 or 0).",
@@ -385,6 +415,12 @@ pub(crate) const WEBHOOK_PENDING_RECEIPTS: GaugeFamily<0> = GaugeFamily::new(
     Some(Unit::Count),
     &[],
 );
+pub(crate) const WEBHOOK_PARKED_RECEIPTS: GaugeFamily<0> = GaugeFamily::new(
+    "comms_webhook_parked_receipts",
+    "Database-wide unfinished webhook receipts at or above the recovery limit without a live claim.",
+    Some(Unit::Count),
+    &[],
+);
 pub(crate) const WEBHOOK_OLDEST_PENDING_AGE_SECONDS: GaugeFamily<0> = GaugeFamily::new(
     "comms_webhook_oldest_pending_age_seconds",
     "Seconds since the oldest unfinished webhook receipt was created, zero when none are pending.",
@@ -417,6 +453,7 @@ pub const FAMILIES: &[Descriptor] = &[
     WEBHOOK_RESERVED_BYTES.descriptor,
     WEBHOOK_RECEIPTS.descriptor,
     WEBHOOK_PENDING_RECEIPTS.descriptor,
+    WEBHOOK_PARKED_RECEIPTS.descriptor,
     WEBHOOK_OLDEST_PENDING_AGE_SECONDS.descriptor,
     WEBHOOK_BUDGET_SAMPLE_OK.descriptor,
     WEBHOOK_COMPACTED_RECEIPTS.descriptor,
@@ -460,6 +497,11 @@ pub const FAMILIES: &[Descriptor] = &[
     WS_UNATTRIBUTED.descriptor,
     ISLAND_SAFETY_CAPACITY_REFUSED.descriptor,
     ISLAND_CLEANUP_MAINTENANCE_FAILED.descriptor,
+    ISLAND_SUPERSEDED_TAKEOVER_WALLETS.descriptor,
+    ISLAND_SUPERSEDED_TAKEOVER_OLDEST_AGE_SECONDS.descriptor,
+    ISLAND_UNCERTAIN_CLEANUP_WALLETS.descriptor,
+    ISLAND_UNCERTAIN_CLEANUP_OLDEST_AGE_SECONDS.descriptor,
+    ISLAND_CLEANUP_SAMPLE_OK.descriptor,
     NATS_CONNECTED.descriptor,
     LIVEKIT_REMOVAL_FAILURES.descriptor,
     LIVEKIT_REMOVAL_PENDING.descriptor,

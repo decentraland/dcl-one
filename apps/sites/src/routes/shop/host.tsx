@@ -14,7 +14,7 @@ import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import type { AuthIdentity } from "@web-core/auth/identity";
 
 import { useAuth } from "@/data/lib/auth/index";
-import { browserProvider, currentWalletKind, managedShopProvider, managedSignerFor, web3Usable, type EthereumOfferSign, type EthereumSend } from "@/data/lib/auth/shop-wallet";
+import { browserProvider, currentWalletKind, managedShopProvider, managedSignerFor, web3Usable, type EthereumOfferSign, type EthereumSend, type ResaleAuthority } from "@/data/lib/auth/shop-wallet";
 import { installSitesShopClient } from "@/data/lib/auth/shop-client";
 import { readDappsFlags } from "@/data/lib/feature-flags.browser";
 import { openSignIn } from "@/features/components/auth/signin-store";
@@ -29,9 +29,15 @@ const shopEthereumSend: EthereumSend = async (account, tx, intent, step, live) =
 };
 
 // It also signs the account's confirmed offers on Ethereum, which its everyday check never takes.
-const shopEthereumOffer: EthereumOfferSign = async (account, typedData, intent) => {
+const shopEthereumOffer: EthereumOfferSign = async (account, typedData, intent, live) => {
   const { defaultEthereumOffer } = await import("@/features/shop/market/ethereum/defaultSender");
-  return defaultEthereumOffer(account, typedData, intent);
+  return defaultEthereumOffer(account, typedData, intent, live);
+};
+
+// And it signs the steps of an email account's resale its screens reviewed (`dapps-shop-email-trading`); no other host does.
+const shopResale: ResaleAuthority = async (...args) => {
+  const { webShopResale } = await import("@/features/shop/seller/lib/resaleAuthority");
+  return webShopResale(...args);
 };
 
 /** The wallet host for the Shop from sites' auth; the return destination is the page the buyer is on. */
@@ -56,7 +62,7 @@ export function useSitesShopHost(): ShopWalletHost {
         walletKind === "web3"
           ? browserProvider
           : identity && managedSignerFor(identity.signer)
-            ? () => managedShopProvider(identity.signer, undefined, undefined, shopEthereumSend, shopEthereumOffer)
+            ? () => managedShopProvider(identity.signer, undefined, undefined, shopEthereumSend, shopEthereumOffer, shopResale)
             : null,
       onSignIn: signIn,
       onConnectWallet: signIn,

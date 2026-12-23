@@ -2334,6 +2334,27 @@ async fn standing_category_pages_match_the_ledger_across_networks_and_stop_the_c
             assert_eq!(indexed.1["data"][0]["network"], "MATIC");
         }
     }
+    // Two orders on Ethereum fit the type probe. Both networks together
+    // overflow it. A contract filter forces the independent ledger path.
+    for (filters, total) in [
+        ("network=ETHEREUM&type=mint", 0),
+        ("network=ETHEREUM&type=order", 2),
+        ("type=order", 5000),
+    ] {
+        for sort in ["", "&sortBy=most_expensive"] {
+            let path = format!(
+                "/v1/sales?category=emote&{filters}{sort}&minPrice=10&maxPrice=10&first=2&skip=1"
+            );
+            let indexed = get_json(&app, &path).await;
+            assert_eq!(indexed.0, StatusCode::OK, "{path}: {}", indexed.1);
+            assert_eq!(indexed.1["total"], total, "{path}");
+            assert_eq!(
+                indexed,
+                get_json(&app, &format!("{path}&contractAddress={DAVE}")).await,
+                "{path}"
+            );
+        }
+    }
     let path = "/v1/sales?category=emote&first=1";
     let before = get_json(&app, path).await;
     sqlx::query("UPDATE shop.items SET item_type='wearable_v2' WHERE network='matic'")

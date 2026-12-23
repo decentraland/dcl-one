@@ -508,6 +508,7 @@ crate::shared::send_sync_once! {
         /// The guarded client: the LAND operators and the lease authorizations
         /// (user-influenced URLs).
         pub http: Outbound,
+        island_removal_http: livekit::RemovalHttp,
         pub settings: Settings,
         pub livekit: LiveKit,
         pub moderation: Moderation,
@@ -615,6 +616,8 @@ impl CommsState {
             island_safety: admission::cluster::safety::SafetyStore::new(pool.clone()),
             pool,
             http,
+            island_removal_http: livekit::RemovalHttp::new()
+                .expect("the removal client is built from fixed settings"),
             settings,
             marketplace,
             name_owners: None,
@@ -934,7 +937,7 @@ impl CommsState {
     /// Every serving replica recovers presence and replays webhooks. Replicas
     /// with LiveKit also repair room metadata. With job leases enabled, only
     /// the lease holder compacts webhook receipts. Otherwise each replica does.
-    /// World room events feed each replica's online view.
+    /// Room events invalidate cached LiveKit occupancy on each replica.
     pub fn spawn_presence_recovery(self: &Arc<Self>, jobs: &Jobs) {
         use crate::protocol::bus::room_events::{RoomEvent, SUBJECT};
         let presence = self.presence.clone();
@@ -1048,6 +1051,16 @@ impl CommsState {
         )
     }
 
+    /// RoomService for island removals, whose outcome decides admission.
+    pub(crate) fn island_removals(&self) -> livekit::RoomServiceClient<'_> {
+        livekit::RoomServiceClient::for_removals(
+            &self.island_removal_http,
+            &self.livekit.api_url,
+            &self.livekit.api_key,
+            &self.livekit.api_secret,
+        )
+    }
+
     pub fn ingress(&self) -> livekit::IngressClient<'_> {
         livekit::IngressClient::new(
             self.http.raw(),
@@ -1129,18 +1142,20 @@ impl CommsState {
     }
 
     /// [`Self::start_island_feed`] under the lease `role`: the subscriber runs, and `term`
-    /// admits sockets, only while this process holds it.
+    /// admits sockets, only while this process holds it. Cancel the returned job token
+    /// to stop contending and drain the current term before releasing the lease.
     pub fn start_island_feed_leased(
         self: &Arc<Self>,
         jobs: &Jobs,
         sockets: Arc<dyn admission::cluster::sockets::IslandSockets>,
         role: &'static str,
+        rollout_cohort: Option<String>,
         term: Arc<dyn admission::cluster::ConnectorTerm>,
-    ) {
+    ) -> tokio_util::sync::CancellationToken {
         let gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway> = Arc::new(
             admission::cluster::gateway::StateGateway::leased(self.clone()),
         );
-        self.start_island_feed_leased_through(jobs, sockets, gateway, role, term);
+        self.start_island_feed_leased_through(jobs, sockets, gateway, role, rollout_cohort, term)
     }
 
     pub(crate) fn start_island_feed_leased_through(
@@ -1149,8 +1164,9 @@ impl CommsState {
         sockets: Arc<dyn admission::cluster::sockets::IslandSockets>,
         gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway>,
         role: &'static str,
+        rollout_cohort: Option<String>,
         term: Arc<dyn admission::cluster::ConnectorTerm>,
-    ) {
+    ) -> tokio_util::sync::CancellationToken {
         let runtime = admission::cluster::ClusterRuntime::with_gateway(
             self.bus.clone(),
             gateway,
@@ -1159,8 +1175,9 @@ impl CommsState {
         );
         runtime.subscriber.attach_sockets(sockets);
         self.connector_term.get_or_init(Default::default);
-        runtime.start_leased(jobs, role, term);
+        let cancel = runtime.start_leased(jobs, role, rollout_cohort, term);
         *self.island_feed.lock() = Arc::downgrade(&runtime.subscriber);
+        cancel
     }
 
     /// [`Self::start_island_feed`] minting through `gateway` in place of this state's ban store
