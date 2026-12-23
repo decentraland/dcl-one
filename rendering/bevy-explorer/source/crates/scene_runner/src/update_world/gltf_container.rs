@@ -50,7 +50,7 @@ use crate::{
             ShadowCasterOverride,
         },
         mesh_collider::{ColliderType, CtCollider},
-        mesh_renderer::set_mesh,
+        mesh_renderer::{set_mesh, MeshDefinition},
         trigger_area::CtTrigger,
     },
     ContainerEntity, ContainingScene, OutOfWorld, SceneEntity, SceneSets,
@@ -2372,9 +2372,44 @@ pub struct SceneNodeLink {
     gltf_entity: Entity,
     gltf_parent: Entity,
     scene_parent: (Entity, SceneEntityId),
+    /// The `MeshRenderer` the link gave the scene for the node's mesh, if it has one.
+    mesh_definition: Option<MeshDefinition>,
 }
 #[derive(Component)]
 pub struct RendererNodeLink(Entity);
+
+/// The meshes that scene entities linked to glTF nodes (`GltfNode`) take from their nodes.
+#[derive(SystemParam)]
+pub(crate) struct LinkedMeshes<'w, 's> {
+    links: Query<'w, 's, &'static SceneNodeLink>,
+    nodes: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            Option<&'static SkinnedMesh>,
+            Option<&'static MeshMorphWeights>,
+        ),
+        With<RendererNodeLink>,
+    >,
+}
+
+impl LinkedMeshes<'_, '_> {
+    /// The mesh of `entity`'s node, with its skin and current morph weights, when `definition` is
+    /// the `MeshRenderer` that the entity's link gave the scene.
+    pub(crate) fn get(
+        &self,
+        entity: Entity,
+        definition: &MeshDefinition,
+    ) -> Option<(Mesh3d, Option<SkinnedMesh>, Option<MeshMorphWeights>)> {
+        let link = self.links.get(entity).ok()?;
+        if link.mesh_definition.as_ref() != Some(definition) {
+            return None;
+        }
+        let (mesh, skin, morph_weights) = self.nodes.get(link.gltf_entity).ok()?;
+        Some((mesh.clone(), skin.cloned(), morph_weights.cloned()))
+    }
+}
 
 #[derive(Debug)]
 pub enum GltfLinkState<'a> {
@@ -2600,6 +2635,7 @@ fn expose_gltfs(
                     maybe_spot,
                 ) = node_data.get(gltf_entity).unwrap_or_default();
 
+                let mut mesh_definition = None;
                 if let Some(mesh) = maybe_mesh {
                     debug!("link mesh");
                     set_mesh(
@@ -2609,19 +2645,21 @@ fn expose_gltfs(
                         maybe_morph_weights.cloned(),
                     );
                     // write to scene
+                    let mesh_renderer = PbMeshRenderer {
+                        mesh: Some(pb_mesh_renderer::Mesh::Gltf(pb_mesh_renderer::GltfMesh {
+                            gltf_src: src.to_owned(),
+                            name: maybe_name
+                                .map(|n| n.to_string())
+                                .unwrap_or_else(|| "???".to_owned()),
+                        })),
+                    };
                     scene.update_crdt(
                         SceneComponentId::MESH_RENDERER,
                         CrdtType::LWW_ANY,
                         scene_ent.id,
-                        &PbMeshRenderer {
-                            mesh: Some(pb_mesh_renderer::Mesh::Gltf(pb_mesh_renderer::GltfMesh {
-                                gltf_src: src.to_owned(),
-                                name: maybe_name
-                                    .map(|n| n.to_string())
-                                    .unwrap_or_else(|| "???".to_owned()),
-                            })),
-                        },
+                        &mesh_renderer,
                     );
+                    mesh_definition = Some(mesh_renderer.into());
                 }
                 if let Some(collider) = maybe_collider {
                     debug!("link collider");
@@ -2791,6 +2829,7 @@ fn expose_gltfs(
                     gltf_entity,
                     gltf_parent,
                     scene_parent,
+                    mesh_definition,
                 });
             }
         }

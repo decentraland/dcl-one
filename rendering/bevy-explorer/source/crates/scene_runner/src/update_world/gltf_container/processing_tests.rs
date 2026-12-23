@@ -1786,6 +1786,58 @@ fn a_linked_entity_with_its_own_mesh_does_not_get_the_nodes_morph_weights() {
     assert_eq!(drawn_weights(&app, linked), None);
 }
 
+/// The scene changes a linked entity's `MeshRenderer` and then writes back the one the link gave
+/// it.
+#[test]
+fn a_linked_entity_given_its_nodes_mesh_back_draws_it_again() {
+    use crate::update_world::mesh_renderer::{
+        tests::{a_box, init_renderer_resources},
+        update_mesh,
+    };
+
+    let mut app = written_app();
+    init_renderer_resources(&mut app);
+    app.add_systems(Update, update_mesh.after(update_gltf_linked_visibility));
+    let (leaf, linked) = linked_morph_node(&mut app);
+    let node_mesh = app.world().get::<Mesh3d>(leaf).cloned();
+    assert!(node_mesh.is_some());
+
+    app.world_mut().entity_mut(linked).insert(a_box());
+    app.update();
+    let drawn = app.world().get::<Mesh3d>(linked);
+    assert!(drawn.is_some() && drawn != node_mesh.as_ref());
+    assert!(app.world().get::<SkinnedMesh>(linked).is_none());
+    assert_eq!(drawn_weights(&app, linked), None);
+
+    // the node's animation goes on meanwhile
+    app.world_mut().entity_mut(leaf).insert(morph_weights(0.75));
+    app.update();
+    assert_eq!(drawn_weights(&app, linked), None);
+
+    let src = app
+        .world_mut()
+        .query::<&GltfDefinition>()
+        .single(app.world())
+        .unwrap()
+        .0
+        .src
+        .clone();
+    app.world_mut()
+        .entity_mut(linked)
+        .insert(MeshDefinition::Gltf {
+            src,
+            name: "leaf".to_owned(),
+        });
+    app.update();
+    assert_eq!(app.world().get::<Mesh3d>(linked), node_mesh.as_ref());
+    assert!(app.world().get::<SkinnedMesh>(linked).is_some());
+    assert_eq!(drawn_weights(&app, linked), Some(vec![0.75]));
+
+    app.world_mut().entity_mut(leaf).insert(morph_weights(1.0));
+    app.update();
+    assert_eq!(drawn_weights(&app, linked), Some(vec![1.0]));
+}
+
 /// The container's masks are written where the model cannot follow them: it is loaded again,
 /// and the model still shown keeps the collider it has.
 fn assert_loaded_again(
@@ -2162,6 +2214,7 @@ impl LinkedGem {
                     gltf_entity: node,
                     gltf_parent: container,
                     scene_parent: (container, SceneEntityId::ROOT),
+                    mesh_definition: None,
                 },
             ))
             .id();

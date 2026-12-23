@@ -440,6 +440,66 @@ fn a_gltf_that_fails_to_load_warns_once() {
     assert_eq!(warnings.0.load(Ordering::Relaxed), 1);
 }
 
+/// `/debug_colliders` on glTF meshes loaded for collision only: a mesh with morph targets, and one
+/// with joints too.
+#[test]
+fn the_debug_view_draws_morph_and_skinned_meshes_as_static_copies() {
+    let mut scene = scene_loading_with(
+        true,
+        BoxGltfLoader {
+            morph_targets: true,
+            ..Default::default()
+        },
+    );
+    scene
+        .app
+        .init_asset::<Image>()
+        .init_asset::<StandardMaterial>()
+        .insert_resource(DebugColliders(u32::MAX))
+        .add_systems(PostUpdate, render_debug_colliders::<CtCollider>);
+    let named = scene.spawn_collider(gltf_mesh(MESH));
+    scene.update_until("the collider was never shown", |scene| {
+        scene.app.world().get::<Children>(named).is_some()
+    });
+
+    let world = scene.app.world_mut();
+    let gltf_meshes = world.resource::<Assets<GltfMesh>>();
+    let morphed = gltf_meshes.iter().next().unwrap().1.primitives[0]
+        .mesh
+        .clone();
+    let mut meshes = world.resource_mut::<Assets<Mesh>>();
+    let mut skinned = meshes.get(&morphed).unwrap().clone();
+    assert!(skinned.has_morph_targets());
+    let vertices = skinned.count_vertices();
+    skinned.insert_attribute(
+        Mesh::ATTRIBUTE_JOINT_INDEX,
+        bevy::render::mesh::VertexAttributeValues::Uint16x4(vec![[0; 4]; vertices]),
+    );
+    skinned.insert_attribute(
+        Mesh::ATTRIBUTE_JOINT_WEIGHT,
+        vec![[1.0, 0.0, 0.0, 0.0]; vertices],
+    );
+    let skinned = meshes.add(skinned);
+    let shape = |mesh| MeshColliderShape::Shape(MeshShape::Strong(SharedShape::ball(0.5)), mesh);
+    let of_node = scene.spawn_collider(shape(morphed));
+    let of_skinned_node = scene.spawn_collider(shape(skinned));
+    scene.update_for(3);
+
+    let world = scene.app.world();
+    let shown = [named, of_node, of_skinned_node].map(|collider| {
+        let view = world.get::<Children>(collider).expect("a debug view")[0];
+        let handle = &world.get::<Mesh3d>(view).unwrap().0;
+        let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
+        assert!(!mesh.has_morph_targets());
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_none());
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).is_none());
+        assert_eq!(mesh.count_vertices(), vertices);
+        assert!(mesh.asset_usage.contains(RenderAssetUsages::RENDER_WORLD));
+        handle.id()
+    });
+    assert_eq!(shown[0], shown[1], "colliders of one mesh share its copy");
+}
+
 #[test]
 fn a_mesh_shape_that_cannot_be_rebuilt_is_tried_once_and_warns_once() {
     let mut scene = scene(false);

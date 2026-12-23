@@ -11,7 +11,7 @@ use bevy::{
     pbr::{wireframe::Wireframe, NotShadowCaster, NotShadowReceiver},
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::{mesh::morph::MeshMorphWeights, render_asset::RenderAssetUsages},
+    render::render_asset::RenderAssetUsages,
 };
 use bevy_console::ConsoleCommand;
 use rapier3d_f64::{
@@ -2778,7 +2778,7 @@ fn render_debug_colliders<T: ColliderType>(
     mut debug_materials: Local<Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)>>,
     mut gltf_resolver: GltfMeshResolver,
     scenes: Query<&RendererSceneContext>,
-    mut skinned_copies: Local<HashMap<AssetId<Mesh>, Handle<Mesh>>>,
+    mut debug_copies: Local<HashMap<AssetId<Mesh>, Handle<Mesh>>>,
 ) {
     gltf_resolver.begin_frame();
 
@@ -2789,7 +2789,7 @@ fn render_debug_colliders<T: ColliderType>(
             };
         }
         if debug.0 == 0 {
-            skinned_copies.clear();
+            debug_copies.clear();
         }
         return;
     }
@@ -2867,22 +2867,8 @@ fn render_debug_colliders<T: ColliderType>(
                 })),
                 MeshColliderShape::Plane => meshes.add(Rectangle::default().mesh()),
                 MeshColliderShape::Sphere => meshes.add(Sphere::default().mesh().uv(36, 18)),
-                // bevy crashes drawing a mesh with joints and weights but no skin, so a skinned
-                // mesh's collider draws a copy without them, shared by its instances
                 MeshColliderShape::Shape(_, h_mesh) => {
-                    if let Some(copy) = skinned_copies.get(&h_mesh.id()) {
-                        copy.clone()
-                    } else if let Some(copy) = meshes
-                        .get(h_mesh)
-                        .filter(|mesh| mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some())
-                        .map(skinned_debug_copy)
-                    {
-                        let copy = meshes.add(copy);
-                        skinned_copies.insert(h_mesh.id(), copy.clone());
-                        copy
-                    } else {
-                        h_mesh.clone()
-                    }
+                    drawable_debug_mesh(h_mesh, &mut debug_copies, &mut meshes)
                 }
                 MeshColliderShape::GltfShape { gltf_src, name } => {
                     let Ok(scene) = scenes.get(container.root) else {
@@ -2892,15 +2878,9 @@ fn render_debug_colliders<T: ColliderType>(
                     else {
                         continue;
                     };
-                    h_mesh
+                    drawable_debug_mesh(&h_mesh, &mut debug_copies, &mut meshes)
                 }
             };
-            // a mesh with morph targets draws only with the entity's weights; empty weights are
-            // the rest pose
-            let morph_weights = meshes
-                .get(&h_mesh)
-                .is_some_and(Mesh::has_morph_targets)
-                .then(MeshMorphWeights::default);
 
             let debug_ent = if let MeshColliderShape::Shape(..) = &collider.shape {
                 commands
@@ -2923,9 +2903,6 @@ fn render_debug_colliders<T: ColliderType>(
                     ))
                     .id()
             };
-            if let Some(weights) = morph_weights {
-                commands.entity(debug_ent).insert(weights);
-            }
             commands.entity(collider_ent).add_child(debug_ent);
 
             debug_entities.insert(collider_ent, debug_ent);
@@ -2933,8 +2910,33 @@ fn render_debug_colliders<T: ColliderType>(
     }
 }
 
-/// A copy of a skinned mesh without its joints and weights, for the collider debug view.
-fn skinned_debug_copy(mesh_data: &Mesh) -> Mesh {
+/// The mesh the collider debug view draws for a glTF mesh. One with joints or morph targets
+/// cannot be drawn without a skin or morph weights: its colliders draw a copy without them, which
+/// they share through `copies`.
+fn drawable_debug_mesh(
+    h_mesh: &Handle<Mesh>,
+    copies: &mut HashMap<AssetId<Mesh>, Handle<Mesh>>,
+    meshes: &mut Assets<Mesh>,
+) -> Handle<Mesh> {
+    if let Some(copy) = copies.get(&h_mesh.id()) {
+        return copy.clone();
+    }
+    let Some(copy) = meshes
+        .get(h_mesh)
+        .filter(|mesh| {
+            mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some() || mesh.has_morph_targets()
+        })
+        .map(static_copy)
+    else {
+        return h_mesh.clone();
+    };
+    let copy = meshes.add(copy);
+    copies.insert(h_mesh.id(), copy.clone());
+    copy
+}
+
+/// A copy of a mesh without its joints, weights and morph targets.
+fn static_copy(mesh_data: &Mesh) -> Mesh {
     let mut new_mesh = Mesh::new(
         mesh_data.primitive_topology(),
         RenderAssetUsages::RENDER_WORLD,
