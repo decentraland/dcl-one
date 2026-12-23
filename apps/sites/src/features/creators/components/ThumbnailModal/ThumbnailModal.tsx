@@ -50,7 +50,7 @@ export function getThumbnailErrorMessage(err: unknown): { key: string; params?: 
 
 /**
  * The cap applies to the thumbnail as a save stores it, quantized (compressPngBlob): a raw capture weighs what the
- * detail in the frame costs, so checking it refused the same item once zoomed in.
+ * detail in the frame costs, so its size depends on the zoom.
  */
 async function thumbnailPatchFromPng(contents: Record<string, Blob>, png: Blob): Promise<ThumbnailPatch> {
   const thumbnailBlob = await compressPngBlob(png)
