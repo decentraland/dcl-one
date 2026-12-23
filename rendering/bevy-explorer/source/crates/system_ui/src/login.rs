@@ -602,6 +602,15 @@ fn hold_new_profile(deployed: bool, held: bool, entering_link: bool) -> bool {
     !deployed && held && !entering_link
 }
 
+fn welcome_state(config: &AppConfig, preview: &PreviewMode, new_profile: bool) -> WelcomeState {
+    WelcomeState {
+        // The launch decides whether to hold for terms. is_preview can be
+        // false while a real preview is still connecting to its server.
+        terms: !config.terms_accepted() && preview.server.is_none(),
+        new_profile,
+    }
+}
+
 fn process_login_bridge(
     mut e: EventReader<SystemApi>,
     ipfas: IpfsAssetServer,
@@ -648,10 +657,11 @@ fn process_login_bridge(
                 rpc_result_sender
                     .send(get_previous_login(&config).map(|pl| format!("{:#x}", pl.root_address)));
             }
-            SystemApi::GetWelcome(sender) => sender.send(WelcomeState {
-                terms: !config.terms_accepted() && !preview.is_preview,
-                new_profile: current_profile.deploy_held,
-            }),
+            SystemApi::GetWelcome(sender) => sender.send(welcome_state(
+                &config,
+                &preview,
+                current_profile.deploy_held,
+            )),
             // the welcome page awaits this before its save, which releases a held new profile
             SystemApi::AcceptTerms(sender) => {
                 if !config.terms_accepted() {
@@ -1009,6 +1019,24 @@ fn process_login_bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_welcome_answer_does_not_change_while_a_preview_connects() {
+        let config = AppConfig {
+            accepted_terms: None,
+            ..default()
+        };
+        let mut preview = PreviewMode {
+            server: Some("http://127.0.0.1:8000".to_owned()),
+            ..default()
+        };
+        assert!(!welcome_state(&config, &preview, false).terms);
+        preview.is_preview = true;
+        assert!(!welcome_state(&config, &preview, false).terms);
+        // A hosted World turns preview off before launch and still asks.
+        let welcome = welcome_state(&config, &PreviewMode::default(), true);
+        assert!(welcome.terms && welcome.new_profile);
+    }
 
     #[test]
     fn a_new_account_on_a_direct_link_with_terms_accepted_deploys_at_login() {

@@ -3,7 +3,7 @@
 mod batch_sizes;
 pub mod bevy_variants;
 mod boot_world;
-pub use boot_world::{BootWorldPlugin, BootWorldRealm, HeldWorldLink};
+pub use boot_world::{BootWorldPlugin, BootWorldRealm, BootWorldRefusal, HeldWorldLink};
 pub mod cache_heal;
 pub mod content_hash;
 mod debug_panel;
@@ -796,6 +796,16 @@ pub enum RealmInitialLocation {
 impl RealmInitialLocation {
     /// The realm's own spawn, on its default spawn points.
     pub const BASE: Self = Self::Base { spawn_point: None };
+
+    pub fn new(parcel: Option<IVec2>, spawn_point: Option<String>) -> Self {
+        match parcel {
+            Some(parcel) => Self::Parcel {
+                parcel,
+                spawn_point,
+            },
+            None => Self::Base { spawn_point },
+        }
+    }
 }
 
 /// Switch to a new realm
@@ -1117,9 +1127,14 @@ pub fn change_realm(
                         if banned {
                             return Err(RealmChangeError::Refused(REALM_CHANGE_BANNED.to_owned()));
                         }
+                        if world_access::invalid_world_address(&new_realm) {
+                            return Err(RealmChangeError::Refused(
+                                "invalid World address".to_owned(),
+                            ));
+                        }
                         if world.is_none()
                             && !server_mode()
-                            && world_access::admission_world(&new_realm).is_some()
+                            && world_access::requires_admission(&new_realm)
                         {
                             let reason = if world_access::world_name(&new_realm).is_some() {
                                 "sign in to enter this World"
@@ -1175,13 +1190,21 @@ pub fn change_realm(
 
 pub fn map_realm_name(request: &str) -> String {
     use common::{base_domain, base_domain::Service};
-    if world_access::world_name(request).is_some() {
-        return request.to_owned();
-    }
     // Even an HTTP URL ending in .dcl.eth is treated as a name by the trust gate.
     // Resolve a known alias first, and keep all such names on our own service.
-    let world = world_access::local_alias(request)
-        .or_else(|| common::trusted_realm::is_world_name(request).then(|| request.to_owned()));
+    let world = world_access::world_name(request)
+        .or_else(|| world_access::local_alias(request))
+        .or_else(|| {
+            common::trusted_realm::is_world_name(request).then(|| {
+                // A name is trusted only on this deployment. An invalid one must
+                // still be refused here, without interpreting it as another URL.
+                if world_access::valid_name(request) {
+                    request.to_ascii_lowercase()
+                } else {
+                    String::new()
+                }
+            })
+        });
     if let Some(world) = world {
         base_domain::url(Service::WorldsServer, &format!("/world/{world}"))
     } else {
@@ -1553,17 +1576,21 @@ impl IpfsIo {
         let mut retries = 0;
         let mut about;
         let mut final_url;
+        anyhow::ensure!(
+            !world_access::invalid_world_address(&new_realm),
+            "invalid World address"
+        );
+        let about_url = format!("{new_realm}/about");
         loop {
-            let about_raw =
-                platform::TracedJsonResponse::send(self.client.get(format!("{new_realm}/about")))
-                    .await
-                    .map_err(|e| anyhow!(e))?;
+            let about_raw = platform::TracedJsonResponse::send(self.client.get(&about_url))
+                .await
+                .map_err(|e| anyhow!(e))?;
             if about_raw.status() != StatusCode::OK {
                 return Err(anyhow!("status: {}", about_raw.discard()));
             }
             final_url = about_raw.url().to_string();
             if !server_mode()
-                && final_url != format!("{new_realm}/about")
+                && final_url != about_url
                 && world_access::redirects_into_world(&new_realm, &final_url)
             {
                 return Err(anyhow!("enter this World directly to check access"));
@@ -3217,6 +3244,10 @@ mod tests {
 
         let (mut app, _) = realm_change_test_app();
         app.insert_resource(WorldHold);
+        assert_eq!(
+            change_realm_and_wait(&mut app, "invalid name.dcl.eth"),
+            Err("invalid World address".to_owned())
+        );
         assert_eq!(
             change_realm_and_wait(&mut app, "club.dcl.eth"),
             Err("sign in to enter this World".to_owned())

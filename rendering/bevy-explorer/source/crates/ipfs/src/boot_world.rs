@@ -1,7 +1,6 @@
 //! A World link waits on main for the login that will enter it.
 
 use bevy::{ecs::event::EventCursor, prelude::*};
-use bevy_console::PrintConsoleLine;
 use common::{
     platform_ban::{PlatformBanStatus, REALM_CHANGE_BANNED},
     rpc::{RpcResultReceiver, RpcResultSender},
@@ -22,6 +21,11 @@ pub struct BootWorldRealm {
 /// The lobby starts on main without this marker and keeps its hold on refusal.
 #[derive(Resource)]
 pub struct HeldWorldLink;
+
+/// A direct link has no HUD travel request to answer. Keep its final refusal
+/// until the system scene has subscribed to chat, even on a cold launch.
+#[derive(Resource)]
+pub struct BootWorldRefusal(pub String);
 
 pub struct BootWorldPlugin {
     pub realm: String,
@@ -61,7 +65,6 @@ fn enter_boot_world(
     wallet: Option<Res<Wallet>>,
     ban: Option<Res<PlatformBanStatus>>,
     current: Res<CurrentRealm>,
-    mut print: EventWriter<PrintConsoleLine>,
 ) {
     // A request from the player takes precedence even if it arrives with our reply.
     if seen.read(&changes).next().is_some() {
@@ -82,7 +85,7 @@ fn enter_boot_world(
             }
             Err(reason) => {
                 commands.remove_resource::<BootWorldRealm>();
-                print.write(PrintConsoleLine::new(format!(
+                commands.insert_resource(BootWorldRefusal(format!(
                     "Failed to set realm `{}`: {reason}",
                     boot.realm
                 )));
@@ -101,13 +104,7 @@ fn enter_boot_world(
     {
         return;
     }
-    *target = match boot.parcel {
-        Some(parcel) => RealmInitialLocation::Parcel {
-            parcel,
-            spawn_point: None,
-        },
-        None => RealmInitialLocation::BASE,
-    };
+    *target = RealmInitialLocation::new(boot.parcel, None);
     let (response, reply) = RpcResultSender::channel();
     boot.reply = Some(reply);
     changes.send(ChangeRealmEvent {
@@ -129,7 +126,6 @@ mod tests {
     fn app() -> App {
         let mut app = App::new();
         app.add_event::<ChangeRealmEvent>()
-            .add_event::<PrintConsoleLine>()
             .init_resource::<CurrentRealm>()
             .insert_resource(RealmInitialLocation::None);
         app.add_plugins(BootWorldPlugin {
@@ -177,9 +173,9 @@ mod tests {
 
     fn messages(app: &mut App) -> Vec<String> {
         app.world_mut()
-            .resource_mut::<Events<PrintConsoleLine>>()
-            .drain()
-            .map(|line| line.line)
+            .remove_resource::<BootWorldRefusal>()
+            .into_iter()
+            .map(|refusal| refusal.0)
             .collect()
     }
 
@@ -226,6 +222,10 @@ mod tests {
         assert!(tick(&mut app).is_empty());
         assert!(app.world().contains_resource::<WorldHold>());
         assert!(app.world().contains_resource::<HeldWorldLink>());
+        // A cold bridge may take more than the lifetime of a console event.
+        for _ in 0..4 {
+            assert!(tick(&mut app).is_empty());
+        }
         assert_eq!(
             messages(&mut app),
             ["Failed to set realm `boot.dcl.eth`: password cancelled"]

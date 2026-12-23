@@ -166,7 +166,7 @@ pub struct DecentralandAppConfig {
     pub app_config: AppConfig,
     pub arguments: DecentralandArguments,
     /// A player destination which must enter through a checked change after main boots.
-    boot_world: Option<String>,
+    boot_world: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub crash_file: Option<PathBuf>,
     #[cfg(target_arch = "wasm32")]
@@ -180,19 +180,26 @@ pub struct DecentralandAppConfig {
 impl DecentralandAppConfig {
     pub fn new(
         mut app_config: AppConfig,
-        mut arguments: DecentralandArguments,
+        arguments: DecentralandArguments,
         #[cfg(not(target_arch = "wasm32"))] crash_file: Option<PathBuf>,
         #[cfg(target_arch = "wasm32")] wasm_loader_handle: Option<WasmLoaderHandle>,
         #[cfg(target_arch = "wasm32")] compute_threads: usize,
     ) -> Self {
         update_app_config_from_arguments(&mut app_config, &arguments);
         app_config.migrate_inputs();
-        let realm = arguments
-            .launch
-            .realm
-            .clone()
-            .unwrap_or_else(|| app_config.home_realm());
-        let hosted = ipfs::world_access::admission_world(&map_realm_name(&realm)).is_some();
+        let mut config = Self {
+            app_config,
+            arguments,
+            boot_world: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            crash_file,
+            #[cfg(target_arch = "wasm32")]
+            wasm_loader_handle,
+            #[cfg(target_arch = "wasm32")]
+            compute_threads,
+        };
+        let hosted = ipfs::world_access::requires_admission(&map_realm_name(&config.boot_server()));
+        let arguments = &mut config.arguments;
         if arguments.launch.preview && hosted {
             warn!("preview is off for hosted Worlds because they require an admission check");
             arguments.launch.preview = false;
@@ -204,17 +211,8 @@ impl DecentralandAppConfig {
                 && !arguments.test_mode()
                 && !arguments.client.autopilot);
 
-        Self {
-            app_config,
-            arguments,
-            boot_world: (hosted && player).then_some(realm),
-            #[cfg(not(target_arch = "wasm32"))]
-            crash_file,
-            #[cfg(target_arch = "wasm32")]
-            wasm_loader_handle,
-            #[cfg(target_arch = "wasm32")]
-            compute_threads,
-        }
+        config.boot_world = hosted && player;
+        config
     }
 
     /// The realm the engine boots into: an explicit --realm, else the home realm.
@@ -241,11 +239,11 @@ impl DecentralandAppConfig {
 
     /// A World cannot be the login realm, even when it is the player's pinned home.
     pub fn starting_realm(&self) -> String {
-        if self.boot_world.is_some() {
+        if self.boot_world {
             common::structs::default_home_realm()
         } else if self.realm_awaits_consent() {
             let home = self.app_config.home_realm();
-            if ipfs::world_access::admission_world(&map_realm_name(&home)).is_some() {
+            if ipfs::world_access::requires_admission(&map_realm_name(&home)) {
                 common::structs::default_home_realm()
             } else {
                 home
@@ -257,14 +255,14 @@ impl DecentralandAppConfig {
 
     /// An override belongs to the requested realm. Apply it when the held destination is entered.
     pub fn boot_content_server(&self) -> Option<String> {
-        if self.realm_awaits_consent() || self.boot_world.is_some() {
+        if self.realm_awaits_consent() || self.boot_world {
             return None;
         }
         self.arguments.launch.content_server.clone()
     }
 
     pub fn held_content_server(&self) -> Option<ipfs::HeldRealmContentServer> {
-        if !self.realm_awaits_consent() && self.boot_world.is_none() {
+        if !self.realm_awaits_consent() && !self.boot_world {
             return None;
         }
         Some(ipfs::HeldRealmContentServer {
@@ -562,7 +560,7 @@ impl DecentralandApp {
         info!("Bevy-Explorer version {}", version);
 
         let boot_server = map_realm_name(&decentraland_app_config.starting_realm());
-        let boot_location = if decentraland_app_config.boot_world.is_some() {
+        let boot_location = if decentraland_app_config.boot_world {
             // A refusal must leave the player at Genesis, not the World parcel on the city grid.
             BootLocation {
                 parcel: IVec2::ZERO,
@@ -765,9 +763,9 @@ impl DecentralandApp {
             &decentraland_app_config.arguments.client,
             &decentraland_app_config.app_config,
         );
-        if let Some(realm) = &decentraland_app_config.boot_world {
+        if decentraland_app_config.boot_world {
             app.add_plugins(ipfs::BootWorldPlugin {
-                realm: realm.clone(),
+                realm: decentraland_app_config.boot_server(),
                 parcel: arguments.location(),
             });
         }
@@ -1433,7 +1431,8 @@ mod tests {
         ];
         let config = DecentralandAppConfig::new(AppConfig::default(), hud_launch(&flags), None);
         if cfg!(feature = "react-hud-cef") {
-            assert_eq!(config.boot_world.as_deref(), Some("club.dcl.eth"));
+            assert!(config.boot_world);
+            assert_eq!(config.boot_server(), "club.dcl.eth");
             assert_eq!(
                 config.starting_realm(),
                 common::structs::default_home_realm()
@@ -1441,12 +1440,12 @@ mod tests {
             assert_eq!(config.held_content_server().unwrap().realm, "club.dcl.eth");
             assert!(config.boot_content_server().is_none());
         } else {
-            assert!(config.boot_world.is_none());
+            assert!(!config.boot_world);
         }
         let mut arguments = hud_launch(&flags);
         arguments.hud = false;
         let exempt = DecentralandAppConfig::new(AppConfig::default(), arguments, None);
-        assert!(exempt.boot_world.is_none());
+        assert!(!exempt.boot_world);
         assert_eq!(exempt.starting_realm(), "club.dcl.eth");
         assert!(exempt.boot_content_server().is_some());
     }
