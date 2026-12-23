@@ -143,6 +143,10 @@ one, whatever a later read says. The dialog shows the fee, and the day the
 listing ends by itself at no cost. A legacy order is still taken down from a web3
 wallet.
 
+A removal under way is kept in the purchase records, as every send from the
+account's address is. The [removal record](2026-12-23-shop-listing-removal-recovery.md)
+that wallets and the relay use doesn't cover it.
+
 ### Accepting an offer
 
 The last two sell, so they also need `dapps-shop-email-trading`. The sender
