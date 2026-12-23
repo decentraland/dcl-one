@@ -15262,7 +15262,7 @@
     },
     {
       "path": "library/explorer-core/features/session/loadingFailure.ts",
-      "sha256": "f3cf30ee4a925d7a3783fca391c01aa0df5bbd5e0f42f5d0d7712daeed5887bc"
+      "sha256": "c18e5a6e4dcb3183d7c080ecb2b7cba2c03d35e24aa4550756f5f9051d13463b"
     },
     {
       "path": "library/explorer-core/features/session/loadingProgress.ts",
@@ -18742,7 +18742,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "08b4bf78e3ec59e97a527d33b33f37a717923dd0ede2575a0ffdcb9af838cf06"
+      "sha256": "ad0728d01a119e6add303e140cfb30fe82b62b6bb8da03a277f354020b23d9cd"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19582,7 +19582,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
-      "sha256": "48766501f2b6d0bc6e29d0624891e906298742a79528766d8086db9bb9bd6465"
+      "sha256": "ab058877cde4afc4d7b49369ec2f8c4919312754f3b00603152c33efe04a052f"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
@@ -19850,7 +19850,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
-      "sha256": "056e8080c68356ff15a1b565cd6f5631053718dbed4fc6566104791e822e273f"
+      "sha256": "695ff12a10e14820030618849c7450b37396244e2669edf987bd1579050a768a"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
@@ -63108,6 +63108,36 @@
     {
       "from": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
       "to": "library/ui/apps/hud/features/error/LoadingFailure.tsx",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/capturedSession.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/capturedSession.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/capturedSession.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/hudApp.tsx",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/hudApp.tsx",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/hudApp.tsx",
       "kind": "test:dynamic"
     },
     {

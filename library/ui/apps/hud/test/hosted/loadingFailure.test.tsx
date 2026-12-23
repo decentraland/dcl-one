@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 const { host, exitApplication, returnToLobby } = vi.hoisted(() => ({
@@ -10,6 +10,9 @@ const { host, exitApplication, returnToLobby } = vi.hoisted(() => ({
 vi.mock('@hud-host', async (original) => ({ ...(await original<object>()), isNativeHud: () => host.native }))
 vi.mock('../../features/gate/exitApplication', () => ({ exitApplication }))
 vi.mock('../../features/gate/returnToLobby', () => ({ returnToLobby }))
+vi.mock('../../features/session/useEngineSession', async (original) =>
+  (await import('../capturedSession')).capturingSession(await original())
+)
 
 const { PopupHost, closeTopPopup, resetPopups } = await import('../../design')
 const { LoadingFailure } = await import('../../features/error/LoadingFailure')
@@ -26,6 +29,30 @@ afterEach(() => { act(resetPopups); vi.useRealTimers() })
 
 // DOMAIN: the screens that end an entry, Session Ended and Connection Error.
 describe('loading failure', () => {
+  it('gives the first entry a full timeout after a blocking platform ban lifts', async ({ onTestFinished }) => {
+    host.native = true
+    const { forgetSession, renderHud } = await import('../hudApp')
+    onTestFinished(forgetSession)
+    const h = renderHud()
+    await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
+    act(() => h.session().login.exploreAsGuest())
+    await waitFor(() => expect(h.session().phase).toBe('lobby'))
+    await waitFor(() => expect(h.session().login.busy).toBe(false))
+    vi.useFakeTimers()
+    act(() => { h.session().pickDestination(null) })
+    expect(h.session().phase).toBe('entering')
+    const ban = (banned: boolean) =>
+      h.driver.emit({ kind: 'platformBan', ban: { banned, reason: '', customMessage: null, expiresAt: null } })
+    ban(true)
+    act(() => { vi.advanceTimersByTime(2 * LOADING_TIMEOUT_MS) })
+    expect(screen.queryByRole('alertdialog', { name: 'Connection Error' })).toBeNull()
+    ban(false)
+    act(() => { vi.advanceTimersByTime(LOADING_TIMEOUT_MS - 1) })
+    expect(screen.queryByRole('alertdialog', { name: 'Connection Error' })).toBeNull()
+    act(() => { vi.advanceTimersByTime(1) })
+    expect(screen.getByRole('alertdialog', { name: 'Connection Error' })).toBeVisible()
+  })
+
   it('Session Ended comes first and only exits, and Escape does not close it', async () => {
     expect(loadingFailure({ sessionEnded: true, loadingTimedOut: true })).toBe('sessionEnded')
     render(<><PopupHost /><LoadingFailure waitingForPassword={false} advances={0} loading state={{ ...idle, sessionEnded: true }} /></>)

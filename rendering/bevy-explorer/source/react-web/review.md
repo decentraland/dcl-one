@@ -57,7 +57,8 @@ the avatar connection (`pulse`, "Avatars"), without blocking. `?mockconnectivity
 shows both in the mock HUD.
 The same popup reports loading failures (`library/ui/apps/hud/test/hosted/loadingFailure.test.tsx`).
 Connection Error appears after two minutes without progress and offers `Exit Application`
-and, on the web, `Continue` back to the lobby. A World password prompt stops the timer.
+and, on the web, `Continue` back to the lobby. A World password prompt or a platform ban
+blocking first entry stops the timer. When either clears, the player gets a full two minutes.
 If loading continues after the prompt closes, the timer starts again with two full minutes.
 Session Ended stays open once the engine reports `sessionEnded` and only offers `Exit Application`.
 `?mockconnectivity=session-ended` opens Session Ended in the mock HUD.

@@ -1769,6 +1769,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // for the terms (undefined = none): it goes there once the welcome page is done.
   const welcomeLink = useRef<Destination>(null)
   const heldDest = useRef<Destination | undefined>(undefined)
+  const previewPending = useRef(false)
   // A trip released by welcome is the host's to retry until the player enters.
   const releasedTrip = useRef<{ dest: Destination; refused: boolean; cleared: boolean } | undefined>(undefined)
   const finishLink = useCallback(() => {
@@ -3355,6 +3356,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           // rule does not trust (src/lib.rs): either way the link is released by travelling there
           if ((msg.terms || realmHeld.current) && driver.launch == null && welcomeLink.current != null) heldDest.current = welcomeLink.current
           if (!msg.terms) termsOk.current = true
+          // A real preview ignores the web hold. A hosted World disables preview and asks
+          // for terms, so a later login with no terms still has to release that World.
+          if (previewPending.current && !msg.terms && !msg.newProfile) heldDest.current = undefined
+          previewPending.current = false
           if (!msg.terms && !msg.newProfile) {
             releaseLinkRef.current()
             break
@@ -3744,7 +3749,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // A realm change from the HUD: the loader shows from the request until the engine reports the
   // outcome (it validates the destination before leaving the current realm).
   const travel = useCallback((msg: ChangeRealmRequest | (TeleportRequest & { realm: string })) => {
-    releasedTrip.current = undefined
+    if (releasedTrip.current != null) finishLink()
     setLobbyOpen(false)
     const travelId = ++travelSeq.current
     for (const id of gotoReplies.current.keys()) {
@@ -3756,7 +3761,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setTravellingTo(msg.realm)
     driverRef.current?.send({ ...msg, travelId })
     return travelId
-  }, [])
+  }, [finishLink])
   const changeRealm = useCallback((realm: string) => void travel({ kind: 'changeRealm', realm }), [travel])
   const dismissTravelError = useCallback(() => setTravelError(null), [])
   const dismissBanRefusedTravel = useCallback(() => setBanRefusedTravel(false), [])
@@ -4702,7 +4707,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     })
   }, [])
   // Runs the login captured at Jump In, once the engine is up.
-  const runPendingLogin = useCallback((driver: NonNullable<typeof driverRef.current>): void => {
+  const runPendingLogin = useCallback((driver: NonNullable<typeof driverRef.current>, afterLogin?: () => void): void => {
     const login = pendingLogin.current
     pendingLogin.current = null
     const type = pendingLoginType.current
@@ -4749,6 +4754,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setHudLoginTick((n) => n + 1)
         }
         setBusy(false)
+        if (driverRef.current === driver) afterLogin?.()
         if (welcomeShown()) askWelcome(driver)
       })
       .catch((e: unknown) => {
@@ -4894,6 +4900,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     heldDest.current = undefined
     welcomeLink.current = null
     if (dest === undefined || lobbyRef.current) return false
+    // Retrying the same welcome trip must not retire its link as a new destination would.
+    releasedTrip.current = undefined
     travelFromLobby(dest)
     releasedTrip.current = { dest, refused: false, cleared: false }
     return true
@@ -4933,8 +4941,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       // signed out before the deferred run: neither the launch nor the sign-in runs
       if (signOuts.current !== signOut) return setBusy(false)
       if (driver.launch == null) {
-        travelInPlace(driver, dest)
-        runPendingLogin(driver)
+        // A native guest can have a link held for realm consent. Admission needs the guest wallet.
+        runPendingLogin(driver, () => travelInPlace(driver, dest))
         return
       }
       // World by realm, parcel by spawn position, skip at 0,0 (Genesis). Nothing loaded before this,
@@ -4971,9 +4979,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const welcomeShown = (): boolean =>
     !boot.current.hideHud && boot.current.autoLogin !== 'guest' && boot.current.autoLogin !== 'unattended'
   // A destination launched straight in (a link) holds the world while the terms wait for the page.
-  // Not in preview, which refuses the realm change that would release it.
+  // The engine decides whether preview applies and ignores the hold when it does.
   const holdForTerms = (driver: LoginDriver, dest: Destination): LaunchHostOptions | undefined => {
-    if (!welcomeShown() || new URLSearchParams(location.search).has('preview') || driver.termsAccepted?.() !== false) return undefined
+    if (!welcomeShown() || driver.termsAccepted?.() !== false) return undefined
+    previewPending.current = new URLSearchParams(location.search).has('preview')
     heldDest.current = dest
     return { holdWorld: true }
   }
@@ -6168,7 +6177,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // No state received yet (sceneLoading == null) counts as loading: the loading stream is the
   // bridge-scene's domain, and until it's running and reports otherwise the world isn't ready
   // (on native the engine relay itself sends no loading state at all).
-  const loadingNow = travellingTo != null || sceneLoading?.visible !== false || !playerReady || revealing
+  // A World held for a platform ban can already have a player and a hidden scene loader.
+  // Keep the link until clearance sends its retry, even on engines that hide the loader.
+  const loadingNow = travellingTo != null || releasedTrip.current?.refused === true || sceneLoading?.visible !== false || !playerReady || revealing
   const [holdingLoader, setHoldingLoader] = useState(true)
   // Show the loader in the same render that closes the page. Only the reveal waits on an effect.
   const loaderActive = pendingTeleport != null || loadingNow || holdingLoader
