@@ -39,7 +39,8 @@ comms-e2e replication \
 - `<case>/<script>` plays another script of the file on the case's network. A case whose script is
   `scenarios` plays `s62`.
 
-A load is one start of both clients and plays every case once, a case with a hold three times. Each
+A load is one start of both clients and plays every case once, a case with a hold three times,
+each recorded on past its script for the case file's `after_hold_ms`. Each
 repeat starts at another case. The number of the load is the seed of its networks. Run again with
 the same `--out`, the command goes on after the last valid load; it refuses a directory measured
 with other builds, cases or conditions.

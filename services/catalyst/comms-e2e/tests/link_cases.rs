@@ -36,6 +36,7 @@ fn every_field_of_the_file_is_read() {
     let cases = cases();
     assert_eq!(cases.references["production"].path_ms, 64.0);
     assert_eq!(cases.references["local"].position, [20, 40]);
+    assert_eq!(cases.after_hold_ms, 9000.0);
 
     let all = cases.case("every-field").unwrap();
     assert_eq!(all.tier, Tier::Far);
@@ -75,6 +76,9 @@ fn a_file_that_asks_for_what_the_tool_cannot_play_is_refused() {
     assert!(error.contains("path"), "{error}");
     let error = refusal(|file| file["scripts"]["out-and-back"][0]["key"] = json!("KeyW"));
     assert!(error.contains("key"), "{error}");
+
+    let error = refusal(|file| file["after_hold_ms"] = json!(-1));
+    assert!(error.contains("after_hold_ms -1"), "{error}");
 
     let error = refusal(|file| file["cases"][0]["up"]["loss_pct"] = json!(100));
     assert!(

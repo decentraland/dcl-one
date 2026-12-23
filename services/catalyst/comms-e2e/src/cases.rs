@@ -23,6 +23,9 @@ pub const SCENARIOS: &str = "scenarios";
 pub struct Cases {
     /// The places recordings of the cases are compared with, by name.
     pub references: BTreeMap<String, Reference>,
+    /// How long a play records past the end of its script when its case holds a hop: what a held
+    /// burst sets off in the observer's playback lasts up to several seconds.
+    pub after_hold_ms: f64,
     /// Movement scripts by name.
     pub scripts: BTreeMap<String, Vec<Step>>,
     pub cases: Vec<Case>,
@@ -182,6 +185,11 @@ impl Cases {
     }
 
     fn validate(&self) -> Result<()> {
+        ensure!(
+            self.after_hold_ms.is_finite() && self.after_hold_ms >= 0.0,
+            "after_hold_ms {} is not a length",
+            self.after_hold_ms
+        );
         for (name, steps) in &self.scripts {
             check_steps(steps).with_context(|| format!("script `{name}`"))?;
         }

@@ -140,6 +140,8 @@ struct Played {
     case: Case,
     script: String,
     steps: Vec<Step>,
+    /// How long it records on after the script.
+    after: Duration,
 }
 
 impl Played {
@@ -181,6 +183,11 @@ impl Played {
                  keyboard: only scripts of `move_to` steps play there (try {name}/shuttle-6)"
             );
         }
+        let after = if case.hold.is_some() {
+            Duration::from_secs_f64(cases.after_hold_ms / 1000.0)
+        } else {
+            Duration::ZERO
+        };
         Ok(Self {
             // one spelling, whatever letter case it was asked in
             label: match asked.split_once('/') {
@@ -190,6 +197,7 @@ impl Played {
             case,
             script,
             steps,
+            after,
         })
     }
 }
@@ -448,6 +456,7 @@ mod tests {
 
     const CASES: &str = r#"{
         "references": {},
+        "after_hold_ms": 9000,
         "scripts": {
             "s62": [{"keys":["KeyW"],"ms":1}],
             "shuttle-6": [{"move_to":{"x":0,"z":24,"ms":4000}}],
@@ -473,6 +482,9 @@ mod tests {
         assert_eq!(script("n3"), ("n3".into(), "s62".into()));
         let shuttle = ("clean/shuttle-6".to_owned(), "shuttle-6".to_owned());
         assert_eq!(script("clean/shuttle-6"), shuttle);
+        // only a case that holds a hop records on after its script
+        assert_eq!(find("pause").unwrap().after, Duration::from_secs(9));
+        assert_eq!(find("clean").unwrap().after, Duration::ZERO);
         let refused = |asked: &str| find(asked).err().unwrap().to_string();
         assert!(refused("pause/s62").contains("no step"));
         assert!(refused("voice").contains("LiveKit"));

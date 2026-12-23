@@ -35,8 +35,6 @@ const FAR_PARCELS: i32 = 12;
 const ASIDE_M: f64 = 12.0;
 const SETTLE: Duration = Duration::from_secs(5);
 const DRAIN_EVERY: Duration = Duration::from_secs(2);
-/// What a held burst sets off in the observer's playback lasts up to several seconds.
-const AFTER_HOLD: Duration = Duration::from_secs(9);
 /// A hold is short and its effect depends on where in a stride it falls: it is played this often.
 const HOLD_TIMES: usize = 3;
 /// A client may take a stop this long for a lost connection.
@@ -743,9 +741,7 @@ async fn play_case(
         hold: &hold,
     };
     let keys = player.play(&one.steps).await?;
-    if case.hold.is_some() {
-        tokio::time::sleep(AFTER_HOLD).await;
-    }
+    tokio::time::sleep(one.after).await;
     mark(&format!("k={label}:done"));
     let after = snapshots(links)?;
     links.a.set(Direction::Uplink, Fault::Pass);
