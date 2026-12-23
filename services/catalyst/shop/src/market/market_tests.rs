@@ -4051,6 +4051,163 @@ async fn a_signed_item_order_is_stored_once_and_only_behind_the_write_switch() {
     cleanup_mirror(&pool, &[contract, contract_of(&t, 8)]).await;
 }
 
+/// What a signed session says it signs with (`walletKind` in its metadata) grants no write
+/// authority. The web Shop's email accounts sign their resale listings with `web2`, a browser
+/// wallet with `web3`. The route decides the same signed resale listing the same with that field
+/// absent, `web2` or `web3`: the same answer, the same stored row, and the same refusal, at the
+/// ownership check, of a token another wallet holds, with nothing stored. Only payment reads
+/// the field: a quote's options, and a Credits part's MANA rest
+/// (`mana::quote::tests::a_signed_identity_is_an_account_unless_its_metadata_names_a_wallet`).
+#[tokio::test]
+async fn a_resale_listing_is_decided_the_same_whatever_wallet_kind_its_session_names() {
+    use crate::outfits::testkit::{signed_headers_with, wallet_of};
+    use alloy::signers::SignerSync;
+    use alloy::signers::local::PrivateKeySigner;
+    use alloy_primitives::{Address, U256};
+    use alloy_sol_types::SolValue;
+    use axum::routing::post;
+
+    const HOLDER: Address = Address::repeat_byte(9);
+    let t = tag();
+    let collection = contract_of(&t, 12);
+    // The chain: token 42 is the current seller's, token 43 another wallet's, and no older
+    // Marketplace holds an order for either.
+    let seller_now = Arc::new(std::sync::Mutex::new(Address::ZERO));
+    let owners = seller_now.clone();
+    let token_contract = collection.clone();
+    let rpc = axum::Router::new().route(
+        "/",
+        post(move |axum::Json(req): axum::Json<Value>| {
+            let owners = owners.clone();
+            let token_contract = token_contract.clone();
+            async move {
+                let call = &req["params"][0];
+                let result = if req["method"] == "eth_chainId" {
+                    "0x89".to_string()
+                } else if call["to"].as_str() == Some(token_contract.as_str()) {
+                    let data = call["data"]
+                        .as_str()
+                        .or(call["input"].as_str())
+                        .unwrap_or("");
+                    let token = U256::from_str_radix(&data[data.len() - 64..], 16).unwrap();
+                    let owner = if token == U256::from(42) {
+                        *owners.lock().unwrap()
+                    } else {
+                        HOLDER
+                    };
+                    format!("0x{}", hex::encode(owner.abi_encode()))
+                } else {
+                    format!("0x{}", "0".repeat(320))
+                };
+                axum::Json(json!({ "jsonrpc": "2.0", "id": req["id"], "result": result }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, rpc).await.unwrap() });
+    let Some(state) = state_with_db(Settings {
+        data_writes_enabled: true,
+        ..Settings::for_tests().with_market(MarketSettings {
+            trade_rpc_urls: listings::RpcEndpoints::from_env(Some(&format!("137=http://{addr}/"))),
+            ..Default::default()
+        })
+    })
+    .await
+    else {
+        server.abort();
+        return;
+    };
+    state.test_allow_loopback.store(true, Ordering::Relaxed);
+    state.set_marketplace_features(true);
+    let pool = state.pool.clone();
+    super::trade_events::tests::publish_cursors(&pool).await;
+    let marketplace = listings::offchain_marketplace_v3(137).unwrap();
+
+    let mut decisions = Vec::new();
+    for wallet_kind in [None, Some("web2"), Some("web3")] {
+        // A seller of its own for each session, so no budget or duplicate check of one reaches
+        // another.
+        let key = PrivateKeySigner::random();
+        let seller = format!("{:#x}", key.address());
+        *seller_now.lock().unwrap() = key.address();
+        let metadata = match wallet_kind {
+            None => r#"{"signer":"dcl:marketplace","intent":"dcl:create-trade"}"#.to_string(),
+            Some(kind) => format!(
+                r#"{{"signer":"dcl:marketplace","intent":"dcl:create-trade","walletKind":"{kind}"}}"#
+            ),
+        };
+        let wallet = wallet_of(key.clone());
+        let listing = |token: &str| {
+            let json = listings::test_support::trade_json_on(&seller, "0x00", 137)
+                .replace("0x1111111111111111111111111111111111111111", &collection)
+                .replace(r#""tokenId": "42""#, &format!(r#""tokenId": "{token}""#))
+                .replace("0x3333333333333333333333333333333333333333", &seller)
+                .replace(r#""amount": "1000""#, r#""amount": "1000000000000000000""#);
+            let trade = listings::test_support::parse(&json);
+            let hash = listings::signing_hash(&trade, &marketplace).unwrap();
+            let signature = format!(
+                "0x{}",
+                hex::encode(key.sign_hash_sync(&hash).unwrap().as_bytes())
+            );
+            let mut body: Value = serde_json::from_str(&json).unwrap();
+            body["signature"] = json!(signature);
+            body
+        };
+        let (listed, listed_body) = call(
+            market_router(state.clone()),
+            "POST",
+            "/v1/trades",
+            signed_headers_with(&wallet, "post", "/v1/trades", &metadata).await,
+            Some(listing("42")),
+        )
+        .await;
+        let (refused, refused_body) = call(
+            market_router(state.clone()),
+            "POST",
+            "/v1/trades",
+            signed_headers_with(&wallet, "post", "/v1/trades", &metadata).await,
+            Some(listing("43")),
+        )
+        .await;
+        let stored: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT t.type::text, e.token_id, (SELECT count(*) FROM shop.trade_assets x WHERE x.trade_id = t.id)
+             FROM shop.trades t JOIN shop.trade_assets a ON a.trade_id = t.id JOIN shop.trade_assets_erc721 e ON e.asset_id = a.id
+             WHERE t.signer = $1",
+        )
+        .bind(&seller)
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_else(|e| panic!("the stored listings of {seller}: {e}"));
+        // The answers, with this session's own address and generated values set aside.
+        let data = &listed_body["data"];
+        decisions.push(json!({
+            "listed": [listed.as_u16(), listed_body["ok"], data["type"], data["network"], data["chainId"],
+                data["sent"], data["received"][0]["amount"], data["checks"]["uses"]],
+            "beneficiary": data["received"][0]["beneficiary"].as_str().map(|b| b.eq_ignore_ascii_case(&seller)),
+            "refused": [refused.as_u16(), refused_body],
+            "stored": stored,
+        }));
+        if let Some(id) = data["id"].as_str() {
+            delete_trade(&pool, id).await;
+        }
+    }
+    server.abort();
+    assert_eq!(decisions[0]["listed"][0], 201, "{decisions:#?}");
+    assert_eq!(
+        decisions[0]["refused"][0], 403,
+        "the ownership check refuses it: {decisions:#?}"
+    );
+    assert_eq!(decisions[0]["beneficiary"], true, "{decisions:#?}");
+    assert_eq!(
+        decisions[0]["stored"],
+        json!([["public_nft_order", "42", 2]]),
+        "only the listing of the seller's own token is stored: {decisions:#?}"
+    );
+    assert_eq!(decisions[0], decisions[1], "web2 decides as no wallet kind");
+    assert_eq!(decisions[0], decisions[2], "web3 decides as no wallet kind");
+}
+
 fn item_bid_json(signer: &str, contract: &str, item_id: &str) -> String {
     format!(
         r#"{{ "signer": "{signer}", "signature": "0x00", "type": "bid", "network": "MATIC", "chainId": 137,
@@ -10231,6 +10388,17 @@ async fn polygon_catalogue_routes_keep_serving_during_late_collection_intake() {
     sqlx::query("INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block)
                  VALUES ('matic', $1, $2, $3)")
         .bind(&late).bind(marker + 8).bind(marker + 3).execute(&pool).await.unwrap();
+    check("backfill above publication", StatusCode::OK).await;
+    // The time-based estimate can predate the publication even for a new contract.
+    sqlx::query("UPDATE shop.nft_contract SET backfill_from_block = $2 WHERE network = 'matic' AND contract_address = $1")
+        .bind(&late).bind(marker - 2).execute(&pool).await.unwrap();
+    check("estimated overlap", StatusCode::OK).await;
+    sqlx::query("INSERT INTO shop.collection_event (network, block_number, log_index, block_time, kind, contract_address)
+                 VALUES ('matic', $1, 1, 490, 'proxy_created', $2)")
+        .bind(marker).bind(&late).execute(&pool).await.unwrap();
+    check("creation at publication", StatusCode::SERVICE_UNAVAILABLE).await;
+    sqlx::query("DELETE FROM shop.collection_event WHERE network = 'matic' AND contract_address = $1 AND block_number = $2")
+        .bind(&late).bind(marker).execute(&pool).await.unwrap();
     check("backfill owed", StatusCode::OK).await;
     sqlx::query(
         "UPDATE shop.nft_contract SET backfilled_to_block = $2 WHERE contract_address = $1",

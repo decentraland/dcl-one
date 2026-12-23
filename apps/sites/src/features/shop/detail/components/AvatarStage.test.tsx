@@ -7,7 +7,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
-import AvatarStage from "./AvatarStage";
+import AvatarStage, { BevyStage } from "./AvatarStage";
 import type { PreviewFrameOptions } from "@dcl/one-ui/apps/shop/preview";
 
 const PREVIEW = "https://wearable-preview.decentraland.org";
@@ -259,54 +259,127 @@ describe("a stage hidden until it has drawn", () => {
   });
 });
 
-describe("a stage that asks for Babylon only (the names hero)", () => {
-  const babylon = (extra: { babylonTimeoutMs?: number } = {}) => {
+describe("a stage with a draw deadline (the names hero)", () => {
+  const unavailable = () => screen.queryByTestId("unavailable");
+  const timed = (extra: { drawDeadlineMs?: number } = { drawDeadlineMs: 3_000 }) => {
     const element = (next: StageOptions) => (
-      <AvatarStage options={next} hiddenUntilDrawn babylonOnly unavailable={<span data-testid="unavailable" />} {...extra} />
+      <AvatarStage options={next} hiddenUntilDrawn unavailable={<span data-testid="unavailable" />} {...extra} />
     );
     const view = render(element(OUTFIT));
     return { change: (next: StageOptions) => view.rerender(element(next)) };
   };
-  function mountsBabylon() {
-    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
-    expect(params().has("unity")).toBe(false);
-    expect(params().has("bevy")).toBe(false);
-  }
 
-  test("mounts wearable-preview's Babylon, never Bevy or Unity, hidden until it has drawn", () => {
-    babylon();
-    mountsBabylon();
+  test("mounts Bevy, hidden until it has drawn", () => {
+    timed();
+    mountsBevy();
     expect(frame()!.hasAttribute("data-concealed")).toBe(true);
-    fromPreview({ type: "load", payload: { renderer: "babylon" } });
+    bevyDraws();
     expect(frame()!.hasAttribute("data-concealed")).toBe(false);
   });
 
-  test("gives way to the unavailable picture when it hasn't drawn within its timeout", () => {
+  test("on a light device, Bevy that has not drawn by the deadline gives way to the unavailable picture for good", () => {
     vi.useFakeTimers();
-    babylon({ babylonTimeoutMs: 3_000 });
+    env.device = "lite";
+    env.reason = "mobile";
+    const { change } = timed();
     act(() => vi.advanceTimersByTime(2_999));
-    expect(frame()).not.toBeNull();
-    expect(screen.queryByTestId("unavailable")).toBeNull();
+    mountsBevy();
+    expect(unavailable()).toBeNull();
     act(() => vi.advanceTimersByTime(1));
     expect(frame()).toBeNull();
-    expect(screen.queryByTestId("unavailable")).not.toBeNull();
-  });
-
-  test("a failure is that visit's alone: the next change of options mounts Babylon again", () => {
-    const { change } = babylon();
-    fromPreview({ type: "error", payload: { message: "babylon failed" } });
-    expect(frame()).toBeNull();
-    expect(screen.queryByTestId("unavailable")).not.toBeNull();
+    expect(unavailable()).not.toBeNull();
+    // The next options are not asked of Bevy again.
     change({ ...OUTFIT, urns: [HAT] });
-    mountsBabylon();
+    expect(frame()).toBeNull();
+    expect(unavailable()).not.toBeNull();
   });
 
-  test("without WebGL nothing mounts and the unavailable picture shows", () => {
-    env.device = "lite";
-    env.reason = "no-webgl";
-    babylon();
+  test("on a full device with the Unity flag on, a missed deadline gives way to Unity, which has the same deadline", () => {
+    vi.useFakeTimers();
+    timed();
+    act(() => vi.advanceTimersByTime(3_000));
+    mountsUnity();
+    act(() => vi.advanceTimersByTime(2_999));
+    mountsUnity();
+    act(() => vi.advanceTimersByTime(1));
     expect(frame()).toBeNull();
-    expect(screen.queryByTestId("unavailable")).not.toBeNull();
+    expect(unavailable()).not.toBeNull();
+  });
+
+  test("a draw that arrives with the deadline, before the stage has rendered again, is not shown", () => {
+    vi.useFakeTimers();
+    env.device = "lite";
+    env.reason = "mobile";
+    const onDrawnChange = vi.fn();
+    render(
+      <AvatarStage options={OUTFIT} hiddenUntilDrawn unavailable={<span data-testid="unavailable" />} drawDeadlineMs={3_000} onDrawnChange={onDrawnChange} />,
+    );
+    const source = frame()!.contentWindow;
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+      window.dispatchEvent(new MessageEvent("message", { data: { type: "load", payload: { renderer: "bevy" } }, source, origin: window.location.origin }));
+    });
+    expect(frame()).toBeNull();
+    expect(unavailable()).not.toBeNull();
+    expect(onDrawnChange).not.toHaveBeenCalledWith(true);
+  });
+
+  test("a preview that drew in time stays past the deadline", () => {
+    vi.useFakeTimers();
+    timed();
+    act(() => vi.advanceTimersByTime(2_999));
+    bevyDraws();
+    act(() => vi.advanceTimersByTime(10_000));
+    mountsBevy();
+    expect(frame()!.hasAttribute("data-concealed")).toBe(false);
+    expect(unavailable()).toBeNull();
+  });
+
+  test("a stage without one waits the 45 seconds", () => {
+    vi.useFakeTimers();
+    timed({});
+    act(() => vi.advanceTimersByTime(44_999));
+    mountsBevy();
+    act(() => vi.advanceTimersByTime(1));
+    mountsUnity();
+  });
+});
+
+describe("a stage told when its preview has drawn", () => {
+  test("hears true once the preview has drawn, and false when it can no longer show it", () => {
+    env.device = "lite";
+    env.reason = "mobile";
+    const onDrawnChange = vi.fn();
+    render(<AvatarStage options={OUTFIT} hiddenUntilDrawn onDrawnChange={onDrawnChange} />);
+    expect(onDrawnChange).not.toHaveBeenCalled();
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "started" });
+    bevyDraws();
+    expect(onDrawnChange.mock.calls).toEqual([[true]]);
+    fromBevy({ type: "error", payload: { message: "panicked", fatal: true } });
+    expect(frame()).toBeNull();
+    expect(onDrawnChange.mock.calls).toEqual([[true], [false]]);
+  });
+
+  test("a stage that drew with no one told draws as before", () => {
+    stage();
+    bevyDraws();
+    expect(cover()).toBeNull();
+    mountsBevy();
+  });
+});
+
+describe("a decorative stage", () => {
+  test("keeps its frame out of the Tab order and hidden from assistive technology", () => {
+    render(<AvatarStage options={OUTFIT} decorative />);
+    expect(frame()!.getAttribute("tabindex")).toBe("-1");
+    expect(frame()!.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  test("the Shop's stages, which are not, keep the frame as before", () => {
+    stage();
+    expect(frame()!.hasAttribute("tabindex")).toBe(false);
+    expect(frame()!.hasAttribute("aria-hidden")).toBe(false);
   });
 });
 
@@ -529,30 +602,49 @@ describe("Bevy's engine started (`started`), then an error before the first draw
     change({ ...OUTFIT, urns: [HOODIE, HAT] });
     mountsUnity();
   });
+});
 
-  test("the names hero's Babylon is not Bevy: `started` changes nothing, and an error after it drew is that visit's alone", () => {
-    const view = render(
-      <AvatarStage options={OUTFIT} hiddenUntilDrawn babylonOnly unavailable={<span data-testid="unavailable" />} />
-    );
-    fromPreview({ type: "ready" });
-    fromPreview({ type: "started" });
-    fromPreview({ type: "load", payload: { renderer: "babylon" } });
-    view.rerender(
-      <AvatarStage options={{ ...OUTFIT, urns: [HAT] }} hiddenUntilDrawn babylonOnly unavailable={<span data-testid="unavailable" />} />
-    );
-    fromPreview({ type: "error", payload: { message: "babylon failed" } });
+describe("a Bevy-only stage", () => {
+  test("on a full device with the Unity flag on, a failed Bevy start gives the unavailable picture, never Unity", () => {
+    render(<BevyStage options={OUTFIT} unavailable={<span data-testid="unavailable" />} />);
+    mountsBevy();
+    bevyFails();
     expect(frame()).toBeNull();
     expect(screen.queryByTestId("unavailable")).not.toBeNull();
-    view.rerender(
-      <AvatarStage options={{ ...OUTFIT, urns: [HOODIE, HAT] }} hiddenUntilDrawn babylonOnly unavailable={<span data-testid="unavailable" />} />
-    );
-    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
-    expect(params().has("unity")).toBe(false);
-    expect(params().has("bevy")).toBe(false);
-    fromPreview({ type: "ready" });
-    fromPreview({ type: "started" });
-    fromPreview({ type: "error", payload: { message: "babylon failed" } });
+  });
+
+  test("without WebGL nothing mounts and the unavailable picture shows", () => {
+    env.device = "lite";
+    env.reason = "no-webgl";
+    render(<BevyStage options={OUTFIT} unavailable={<span data-testid="unavailable" />} />);
     expect(frame()).toBeNull();
     expect(screen.queryByTestId("unavailable")).not.toBeNull();
+  });
+
+  describe.each([
+    ["Data Saver on", { saveData: true, effectiveType: "4g" }],
+    ["a 3G connection", { effectiveType: "3g" }],
+    ["a 2G connection", { effectiveType: "2g" }],
+  ])("with %s", (_, connection) => {
+    beforeEach(() => {
+      Object.defineProperty(navigator, "connection", { configurable: true, value: connection });
+      return () => Reflect.deleteProperty(navigator, "connection");
+    });
+
+    test("nothing mounts, so the module is not downloaded, and the unavailable picture shows", () => {
+      render(<BevyStage options={OUTFIT} unavailable={<span data-testid="unavailable" />} />);
+      expect(frame()).toBeNull();
+      expect(screen.queryByTestId("unavailable")).not.toBeNull();
+    });
+  });
+
+  test("on a fast connection without Data Saver it mounts Bevy", () => {
+    Object.defineProperty(navigator, "connection", { configurable: true, value: { saveData: false, effectiveType: "4g" } });
+    try {
+      render(<BevyStage options={OUTFIT} unavailable={<span data-testid="unavailable" />} />);
+      mountsBevy();
+    } finally {
+      Reflect.deleteProperty(navigator, "connection");
+    }
   });
 });

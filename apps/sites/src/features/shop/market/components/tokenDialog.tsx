@@ -80,6 +80,11 @@ export function TokenNameText({ token }: { token: Pick<DialogAsset, "category" |
   );
 }
 
+/** Why a listing wasn't taken down when the chain rejects it, or the relay says it would (`callRejected`). */
+export function CancelRejectedText({ token }: { token: Pick<DialogAsset, "category" | "name"> }) {
+  return <>The network rejected it. <TokenNameText token={token} /> may have been sold or taken off sale already.</>;
+}
+
 export type Block = { text: ReactNode; action?: ReactNode };
 
 /**

@@ -10,6 +10,7 @@ use futures::StreamExt;
 
 const OPERATION: Duration = Duration::from_secs(2);
 const SCAN: Duration = Duration::from_secs(20);
+const RECOVERY_JOB: &str = "comms-occupancy-recovery";
 const MAX_ROOMS: usize = 4096;
 /// The most unanswered rooms one pass hands to the gatekeeper to re-home; later passes find the rest.
 const MAX_UNANSWERED: usize = 64;
@@ -33,6 +34,8 @@ pub enum RecoveryFailure {
     /// LiveKit lists the room but no node answers for it (`503 unavailable`).
     #[error("no LiveKit node answered for a listed room")]
     Unanswered,
+    #[error("occupancy pass panicked: {0}")]
+    Panicked(String),
 }
 
 impl RecoveryFailure {
@@ -45,6 +48,7 @@ impl RecoveryFailure {
             Self::Unresolved => "unresolved",
             Self::RoomDisappeared => "room_disappeared",
             Self::Unanswered => "unanswered",
+            Self::Panicked(_) => "panic",
         }
     }
 }
@@ -246,7 +250,7 @@ impl Presence {
         let source = state.room_service();
         // Capture the unseen-room epoch BEFORE enumeration. A webhook for a
         // previously untracked room during the read cannot be lost at commit.
-        let unknown_generation = self.state.lock().unknown_generation;
+        let unknown_generation = self.state.lock().unseen.generation(scope);
         let started = Observation::now();
         let (before, refused) = self
             .inventory(&source, state.scenes.as_ref(), background, scope)
@@ -380,8 +384,13 @@ impl Presence {
         })
     }
 
-    fn clean(current: &StateData, unknown: u64, generations: &HashMap<String, u64>) -> bool {
-        current.unknown_generation == unknown
+    fn clean(
+        current: &StateData,
+        scope: Option<&Scope>,
+        unknown: u64,
+        generations: &HashMap<String, u64>,
+    ) -> bool {
+        current.unseen.generation(scope) == unknown
             && generations.iter().all(|(name, generation)| {
                 current.generations.get(name).copied().unwrap_or(0) == *generation
             })
@@ -415,7 +424,7 @@ impl Presence {
         }
         let complete = {
             let mut current = self.state.lock();
-            if !Self::clean(&current, unknown, &generations) {
+            if !Self::clean(&current, None, unknown, &generations) {
                 return Err(RecoveryFailure::Changed);
             }
             if current
@@ -433,7 +442,7 @@ impl Presence {
                 rooms,
                 refused,
                 observed: Some(observed),
-                unknown_generation: unknown,
+                unseen: current.unseen.clone(),
             });
             current.complete = complete.clone();
             complete
@@ -561,7 +570,7 @@ impl Presence {
             }
             let mut current = self.state.lock();
             if !Arc::ptr_eq(&current.complete, &complete)
-                || !Self::clean(&current, unknown, &generations)
+                || !Self::clean(&current, Some(&scope), unknown, &generations)
             {
                 return Err(RecoveryFailure::Changed);
             }
@@ -662,13 +671,19 @@ impl Presence {
         jobs: &crate::jobs::Jobs,
     ) {
         let presence = self.clone();
-        jobs.spawn("comms-occupancy-recovery", move |ctx| async move {
+        jobs.spawn(RECOVERY_JOB, move |ctx| async move {
             let _events = events;
             let mut retry = Duration::from_secs(1);
             loop {
                 let result = tokio::select! {
                     _ = ctx.cancel.cancelled() => return Ok(()),
-                    result = presence.recover_complete(&state) => result,
+                    // Nothing restarts this job, so a panic counts as a failed pass.
+                    result = crate::jobs::catch_panic(presence.recover_complete(&state)) => {
+                        result.unwrap_or_else(|panic| {
+                            tracing::error!(job = RECOVERY_JOB, %panic, "occupancy pass panicked");
+                            Err(RecoveryFailure::Panicked(panic))
+                        })
+                    }
                 };
                 declarations::PRESENCE_RECOVERY_PASSES.handle([result.as_ref().map_or_else(RecoveryFailure::reason, |()| "ok")])
                 .increment(1);
@@ -679,7 +694,12 @@ impl Presence {
                 let unanswered = std::mem::take(&mut *presence.unanswered.lock());
                 tokio::select! {
                     _ = ctx.cancel.cancelled() => return Ok(()),
-                    () = state.rehome_rooms(unanswered, SCAN) => {},
+                    result = crate::jobs::catch_panic(state.rehome_rooms(unanswered, SCAN)) => {
+                        if let Err(panic) = result {
+                            tracing::error!(job = RECOVERY_JOB, %panic, "re-homing rooms panicked");
+                            ctx.error(format!("re-homing LiveKit rooms panicked: {panic}"));
+                        }
+                    }
                 }
                 ctx.pass_done();
                 // Coalesced hints never cause a tight loop. A pending hint can

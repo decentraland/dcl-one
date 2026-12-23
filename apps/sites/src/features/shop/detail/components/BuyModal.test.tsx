@@ -1324,6 +1324,20 @@ describe("Buy now's dialog", () => {
     expect(closed()).toBe(1);
   });
 
+  it("keeps a throttle visible when checking an unconfirmed payment without resending", async () => {
+    const { demo } = renderBuy({ session: "web2", relay: "refuse" });
+    Object.assign(demo.relay.state, { refuseStatus: 429, refuseEvidence: false, refuseBody: { code: "rate_limited" } });
+    const dialog = await settledDialog();
+    await pressBuy(dialog);
+    const pending = await within(dialog).findByTestId("buy-modal-pending", undefined, { timeout: 5000 });
+    expect(pending).toHaveTextContent("Too many fee-free requests");
+    const check = within(pending).getByRole("button", { name: "Check again" });
+    fireEvent.click(check);
+    await waitFor(() => expect(check).toBeEnabled());
+    expect(screen.getByTestId("buy-modal-pending")).toHaveTextContent("Too many fee-free requests");
+    expect(demo.relay.posts).toHaveLength(1);
+  });
+
   it("a purchase the relay refuses ends on the cart's failure panel, with a retry and a way out", async () => {
     const { closed } = renderBuy({ session: "web2", relay: "refuse" });
     const dialog = await settledDialog();

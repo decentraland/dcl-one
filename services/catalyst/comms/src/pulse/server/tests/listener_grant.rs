@@ -873,7 +873,8 @@ async fn assert_listener_cap(
     peer: u32,
     wallet: u32,
 ) {
-    srv.connect_pending(peer, ip.into(), 0).unwrap();
+    srv.connect_pending(peer, ip.into(), 0, Transport::Enet)
+        .unwrap();
     let f = signed_listener(peer, wallet).await;
     let action = dispatch_listener(srv, peer, &f).await;
     assert!(
@@ -922,15 +923,17 @@ async fn granted_listeners_share_an_ip_but_only_a_wallet_reconnect_replaces_a_pe
 
     // Pending connections still compete with players. Promotion frees these slots.
     for peer in 1..=PLAYER_CAP {
-        srv.connect_pending(peer, IP.into(), 0).unwrap();
+        srv.connect_pending(peer, IP.into(), 0, Transport::Enet)
+            .unwrap();
     }
     assert_eq!(
-        srv.connect_pending(PLAYER_CAP + 1, IP.into(), 0),
+        srv.connect_pending(PLAYER_CAP + 1, IP.into(), 0, Transport::Enet),
         Err(DisconnectReason::IpConnectionLimitExceeded)
     );
     for peer in 1..=LISTENER_CAP {
         if peer > PLAYER_CAP {
-            srv.connect_pending(peer, IP.into(), 0).unwrap();
+            srv.connect_pending(peer, IP.into(), 0, Transport::Enet)
+                .unwrap();
         }
         let f = signed_listener(peer, peer).await;
         promote_listener(&mut srv, &mut transports, peer, &f, None).await;
@@ -952,7 +955,8 @@ async fn granted_listeners_share_an_ip_but_only_a_wallet_reconnect_replaces_a_pe
     srv.on_disconnect(&mut transports, LISTENER_CAP)
         .await
         .unwrap();
-    srv.connect_pending(RECONNECT, IP.into(), 0).unwrap();
+    srv.connect_pending(RECONNECT, IP.into(), 0, Transport::Enet)
+        .unwrap();
     let replacement = signed_listener(RECONNECT, INCUMBENT).await;
     promote_listener(
         &mut srv,
@@ -985,7 +989,8 @@ async fn granted_listeners_share_an_ip_but_only_a_wallet_reconnect_replaces_a_pe
     );
 
     // The refused wallet can try again once the old transport releases its slot.
-    srv.connect_pending(LAST_PEER, IP.into(), 0).unwrap();
+    srv.connect_pending(LAST_PEER, IP.into(), 0, Transport::Enet)
+        .unwrap();
     let f = signed_listener(LAST_PEER, BEFORE_DISCONNECT).await;
     promote_listener(&mut srv, &mut transports, LAST_PEER, &f, None).await;
     assert_eq!(
@@ -1576,7 +1581,7 @@ async fn journal_release_disconnects_the_granted_listener_that_won_the_first_adm
         first.now_ms,
     );
     srv.replay_policy = policy;
-    srv.connect_pending(replacement, "127.0.0.1".into(), 0)
+    srv.connect_pending(replacement, "127.0.0.1".into(), 0, Transport::Enet)
         .unwrap();
     for (peer, f) in [(incumbent, &first), (replacement, &next)] {
         let handshake = f.handshake(

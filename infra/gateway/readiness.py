@@ -4,6 +4,7 @@ from enum import Enum
 from http.client import HTTPConnection, HTTPException
 import ipaddress
 import json
+import os
 import re
 import signal
 import socket
@@ -19,6 +20,7 @@ RECOVERY_INTERVAL = 10
 # Catalyst's required checks may take two seconds. Bound the entire sample,
 # including a peer that sends headers too slowly for a socket idle timeout.
 SAMPLE_TIMEOUT = 2.5
+CONNECTOR_CONFIRM_TIMEOUT = 0.25
 READY = "/health/ready"
 # Positive confirmation from Catalyst that storage is the only failed
 # required check. An ordinary 503 never grants access to any API route.
@@ -27,7 +29,10 @@ REPORT = "/health"
 CONNECTOR = "/health/connector"
 # Reserve one of the 32 destinations for the separate presenter.
 MAX_PODS = 31
+# Seconds without a DNS answer: every known pod is probed up to the first, only
+# those that still serve up to the second.
 POD_DNS_GRACE = 10
+POD_DNS_LIMIT = 60
 
 
 class ResolutionError(Enum):
@@ -106,12 +111,14 @@ class Samples:
         self.executor = executor
         self.pending = {}
 
-    def collect(self, keys, check, timeout, *, keep_late=False):
+    def collect(self, keys, check, timeout, *, keep_late=False, partial=False):
         deadline = time.monotonic() + timeout
         pending = self.pending.setdefault(check, {})
-        for key, task in list(pending.items()):
-            if key not in keys and task.done():
-                del pending[key]
+        # A focused check must leave late replies for all other roles intact.
+        if not partial:
+            for key, task in list(pending.items()):
+                if key not in keys and task.done():
+                    del pending[key]
         current, stale = {}, {}
         for key in keys:
             if key in pending and not keep_late:
@@ -151,23 +158,36 @@ class Membership:
         self.connectors = cfg["connector"] or self.primary or self.apis
         self.endpoints = set(self.apis + self.primary + self.connectors)
         self.headless = self.apis[0] if cfg.get("headless") else None
-        self.pods_expire = 0
+        self.pods_seen = 0
         self.addresses = {}
         self.excluded = {}
         self.admitted = set()
+        self.serving = set()
         self.previous = {}
         self.degraded = set()
+        self.had_connector = False
+        self.failed_confirmations = set()
 
     def sample(self, samples):
         lookups = [(name, True) if name == self.headless else (name,) for name in self.endpoints]
         answers = samples.collect(lookups, resolve, INTERVAL, keep_late=True)
         addresses = self.addresses
         fresh = False
+        listed = True
         for lookup in lookups:
             name = lookup[0]
             answer = answers.get(lookup, ResolutionError.TEMPORARY)
             if answer is ResolutionError.TEMPORARY and name in addresses:
-                if name != self.headless or time.monotonic() < self.pods_expire:
+                age = time.monotonic() - self.pods_seen
+                if name != self.headless or age < POD_DNS_GRACE:
+                    continue
+                listed = False
+                # Another program can get a stopped pod's address. The pod stops
+                # serving first, and from here on only a DNS answer brings its
+                # address back. One that qualified again before now stays.
+                serving = tuple(peer for peer in addresses[name] if peer in self.serving)
+                if serving and age < POD_DNS_LIMIT:
+                    addresses[name] = serving
                     continue
             if isinstance(answer, ResolutionError):
                 addresses.pop(name, None)
@@ -179,30 +199,68 @@ class Membership:
             else:
                 addresses[name] = answer
                 if name == self.headless:
-                    self.pods_expire = time.monotonic() + POD_DNS_GRACE
+                    self.pods_seen = time.monotonic()
                 if name in self.primary:
                     fresh = True
                     self.primary_expires = time.monotonic() + self.primary_ttl
                 self.excluded.pop(name, None)
         probes = {(peer, path) for peer in peers(self.apis + self.primary, addresses)
                   for path in (READY, REPORT)}
-        probes.update((peer, CONNECTOR) for peer in peers(self.connectors, addresses))
-        results = samples.collect(probes, probe, SAMPLE_TIMEOUT)
+        connectors = {(peer, CONNECTOR) for peer in peers(self.connectors, addresses)}
+        deadline = time.monotonic() + SAMPLE_TIMEOUT
+        results = samples.collect(probes | connectors, probe, SAMPLE_TIMEOUT)
+        if self.had_connector:
+            self.confirm_handoff(samples, connectors, results, deadline)
         # An unrelated process can take over a stale IP and pass /health/ready.
         # Only DNS confirms Cast ownership. The connector has its own lease check.
         if not fresh and self.primary_expires is not None and time.monotonic() >= self.primary_expires:
             self.primary_expires = None
             print("gateway withdrawing Cast primary: DNS answer expired", file=sys.stderr, flush=True)
-        return self.select(addresses, results, primary_fresh=self.primary_expires is not None)
+        return self.select(addresses, results, primary_fresh=self.primary_expires is not None, listed=listed)
 
-    def select(self, addresses, results, *, primary_fresh=True):
+    def confirm_handoff(self, samples, connectors, results, deadline):
+        # A slow successor may always exceed the short confirmation budget.
+        # Keep regular probes after a miss. A refusal ends that attempt
+        # and allows prompt confirmation on a later handoff.
+        self.failed_confirmations.intersection_update(
+            key for key in connectors - self.admitted if results.get(key) is not False)
+        # Avoid publishing an empty pool and starting the reload cooldown
+        # when a single successor already answers. Keep regular sampling
+        # after DNS loss and during the admitted owner's timeout grace.
+        passing = [key for key in connectors if results.get(key) is True]
+        if len(passing) != 1 or not any(path == CONNECTOR for _, path in self.previous):
+            return
+        key, = passing
+        if key in self.failed_confirmations or self.previous.get(key):
+            return
+        if any(results.get(old) is not False for old in connectors & self.admitted):
+            return
+        now = time.monotonic()
+        cutoff = min(deadline, now + CONNECTOR_CONFIRM_TIMEOUT)
+        if cutoff > now:
+            # Advance only this candidate's sample history. A timeout or
+            # refusal on the second request breaks the consecutive passes.
+            self.previous[key] = results[key]
+            results[key] = samples.collect([key], probe, cutoff - now, partial=True).get(key)
+            # The supervisor may resume after the wait and find a completed
+            # request even though its confirmation window has closed.
+            if results[key] is True and time.monotonic() > cutoff:
+                results[key] = None
+            if results[key] is not True:
+                self.failed_confirmations.add(key)
+
+    def select(self, addresses, results, *, primary_fresh=True, listed=True):
         admitted = set()
         # Preserve the two-sample admission rule when a full peer loses
         # storage. A timeout, transport error or drain is never a pass here.
         independent = []
+        # Without storage too, one timeout doesn't end an address's service.
+        answering = set()
         for peer in peers(self.apis, addresses):
             key = (peer, READY)
             now, before = results.get(key), self.previous.get(key)
+            if peer in self.serving and now is not False and (now, before) != (None, None):
+                answering.add(peer)
             if ((now is CORE_ONLY and (before in (True, CORE_ONLY) or key in self.admitted))
                     or (now is True and before is CORE_ONLY)):
                 independent.append(peer)
@@ -229,7 +287,10 @@ class Membership:
         apis = eligible(self.apis, READY)
         primary = eligible(self.primary, READY) if primary_fresh else []
         connectors = eligible(self.connectors, CONNECTOR)
+        if connectors:
+            self.had_connector = True
         self.admitted = admitted
+        self.serving = {peer for peer, _ in admitted}.union(independent, answering)
         self.degraded.intersection_update(apis + primary)
         for peer in set(apis + primary):
             key = (peer, REPORT)
@@ -244,11 +305,12 @@ class Membership:
         if self.headless:
             # A single successful /content/status request can hit the first new
             # pod while another is still on the previous release. Require two
-            # consecutive matching reports from the full, steady-sized pool.
+            # consecutive matching reports from the full, steady-sized pool. Without
+            # DNS a pod can be missing from it while it still runs.
             pods = peers(self.apis, addresses)
             reports = {sample.get((pod, REPORT)) for sample in (self.previous, results) for pod in pods}
             agreed = next(iter(reports)) if len(reports) == 1 else None
-            complete = (pods and pods == apis and len(connectors) == 1
+            complete = (listed and pods and pods == apis and len(connectors) == 1
                         and isinstance(agreed, Deployment) and agreed.replicas == len(pods))
             members["rollout"] = [agreed.revision] if complete else []
         self.previous = results
@@ -256,6 +318,45 @@ class Membership:
         # a fleet-wide withdrawal. Never restore a refused readiness check.
         preferred = [peer for peer in apis if peer not in self.degraded]
         return {"apis": preferred or apis, **members}
+
+
+class RolloutReport:
+    """Release progress in files nginx serves, so reporting it never needs a reload."""
+
+    def __init__(self, folder):
+        self.gate = folder / "rollout.json"
+        self.status = folder / "rollout-status.json"
+        self.published = None
+
+    def publish(self, commit, replicas):
+        if self.published == (commit, replicas):
+            return
+        rollout = {"commitHash": commit, "replicas": replicas}
+        # The strict gate exists only while the rollout is complete.
+        if commit is None:
+            self.gate.unlink(missing_ok=True)
+        try:
+            self.replace(self.status, {"complete": commit is not None, **rollout})
+            if commit is not None:
+                self.replace(self.gate, rollout)
+        except OSError as error:
+            # A missing file answers 503. Never leave an outdated completion behind.
+            self.gate.unlink(missing_ok=True)
+            self.status.unlink(missing_ok=True)
+            self.published = None
+            print(f"warning: rollout report not written: {error}", file=sys.stderr, flush=True)
+            return
+        self.published = (commit, replicas)
+
+    @staticmethod
+    def replace(path, report):
+        candidate = path.with_suffix(".next")
+        candidate.write_text(json.dumps(report))
+        candidate.replace(path)
+
+
+class Unconfirmed(RuntimeError):
+    """No new worker answered with the expected revision in time."""
 
 
 def confirm(sock_path, revision, nginx, stopped):
@@ -287,7 +388,7 @@ def confirm(sock_path, revision, nginx, stopped):
             warned = True
         stopped.wait(0.05)
     if not stopped.is_set():
-        raise RuntimeError("nginx did not activate the updated readiness configuration")
+        raise Unconfirmed("nginx did not activate the updated readiness configuration")
 
 
 def reload_interval(current, members):
@@ -337,8 +438,52 @@ class WorkerWatch:
         self.high = high
 
 
-def supervise(cfg, command, conf, render):
+class FileServer:
+    """The nginx that reads the content tree. A hung mount ignores every signal but SIGKILL."""
+
+    def __init__(self, command, sock):
+        self.command, self.sock = command, sock
+        self.process = None
+        self.failed = False
+        self.start()
+
+    def start(self):
+        self.sock.unlink(missing_ok=True)
+        self.process = subprocess.Popen([*self.command, "-g", "daemon off;"], start_new_session=True)
+
+    def stop(self):
+        if self.process is None:
+            return
+        try:
+            os.killpg(self.process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.process.wait()
+        self.process = None
+
+    def ensure(self):
+        if self.process is not None:
+            if self.process.poll() is None:
+                return
+            print("warning: the gateway file server exited; restarting it", file=sys.stderr, flush=True)
+            self.stop()
+        try:
+            self.start()
+        except OSError as error:
+            # Such as the container's process limit. Every other route still works, so retry on the next pass.
+            if not self.failed:
+                print(f"warning: the gateway file server did not start; retrying: {error}", file=sys.stderr, flush=True)
+            self.failed = True
+        else:
+            self.failed = False
+
+
+def supervise(cfg, command, conf, render, files=None):
     membership = Membership(cfg)
+    # A killed nginx leaves its sockets behind, and the next one can't bind to them.
+    for name in ("status.sock", "dispatch.sock"):
+        (conf.parent / name).unlink(missing_ok=True)
+    files = FileServer(files, conf.parent / "files.sock") if files else None
     # Allow three HTTP probes per destination even while DNS is pending.
     destinations = MAX_PODS + 1 if membership.headless else len(membership.endpoints)
     executor = ThreadPoolExecutor(max_workers=4 * destinations)
@@ -346,6 +491,10 @@ def supervise(cfg, command, conf, render):
     stopped = threading.Event()
     quitting = threading.Event()
     deadline = None
+    report = RolloutReport(conf.parent) if membership.headless else None
+    if report:
+        # The directory can outlive a container restart.
+        report.publish(None, 0)
     nginx = subprocess.Popen([*command, "-g", "daemon off;"])
 
     def stop(signum, _frame):
@@ -369,9 +518,13 @@ def supervise(cfg, command, conf, render):
         confirm(sock, revision, nginx, stopped)
         workers = None
         draining = False
+        unconfirmed = False
+        unwritten = False
         public_workers = None
         while not stopped.is_set() and nginx.poll() is None:
             started = time.monotonic()
+            if files:
+                files.ensure()
             if draining:
                 # Includes every previous generation, even requests that fit
                 # entirely in memory. Without procfs use the full drain budget.
@@ -381,14 +534,20 @@ def supervise(cfg, command, conf, render):
             begin_drain = deadline is not None and not draining
             # Remove the public listener first. Continue refreshing API
             # membership while the old workers finish receiving requests.
-            members = current if begin_drain else membership.sample(samples)
+            sampled = current if begin_drain else membership.sample(samples)
+            commit, = sampled.get("rollout") or [None]
+            members = {role: peers for role, peers in sampled.items() if role != "rollout"}
             # The first worker can answer confirm() while nginx is still
             # forking the rest. Sample the baseline after the first probe round.
             if workers is None:
                 workers = WorkerWatch(nginx.pid)
             else:
                 workers.sample()
-            changed = members != current and (
+            if report and not begin_drain:
+                # A release is complete only once nginx routes to the sampled pools.
+                applied = members == current and not unconfirmed
+                report.publish(commit if applied else None, len(current["apis"]))
+            changed = unwritten or unconfirmed or members != current and (
                 last_reload is None or time.monotonic() - last_reload >= reload_interval(current, members))
             if (begin_drain or changed) and not stopped.is_set():
                 if begin_drain:
@@ -396,19 +555,42 @@ def supervise(cfg, command, conf, render):
                     draining = True
                 revision += 1
                 candidate = conf.with_suffix(".next")
-                candidate.write_text(render(members, revision, draining))
-                candidate.replace(conf)
+                config = render(members, revision, draining)
+                try:
+                    candidate.write_text(config)
+                    candidate.replace(conf)
+                except OSError as error:
+                    # A full disk, for example. Exiting would not free it, and nginx still serves.
+                    if not unwritten:
+                        print(f"warning: can't write the new configuration: {error}; retrying",
+                              file=sys.stderr, flush=True)
+                    unwritten = True
+                    stopped.wait(INTERVAL)
+                    continue
+                unwritten = False
                 if stopped.is_set():
                     break
                 nginx.send_signal(signal.SIGHUP)
                 last_reload = time.monotonic()
-                confirm(sock, revision, nginx, stopped)
+                try:
+                    confirm(sock, revision, nginx, stopped)
+                except Unconfirmed as error:
+                    # The old workers still serve. Reload once more with the
+                    # latest members. A config nginx keeps refusing must exit.
+                    if unconfirmed:
+                        raise
+                    unconfirmed = True
+                    print(f"warning: {error} (revision {revision}); retrying once", file=sys.stderr, flush=True)
+                    continue
                 if stopped.is_set():
                     break
+                unconfirmed = False
                 current = members
                 print(f"gateway revision {revision}: " +
                       ", ".join(f"{name}={len(peers)}" for name, peers in members.items()),
                       file=sys.stderr, flush=True)
+                if report:
+                    report.publish(commit, len(current["apis"]))
             delay = started + INTERVAL - time.monotonic()
             if draining:
                 stopped.wait(max(0, min(delay, deadline - time.monotonic())))
@@ -428,3 +610,5 @@ def supervise(cfg, command, conf, render):
         if nginx.poll() is None and not stopped.is_set():
             nginx.terminate()
             nginx.wait()
+        if files:
+            files.stop()

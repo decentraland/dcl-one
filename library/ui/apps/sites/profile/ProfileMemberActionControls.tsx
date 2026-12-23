@@ -4,6 +4,7 @@ import { GeneralCheck, MenusBlock } from '../../../foundations/icons'
 
 import styles from './ProfileMemberActionControls.module.css'
 import { ProfileShareMenu, type MoreAction } from './ProfileMoreActions'
+import { useProfileCopy } from './profile-copy'
 
 type Friendship =
   'none' | 'request_sent' | 'request_received' | 'friends' | 'blocked' | 'blocked_by'
@@ -52,11 +53,12 @@ export function ProfileMemberActionControls({
   onDismissNotice
 }: ProfileMemberActionProps) {
   const viewport = useMediaQuery('(max-width: 767px)') ? 'mobile' : 'desktop'
+  const { friends: copy, tryAgain: tryAgainLabel, placeDetail } = useProfileCopy()
   const blocked = state === 'blocked'
   const busy = pendingAction !== undefined || blockingPending
   const tryAgain = (
     <Button variant="secondary" size="md" loading={retrying} onClick={retry}>
-      Try again
+      {tryAgainLabel}
     </Button>
   )
 
@@ -66,6 +68,7 @@ export function ProfileMemberActionControls({
     <FriendCTA
       viewport={viewport}
       status={status}
+      labels={copy.cta}
       aria-label={name}
       loading={running(run)}
       disabled={busy && !running(run)}
@@ -75,15 +78,21 @@ export function ProfileMemberActionControls({
 
   let friend: ReactNode
   if (!signedIn) {
-    friend = <FriendCTA viewport={viewport} status="add" onClick={onSignIn} />
+    friend = <FriendCTA viewport={viewport} status="add" labels={copy.cta} onClick={onSignIn} />
   } else if (state === undefined) {
     friend = friendshipFailed ? (
       <>
-        <span className={styles.label}>Friendship unavailable</span>
+        <span className={styles.label}>{copy.friendshipUnavailable}</span>
         {tryAgain}
       </>
     ) : (
-      <FriendCTA viewport={viewport} status="add" loading aria-label="Loading friendship" />
+      <FriendCTA
+        viewport={viewport}
+        status="add"
+        labels={copy.cta}
+        loading
+        aria-label={copy.loadingFriendship}
+      />
     )
   } else if (state === 'request_sent') {
     friend = cta('sent', 'cancel')
@@ -94,14 +103,14 @@ export function ProfileMemberActionControls({
         <Button
           size="md"
           leadingIcon={<GeneralCheck {...ICON} />}
-          aria-label="Accept friend request"
+          aria-label={copy.acceptRequest}
           loading={running('accept')}
           disabled={busy && !running('accept')}
           onClick={() => act('accept')}
         >
-          Accept
+          {copy.accept}
         </Button>
-        {cta('reject', 'reject', 'Reject friend request')}
+        {cta('reject', 'reject', copy.rejectRequest)}
       </>
     )
   } else if (state === 'friends') {
@@ -112,6 +121,7 @@ export function ProfileMemberActionControls({
       <FriendCTA
         viewport={viewport}
         status="blocked"
+        labels={copy.cta}
         loading={blockingPending}
         disabled={pendingAction !== undefined || !blockListReady}
         onClick={() => setBlock(false)}
@@ -129,7 +139,7 @@ export function ProfileMemberActionControls({
     ...(signedIn && !blockingFailed
       ? [
           {
-            label: blocked ? 'Unblock user' : 'Block user',
+            label: blocked ? copy.unblockUser : copy.blockUser,
             icon: <MenusBlock {...ICON} />,
             danger: !blocked,
             disabled: busy || !blockListReady,
@@ -147,7 +157,7 @@ export function ProfileMemberActionControls({
         {/* One Try again serves both failed reads. */}
         {signedIn && blockingFailed && !friendshipFailed ? (
           <>
-            <span className={styles.label}>Block unavailable</span>
+            <span className={styles.label}>{copy.blockUnavailable}</span>
             {tryAgain}
           </>
         ) : null}
@@ -162,7 +172,14 @@ export function ProfileMemberActionControls({
       {/* The status region stays mounted, so a screen reader hears each result. An alert is announced when it appears, and stays until it is closed. */}
       <Toast onClose={onDismissNotice}>{notice?.kind === 'status' ? notice.text : null}</Toast>
       {notice?.kind === 'error' ? (
-        <Toast role="alert" variant="error" duration={0} closeButton onClose={onDismissNotice}>
+        <Toast
+          role="alert"
+          variant="error"
+          duration={0}
+          closeButton
+          closeLabel={placeDetail.close}
+          onClose={onDismissNotice}
+        >
           {notice.text}
         </Toast>
       ) : null}

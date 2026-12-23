@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 import type { Pool } from "pg";
 
+import { rateKey } from "../client-ip.server";
 import { pairingDatabaseUrl, pairingPool } from "../catalyst/pool.server";
 
 const PAIR_TTL_MS = 5 * 60_000;
@@ -321,22 +322,6 @@ export const pairStore: PairStore = {
 const RATE_WINDOW_MS = 5 * 60_000;
 const RATE_MAX_CREATES = 30;
 const rateBuckets = new Map<string, { windowStart: number; count: number }>();
-
-/**
- * The network a create is counted against: an IPv4 address itself, an IPv6 address by its /64
- * (one client usually holds a whole /64, so per address it could rotate past the limit), as the
- * catalyst's own per-network caps do.
- */
-export function rateKey(ip: string): string {
-  if (!ip.includes(":")) return ip;
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
-  if (mapped) return mapped[1];
-  const [head, tail = ""] = ip.toLowerCase().split("::", 2);
-  const left = head ? head.split(":") : [];
-  const right = tail ? tail.split(":") : [];
-  const groups = [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right];
-  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":")}::/64`;
-}
 
 export function allowPairCreate(ip: string, now = Date.now()): boolean {
   if (rateBuckets.size > 10_000) {

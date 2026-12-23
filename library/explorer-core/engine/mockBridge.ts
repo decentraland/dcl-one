@@ -3,6 +3,7 @@
 // app this is the super-user SDK7 bridge scene forwarding to SystemApi — the
 // page-side BridgeClient does not change at all.
 
+import { FREE_SLOTS, planOutfitDeletion } from './outfitDeletion'
 import {
   bridgeChannelName,
   COMMUNITY_MEMBERS_PAGE,
@@ -974,7 +975,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     // No engine in mock mode, so no real pose stream: walk a slow circle near Genesis
     // Plaza at the same ~20/s cadence the real bridge uses, so the minimap has something
     // to follow, centre on, and rotate with. Genesis City, so the DOM tile styles apply.
-    reply({ kind: 'realmInfo', realm: 'https://realm-provider.decentraland.org/main', satelliteView: GENESIS_SATELLITE_VIEW })
+    reply({ kind: 'realmInfo', realm: 'https://realm-provider.decentraland.org/main', satelliteView: GENESIS_SATELLITE_VIEW, realmKind: 'genesisCity' })
     // The real bridge resolves this per parcel from the live scene list; the mock circles
     // inside one scene, so a single push is the whole story.
     reply({ kind: 'sceneInfo', title: 'Genesis Plaza', scene: 'bafkreigenesisplazahash', parcel: { x: 0, y: 0 }, realm: 'main' })
@@ -1576,8 +1577,11 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'deleteOutfit') {
       outfitWork(msg.slot, 'delete', () => {
-        mockOutfits.outfits = mockOutfits.outfits.filter((o) => o.slot !== msg.slot)
-        reply({ kind: 'outfits', metadata: mockOutfits })
+        const names = msg.slot >= FREE_SLOTS && o.hasPreviousLogin ? ownedNamesOf(o) : undefined
+        if (names != null) reply({ kind: 'ownedNames', names })
+        const plan = planOutfitDeletion(mockOutfits.outfits, msg, names)
+        if (typeof plan !== 'string') mockOutfits.outfits = plan.remaining
+        reply({ kind: 'outfits', metadata: mockOutfits, needsRowConfirmation: plan === 'confirmRow' })
       })
       return
     }

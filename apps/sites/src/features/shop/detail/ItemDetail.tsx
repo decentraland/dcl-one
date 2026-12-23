@@ -14,6 +14,7 @@ import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { OfferEntry } from "../market/components/OfferEntry";
+import { useEmailTrading } from "../market/emailTrading";
 import { parseEvmAddress, shortAddress, sameAddress } from "@shop/model/address";
 import { parseManaWei, parseUsdCents, type ManaWei, type UsdCents } from "@shop/model/money";
 import { offerQuote, offerSettlementKey, type CartListingRef } from "@shop/model/purchase";
@@ -655,6 +656,9 @@ export default function ItemDetail() {
   // The activity's tab (Figma pdp-activity): Listings unless the visitor picks another; the page's resale links open it.
   const [activityTab, setActivityTab] = useState<ActivityTab>("listings");
   // Each purchase dialog keeps what it opened on (`reviewed`, the page's `reviewKey` then): see `reviewKey`.
+  // An email account sells, re-prices and takes down its own Polygon wearable or emote here while the web Shop lets it
+  // (`dapps-shop-email-trading`), and accepts offers on it; the links of the token's other Marketplace pages stay a web3 wallet's.
+  const emailTrades = useEmailTrading(isTokenRoute ? { chainId: current.chainId, category: current.category } : null) === "on";
   const [buyingOrder, setBuyingOrder] = useState<{ order: LegacyOrderRef; quoted: ManaWei | null; reviewed: string | null } | null>(null);
   // An order that went out (confirmed, or still confirming) has the page read again once its dialog closes, or the page
   // unmounts, not while it shows: the read drops the token until it answers, and would take the dialog with it.
@@ -820,8 +824,9 @@ export default function ItemDetail() {
   // The owner's own listing price (Figma owner-remove), read from the listing whatever the owner may pay with.
   const ownListingMana = owns && ownedQ.data?.isOnSale ? parseManaWei(current.manaWei ?? null) : null;
   // An owner transfers on Polygon through the relay whatever the account, on Ethereum only from a web3 wallet; selling,
-  // editing and taking a listing down stay web3 until a web2 seller is told the sale pays MANA, not Credits.
+  // editing and taking a listing down are a web3 wallet's, and an email account's where it may trade (`emailTrades`).
   const canTransfer = marketplaceWeb3 || (marketplacePublic && relayedTransfer({ chainId: current.chainId, category: current.category }));
+  const canSell = marketplaceWeb3 || emailTrades;
   const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
@@ -1080,7 +1085,7 @@ export default function ItemDetail() {
                             </div>
                           </div>
                         ) : null}
-                        {marketplaceWeb3 ? (
+                        {canSell ? (
                           <>
                             <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
                               {pdpText("itemDetail.editPrice")}
@@ -1098,7 +1103,7 @@ export default function ItemDetail() {
                             {t("itemDetail.manageTransfer")}
                           </LinkButton>
                         ) : null}
-                        {marketplaceWeb3 ? (
+                        {canSell ? (
                           <LinkButton to={shopPath("tokenSell", params2)} variant="text" testId="owner-resell">
                             {pdpText("itemDetail.resell")}
                           </LinkButton>
@@ -1108,10 +1113,10 @@ export default function ItemDetail() {
                   ) : (
                     <p>{t("itemDetail.ownToken")}</p>
                   )}
-                  {marketplaceWeb3 ? (
+                  {marketplaceWeb3 || emailTrades ? (
                     <div className="shop-detail__manage-more">
                       <Link to={shopPath("tokenBids", params2)}>{t("itemDetail.bids")}</Link>
-                      <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link>
+                      {marketplaceWeb3 ? <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link> : null}
                     </div>
                   ) : null}
                 </section>

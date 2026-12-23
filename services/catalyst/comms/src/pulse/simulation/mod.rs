@@ -14,6 +14,7 @@ use crate::pulse::interest::{
     InterestCollector, InterestEntry, PeerViewSimulationTier, SceneListenerState,
     SpatialAreaOfInterest,
 };
+use crate::pulse::metrics::traffic::{DELTA_TIERS, DeliveryMetrics};
 use crate::pulse::realm_grids::RealmSpatialGrids;
 use crate::pulse::snapshot::{
     ChangeMoment, EmoteState, IdentityBoard, PeerSnapshot, ProfileBoard, SceneAnimationState,
@@ -209,19 +210,20 @@ pub fn create_delta_message(
         delta.point_at_z = Some(v);
     }
 
-    if tier == PeerViewSimulationTier::TIER_0 || tier == PeerViewSimulationTier::TIER_1 {
-        if from.velocity_x != to.velocity_x {
-            delta.velocity_x = Some(to.velocity_x);
-        }
-        if from.velocity_y != to.velocity_y {
-            delta.velocity_y = Some(to.velocity_y);
-        }
-        if from.velocity_z != to.velocity_z {
-            delta.velocity_z = Some(to.velocity_z);
-        }
-        if from.movement_blend != to.movement_blend {
-            delta.movement_blend = Some(to.movement_blend);
-        }
+    // Every tier: without them a far observer, sent a delta only every tier-2 interval, is left
+    // with a speed and gait that stopped changing at the last nearer state (a chased player in a
+    // game of tag at range).
+    if from.velocity_x != to.velocity_x {
+        delta.velocity_x = Some(to.velocity_x);
+    }
+    if from.velocity_y != to.velocity_y {
+        delta.velocity_y = Some(to.velocity_y);
+    }
+    if from.velocity_z != to.velocity_z {
+        delta.velocity_z = Some(to.velocity_z);
+    }
+    if from.movement_blend != to.movement_blend {
+        delta.movement_blend = Some(to.movement_blend);
     }
 
     delta
@@ -558,6 +560,17 @@ pub struct PeerSimulation {
     scene_content_told: HashMap<u32, ContentTold>,
     /// The time of the tick being simulated.
     now_ms: u32,
+    /// Deltas sent and their staleness since the last [`Self::take_delivery_metrics`].
+    delivery: DeliveryMetrics,
+    /// The buffers the next take swaps in, emptied by [`Self::recycle_delivery_metrics`].
+    spare_delivery: DeliveryMetrics,
+}
+
+/// Whether a delta is the steady-state fan-out of a fresh publish or the answer to a resync.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeltaOrigin {
+    Steady,
+    Resync,
 }
 
 pub const DEFAULT_PENDING_AUTH_CLEAN_TIMEOUT_MS: u32 = 30_000;
@@ -588,7 +601,23 @@ impl PeerSimulation {
             tick_delta_cache: HashMap::new(),
             scene_content_told: HashMap::new(),
             now_ms: 0,
+            delivery: DeliveryMetrics::default(),
+            spare_delivery: DeliveryMetrics::default(),
         }
+    }
+
+    /// What was delivered since the last call. Hand it back to
+    /// [`Self::recycle_delivery_metrics`] once recorded, so the next tick reuses its buffers.
+    /// The next tick samples staleness at a stride set from this one.
+    pub fn take_delivery_metrics(&mut self) -> DeliveryMetrics {
+        let mut next = std::mem::take(&mut self.spare_delivery);
+        next.sample_after(&self.delivery);
+        std::mem::replace(&mut self.delivery, next)
+    }
+
+    pub fn recycle_delivery_metrics(&mut self, mut taken: DeliveryMetrics) {
+        taken.clear();
+        self.spare_delivery = taken;
     }
 
     pub fn set_seq_encoding(&mut self, mode: SeqEncoding) {
@@ -1149,6 +1178,7 @@ impl PeerSimulation {
                     target: latest,
                 },
                 PacketMode::UnreliableSequenced,
+                DeltaOrigin::Steady,
             );
             return latest.clone();
         };
@@ -1171,6 +1201,7 @@ impl PeerSimulation {
                         target: latest,
                     },
                     PacketMode::Reliable,
+                    DeltaOrigin::Resync,
                 );
                 crate::pulse::metrics::resync_seq_gap(
                     crate::pulse::metrics::RESYNC_OUTCOME_DELTA,
@@ -1357,6 +1388,7 @@ impl PeerSimulation {
         entry: InterestEntry,
         span: DeltaSpan<'_>,
         mode: PacketMode,
+        origin: DeltaOrigin,
     ) {
         let DeltaSpan {
             board,
@@ -1366,6 +1398,15 @@ impl PeerSimulation {
         let (subject_id, tier) = (entry.subject, entry.tier);
         if baseline.seq == target.seq {
             return;
+        }
+        let tier_index = usize::from(tier.value()).min(DELTA_TIERS - 1);
+        self.delivery.deltas[tier_index] = self.delivery.deltas[tier_index].saturating_add(1);
+        if origin == DeltaOrigin::Steady {
+            // Wrapping, as the tick is a u32 of milliseconds; a target stamped after `now_ms` (a
+            // wrapped or teleported clock) shows as a difference of 2^31 or more and records 0.
+            let age = self.now_ms.wrapping_sub(target.server_tick);
+            let age = if age >= 1 << 31 { 0 } else { age };
+            self.delivery.steady_delta(tier_index, age);
         }
         let animation = self.sends_scene_animation();
         let delta = self
