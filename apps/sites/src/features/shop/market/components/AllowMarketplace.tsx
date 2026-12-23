@@ -38,7 +38,7 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
 }): ReactNode {
   const { account } = useShopWallet();
   const [checking, setChecking] = useState(false);
-  const { view, done, close, screen, fee, ready } = useEthereumAction({ reviewed, account, purpose: "allow", done: "allowed", feeTestId: "shop-allow-fee", onClose, env, onConfirmFee: () => void allow("confirmFeeWith"), checking });
+  const { view, done, close, screen, buying, fee, ready } = useEthereumAction({ reviewed, account, purpose: "allow", done: "allowed", feeTestId: "shop-allow-fee", onClose, env, onConfirmFee: () => void allow("confirmFeeWith"), checking });
   // Given on an earlier opening, it may have been taken back since: it is read again, and only what that finds counts.
   const earlier = useRef(done);
   useEffect(() => {
@@ -64,8 +64,8 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
     setChecking(false);
     if (needed && !stopped.current) void view[send](wallet);
   }
-  // Waiting for its new fee it sent nothing, so what stops it takes its place there too.
-  if (screen && !(blocked && view.send?.kind === "fee-moved")) return screen;
+  // Waiting for its new fee it sent nothing, so what stops it takes its place there too; not of ETH being bought.
+  if (screen && !(blocked && !buying && view.send?.kind === "fee-moved")) return screen;
   const shell = { title, subject: tokenName(token), testId: "shop-allow", onClose: close, phase: "review", status: "" };
   if (done)
     return (

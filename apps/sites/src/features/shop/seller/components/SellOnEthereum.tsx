@@ -6,7 +6,7 @@ import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, S
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
@@ -114,6 +114,11 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   // A listing found as it was read again, which the page didn't know of. Back from another tab, where it may have been
   // removed, it is looked for again.
   const foundKey = ["listing-found", chainId, collection, token.tokenId, seller?.toLowerCase()];
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => void (here.current = false);
+  }, []);
   const found = useQuery<ListingRef | null>({
     queryKey: foundKey,
     queryFn: async () => {
@@ -164,7 +169,8 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
     if (!live || !sameToken(live, token) || !sameAddress(live.owner, self)) throw new ListingStoppedError("This isn't in your account anymore.");
     const other = listingNow(live, orders);
     if (other) {
-      qc.setQueryData(foundKey, other);
+      // Closed meanwhile, the next opening reads it for itself.
+      if (here.current) qc.setQueryData(foundKey, other);
       throw new ListingStoppedError("This item is already on sale.");
     }
     return mayMove;

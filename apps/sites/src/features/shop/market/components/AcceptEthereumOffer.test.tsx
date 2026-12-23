@@ -371,6 +371,33 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(isOfferAcceptLocked(KEY)).toBe(went);
   });
 
+  it("should not let go, once closed, a token that its offer opened again is still accepting", async () => {
+    const env = { records: { show: () => [] } } as never;
+    const first = open(await offer(), env);
+    await screen.findByTestId("shop-accept-confirm");
+    type("8");
+    let end: () => void = () => {};
+    did.confirm.mockImplementation(async () => {
+      s.views.acceptOffer = view({ busy: true });
+      first.again();
+      await new Promise<void>((resolve) => (end = resolve));
+      return false;
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Accept offer" })).toBeDisabled());
+    first.unmount();
+    const second = open(await offer(), env);
+    await screen.findByTestId("shop-accept-confirm");
+    s.views.acceptOffer = view({ review: null, send: { kind: "fee-moved", confirmedMax: 1n, fee: { likely: 1n, max: 2n }, ethBalance: ETH.balance, steps: [{ step: "accept", state: "waiting" }] } });
+    second.again();
+    end();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(isOfferAcceptLocked(KEY)).toBe(true);
+    // It ends with the dialog that has it now.
+    second.unmount();
+    expect(isOfferAcceptLocked(KEY)).toBe(false);
+  });
+
   it("should say that an earlier send it takes the place of can still go through", async () => {
     const page = open(await offer());
     await screen.findByTestId("shop-accept-confirm");

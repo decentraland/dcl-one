@@ -135,6 +135,9 @@ function whyNot(error: unknown): ReactNode {
   return "We couldn't check this offer. Try again in a moment.";
 }
 
+/** The dialog each lock is open in: one closed meanwhile doesn't let go what another took over. */
+const openIn = new WeakMap<OfferReservation, object>();
+
 function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & { reviewed: Send<"acceptOffer">; moved: boolean; capable: boolean }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -156,6 +159,7 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   // Waiting for its new fee it sent nothing, and confirming that fee sends it: the lock stays until the dialog closes.
   const feeMoved = useRef(false);
   feeMoved.current = view.send?.kind === "fee-moved";
+  const [self] = useState(() => ({}));
   const letGo = () => {
     hold.current?.release();
     hold.current = null;
@@ -168,15 +172,17 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
     void confirm().finally(() => {
       // Nothing went: the review is there again. Closed meanwhile, only a record of the try says that it may have gone.
       const went = closed.current ? recordsOf((env?.records ?? pageRecords).show(account ?? ""), key).some((r) => r.sentAt >= since) : latest.current || feeMoved.current;
-      if (!went) letGo();
+      if (!went && !(closed.current && hold.current && openIn.has(hold.current))) letGo();
     });
   };
   useEffect(() => {
     // Opened again while its acceptance may still go through: this dialog ends the lock the earlier one left.
     hold.current ??= heldOfferAccept(tokenKey(token), offerKey(bid));
+    if (hold.current) openIn.set(hold.current, self);
     closed.current = false;
     return () => {
       closed.current = true;
+      if (hold.current && openIn.get(hold.current) === self) openIn.delete(hold.current);
       if (!latest.current) letGo();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -234,6 +240,7 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   const confirm = () => {
     hold.current ??= reserveOfferAccept(tokenKey(token), { offer: offerKey(bid), purchase: purchaseKey(reviewed.purchase, token.chainId as EthereumChainId) });
     if (!hold.current) return setTaken(true);
+    openIn.set(hold.current, self);
     follow(view.confirm);
   };
   return (

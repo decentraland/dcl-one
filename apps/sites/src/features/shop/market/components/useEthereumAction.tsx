@@ -92,5 +92,5 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
     ) : (
       <ShopEthereumFundsCheck feeOnly funds={view.funds} onBuyEth={funding.onBuyEth} onItsWay={funding.onItsWay} address={account ?? undefined} onRetry={() => void view.refresh()} />
     );
-  return { action, view, done, under, close, screen, fee, ready: !!review && fundsReady && !view.busy };
+  return { action, view, done, under, close, screen, buying: funding.dialog !== null, fee, ready: !!review && fundsReady && !view.busy };
 }
