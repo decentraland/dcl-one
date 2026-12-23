@@ -376,7 +376,7 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
       void qc.invalidateQueries({ queryKey: approvalKey });
       // The list is read again, so going back shows the offer as it is now.
       if (error instanceof OfferMismatchError || error instanceof OfferChangedError || error instanceof OfferClosedError || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
-      if (isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+      if (error instanceof TokenMovedError || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       // An email account's operation that ended before a step was handed over: the in-app wallet or the page refused it. A step
       // that went out, or may have, still says so.
       const stopped = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;

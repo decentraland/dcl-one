@@ -481,7 +481,7 @@ export async function acceptPreparedOffer(opts: {
     opts.onPermission();
   }
   // Read again even when the permission was held: the acceptance is the last thing signed.
-  await closing(recheck());
+  await closing(bounded(recheck(), wait?.readTimeoutMs ?? READ_TIMEOUT_MS));
   opts.onStep("accept");
   const acceptance = opts.bind(confirmIntent({ kind: "offerAccept", account: account.toLowerCase(), chainId, venue: reviewed.venue, trade: onChainTrade(trade, account.toLowerCase()) as unknown as OnChainTrade }));
   return guardStep(intentProvider(opts.provider, acceptance, () => review.live()), (to) => closing(relayAcceptTrade({ ...to, review, trade, account, wait, onSubmitted: opts.onSubmitted })));

@@ -1,4 +1,4 @@
-// Whether the web Shop lets the signed-in email account sell, re-price or take down its own resale
+// Whether the web Shop lets the signed-in email account sell, re-price or take down its own resale, or accept an offer on it
 // (`dapps-shop-email-trading`, market/access-rule.ts `emailTradingAccess`). The screens gate on it. The account's in-app
 // signer holds the same switch where it signs (`resaleAuthority.ts`): a screen that shows the buttons can still be refused
 // a signature, never the other way round.

@@ -96,9 +96,9 @@ async function signedOffer(over: Partial<Trade> = {}, by: FakeWallet = bidder): 
   return { ...trade, id: "bid-trade-b1", contract: MARKET, ...over } as Trade;
 }
 
-type Setup = { row?: Partial<Bid>; reads?: Trade[]; onSale?: boolean; orders?: FakeRoute; owner?: () => string; /** How many reads of the offer answer; the later ones fail. */ readable?: number; /** Runs right after the signer's last look at the operation, its signature made: before the page goes on with it. */ onSigned?: () => void; /** The in-app wallet refuses to sign, with a wallet's "unauthorized" code. */ refuses?: boolean };
+type Setup = { row?: Partial<Bid>; reads?: Trade[]; onSale?: boolean; orders?: FakeRoute; owner?: () => string; /** How many reads of the offer answer; the later ones fail. */ readable?: number; /** How many reads of the offer answer before one never does. */ silentFrom?: number; /** Runs right after the signer's last look at the operation, its signature made: before the page goes on with it. */ onSigned?: () => void; /** The in-app wallet refuses to sign, with a wallet's "unauthorized" code. */ refuses?: boolean };
 
-async function open({ row, reads, onSale = false, orders, owner, readable = Infinity, onSigned, refuses = false }: Setup = {}) {
+async function open({ row, reads, onSale = false, orders, owner, readable = Infinity, silentFrom = Infinity, onSigned, refuses = false }: Setup = {}) {
   const wallet = fakeWallet();
   setThirdwebSession({ token: "example-session-1", address: wallet.address });
   const sign = (typed: unknown, from: string) => refuses ? Promise.reject(Object.assign(new Error("refused"), { code: 4100 })) : wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed, (_k, v) => (typeof v === "bigint" ? v.toString() : v))] }) as Promise<string>;
@@ -126,7 +126,7 @@ async function open({ row, reads, onSale = false, orders, owner, readable = Infi
       { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [jacket()], total: 1 } }) },
       orders ?? { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: onSale ? [listed] : [], total: onSale ? 1 : 0 } }) },
       { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [offered], total: 1, page: 0, pages: 1, limit: 100 } } }) },
-      { method: "GET", path: /^\/v1\/trades\/bid-trade-b1$/, reply: () => (n >= readable ? { status: 500, body: { ok: false, message: "down" } } : { body: { ok: true, data: trades[Math.min(n++, trades.length - 1)] } }) },
+      { method: "GET", path: /^\/v1\/trades\/bid-trade-b1$/, reply: () => (n >= silentFrom ? new Promise<never>(() => undefined) : n >= readable ? { status: 500, body: { ok: false, message: "down" } } : { body: { ok: true, data: trades[Math.min(n++, trades.length - 1)] } }) },
     ],
   });
   return { wallet, reads: () => n };
@@ -224,6 +224,23 @@ describe("when an email account accepts an offer on its wearable", () => {
     press(confirm);
     expect(await screen.findByRole("alert")).toHaveTextContent("Neon Jacket isn't in this account anymore.");
     nothing(wallet);
+    // The page reads the item again: its offers aren't this account's to accept now.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Accept", hidden: true })).toBeNull());
+  });
+
+  it("should end with nothing sent when the last read of the offer never answers", async () => {
+    const { wallet } = await open({ silentFrom: 1 });
+    const confirm = await review();
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      press(confirm);
+      expect(await screen.findByText("Checking the offer…")).toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't check this offer, so nothing was sent. Try again in a moment.");
+      nothing(wallet);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("should read the offer again under a new sign-in, and go on only on a later press", async () => {
