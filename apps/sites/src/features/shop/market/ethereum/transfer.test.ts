@@ -1,6 +1,6 @@
 // A token an email account gives away on Ethereum, over a chain whose owner changes only when a transaction is mined.
 import { decodeFunctionData, encodeFunctionResult, keccak256, parseAbi, parseTransaction, toFunctionSelector, type Hex } from "viem";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
 import { ERC721_ABI, manaToken } from "@shop/market/lib/contracts";
@@ -632,14 +632,22 @@ describe("a transfer on Ethereum", () => {
     it("should say it went through, waiting for nothing, when the sender holds it behind an acceptance and the token is with its recipient", async () => {
       const s = store(transfer(ANA));
       await s.refresh();
-      // Since the review: an acceptance of an offer on the token, which the node has. It is no transfer, so the sender is the
-      // one that holds this behind it; the token reaches ANA while the sender reads the step.
+      // An acceptance of an offer on the token, from another tab, which the node has. It turns up as the page reads the fee,
+      // past its own look, so the sender is the one that holds this behind it; the token reaches ANA while it reads the step.
       const accepting = { purchase: `${TEST_CHAIN}:action:acceptOffer:0x${"7a".repeat(20)}:${LAND}:7:0x${"01".repeat(32)}`, step: "buy" as const, attempt: "accept", hash: `0x${"ac".repeat(32)}` as Hex, nonce: 4, maxFee: "1", sentAt: clock };
-      records.write(account, [accepting]);
-      chain.known.add(accepting.hash);
-      chain.pendingNonce = 5;
-      chain.estimate = () => ((owner = ANA), 130_000n);
+      const { baseFee } = chain;
+      Object.defineProperty(chain, "baseFee", {
+        get: () => {
+          records.write(account, [accepting]);
+          chain.known.add(accepting.hash);
+          chain.pendingNonce = 5;
+          return baseFee;
+        },
+      });
+      const estimate = vi.fn(() => ((owner = ANA), 130_000n));
+      chain.estimate = estimate;
       await s.confirm();
+      expect(estimate).toHaveBeenCalled();
       expect(s.snapshot()).toMatchObject({ done: { kind: "transferred" }, send: null, waitsForAnother: null });
       expect(signer.signed).toEqual([]);
     });
