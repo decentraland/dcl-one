@@ -67,6 +67,27 @@ impl Drop for Batch<'_> {
 
 pub(super) type Candidate = (WorldName, Option<Address>);
 
+/// The names of a page whose holder could not be read, for one log line: an authority that
+/// is down fails every one.
+#[derive(Default)]
+pub(super) struct Unresolved {
+    names: usize,
+    first: Option<(String, String)>,
+}
+
+impl Unresolved {
+    pub(super) fn add(&mut self, world: &str, error: String) {
+        self.names += 1;
+        self.first.get_or_insert_with(|| (world.to_owned(), error));
+    }
+
+    pub(super) fn warn(self, pass: &'static str) {
+        if let Some((world, error)) = self.first {
+            tracing::warn!(pass, unresolved = self.names, %world, %error, "world owners unresolved; stored owners used");
+        }
+    }
+}
+
 pub(super) async fn resolve(
     state: &CoreState,
     worlds: &[Candidate],
@@ -187,6 +208,7 @@ async fn reconcile_page(
     report: &mut ReconcileReport,
 ) -> Result<(), sqlx::Error> {
     let mut holders = resolve(state, &worlds).await;
+    let mut unresolved = Unresolved::default();
     for (world, stored) in worlds {
         let Some(holder) = holders.remove(world.key()) else {
             continue;
@@ -201,7 +223,7 @@ async fn reconcile_page(
             Ok(Some(holder)) => holder,
             Ok(None) => continue,
             Err(error) => {
-                tracing::warn!(%world, %error, "world owner unresolved; stored owner kept");
+                unresolved.add(world.key(), error);
                 names.unresolved += 1;
                 continue;
             }
@@ -235,5 +257,6 @@ async fn reconcile_page(
             state.revoke_unless_admitted(&world, &previous).await;
         }
     }
+    unresolved.warn("owner reconcile");
     Ok(())
 }
