@@ -205,8 +205,8 @@ server it reads only the files the calling scene's own content map names
 ([`IpfsIo::scene_file`](../../source/crates/ipfs/src/lib.rs)). It refuses a name that parses as a
 URL, a name the map lacks, and a file whose asset path reads back under another scene, which a
 separator in a served scene id can cause. A refusal reaches the scene as a rejected promise.
-On desktop and on the web, asset loads may still fetch a URL named in place of a missing content
-file, for example a remote LOD mesh; the authoritative server and offline captures refuse it. The
+On desktop and on the web, an asset load fetches a URL named in place of a missing content file
+only for an image, as described below; the authoritative server and offline captures refuse it. The
 files a map names are downloaded from the scene's content server by the general content client,
 which follows redirects and does not apply the Fetch address checks.
 

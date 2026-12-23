@@ -2060,8 +2060,8 @@ impl IpfsIo {
     /// The path [`Self::read`] takes for a scene's `readFile` of `file`, with the file's content
     /// hash. A scene reads only what its own content map names. A name shaped as a url is refused
     /// before the map is consulted: an asset load fetches such a name as itself when the map lacks
-    /// it (`IpfsType::url_target`), and refusing it here keeps that path out of reach even if the
-    /// map changes before the read.
+    /// it and the load is for an image (`IpfsPath::unlisted_url`), and refusing it here keeps that
+    /// path out of reach even if the map changes before the read.
     pub async fn scene_file(
         &self,
         scene_hash: &str,
