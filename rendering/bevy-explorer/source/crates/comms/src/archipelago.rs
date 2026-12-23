@@ -24,8 +24,8 @@ use crate::{
     global_crdt::GlobalCrdtState,
     pulse::reconnect::random_jitter,
     room_connection::{
-        AdmissionError, ConnectionHealth, CredentialRequest, FailureKind, NeedsAdapter,
-        RoomRecovery, RoomSuspended,
+        retry_after, AdmissionError, ConnectionHealth, CredentialRequest, FailureKind,
+        NeedsAdapter, RoomRecovery, RoomSuspended,
     },
     AdapterManager, Transport, TransportType,
 };
@@ -596,6 +596,16 @@ async fn archipelago_handler(
     (receiver, res.err().unwrap_or(anyhow!("connection closed")))
 }
 
+/// Keeps the wait a server asks for when it refuses the socket. A browser never shows a page that answer.
+fn refused_upgrade(error: anyhow::Error) -> anyhow::Error {
+    let Some(headers) = platform::refusal_headers(&error) else {
+        return error;
+    };
+    let mut refusal = AdmissionError::new(FailureKind::Transient);
+    refusal.retry_after = retry_after(headers);
+    refusal.into()
+}
+
 async fn archipelago_handler_inner(
     transport_id: Entity,
     generation: u64,
@@ -628,7 +638,9 @@ async fn archipelago_handler_inner(
         HeaderValue::from_static("archipelago"),
     );
 
-    let mut stream = heard_within(Some(liveness.handshake), platform::websocket(request)).await??;
+    let mut stream = heard_within(Some(liveness.handshake), platform::websocket(request))
+        .await?
+        .map_err(refused_upgrade)?;
     debug!("<< stream connected");
 
     // send peer identification

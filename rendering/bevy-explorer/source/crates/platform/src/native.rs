@@ -81,6 +81,14 @@ where
 /// above any message sent: one that doesn't fit fails, as on a lost socket.
 const MAX_UNSENT: usize = 16 << 20;
 
+/// The headers of the answer, when `error` is a server that refused the socket.
+pub fn refusal_headers(error: &anyhow::Error) -> Option<&tungstenite::http::HeaderMap> {
+    match error.downcast_ref()? {
+        tungstenite::Error::Http(response) => Some(response.headers()),
+        _ => None,
+    }
+}
+
 async fn websocket_holding<R>(request: R, unsent: usize) -> Result<WebSocket, anyhow::Error>
 where
     R: IntoClientRequest + Unpin,

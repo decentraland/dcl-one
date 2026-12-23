@@ -123,6 +123,11 @@ where
     Ok(WebSocket { _meta, stream })
 }
 
+/// None: a browser shows no page the answer that refused a socket.
+pub fn refusal_headers(_error: &anyhow::Error) -> Option<&tungstenite::http::HeaderMap> {
+    None
+}
+
 pub trait ReqwestBuilderExt {
     fn connect_timeout(self, timeout: Duration) -> Self;
     fn use_native_tls(self) -> Self;

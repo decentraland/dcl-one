@@ -1,6 +1,7 @@
 //! The archipelago socket when its server stops answering without closing it.
 
 use std::{
+    io::{Read, Write},
     net::{TcpListener, TcpStream},
     sync::mpsc,
 };
@@ -174,6 +175,29 @@ fn a_ping_from_the_server_keeps_the_socket() {
     let (ended, island) = connect(address, A_WHILE);
     assert!(ended.is_none(), "{ended:?}");
     assert_eq!(island.unwrap().name, "island");
+}
+
+#[test]
+fn a_refused_socket_keeps_the_wait_the_server_asks_for() {
+    for (header, wait) in [("Retry-After: 5\r\n", Some(5.0)), ("", None)] {
+        let address = server(move |mut stream| {
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                request.extend(byte);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 503 Service Unavailable\r\n{header}Content-Length: 0\r\n\r\n"
+            )
+            .unwrap();
+        });
+        let error = connect(address, PLENTY).0.expect("a refusal ends the try");
+        let error = error.downcast_ref::<AdmissionError>().unwrap();
+        assert_eq!(error.kind, FailureKind::Transient);
+        assert_eq!(error.retry_after, wait);
+    }
 }
 
 #[test]

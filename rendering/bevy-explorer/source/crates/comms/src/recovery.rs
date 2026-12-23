@@ -42,7 +42,7 @@ impl RetryState {
     }
 
     /// Multiplies the wait that `failed` just set.
-    pub fn scale_wait(&mut self, now: f64, factor: f64) {
+    pub(crate) fn scale_wait(&mut self, now: f64, factor: f64) {
         self.due = now + (self.due - now) * factor;
     }
 
