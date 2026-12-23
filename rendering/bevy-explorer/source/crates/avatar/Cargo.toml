@@ -34,6 +34,7 @@ explorer = [
   "dep:alloy-core",
   "dep:wallet",
   "dep:ban_block",
+  "dep:web-time",
 ]
 
 [dependencies]
@@ -68,6 +69,7 @@ bevy_console = { workspace = true }
 rapier3d-f64 = { workspace = true, optional = true }
 bevy_dui = { workspace = true, optional = true }
 alloy-core = { workspace = true, optional = true }
+web-time = { workspace = true, optional = true }
 
 [dev-dependencies]
 # the embedded ghost body, for the idle-bones test

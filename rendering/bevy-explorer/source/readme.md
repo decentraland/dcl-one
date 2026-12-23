@@ -468,6 +468,12 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `-nr` twins (the same spread, no reordering but N2's own reorder share) to watch the playback
   under delay and jitter alone. Without arguments it replies the current conditions. The
   recording's fields are documented in `crates/avatar/src/self_replica/record.rs`.
+- What two live clients draw of each other (preview only, on headless clients too):
+  `/live_record start [<wallet>]` records this client's own player and the remote player of that
+  wallet, or the first one drawn, frame by frame in the self replica's format, with the wall clock
+  at the recording's start to lay two clients' recordings over each other; a second `start` while it runs is refused.
+  `/live_record drain [--max-lines <n>]` replies the lines as `/self_replica drain` does, and
+  `/live_record stop` ends the recording with its footer.
   `/net_impair` is preview only too, and so is the debug panel's "Self replica" section.
   `local-harness/replication/self-replica.mjs` plays scripted movements under these conditions
   and tabulates the recordings; its
