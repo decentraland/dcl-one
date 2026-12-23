@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { landNetwork } from "@shop/land/contracts";
-import { deployedOffChainMarketplaces, manaToken } from "@shop/market/lib/contracts";
+import { deployedOffChainMarketplaces, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { actionGasCeiling, type EthereumAction } from "@shop/market/lib/ethereumActions";
 import { soldCollections } from "@shop/market/lib/sendable";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
@@ -73,6 +73,36 @@ describe.skipIf(!FORK)("an email account that sells to an offer, on a fork", () 
     }
     console.info(`allow: at most ${most} gas over ${soldCollections(1).length} collections`);
     expect(most * 2n).toBeLessThan(actionGasCeiling({ name: "allowSales" } as never));
+  });
+
+  // What the permission's screen warns of (`OLDER_LISTINGS_TEXT`).
+  it("should let a listing signed before it be bought, once given", { timeout: 600_000 }, async () => {
+    const market = deployedOffChainMarketplaces(1)[0]!;
+    const seller = privateKeyToAccount(generatePrivateKey());
+    const tokenId = await read<bigint>(net.land, "encodeTokenId", [62n, 62n]);
+    const owner = await read<Hex>(net.land, "ownerOf", [tokenId]);
+    expect((await send(owner, net.land as Hex, encodeFunctionData({ abi: ABI, functionName: "transferFrom", args: [owner, seller.address, tokenId] }))).status).toBe("success");
+    const { contractSignatureIndex, signerSignatureIndex } = await readSignatureIndexes(market, seller.address);
+    const unsigned = {
+      id: "listing",
+      type: "public_nft_order",
+      network: "ETHEREUM",
+      chainId: 1,
+      contract: market.address,
+      signer: seller.address,
+      signature: "0x",
+      checks: { uses: 1, expiration: Date.now() + 86_400_000 * 30, effective: Date.now() - 86_400_000, salt: `0x${"5b".repeat(32)}`, contractSignatureIndex, signerSignatureIndex, allowedRoot: "0x", externalChecks: [] },
+      sent: [{ assetType: 3, contractAddress: net.land, tokenId: tokenId.toString(), extra: "" }],
+      received: [{ assetType: 1, contractAddress: MANA, amount: PRICE.toString(), extra: "", beneficiary: seller.address }],
+    } as unknown as Trade;
+    const { types, ...typed } = tradeTypedData(unsigned, market) as { types: Record<string, unknown> };
+    const { EIP712Domain: _domain, ...rest } = types;
+    const signature = await (seller.signTypedData as unknown as (args: object) => Promise<Hex>)({ ...typed, types: rest });
+    const buy = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[onChainTrade({ ...unsigned, signature }, buyer.address)]] } as never);
+    expect((await send(buyer.address, market.address as Hex, buy)).status).toBe("reverted");
+    expect((await send(seller.address, net.land as Hex, encodeFunctionData({ abi: ABI, functionName: "setApprovalForAll", args: [market.address as Hex, true] }))).status).toBe("success");
+    expect((await send(buyer.address, market.address as Hex, buy)).status).toBe("success");
+    expect(await read<Hex>(net.land, "ownerOf", [tokenId])).toBe(buyer.address);
   });
 
   const WEARABLE = soldCollections(1)[2]!;
