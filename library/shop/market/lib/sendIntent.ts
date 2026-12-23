@@ -52,10 +52,14 @@ export type EthereumChainId = typeof CHAIN.ETHEREUM | typeof CHAIN.SEPOLIA;
 export const MAX_PRIORITY_FEE_PER_GAS = 3_000_000_000n;
 
 /**
- * The most tip a transfer may offer, per gas: one that takes the place of a lost one has to offer an eighth more than it did
- * (`feeFloor` in the sender), and more than one may be lost.
+ * The most tip a transfer may offer, per gas, or an offer's acceptance: one that takes the place of a lost send of the same
+ * token has to offer an eighth more than it did (`feeFloor` in the sender), and more than one may be lost.
  */
 export const MAX_TRANSFER_PRIORITY_FEE_PER_GAS = 2n * MAX_PRIORITY_FEE_PER_GAS;
+
+/** The most tip a send of `venue` may offer, per gas. */
+export const maxPriorityFee = (venue: EthereumVenue): bigint =>
+  venue.kind === "transfer" || (venue.kind === "action" && venue.action.name === "acceptOffer") ? MAX_TRANSFER_PRIORITY_FEE_PER_GAS : MAX_PRIORITY_FEE_PER_GAS;
 
 /** The most gas a transfer may take: a contract that gets the token runs code of its own with it. */
 export const TRANSFER_GAS_CEILING = 500_000n;
@@ -384,7 +388,7 @@ export function checkEthereumPurchaseIntent(intent: EthereumPurchaseIntent, buil
   }
   const fee = intent.fee;
   if (fee.maxFeePerGas <= 0n || fee.maxPriorityFeePerGas < 0n || fee.maxPriorityFeePerGas > fee.maxFeePerGas) mismatch("fee");
-  if (fee.maxPriorityFeePerGas > (venue.kind === "transfer" ? MAX_TRANSFER_PRIORITY_FEE_PER_GAS : MAX_PRIORITY_FEE_PER_GAS)) mismatch("fee");
+  if (fee.maxPriorityFeePerGas > maxPriorityFee(venue)) mismatch("fee");
   if (venue.kind === "transfer" && fee.gas.buy > TRANSFER_GAS_CEILING) mismatch("fee");
   if (venue.kind === "action" && fee.gas.buy > actionGasCeiling(venue.action)) mismatch("fee");
   if (hasCall(venue) ? fee.gas.buy <= 0n : fee.gas.buy !== 0n) mismatch("fee");

@@ -570,6 +570,16 @@ describe("a transfer on Ethereum", () => {
       expect(parseTransaction(raws.at(-1)!)).toMatchObject({ nonce: 4, maxPriorityFeePerGas: 2_250_000_000n, maxFeePerGas: 23_625_000_000n });
     });
 
+    it("should offer more than an offer's acceptance lost at its nonce", async () => {
+      records.write(account, [{ purchase: `${TEST_CHAIN}:action:acceptOffer:0x${"d1".repeat(20)}:${LAND.toLowerCase()}:7:0x${"ab".repeat(32)}`, step: "buy", attempt: "a0", hash: `0x${"cd".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock - LOST_AFTER_MS, feePerGas: (21n * GWEI).toString(), tipPerGas: (2n * GWEI).toString() }]);
+      const s = store(transfer(ANA));
+      await s.refresh();
+      // It names who earlier transfers were for: an acceptance was for nobody it could name.
+      expect(s.snapshot().review).toMatchObject({ transfer: { earlier: [] } });
+      expect(await s.confirm()).toBe(true);
+      expect(parseTransaction(raws.at(-1)!)).toMatchObject({ nonce: 4, maxPriorityFeePerGas: 2_250_000_000n });
+    });
+
     it("should say that there are too many lost tries to outbid, at the review or once they are there", async () => {
       lostElsewhere(5_500_000_000n);
       const early = store(transfer(ANA));

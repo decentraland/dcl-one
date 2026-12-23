@@ -8,7 +8,7 @@
 import { encodeFunctionData, toFunctionSelector, type Hex } from "viem";
 
 import { deployedOffChainMarketplaces, latestOffChainMarketplace, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
-import { ADDRESS, ASSET_TYPE, HEX, mismatch, ZERO_ADDRESS } from "./intentParts";
+import { ADDRESS, ASSET_TYPE, HEX, isContractSignature, mismatch, ZERO_ADDRESS } from "./intentParts";
 import { soldCollections } from "./sendable";
 import type { EthereumChainId, OnChainTrade } from "./sendIntent";
 
@@ -89,8 +89,8 @@ const allowSales: EthereumActionEntry<EthereumActionArgs["allowSales"]> = {
 };
 
 /**
- * Exactly the reviewed token for exactly the reviewed MANA, paid to the account. The offer's signature and its dates aren't
- * read here: the page recovers its signer, and the store holds its dates against the block.
+ * Exactly the reviewed token for exactly the reviewed MANA, paid to the account. Who signed the
+ * offer and its dates aren't read here: the page recovers its signer, and the store holds its dates against the block.
  */
 const acceptOffer: EthereumActionEntry<EthereumActionArgs["acceptOffer"]> = {
   contracts: marketplaces,
@@ -102,7 +102,7 @@ const acceptOffer: EthereumActionEntry<EthereumActionArgs["acceptOffer"]> = {
   gasCeiling: 6_000_000n,
   check({ token, price, trade }, chainId, account) {
     if (!ADDRESS.test(trade.signer) || same(trade.signer, account)) mismatch("from");
-    if (!HEX.test(trade.signature) || trade.signature.length < 4) mismatch("message");
+    if (!isContractSignature(trade.signature)) mismatch("message");
     if (trade.checks.externalChecks.length > 0) mismatch("externalChecks");
     if (BigInt(trade.checks.allowedRoot) !== 0n || trade.checks.allowedProof.length > 0) mismatch("allowedRoot");
     if (trade.checks.uses !== 1n) mismatch("uses");

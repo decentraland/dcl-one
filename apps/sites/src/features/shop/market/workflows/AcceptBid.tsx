@@ -22,6 +22,7 @@ import { AcceptOfferDialog } from "../components/AcceptOfferDialog";
 import { CancelEthereumOffer } from "../components/CancelEthereumOffer";
 import { CancelOfferDialog } from "../components/CancelOfferDialog";
 import { tokenKind, tokenName } from "../components/tokenDialog";
+import { useAcceptingEnds } from "../components/useAcceptingEnds";
 import { useSendsOnEthereum } from "../../detail/lib/useEthereumPay";
 import { useEmailTrading, useTradesOnEthereum } from "../emailTrading";
 import { acceptablePrice, bidPrice, isBidExpired, isBidTrade, relayedAccept } from "../purchase/bids";
@@ -127,6 +128,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   const accepted = useOfferAcceptLocked(tokenKey(token));
   // The one on its way opens again, to see how it ends.
   const accepting = useAcceptingOffer(tokenKey(token));
+  useAcceptingEnds(token, account, accepting !== null && !reviewing);
   const [sortBy, setSortBy] = useState<SortBy>("most_expensive");
   const bids = useInfiniteQuery({
     queryKey: ["bids-by-asset", token.contractAddress, token.tokenId, sortBy],

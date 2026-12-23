@@ -75,6 +75,7 @@ function Offer({ token, bid, onClose, env }: Props) {
   const { account } = useShopWallet();
   const [openedAs] = useState(account);
   const [allowed, setAllowed] = useState(false);
+  const asked = useRef(false);
   const capable = useTradesOnEthereum(token);
   const owner = useIsOwner(token);
   const read = useResource(openedAs && isEthereumChain(token.chainId) ? () => readOffer(bid, token, openedAs, env) : null, [openedAs, bid.id, bid.tradeId, bid.price]);
@@ -98,12 +99,22 @@ function Offer({ token, bid, onClose, env }: Props) {
           : offer?.ended
             ? { text: ENDED[offer.ended.cause ?? ""] ?? <>This offer can&apos;t be accepted right now. Nothing was sent.</> }
             : null;
-  if (offer && !block) return <AllowMarketplace token={token} reviewed={offer.allow} title="Accept offer" onAllowed={() => setAllowed(true)} onClose={onClose} env={env} />;
-  return (
+  // As it is once the seller allows it: an offer that ended meanwhile is read again, and says why, and nothing is paid for it.
+  const stillNeeded = async () => {
+    const now = await readOffer(bid, token, openedAs!, env).catch(() => null);
+    if (now && !now.allowed && !now.ended && !now.behind) return true;
+    read.reload();
+    return false;
+  };
+  const shell = (
     <DialogShell title="Accept offer" subject={tokenName(token)} testId="shop-accept" busy={false} onClose={onClose} phase="review" status="">
       {block ? <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-accept-blocked" /> : <ProcessingBody text="Checking the offer…" />}
     </DialogShell>
   );
+  // Once asked for, a permission on its way stays on screen whatever stops the next one.
+  if (offer && !offer.ended && !block) asked.current = true;
+  if (offer && !offer.ended && asked.current) return <AllowMarketplace token={token} reviewed={offer.allow} title="Accept offer" blocked={block && shell} beforeAllow={stillNeeded} onAllowed={() => setAllowed(true)} onClose={onClose} env={env} />;
+  return shell;
 }
 
 const ENDED: Partial<Record<string, ReactNode>> = {
@@ -141,6 +152,9 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   const out = view.busy || view.mustStayOpen || view.send?.kind === "sending" || view.send?.kind === "unconfirmed";
   const latest = useRef(out);
   latest.current = out;
+  // Waiting for its new fee it sent nothing, and confirming that fee sends it: the lock stays until the dialog closes.
+  const feeMoved = useRef(false);
+  feeMoved.current = view.send?.kind === "fee-moved";
   const letGo = () => {
     hold.current?.release();
     hold.current = null;
@@ -203,11 +217,11 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   // The amount as the review shows it, such as `1,234.5`, may be typed back so.
   const confirmed = parseRetypedMana(typed) === price;
   const confirm = () => {
-    hold.current ??= reserveOfferAccept(tokenKey(token), offerKey(bid));
+    hold.current ??= reserveOfferAccept(tokenKey(token), { offer: offerKey(bid), purchase: purchaseKey(reviewed.purchase, token.chainId as EthereumChainId) });
     if (!hold.current) return setTaken(true);
     void view.confirm().finally(() => {
       // Nothing went: the review is there again.
-      if (!latest.current) letGo();
+      if (!latest.current && !feeMoved.current) letGo();
     });
   };
   return (
@@ -217,6 +231,7 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
         <TokenAsset token={token} price={token.isOnSale ? listingLabel(token) : null} />
         <OfferReview token={token} bid={bid} price={price} collectionName={collectionName} contract={{ name: "Decentraland Marketplace", address: reviewed.purchase.action.args.marketplace }} managed />
         {fee}
+        {view.review?.replaces ? <DialogHint testId="shop-accept-replaces">We can&apos;t find an earlier transaction for this item on the network. This one takes its place, but the earlier one can still go through instead.</DialogHint> : null}
         <InputWebCreatorTools
           label="Enter the offer amount to confirm"
           inputMode="decimal"

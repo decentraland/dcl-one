@@ -17,7 +17,7 @@ import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarket
 import { confirmIntent, frozenCopy, intentProvider, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import type { SigningIntent } from "@shop/market/lib/signingIntent";
-import { ZERO_ADDRESS } from "@shop/market/lib/intentParts";
+import { isContractSignature, ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import type { Bid } from "@shop/market/lib/api";
 import type { EthereumAction } from "@shop/market/lib/ethereumActions";
 import { ensureManaAllowance, readManaAllowance, readManaBalance } from "../lib/mana";
@@ -281,7 +281,8 @@ export async function prepareAcceptance(bid: Bid, token: { contractAddress: stri
   if (wholeSeconds(trade.checks.expiration) <= wholeSeconds(Date.now())) throw new OfferClosedError();
   if (!plainOffer(trade)) throw new OfferConditionsError();
   if (startsSoon(trade)) throw new OfferNotYetEffectiveError();
-  if (!(await signedBySigner(trade))) throw new OfferMismatchError();
+  // One the contract would refuse is found here, before the permission is paid for.
+  if (!isContractSignature(trade.signature) || !(await signedBySigner(trade))) throw new OfferMismatchError();
   const [marketplace, owner, contract] = [market.address.toLowerCase(), account.toLowerCase(), token.contractAddress.toLowerCase()];
   return {
     accept: { name: "acceptOffer", args: { marketplace, token: { contract, tokenId: BigInt(token.tokenId) }, price, trade: onChainTrade(trade, owner) as unknown as OnChainTrade } },

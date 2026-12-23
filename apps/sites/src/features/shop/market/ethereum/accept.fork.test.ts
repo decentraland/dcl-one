@@ -167,6 +167,22 @@ describe.skipIf(!FORK)("an email account that sells to an offer, on a fork", () 
       expect(records.read(account)).toEqual([]);
       return;
     }
+    if (what === "a parcel") {
+      // What the guard refuses before the permission is paid for (`isContractSignature`): each is the buyer's own signature,
+      // which the contract refuses for how it is written, not for the permission missing.
+      const refusal = async (written: Hex) => {
+        const data = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[{ ...trade, signature: written }]] } as never);
+        return chain.call({ account, to: market.address as Hex, data }).then(() => "none", (e: unknown) => /0x[0-9a-f]{8}\b|reverted[^\n]*/i.exec(String((e as { details?: string }).details ?? e))?.[0] ?? String(e));
+      };
+      const order = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+      const last = signature.slice(-2);
+      const twin = `${signature.slice(0, 66)}${(order - BigInt(`0x${signature.slice(66, 130)}`)).toString(16).padStart(64, "0")}${last === "1b" ? "1c" : "1b"}` as Hex;
+      const [good, zero, high] = await Promise.all([refusal(signature), refusal(`${signature.slice(0, -2)}${last === "1b" ? "00" : "01"}` as Hex), refusal(twin)]);
+      console.info(`refusals: as signed ${good}; v 0 or 1 ${zero}; high s ${high}`);
+      // InvalidSignature().
+      expect([zero, high]).toEqual([expect.stringContaining("0x8baa579f"), expect.stringContaining("0x8baa579f")]);
+      expect(good).not.toContain("0x8baa579f");
+    }
     const allowed = await run({ name: "allowSales", args: { owner: account, collection: contract.toLowerCase(), marketplace } }, "allowed");
     const sold = await run(accept, "sold");
     const got = await read<bigint>(MANA, "balanceOf", [account]);
