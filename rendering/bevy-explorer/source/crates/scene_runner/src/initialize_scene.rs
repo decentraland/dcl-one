@@ -41,7 +41,8 @@ use dcl_types::{
 };
 use ipfs::{
     bevy_variants::VariantEntityKind, ipfs_path::IpfsPath, ActiveEntityTask, ActiveScenesTask,
-    EntityDefinition, IpfsAssetServer, RealmFallback, RealmInitialLocation, SceneIpfsLocation,
+    EntityDefinition, IpfsAssetServer, RealmFallback, RealmInitialLocation, SceneDefinitions,
+    SceneDefinitionsTask, SceneIpfsLocation,
 };
 use scene_material::{BoundRegion, SceneBounds, FIXED_SCENE_HEIGHT};
 use system_bridge::{LiveSceneInfo, SystemApi, SystemBridge};
@@ -1162,6 +1163,11 @@ impl ScenePointers {
         }
     }
 
+    /// Whether the realm's scenes are all placed, see [`Self::set_all_scenes_known`].
+    pub fn all_scenes_known(&self) -> bool {
+        self.all_scenes_known
+    }
+
     /// The realm's scenes are all placed: parcels none of them covers are empty from now on.
     pub fn set_all_scenes_known(&mut self) {
         if !self.all_scenes_known {
@@ -1674,6 +1680,27 @@ impl ListedParcels {
     }
 }
 
+/// A request [`load_active_entities`] waits on: a content server's active entities at some
+/// pointers, or the scene definitions a realm lists.
+enum SceneRequest {
+    Pointers(ActiveEntityTask),
+    Definitions(SceneDefinitionsTask),
+}
+
+impl SceneRequest {
+    fn complete(&mut self) -> Option<Result<SceneDefinitions, anyhow::Error>> {
+        match self {
+            Self::Pointers(task) => task.complete().map(|result| {
+                result.map(|read| SceneDefinitions {
+                    read,
+                    unread: false,
+                })
+            }),
+            Self::Definitions(task) => task.complete().map(Ok),
+        }
+    }
+}
+
 fn load_active_entities(
     current_realm: Res<CurrentRealm>,
     player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
@@ -1683,7 +1710,7 @@ fn load_active_entities(
         Option<(
             HashSet<IVec2>,
             HashMap<String, String>,
-            ActiveEntityTask,
+            SceneRequest,
             Option<web_time::Instant>,
         )>,
     >,
@@ -1697,9 +1724,10 @@ fn load_active_entities(
     mut pending_teleport: Local<bool>,
     mut city_scenes: ResMut<SceneList>,
     mut analytics: EventWriter<RuntimeAnalytics>,
-    (mut realm_fallback, landing): (
+    (mut realm_fallback, landing, mut ask_unread_after): (
         ResMut<RealmFallback>,
         Query<(), (With<PrimaryUser>, With<OutOfWorld>)>,
+        Local<Option<web_time::Instant>>,
     ),
 ) {
     let teleport_components =
@@ -1717,6 +1745,7 @@ fn load_active_entities(
     if current_realm.is_changed() {
         *fetch_count = 100;
         *consecutive_fetch_fail_count = 0;
+        *ask_unread_after = None;
         // drop current request
         *pointer_request = None;
         *city_scenes = SceneList::default();
@@ -1916,9 +1945,13 @@ fn load_active_entities(
 
     let awaiting_scene_list = wants_scene_list && !city_scenes.settled();
 
+    // a scene definition that failed is answered from memory until it may be asked again
+    let waiting_for_unread = ask_unread_after.is_some_and(|at| web_time::Instant::now() < at);
+
     if pointer_request.is_none()
         && !current_realm.address.is_empty()
         && ipfas.active_endpoint().is_some()
+        && !waiting_for_unread
     {
         let focus_parcel = (focus.translation().xz() * Vec2::new(1.0 / 16.0, -1.0 / 16.0))
             .floor()
@@ -1971,10 +2004,10 @@ fn load_active_entities(
                 *pointer_request = Some((
                     required_parcels,
                     HashMap::default(),
-                    ipfas.ipfs().active_entities(
+                    SceneRequest::Pointers(ipfas.ipfs().active_entities(
                         ipfs::ActiveEntitiesRequest::Pointers(pointers),
                         current_realm.config.city_loader_content_server.as_deref(),
-                    ),
+                    )),
                     Some(web_time::Instant::now()),
                 ));
             }
@@ -2023,12 +2056,10 @@ fn load_active_entities(
                 *pointer_request = Some((
                     required_parcels,
                     lookup,
-                    ipfas.ipfs().active_entities(
-                        ipfs::ActiveEntitiesRequest::Urns {
-                            paths: required_paths,
-                            realm_scenes_known: !available_hashes.is_empty(),
-                        },
-                        current_realm.config.city_loader_content_server.as_deref(),
+                    SceneRequest::Definitions(
+                        ipfas
+                            .ipfs()
+                            .scene_definitions(required_paths, pointers.all_scenes_known()),
                     ),
                     None,
                 ));
@@ -2050,12 +2081,14 @@ fn load_active_entities(
             }
         };
 
-        let retrieved_parcels = match task_result {
-            Ok(res) => {
-                ipfas.ipfs().record_scene_batch(res.len());
-                *consecutive_fetch_fail_count = 0;
+        let (retrieved_parcels, unread) = match task_result {
+            Ok(SceneDefinitions { read, unread }) => {
+                ipfas.ipfs().record_scene_batch(read.len());
+                if !unread {
+                    *consecutive_fetch_fail_count = 0;
+                }
                 *fetch_count = (*fetch_count * 2).min(1000);
-                res
+                (read, unread)
             }
             Err(e) => {
                 report(count, false);
@@ -2165,6 +2198,31 @@ fn load_active_entities(
                     }
                 }
             }
+        }
+
+        // A scene the realm lists that may still come is missing: no other parcel is known to
+        // be empty yet, and the missing scenes are asked for again once their failure is no
+        // longer remembered (`RealmFallback::retry_spacing`). While the landing parcel is
+        // unresolved, this is a failed request.
+        if unread {
+            report(requested_parcels.len(), false);
+            stored_parcels
+                .parcels
+                .extend(requested_parcels.into_iter().map(|parcel| (0.0, parcel)));
+            *ask_unread_after = Some(web_time::Instant::now() + realm_fallback.retry_spacing());
+            if !landing.is_empty() && pointers.get(vec3_to_parcel(focus.translation())).is_none() {
+                *consecutive_fetch_fail_count += 1;
+                realm_fallback.landing_request_failed(*consecutive_fetch_fail_count);
+                if *consecutive_fetch_fail_count == 10 {
+                    warn!("failed to retrieve active scenes 10 times, aborting");
+                    commands.send_event(AppError::NetworkFailure(anyhow::anyhow!(
+                        "a scene definition of the realm could not be read"
+                    )));
+                }
+            } else {
+                *consecutive_fetch_fail_count = 0;
+            }
+            return;
         }
 
         // any remaining requested parcels are empty

@@ -1750,6 +1750,15 @@ fn a_system_scene_keeps_its_storage_by_realm_and_other_scenes_keep_theirs() {
 /// A realm on loopback whose `GET /about` answers with `about` of its address and whose content
 /// server answers every request with a 503. Returns its address.
 fn realm_whose_content_fails(about: fn(&str) -> serde_json::Value) -> String {
+    realm_serving(about, |_| ("503 Service Unavailable", String::new()))
+}
+
+/// A realm on loopback whose `GET /about` answers `about` of its address, and whose other
+/// requests `content` answers by their request line, with a status and a body.
+fn realm_serving(
+    about: fn(&str) -> serde_json::Value,
+    content: fn(&str) -> (&'static str, String),
+) -> String {
     use std::io::Write;
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1766,7 +1775,7 @@ fn realm_whose_content_fails(about: fn(&str) -> serde_json::Value) -> String {
                 let (status, body) = if request_line.starts_with("GET /about ") {
                     ("200 OK", about)
                 } else {
-                    ("503 Service Unavailable", String::new())
+                    content(&request_line)
                 };
                 let _ = write!(
                     stream,
@@ -1862,6 +1871,57 @@ fn a_landing_whose_world_scenes_cannot_be_read_goes_back() {
 
     let lines = console_lines_until(&mut app, |_, lines| told_the_change_failed(lines));
     assert!(told_the_change_failed(&lines), "{lines:?}");
+}
+
+// A world one of whose scene definitions keeps failing places the scenes it can read, the
+// landing parcel's among them, and is entered: the landing does not go back, and the realm's
+// scenes are not taken as all known while one is missing.
+#[test]
+fn a_world_with_a_scene_that_keeps_failing_places_the_others() {
+    let (mut app, player) = realm_app_taking_changes();
+    let world = realm_serving(
+        |address| {
+            serde_json::json!({
+                "configurations": {
+                    "scenesUrn": [
+                        format!("urn:decentraland:entity:bafylanding?=&baseUrl={address}/content/contents/"),
+                        format!("urn:decentraland:entity:bafybroken?=&baseUrl={address}/content/contents/"),
+                    ],
+                },
+                "content": { "healthy": true, "publicUrl": format!("{address}/content") },
+            })
+        },
+        |request_line| {
+            if request_line.contains("bafylanding") {
+                let definition = serde_json::json!({
+                    "type": "scene",
+                    "pointers": ["0,0"],
+                    "content": [],
+                    "metadata": { "main": "index.js", "scene": { "base": "0,0", "parcels": ["0,0"] } },
+                });
+                ("200 OK", definition.to_string())
+            } else {
+                ("500 Internal Server Error", String::new())
+            }
+        },
+    );
+    change_to(&mut app, player, &world);
+
+    let placed = |app: &App| {
+        matches!(
+            app.world().resource::<ScenePointers>().get(IVec2::ZERO),
+            Some(PointerResult::Exists { hash, .. }) if hash == "bafylanding"
+        )
+    };
+    let lines = console_lines_until(&mut app, |app, _| placed(app));
+    assert!(placed(&app), "{lines:?}");
+    // a while longer, with the broken scene asked for again and failing
+    let start = std::time::Instant::now();
+    let lines = console_lines_until(&mut app, |_, _| {
+        start.elapsed() > std::time::Duration::from_secs(2)
+    });
+    assert!(!told_the_change_failed(&lines), "{lines:?}");
+    assert!(!app.world().resource::<ScenePointers>().all_scenes_known());
 }
 
 // A player in the world is not landing: failed requests for the parcels around them end nothing.

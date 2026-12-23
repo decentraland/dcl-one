@@ -2451,16 +2451,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   content server and password, and the parcel they stood on: a change asked for during another's
   landing, or applied after a later one was asked for, goes back there too. It is taken when three
   requests in a row for the new realm's scenes have failed while that parcel is unresolved, each
-  at least 10 s after the last one counted (a failure is answered from memory for 10 s, so none is
+  at least 11 s after the last one counted (a failure is answered from memory for 10 s, so none is
   counted twice), at least 30 s after the landing and with no other change under way. The player
   then reads "Teleport was not fully successful to … world!", and the way back reports its own
   outcome. The 30 s keep a short outage from ending a landing, and outlast the HUD's 2 s poll of
-  the realm. A city's request fails after its content server's 30 s. A world's, while none of its
-  scenes is known, reads the definitions 16 at a time. Quick failures are asked again as for any
-  content, but a definition waits 20 s for its headers once, and a transfer that keeps going is
-  never cut. A definition that is gone is left out, and one that may come back fails the request,
-  so the loader never takes a scene it may still get for an empty parcel. A world's content server
-  that hangs fails requests at about 20, 50 and 80 s, and sends the player back at about 80 s. A
+  the realm. A city's request fails after its content server's 30 s. A world's, until all its
+  scenes are placed, reads the definitions 16 at a time, and stops after a batch that reads
+  nothing. Quick failures are asked again as for any content, but a definition waits 20 s for its
+  headers once, and a transfer that keeps going is never cut. A definition that is gone is left
+  out. The scenes read are placed, but while one that may come back is unread no other parcel is
+  taken as empty, and the missing ones are asked for again 11 s later: a world with one scene that
+  keeps failing is entered with the others, and the loader never takes a scene it may still get
+  for an empty parcel. Such a request counts as failed only while the landing parcel is
+  unresolved. A world's content server that hangs fails requests at about 20, 50 and 80 s, and
+  sends the player back at about 80 s. A
   city's may take longer: a failure while its scene list is still on its way is not counted, so a
   fourth request may be needed, and the loading screen's Connection Error may come first. Failures for other parcels, or
   while the player is in the world, end nothing, and an arrival in the world ends the landing. A
