@@ -764,8 +764,9 @@ A lock timeout on the combined read leaves work pending and uses the rest
 of the client deadline to refresh the local request status. A request or
 mark committed after the read can wait until the next tick.
 Production rates and latency are unmeasured. Content owns
-`content.sync_control`, `content.snapshot_control` and
-`content.deployment_cache_control`, each a typed singleton with a primary key.
+`content.sync_control`, `content.snapshot_control`,
+`content.deployment_cache_control` and `content.operator_switches`, each a typed
+singleton with a primary key.
 The operator console updates them through passed transactions, committing the
 `ops.admin_audit` record atomically. Bootstrap seeds only newly created tables;
 neither restart nor repeated migration resets intent. Missing authority fails
@@ -776,6 +777,27 @@ Each singleton read sends the limits and its SELECT together in one PostgreSQL
 simple-query message. Its implicit transaction scopes the limits to that read.
 A lost COMMIT result is reported as unknown, with a status endpoint for reconciliation.
 The TS importer does not read or write these control tables.
+
+`content.operator_switches` holds the console's read-only and accepting-users
+switches and the `/challenge` text (NULL until an operator replaces it: each
+process then answers its own). `ops.rpc_methods`, owned by the EVM relay, holds
+the method allowlist (NULL: the build's own list). Once edited, the stored list
+replaces the built-in one in later releases too, until an operator resets it, so
+a method a release adds is not allowed before then. Every serve reads each row
+once at startup, then follows its `revision` with the shared cache probe: one
+primary-key subquery each in the probe every five seconds, and one read when the
+revision moved or an edit's hint arrives. An edit reaches every replica that can
+read the database within 11 seconds. A replica that cannot read a row keeps the
+last value it read. One that never read it uses `READ_ONLY`, accepting users,
+its own challenge and the built-in methods. A read older than the revision held
+is ignored, with one warning until a current one is read. A database restored
+to an earlier point can hold a lower revision than running replicas do: they
+ignore it and edits made on it, so restart every replica after a restore. An
+edit of the method list that changes nothing leaves a NULL list NULL. The
+relay's per-network upstream URLs are not stored, because they
+can carry a gateway key: an edit changes one process until it restarts, and its
+answer says `"scope": "process"`. A build without these tables ignores them and
+keeps its own switches, so finish a rollout before relying on one.
 
 The `content-maintenance` dispatcher runs on replicas with eligible work.
 Snapshot generation, remote denylist fetches and history pruning keep
@@ -18061,8 +18083,11 @@ Statement triggers advance the generation when the selected columns change,
 including directly issued SQL and TRUNCATE. Empty mutations and updates to
 mirror timestamps leave it unchanged.
 The local `shared_cache` module uses the existing `job-wakes` listener.
-Seven readers can share the background probe, including the remote denylist
-and deployment epoch. World index pages and active credit packs refresh on
+Eleven readers can share the background probe, including the remote denylist,
+deployment epoch, operator switches, relay methods and banned World names. The
+banned names have no revision: the probe hashes the effective list (short
+rows in `explore_api.lists` and `lists_local`) and a replica reads
+it again only when the hash is not that of the list it holds. World index pages and active credit packs refresh on
 demand. Selected application writers
 publish best-effort hints on `catalyst_jobs` after commit. Deployment cache
 flushes, remote list changes, camera verdicts, credit pack edits, local

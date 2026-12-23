@@ -461,6 +461,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     let jobs = serve_jobs(&config, &pool)?;
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
+    // Before the routes serve; the refresh below keeps trying.
+    if let Err(error) = content.load_switches().await {
+        tracing::warn!(%error, "the console's switches could not be read; READ_ONLY applies until they are");
+    }
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());
     // The snapshot generator: the time-windowed files /snapshots lists, so
     // another catalyst can name this node in its SYNC_SOURCE. With the sync
