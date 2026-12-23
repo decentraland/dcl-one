@@ -6,6 +6,7 @@
 // Product in the purchase modal, over the token's page, and then the price to check once more. A resale is priced and paid in
 // MANA. The wallet may be asked up to three times: to take the current listing down, to let the Marketplace move the collection's items, and to sign the listing.
 
+import { cancellationFailure, cancellationTarget, removeOnce, useRemovalBlock } from "../components/listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopContractLink, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -61,7 +62,7 @@ import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { RemoveListing } from "../components/RemoveListingModal";
 import { ActiveListings, useSellerListings } from "../components/ActiveListings";
-import { recoveryOrder, type RecoveryOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderRef, sameListing, sameToken, sameOrder, type ListingRef } from "../../market/purchase/ownListing";
+import { BookCheckFailed, otherOrder, recoveryOrder, type RecoveryOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderRef, sameListing, sameToken, sameOrder, type ListingRef } from "../../market/purchase/ownListing";
 import { type CancelledOrder, cancelledOrderConflict, legacyConflict, postListingWithRetry } from "../lib/import";
 import { matchListing, sameSignedListing, type PreparedListing } from "../lib/emailResale";
 import { patchManageCaches } from "../lib/manage-cache";
@@ -109,6 +110,10 @@ class ListingChangedError extends Error {
   override name = "ListingChangedError";
 }
 
+class OtherListing extends Error {
+  constructor(readonly order: RecoveryOrder) { super(); }
+}
+
 /** The listing's date passed while a step waited: nothing is asked or listed, and the form shows again. */
 class ListingDatePassedError extends Error {
   override name = "ListingDatePassedError";
@@ -135,6 +140,10 @@ function listingRefused(error: unknown): boolean {
  * date is ahead, so it is still for sale at its price; otherwise nothing is said of it.
  */
 function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenRecord, cancelledOrder?: CancelledOrder, relaysOnly = false, stillUp = false, stillOn = stillUp): Phase {
+  const held = cancellationFailure(error, true);
+  if (held) return { kind: "error", headline: "We couldn't change its price.", retry: false, message: held };
+  if (error instanceof OtherListing) return { kind: "error", retry: false, recovery: error.order, message: "We found another active listing for this item, so the price wasn't changed. Your current listing wasn't removed." };
+  if (error instanceof BookCheckFailed) return { kind: "error", headline: "We couldn't change its price.", message: "We couldn't check for other listings, so the price wasn't changed. Your current listing wasn't removed. Try again in a minute." };
   if (error instanceof ListingChangedError) return { kind: "changed" };
   const orderRefusal = step === "publish" && isShopApiError(error) && (error.body as { ok?: unknown } | null)?.ok === false &&
     (legacyConflict(error) || (error.status === 503 && error.code === "order_lookup_unavailable"));
@@ -314,14 +323,17 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const [needed, setNeeded] = useState(false);
   // Held, the review says nothing of it. Missing, it says it will be asked for. Unread, or a read that failed, that it may.
   const notice = !managed ? null : needed ? "asks" : approval.isError ? "may" : approval.data === false ? "asks" : approval.data === true ? null : "may";
+  const manage = () => navigate(shopPath("tokenCancel", { contractAddress: token.contractAddress, tokenId: token.tokenId }));
   const bookBlock: Block | null = book.isError || (replacesSigned && prepared.kind === "unread") ? {
     text: "We couldn't verify your active listings.",
     action: <DialogButton variant="primary" onClick={() => (book.isError ? void book.refetch() : again())}>Try again</DialogButton>,
   } : multiple ? {
     text: "Remove the extra listings before changing the price.",
-    action: <DialogButton variant="primary" onClick={() => navigate(shopPath("tokenCancel", { contractAddress: token.contractAddress, tokenId: token.tokenId }))}>Manage listings</DialogButton>,
+    action: <DialogButton variant="primary" onClick={manage}>Manage listings</DialogButton>,
   } : null;
-  const block: Block | null = signer ?? emailBlock ?? bookBlock ?? (estate.empty ? { text: estate.empty } : null);
+  const prior = replaces && sameAddress(account, token.owner) ? cancellationTarget(token, current, active.find((order) => sameListing(orderRef(order), current))?.marketplaceAddress) : null;
+  const held = useRemovalBlock(token, prior, manage);
+  const block: Block | null = signer ?? emailBlock ?? held ?? bookBlock ?? (estate.empty ? { text: estate.empty } : null);
   const network = manaNetworkOf(chainId);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
@@ -422,6 +434,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           const read = old.kind === "trade" ? await matchListing(old.trade, old.order, token, account) : null;
           if (!read || !reviewed || !sameSignedListing(read, reviewed)) throw new ListingChangedError();
         }
+        if (old?.kind === "trade") {
+          const other = await otherOrder(token);
+          if (other) throw new OtherListing(other);
+          await checkToken();
+        }
         return old;
       };
       const beforeAsk = async () => {
@@ -438,6 +455,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // before cancelling any listing or signing a new one.
       const old = await recheck();
       if (old) {
+        const target = cancellationTarget(token, orderRef(old.order), old.order.marketplaceAddress);
         await estate.fingerprint();
         // The date once more, right before the listing on sale goes down: a replacement past it couldn't be listed.
         if (!dateOpen()) throw new ListingDatePassedError();
@@ -450,16 +468,16 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
             if (!venue) throw new ListingChangedError();
             const signer = account.toLowerCase();
             const cancellation = bound({ kind: "tradeCancel", account: signer, chainId, venue: venue.address, trade: onChainTrade(trade, signer) as unknown as OnChainTrade });
-            await guardStep(intentProvider(provider, cancellation, () => review.live()), (to) => cancelTrade({ ...to, review, trade, mode: "gasless-only", wait }));
+            await removeOnce(target, (onSubmitted, reserveNonce) => guardStep(intentProvider(provider, cancellation, () => review.live()), (to) => cancelTrade({ ...to, reserveNonce, onSubmitted, review, trade, mode: "gasless-only", wait })));
           } else {
-            await guardStep(provider, (to) => cancelTrade({ ...to, review, trade, mode: isPolygon(chainId) && !paid ? "gasless-only" : "direct", wait }));
+            await removeOnce(target, (onSubmitted, reserveNonce) => guardStep(provider, (to) => cancelTrade({ ...to, reserveNonce, onSubmitted, review, trade, mode: isPolygon(chainId) && !paid ? "gasless-only" : "direct", wait })));
           }
           down = true;
           setRemoval("trade");
           markListingCancelled(qc, trade.id);
         } else {
           const order = old.order;
-          await guardStep(provider, (to) => cancelLegacyOrder({ provider: to.provider, review, order, wait }));
+          await removeOnce(target, (onSubmitted) => guardStep(provider, (to) => cancelLegacyOrder({ onSubmitted, provider: to.provider, review, order, wait })));
           down = true;
           cancelledOrder = { id: order.id, marketplaceAddress: order.marketplaceAddress };
           setRemoval(cancelledOrder);
@@ -557,6 +575,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   ) : null;
   const asset = <TokenAsset token={token} price={replaces ? listingLabel(token) : null} />;
 
+  const showOriginal = held && block === held && !held.removed && !multiple;
   if (recovering) return <RemoveListing token={token} keep={keep} onClose={onClose} wait={wait} recovery={recovering} />;
   return (
     <DialogShell
@@ -578,7 +597,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           testId="shop-sell-changed"
         />
       ) : editing && block ? (
-        <BlockedBody asset={<><TokenAsset token={token} />{multiple && !signer ? <ActiveListings orders={active} /> : null}</>} block={block} onClose={onClose} testId="shop-sell-blocked" />
+        <BlockedBody asset={<>{showOriginal ? asset : <TokenAsset token={token} />}{multiple && !signer ? <ActiveListings orders={active} /> : null}</>} block={block} onClose={onClose} testId="shop-sell-blocked" />
       ) : null}
 
       {phase.kind === "form" && !block && !changed && (book.isPending || preparing) ? <ProcessingBody text="Checking active listings…" /> : null}
