@@ -14,12 +14,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
 import * as nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { after, before, beforeEach, describe, test } from 'node:test';
+import { after, afterEach, before, beforeEach, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import { APP_GONE, PAGE_CRASHED, acceptsBinding, findChrome, isClientGone, launch, redact, secretsOf } from './driver.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -540,6 +542,65 @@ describe('onMessage', { skip: noChrome || (process.platform === 'win32' && 'no s
     await driver.close();
     await server.close();
     assert.ok(!heard.some((message) => message.kind === 'crash'));
+  });
+});
+
+describe('trace', { skip: noChrome }, () => {
+  let server;
+  let driver;
+  let folder;
+
+  beforeEach(async () => {
+    folder = await mkdtemp(path.join(tmpdir(), 'web-driver-trace-'));
+    server = await serve({ isolated: true });
+    driver = await launch({ url: `${server.url}/?mode=protocol`, chrome });
+    await driver.ready({ timeout: 60_000 });
+  });
+
+  afterEach(async () => {
+    await driver.close();
+    await server.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+
+  test('writes what the page did, with the marks put in it', { timeout: 120_000 }, async () => {
+    const file = path.join(folder, 'trace.json.gz');
+    const recording = await driver.trace(['devtools.timeline', '__metadata']);
+    await recording.mark('before');
+    // it draws the page
+    await driver.screenshot();
+    await recording.mark('after');
+    assert.deepEqual(await recording.end(file), { lost: false });
+    const { traceEvents } = JSON.parse(gunzipSync(await readFile(file)).toString());
+    const at = (mark) => traceEvents.find(({ name, args }) => name === 'clock_sync' && args.sync_id === mark).ts;
+    assert.ok(at('before') < at('after'));
+    assert.ok(traceEvents.some(({ cat, ts }) => cat.includes('devtools.timeline') && ts > at('before') && ts < at('after')));
+  });
+
+  test('ends before its room is used up, with the marks made until then', { timeout: 120_000 }, async () => {
+    const file = path.join(folder, 'trace.json.gz');
+    const recording = await driver.trace(['devtools.timeline', 'cc', 'viz', '__metadata'], { roomMiB: 8, endsAt: 0.3 });
+    await recording.mark('early');
+    for (let shot = 0; shot < 200; shot++) await driver.screenshot();
+    await recording.mark('late');
+    assert.deepEqual(await recording.end(file), { lost: false });
+    const { traceEvents } = JSON.parse(gunzipSync(await readFile(file)).toString());
+    assert.deepEqual(traceEvents.filter(({ name }) => name === 'clock_sync').map(({ args }) => args.sync_id), ['early']);
+  });
+
+  test('can record again after it wrote one', { timeout: 120_000 }, async () => {
+    for (const name of ['one', 'two']) {
+      const recording = await driver.trace(['devtools.timeline', '__metadata']);
+      await recording.end(path.join(folder, name));
+      assert.ok((await stat(path.join(folder, name))).size > 0);
+    }
+  });
+
+  test('fails when Chrome goes away, instead of waiting for it', { timeout: 120_000, skip: process.platform === 'win32' && 'no signal ends Chrome there' }, async () => {
+    const recording = await driver.trace(['devtools.timeline', '__metadata']);
+    const ended = recording.end(path.join(folder, 'trace.json.gz'));
+    process.kill(driver.pid, 'SIGKILL');
+    await assert.rejects(ended, /Chrome exited/);
   });
 });
 

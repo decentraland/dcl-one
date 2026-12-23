@@ -70,6 +70,12 @@ JPEG. Both are for a boot that does not become ready: what `ready()`'s timeout c
 and with a `crash` when Chrome exits without being closed. `processes()` lists the browser's processes
 as `{ id, type, cpuTime }`, so a caller can ask the system what each one uses. `display()` tells what
 the page is drawn with: `{ gpu, width, height, pixelRatio }`.
+`trace(categories)` records a Chrome trace of every process, which holds the page still for about a
+second as it starts. `mark(name)` on what it returns puts a moment in it, on the trace's clock, and
+`end(file)` writes it as gzipped JSON and resolves to `{ lost }`, whether Chrome dropped a part. The
+recording ends by itself when its room (`roomMiB`, 512) is nearly used (`endsAt`, 0.9), and a later
+mark is not in it.
+It is not redacted: a trace holds addresses and can hold credentials.
 `resizeView([width, height])` lays the page out at that size in CSS px inside the same window,
 as a resized window would, and `resizeView(null)` returns it to the window's size. It resolves once
 the app frame has drawn two frames at the new size (an app frame that filled the page fills it

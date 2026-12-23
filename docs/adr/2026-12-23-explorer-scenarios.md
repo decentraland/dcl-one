@@ -41,6 +41,11 @@ Measuring keeps to the same rule:
 - **The record is the only source of a report.** Pages are made from `run.json` alone, so a run can be
   shown again or beside others later. It holds the settings that change a reading, and a page says
   where they differ.
+- **Explaining is not measuring.** `perf explain` records a scenario with Chrome's profiler, which slows
+  the client down. It gives shares of the slow frames and never a time to compare, and a report refuses
+  its record. The profiler was chosen over the engine's own (`performance-profiler`), which needs a
+  build of its own and sees neither the browser nor the scenes. It reads the names in the build, so it
+  refuses one without them. The trace can hold credentials and is deleted unless it is asked for.
 - **It gives no verdict on frame time or peak memory.** The laptop benchmark
   (`rendering/bevy-explorer/docs/guidelines/benchmark.md`) stays the judge of those for a pull request.
 
@@ -53,6 +58,7 @@ automation account and the visual references.
 | --- | --- | --- |
 | macOS, Chrome 159 | Works | The same scenario passes on the live page and on a CI build, with Pulse and the rooms connected |
 | Windows and Linux, Chrome | Expected to work, not run | The driver and the server are the ones the test suite runs there. The memory reader ran on Linux; on Windows only its parser is tested |
+| `perf explain` | Run on macOS only | It names stalls planted on the engine's thread, the renderer's and a task pool's. Chrome's name for a wait for the GPU was only seen on macOS, so elsewhere it can read as the GPU process's own work |
 | Standalone client | Not covered | It has no page to serve or to patch. Scenarios don't name the browser, so a target can be added |
 | Avatar preview | Not covered | It has no world or sign-in. It keeps `rendering/avatar-preview/tools/contract-check.mjs` |
 
