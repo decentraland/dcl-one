@@ -43,7 +43,7 @@ const { TransferDialog } = await import("./TransferDialog");
 const TO = `0x${"c3".repeat(20)}`;
 const OTHER = `0x${"d4".repeat(20)}`;
 const FUNDS = { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n ** 18n } };
-const REVIEW = { spender: "", price: 0n, approve: null, fee: { likely: 10n ** 15n, max: 3n * 10n ** 15n }, steps: ["record", "transfer"], allowanceLeft: null, transfer: { to: TO, contract: false, onPolygon: false, earlier: [] as string[] } };
+const REVIEW = { spender: "", price: 0n, approve: null, fee: { likely: 10n ** 15n, max: 3n * 10n ** 15n }, steps: ["record", "transfer"], allowanceLeft: null, transfer: { to: TO, contract: false, onPolygon: false, earlier: [] as string[], acceptances: 0 } };
 const acts = () => ({ refresh: vi.fn(async () => false), confirm: vi.fn(async () => true), confirmFee: vi.fn(async () => true) });
 let did: ReturnType<typeof acts>;
 const show = (over: Partial<EthereumPurchaseView> = {}) => {
@@ -259,6 +259,21 @@ describe("an email account's transfer on Ethereum", () => {
       open();
       const review = await toReview();
       expect(within(review).getByTestId("shop-transfer-earlier")).toHaveTextContent(text);
+    });
+
+    it.each([
+      ["one offer it accepted", [], 1, ["An offer you accepted earlier for this NAME can still go through. If it does, the buyer gets the NAME and this transfer won't happen."]],
+      ["several offers it accepted", [], 2, ["One of the offers you accepted earlier for this NAME can still go through. If it does, the buyer gets the NAME and this transfer won't happen."]],
+      ["an offer it accepted and a transfer", [OTHER], 1, ["An offer you accepted earlier for this NAME can still go through. If it does, the buyer gets the NAME and this transfer won't happen."]],
+      ["nothing it accepted", [], 0, []],
+    ] as const)("should say when %s the network lost can still go through instead", async (_, earlier, acceptances, texts) => {
+      show({ review: { ...REVIEW, transfer: { ...REVIEW.transfer, earlier: [...earlier], acceptances } } as never });
+      open();
+      const review = await toReview();
+      const notes = within(review).queryAllByTestId("shop-transfer-earlier-acceptance");
+      expect(notes.map((note) => note.textContent?.replace(/\s+/g, " ").trim())).toEqual(texts);
+      // A lost transfer keeps its own note, on its own line.
+      if (earlier.length) expect(within(review).getByTestId("shop-transfer-earlier")).toHaveTextContent(/^Your earlier transfer to 0xd4d4…d4d4 can still go through\./);
     });
 
     it("should hold the transfer while the ETH for its fee is short, with a way to get some", async () => {

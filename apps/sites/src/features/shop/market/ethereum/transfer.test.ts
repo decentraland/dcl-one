@@ -151,7 +151,7 @@ describe("a transfer on Ethereum", () => {
       await s.refresh();
       expect(s.snapshot()).toMatchObject({
         funds: { mana: { needed: 0n } },
-        review: { price: 0n, approve: null, steps: ["transfer"], transfer: { to: ANA, contract: false, onPolygon: false, earlier: [] }, fee: { likely: 130_000n * 11_000_000_000n, max: 156_000n * 21_000_000_000n } },
+        review: { price: 0n, approve: null, steps: ["transfer"], transfer: { to: ANA, contract: false, onPolygon: false, earlier: [], acceptances: 0 }, fee: { likely: 130_000n * 11_000_000_000n, max: 156_000n * 21_000_000_000n } },
       });
       expect(await s.confirm()).toBe(true);
       expect(s.snapshot()).toMatchObject({ done: { kind: "transferred", steps: [{ step: "transfer", state: "confirmed", fee: 130_000n }] }, send: null, busy: false, mustStayOpen: false });
@@ -770,12 +770,39 @@ describe("a transfer on Ethereum", () => {
     });
   });
 
+  describe("when an offer it accepted on the token was lost", () => {
+    const lostAcceptance = (offer: string, nonce = 4) => ({
+      purchase: `${TEST_CHAIN}:action:acceptOffer:0x${"7a".repeat(20)}:${LAND}:7:0x${offer.repeat(32)}`,
+      step: "buy" as const,
+      attempt: `accept-${offer}`,
+      hash: `0x${offer.repeat(32)}` as Hex,
+      nonce,
+      maxFee: "1",
+      sentAt: clock - LOST_AFTER_MS,
+    });
+
+    it("should count it in the review of a transfer that takes its place", async () => {
+      records.write(account, [lostAcceptance("01")]);
+      const s = store(transfer(BETO));
+      await s.refresh();
+      expect(s.snapshot().review?.transfer).toMatchObject({ earlier: [], acceptances: 1 });
+    });
+
+    it("should count it beside a transfer to somebody else that was lost too", async () => {
+      const lost = parseTransaction(await lose(ANA));
+      records.write(account, [...records.read(account), lostAcceptance("02", lost.nonce)]);
+      const s = store(transfer(BETO));
+      await s.refresh();
+      expect(s.snapshot().review?.transfer).toMatchObject({ earlier: [ANA], acceptances: 1 });
+    });
+  });
+
   describe("when the network lost it and it is sent to somebody else", () => {
     it("should name who it was for, and take its place with an eighth more on both fees", async () => {
       const lost = parseTransaction(await lose(ANA));
       const s = store(transfer(BETO));
       await s.refresh();
-      expect(s.snapshot().review?.transfer).toEqual({ to: BETO, contract: false, onPolygon: false, earlier: [ANA] });
+      expect(s.snapshot().review?.transfer).toEqual({ to: BETO, contract: false, onPolygon: false, earlier: [ANA], acceptances: 0 });
       expect(await s.confirm()).toBe(true);
       const sent = parseTransaction(raws.at(-1)!);
       expect(sent.nonce).toBe(lost.nonce);

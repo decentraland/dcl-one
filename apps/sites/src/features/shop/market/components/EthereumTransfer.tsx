@@ -253,6 +253,12 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
             )}
           </DialogWarning>
         ) : null}
+        {read && read.acceptances > 0 ? (
+          <DialogWarning testId="shop-transfer-earlier-acceptance" alert>
+            {read.acceptances === 1 ? "An offer you accepted earlier" : "One of the offers you accepted earlier"} for this {tokenKind(token)} can still go through. If
+            it does, the buyer gets the {tokenKind(token)} and this transfer won&apos;t happen.
+          </DialogWarning>
+        ) : null}
         {estateWhy ? (
           <DialogWarning testId="shop-transfer-estate" alert>
             {estateWhy}
