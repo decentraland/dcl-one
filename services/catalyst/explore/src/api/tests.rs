@@ -2791,6 +2791,41 @@ async fn denylist_mirror_keeps_upstream_casing_and_the_overlay_wins() {
         doc,
         json!({"users": [{"wallet": "0x0000000000000000000000000000000000000002"}, {"wallet": "0xlocal"}]})
     );
+    for (wallet, entry) in [
+        ("0xABC0000000000000000000000000000000000001", Some(false)),
+        ("0xLocal", Some(true)),
+        ("0x0000000000000000000000000000000000000002", None),
+    ] {
+        assert_eq!(node.state.denylist.local(wallet), entry, "{wallet}");
+    }
+    let mirrored = "0x0000000000000000000000000000000000000002";
+    for (wallet, present, done, entry) in [
+        ("0xLocal", false, denylist::LocalEntry::Undone, None),
+        (
+            "0xLocal",
+            false,
+            denylist::LocalEntry::Exempted,
+            Some(false),
+        ),
+        ("0xLocal", true, denylist::LocalEntry::Added, Some(true)),
+        (mirrored, true, denylist::LocalEntry::Added, Some(true)),
+        (mirrored, false, denylist::LocalEntry::Exempted, Some(false)),
+    ] {
+        assert_eq!(
+            denylist::set_local(&db.pool, wallet, present)
+                .await
+                .unwrap(),
+            done,
+            "{wallet}"
+        );
+        node.state.denylist.reload(&db.pool).await.unwrap();
+        assert_eq!(
+            node.state.denylist.local(wallet),
+            entry,
+            "taking off a wallet undoes the operator's own entry and exempts any other"
+        );
+    }
+    denylist::clear_local(&db.pool, mirrored).await.unwrap();
     assert!(
         !node
             .state

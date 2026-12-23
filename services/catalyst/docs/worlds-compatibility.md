@@ -149,8 +149,9 @@ A difference not listed here is a gap, not a decision.
   through and refuses a community fault with 401.
 - **Wallet deny list.** The mints read `DENY_LIST_URL` (or upstream's name
   `DENYLIST_JSON_URL`); `NODE_POSTURE=mirror` defaults it to
-  `https://config.decentraland.org/denylist.json`. Unset, nobody is
-  deny-listed; upstream requires it.
+  `https://config.decentraland.org/denylist.json`. The operator's own
+  entries win over it and also apply with the URL unset; upstream requires
+  the URL and has no such entries.
 - **Token claims.** The LiveKit token's `nbf` is the mint time minus the
   allowed clock skew (upstream `0`), and it carries the participant
   attribute `dcl.worldAuthorization`, the re-admission proof other
