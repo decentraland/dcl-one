@@ -424,14 +424,12 @@
     },
     {
       "name": "j30-nr-both",
-      "about": "j30-both's delays, a standard deviation of 17 ms, with the sends kept in order: what its reordering alone does is the difference",
+      "about": "j30-both with the sends of every hop kept in order: what its reordering alone does is the difference",
       "layers": ["ci", "on-request"],
       "up": { "delay_ms": 30, "jitter_ms": 30, "jitter": "fifo" },
       "down": { "delay_ms": 30, "jitter_ms": 30, "jitter": "fifo" },
-      "livekit": {},
       "tier": "near",
-      "distance_m": 17,
-      "script": "s62"
+      "script": "scenarios"
     },
     {
       "name": "loss3-both",
@@ -888,7 +886,7 @@
     },
     {
       "name": "teleport-run",
-      "about": "a jog moved 20 m aside at once, and back, with the key held",
+      "about": "a jog, moved at once to 20 m east of where it began, and 2 s later to where it began, with the key held",
       "layers": ["ci", "live"],
       "up": {},
       "down": {},
