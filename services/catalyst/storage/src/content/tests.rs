@@ -2875,6 +2875,12 @@ async fn guarded_writes_and_collection_require_all_provisioned_trees_and_recover
         Err(StorageError::Unavailable)
     ));
     assert!(storage.exist(OTHER).await.unwrap());
+    // An error counts toward giving the sweep's lease to another process.
+    let cancel = tokio_util::sync::CancellationToken::new();
+    assert!(matches!(
+        storage.sweep_due_staging(cancel).await,
+        Err(StorageError::Unavailable)
+    ));
     assert!(storage.set_aside(HASH).await.is_err());
     assert!(matches!(
         batch.set_aside(HASH).await,

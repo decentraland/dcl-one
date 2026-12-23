@@ -10,6 +10,7 @@ import { meta as downloadMeta } from "./download";
 import { meta as creatorHubMeta } from "./download_.creator-hub";
 import { meta as creatorHubSuccessMeta } from "./download_.creator-hub-success";
 import { meta as downloadSuccessMeta } from "./download_success";
+import { meta as discordMeta } from "./discord";
 import { meta as helpMeta } from "./help";
 import { meta as playMeta } from "./play";
 import { meta as reelsMeta } from "./reels._index";
@@ -39,6 +40,7 @@ describe.each([
     "Creator Hub installed | Decentraland",
     "Open the Creator Hub and start building for Decentraland.",
   ],
+  ["/discord", discordMeta, "Join Discord | Decentraland", "Join the Decentraland community on Discord."],
   ["/help", helpMeta, "Help & Support | Decentraland", "Find answers, troubleshoot issues, and get the most out of Decentraland."],
   ["/report", reportMeta, "Report a player | Decentraland", "Report disruptive behaviour and help keep Decentraland a safe community."],
   [

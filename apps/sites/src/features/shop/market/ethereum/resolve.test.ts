@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RpcError } from "../lib/rpc";
 import { broadcastOutcome } from "./chain";
 import { liveRecords, localRecordStore, RECORD_TTL_MS, RecordsUnreadableError, settleRecords, type SendRecord } from "./records";
-import { LOST_AFTER_MS, resolveRecords, standingOf } from "./resolve";
+import { LOST_AFTER_MS, nonceFor, resolveRecords, standingOf } from "./resolve";
 import { fakeChain, installChain, TEST_CHAIN, type FakeChain } from "./testing";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
@@ -131,6 +131,61 @@ describe("standingOf", () => {
     await expect(standingOf(TEST_CHAIN, record, 5, record.sentAt + LOST_AFTER_MS)).resolves.toBe("known");
     chain.known.add(HASH);
     await expect(standingOf(TEST_CHAIN, record, 4, record.sentAt + LOST_AFTER_MS)).resolves.toBe("known");
+  });
+});
+
+describe("nonceFor", () => {
+  let chain: FakeChain;
+  let restore: () => void;
+  const TOKEN = `${TEST_CHAIN}:transfer:0x${"1a".repeat(20)}:7:`;
+  const TO_B = `${TOKEN}0x${"bb".repeat(20)}`;
+  const TO_C = `${TOKEN}0x${"cc".repeat(20)}`;
+  const CANCEL = `${TEST_CHAIN}:cancel:0x${"7a".repeat(20)}:0x${"ca".repeat(32)}`;
+  const at = (purchase: string, nonce: number, hash: Hex): SendRecord => ({ purchase, step: "buy", attempt: purchase, hash, nonce, maxFee: "1", sentAt: NOW - LOST_AFTER_MS });
+  /** An offer's cancel at 4 the node lost, and B's transfer at 5, above it. */
+  const cancel = at(CANCEL, 4, HASH);
+  const toB = at(TO_B, 5, OTHER_HASH);
+
+  beforeEach(() => {
+    chain = fakeChain();
+    restore = installChain(chain);
+  });
+
+  afterEach(() => restore());
+
+  it("should hold a transfer to somebody else at the lost step's nonce, whether the node still has the earlier one or not", async () => {
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [cancel, toB], TO_C, NOW)).resolves.toEqual({ kind: "behind", hash: OTHER_HASH, earlierTransfer: true });
+    chain.known.add(OTHER_HASH);
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [cancel, toB], TO_C, NOW)).resolves.toEqual({ kind: "behind", hash: OTHER_HASH, earlierTransfer: true });
+  });
+
+  it("should let the cancel, a purchase or another token's transfer take that nonce, which settles the earlier one", async () => {
+    chain.known.add(OTHER_HASH);
+    for (const purchase of [CANCEL, `${TEST_CHAIN}:name:juanito`, `${TEST_CHAIN}:transfer:0x${"1a".repeat(20)}:8:0x${"cc".repeat(20)}`])
+      await expect(nonceFor(TEST_CHAIN, ACCOUNT, [cancel, toB], purchase, NOW)).resolves.toEqual({ kind: "free", nonce: 4 });
+  });
+
+  it("should let it take the very nonce of an earlier one the node lost: only one of the two is mined there", async () => {
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [at(TO_B, 4, OTHER_HASH)], TO_C, NOW)).resolves.toEqual({ kind: "free", nonce: 4 });
+    // Once the nonce below is used, B's own is the one it takes.
+    chain.pendingNonce = 5;
+    chain.minedNonce = 5n;
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [{ ...cancel, outcome: "success", block: "90", settledAt: NOW }, toB], TO_C, NOW)).resolves.toEqual({ kind: "free", nonce: 5 });
+  });
+
+  it("should hold it behind one lost below the nonce it takes, which can still win that nonce", async () => {
+    // A node whose answers disagree: it knows another purchase's step at 4, while its pending count says 4.
+    chain.known.add(HASH);
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [at(TO_B, 4, OTHER_HASH), at(`${TEST_CHAIN}:name:juanito`, 4, HASH)], TO_C, NOW)).resolves.toEqual({ kind: "behind", hash: OTHER_HASH, earlierTransfer: true });
+  });
+
+  it("should say which wait is for an earlier transfer, and which for another purchase", async () => {
+    chain.pendingNonce = 6;
+    const purchase = at(`${TEST_CHAIN}:name:juanito`, 4, HASH);
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [purchase], TO_C, NOW)).resolves.toEqual({ kind: "behind", hash: HASH, earlierTransfer: false });
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [purchase, toB], TO_C, NOW)).resolves.toEqual({ kind: "behind", hash: OTHER_HASH, earlierTransfer: true });
+    // Its own steps keep today's rule.
+    await expect(nonceFor(TEST_CHAIN, ACCOUNT, [toB], TO_B, NOW)).resolves.toEqual({ kind: "taken" });
   });
 });
 

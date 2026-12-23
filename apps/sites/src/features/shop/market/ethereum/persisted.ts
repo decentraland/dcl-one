@@ -3,7 +3,7 @@
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { pageRecords, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
-import { isOfToken, purchaseKey, type EthereumPurchase } from "./venue";
+import { isOfToken, purchaseKey, transfersOf, type EthereumPurchase } from "./venue";
 
 /**
  * This purchase's records as this browser keeps them, from storage alone (no RPC, no SDK): what the item page shows
@@ -29,4 +29,29 @@ export function keptPurchase(
   const open = records.show(account).filter((r) => unresolved(r) && !r.dismissed && isOfToken(r, token.chainId as EthereumChainId, token.contractAddress, token.tokenId));
   const newest = open.reduce<SendRecord | null>((last, r) => (last === null || r.sentAt >= last.sentAt ? r : last), null);
   return newest && { kind: "kept", key: newest.purchase, item };
+}
+
+/**
+ * The account's transfer of a token to go on with, from storage alone: who it is for, so its dialog opens on it and not on an
+ * empty form. The newest this browser hasn't seen end, with who the `others` are for, the newest first: the network lost
+ * those, and any of them can still be the one that arrives; none once the newest was dismissed. Or else one that is
+ * `halfway`: a NAME's whose record went to them, and the NAME hasn't, unless a transfer sent since was dismissed. Null when
+ * there is neither.
+ */
+export function keptTransfer(
+  account: string,
+  token: { chainId: number; contractAddress: string; tokenId: string },
+  records: RecordStore = pageRecords,
+): { to: string; others: readonly string[]; halfway: boolean } | null {
+  // The newest first; of two at one moment, the one written last.
+  const sent = transfersOf(records.show(account), token.chainId, token.contractAddress, token.tokenId).reverse().sort((a, b) => b.record.sentAt - a.record.sentAt);
+  const open = sent.filter(({ record }) => unresolved(record));
+  const newest = open[0];
+  if (newest && !newest.record.dismissed) return { to: newest.to, others: [...new Set(open.map(({ to }) => to))].filter((to) => to !== newest.to), halfway: false };
+  // Only the last record that went counts: it is who controls it now.
+  const given = sent.find(({ record }) => record.step === "approve" && record.outcome === "success");
+  if (!given || sent.some(({ record }) => record.step === "buy" && record.outcome === "success" && record.sentAt >= given.record.sentAt)) return null;
+  // A transfer sent since the record, which the account dismissed: it let that go, halfway or not.
+  if (sent.some(({ record }) => record !== given.record && record.dismissed && record.sentAt >= given.record.sentAt)) return null;
+  return { to: given.to, others: [], halfway: true };
 }

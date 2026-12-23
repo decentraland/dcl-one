@@ -249,7 +249,7 @@ pub struct WorldsState {
     pub http: crate::http::Outbound,
     /// `/world/{name}/preview-wearables`' resolved entities (120 s).
     pub index: index::IndexState,
-    pub preview_memo: crate::shared::cache::TtlMap<String, Arc<Vec<serde_json::Value>>>,
+    pub preview_memo: crate::shared::cache::TtlMap<Vec<String>, Arc<Vec<serde_json::Value>>>,
     /// `READ_THROUGH_ENABLED` with the mirror on: a world held with no scene is mirrored on
     /// first read ([`WorldsState::fill_world`]).
     read_through: OnceLock<WorldReadThrough>,
@@ -357,9 +357,10 @@ impl WorldsState {
         self
     }
 
-    /// Watch changes to the local index on each replica.
+    /// Watch changes to the local index and the banned names on each replica.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         index::watch_index(self, jobs);
+        self.names.watch(jobs, &self.pool);
     }
 }
 

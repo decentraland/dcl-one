@@ -471,7 +471,7 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
     } catch (e) {
       if (isSignatureDeclined(e) || e instanceof TxPendingError || e instanceof ReviewEndedError) throw e;
       // Relay only: refused, lost or reverted, it is never sent from the wallet instead.
-      if (opts.relayOnly) throw e;
+      if (opts.relayOnly || (e instanceof GaslessUnavailableError && e.refusal.error === "rate_limited")) throw e;
       // Unlike a purchase, this falls back to the wallet even when the relay may have sent the
       // call (`relayer-unreachable`): the same change applied twice leaves it applied once, so the
       // cost is a second prompt and its gas, and a web3 buyer can still approve or revoke while the

@@ -6,6 +6,9 @@ use serde_json::Value;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+// Roughly a day of failed deliveries at capped backoff. All claims count,
+// but only background recovery stops at this limit.
+const RECOVERY_ATTEMPT_LIMIT: i32 = 300;
 const EVENT_CAPACITY: i64 = 1_000_000;
 const PAYLOAD_CAPACITY: i64 = 1_073_741_824;
 pub(in crate::gatekeeper) const MAX_PAYLOAD_BYTES: usize = 512 * 1024;
@@ -672,17 +675,23 @@ pub(in crate::gatekeeper) async fn finish_effect(
     Ok(())
 }
 
+// A literal limit lets generic plans use livekit_webhook_events_recovery_idx.
+const CLAIM_DUE_SQL: &str = "
+    SELECT event_id FROM social.livekit_webhook_events
+    WHERE NOT completed AND attempts < 300
+      AND retry_at <= statement_timestamp()
+      AND (claimed_until IS NULL OR claimed_until < clock_timestamp())
+    ORDER BY retry_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED";
+
 /// Lock one due receipt and claim it in the same transaction. Its delivery
 /// window starts only when this worker is ready to process it. A stable retry
 /// cutoff lets the due index stop at future receipts. The claim still checks
 /// the current clock while holding the row lock.
 pub(in crate::gatekeeper) async fn claim_due(pool: &PgPool) -> Result<Option<Receipt>, ApiError> {
     let mut tx = begin(pool).await?;
-    let id: Option<String> = sqlx::query_scalar(
-        "SELECT event_id FROM social.livekit_webhook_events WHERE NOT completed
-         AND retry_at<=statement_timestamp() AND (claimed_until IS NULL OR claimed_until<clock_timestamp())
-         ORDER BY retry_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED",
-    ).fetch_optional(&mut *tx).await?;
+    let id: Option<String> = sqlx::query_scalar(CLAIM_DUE_SQL)
+        .fetch_optional(&mut *tx)
+        .await?;
     let receipt = match id {
         Some(id) => claim_on(&mut tx, &id).await?,
         None => None,
@@ -743,13 +752,16 @@ pub(in crate::gatekeeper) async fn compact_pass(
 pub(crate) async fn sample_budget(pool: &PgPool) -> Result<(), sqlx::Error> {
     use crate::metrics::declarations;
     let mut tx = begin(pool).await?;
-    let (count, bytes, pending, oldest_age): (i64, i64, i64, f64) = sqlx::query_as(
-        "SELECT COALESCE(b.events, 0), COALESCE(b.payload_bytes, 0), p.pending,
+    let (count, bytes, pending, parked, oldest_age): (i64, i64, i64, i64, f64) = sqlx::query_as(
+        "SELECT COALESCE(b.events, 0), COALESCE(b.payload_bytes, 0), p.pending, p.parked,
                 GREATEST(0, EXTRACT(EPOCH FROM statement_timestamp() - p.oldest))::float8
-         FROM (SELECT count(*) AS pending, min(created_at) AS oldest
+         FROM (SELECT count(*) AS pending, min(created_at) AS oldest,
+                      count(*) FILTER (WHERE attempts >= $1 AND
+                          (claimed_until IS NULL OR claimed_until <= statement_timestamp())) AS parked
                FROM social.livekit_webhook_events WHERE NOT completed) p
          LEFT JOIN social.livekit_webhook_budget b ON b.singleton",
     )
+    .bind(RECOVERY_ATTEMPT_LIMIT)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -762,6 +774,9 @@ pub(crate) async fn sample_budget(pool: &PgPool) -> Result<(), sqlx::Error> {
     declarations::WEBHOOK_PENDING_RECEIPTS
         .handle([])
         .set(crate::casts::i64_f64(pending));
+    declarations::WEBHOOK_PARKED_RECEIPTS
+        .handle([])
+        .set(crate::casts::i64_f64(parked));
     declarations::WEBHOOK_OLDEST_PENDING_AGE_SECONDS
         .handle([])
         .set(oldest_age);
@@ -809,6 +824,7 @@ pub(in crate::gatekeeper) async fn ingress_end(
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "test assertions")]
 mod tests {
     use super::*;
+    use crate::gatekeeper::bus::InProcessBus;
     use crate::gatekeeper::{CommsState, Settings};
     use crate::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
     use std::sync::Arc;
@@ -2916,6 +2932,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn recovery_query_and_index_match_the_parked_metric_limit() {
+        let predicate = format!("WHERE NOT completed AND attempts < {RECOVERY_ATTEMPT_LIMIT}");
+        assert!(CLAIM_DUE_SQL.contains(&format!("{predicate}\n")));
+        let index = crate::db::SCHEMA_SQL
+            .split_once("CREATE INDEX livekit_webhook_events_recovery_idx")
+            .unwrap()
+            .1
+            .split_once(';')
+            .unwrap()
+            .0;
+        assert!(index.ends_with(&predicate));
+    }
+
     #[tokio::test]
     async fn recovery_skips_locked_claimed_and_future_receipts() {
         let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
@@ -2934,6 +2964,25 @@ mod tests {
             ELSE now() - interval '1 hour' END,
             claimed_until = CASE WHEN event_id='claimed' THEN now() + interval '1 hour' END")
             .execute(&pool).await.unwrap();
+        // More parked rows than a full recovery pass, all before the eligible work.
+        sqlx::query(
+            "INSERT INTO social.livekit_webhook_events
+                (event_id, payload, superseded, retain_until, storage_bytes, attempts, retry_at)
+             SELECT 'parked-' || n, '{}', false, 0, 100, $1, now() - interval '2 days'
+             FROM generate_series(1, 32) n",
+        )
+        .bind(RECOVERY_ATTEMPT_LIMIT)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE social.livekit_webhook_events SET attempts=$1, created_at=now()-interval '1 year'
+             WHERE event_id='ready'",
+        )
+        .bind(RECOVERY_ATTEMPT_LIMIT - 1)
+        .execute(&pool)
+        .await
+        .unwrap();
         let mut lock = pool.begin().await.unwrap();
         sqlx::query(
             "SELECT event_id FROM social.livekit_webhook_events WHERE event_id='locked' FOR UPDATE",
@@ -2941,7 +2990,12 @@ mod tests {
         .execute(&mut *lock)
         .await
         .unwrap();
-        assert_eq!(claim_due(&pool).await.unwrap().unwrap().event.id, "ready");
+        let last = claim_due(&pool).await.unwrap().unwrap();
+        assert_eq!(last.event.id, "ready");
+        // A crash on the final claim must not buy another attempt on a different replica.
+        sqlx::query("UPDATE social.livekit_webhook_events SET claimed_until=now()-interval '1 second' WHERE event_id='ready'")
+            .execute(&pool).await.unwrap();
+        assert!(claim_due(&replica(&pool).await).await.unwrap().is_none());
         assert!(claim_due(&pool).await.unwrap().is_none());
         lock.rollback().await.unwrap();
         assert_eq!(claim_due(&pool).await.unwrap().unwrap().event.id, "locked");
@@ -3108,6 +3162,7 @@ mod tests {
         sample_budget(&pool).await.unwrap();
         let empty = handle.render();
         assert!(empty.contains("comms_webhook_pending_receipts 0"));
+        assert!(empty.contains("comms_webhook_parked_receipts 0"));
         assert!(empty.contains("comms_webhook_oldest_pending_age_seconds 0"));
 
         sqlx::query(
@@ -3143,6 +3198,22 @@ mod tests {
             .unwrap();
         assert!((3600.0..3660.0).contains(&age));
 
+        assert!(sample.contains("comms_webhook_parked_receipts 0"));
+        sqlx::query("UPDATE social.livekit_webhook_events SET attempts=$1")
+            .bind(RECOVERY_ATTEMPT_LIMIT)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sample_budget(&pool).await.unwrap();
+        assert!(handle.render().contains("comms_webhook_parked_receipts 1"));
+        sqlx::query("UPDATE social.livekit_webhook_events SET claimed_until=now()-interval '1 second', attempts=2147483647 WHERE event_id='claimed'")
+            .execute(&pool).await.unwrap();
+        sample_budget(&pool).await.unwrap();
+        let parked = handle.render();
+        assert!(parked.contains("comms_webhook_parked_receipts 2"));
+        assert!(parked.contains("comms_webhook_pending_receipts 2"));
+        assert!(parked.contains("comms_webhook_reserved_bytes 300"));
+
         sqlx::query("UPDATE social.livekit_webhook_events SET completed=true, claim=NULL, claimed_until=NULL")
             .execute(&pool)
             .await
@@ -3151,6 +3222,7 @@ mod tests {
         let drained = handle.render();
         assert!(drained.contains("comms_webhook_receipts 3"));
         assert!(drained.contains("comms_webhook_pending_receipts 0"));
+        assert!(drained.contains("comms_webhook_parked_receipts 0"));
         assert!(drained.contains("comms_webhook_oldest_pending_age_seconds 0"));
     }
 
@@ -3580,6 +3652,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn signed_redelivery_resumes_only_missing_work_after_parking() {
+        use axum::http::StatusCode;
+        use tower::ServiceExt;
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let first = lobby_state(pool.clone()).with_room_event_store(receivers(&pool, true).await);
+        let room = crate::rooms::worlds_service_world_room(
+            &crate::world_identity::WorldName::parse("checkpoint.dcl.eth").unwrap(),
+        );
+        let raw = raw_event(
+            "park",
+            &room,
+            "PA_park",
+            true,
+            chrono::Utc::now().timestamp_millis(),
+            0,
+        );
+        let event = ValidatedEvent::parse(&raw).unwrap();
+        admit(&first, &event, crate::casts::unix_secs() + 300)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE social.livekit_webhook_events SET attempts=$1 WHERE event_id='park'")
+            .bind(RECOVERY_ATTEMPT_LIMIT - 1)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let last = claim_due(&pool).await.unwrap().unwrap();
+        assert!(super::super::process_receipt(&first, &last).await.is_err());
+
+        // A replica with only the missing receiver can complete the saved handoff.
+        let next = Arc::new(
+            lobby_state(replica(&pool).await).with_room_event_store(receiver_set(
+                &pool,
+                RoomEventReceivers::CREDITS,
+                false,
+                false,
+            )),
+        );
+        assert_eq!(
+            post(next.clone(), &raw).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        sqlx::query("UPDATE social.livekit_webhook_events SET retain_until=0, retry_at=now() WHERE event_id='park'")
+            .execute(&pool).await.unwrap();
+        assert_eq!(compact(&pool, None).await.unwrap(), (0, 0));
+        assert!(claim_due(&next.pool).await.unwrap().is_none());
+        let unsigned = axum::http::Request::post("/livekit-webhook")
+            .body(axum::body::Body::from(serde_json::to_vec(&raw).unwrap()))
+            .unwrap();
+        assert_eq!(
+            crate::gatekeeper::webhook_router(next.clone())
+                .oneshot(unsigned)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let mut changed = raw.clone();
+        *changed.pointer_mut("/participant/sid").unwrap() = serde_json::json!("PA_other");
+        assert_eq!(post(next.clone(), &changed).await, StatusCode::BAD_REQUEST);
+        let progress: (i32, i16, i16, bool) = sqlx::query_as(
+            "SELECT attempts, required_receivers, accepted_receivers, completed
+             FROM social.livekit_webhook_events WHERE event_id='park'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            progress,
+            (
+                RECOVERY_ATTEMPT_LIMIT,
+                RoomEventReceivers::ALL.bits(),
+                RoomEventReceivers::BADGES.bits(),
+                false
+            )
+        );
+        assert_eq!(post(next.clone(), &raw).await, StatusCode::OK);
+        assert_eq!(post(next, &raw).await, StatusCode::OK);
+        let metadata_attempts: i64 = sqlx::query_scalar(
+            "SELECT attempts FROM social.livekit_webhook_effects
+             WHERE event_id='park' AND effect='metadata' AND completed",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(metadata_attempts, 1);
+        let completed: (i32, i16) = sqlx::query_as(
+            "SELECT attempts, accepted_receivers FROM social.livekit_webhook_events
+             WHERE event_id='park' AND completed AND retain_until > 0",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            completed,
+            (RECOVERY_ATTEMPT_LIMIT + 1, RoomEventReceivers::ALL.bits())
+        );
+    }
+
+    #[tokio::test]
     async fn admitted_handoff_recovers_after_partial_consumption_expiry_restart_and_full_budget() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
@@ -3645,14 +3818,76 @@ mod tests {
         );
     }
 
+    fn published_room_event_ids(bus: &InProcessBus) -> Vec<String> {
+        use crate::protocol::bus::room_events::{RoomEvent, SUBJECT};
+        bus.published()
+            .into_iter()
+            .filter(|(subject, _)| subject == SUBJECT)
+            .map(|(_, bytes)| RoomEvent::decode(&bytes).unwrap().event_id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn recovery_does_not_republish_a_completed_room_handoff() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let bus = Arc::new(InProcessBus::new());
+        let first = Arc::new(lobby_state(pool.clone()).with_bus(bus.clone()));
+        let raw = raw_event(
+            "retry-metadata",
+            "world-checkpoint.dcl.eth",
+            "PA_retry",
+            true,
+            chrono::Utc::now().timestamp_millis(),
+            0,
+        );
+        // An independent effect can fail while the room handoff succeeds.
+        sqlx::query(
+            "ALTER TABLE social.livekit_webhook_effects ADD CONSTRAINT fail_metadata
+             CHECK (effect <> 'metadata' OR NOT completed)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            post(first, &raw).await,
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(published_room_event_ids(&bus), ["retry-metadata"]);
+
+        sqlx::query("ALTER TABLE social.livekit_webhook_effects DROP CONSTRAINT fail_metadata")
+            .execute(&pool)
+            .await
+            .unwrap();
+        make_due(&pool, "retry-metadata").await;
+        let next = Arc::new(lobby_state(replica(&pool).await).with_bus(bus.clone()));
+        super::super::recover(next.clone()).await.unwrap();
+        let attempts: i32 = sqlx::query_scalar(
+            "SELECT attempts FROM social.livekit_webhook_events
+             WHERE event_id='retry-metadata' AND completed",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert_eq!(post(next, &raw).await, axum::http::StatusCode::OK);
+        assert_eq!(published_room_event_ids(&bus), ["retry-metadata"]);
+    }
+
     #[tokio::test]
     async fn failed_handoff_checkpoint_retries_the_same_receivers_and_fact() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
+        let bus = Arc::new(InProcessBus::new());
         let store = receivers(&pool, false).await;
         sqlx::raw_sql("CREATE FUNCTION public.fail_handoff_test() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.effect='room_handoff' AND NEW.completed THEN RAISE EXCEPTION 'checkpoint unavailable'; END IF; RETURN NEW; END $$; CREATE TRIGGER fail_handoff_test BEFORE UPDATE ON social.livekit_webhook_effects FOR EACH ROW EXECUTE FUNCTION public.fail_handoff_test();").execute(&pool).await.unwrap();
-        let first = Arc::new(lobby_state(pool.clone()).with_room_event_store(store.clone()));
+        let first = Arc::new(
+            lobby_state(pool.clone())
+                .with_room_event_store(store.clone())
+                .with_bus(bus.clone()),
+        );
         let room = crate::rooms::worlds_service_world_room(
             &crate::world_identity::WorldName::parse("checkpoint.dcl.eth").unwrap(),
         );
@@ -3668,6 +3903,7 @@ mod tests {
             post(first, &raw).await,
             axum::http::StatusCode::INTERNAL_SERVER_ERROR
         );
+        assert!(published_room_event_ids(&bus).is_empty());
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.webhook_receiver_test")
                 .fetch_one(&pool)
@@ -3679,11 +3915,14 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let restarted = lobby_state(replica(&pool).await).with_room_event_store(store);
+        let restarted = lobby_state(replica(&pool).await)
+            .with_room_event_store(store)
+            .with_bus(bus.clone());
         make_due(&pool, "checkpoint").await;
         super::super::process_event(&restarted, "checkpoint")
             .await
             .unwrap();
+        assert_eq!(published_room_event_ids(&bus), ["checkpoint"]);
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.webhook_receiver_test")
                 .fetch_one(&pool)

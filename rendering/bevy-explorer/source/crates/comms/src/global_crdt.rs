@@ -51,6 +51,10 @@ use kira::sound::streaming::StreamingSoundData;
 #[cfg(target_arch = "wasm32")]
 pub struct StreamingSoundData<T>(std::marker::PhantomData<fn() -> T>);
 
+/// How many players a crdt context draws without a scene slot: a room server can report any
+/// number of addresses, and per-frame avatar work walks every player.
+pub(crate) const MAX_PLAYERS_WITHOUT_SCENE_SLOT: usize = 1000;
+
 /// Allocates foreign-player entity ids within `SceneEntityId::FOREIGN_PLAYER_RANGE` for a
 /// single crdt context. Freed ids are re-issued with a bumped generation so scenes treat
 /// the recycled id as a fresh entity.
@@ -78,7 +82,21 @@ impl PlayerIdAllocator {
         self.free
             .push(SceneEntityId::new(id.id, id.generation.wrapping_add(1)));
     }
+
+    /// How many ids are held: issued and not freed.
+    fn in_use(&self) -> usize {
+        usize::from(self.next_fresh) - self.free.len()
+    }
+
+    fn has_free(&self) -> bool {
+        self.in_use() < SceneEntityId::FOREIGN_PLAYER_RANGE.count()
+    }
 }
+
+/// Inserted on a foreign player given a scene slot after it arrived, once one freed: what is
+/// written to scenes only when it changes (its avatar's base and equipped data) is written then.
+#[derive(Component, Debug)]
+pub struct SceneSlotGranted;
 
 pub struct GlobalCrdtPlugin;
 
@@ -117,6 +135,7 @@ impl Plugin for GlobalCrdtPlugin {
                 retire_unhealthy_sockets,
                 process_transport_updates,
                 despawn_players,
+                grant_freed_scene_slots,
             )
                 .chain()
                 // What arrived reaches the scenes this frame, not the next.
@@ -318,6 +337,13 @@ pub struct GlobalCrdtState {
     // sender for broadcast updates
     int_sender: broadcast::Sender<GlobalCrdtStateUpdate>,
     allocator: PlayerIdAllocator,
+    /// The arrival stamp the next player spawned in this context takes.
+    next_arrival: u64,
+    /// Whether running out of slots was logged since no player last waited for one.
+    slots_exhaustion_reported: bool,
+    /// Whether refusing a player past [`MAX_PLAYERS_WITHOUT_SCENE_SLOT`] was logged since no
+    /// player last waited for a slot.
+    player_cap_reported: bool,
     store: CrdtStore,
     lookup: BiMap<Address, Entity>,
     pub(crate) realm_bounds: (IVec2, IVec2),
@@ -335,6 +361,9 @@ impl GlobalCrdtState {
             ext_sender,
             int_sender,
             allocator: Default::default(),
+            next_arrival: 0,
+            slots_exhaustion_reported: false,
+            player_cap_reported: false,
             store: Default::default(),
             lookup: Default::default(),
             realm_bounds: (IVec2::MAX, IVec2::MIN),
@@ -518,6 +547,30 @@ impl GlobalCrdtState {
         );
     }
 
+    /// Tells scenes who the player holding `slot` is.
+    pub(crate) fn write_player_identity(
+        &mut self,
+        slot: SceneEntityId,
+        address: Address,
+        is_guest: bool,
+    ) {
+        self.update_crdt(
+            SceneComponentId::PLAYER_IDENTITY_DATA,
+            CrdtType::LWW_ANY,
+            slot,
+            &PbPlayerIdentityData {
+                address: format!("{address:#x}"),
+                is_guest,
+            },
+        );
+    }
+
+    /// How many of the context's players hold no scene slot: every player is in `lookup`, and
+    /// each one with a slot holds one of the allocator's ids.
+    pub(crate) fn players_waiting(&self) -> usize {
+        self.lookup.len().saturating_sub(self.allocator.in_use())
+    }
+
     pub fn delete_entity(&mut self, id: SceneEntityId) {
         self.store.clean_up(&HashSet::from_iter(Some(id)));
         let crdt_message = delete_entity(&id);
@@ -562,10 +615,19 @@ pub struct ForeignPlayer {
     /// by receiving data; transports report explicit departures (`NetworkUpdate::PlayerLeft`)
     /// and transport despawn removes the entity from every set. Empty set = disconnected.
     pub transports: HashSet<Entity>,
-    pub scene_id: SceneEntityId,
+    /// The entity scenes know the player by, one of the context's
+    /// `SceneEntityId::FOREIGN_PLAYER_RANGE` slots. `None` while every slot is taken: the
+    /// player still has an avatar, but no scene sees it until a slot frees and goes to it.
+    pub scene_id: Option<SceneEntityId>,
     pub profile_version: u32,
     /// Stamp of the newest movement applied: an older one leaves the transform alone.
     newest_movement: f64,
+    /// While the player has no scene slot, the pose scenes would read from the newest movement
+    /// applied: it is placed there when it is granted one.
+    newest_pose: Option<DclTransformAndParent>,
+    /// The order the player arrived in its context: freed slots go to players without one in
+    /// this order.
+    arrival: u64,
     audio_sender: mpsc::Sender<ForeignAudioData>,
 }
 
@@ -716,7 +778,7 @@ pub struct PlayerPositionEvent {
     /// `is_jumping` or `is_long_jump`. Pulse sends no `is_jumping`.
     pub jumping: bool,
     /// The sender's `movement_blend_value`: 0 to 3 over idle, walk, jog and run (see `gait`).
-    /// On Pulse's far tier it is the value of the last nearer state.
+    /// On Pulse, a delta that leaves it out leaves it unchanged.
     pub movement_blend: f32,
     /// This update is a discontinuous reposition, such as a Pulse `TeleportPerformed` or the
     /// first snapshot for a newly observed join. The avatar snaps to this position.
@@ -896,11 +958,13 @@ pub(crate) fn remote_move_kind(
 /// [`PlayerMessage::Movement`]) or as a legacy rfc4 packet over a websocket transport (as
 /// [`PlayerMessage::PlayerData`]). Writes the CRDT transform and emits a [`PlayerPositionEvent`]
 /// for `foreign_dynamics` to interpolate. A `stale` movement, one stamped before a movement
-/// already applied, only emits the event: its pose is behind the one scenes read.
+/// already applied, only emits the event: its pose is behind the one scenes read. Returns the
+/// pose scenes read from a movement that is not stale, written to them only if the player has a
+/// scene slot.
 fn apply_foreign_movement(
     m: &rfc4::Movement,
     entity: Entity,
-    scene_id: SceneEntityId,
+    scene_id: Option<SceneEntityId>,
     timestamp: f64,
     teleport: bool,
     receipt: Option<PulseReceipt>,
@@ -908,7 +972,7 @@ fn apply_foreign_movement(
     commands: &mut Commands,
     state: &mut GlobalCrdtState,
     position_events: &mut EventWriter<PlayerPositionEvent>,
-) {
+) -> Option<DclTransformAndParent> {
     debug!("movement data: {m:?}");
     if !stale {
         commands.entity(entity).try_insert(movement_sync(m));
@@ -920,7 +984,7 @@ fn apply_foreign_movement(
         scale: Vec3::ONE,
         parent: SceneEntityId::WORLD_ORIGIN,
     };
-    if !stale {
+    if let Some(scene_id) = scene_id.filter(|_| !stale) {
         state.update_crdt(
             SceneComponentId::TRANSFORM,
             CrdtType::LWW_ANY,
@@ -929,6 +993,7 @@ fn apply_foreign_movement(
         );
     }
     position_events.write(event);
+    (!stale).then_some(dcl_transform)
 }
 
 /// The head and pointing a foreign player's [`rfc4::Movement`] sets on its avatar, inserted from
@@ -1046,7 +1111,13 @@ pub fn process_transport_updates(
     for (context_entity, mut state) in contexts.iter_mut() {
         let mut created_this_frame: HashMap<
             Address,
-            (Entity, SceneEntityId, mpsc::Sender<ForeignAudioData>, f64),
+            (
+                Entity,
+                Option<SceneEntityId>,
+                mpsc::Sender<ForeignAudioData>,
+                f64,
+                Option<DclTransformAndParent>,
+            ),
         > = HashMap::new();
 
         while let Ok(network_update) = state.ext_receiver.try_recv() {
@@ -1069,7 +1140,7 @@ pub fn process_transport_updates(
                     }
                     // create/update timestamp/transport_id on the foreign player
                     let (entity, scene_id, audio_channel) =
-                        if let Some((entity, scene_id, channel, _)) =
+                        if let Some((entity, scene_id, channel, ..)) =
                             created_this_frame.get(&update.address)
                         {
                             // The spawn is queued, so register later arrivals on this entity in
@@ -1090,20 +1161,33 @@ pub fn process_transport_updates(
                                 foreign_player.audio_sender.clone(),
                             )
                         } else {
-                            let Some(next_free) = state.allocator.alloc() else {
-                                warn!("no space for any more players!");
+                            // Without a free slot the player is drawn all the same, and
+                            // waits for one to free before any scene sees it.
+                            let next_free = state.allocator.alloc();
+                            if let Some(next_free) = next_free {
+                                state.write_player_identity(next_free, update.address, true);
+                            } else if state.players_waiting() >= MAX_PLAYERS_WITHOUT_SCENE_SLOT {
+                                // A room server reports whom it likes: past the cap, a player
+                                // is not created. Its next update tries again.
+                                if !state.player_cap_reported {
+                                    state.player_cap_reported = true;
+                                    warn!(
+                                        "{MAX_PLAYERS_WITHOUT_SCENE_SLOT} players already wait \
+                                         for a scene slot: further players are not drawn until \
+                                         some leave"
+                                    );
+                                }
                                 continue;
-                            };
-
-                            state.update_crdt(
-                                SceneComponentId::PLAYER_IDENTITY_DATA,
-                                CrdtType::LWW_ANY,
-                                next_free,
-                                &PbPlayerIdentityData {
-                                    address: format!("{:#x}", update.address),
-                                    is_guest: true,
-                                },
-                            );
+                            } else {
+                                if !state.slots_exhaustion_reported {
+                                    state.slots_exhaustion_reported = true;
+                                    warn!(
+                                        "all {} scene slots for players are taken: new players \
+                                         are drawn but no scene sees them until a slot frees",
+                                        SceneEntityId::FOREIGN_PLAYER_RANGE.count()
+                                    );
+                                }
+                            }
 
                             let (audio_sender, audio_receiver) =
                                 mpsc::channel::<ForeignAudioData>(10);
@@ -1121,6 +1205,8 @@ pub fn process_transport_updates(
                                         scene_id: next_free,
                                         profile_version: 0,
                                         newest_movement: f64::NEG_INFINITY,
+                                        newest_pose: None,
+                                        arrival: state.next_arrival,
                                         audio_sender: audio_sender.clone(),
                                     },
                                     ForeignAudioSource {
@@ -1136,9 +1222,10 @@ pub fn process_transport_updates(
                                 .id();
 
                             state.lookup.insert(update.address, new_entity);
+                            state.next_arrival += 1;
 
                             info!(
-                                "creating new player: {} -> {:?} / {}",
+                                "creating new player: {} -> {:?} / {:?}",
                                 update.address, new_entity, next_free
                             );
                             created_this_frame.insert(
@@ -1148,6 +1235,7 @@ pub fn process_transport_updates(
                                     next_free,
                                     audio_sender.clone(),
                                     f64::NEG_INFINITY,
+                                    None,
                                 ),
                             );
                             (new_entity, next_free, audio_sender)
@@ -1247,7 +1335,7 @@ pub fn process_transport_updates(
                                 }
                                 stale
                             };
-                            let stale = if let Some((.., newest)) =
+                            let stale = if let Some((.., newest, _)) =
                                 created_this_frame.get_mut(&update.address)
                             {
                                 // Spawned in this batch and not readable yet: its stamp is
@@ -1259,7 +1347,7 @@ pub fn process_transport_updates(
                                     is_stale(&mut player.bypass_change_detection().newest_movement)
                                 })
                             };
-                            apply_foreign_movement(
+                            let pose = apply_foreign_movement(
                                 &movement,
                                 entity,
                                 scene_id,
@@ -1271,6 +1359,16 @@ pub fn process_transport_updates(
                                 &mut state,
                                 &mut position_events,
                             );
+                            // only a player without a slot needs it: the store holds the others'
+                            if pose.is_some() && scene_id.is_none() {
+                                if let Some((.., newest_pose)) =
+                                    created_this_frame.get_mut(&update.address)
+                                {
+                                    *newest_pose = pose;
+                                } else if let Ok(mut player) = players.get_mut(entity) {
+                                    player.bypass_change_detection().newest_pose = pose;
+                                }
+                            }
                         }
                         // The wire is the only source of a foreign player's emote lifecycle for
                         // scenes: raised here in wire order, on the client and the headless server
@@ -1462,11 +1560,12 @@ pub fn process_transport_updates(
             }
         }
 
-        for (entity, _, _, newest) in created_this_frame.into_values() {
+        for (entity, _, _, newest, pose) in created_this_frame.into_values() {
             commands
                 .entity(entity)
                 .modify_component(move |player: &mut ForeignPlayer| {
                     player.newest_movement = newest;
+                    player.newest_pose = pose;
                 });
         }
     }
@@ -1755,10 +1854,64 @@ fn despawn_players(
 
             // context may already be gone if its scene room was torn down
             if let Ok(mut state) = contexts.get_mut(player.context) {
-                state.delete_entity(player.scene_id);
-                state.allocator.free(player.scene_id);
+                if let Some(scene_id) = player.scene_id {
+                    state.delete_entity(scene_id);
+                    state.allocator.free(scene_id);
+                }
                 state.lookup.remove_by_right(&entity);
             }
+        }
+    }
+}
+
+/// Gives the slots `despawn_players` freed to the context's players without one, in the order they
+/// arrived, and tells scenes of each as of a new player: who it is and where it stands. A player
+/// is without a slot only while none is free, so this has work only on a frame a slot freed.
+fn grant_freed_scene_slots(
+    mut commands: Commands,
+    mut contexts: Query<(Entity, &mut GlobalCrdtState)>,
+    mut players: Query<(
+        Entity,
+        &mut ForeignPlayer,
+        Option<&crate::profile::UserProfile>,
+    )>,
+) {
+    for (context, mut state) in &mut contexts {
+        if state.players_waiting() == 0 {
+            // the next shortage is logged again
+            state.slots_exhaustion_reported = false;
+            state.player_cap_reported = false;
+            continue;
+        }
+        if !state.allocator.has_free() {
+            continue;
+        }
+        // players spawned this frame are here: the chain applies commands between its systems
+        let mut waiting = players
+            .iter()
+            .filter(|(_, player, _)| player.context == context && player.scene_id.is_none())
+            .map(|(entity, player, _)| (player.arrival, entity))
+            .collect::<Vec<_>>();
+        waiting.sort_unstable();
+        for (_, entity) in &waiting {
+            let Ok((_, mut player, profile)) = players.get_mut(*entity) else {
+                continue;
+            };
+            let Some(slot) = state.allocator.alloc() else {
+                break;
+            };
+            state.write_player_identity(
+                slot,
+                player.address,
+                profile.is_none_or(crate::profile::profile_is_guest),
+            );
+            // a player that has not moved yet is placed by its first movement
+            if let Some(pose) = player.newest_pose.take() {
+                state.update_crdt(SceneComponentId::TRANSFORM, CrdtType::LWW_ANY, slot, &pose);
+            }
+            info!("player {:#x} takes freed scene slot {slot}", player.address);
+            player.scene_id = Some(slot);
+            commands.entity(*entity).try_insert(SceneSlotGranted);
         }
     }
 }
@@ -2199,6 +2352,7 @@ mod tests {
                 retire_unhealthy_sockets,
                 process_transport_updates,
                 despawn_players,
+                grant_freed_scene_slots,
             )
                 .chain(),
         );
@@ -2878,6 +3032,322 @@ mod tests {
         assert!(foreign_players(&mut app).is_empty());
     }
 
+    /// The addresses scenes know players by: the `PlayerIdentityData` of every scene entity
+    /// the context holds.
+    fn scene_identities(app: &App, context: Entity) -> HashMap<SceneEntityId, String> {
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        state
+            .store
+            .lww
+            .get(&SceneComponentId::PLAYER_IDENTITY_DATA)
+            .map(|identities| {
+                identities
+                    .last_write
+                    .iter()
+                    .filter(|(_, entry)| entry.is_some)
+                    .map(|(id, entry)| {
+                        let identity: PbPlayerIdentityData =
+                            DclReader::new(&entry.data).read().unwrap();
+                        (*id, identity.address)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A player arriving when all 224 scene slots are taken still gets an avatar, but no scene
+    /// entity; the first slot to free goes to it, under a new generation, so scenes take it for a
+    /// new entity.
+    #[test]
+    fn a_player_beyond_the_scene_slots_has_an_avatar_and_takes_the_next_freed_slot() {
+        let (mut app, context) = presence_app();
+        let slots = SceneEntityId::FOREIGN_PLAYER_RANGE.count();
+        assert_eq!(slots, 224);
+        let slotted = (0..slots)
+            .map(|ix| {
+                let transport = spawn_transport(&mut app, context);
+                let address = Address::with_last_byte(ix as u8 + 1);
+                queue_joined(&mut app, context, transport, address);
+                (transport, address)
+            })
+            .collect::<Vec<_>>();
+        app.update();
+        assert_eq!(scene_identities(&app, context).len(), slots);
+
+        let extra = Address::repeat_byte(0xee);
+        let extra_transport = spawn_transport(&mut app, context);
+        queue_joined(&mut app, context, extra_transport, extra);
+        app.update();
+
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        let avatar = state
+            .player(&extra)
+            .expect("the extra player has an avatar entity");
+        let player = app.world().get::<ForeignPlayer>(avatar).unwrap();
+        assert_eq!(player.scene_id, None);
+        assert!(player.transports.contains(&extra_transport));
+        assert!(app.world().get::<Transform>(avatar).is_some());
+        assert!(app.world().get::<Visibility>(avatar).is_some());
+        let identities = scene_identities(&app, context);
+        assert_eq!(identities.len(), slots);
+        assert!(!identities.values().any(|a| *a == format!("{extra:#x}")));
+        assert!(app.world().get::<SceneSlotGranted>(avatar).is_none());
+
+        // the first slotted player leaves: the waiting player takes its number, as a new entity
+        let (leaving_transport, leaving) = slotted[0];
+        let leaving = state.player(&leaving).unwrap();
+        let freed = app
+            .world()
+            .get::<ForeignPlayer>(leaving)
+            .unwrap()
+            .scene_id
+            .unwrap();
+        app.world_mut().despawn(leaving_transport);
+        app.update();
+
+        let regranted = SceneEntityId::new(freed.id, freed.generation + 1);
+        let player = app.world().get::<ForeignPlayer>(avatar).unwrap();
+        assert_eq!(player.scene_id, Some(regranted));
+        assert!(app.world().get::<SceneSlotGranted>(avatar).is_some());
+        let identities = scene_identities(&app, context);
+        assert_eq!(identities.len(), slots);
+        assert_eq!(identities.get(&regranted), Some(&format!("{extra:#x}")));
+        assert!(!identities.contains_key(&freed));
+    }
+
+    /// Where scenes are told the player holding `slot` stands, in engine coordinates.
+    fn scene_position(app: &App, context: Entity, slot: SceneEntityId) -> Option<Vec3> {
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        let entry = state
+            .store
+            .lww
+            .get(&SceneComponentId::TRANSFORM)?
+            .last_write
+            .get(&slot)
+            .filter(|entry| entry.is_some)?;
+        let pose: DclTransformAndParent = DclReader::new(&entry.data).read().unwrap();
+        Some(pose.translation.to_bevy_translation())
+    }
+
+    /// A player given a slot is placed where its newest movement put it, whether it moved while
+    /// waiting or in the very batch the slot freed in, before any avatar pose was drawn.
+    #[test]
+    fn a_granted_slot_places_the_player_at_its_newest_movement() {
+        let (mut app, context) = presence_app();
+        let slotted = (0..SceneEntityId::FOREIGN_PLAYER_RANGE.count())
+            .map(|ix| {
+                let transport = spawn_transport(&mut app, context);
+                queue_joined(
+                    &mut app,
+                    context,
+                    transport,
+                    Address::with_last_byte(ix as u8 + 1),
+                );
+                transport
+            })
+            .collect::<Vec<_>>();
+        app.update();
+        let queue_move = |app: &mut App, transport: Entity, address: Address, at: Vec3| {
+            let movement = rfc4::Movement {
+                position_x: at.x,
+                position_y: at.y,
+                position_z: -at.z,
+                ..Default::default()
+            };
+            app.world()
+                .get::<GlobalCrdtState>(context)
+                .unwrap()
+                .get_sender()
+                .send(
+                    PlayerUpdate {
+                        transport_id: transport,
+                        message: PlayerMessage::Movement {
+                            movement: Box::new(movement),
+                            teleport: true,
+                            timestamp: 1.0,
+                            receipt: None,
+                        },
+                        address,
+                    }
+                    .into(),
+                )
+                .unwrap();
+        };
+        let slot_of = |app: &App, address: Address| {
+            let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+            let player = state.player(&address).unwrap();
+            app.world().get::<ForeignPlayer>(player).unwrap().scene_id
+        };
+
+        // moved while waiting, granted a frame later
+        let early = Address::repeat_byte(0xe1);
+        let early_transport = spawn_transport(&mut app, context);
+        queue_joined(&mut app, context, early_transport, early);
+        queue_move(&mut app, early_transport, early, Vec3::new(5.0, 1.0, -7.0));
+        app.update();
+        assert_eq!(slot_of(&app, early), None);
+        app.world_mut().despawn(slotted[0]);
+        app.update();
+        let slot = slot_of(&app, early).unwrap();
+        assert_eq!(
+            scene_position(&app, context, slot),
+            Some(Vec3::new(5.0, 1.0, -7.0))
+        );
+
+        // arrived and moved in the batch a slotted player left in
+        let late = Address::repeat_byte(0xe2);
+        let late_transport = spawn_transport(&mut app, context);
+        queue_joined(&mut app, context, late_transport, late);
+        queue_move(&mut app, late_transport, late, Vec3::new(-3.0, 2.0, 4.0));
+        app.world_mut().despawn(slotted[1]);
+        app.update();
+        let slot = slot_of(&app, late).unwrap();
+        assert_eq!(
+            scene_position(&app, context, slot),
+            Some(Vec3::new(-3.0, 2.0, 4.0))
+        );
+    }
+
+    /// A player that left its transports while waiting and was taken back by a new one before it
+    /// was despawned still gets the next freed slot.
+    #[test]
+    fn a_waiting_player_rejoining_before_despawn_still_gets_a_slot() {
+        let (mut app, context) = presence_app();
+        let slotted = (0..SceneEntityId::FOREIGN_PLAYER_RANGE.count())
+            .map(|ix| {
+                let transport = spawn_transport(&mut app, context);
+                queue_joined(
+                    &mut app,
+                    context,
+                    transport,
+                    Address::with_last_byte(ix as u8 + 1),
+                );
+                transport
+            })
+            .collect::<Vec<_>>();
+        let waiting = Address::repeat_byte(0xe1);
+        let first = spawn_transport(&mut app, context);
+        queue_joined(&mut app, context, first, waiting);
+        app.update();
+        let player = app
+            .world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .player(&waiting)
+            .unwrap();
+
+        // its transport goes and another takes it before `despawn_players` sees it empty
+        app.world_mut().despawn(first);
+        let second = spawn_transport(&mut app, context);
+        app.world_mut()
+            .get_mut::<ForeignPlayer>(player)
+            .unwrap()
+            .transports
+            .insert(second);
+        app.world_mut().despawn(slotted[0]);
+        app.update();
+
+        assert!(app
+            .world()
+            .get::<ForeignPlayer>(player)
+            .unwrap()
+            .scene_id
+            .is_some());
+    }
+
+    /// A player waiting for a scene slot that leaves before one frees takes none.
+    #[test]
+    fn a_player_that_leaves_while_waiting_for_a_scene_slot_takes_none() {
+        let (mut app, context) = presence_app();
+        let slots = SceneEntityId::FOREIGN_PLAYER_RANGE.count();
+        let slotted = (0..slots)
+            .map(|ix| {
+                let transport = spawn_transport(&mut app, context);
+                queue_joined(
+                    &mut app,
+                    context,
+                    transport,
+                    Address::with_last_byte(ix as u8 + 1),
+                );
+                transport
+            })
+            .collect::<Vec<_>>();
+        let first = spawn_transport(&mut app, context);
+        let second = spawn_transport(&mut app, context);
+        queue_joined(&mut app, context, first, Address::repeat_byte(0xe1));
+        queue_joined(&mut app, context, second, Address::repeat_byte(0xe2));
+        app.update();
+
+        // the first waiting player leaves, then a slot frees: the second one takes it
+        app.world_mut().despawn(first);
+        app.update();
+        app.world_mut().despawn(slotted[0]);
+        app.update();
+
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        assert!(state.player(&Address::repeat_byte(0xe1)).is_none());
+        let second = state.player(&Address::repeat_byte(0xe2)).unwrap();
+        assert!(app
+            .world()
+            .get::<ForeignPlayer>(second)
+            .unwrap()
+            .scene_id
+            .is_some());
+        assert_eq!(scene_identities(&app, context).len(), slots);
+    }
+
+    /// A room server can report any number of players: past the slots, at most
+    /// `MAX_PLAYERS_WITHOUT_SCENE_SLOT` of them are drawn, and a refused one is drawn once one of
+    /// those leaves and it is heard from again.
+    #[test]
+    fn players_beyond_the_scene_slots_are_capped() {
+        let (mut app, context) = presence_app();
+        let address = |n: u32| {
+            let mut bytes = [0u8; 20];
+            bytes[16..].copy_from_slice(&n.to_be_bytes());
+            Address::from(bytes)
+        };
+        let room = spawn_transport(&mut app, context);
+        let drawn = SceneEntityId::FOREIGN_PLAYER_RANGE.count() + MAX_PLAYERS_WITHOUT_SCENE_SLOT;
+        for n in 1..=drawn as u32 {
+            queue_joined(&mut app, context, room, address(n));
+        }
+        app.update();
+        let refused = address(drawn as u32 + 1);
+        queue_joined(&mut app, context, room, refused);
+        app.update();
+
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        assert!(state.player(&refused).is_none());
+        assert_eq!(state.players_waiting(), MAX_PLAYERS_WITHOUT_SCENE_SLOT);
+        let mut players = app.world_mut().query::<&ForeignPlayer>();
+        assert_eq!(players.iter(app.world()).count(), drawn);
+
+        // a waiting player leaves: the refused one is drawn when it is next heard from
+        app.world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .get_sender()
+            .send(NetworkUpdate::PlayerLeft {
+                transport_id: room,
+                address: address(drawn as u32),
+            })
+            .unwrap();
+        app.update();
+        queue_joined(&mut app, context, room, refused);
+        app.update();
+
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        let player = state
+            .player(&refused)
+            .expect("drawn once a waiting player left");
+        assert_eq!(
+            app.world().get::<ForeignPlayer>(player).unwrap().scene_id,
+            None
+        );
+        assert_eq!(state.players_waiting(), MAX_PLAYERS_WITHOUT_SCENE_SLOT);
+    }
+
     /// A clip released by a late key comes as a movement stamped before ones already applied:
     /// it reaches `foreign_dynamics`, and leaves what scenes read where the newer one put it.
     #[test]
@@ -3246,9 +3716,14 @@ mod tests {
                     address: peer,
                     context,
                     transports: HashSet::from_iter([transport]),
-                    scene_id: SceneEntityId::new(*SceneEntityId::FOREIGN_PLAYER_RANGE.start(), 0),
+                    scene_id: Some(SceneEntityId::new(
+                        *SceneEntityId::FOREIGN_PLAYER_RANGE.start(),
+                        0,
+                    )),
                     profile_version: 0,
                     newest_movement: f64::NEG_INFINITY,
+                    newest_pose: None,
+                    arrival: 0,
                     audio_sender,
                 },
                 ForeignAudioSource {
