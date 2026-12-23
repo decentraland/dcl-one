@@ -144,10 +144,10 @@ In preview (the page opened with `?preview` too, or `--preview` on a native or h
 
 1. In A and in B, `/live_record start <the other's wallet>` (without a wallet it takes
    a remote player already drawn, the lowest wallet of several, or else the first one to come).
-2. Play the scenarios, running `/live_record drain` in each until it replies nothing, before
-   36,000 lines wait (ten minutes at 60 fps, four at 144): past that the oldest are dropped, and
-   the footer's `dropped` counts them.
-3. `/live_record stop` in each, then drain what is left.
+2. Play the scenarios, running `/live_record drain` in each until a reply has fewer lines than
+   `--max-lines` (500 by default), before 36,000 lines wait (ten minutes at 60 fps, four at 144):
+   past that the oldest are dropped, and the footer's `dropped` counts them.
+3. `/live_record stop` in each, then drain until it replies nothing.
 
 Each recording has one JSON object a line, in the self replica's format: `player` is the client's
 own player and `ghost` the other one as this client draws it. A's `player` against B's `ghost` is

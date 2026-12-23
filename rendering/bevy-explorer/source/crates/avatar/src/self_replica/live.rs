@@ -154,10 +154,11 @@ fn stop(recorder: &mut LiveRecorder) -> Value {
 /// for a run between two live clients. `start` takes the remote player's wallet; without one it
 /// records a remote player already drawn, the lowest wallet of several, or else the first one to
 /// come. It is refused while a recording runs. `drain` replies the oldest of the recording's lines
-/// not yet drained (JSON Lines, the header first), at most `--max-lines` of them: drain until the
-/// reply is empty. 36,000 lines wait at most, ten minutes at 60 fps; past that the oldest go, and
-/// the footer counts them. `stop` ends the recording with its footer; what is left of it stays for
-/// `drain` until the next start. In preview (and the editor) only
+/// not yet drained (JSON Lines, the header first), at most `--max-lines` of them: drain until a
+/// reply has fewer, and after `stop` until it is empty. 36,000 lines wait at most, ten minutes at
+/// 60 fps; past that the oldest go, and the footer counts them. `stop` ends the recording with its
+/// footer; what is left of it stays for `drain` until the next start. In preview (and the editor)
+/// only
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/live_record")]
 struct LiveRecordCommand {
@@ -242,9 +243,7 @@ fn record_live_frame(
     mut teleports: EventReader<PlayerTeleported>,
     drawn: DrawnClips,
 ) {
-    let has_command =
-        preview.is_some_and(|preview| preview.is_preview) || editor.is_some_and(|editor| editor.0);
-    if !has_command {
+    if !console::is_preview_or_editor(preview, editor) {
         stop(&mut recorder);
     }
     let LiveRecorder { run, recording } = &mut *recorder;
@@ -533,10 +532,11 @@ mod tests {
         assert_eq!(footer["dropped"], 0);
         let lowest = frames
             .iter()
+            .filter(|frame| frame["t"].as_f64().unwrap() < WALL_WINDOW_SECS)
             .map(|frame| frame["wz"].as_f64().unwrap())
             .fold(f64::INFINITY, f64::min);
         let zero = footer["wallAtZero"].as_f64().unwrap();
-        assert!((zero - lowest).abs() < 0.5, "{zero} {lowest}");
+        assert!((zero - lowest).abs() < 2e-6, "{zero} {lowest}");
     }
 
     /// without a remote player the ghost is null and the header names no peer; the first one
