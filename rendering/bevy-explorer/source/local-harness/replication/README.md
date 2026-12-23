@@ -150,6 +150,15 @@ build. A live pair dir holds the two clients' recordings, `a.jsonl` by the one t
 `b.jsonl` by the one that watches, and may hold a `meta.json` whose marks split the run by case. The
 script's docstring lists the fields it reads.
 
+A window of 50 s or more is measured in two parts: its first 25 s, the start, and the rest, the steady
+part that every metric without a `start_` prefix reads. A case starts on a new Pulse session of the
+sender, which registers each scene file, a clip or a step's sound, as it first plays it. A registration
+that arrives after the input that names it makes the server send the player's last position again under
+a later time, and the observer draws a stop and a dash. By 25 s of `s62` the files of its jog and its run
+are registered, and from there on a case jumps as often on a new session as on an older one. The
+`start_` metrics tell how a remote player looks in its first seconds; they compare two layers only
+where both played the case on a new session. A shorter window, as a pause's, is measured whole.
+
 The lag is searched up to 0.9 s. A fit that ends there, or at 0 as when two wall clocks disagree, is no
 measurement: the lag and every
 metric read at it are then left empty. A hole of 0.75 s or more is a hold, a link that delivers
@@ -211,6 +220,12 @@ and each fraction lies just above the worst noise of the median over the cases.
 | Run back after the release | median of runs | max(5 cm, 50 %); 80 % on `pause-3.0` |
 | Run past the player's farthest point | median of runs | max(4 cm, 50 %) |
 | Share of time undrawn | pooled | 0.2 points |
+| On the start, the first 25 s of a window of 50 s or more: | | |
+| Jumps per min | pooled | max(16, 55 %) |
+| Δv P99 steady | pooled | max(1.5 m/s, 45 %); only reported on `home-wifi-both` |
+| Position P95 | pooled | max(5 cm, 35 %); only reported on `bloat-up`, `handover-obs`, `mobile-4g-both` and `u150-up` |
+| Lag | median of runs | 17 ms, as above; only reported on `bloat-up` |
+| Share of time undrawn | pooled | 0.2 points |
 | Pulse resyncs per run | median of runs | max(2, 30 %) |
 | Disconnect share (binary outcomes) | share | exactly equal |
 
@@ -221,7 +236,8 @@ whose repeats or holds lack a value than of the reference's, does not agree. Res
 come from the session, not the recordings, so the caller adds them to a cell (`cell(raws, extra)`).
 
 The reference is a JSON file with one cell per case: its values, the spread of the runs' own, the
-number of runs and the builds it was recorded on. Write it from the headed runs, then test a layer's
+number of runs, the builds it was recorded on and the length of the start (`warmup_s`); a file with
+another start is refused. Write it from the headed runs, then test a layer's
 runs of the same cases against it:
 
 ```sh
@@ -369,7 +385,7 @@ and perception metric on recordings with known errors, and holds the table of a 
 matrix to the same bytes, so the other options cannot move the self replica's numbers.
 `tooling/tests/test_bevy_replication_metrics.py` measures a live trace, a live pair and a recording of
 one trajectory alike, reads the lag of a link held for 2 s, writes and checks a reference file, fits a known delay to the millisecond, puts a known disturbance in the right part
-of Δv, and checks each threshold of `AGREE` at its edge.
+of Δv and a disturbed start in the `start_` metrics alone, and checks each threshold of `AGREE` at its edge.
 
 A live comparison of two builds decides only with at least five alternating boots per arm. The
 arms differ when their pooled cells differ by more than the reference's run-to-run spread: Δv P99

@@ -341,26 +341,53 @@ class ReplicationMetricsTest(unittest.TestCase):
         self.assertEqual([rm.band_flag(v) for v in (-1, 0, 1, True, False, -1.0, 0.1, 0.2, None, 'x')],
                          [-1, 0, 1, 1, 0, -1, 0, 1, -1, -1])
 
-    def test_position_leaves_out_what_the_case_before_left_the_observer_with(self):
-        def cell(name, secs, late):
-            """The metrics of `secs` s of a jog there and back, drawn 0.2 s late and `late` s more over the first 6 s."""
+    def test_a_start_is_measured_apart_from_the_steady_part(self):
+        def measured(name, secs, shaky=0.0, late=0.0):
+            """The metrics of `secs` s of a jog there and back every 8 s, drawn 0.2 s late; `late` s more over the first
+            6 s and with a 3 Hz wobble before `shaky`."""
             def at(t):
-                u = t % 8.0
+                u = max(t, 0.0) % 8.0
                 return 6.0 * (u if u < 4.0 else 8.0 - u), 0.0
             rows = []
             for k in range(int(secs * FPS)):
                 t = k / FPS
-                drawn = at(max(t - 0.2 - (late if t < 6.0 else 0.0), 0.0))
-                rows.append((k, t, at(t), {'pos': drawn, 'extrap': False, 'corr': 0.0}))
+                x, _ = at(t - 0.2 - (late if t < 6.0 else 0.0))
+                wobble = 0.15 * math.sin(2 * math.pi * 3 * t) if t < shaky else 0.0
+                rows.append((k, t, at(t), {'pos': (x, wobble), 'extrap': False, 'corr': 0.0}))
             write_recording(self.dir / f'{name}.jsonl', rows)
             (_, m), = rm.measure(rm.from_recording(self.dir / f'{name}.jsonl'))
             return m
 
-        fresh, after = cell('fresh', 42, 0.0), cell('after', 42, 0.05)
-        self.assertEqual((fresh['lag_ms'], after['lag_ms']), (200, 200))
-        self.assertEqual(after['pos_p95_cm'], fresh['pos_p95_cm'])
-        # a window too short to spare its start keeps it: 0.05 s at 6 m/s
-        self.assertAlmostEqual(cell('short', 24, 0.05)['pos_p95_cm'], 30, delta=2)
+        smooth = measured('smooth', 58)
+        self.assertEqual((smooth['window_s'], smooth['secs']), (56.0, 31.0))
+        # what the start alone does shows in its own metrics and in no steady one
+        shaky, late = measured('shaky', 58, shaky=25.0), measured('late', 58, late=0.05)
+        for name, m in (('shaky', shaky), ('late', late)):
+            for field in ('lag_ms', 'pos_p50_cm', 'pos_p95_cm', 'dv_p99_steady', 'jumps04_pm', 'back_pm'):
+                self.assertEqual(m[field], smooth[field], (name, field))
+        self.assertEqual((smooth['start_jumps04_pm'], smooth['jumps04_pm']), (0.0, 0.0))
+        self.assertGreater(shaky['start_jumps04_pm'], 100)
+        self.assertGreater(shaky['start_dv_p99_steady'], 1.0)
+        self.assertAlmostEqual(late['start_pos_p95_cm'], 30, delta=2)  # 0.05 s at 6 m/s
+        # a window too short to spare its start is measured whole, with no start
+        short = measured('short', 40, shaky=25.0)
+        self.assertEqual((short['secs'], short['window_s']), (38.0, 38.0))
+        self.assertGreater(short['jumps04_pm'], 50)
+        self.assertTrue(all(math.isnan(short[f'start_{f}']) for f in rm.START))
+
+    def test_a_cell_pools_the_starts_of_the_runs_that_have_one(self):
+        def raw(jumps, start):
+            zeros = {k: [] for k in rm.LISTS} | dict.fromkeys(rm.MAXES, 0.0)
+            keys = ('runs', 'secs', 'window_s', 'undrawn_s', 'jumps', 'steady_s', 'hitch_s', 'back_n', 'run_s',
+                    'back_straight_n', 'straight_s', 'back_stop_n', 'back_turn_n', 'a_run_s', 'ex_n', 'mov_n', 'corr_n',
+                    'b_s', 'far_n', 'far_on', 'tier_flips', 'tier_s', 'frames', 'frame_s', 'hitch_frames',
+                    'slow20_frames')
+            return {**zeros, **dict.fromkeys(keys, 0), 'runs': 1, 'secs': 30.0, 'steady_s': 30.0, 'jumps': jumps,
+                    'start': start}
+
+        c = rm.cell([raw(1, raw(10, None)), raw(3, raw(20, None)), raw(2, None)])
+        self.assertEqual((c['jumps04_pm'], c['start_jumps04_pm'], c['start_jumps04_pm_med']), (4.0, 30.0, 30.0))
+        self.assertEqual((c['runs_with']['jumps04_pm'], c['runs_with']['start_jumps04_pm']), (3, 2))
 
     def test_a_time_undrawn_is_left_out_and_reported(self):
         whole = trajectory(hitch=(0, 0), extrap=(0, 0), corr=(0, 0))
@@ -783,6 +810,14 @@ class ReferenceTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'no run has a lag'):
             run_cli([str(late), '--write-reference', str(self.dir / 'x.json'), '--sha', 'client=abc'])
 
+    def test_a_reference_of_another_start_is_refused(self):
+        ref = json.loads(self.ref.read_text(encoding='utf-8'))
+        self.assertEqual(ref['warmup_s'], rm.WARMUP)
+        for warmup in (8.0, None):
+            ref['warmup_s'] = warmup
+            self.ref.write_text(json.dumps(ref), encoding='utf-8')
+            self.assertEqual(run_cli([str(self.headed), '--reference', str(self.ref)], entry=rm.cli)[0], 2)
+
     def test_an_unreadable_input_has_its_own_exit_code(self):
         write_trace(self.dir / 'trace', trajectory())
         (self.dir / 'trace/meta.json').write_text('{"marks": null}', encoding='utf-8')
@@ -1011,6 +1046,10 @@ class AgreeTest(unittest.TestCase):
         ('rel_late_s_med', 'pause-1.0', 0.18, 0.10), ('rel_late_s_med', 'pause-3.0', 4.7, 0.47),
         ('rel_back_cm_med', 'pause-1.0', 0.0, 5.0), ('rel_back_cm_med', 'pause-3.0', 57.5, 46.0),
         ('rel_over_cm_med', 'pause-1.0', 2.6, 4.0),
+        ('start_jumps04_pm', None, 20.0, 16.0), ('start_jumps04_pm', None, 60.0, 33.0),
+        ('start_dv_p99_steady', None, 0.5, 1.5), ('start_dv_p99_steady', None, 10.0, 4.5),
+        ('start_pos_p95_cm', None, 10.0, 5.0), ('start_pos_p95_cm', None, 40.0, 14.0),
+        ('start_undrawn_share', None, 0.0, 0.002),
         ('undrawn_share', None, 0.0, 0.002), ('resyncs', None, 1.0, 2.0), ('resyncs', None, 30.0, 9.0),
     ]
     RUNS = {r.metric: r.runs for r in rm.AGREE}

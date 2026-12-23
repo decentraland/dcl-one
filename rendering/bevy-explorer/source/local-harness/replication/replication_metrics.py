@@ -36,7 +36,14 @@ either format:
 
 A window runs from 1 s after both A and B start to 1 s before either ends, cut to its segment. B starts with its
 first drawing of A when that comes within 5 s of both recording, and ends with its last frame, drawing A or not; a window of
-less than 5 s gives no row. Positions are horizontal (x, z), linear between frames, on a 1/60 s grid; a
+less than 5 s gives no row. A window of 50 s or more is measured in two parts, each on its own, with a lag of its
+own: its first 25 s, the start, and the rest, the steady part. Every metric below is of the steady part, but for
+`window_s`; the `start_` ones are the same metrics of the start. The sender's Pulse session is new as a case starts,
+and it registers each scene file, a clip or a step's sound, as it first plays it: one that arrives after the input
+that names it makes the server send the player's last position again under a later time, which the observer draws as
+a stop and a dash. Over `s62` the files of its jog and its run are registered by 25 s; from there on a case played on
+a new session jumps as often as one played later in a session. A shorter window (a pause's repeat) is measured
+whole, with no start. Positions are horizontal (x, z), linear between frames, on a 1/60 s grid; a
 velocity is the change over 0.1 s (backward difference on the grid). Teleports are not left out. A metric of a
 field that no frame of B records (extrapolation, correction, band, delay) is NaN, not 0; output has null for NaN.
 
@@ -47,9 +54,7 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
                  window with a hold (below) fits it outside the hold. A fit that ends on the first (two
                  clocks that disagree) or the last step is no measurement: the lag and every metric read at it are NaN then
   pos_p50_cm, pos_p95_cm   that distance at the whole-step shift k: it carries the drift of B's delay around it.
-                 Below, "at the lag" reads A at that shift k too. A window of 30 s or more leaves out its first
-                 8 s here: B still draws at the delay the case before left it with (40-70 ms more after a
-                 jittery link, 100 ms less where A enters the far band), which tells of the order of the cases
+                 Below, "at the lag" reads A at that shift k too
   dv_p50_steady, dv_p95_steady, dv_p99_steady   B's velocity change over 0.1 s less A's own at the shift k,
                  over A's steady motion (A moves and its own change stays below 1 m/s for 0.3 s each way),
                  leaving out each grid point whose 0.2 s window holds a hitch of B's own rendering: a frame
@@ -87,11 +92,15 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
   undrawn_share  the share of the window in which B rendered frames without drawing A: its samples lie more than
                  0.1 s apart, and more than 1.5 of its frame times there, or the first comes late or the last
                  early. Every other metric leaves that time out
-  window_s       the window's length; of a run's several windows (repeats of its case), the shortest
+  window_s       the window's length, its start included; of a run's several windows (repeats of its case), the shortest
   b_fps, b_hitch_frames   B's frames per second and the share of its frames that are hitches
   b_frames20     the share of B's frames longer than 20 ms: frames the hitch rule keeps still let B's
                  drawing pass the newest state more often, so it covaries with the jumps and Δv P99 of
                  lossy links; a run's own value is the covariate to compare layers by
+
+  start_<metric>  of the window's start: `lag_ms`, `pos_p95_cm`, `dv_p95_steady`, `dv_p99_steady`, `jumps04_pm`,
+                 `steady_s`, `hole300_pm`, `delay_p50_ms`, `undrawn_share`. They compare two layers only where both
+                 played the case on a new Pulse session of the sender
 
 A hold is a hole (as `hole_pm`) of 0.75 s or more: the link delivered nothing while A ran on. It runs from the
 hole's start until B, moving again, next stands for 0.2 s (it has caught up); the lag is fitted on the rest. What
@@ -130,6 +139,7 @@ drew fewer frames a second and lists them.
 
   {"format": "dcl-replication-reference/1",
    "sha": {"client": "...", "server": "..."},               from --sha, at least one
+   "warmup_s": 25.0,                                        the start's length; a file with another is refused
    "cases": {"<case>": {
      "n": 5,                                                 runs
      "values": {"lag_ms": 199, "lag_ms_med": 199, ...},      the cell (`cell`), null where it has no value, and
@@ -167,8 +177,8 @@ MOVING = 0.5           # A moves, m/s
 RUNNING = 1.0          # A runs: back steps, holes, m/s
 BACK_STRAIGHT = 0.01   # a run of back steps on a straight counts from this length, m: the self replica draws
                        # runs of 0.1-0.5 cm there that no headed observer draws
-SETTLE = 8.0           # position leaves out this much of a window's start: B's delay settles from the case before, s
-SETTLE_WINDOW = 30.0   # in windows this long; a shorter one (a pause's repeat) keeps all its motion, s
+WARMUP = 25.0          # a window's start, measured apart from its steady part, s
+START_WINDOW = 50.0    # in windows this long; a shorter one (a pause's repeat) is measured whole, s
 HITCH = 0.025          # an observer frame this long is a hitch, s (or 1.5 of its median frame time if longer)
 SLOW_FRAME = 0.020     # an observer frame longer than this counts in b_frames20, s
 LAG_STEPS = 54         # the lag is searched over 0 .. 0.9 s; a fit that ends on the last step is no measurement
@@ -733,8 +743,17 @@ def pause(hold, ax, az, bx, bz, va, speed, speed_b, vb):
 
 def window(A, B, t0, t1):
     """The metrics of one window (see the docstring), None when it is too short or A barely moves."""
-    raw = window_raw(A, B, t0, t1)
+    raw = split_raw(A, B, t0, t1)
     return summarize(raw) if raw else None
+
+
+def split_raw(A, B, t0, t1):
+    """`window_raw` of a window's steady part with that of its start, WARMUP long, under `start`; of all of a window
+    shorter than START_WINDOW, with no start."""
+    if t1 - t0 < START_WINDOW:
+        return window_raw(A, B, t0, t1)
+    raw = window_raw(A, B, t0 + WARMUP, t1)
+    return raw and {**raw, 'window_s': t1 - t0, 'start': window_raw(A, B, t0, t0 + WARMUP)}
 
 
 def window_raw(A, B, t0, t1):
@@ -787,8 +806,7 @@ def window_raw(A, B, t0, t1):
     run_k = k if measured else min(n, round(percentile(delays, 50) / 1000 / STEP)) if delays else n
     if not measured:
         moving = [False] * n
-    settled = round(SETTLE / STEP) if t1 - t0 >= SETTLE_WINDOW else 0
-    errs = [math.hypot(bx[i] - ax[i - k], bz[i] - az[i - k]) for i in range(max(k, settled), n)
+    errs = [math.hypot(bx[i] - ax[i - k], bz[i] - az[i - k]) for i in range(k, n)
             if moving[i - k] and not gone[i]]
 
     # A's steady motion at the lag, B's velocity change less A's, B's hitches
@@ -931,6 +949,7 @@ def window_raw(A, B, t0, t1):
         'delays': delays, 'frames': len(dts), 'frame_s': sum(dts),
         'hitch_frames': sum(1 for x in dts if x > long_frame),
         'slow20_frames': sum(1 for x in dts if x > SLOW_FRAME),
+        'start': None,
     }
 
 
@@ -948,7 +967,9 @@ def pool(raws):
     for key in raws[0]:
         if key == 'shares':  # one run's own, see `case_runs`
             continue
-        if key in LISTS:
+        if key == 'start':
+            out[key] = pool([r[key] for r in raws])
+        elif key in LISTS:
             out[key] = [v for r in raws for v in r[key]]
         elif key in MAXES:
             out[key] = max(r[key] for r in raws)
@@ -1012,7 +1033,14 @@ def summarize(raw):
         'tier_per_hold': rounded(raw['tier_flips'] / len(raw['holds']), 2) if raw['holds'] and raw['tier_s'] else math.nan,
         **{f: rounded((worst if f in PAUSE_WORST else median)([h[f] for h in raw['holds']]), digits)
            for f, digits in PAUSE.items()},
+        **start_metrics(raw['start']),
     }
+
+
+def start_metrics(raw):
+    """The `start_` metrics of a window's start, NaN for a window without one."""
+    own = summarize(raw) if raw else dict.fromkeys(START, math.nan)
+    return {f'start_{f}': own[f] for f in START}
 
 
 def rounded(x, digits):
@@ -1042,12 +1070,15 @@ def shares(raws):
     return out
 
 
+START = ('lag_ms', 'pos_p95_cm', 'dv_p95_steady', 'dv_p99_steady', 'jumps04_pm', 'steady_s', 'hole300_pm',
+         'delay_p50_ms', 'undrawn_share')
 FIELDS = ['secs', 'lag_ms', 'pos_p50_cm', 'pos_p95_cm', 'dv_p50_steady', 'dv_p95_steady', 'dv_p99_steady',
           *(f for p in PARTS for f in (f'dv_p50_{p}', f'dv_p95_{p}', f'dv_p99_{p}', f'dv_{p}_s')),
           'jumps04_pm', 'steady_s', 'hitch_share', 'back_pm', 'back_max_cm', 'back_straight_pm',
           'back_straight_max_cm', 'back_stop_n', 'back_turn_n', 'stops', 'stop_over_max_cm', 'hole_pm',
           'hole300_pm', 'hole_max_ms', 'extrap_moving', 'corr025_pm', 'corr_max_m', 'far_share', 'tier_pm',
-          'delay_p50_ms', 'b_fps', 'b_hitch_frames', 'b_frames20', 'undrawn_share', 'window_s', 'holds', 'corr025_per_hold', 'tier_per_hold', *PAUSE]
+          'delay_p50_ms', 'b_fps', 'b_hitch_frames', 'b_frames20', 'undrawn_share', 'window_s', 'holds', 'corr025_per_hold', 'tier_per_hold', *PAUSE,
+          *(f'start_{f}' for f in START)]
 OVERSHOOT = 20.0  # cm: a stop drawn this far past A's rest point is an overshoot episode
 
 
@@ -1170,6 +1201,15 @@ AGREE = (
     Rule('rel_back_cm_med', 'tol', 5.0, 0.50, cases={'pause-3.0': {'frac': 0.80}}, only=PAUSE_CASES),
     Rule('rel_over_cm_med', 'tol', 4.0, 0.50, only=PAUSE_CASES),
     Rule('undrawn_share', 'tol', 0.002),  # no headed run leaves the player undrawn
+    # the start, on a new Pulse session of the sender. Each tolerance covers the 95th percentile of the difference
+    # between two pools of five drawn from four to seven headed runs of a case; where one run decides the value,
+    # it is only reported
+    Rule('start_jumps04_pm', 'tol', 16.0, 0.55),
+    Rule('start_dv_p99_steady', 'tol', 1.5, 0.45, cases={'home-wifi-both': {'kind': 'diag'}}),
+    Rule('start_pos_p95_cm', 'tol', 5.0, 0.35,
+         cases={c: {'kind': 'diag'} for c in ('bloat-up', 'handover-obs', 'mobile-4g-both', 'u150-up')}),
+    Rule('start_lag_ms_med', 'lag', 17.0, cases={'bloat-up': {'kind': 'diag'}}),
+    Rule('start_undrawn_share', 'tol', 0.002),
     Rule('resyncs', 'tol', 2.0, 0.30),
     Rule('disconnect_share', 'exact'),
 )
@@ -1243,7 +1283,7 @@ def measure_raw(samples, lost=None):
     lo, hi = lo + EDGE, hi - EDGE
     out = []
     for label, t0, t1 in segments:
-        raw = window_raw(A, B, max(t0, lo), min(t1, hi))
+        raw = split_raw(A, B, max(t0, lo), min(t1, hi))
         if raw:
             out.append((label, raw))
         else:
@@ -1317,7 +1357,7 @@ def make_reference(runs, dropped, sha):
             spread[f] = [min(v), max(v)] if v else None
         cases[case] = {'n': values.pop('n'), 'values': values, 'spread': spread,
                        'runs': [{'input': name, **m} for (name, _), m in zip(named, own)], 'dropped': dropped[case]}
-    return finite({'format': REFERENCE_FORMAT, 'sha': sha, 'cases': cases})
+    return finite({'format': REFERENCE_FORMAT, 'sha': sha, 'warmup_s': WARMUP, 'cases': cases})
 
 
 def read_reference(path):
@@ -1325,6 +1365,8 @@ def read_reference(path):
     ref = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
     if obj(ref).get('format') != REFERENCE_FORMAT:
         raise SystemExit(f'{path}: not a {REFERENCE_FORMAT} file')
+    if ref.get('warmup_s') != WARMUP:
+        raise SystemExit(f"{path}: its start is {ref.get('warmup_s')} s long, not {WARMUP}: write it anew")
     return {case: {'n': c['n'], **c['values'],
                    'runs_with': {f: sum(1 for r in c['runs'] if r.get(f) is not None) for f in FIELDS}}
             for case, c in ref['cases'].items()}
@@ -1373,7 +1415,7 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
                 unjudged = True
                 if has == [True, False]:
                     v['why'] = 'missing in the reference'
-            if rule.metric == 'lag_ms_med':
+            if rule.at(case, layer)[0] == 'lag':
                 v['shift'] = shift_ms
             rows.append({'case': case, 'metric': rule.metric, **v})
         oks = [v['ok'] for v in verdicts.values()]
