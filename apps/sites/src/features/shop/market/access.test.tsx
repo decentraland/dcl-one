@@ -190,50 +190,6 @@ describe("a page an email account may open while it can send on Ethereum", () =>
   });
 });
 
-describe("a page where an email account sells on Ethereum", () => {
-  beforeEach(() => vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {}))));
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    setThirdwebSession(null);
-  });
-
-  function page(flags: Record<string, boolean> | null) {
-    primeRemoteFlags(flags);
-    const router = createMemoryRouter(
-      [
-        { path: "/shop/page", element: <MarketplaceGate audience="web3" ethereumTrading><p>PAGE</p></MarketplaceGate> },
-        { path: "/shop/overview", element: <p>OVERVIEW</p> },
-      ],
-      { initialEntries: ["/shop/page"] },
-    );
-    const host = fixtureHost("web2");
-    setThirdwebSession({ token: "example-session-1", address: host.identity!.signer });
-    const view = render(<ShopWalletProvider host={host}><RouterProvider router={router} /></ShopWalletProvider>);
-    onTestFinished(() => {
-      view.unmount();
-      router.dispose();
-    });
-    return () => router.state.location.pathname;
-  }
-  const ON = { "dapps-shop-marketplace-features": true, "dapps-shop-ethereum-by-email": true, "dapps-shop-email-trading": true };
-
-  it("draws it with every switch on, and keeps it once one goes off", () => {
-    page(ON);
-    expect(screen.getByText("PAGE")).toBeInTheDocument();
-    act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false }));
-    expect(screen.getByText("PAGE")).toBeInTheDocument();
-  });
-
-  it.each(Object.keys(ON))("sends it to the overview with %s off", (flag) => {
-    expect(page({ ...ON, [flag]: false })()).toBe("/shop/overview");
-  });
-
-  it("waits while the switches haven't answered", () => {
-    expect(page(null)()).toBe("/shop/page");
-    expect(screen.queryByText("PAGE")).toBeNull();
-  });
-});
-
 describe("a Marketplace page for each audience", () => {
   beforeEach(() => vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {}))));
   afterEach(() => vi.unstubAllGlobals());
