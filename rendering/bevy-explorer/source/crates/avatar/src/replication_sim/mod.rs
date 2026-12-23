@@ -66,6 +66,18 @@ pub enum Clip {
     Other,
 }
 
+/// How long the hash of a scene or of its file is: a CIDv1 in base32.
+const CONTENT_HASH_CHARS: usize = 59;
+
+/// The name of the scene's run clip, which the rig shows as [`Clip::Run`], its clip of the jog.
+const RUN: &str = "Run";
+
+/// The hash the rig's scene or its file of this name goes by: the name, padded to the length of a
+/// real one, so that a registration takes a bottleneck as long as a live client's.
+fn content_hash(name: &str) -> String {
+    format!("{name:_<CONTENT_HASH_CHARS$}")
+}
+
 impl Clip {
     const ALL: [Clip; 7] = [
         Clip::Idle,
@@ -77,8 +89,8 @@ impl Clip {
         Clip::Other,
     ];
 
-    /// The name the source's scene gives the clip, which rides the animation packet as its content
-    /// hash.
+    /// The name the source's scene gives the clip, whose hash ([`content_hash`]) rides the
+    /// animation packet.
     pub fn scene_name(self) -> &'static str {
         match self {
             Clip::Idle => "Idle",
@@ -91,11 +103,15 @@ impl Clip {
         }
     }
 
-    fn of_scene_name(name: &str) -> Option<Self> {
+    /// The clip whose scene file has this hash ([`content_hash`]).
+    fn of_content_hash(hash: &str) -> Option<Self> {
+        if hash.eq_ignore_ascii_case(&content_hash(RUN)) {
+            return Some(Clip::Run);
+        }
         Self::ALL
             .into_iter()
             .filter(|clip| *clip != Clip::Other)
-            .find(|clip| clip.scene_name().eq_ignore_ascii_case(name))
+            .find(|clip| content_hash(clip.scene_name()).eq_ignore_ascii_case(hash))
     }
 
     /// The clip an observer's selection plays, from its urn: one of the engine's own clips that
@@ -117,7 +133,7 @@ impl Clip {
                 .next()?
                 .split('-')
                 .nth(1)
-                .and_then(Clip::of_scene_name),
+                .and_then(Clip::of_content_hash),
         }
     }
 }
@@ -262,7 +278,11 @@ mod tests {
         assert_eq!(of("idle_male"), Some(Clip::Idle));
         assert_eq!(of("run"), Some(Clip::Run));
         assert_eq!(
-            of("urn:decentraland:off-chain:scene-emote:movement-Jog-false"),
+            of(&format!(
+                "urn:decentraland:off-chain:scene-emote:{}-{}-false",
+                content_hash("movement"),
+                content_hash("Jog")
+            )),
             Some(Clip::Run)
         );
         assert_eq!(of("wave"), None);

@@ -269,6 +269,8 @@ and each step file with the server as the scene first plays it, most of them in 
 registration that arrives after the input naming it makes the server publish that player's last
 state again, and the drawn player stops and dashes; so jitter or loss on the sender's uplink
 gives a run's start more velocity jumps than the rest of it, as in the live sessions.
+A registration carries two hashes as long as real ones, about twice an input on the wire, so at a
+narrow uplink (`rate-up`) the first steps of a jog or a run hold back the inputs behind them.
 A case the rig cannot play is printed with the reason
 (`spec <case> | left out: …`): a case of the rig's own scenarios, a deployed realm, a stall the link
 model cannot place, a script step that waits for the observer at a distance (`aoi-exit`), a teleport

@@ -188,6 +188,9 @@ pub struct SourceFrame {
     /// Under the movement scene, the clip the scene plays and whether it is an idle one; it rides
     /// the animation packet. `None` when no scene drives the avatar.
     pub scene_clip: Option<(Clip, bool)>,
+    /// The scene's clip is its Run, a file of its own to the sender, which the rig shows as its one
+    /// clip for the jog and the run.
+    pub runs: bool,
     /// The speed the scene plays its clip at: 1 but for a key script's locomotion
     /// ([`Locomotion`]).
     pub scene_speed: f32,
@@ -321,6 +324,8 @@ struct Locomotion {
 /// What the movement scene's locomotion plays on one frame.
 struct Played {
     clip: Clip,
+    /// [`SourceFrame::runs`].
+    runs: bool,
     speed: f32,
     /// The cross-fade into the clip, seconds.
     transition: f32,
@@ -379,6 +384,7 @@ impl Locomotion {
         let speed = LOCOMOTION_LENGTHS[clip] / tree * raised;
         Played {
             clip: LOCOMOTION_CLIPS[clip],
+            runs: clip == Gait::Run.index(),
             speed,
             transition,
             step: self.foot(gait, before, speed, dt, grounded),
@@ -1012,6 +1018,7 @@ impl Body {
         });
         let step = locomotion.as_ref().and_then(|played| played.step);
         let mut scene_speed = 1.0;
+        let mut runs = false;
         let (clip, transition) = match air {
             Air::DoubleJump => (Clip::DoubleJump, 0.1),
             Air::GlideOpen | Air::Gliding | Air::GlideClose => (Clip::Glide, 0.1),
@@ -1019,6 +1026,7 @@ impl Body {
             Air::Ground => match locomotion {
                 Some(played) => {
                     scene_speed = played.speed;
+                    runs = played.runs;
                     (played.clip, played.transition)
                 }
                 // the scene plays the gait the input asks, from the moment it asks; the rig gives
@@ -1055,6 +1063,7 @@ impl Body {
             clip,
             transition,
             scene_clip: input.scene.then_some((clip, clip == Clip::Idle)),
+            runs,
             scene_speed,
             step,
         }

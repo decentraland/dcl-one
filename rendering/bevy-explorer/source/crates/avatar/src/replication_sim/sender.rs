@@ -19,12 +19,13 @@ use comms::{
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 
 use super::{
+    content_hash,
     source::{SourceFrame, START},
-    Clip,
+    Clip, RUN,
 };
 
-/// The movement scene's hash, as the animation packet names it.
-const SCENE_HASH: &str = "movement";
+/// The movement scene's name, whose hash ([`content_hash`]) the animation packet carries.
+const SCENE: &str = "movement";
 
 /// What one sent frame puts on each transport.
 pub struct Sent {
@@ -105,15 +106,15 @@ impl Sender {
         };
         let sounds: Vec<String> = frame
             .step
-            .map(|gait| gait.step_file(self.steps.draw()))
+            .map(|gait| content_hash(&gait.step_file(self.steps.draw())))
             .into_iter()
             .collect();
         let scene_anim = frame
             .scene_clip
             .map(|(clip, idle)| SceneDrivenAnimationRequest {
                 src: clip_file(frame.motion, clip),
-                scene_hash: SCENE_HASH.to_owned(),
-                content_hash: clip.scene_name().to_owned(),
+                scene_hash: content_hash(SCENE),
+                content_hash: content_hash(if frame.runs { RUN } else { clip.scene_name() }),
                 r#loop: true,
                 speed: frame.scene_speed,
                 idle,
@@ -204,10 +205,34 @@ mod tests {
         }
     }
 
+    /// A registration is as long as a live client's, which goes in a datagram of 160 bytes: 124 of
+    /// its own and 36 of framing. At a bottleneck the inputs behind it wait that long for it. The
+    /// run is a clip of its own beside the jog, so a sprint's first burst has as many as a live one.
+    #[test]
+    fn the_registrations_are_those_of_a_live_client() {
+        use prost::Message;
+        let held = crate::replication_sim::spec_run::timeline("s62")
+            .unwrap()
+            .held;
+        let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), true);
+        let registered: Vec<_> = Scenario::keys("s62", held)
+            .frames
+            .iter()
+            .filter_map(|frame| sender.frame(frame))
+            .flat_map(|sent| sent.registrations)
+            .collect();
+        for clip in ["Idle", "Walk", "Jog", RUN] {
+            let file = content_hash(clip);
+            assert!(registered.iter().any(|r| r.content_hash == file), "{clip}");
+        }
+        let lengths: Vec<usize> = registered.iter().map(Message::encoded_len).collect();
+        assert!(lengths.iter().all(|length| *length == 124), "{lengths:?}");
+    }
+
     /// A new connection registers each file its scene plays as it first plays it. Playing `s62`, a
     /// live client's registered 22 to 25 with their retransmissions, two thirds of them in the
-    /// first 25 s and none after 37 s: the locomotion clips, and the step files of the jog, the
-    /// run and the walk, drawn at random.
+    /// first 25 s and none after 37 s: the four locomotion clips, and of the 20 step files of the
+    /// jog, the run and the walk those drawn at random.
     #[test]
     fn a_new_connection_registers_the_files_of_the_first_steps() {
         let held = crate::replication_sim::spec_run::timeline("s62")
@@ -224,7 +249,7 @@ mod tests {
                 }
             }
             assert!(
-                (15..=23).contains(&registered.len()),
+                (16..=24).contains(&registered.len()),
                 "seed {seed}: {registered:?}"
             );
             let early = registered.iter().filter(|t| **t < 25.0).count();
