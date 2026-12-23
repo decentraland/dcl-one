@@ -1,0 +1,143 @@
+# How the live web client's memory grows, once a night: `pnpm run perf run tour`
+# (apps/bevy-explorer/e2e/profile) goes to and fro between Genesis Plaza and a world on dcl.dev, in
+# three launches, and keeps each one's readings as an artifact. It only records: nothing here judges
+# a reading or opens an issue. A limit needs weeks of nights first, to know how far apart they lie.
+#
+# It runs on the Windows GPU runner the end-to-end suite uses (BEVY_E2E_WINDOWS_RUNNER), and only
+# while the BEVY_EXPLORER_NIGHTLY_MEMORY repository variable is `true`; otherwise the job is skipped,
+# a manual run included. Each client signs in as a guest, so the job holds no secret and no write
+# permission.
+name: Bevy Explorer / Nightly memory
+'on':
+  schedule:
+    # between two loading-time checks, which share the runner
+    - cron: '37 4 * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: bevy-explorer-nightly-memory
+  cancel-in-progress: false
+jobs:
+  record:
+    name: Record (Windows GPU)
+    if: vars.BEVY_E2E_WINDOWS_RUNNER != '' && vars.BEVY_EXPLORER_NIGHTLY_MEMORY == 'true'
+    runs-on: ${{ vars.BEVY_E2E_WINDOWS_RUNNER }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: powershell
+        working-directory: apps/bevy-explorer/e2e
+    env:
+      WEBGPU_FLAGS: --enable-unsafe-webgpu --ignore-gpu-blocklist
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            apps/bevy-explorer/e2e
+            rendering/bevy-explorer/source/local-harness/web-driver
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install the suite
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+      # As in Bevy Explorer / E2E: the image's Chrome, else the pinned Chrome for Testing build.
+      - name: Find a browser
+        working-directory: ${{ runner.temp }}
+        env:
+          CHROME_VERSION: '157.0.8103.38'
+          CHROME_SHA256: ae0deef27d449e1d7529df7705d609bab102de48464da13567ed3dd2ee1a0586
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $installed = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LocalAppData\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if ($installed) { Write-Output "Chrome: $installed"; exit 0 }
+          $zip = 'chrome-win64.zip'
+          Invoke-WebRequest -UseBasicParsing -Uri "https://storage.googleapis.com/chrome-for-testing-public/$env:CHROME_VERSION/win64/$zip" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:CHROME_SHA256) { throw "$zip has sha256 $hash, not $env:CHROME_SHA256" }
+          Expand-Archive -Path $zip -DestinationPath chrome -Force
+          $exe = Join-Path (Get-Location) 'chrome\chrome-win64\chrome.exe'
+          if (-not (Test-Path $exe)) { throw "$zip holds no chrome-win64\chrome.exe" }
+          Write-Output "Chrome for Testing $env:CHROME_VERSION at $exe"
+          Add-Content -Path $env:GITHUB_ENV -Value "CHROME_PATH=$exe"
+      # As in Bevy Explorer / E2E: start the browser on the NVIDIA adapter, not the VM's
+      # paravirtual one, where WebGPU finds no hardware. The probe runs under node itself, since
+      # Windows PowerShell turns pnpm's stderr line into an error that ends the step.
+      - name: GPU probe
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          Add-Content -Path $env:GITHUB_ENV -Value "CHROME_EXTRA_ARGS=$env:WEBGPU_FLAGS"
+          $ErrorActionPreference = 'Continue'
+          $env:CHROME_EXTRA_ARGS = $env:WEBGPU_FLAGS
+          $lines = node scripts/gpu-probe.ts --adapter nvidia 2>&1 | ForEach-Object { "$_" }
+          $lines
+          $luid = ($lines | Select-String -Pattern '^adapter-luid: (\S+)' | Select-Object -First 1)
+          if ($luid) {
+            $value = $luid.Matches[0].Groups[1].Value
+            Add-Content -Path $env:GITHUB_ENV -Value "CHROME_EXTRA_ARGS=$env:WEBGPU_FLAGS --use-adapter-luid=$value"
+          }
+          # `adapter-luid` names the adapter asked for; only `adapter-verified` says WebGPU runs on it
+          if (-not ($lines | Select-String -Pattern '^adapter-verified: 0x10de$' -Quiet)) {
+            Write-Output "::warning title=GPU probe::WebGPU does not run on the NVIDIA adapter's hardware; this night's GPU memory is another adapter's"
+          }
+      # What this runner lacks, in words. It judges nothing: the launches say whether they ran.
+      - name: Look at the runner
+        continue-on-error: true
+        timeout-minutes: 5
+        run: node profile/cli.ts doctor
+      # The runner may start with an empty browser cache, and a first visit reads other memory than
+      # the visits after it. A runner's first starts are also the ones that fail, so this one is tried
+      # up to three times, and the summary says how often. dcl.dev limits the files it gives a network:
+      # once it refuses one, asking again only takes more of them.
+      - name: Fill the browser's cache
+        timeout-minutes: 25
+        run: |
+          $ErrorActionPreference = 'Continue'
+          foreach ($attempt in 1..3) {
+            $out = "report/perf/nightly/cache-$attempt"
+            node profile/cli.ts check tour --param visits=1 --out $out
+            $passed = $LASTEXITCODE -eq 0
+            $refused = (Test-Path "$out/run.json") -and (Select-String -Path "$out/run.json" -SimpleMatch 'the content server refused a file' -Quiet)
+            if ($passed -or $refused) { break }
+          }
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "The browser's cache was filled: $passed, after $attempt of 3 tries. A file was refused: $refused."
+          if (-not $passed) { exit 1 }
+      # One launch is one sample. One that fails is kept and not repeated: the night then has fewer.
+      - name: Record three launches
+        timeout-minutes: 40
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $measured = @()
+          foreach ($launch in 1..3) {
+            $out = "report/perf/nightly/launch-$launch"
+            node profile/cli.ts run tour --out $out
+            $passed = $LASTEXITCODE -eq 0
+            $refused = $false
+            if (Test-Path "$out/run.json") {
+              $measured += $out
+              $refused = Select-String -Path "$out/run.json" -SimpleMatch 'the content server refused a file' -Quiet
+            }
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "", "### Launch ${launch}: passed $passed", '```'
+            if (Test-Path "$out/summary.txt") { Get-Content "$out/summary.txt" -Encoding UTF8 | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding UTF8 }
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+            if ($refused) { Write-Output '::warning::dcl.dev refused a file, so the launches end here'; break }
+          }
+          if ($measured.Count -eq 0) { Write-Output '::error::no launch was measured'; exit 1 }
+          node profile/cli.ts report @measured --out report/perf/nightly/comparison.html
+          exit $LASTEXITCODE
+      # Kept per run: the nights together are what a limit would be set from.
+      - name: Upload the readings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bevy-explorer-nightly-memory-${{ github.run_id }}
+          path: apps/bevy-explorer/e2e/report/perf/
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 90
