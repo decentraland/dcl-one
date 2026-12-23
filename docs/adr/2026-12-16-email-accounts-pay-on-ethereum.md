@@ -109,17 +109,21 @@ Nobody can undo that, so who it is for is part of what is confirmed.
   sent. Addresses where a token is known to be lost are refused, and so are
   Decentraland's contracts on every chain: one that is only on Polygon has no
   code on Ethereum, and nobody could move what is sent there. The review tells
-  when any other address is a contract on Polygon alone.
+  when any other address is a contract on Polygon alone, and when Polygon
+  couldn't be read to tell.
 - An Estate goes only with the parcels its page showed. Its registry would give
   away whatever it holds by then.
 - Signing can take a while. What a transfer relies on (whose the token is, an
   Estate's parcels, a NAME's record) is read again once the wallet has signed,
   and the signature is dropped unsent when it changed.
-- A transfer the network lost can still arrive. One to somebody else takes its
-  nonce, so only one of the two can be mined, and offers at least an eighth more
-  per gas. The review names both recipients, and the end says which one got it.
-  A new try that stops before it is sent says that the earlier one can still go
-  through.
+- A transfer the network lost can still arrive. One to somebody else waits
+  while an earlier one of the same token may still go through. It goes only
+  where the network lost the earlier one at the nonce it takes, so only one of
+  the two can be mined, and offers at least an eighth more per gas. The wait
+  lasts while the browser keeps the earlier one, which is seven days from when
+  it was sent. The review names both recipients, and the end says which one got
+  it. A new try that stops before it is sent says that the earlier one can still
+  go through.
 
 ## Other actions
 
