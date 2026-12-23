@@ -126,3 +126,27 @@ describe('ExperimentalTab dcl.dev/play setting', () => {
     });
   });
 });
+
+describe('ExperimentalTab terrain tool setting', () => {
+  const TERRAIN_TOGGLE = { name: 'modal.app_settings.fields.experimental_terrain.toggle' };
+
+  afterEach(() => {
+    buildMode.IS_NON_PRODUCTION_BUILD = true;
+  });
+
+  describe('when the build is a production release', () => {
+    it('should show the setting off by default and save it when it is turned on', () => {
+      buildMode.IS_NON_PRODUCTION_BUILD = false;
+      const { updateSettings } = renderTab({ scenesPath: '/scenes' });
+      const toggle = screen.getByRole('switch', TERRAIN_TOGGLE);
+
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      fireEvent.click(toggle);
+
+      expect(updateSettings).toHaveBeenCalledWith({
+        scenesPath: '/scenes',
+        experimentalTerrain: true,
+      });
+    });
+  });
+});

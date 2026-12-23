@@ -16,6 +16,16 @@ pub(super) struct ApplicationGlobal {
     control: Arc<Semaphore>,
 }
 
+impl ApplicationGlobal {
+    /// Bytes held by queued packets of the data and control budgets, in that order.
+    pub(super) fn used(&self) -> (usize, usize) {
+        (
+            QUEUED_GLOBAL_BYTES.saturating_sub(self.data.available_permits()),
+            QUEUED_GLOBAL_CONTROL_BYTES.saturating_sub(self.control.available_permits()),
+        )
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct ApplicationBudget {
     global: Arc<Semaphore>,
@@ -115,6 +125,23 @@ mod tests {
                 .reserve(QUEUED_PEER_BYTES - PACKET_COST, false)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn used_reports_the_bytes_held_by_each_budget() {
+        let global = ApplicationBudget::global();
+        assert_eq!(global.used(), (0, 0));
+        let budget = ApplicationBudget::new(global.clone());
+        let data = budget.reserve(100, false).unwrap();
+        assert_eq!(global.used(), (100 + PACKET_COST, 0));
+        // Fill the peer's data share so the next control packet draws on the control budget.
+        let rest = budget
+            .reserve(QUEUED_PEER_BYTES - 100 - 2 * PACKET_COST, false)
+            .unwrap();
+        let control = budget.reserve(10, true).unwrap();
+        assert_eq!(global.used(), (QUEUED_PEER_BYTES, 10 + PACKET_COST));
+        drop((data, rest, control));
+        assert_eq!(global.used(), (0, 0));
     }
 
     #[test]

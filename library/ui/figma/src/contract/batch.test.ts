@@ -2,11 +2,18 @@ import { readdir, rm } from 'node:fs/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resolveBatch } from './batch.js'
 import { findMappingFiles } from './library.js'
+import { findMappingManifest } from './mapping-manifest.js'
 
 // Counts how often a batch walks the mapping root.
 vi.mock('./library.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('./library.js')>()
   return { ...original, findMappingFiles: vi.fn(original.findMappingFiles) }
+})
+
+// Counts how often a batch reads the mapping manifest.
+vi.mock('./mapping-manifest.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./mapping-manifest.js')>()
+  return { ...original, findMappingManifest: vi.fn(original.findMappingManifest) }
 })
 import { buttonSet, makeLibrary, mappingSource } from './test-fixtures.js'
 
@@ -130,9 +137,10 @@ describe('resolveBatch', () => {
   describe('when the batch has several distinct entries', () => {
     beforeEach(() => {
       vi.mocked(findMappingFiles).mockClear()
+      vi.mocked(findMappingManifest).mockClear()
     })
 
-    it('should read the mappings once for the whole batch', async () => {
+    it('should read the mappings and the manifest once for the whole batch', async () => {
       await resolveBatch({ mappingRoot, figmaSets: [] }, [
         { name: 'Button', variantProperties: { Kind: 'Primary' } },
         { name: 'Button', variantProperties: { Kind: 'Secondary' } },
@@ -140,6 +148,7 @@ describe('resolveBatch', () => {
       ])
 
       expect(vi.mocked(findMappingFiles)).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(findMappingManifest)).toHaveBeenCalledTimes(1)
     })
   })
 

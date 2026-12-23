@@ -10,15 +10,21 @@
 import { sameAddress } from "@shop/model/address";
 import { liveWhile, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { encodeFunctionData } from "viem";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
-import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
+import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI, marketplaceForTrade } from "@shop/market/lib/contracts";
+import { confirmIntent, frozenCopy, intentProvider, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
+import type { OnChainTrade } from "@shop/market/lib/sendIntent";
+import type { SigningIntent } from "@shop/market/lib/signingIntent";
 import { ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import type { Bid } from "@shop/market/lib/api";
-import { ensureManaAllowance } from "../lib/mana";
-import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
+import { ensureManaAllowance, readManaAllowance, readManaBalance } from "../lib/mana";
+import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, onChainTrade, postTrade, relayAcceptTrade, signedBySigner, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
 import { readContract } from "../lib/rpc";
-import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { signedInAs } from "@/data/lib/auth/typed-data";
+import type { ReviewedOffer } from "../../seller/lib/resaleAuthority";
 import { guardStep } from "./outcome";
 import { approvingOnly, offerTotal, OfferTermsChangedError, oneOfferAtATime, readOpenOffers, type OfferTerms } from "./offerAllowance";
 
@@ -106,6 +112,17 @@ export class OfferMismatchError extends Error {
   override name = "OfferMismatchError";
   constructor() {
     super("This offer isn't the one you confirmed, so nothing was sent. Go back and review it again.");
+  }
+}
+
+/**
+ * The signed offer isn't the one its row shows any more (another amount, date, token or signature under the same id), or
+ * can't be shown exactly: found while its cancellation is prepared, before anything is confirmed or asked of the wallet.
+ */
+export class OfferChangedError extends Error {
+  override name = "OfferChangedError";
+  constructor() {
+    super("This offer changed since this page loaded. Refresh to see it as it is now.");
   }
 }
 
@@ -272,6 +289,8 @@ export async function acceptBid(opts: {
   // Nobody can have confirmed a price that can't be read.
   if (acceptablePrice(bid) === null) throw new Error("This offer's price can't be read, so it can't be accepted. Nothing was sent.");
   if (isBidTrade(bid)) {
+    // The sign-in the owner confirmed under, taken before anything is read: one that replaced it during a read is another.
+    const signedIn = signedInAs(opts.account);
     const trade = await fetchTrade(bid.tradeId!).catch((e: unknown) => {
       throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
     });
@@ -290,14 +309,25 @@ export async function acceptBid(opts: {
     // out meanwhile asks for no permission over the collection, and isn't sent, as it would revert.
     let permissionAnswered = false;
     const expired = () => new OfferClosedError(permissionAnswered);
-    const { review, closing } = whileOpen(opts.review, closed, expired);
+    // The owner's confirmation, under the sign-in it was given with: another one since signs and relays nothing of it.
+    const { review, closing } = whileOpen(liveWhile(opts.review, signedIn), closed, expired);
+    let askedForPermission = false;
     const ask = () => {
       if (closed()) throw expired();
+      askedForPermission = true;
       opts.onStep?.("approve");
     };
+    // A permission still confirming, or one whose outcome is unknown, is the permission's step, whether this attempt asked
+    // for it or an earlier one did: no acceptance went out.
+    const pendingIsThePermission = (e: unknown): never => {
+      if ((isTxPending(e) || e instanceof OutcomeUnknownError) && !askedForPermission) opts.onStep?.("approve");
+      throw e;
+    };
+    // The permission as its owner confirmed it: this collection, to the marketplace that takes this offer, by this account.
+    const permission = confirmIntent({ kind: "operatorGrant", account: opts.account, chainId: bid.chainId, registry: bid.contractAddress.toLowerCase(), operator: marketplace.address });
     await guardStep(
-      opts.provider,
-      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, onAsk: ask })),
+      intentProvider(opts.provider, permission, () => review.live()),
+      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, onAsk: ask }).catch(pendingIsThePermission)),
       () => void (permissionAnswered = true),
     );
     if (closed()) throw expired();
@@ -328,6 +358,149 @@ export async function acceptBid(opts: {
     opts.onSubmitted?.(hash);
     return waitForReceipt(bid.chainId, hash, "Accepting the bid", opts.wait);
   });
+}
+
+/**
+ * An offer an email account can't take: made on the older Bid contract or an older marketplace, off Polygon, for an Estate,
+ * its own, or signed in a way this page can't check. Nothing was confirmed or signed.
+ */
+export class OfferUnsupportedError extends Error {
+  override name = "OfferUnsupportedError";
+  constructor() {
+    super("This offer can't be accepted from this account.");
+  }
+}
+
+/** The bidder can't pay the offer now: it holds less MANA than it offered, or lets the marketplace take less. */
+export class BidderShortError extends Error {
+  override name = "BidderShortError";
+  constructor() {
+    super("The buyer can't pay this offer right now.");
+  }
+}
+
+/** Throws `BidderShortError` when the bidder couldn't pay `reviewed` now; a read that fails throws as itself. */
+async function checkBidderPays({ bidder, venue, priceWei }: ReviewedOffer, chainId: ChainId): Promise<void> {
+  const [held, allowed] = await Promise.all([readManaBalance(chainId, bidder), readManaAllowance(chainId, bidder, venue)]);
+  if (held < priceWei || allowed < priceWei) throw new BidderShortError();
+}
+
+/** Whether an email account may take an offer of this kind at all, by its row: a signed one on Polygon's current marketplace. */
+export function relayedAccept(bid: Bid): boolean {
+  return isBidTrade(bid) && isPolygon(bid.chainId) && sameAddress(bid.tradeContractAddress, latestOffChainMarketplace(bid.chainId).address);
+}
+
+/** A signed offer as read and matched to its row, with its trade as the node served it, frozen: what is accepted. */
+export type PreparedOffer = { trade: Trade; reviewed: ReviewedOffer };
+
+/**
+ * The offer `bid` shows, for `account`, the token's owner, to accept from an email account: read, matched to exactly its row
+ * (the bidder, the token, the MANA and the second it ends), signed by its bidder on the chain's current marketplace, open,
+ * and free of conditions. That trade is what the account confirms and the only one its in-app wallet accepts. Throws
+ * `OfferUnsupportedError`, `OfferClosedError`, `OfferChangedError`, `OfferConditionsError` or `OfferNotYetEffectiveError`,
+ * and the read's own error when it can't be read.
+ */
+export async function prepareOfferAccept(bid: Bid, account: string): Promise<PreparedOffer> {
+  if (!relayedAccept(bid) || (bid.fingerprint || "0x") !== "0x" || sameAddress(bid.bidder, account)) throw new OfferUnsupportedError();
+  const trade = await fetchTrade(bid.tradeId!).catch((e: unknown) => {
+    throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
+  });
+  const { checks } = trade;
+  if (!sameAddress(trade.contract, bid.tradeContractAddress) || !isBidsTrade(trade, bid)) throw new OfferChangedError();
+  // What the contract holds is whole seconds: the row's date is the one signed when they are the same second.
+  if (!Number.isSafeInteger(checks.expiration) || wholeSeconds(checks.expiration) !== wholeSeconds(bid.expiresAt)) throw new OfferChangedError();
+  if (wholeSeconds(checks.expiration) <= wholeSeconds(Date.now())) throw new OfferClosedError();
+  if (hasOwnConditions(trade) || checks.uses !== 1 || (checks.allowedProof ?? []).length > 0) throw new OfferConditionsError();
+  if (startsSoon(trade)) throw new OfferNotYetEffectiveError();
+  const kept = frozenCopy(trade);
+  if (!(await signedBySigner(kept))) throw new OfferUnsupportedError();
+  const onChain = onChainTrade(kept, account.toLowerCase());
+  return {
+    trade: kept,
+    reviewed: {
+      venue: kept.contract.toLowerCase(),
+      bidder: kept.signer.toLowerCase(),
+      priceWei: acceptablePrice(bid)!,
+      expiration: onChain.checks.expiration,
+      acceptance: encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[onChain]] }),
+    },
+  };
+}
+
+/** Whether two reads are the one signed offer: the same acceptance, byte for byte (its salt and signature included). */
+export const sameSignedOffer = (a: PreparedOffer, b: PreparedOffer): boolean => a.trade.id === b.trade.id && a.reviewed.venue === b.reviewed.venue && a.reviewed.acceptance === b.reviewed.acceptance;
+
+/**
+ * ACCEPT_BID for an email account: the marketplace's permission over the collection when it is missing, then the acceptance
+ * of `prepared`, both signed by its in-app wallet and sent by the relay, never by the wallet. The offer and the token are
+ * read again before each, only to confirm that they are still the ones reviewed, and so is what the bidder can pay: the
+ * permission outlives an offer that can't settle. Failures read as `guardStep` says.
+ */
+export async function acceptPreparedOffer(opts: {
+  provider: Eip1193Provider;
+  /** The confirmation, live only while the reviewed operation holds (`resaleHolds`). */
+  review: ReviewToken;
+  bid: Bid;
+  prepared: PreparedOffer;
+  account: string;
+  /** Binds each confirmed step to the operation the screen reviewed (`forResale`). */
+  bind: <I extends SigningIntent>(intent: ConfirmedIntent<I>) => ConfirmedIntent<I>;
+  /** The token is still the account's: throws when it isn't, or can't be told. */
+  checkToken: () => Promise<void>;
+  /** Whether the review said that the permission is, or may be, asked for (`acceptBid`). */
+  approvalShown: boolean;
+  onStep: (step: AcceptStep) => void;
+  /** The permission was given in this attempt: it stays, however the acceptance ends. */
+  onPermission: () => void;
+  onSubmitted?: (hash: string) => void;
+  wait?: WaitOptions;
+}): Promise<string> {
+  const { bid, prepared, account, wait } = opts;
+  const { trade, reviewed } = prepared;
+  const chainId = trade.chainId;
+  let permissionGiven = false;
+  const closed = () => reviewed.expiration <= BigInt(wholeSeconds(Date.now()));
+  const { review, closing } = whileOpen(opts.review, closed, () => new OfferClosedError(permissionGiven));
+  const recheck = async () => {
+    await opts.checkToken();
+    if (!sameSignedOffer(await prepareOfferAccept(bid, account), prepared)) throw new OfferChangedError();
+    await checkBidderPays(reviewed, chainId);
+  };
+  let asked = false;
+  const pendingIsThePermission = (e: unknown): never => {
+    if ((isTxPending(e) || e instanceof OutcomeUnknownError) && !asked) opts.onStep("approve");
+    throw e;
+  };
+  const marketplace = latestOffChainMarketplace(chainId);
+  const permission = opts.bind(confirmIntent({ kind: "operatorGrant", account, chainId, registry: bid.contractAddress.toLowerCase(), operator: marketplace.address }));
+  const given = await guardStep(intentProvider(opts.provider, permission, () => review.live()), (to) =>
+    closing(
+      ensureApproval({
+        ...to,
+        review,
+        contractAddress: bid.contractAddress,
+        chainId,
+        operator: marketplace,
+        wait,
+        account,
+        shown: opts.approvalShown,
+        beforeAsk: recheck,
+        onAsk: () => {
+          asked = true;
+          opts.onStep("approve");
+        },
+      }).catch(pendingIsThePermission),
+    ),
+  );
+  if (given !== null) {
+    permissionGiven = true;
+    opts.onPermission();
+  }
+  // Read again even when the permission was held: the acceptance is the last thing signed.
+  await closing(bounded(recheck(), wait?.readTimeoutMs ?? READ_TIMEOUT_MS));
+  opts.onStep("accept");
+  const acceptance = opts.bind(confirmIntent({ kind: "offerAccept", account: account.toLowerCase(), chainId, venue: reviewed.venue, trade: onChainTrade(trade, account.toLowerCase()) as unknown as OnChainTrade }));
+  return guardStep(intentProvider(opts.provider, acceptance, () => review.live()), (to) => closing(relayAcceptTrade({ ...to, review, trade, account, wait, onSubmitted: opts.onSubmitted })));
 }
 
 /**
@@ -364,18 +537,67 @@ function isOffersTrade(trade: Trade, bid: Bid): boolean {
 }
 
 /**
+ * Whether `trade` is exactly the signed offer `bid` shows `account`, its bidder, on a Polygon chain: the one MANA amount the
+ * row shows, the token or item, the date, who gets it and an Estate's fingerprint, at the marketplace the row names, signed
+ * by `account` for that marketplace. An email account's in-app wallet cancels only such a trade, as nobody is asked
+ * again; unlike `isOffersTrade`, a row whose amount can't be read matches none.
+ */
+async function isExactOffer(trade: Trade, bid: Bid, account: string): Promise<boolean> {
+  const shown = bidPrice(bid);
+  const [paid, ...morePaid] = trade.sent;
+  const [given, ...moreGiven] = trade.received;
+  if (!isPolygon(trade.chainId) || !isOffersTrade(trade, bid) || !sameAddress(trade.signer, account) || shown === null) return false;
+  if (!paid || morePaid.length > 0 || paid.assetType !== TRADE_ASSET.ERC20 || parseManaWei(paid.amount) !== shown) return false;
+  if (!given || moreGiven.length > 0) return false;
+  // What the contract holds is whole seconds: the row's date is the one signed when they are the same second.
+  if (!Number.isSafeInteger(trade.checks.expiration) || wholeSeconds(trade.checks.expiration) !== wholeSeconds(bid.expiresAt)) return false;
+  // An Estate's offer carries the fingerprint the row shows; any other none.
+  const fingerprint = given.assetType === TRADE_ASSET.ERC721 ? bid.fingerprint || "0x" : "0x";
+  if ((given.extra || "0x").toLowerCase() !== fingerprint.toLowerCase()) return false;
+  // Without a beneficiary the marketplace gives it to the signer.
+  if (given.beneficiary && !sameAddress(given.beneficiary, ZERO_ADDRESS) && !sameAddress(given.beneficiary, account)) return false;
+  return signedBySigner(trade);
+}
+
+/**
+ * An email account's cancellation of its signed offer on Polygon, prepared as its dialog opens, before anything is
+ * confirmed: the trade read and matched to exactly the row shown (`isExactOffer`), frozen. That trade is what the account
+ * confirms, and the only one its in-app wallet then cancels. Throws `OfferClosedError` when the offer is gone,
+ * `OfferChangedError` when it isn't the row's, and the read's own error when it can't be read.
+ */
+export async function prepareOfferCancel(bid: Bid, account: string): Promise<Trade> {
+  if (!isBidTrade(bid)) throw new OfferChangedError();
+  const trade = await fetchTrade(bid.tradeId!).catch((e: unknown) => {
+    throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
+  });
+  if (!(await isExactOffer(trade, bid, account))) throw new OfferChangedError();
+  return frozenCopy(trade);
+}
+
+/**
  * CANCEL_BID: the bidder's own offer. A signed one's signature is invalidated on the marketplace: `gasless-only` does it
  * through the relay alone, `direct` from the wallet, for its fee. A legacy one lives on the Bid contract, so it is always the
  * wallet's to send. Failures read as `guardStep` says.
  */
-export async function cancelBid(opts: { provider: Eip1193Provider; review: ReviewToken; bid: Bid; mode: Exclude<CancelMode, "auto">; onAnswered?: () => void; wait?: WaitOptions }): Promise<string> {
+export async function cancelBid(opts: {
+  provider: Eip1193Provider;
+  review: ReviewToken;
+  bid: Bid;
+  mode: Exclude<CancelMode, "auto">;
+  /** The trade prepared and confirmed (`prepareOfferCancel`): cancelled as it is, never read again in its place. */
+  reviewed?: Trade;
+  onAnswered?: () => void;
+  wait?: WaitOptions;
+}): Promise<string> {
   const { bid } = opts;
   const bidder = await bounded(walletAccount(opts.provider), opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS);
   if (bidder !== bid.bidder.toLowerCase()) throw new Error("Only the account that placed this bid can cancel it.");
   if (isBidTrade(bid)) {
-    const trade = await fetchTrade(bid.tradeId!).catch((e: unknown) => {
-      throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
-    });
+    const trade =
+      opts.reviewed ??
+      (await fetchTrade(bid.tradeId!).catch((e: unknown) => {
+        throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
+      }));
     if (!isOffersTrade(trade, bid)) throw new OfferMismatchError();
     return guardStep(opts.provider, (to) => cancelTrade({ ...to, review: opts.review, trade, mode: opts.mode, wait: opts.wait }), opts.onAnswered);
   }

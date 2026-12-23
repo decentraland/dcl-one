@@ -2418,6 +2418,8 @@ CREATE TABLE social.livekit_webhook_events (
 );
 CREATE INDEX livekit_webhook_events_due_idx
     ON social.livekit_webhook_events (retry_at, event_id) WHERE NOT completed;
+CREATE INDEX livekit_webhook_events_recovery_idx
+    ON social.livekit_webhook_events (retry_at, event_id) WHERE NOT completed AND attempts < 300;
 CREATE INDEX livekit_webhook_events_retention_idx
     ON social.livekit_webhook_events(retain_until,event_id) WHERE completed;
 CREATE INDEX livekit_webhook_events_room_sid_idx

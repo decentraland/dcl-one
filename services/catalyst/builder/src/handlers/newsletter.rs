@@ -68,7 +68,7 @@ pub async fn post_newsletter(
     if source.chars().count() > MAX_SOURCE || source.chars().any(char::is_control) {
         return Err(ApiError::bad_request("invalid source"));
     }
-    limits::spend_newsletter_email(&state, &email)?;
+    limits::spend_newsletter_email(&state, &email).await?;
 
     crate::newsletter::forward(&state, &email, &source).await?;
 
