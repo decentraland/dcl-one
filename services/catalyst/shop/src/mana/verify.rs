@@ -190,11 +190,7 @@ pub async fn checks(
                 trade.checks.uses,
                 *index_ready,
             ));
-            out.push(if paid_in_mana(trade, chain) {
-                Check::pass("receivesMana", "")
-            } else {
-                Check::fail("receivesMana", "the trade is not paid in the chain's MANA")
-            });
+            out.push(paid_in_mana_check(trade, chain));
             let asset = if trade.trade_type == "bid" {
                 &trade.received
             } else {
@@ -466,6 +462,15 @@ pub fn paid_in_mana(trade: &TradeIn, chain: &Chain) -> bool {
         || a.asset_type == 2)
 }
 
+/// [`paid_in_mana`] as the `receivesMana` check of a trade's execution.
+pub fn paid_in_mana_check(trade: &TradeIn, chain: &Chain) -> Check {
+    if paid_in_mana(trade, chain) {
+        Check::pass("receivesMana", "")
+    } else {
+        Check::fail("receivesMana", "the trade is not paid in the chain's MANA")
+    }
+}
+
 /// An Estate trade binds the fingerprint it was signed with (`extra`); the
 /// registry refuses it once the Estate's parcels change.
 async fn trade_fingerprint_check(
@@ -662,6 +667,8 @@ mod tests {
         let mut twice = order.clone();
         twice.received.push(twice.received[0].clone());
         assert!(!paid_in_mana(&twice, &chain), "one price asset");
+        assert_eq!(paid_in_mana_check(&bid, &chain).ok, Some(true));
+        assert_eq!(paid_in_mana_check(&foreign, &chain).ok, Some(false));
     }
 
     #[tokio::test]
