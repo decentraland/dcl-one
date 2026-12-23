@@ -13,7 +13,7 @@ import { actions as landActions } from '../land';
 import { actions as managementActions } from '../management';
 import { actions as placeAnalyticsActions } from '../placeAnalytics';
 import { actions as workspaceActions } from '../workspace';
-import { shouldNotifyUpdates } from '../workspace/utils';
+import { describeSdkUpdate, shouldNotifyUpdates } from '../workspace/utils';
 import { settleRequest } from '../requests';
 import {
   SUCCESS_DURATION_IN_MS,
@@ -339,11 +339,12 @@ export const slice = createSlice({
         // update_sdk RPC). Otherwise it lingers through install and past the success toast (#1474).
         state.notifications = state.notifications.filter($ => $.type !== 'new-dependency-version');
       })
-      .addCase(workspaceActions.updatePackages.fulfilled, (state, { meta }) => {
+      .addCase(workspaceActions.updatePackages.fulfilled, (state, { meta, payload }) => {
         state.notifications = state.notifications.filter($ => $.requestId !== 'updatePackages');
         state.notifications.push(
           createGenericNotification('success', t('snackbar.generic.dependencies_updated'), {
             requestId: 'updatePackages',
+            note: describeSdkUpdate(payload),
             duration: SUCCESS_DURATION_IN_MS,
             scene: meta.arg.path,
           }),

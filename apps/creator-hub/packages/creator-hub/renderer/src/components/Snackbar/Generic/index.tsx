@@ -8,7 +8,7 @@ import styles from './Generic.module.css';
 
 type Props = GenericNotification & { onClose?: () => void };
 
-export function Generic({ severity, message, description, onClose }: Props) {
+export function Generic({ severity, message, description, note, onClose }: Props) {
   const props =
     severity === 'loading'
       ? {
@@ -46,6 +46,7 @@ export function Generic({ severity, message, description, onClose }: Props) {
     <SnackbarAlert
       {...props}
       data-testid={testId}
+      note={note}
       onClose={onClose}
     >
       {message}
