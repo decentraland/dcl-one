@@ -49,3 +49,17 @@ impl AssetLoader for AudioAssetLoader {
         &["audio"]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `tone.mp3` is 500 samples encoded by LAME, whose delay and padding fill two MPEG frames
+    /// (2304 samples). Decoding them would put a gap in a looped sound.
+    #[test]
+    fn an_mp3_decodes_to_the_length_of_its_source() {
+        let bytes = include_bytes!("testdata/tone.mp3");
+        let sound = StaticSoundData::from_cursor(Cursor::new(bytes)).unwrap();
+        assert_eq!(sound.frames.len(), 500);
+    }
+}

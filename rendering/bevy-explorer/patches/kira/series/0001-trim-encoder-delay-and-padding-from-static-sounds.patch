@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000
+Subject: Trim encoder delay and padding from static sounds
+Date: 2026-12-23T15:49:22+00:00
+
+---
+diff --git a/crates/kira/src/sound/static_sound/data/from_file.rs b/crates/kira/src/sound/static_sound/data/from_file.rs
+index 818b3ebd23bdc1852bdafb183a51788674a0ce52..4957a35cdba1b2d467a30d9e6c1a555aa5c94faa 100644
+--- a/crates/kira/src/sound/static_sound/data/from_file.rs
++++ b/crates/kira/src/sound/static_sound/data/from_file.rs
+@@ -1,6 +1,9 @@
+ use std::io::Cursor;
+ 
+-use symphonia::core::io::{MediaSource, MediaSourceStream};
++use symphonia::core::{
++	formats::FormatOptions,
++	io::{MediaSource, MediaSourceStream},
++};
+ 
+ use crate::sound::{
+ 	static_sound::StaticSoundSettings, symphonia::load_frames_from_buffer_ref, FromFileError,
+@@ -41,7 +44,11 @@ impl StaticSoundData {
+ 			.format(
+ 				&Default::default(),
+ 				mss,
+-				&Default::default(),
++				// trim the encoder's delay and padding, so a loop has no gap
++				&FormatOptions {
++					enable_gapless: true,
++					..Default::default()
++				},
+ 				&Default::default(),
+ 			)?
+ 			.format;

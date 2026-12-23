@@ -43,9 +43,10 @@
 //! half the samples; native plays both channels and reads the original. The audio loaders probe
 //! the container from the bytes, so the Ogg variant decodes at the original's path. A `.wav` or
 //! `.flac` clip reads its original: it decodes to exactly its own frames, so its loop is
-//! seamless, while an Ogg stream decodes with the encoder's padding after its last sample (the
-//! audio loader does not trim the last packet to the stream's end position), which would put a
-//! gap in the loop. A clip read by content hash (`$scene_content`) has no content path and reads
+//! seamless, while an Ogg stream short enough to hold its audio in one page decodes with the
+//! encoder's padding after its last sample (the audio loader trims the last packet to the
+//! stream's end position only when an earlier page gives a position), which would put a gap in
+//! the loop. A clip read by content hash (`$scene_content`) has no content path and reads
 //! the original.
 //!
 //! Preview mode, local scenes (`b64-` ids) and entities served from a loopback or file content
@@ -124,9 +125,9 @@ const SCHEMA_FORMATS: [&str; 4] = ["ktx2-bc", "glb-br", "glb", "ogg-mono"];
 const MODEL_EXTENSIONS: [&str; 1] = ["glb"];
 /// Audio paths an audio variant stands in for: the lossy containers, whose loaders probe the
 /// format from the bytes, so an Ogg variant decodes at either. Not `wav` or `flac`: such a clip
-/// decodes to exactly its own frames, and an Ogg copy decodes a few hundred frames longer (the
-/// encoder's padding after the last sample, which the loader does not trim), so a seamless loop
-/// would gain a gap.
+/// decodes to exactly its own frames, and an Ogg copy of a short one decodes a few hundred frames
+/// longer (the encoder's padding after the last sample, which the loader does not trim from a
+/// stream with one audio page), so a seamless loop would gain a gap.
 #[cfg(any(test, target_arch = "wasm32"))]
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "ogg"];
 const RECENT_FALLBACKS: usize = 20;

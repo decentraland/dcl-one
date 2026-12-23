@@ -4,7 +4,7 @@ bevy-explorer builds bevy from upstream bevy 0.16.1 plus our changes. The reposi
 upstream commit and one patch file per change in `rendering/bevy-explorer/patches/bevy`, and
 Cargo takes the patched source as a commit of this repository (ADRs:
 [patches](../../../../docs/adr/2026-11-14-explorer-sources-as-patches.md),
-[commits](../../../../docs/adr/2026-11-15-explorer-patched-sources-as-git-commits.md)). Sixteen
+[commits](../../../../docs/adr/2026-11-15-explorer-patched-sources-as-git-commits.md)). Seventeen
 other sources are tracked the same way; this page is about bevy, because that is where
 behaviour differs from stock and where a reader who knows bevy will otherwise be wrong. The
 collider changes in parry are under [Parry](#parry).
@@ -407,6 +407,9 @@ across workers:
 
 ## Visibility and small changes
 
+- Sounds decode with kira 0.9.6 plus the series in `rendering/bevy-explorer/patches/kira`: a
+  static sound is trimmed of its encoder's delay and padding, so a looped MP3 has no gap. Drop
+  the series when `bevy_kira_audio` moves to kira >= 0.12.2, whose decoder trims by default.
 - **Throwaway** (upstream [#21599](https://github.com/bevyengine/bevy/pull/21599), `8e05017d59`).
   Drop this backport when upgrading to Bevy 0.17.3 or later.
   Removing `NotShadowCaster` invalidates specialization only for entities that still hold
