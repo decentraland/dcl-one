@@ -225,6 +225,40 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(screen.getByRole('status')).not.toHaveTextContent(/nothing/i)
     })
 
+    it('should say what a NAME left halfway is left with, and that it was the transfer that stopped, not its record step', () => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillOut={[ANA]}
+          stillHeld
+          stillGiven
+          halfway
+          state={{ kind: 'failed', reason: 'rejected', steps: [{ step: 'record', state: 'confirmed', fee: 10n ** 14n }, { step: 'transfer', state: 'waiting' }] }}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(
+        `The transfer was stopped before it was sent. What you sent before to ${ANA} can still go through. The NAME is still yours, but the other account already decides where it points. Trying again takes one step.`
+      )
+    })
+
+    it('should say it of a one-step try too, when neither could be read', () => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillOut={[ANA]}
+          stillHeld={null}
+          stillGiven={null}
+          halfway
+          state={{ kind: 'failed', reason: 'rejected', steps: [{ step: 'transfer', state: 'waiting' }] }}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(
+        `This try was stopped before it was sent. What you sent before to ${ANA} can still go through. We couldn't check who has the NAME or who controls it now.`
+      )
+    })
+
     it('should name each of them', () => {
       out({}, [BETO, ANA])
       expect(screen.getByRole('status')).toHaveTextContent(`What you sent before to ${BETO} and to ${ANA} can still go through.`)
@@ -260,12 +294,13 @@ describe('ShopEthereumSend for a transfer', () => {
   describe('of a NAME whose record went first', () => {
     const given = { step: 'record', state: 'confirmed', fee: 10n ** 14n } as const
     const LEFT = 'The NAME is still yours, but the other account already decides where it points. Trying again takes one step.'
-    const halfway = (state: object, stillHeld: boolean | null, stillGiven: boolean | null = true) =>
+    const halfway = (state: object, stillHeld: boolean | null, stillGiven: boolean | null = true, left = true) =>
       render(
         <ShopEthereumSend
           purpose="transfer"
           stillHeld={stillHeld}
           stillGiven={stillGiven}
+          halfway={left}
           state={{ kind: 'failed', reason: 'rejected', steps: [], ...state } as ShopEthereumSendState}
           onClose={noop}
         />
@@ -332,6 +367,16 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
     })
 
+    it.each([
+      ['too many lost tries', 'too-many-tries', [{ step: 'transfer', state: 'waiting' }], false, 'The NAME is still yours, but control of it changed.'],
+      ['too many lost tries once it was handed over', 'too-many-tries', [given, { step: 'transfer', state: 'waiting' }], false, 'The NAME is still yours, but control of it changed after it was handed over.'],
+      ["an address that can't receive it", 'cannot-receive', [given, { step: 'transfer', state: 'waiting' }], true, 'The NAME is still yours, but the other account already decides where it points.']
+    ] as const)('should offer no new try for %s, whatever was read of the NAME', (_, cause, steps, stillGiven, left) => {
+      halfway({ cause, steps }, true, stillGiven)
+      expect(screen.getByRole('status')).toHaveTextContent(new RegExp(`${left.replace(/[.]/g, '\\.')}$`))
+      expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
+    })
+
     it('should still say that a new try hands control over again when who controls it couldn\'t be read since', () => {
       halfway({ cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, true, null)
       expect(screen.getByRole('status')).toHaveTextContent(
@@ -372,7 +417,7 @@ describe('ShopEthereumSend for a transfer', () => {
       [null, null, "We couldn't check who has the NAME or who controls it now."]
     ] as const)('should say of a one-step try only what was read (held %s, given %s)', (stillHeld, stillGiven, text) => {
       halfway({ reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, stillHeld, stillGiven)
-      if (stillHeld !== null || stillGiven !== null) expect(screen.getByRole('status')).toHaveTextContent(text)
+      expect(screen.getByRole('status')).toHaveTextContent(text)
       expect(screen.getByRole('status')).not.toHaveTextContent(/takes one step/)
     })
 
@@ -391,7 +436,7 @@ describe('ShopEthereumSend for a transfer', () => {
     })
 
     it('should say nothing of a record for a one-step transfer that is no NAME halfway', () => {
-      halfway({ reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, null, null)
+      halfway({ reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, null, null, false)
       expect(screen.getByRole('status')).toHaveTextContent("The network turned the transfer down, so it didn't go to that address.")
       expect(screen.getByRole('status')).not.toHaveTextContent(/already decides|still yours|couldn't check/)
     })

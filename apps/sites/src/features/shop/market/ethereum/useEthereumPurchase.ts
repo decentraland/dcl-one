@@ -74,6 +74,8 @@ export type EthereumPurchaseView = {
   stillHeld: boolean | null;
   /** The same transfer: whether its recipient still controls the NAME's record. Null when that isn't known. */
   stillGiven: boolean | null;
+  /** Whether it is such a transfer: said even when neither of the two above is known. */
+  halfway: boolean;
   txUrl: string | null;
   mustStayOpen: boolean;
   busy: boolean;
@@ -173,6 +175,7 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     stillOut: view.stillOut,
     stillHeld: view.stillHeld,
     stillGiven: view.stillGiven,
+    halfway: view.halfway,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,
     busy: view.busy,
