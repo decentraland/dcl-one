@@ -96,8 +96,8 @@ and timestamp.
 ## What the LAND check reads
 
 The snapshot reads the `ethereum-mainnet` cursor and sample rows. It requires a
-completed replay with every block time known, a published fold through the
-cursor within the same age bounds, and the mainnet LAND and Estate registries.
+completed replay with every block time known, a published fold that reaches the
+checkpoint within the same age bounds, and the mainnet LAND and Estate registries.
 
 The LAND index follows Ethereum 12 blocks behind the head, ahead of finality.
 The check therefore uses the index's checkpoint, an indexed block 128 or more
@@ -120,5 +120,6 @@ on a connection the provider has closed is sent once more on a new one. It accep
 1,024 events per side and 2 MiB per RPC response. A run has a 45-second
 deadline, a 12-second limit for `psql`, a five-second SQL statement timeout, a
 one-second lock timeout and a 15-second socket timeout. Exceeding a limit
-leaves the sample incomplete. Many providers also cap the block range of a
+leaves the sample incomplete, and so does an unexpected error or a report that
+cannot be written. Many providers also cap the block range of a
 log request, so choose a `land` sample the reference accepts.

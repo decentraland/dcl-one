@@ -2,6 +2,7 @@
 """Compare a finalized sample of a published index with an independent provider."""
 
 import argparse
+import contextlib
 import http.client
 import json
 import os
@@ -43,10 +44,11 @@ MAX_HEADERS = 64
 MAX_ROWS = 1024
 MAX_BYTES = 2 * 1024 * 1024
 REREAD_SECONDS = 3
+DEADLINE_SECONDS = 45
 LOCAL = {"localhost", "127.0.0.1", "::1"}
 EXIT = {"equal": 0, "different": 1, "incomplete": 3, "refused": 4}
 
-# Match each reader's publication rule. Read the entire slice and release the
+# Match the reader's publication rule. Read the entire slice and release the
 # snapshot before contacting the reference. A sentinel row catches overflow
 # even when the first MAX_ROWS entries agree with the provider.
 MANA_SQL = f"""
@@ -73,13 +75,14 @@ SELECT json_build_object('cursor', row_to_json(p), 'rows', (
 
 # The walk runs ahead of Ethereum finality, so its checkpoint, 128 or more
 # blocks below the cursor, identifies the branch and ends the default sample.
+# A fold that reaches it covers the sample while the walk commits newer blocks.
 LAND_SQL = f"""
 WITH publication AS (
     SELECT CASE WHEN land_registry = '{LAND}' AND estate_registry = '{ESTATE}' THEN 1 END AS chain_id,
            last_block, checkpoint_block AS anchor_block, checkpoint_hash AS anchor_hash,
            NULL AS anchor_time,
            coalesce(nullif(:'end_block', '')::bigint, checkpoint_block) AS hi,
-           full_replay_started AND history_timestamps_ready AND folded_block = last_block
+           full_replay_started AND history_timestamps_ready AND folded_block >= checkpoint_block
            AND folded_at BETWEEN timezone('UTC', now()) - interval '30 minutes'
                              AND timezone('UTC', now()) + interval '10 minutes' AS ready
     FROM land_authz.index_cursor WHERE network = 'ethereum-mainnet'
@@ -226,7 +229,8 @@ class Provider:
         self.reused = False
 
     def close(self):
-        self.conn.close()
+        with contextlib.suppress(OSError):
+            self.conn.close()
         self.reused = False
 
     def post(self, payload):
@@ -354,18 +358,25 @@ def run(index, blocks, end):
                   requested_blocks=blocks, checked_blocks=0, rpc_requests=0)
     stage = "configuration"
     provider = None
+    signal.signal(signal.SIGALRM, deadline)
     try:
-        provider = Provider(reference(index))
-        stage = "database"
-        cursor, stored = snapshot(index, blocks, end)
-        report.update(indexed_through=cursor["last_block"], indexed_events=len(stored),
-                      from_block=cursor["hi"] - blocks + 1, to_block=cursor["hi"])
-        stage = "reference"
-        compare(stored, fetch(index, provider, cursor, stored, report), report)
+        try:
+            signal.alarm(DEADLINE_SECONDS)
+            provider = Provider(reference(index))
+            stage = "database"
+            cursor, stored = snapshot(index, blocks, end)
+            report.update(indexed_through=cursor["last_block"], indexed_events=len(stored),
+                          from_block=cursor["hi"] - blocks + 1, to_block=cursor["hi"])
+            stage = "reference"
+            expected = fetch(index, provider, cursor, stored, report)
+        finally:
+            # Nothing may interrupt the comparison or the cleanup.
+            signal.alarm(0)
+        compare(stored, expected, report)
     except Stop as exc:
         report.update(outcome=exc.outcome, reason=exc.reason)
-    except (OSError, subprocess.SubprocessError, http.client.HTTPException,
-            ValueError, TypeError, KeyError, AttributeError, RecursionError):
+    except Exception:
+        # Python exits 1 on an uncaught error, which here means a discrepancy.
         # Driver exceptions and provider errors can include credentials or payloads.
         report.update(outcome="refused" if stage == "configuration" else "incomplete",
                       reason=stage + "_error")
@@ -399,11 +410,13 @@ def main():
     blocks = index.default_blocks if args.blocks is None else args.blocks
     if not 1 <= blocks <= index.max_blocks or args.to is not None and not 0 <= args.to < 2**63:
         parser.error("invalid sample bounds")
-    signal.signal(signal.SIGALRM, deadline)
-    signal.alarm(45)
     report = run(index, blocks, args.to)
-    signal.alarm(0)
-    print(json.dumps(report, sort_keys=True))
+    try:
+        print(json.dumps(report, sort_keys=True), flush=True)
+    except OSError:
+        # A lost report leaves coverage unknown. Python flushes again on exit.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return EXIT["incomplete"]
     return EXIT[report["outcome"]]
 
 

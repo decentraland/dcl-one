@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import unittest
@@ -335,6 +336,38 @@ class Reconcile(unittest.TestCase):
                 if status == 200:
                     response.read.assert_called_once_with(check.MAX_BYTES + 1)
 
+    def test_a_failure_of_the_check_never_exits_as_a_difference(self):
+        def expire(reply):
+            signal.raise_signal(signal.SIGALRM)
+            return reply
+
+        def fail(reply):
+            raise IndexError("private")
+
+        for modify, reason in [(expire, "deadline"), (fail, "reference_error")]:
+            with self.subTest(reason=reason):
+                report = self.sample(rows=[], modify=modify)
+                self.assertEqual((report["outcome"], report["reason"]), ("incomplete", reason))
+
+        # The deadline is off by the time the comparison and the cleanup run.
+        left = []
+        compare = check.compare
+        with (patch.object(check, "compare", side_effect=lambda *a: (left.append(signal.alarm(0)), compare(*a))),
+              patch.object(check.Provider, "close", side_effect=lambda: left.append(signal.alarm(0)))):
+            self.assertEqual(self.sample()["outcome"], "equal")
+        self.assertEqual(left, [0, 0])
+
+        with patch.object(check, "run", return_value=dict(outcome="equal")), patch.object(sys, "argv", [str(TOOL)]):
+            with patch("builtins.print"):
+                self.assertEqual(check.main(), 0)
+        for command in ("import os, sys; os.close(1); os.open(os.devnull, os.O_RDONLY)",
+                        "import os, sys; r, w = os.pipe(); os.dup2(w, 1); os.close(w); os.close(r)"):
+            with self.subTest(command=command):
+                p = subprocess.run([sys.executable, "-c", f"{command}; import runpy; sys.argv = ['check']; "
+                                    f"runpy.run_path({str(TOOL)!r}, run_name='__main__')"],
+                                   capture_output=True, env={})
+                self.assertEqual((p.returncode, p.stderr), (3, b""))
+
     def test_cli_rejects_unbounded_samples(self):
         for args in (["--blocks", "0"], ["--blocks", "65"], ["--to", "-1"], ["--to", str(2**63)],
                      ["--index", "land", "--blocks", "7201"], ["--index", "nft"],
@@ -431,9 +464,15 @@ class LocalReconcile(unittest.TestCase):
         report = invoke(0)
         self.assertEqual((report["indexed_events"], report["indexed_through"], report["to_block"]), (9, 200, 10))
         self.assertEqual(invoke(3, "--to", "11")["reason"], "outside_history")
+        # The walk has committed blocks its next publication will cover.
+        psql("UPDATE land_authz.index_cursor SET folded_block = 10;")
+        self.assertEqual(invoke(0)["to_block"], 10)
         for change, code, reason in [
-            ("folded_block = 199", 3, "unpublished_history"),
-            ("folded_block = 200, history_timestamps_ready = false", 3, "unpublished_history"),
+            ("folded_block = NULL", 3, "unpublished_history"),
+            ("folded_block = 9", 3, "unpublished_history"),
+            ("folded_block = 10, folded_at = timezone('UTC', now()) - interval '31 min'", 3, "unpublished_history"),
+            ("folded_block = 200, folded_at = timezone('UTC', now()), history_timestamps_ready = false", 3,
+             "unpublished_history"),
             ("history_timestamps_ready = true, checkpoint_block = NULL, checkpoint_hash = NULL", 3, "unpublished_history"),
             (f"estate_registry = '{SENDER}'", 4, "database_chain"),
         ]:
