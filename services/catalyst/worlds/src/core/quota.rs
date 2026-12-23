@@ -569,18 +569,18 @@ impl CoreState {
             for owner in worlds.iter().filter_map(|(_, owner)| owner.clone()) {
                 owners.entry(owner).or_insert(false);
             }
-            let mut unresolved = super::owners::Unresolved::default();
+            let mut unresolved = super::owners::Unresolved::of("quota");
             // Include live holders even before reconciliation commits a transfer.
-            for (world, holder) in super::owners::resolve(self, &worlds).await {
-                match holder {
-                    Ok(Some(holder)) => {
+            let mut holders = super::owners::resolve(self, &worlds).await;
+            for (world, _) in &worlds {
+                match holders.remove(world.key()) {
+                    Some(Ok(Some(holder))) => {
                         owners.entry(holder).or_insert(false);
                     }
-                    Ok(None) => {}
-                    Err(error) => unresolved.add(&world, error),
+                    Some(Err(error)) => unresolved.add(world, error),
+                    Some(Ok(None)) | None => {}
                 }
             }
-            unresolved.warn("quota");
         }
         let mut restore = Vec::new();
         let checked = owners.len();

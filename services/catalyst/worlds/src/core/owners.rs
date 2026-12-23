@@ -67,23 +67,46 @@ impl Drop for Batch<'_> {
 
 pub(super) type Candidate = (WorldName, Option<Address>);
 
-/// The names of a page whose holder could not be read, for one log line: an authority that
-/// is down fails every one.
-#[derive(Default)]
+/// The names of a page whose holder could not be read, for one log line per authority: one that
+/// is down fails every name. Logged when dropped, so a pass that stops early logs them too.
 pub(super) struct Unresolved {
+    pass: &'static str,
+    ens: Failures,
+    dcl: Failures,
+}
+
+#[derive(Default)]
+struct Failures {
     names: usize,
     first: Option<(String, String)>,
 }
 
 impl Unresolved {
-    pub(super) fn add(&mut self, world: &str, error: String) {
-        self.names += 1;
-        self.first.get_or_insert_with(|| (world.to_owned(), error));
+    pub(super) fn of(pass: &'static str) -> Self {
+        Self {
+            pass,
+            ens: Failures::default(),
+            dcl: Failures::default(),
+        }
     }
 
-    pub(super) fn warn(self, pass: &'static str) {
-        if let Some((world, error)) = self.first {
-            tracing::warn!(pass, unresolved = self.names, %world, %error, "world owners unresolved; stored owners used");
+    pub(super) fn add(&mut self, world: &WorldName, error: String) {
+        let failures = if world.is_ens_world() {
+            &mut self.ens
+        } else {
+            &mut self.dcl
+        };
+        failures.names += 1;
+        (failures.first).get_or_insert_with(|| (world.key().to_owned(), error));
+    }
+}
+
+impl Drop for Unresolved {
+    fn drop(&mut self) {
+        for (authority, failures) in [("ens", &self.ens), ("dcl", &self.dcl)] {
+            if let Some((world, error)) = &failures.first {
+                tracing::warn!(pass = self.pass, authority, unresolved = failures.names, %world, %error, "world owners unresolved; stored owners used");
+            }
         }
     }
 }
@@ -208,7 +231,7 @@ async fn reconcile_page(
     report: &mut ReconcileReport,
 ) -> Result<(), sqlx::Error> {
     let mut holders = resolve(state, &worlds).await;
-    let mut unresolved = Unresolved::default();
+    let mut unresolved = Unresolved::of("owner reconcile");
     for (world, stored) in worlds {
         let Some(holder) = holders.remove(world.key()) else {
             continue;
@@ -223,7 +246,7 @@ async fn reconcile_page(
             Ok(Some(holder)) => holder,
             Ok(None) => continue,
             Err(error) => {
-                unresolved.add(world.key(), error);
+                unresolved.add(&world, error);
                 names.unresolved += 1;
                 continue;
             }
@@ -257,6 +280,78 @@ async fn reconcile_page(
             state.revoke_unless_admitted(&world, &previous).await;
         }
     }
-    unresolved.warn("owner reconcile");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fmt::Write as _;
+    use std::sync::{Arc, Mutex};
+    use tracing::span;
+
+    /// The fields of each event, as one line.
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for Lines {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut line = String::new();
+            event.record(
+                &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    write!(line, "{field}={value:?} ").unwrap();
+                },
+            );
+            self.0.lock().unwrap().push(line);
+        }
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+    }
+
+    /// One authority's error does not hide the other's, and a pass that stops early logs both.
+    #[test]
+    fn each_failing_authority_is_logged_also_when_the_pass_stops() {
+        let world = |name: &str| WorldName::parse(name).unwrap();
+        let lines = Lines::default();
+        tracing::subscriber::with_default(lines.clone(), || {
+            let stopped: Result<(), &str> = (|| {
+                let mut unresolved = Unresolved::of("quota");
+                unresolved.add(&world("one.eth"), "ens is down".into());
+                unresolved.add(&world("two.eth"), "ens is still down".into());
+                unresolved.add(&world("three.dcl.eth"), "the index is behind".into());
+                Err("the database went away")?;
+                Ok(())
+            })();
+            assert!(stopped.is_err());
+            drop(Unresolved::of("nothing failed"));
+        });
+        let lines = lines.0.lock().unwrap();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for (line, fields) in lines.iter().zip([
+            [
+                "authority=\"ens\"",
+                "unresolved=2",
+                "world=one.eth",
+                "error=ens is down",
+            ],
+            [
+                "authority=\"dcl\"",
+                "unresolved=1",
+                "world=three.dcl.eth",
+                "error=the index is behind",
+            ],
+        ]) {
+            for field in fields {
+                assert!(line.contains(field), "{field} in {line}");
+            }
+        }
+    }
 }
