@@ -172,6 +172,7 @@ class Membership:
         answers = samples.collect(lookups, resolve, INTERVAL, keep_late=True)
         addresses = self.addresses
         fresh = False
+        listed = True
         for lookup in lookups:
             name = lookup[0]
             answer = answers.get(lookup, ResolutionError.TEMPORARY)
@@ -179,8 +180,10 @@ class Membership:
                 age = time.monotonic() - self.pods_seen
                 if name != self.headless or age < POD_DNS_GRACE:
                     continue
+                listed = False
                 # Another program can get a stopped pod's address. The pod stops
-                # serving first, and only a DNS answer brings its address back.
+                # serving first, and from here on only a DNS answer brings its
+                # address back. One that qualified again before now stays.
                 serving = tuple(peer for peer in addresses[name] if peer in self.serving)
                 if serving and age < POD_DNS_LIMIT:
                     addresses[name] = serving
@@ -212,7 +215,7 @@ class Membership:
         if not fresh and self.primary_expires is not None and time.monotonic() >= self.primary_expires:
             self.primary_expires = None
             print("gateway withdrawing Cast primary: DNS answer expired", file=sys.stderr, flush=True)
-        return self.select(addresses, results, primary_fresh=self.primary_expires is not None)
+        return self.select(addresses, results, primary_fresh=self.primary_expires is not None, listed=listed)
 
     def confirm_handoff(self, samples, connectors, results, deadline):
         # A slow successor may always exceed the short confirmation budget.
@@ -245,14 +248,18 @@ class Membership:
             if results[key] is not True:
                 self.failed_confirmations.add(key)
 
-    def select(self, addresses, results, *, primary_fresh=True):
+    def select(self, addresses, results, *, primary_fresh=True, listed=True):
         admitted = set()
         # Preserve the two-sample admission rule when a full peer loses
         # storage. A timeout, transport error or drain is never a pass here.
         independent = []
+        # Without storage too, one timeout doesn't end an address's service.
+        answering = set()
         for peer in peers(self.apis, addresses):
             key = (peer, READY)
             now, before = results.get(key), self.previous.get(key)
+            if peer in self.serving and now is not False and (now, before) != (None, None):
+                answering.add(peer)
             if ((now is CORE_ONLY and (before in (True, CORE_ONLY) or key in self.admitted))
                     or (now is True and before is CORE_ONLY)):
                 independent.append(peer)
@@ -282,7 +289,7 @@ class Membership:
         if connectors:
             self.had_connector = True
         self.admitted = admitted
-        self.serving = {peer for peer, _ in admitted}.union(independent)
+        self.serving = {peer for peer, _ in admitted}.union(independent, answering)
         self.degraded.intersection_update(apis + primary)
         for peer in set(apis + primary):
             key = (peer, REPORT)
@@ -297,11 +304,12 @@ class Membership:
         if self.headless:
             # A single successful /content/status request can hit the first new
             # pod while another is still on the previous release. Require two
-            # consecutive matching reports from the full, steady-sized pool.
+            # consecutive matching reports from the full, steady-sized pool. Without
+            # DNS a pod can be missing from it while it still runs.
             pods = peers(self.apis, addresses)
             reports = {sample.get((pod, REPORT)) for sample in (self.previous, results) for pod in pods}
             agreed = next(iter(reports)) if len(reports) == 1 else None
-            complete = (pods and pods == apis and len(connectors) == 1
+            complete = (listed and pods and pods == apis and len(connectors) == 1
                         and isinstance(agreed, Deployment) and agreed.replicas == len(pods))
             members["rollout"] = [agreed.revision] if complete else []
         self.previous = results

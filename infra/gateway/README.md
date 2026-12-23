@@ -263,9 +263,12 @@ During a temporary resolver failure the gateway probes every previous
 address for ten seconds. For up to a minute in all, it then keeps only the
 addresses that still serve: in the API pool, as the connector, or for the
 requests that need no storage. One that stops serving is dropped until DNS
-answers, because another program can get a stopped pod's address. Pods that
-start meanwhile are not found. After a minute without an answer every
-address is withdrawn.
+answers, because another program can get a stopped pod's address. An address
+that failed and passed two samples again within the first ten seconds stays,
+so whatever answers there can be served for up to a minute. Pods that start
+meanwhile are not found, and `/_gateway/rollout` reports no release complete
+after the ten seconds. After a minute without an answer every address is
+withdrawn.
 
 If the full API pool is empty, a 503 from `/health/ready` with
 `X-Catalyst-Core-Ready: 1` can keep selected requests on previously ready
