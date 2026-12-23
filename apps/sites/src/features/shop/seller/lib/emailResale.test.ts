@@ -1,15 +1,15 @@
 // Which chains and fingerprints a listing to take down may have (`matchListing`). The rest of the match is tested through the
 // dialogs (routes/shop/seller-email-trading.test.tsx, seller-ethereum-removal.test.tsx).
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
-import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { latestOffChainMarketplace, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { CHAIN, type ChainId } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 
 import { createManaListing } from "../../market/lib/trades";
 import type { SellerOrder } from "../../market/purchase/ownListing";
-import { fakeWallet } from "../../market/testing";
+import { fakeChain, fakeWallet } from "../../market/testing";
 import { matchListing } from "./emailResale";
 
 vi.mock("@/data/lib/shop/land-chain", () => ({ landChainId: () => 1 }));
@@ -29,6 +29,14 @@ async function listing(chainId: ChainId, contractAddress: string, fingerprint?: 
 }
 
 describe("when matching a listing an email account signed", () => {
+  let restoreChain: () => void;
+  beforeEach(() => {
+    // The indexes a listing is signed with.
+    const markets = [CHAIN.ETHEREUM, CHAIN.SEPOLIA, CHAIN.POLYGON].map((id) => [latestOffChainMarketplace(id).address, { abi: MARKETPLACE_ABI, answer: () => 0n }] as const);
+    restoreChain = fakeChain({ contracts: Object.fromEntries(markets) });
+  });
+  afterEach(() => restoreChain());
+
   it.each([
     ["on this build's Ethereum", CHAIN.ETHEREUM, landNetwork(1).land, undefined, true],
     ["on this build's Ethereum, an Estate with its fingerprint", CHAIN.ETHEREUM, landNetwork(1).estate, FINGERPRINT, true],

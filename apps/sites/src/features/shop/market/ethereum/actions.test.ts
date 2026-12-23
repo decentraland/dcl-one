@@ -520,10 +520,38 @@ describe("an account's token sold to an offer on Ethereum", () => {
       expect(s.snapshot().review).not.toHaveProperty("replaces");
       lost(other(), 2n * GWEI);
       expect(await s.confirm()).toBe(false);
-      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      const moved = s.snapshot().send as { kind: string; replaces?: true; fee: { max: bigint } };
+      expect(moved).toMatchObject({ kind: "fee-moved", replaces: true });
       expect(signer.signed).toEqual([]);
       expect(await s.confirmFee()).toBe(true);
-      expect(signer.signed.at(-1)).toMatchObject({ nonce: 4, maxPriorityFeePerGas: 2_250_000_000n });
+      const sent = signer.signed.at(-1)!;
+      expect(sent).toMatchObject({ nonce: 4, maxPriorityFeePerGas: 2_250_000_000n });
+      // What was confirmed there is the fee that replaces the other: nothing more was asked for.
+      expect(sent.gas * sent.maxFeePerGas).toBe(moved.fee.max);
+      expect(sent.maxFeePerGas).toBeGreaterThanOrEqual(23_625_000_000n);
+    });
+
+    it("should not say that a moved fee replaces another it isn't enough for: it asks for a new one", async () => {
+      const s = store(acceptance());
+      await s.refresh();
+      chain.baseFee *= 3n;
+      // Lost once the new fee was read, as what is left to pay it with is.
+      chain.ethBalanceAt = () => (lost(other(), 5n * GWEI, 500n * GWEI), chain.ethBalance);
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      expect(s.snapshot().send).not.toHaveProperty("replaces");
+      expect(await s.confirmFee()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", replaces: true });
+      expect(signer.signed).toEqual([]);
+    });
+
+    it("should not say that a moved fee replaces another when it only follows the network", async () => {
+      const s = store(acceptance());
+      await s.refresh();
+      chain.baseFee *= 3n;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      expect(s.snapshot().send).not.toHaveProperty("replaces");
     });
 
     it("should offer up to what a transfer may, and stop past it", async () => {
@@ -553,6 +581,38 @@ describe("an account's token sold to an offer on Ethereum", () => {
       chain.minedNonce = 5n;
       await s.refresh();
       expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: { steps: ["accept"] } });
+    });
+
+    it("should neither outbid nor mention a send that ended while its page was closed", async () => {
+      lost(other(), 5_500_000_000n);
+      chain.receipts.set(`0x${"ab".repeat(32)}`, { status: 0, gasUsed: 1n, price: 1n, block: chain.block });
+      chain.minedNonce = 5n;
+      chain.pendingNonce = 5;
+      const s = store(acceptance());
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: null, review: { steps: ["accept"] } });
+      expect(s.snapshot().review).not.toHaveProperty("replaces");
+    });
+
+    it("should neither outbid nor mention one whose end is only seen once its failed read is made again", async () => {
+      // Outbid, it would take more than an acceptance may offer.
+      lost(other(), 5_500_000_000n);
+      const hash = `0x${"ab".repeat(32)}` as Hex;
+      chain.receipts.set(hash, { status: 0, gasUsed: 1n, price: 1n, block: chain.block });
+      chain.minedNonce = 5n;
+      chain.pendingNonce = 5;
+      const get = chain.receipts.get.bind(chain.receipts);
+      let asked = 0;
+      chain.receipts.get = (of) => {
+        if (of === hash && asked++ === 0) throw new Error("no answer");
+        return get(of);
+      };
+      const s = store(acceptance());
+      await s.refresh();
+      expect(asked).toBeGreaterThan(1);
+      expect(s.snapshot()).toMatchObject({ send: null, review: { steps: ["accept"] } });
+      expect(s.snapshot().review).not.toHaveProperty("replaces");
+      expect(records.read(account)[0]).toMatchObject({ outcome: "reverted" });
     });
   });
 

@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { SalesPermission } from "@shop/market/lib/ethereumActions";
 import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
 import { OLDER_LISTINGS_TEXT } from "../emailTrading";
+import { ethereumWalletNow } from "../ethereum/capability";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { DialogHint, TokenAsset, tokenName } from "./tokenDialog";
 import type { TokenRecord } from "./TokenAction";
@@ -29,20 +30,24 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
   title: string;
   /** What takes its place while it can't be asked for; never one already on its way. */
   blocked?: ReactNode;
-  /** Read as it is pressed: whether it is still needed. Nothing is sent otherwise. */
+  /** Read as it is pressed, and as a moved fee is confirmed: whether it is still needed. Nothing is sent otherwise. */
   beforeAllow?: () => Promise<boolean>;
   onAllowed: () => void;
   onClose: () => void;
   env?: EthereumPurchaseEnv;
 }): ReactNode {
   const { account } = useShopWallet();
-  const { view, done, close, screen, fee, ready } = useEthereumAction({ reviewed, account, purpose: "allow", done: "allowed", feeTestId: "shop-allow-fee", onClose, env });
+  const [checking, setChecking] = useState(false);
+  const { view, done, close, screen, buying, fee, ready } = useEthereumAction({ reviewed, account, purpose: "allow", done: "allowed", feeTestId: "shop-allow-fee", onClose, env, onConfirmFee: () => void allow("confirmFeeWith"), checking });
+  // Given on an earlier opening, it may have been taken back since: it is read again, and only what that finds counts.
+  const earlier = useRef(done);
   useEffect(() => {
-    if (done) onAllowed();
+    if (!done) earlier.current = false;
+    else if (earlier.current) void view.refresh();
+    else onAllowed();
     // Once, as it ends.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [done]);
-  const [checking, setChecking] = useState(false);
   const here = useRef(true);
   useEffect(() => {
     here.current = true;
@@ -50,14 +55,17 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
   }, []);
   const stopped = useRef(false);
   stopped.current = blocked !== null;
-  const allow = async () => {
+  async function allow(send: "confirmWith" | "confirmFeeWith") {
+    // The wallet of the press, not of when the reading ends.
+    const wallet = account ? ethereumWalletNow(account) : null;
     setChecking(true);
     const needed = beforeAllow ? await beforeAllow() : true;
     if (!here.current) return;
     setChecking(false);
-    if (needed && !stopped.current) void view.confirm();
-  };
-  if (screen) return screen;
+    if (needed && !stopped.current) void view[send](wallet);
+  }
+  // Waiting for its new fee it sent nothing, so what stops it takes its place there too; not of ETH being bought.
+  if (screen && !(blocked && !buying && view.send?.kind === "fee-moved")) return screen;
   const shell = { title, subject: tokenName(token), testId: "shop-allow", onClose: close, phase: "review", status: "" };
   if (done)
     return (
@@ -80,7 +88,7 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
           <DialogButton variant="secondary" onClick={close} disabled={view.busy}>
             Cancel
           </DialogButton>
-          <DialogButton variant="primary" onClick={() => void allow()} disabled={!ready || checking}>
+          <DialogButton variant="primary" onClick={() => void allow("confirmWith")} disabled={!ready || checking}>
             Allow
           </DialogButton>
         </DialogCtas>
