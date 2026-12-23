@@ -40,10 +40,7 @@ use bevy::math::Vec3;
 use comms::link_sim::Net;
 
 use super::source::{Held, Key, Moved, Scenario, Track};
-use crate::{
-    link_cases::{self, Case, Reference, Step, Tier as CaseTier, SCENARIOS},
-    self_replica::server::Tier,
-};
+use crate::link_cases::{self, Case, Reference, Step, SCENARIOS};
 
 /// The key that toggles the walk, as the live drivers tap it.
 const WALK_TOGGLE: &str = "ControlLeft";
@@ -250,16 +247,11 @@ pub(super) fn scenario(
     if case.hold.is_some() {
         timeline.stand(link_cases::spec()._after_hold_ms);
     }
-    let tier = match case._tier {
-        CaseTier::Near => Tier::Near,
-        CaseTier::Mid => Tier::Mid,
-        CaseTier::Far => Tier::Far,
-    };
     let scenario = match track {
         Some(track) => Scenario::keys(GENESIS, timeline.held).on_track(track),
         None => Scenario::timed(script, timeline.held, timeline.jumps, timeline.moves),
     };
-    Ok((scenario.at_tier(tier), net))
+    Ok((scenario.at_tier(case._tier), net))
 }
 
 #[cfg(test)]
@@ -275,6 +267,7 @@ mod tests {
         rig::{run, Frames, Recording, Sample, SOURCE_WALLET},
         source::SOURCE_FRAME,
     };
+    use crate::self_replica::server::Tier;
 
     fn local() -> &'static Reference {
         link_cases::reference("local").unwrap()

@@ -115,7 +115,10 @@ const INPUT_SUSTAINED_OVERFLOW_MS: u32 = 5_000;
 /// replica serves at the tier `/self_replica start --tier` names, the near one by default, or at
 /// the one its observer's distance picks (`--observer-east`), and the replication rig's cells at
 /// their scenario's. A nearer tier orders first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, clap::ValueEnum)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, clap::ValueEnum, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Tier {
     /// Every tick, with every field.
     #[default]
