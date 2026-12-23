@@ -1489,6 +1489,19 @@ fn unified_trades_live_kind_sql(
     let (eth, matic) = served_chains();
     let token_num = uint_or_null("sent_erc721.token_id");
     let item_num = uint_or_null("sent_item.item_id");
+    let ranked_items =
+        sells.ranked_page && matches!(listing_type, Some(super::shop::ShopListingType::Primary));
+    // The ranked primary arm can visit every mint. OFFSET 0 keeps PostgreSQL
+    // from inlining the same regex and cast into the validity check, creator
+    // lookup and projected item key. A missing or invalid ID still yields NULL.
+    let (parse_item, item_num) = if ranked_items {
+        (
+            format!("CROSS JOIN LATERAL (SELECT {item_num} AS item_num OFFSET 0) parsed "),
+            "parsed.item_num",
+        )
+    } else {
+        (String::new(), item_num.as_str())
+    };
     // The item offers' decision carries the token's `shop.nft` facts, as
     // the listing legs copy them (`listing_legs_select_sql`), and keeps only
     // the NFT arm's static clauses: the reader verifies the rest.
@@ -1526,7 +1539,7 @@ fn unified_trades_live_kind_sql(
            LEFT JOIN shop.trade_assets_erc721 sent_erc721 ON sent_erc721.asset_id = sent.id \
            {nft_join}JOIN shop.trade_assets recv ON recv.trade_id = t.id AND recv.direction = 'received' AND recv.asset_type IN (1, 2) \
            JOIN shop.trade_assets_erc20 recv_erc20 ON recv_erc20.asset_id = recv.id \
-           WHERE {trade_kind} AND ({scope}) \
+           {parse_item}WHERE {trade_kind} AND ({scope}) \
              AND {open}{reads} \
              AND NOT EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) \
              AND {listable} \
@@ -1537,17 +1550,12 @@ fn unified_trades_live_kind_sql(
              AND (t.type <> 'public_nft_order' OR {backed}) \
              AND {item_checks}",
         served = served_chain_sql("t"),
-        item_key = sent_item_key_sql(&item_num, &token_num),
+        item_key = sent_item_key_sql(item_num, &token_num),
         listable = super::trade_events::listable_on_cursors_sql("t", TRADE_CURSORS),
         counted = time.counted_sql(),
         open = time.open_sql(),
         decision = time.decision_columns("sent.id", "recv.id", &nft_columns),
-        item_checks = item_order_checks_sql(
-            "sent.contract_address",
-            &item_num,
-            sells.ranked_page
-                && matches!(listing_type, Some(super::shop::ShopListingType::Primary)),
-        ),
+        item_checks = item_order_checks_sql("sent.contract_address", item_num, ranked_items),
         reads = reads.map(|p| format!(" AND {p}")).unwrap_or_default(),
     )
 }
@@ -5205,13 +5213,16 @@ mod tests {
     }
 
     #[test]
-    fn only_ranked_sale_pages_drop_the_item_order_guards() {
+    fn ranked_sale_pages_check_primary_item_ids_once() {
         let _live = super::super::trade_listing::test_support::reads_on(false);
         let sql = ranked_sale_trades(&mut Builder::new(), &CatalogFilters::default(), "$1", "$2");
         let (items, nfts) = sql.rsplit_once(" UNION ALL ").unwrap();
         assert!(items.contains("t.type = 'public_item_order'"));
         assert!(items.contains("lower(ci.creator) = lower(t.signer)"));
         assert!(items.contains("lower(t.contract) = ANY(mc.minters)"));
+        let parse = uint_or_null("sent_item.item_id");
+        assert_eq!(items.matches(&parse).count(), 1);
+        assert!(nfts.contains(&parse));
         let guard = "t.type <> 'public_item_order' OR EXISTS";
         assert!(!items.contains(guard));
         assert!(nfts.contains("t.type = 'public_nft_order'"));
