@@ -892,7 +892,11 @@ The HUD and input:
   phase and the last refusal or interruption); the reply does not say whether the camera turned.
   On the web the pan lasts only while the browser grants the pointer lock it asks for: once the
   browser refuses or drops the lock the pan ends, a few frames in, and `/left_drag_state` gives
-  `browser lock dropped, or refused for a mouse or key press`.
+  `browser lock dropped, or refused for a mouse or key press`. A right-button drag over the world
+  turns the camera while the button is down. One whose release comes within 0.25 s of its press
+  is also a tap of the camera lock, which toggles it: the camera then follows the mouse with no
+  button down, until the next tap. The default 20 frames take 0.17 s where the page draws 120
+  frames a second, so give a right-button drag more `--frames` than that.
 - `/hover_entity <entity> [--bounds] [--frames N] [--timeout-frames N]`, `/hover_entity --clear`
   and `/click_entity <entity> [--bounds] [--button <action>] [--event click|down|up]
   [--timeout-frames N]`: hover or click a scene entity of the active scene by id through the
