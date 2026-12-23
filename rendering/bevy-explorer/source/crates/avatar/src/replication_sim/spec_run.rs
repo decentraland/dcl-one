@@ -7,13 +7,13 @@
 //! start, applies the case's hold, taps a key, presses its keys, plays its `during` steps with
 //! those keys held, waits its `ms` and releases them. The direction keys move the source at the
 //! movement scene's speeds, with the camera facing north, and it stops in the frame they are
-//! released, under the movement scene's clips on Pulse ([`Scenario::keys`]); `ControlLeft` toggles
-//! the walk, and `Space` jumps, jumps again in the air and, held after that, opens the glider. A
-//! `move_to` over some time moves the source at one velocity; the rig sends no teleport, so one at
-//! once does not expand. A case that holds a hop plays on past its script, the source standing, for
-//! the file's `after_hold_ms`, as the live runner records it. The rig places no observer, so a step
-//! that lasts until the observer is at a distance (`aoi-exit`) does not expand, and the observer's
-//! tier is the case's for the whole run.
+//! released, under the movement scene's clips and step sounds on Pulse ([`Scenario::keys`]);
+//! `ControlLeft` toggles the walk, and `Space` jumps, jumps again in the air and, held after that,
+//! opens the glider. A `move_to` over some time moves the source at one velocity; the rig sends no
+//! teleport, so one at once does not expand. A case that holds a hop plays on past its script, the
+//! source standing, for the file's `after_hold_ms`, as the live runner records it. The rig places
+//! no observer, so a step that lasts until the observer is at a distance (`aoi-exit`) does not
+//! expand, and the observer's tier is the case's for the whole run.
 //!
 //! The run is opt-in: the ignored test [`tests::spec_run`], with `REPLICATION_SIM_DUMP` set, plays
 //! every case that maps to the rig (`REPLICATION_SIM_CASES`, comma separated, for some of them)
@@ -958,6 +958,38 @@ mod tests {
             (rate - live).abs() <= (0.2 * live).max(8.0),
             "{rate:.1} jumps a minute, the local sessions {live}"
         );
+    }
+
+    /// A sender's connection is new at the start of a run, so each file its scene first plays goes
+    /// to the server then, and one that arrives after the input that names it makes the server
+    /// publish the old state again: the drawn player stops and dashes. Over the first 25 s the
+    /// observer jumps on steady motion as often as those of the headed sessions whose sender had
+    /// just connected, within the 55 % that the start's agreement allows: 62.5 a minute with a
+    /// jitter of 30 ms on both hops and 52.1 with the sender's uplink impaired. A sender without
+    /// step sounds, which registered the locomotion clips alone, gave 19.
+    #[test]
+    fn the_rig_starts_as_the_sessions_of_a_new_connection_do() {
+        for (name, live) in [("j30-both", 62.5), ("u150-up", 52.1)] {
+            let case = link_cases::find(name).unwrap();
+            let (scenario, net) = scenario(case, Some("s62"), local()).unwrap();
+            let (mut jumps, mut secs) = (0, 0.0);
+            for seed in 1..=seeds(name) {
+                let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
+                let mut recording = run(&scenario, &net, Frames::at(60.0), seed, &mut receiver);
+                // the window's 25 s and the second it cuts at each end
+                let end = recording.source[0].t.max(recording.observer[0].t) + 27.0;
+                recording.source.retain(|s| s.t <= end);
+                recording.observer.retain(|s| s.t <= end);
+                let (n, s) = analyzer_jumps(&recording);
+                jumps += n;
+                secs += s;
+            }
+            let rate = jumps as f64 / (secs / 60.0);
+            assert!(
+                (rate - live).abs() <= 0.55 * live,
+                "{name}: {rate:.1} jumps a minute at the start, the live sessions {live}"
+            );
+        }
     }
 
     /// Without impairment the rig's observer draws the player as far off its path as the headed

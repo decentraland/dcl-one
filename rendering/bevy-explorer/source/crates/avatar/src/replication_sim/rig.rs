@@ -160,7 +160,8 @@ fn play(
         SOURCE_WALLET,
         PulseParcelGrid::default(),
         scenario.clips_over_pulse,
-    );
+    )
+    .stepping(seed);
     // a weak sender's client runs its sender only on the frames it renders
     let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
     // on a live client's frame clock the source's frames stray around the display's refresh. The
@@ -173,6 +174,8 @@ fn play(
         0.0
     };
     let mut sender_clock = SeededDraws::mixed(seed, SENDER_CLOCK_STREAM);
+    // a step on a frame the weak sender does not render sounds on the next one it does
+    let mut step = None;
     let mut loopback = Loopback::new(net, scenario.tier, seed, SOURCE_WALLET, Instant::now());
     if !sample_times {
         loopback = loopback.without_sample_times();
@@ -196,8 +199,11 @@ fn play(
         }
         let now_ms = now * 1000.0;
         if now == source_t {
+            let mut rendered = scenario.rendered(source_i, source_t);
+            step = rendered.step.or(step);
             if sender_frames.frame(now_ms) {
-                if let Some(sent) = sender.frame(&scenario.rendered(source_i, source_t)) {
+                rendered.step = step.take();
+                if let Some(sent) = sender.frame(&rendered) {
                     for registration in sent.registrations {
                         loopback.register(now_ms, registration);
                     }

@@ -254,6 +254,12 @@ keep turning and slowing at 20 m/s². The source plays under the movement scene,
 Pulse as the live clients send them: the scene's locomotion clip and its speed follow the scene's
 movement blend, which falls for a third of a second and more after a stop, so a stop lost on the
 way to the observer shows at the next delta, as on the live rig, not after a second of silence.
+The scene also sounds the player's steps, each one of the gait's files drawn by the run's seed. The
+sender's connection is new at the start of a run, as after a reconnect, so it registers each clip
+and each step file with the server as the scene first plays it, most of them in the first 25 s. A
+registration that arrives after the input naming it makes the server publish that player's last
+state again, and the drawn player stops and dashes; so jitter or loss on the sender's uplink
+gives a run's start more velocity jumps than the rest of it, as in the live sessions.
 A case the rig cannot play is printed with the reason
 (`spec <case> | left out: …`): a case of the rig's own scenarios, a deployed realm, a stall the link
 model cannot place, a script step that waits for the observer at a distance (`aoi-exit`), a teleport

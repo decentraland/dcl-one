@@ -7,6 +7,7 @@ use alloy_core::primitives::Address;
 use bevy::prelude::*;
 use common::{
     movement_clip::ClipMotion,
+    seeded_draws::SeededDraws,
     structs::{
         AvatarDynamicState, HeadSync, LocomotionSpeeds, PointAtSync, SceneDrivenAnimationRequest,
     },
@@ -48,7 +49,12 @@ pub struct Sender {
     /// input built.
     scene_content: SceneContentIndices,
     last_state: Option<pulse::PlayerState>,
+    /// The draws that pick the file of each step the scene sounds.
+    steps: SeededDraws,
 }
+
+/// The mix of the steps' stream ([`SeededDraws::mixed`]).
+const STEPS_STREAM: u64 = 0xC2B2_AE3D_27D4_EB4F;
 
 /// The file of a movement scene clip that says `motion` of the avatar (`ClipMotion::of_clip`), or,
 /// for no motion, one named after `clip`.
@@ -75,6 +81,15 @@ impl Sender {
             over_pulse,
             scene_content: SceneContentIndices::default(),
             last_state: None,
+            steps: SeededDraws::mixed(0, STEPS_STREAM),
+        }
+    }
+
+    /// This sender, its scene picking the file of each step by the draws of `seed`.
+    pub fn stepping(self, seed: u64) -> Self {
+        Self {
+            steps: SeededDraws::mixed(seed, STEPS_STREAM),
+            ..self
         }
     }
 
@@ -88,6 +103,11 @@ impl Sender {
             move_kind: frame.move_kind,
             ..Default::default()
         };
+        let sounds: Vec<String> = frame
+            .step
+            .map(|step| step.file(self.steps.draw()))
+            .into_iter()
+            .collect();
         let scene_anim = frame
             .scene_clip
             .map(|(clip, idle)| SceneDrivenAnimationRequest {
@@ -99,6 +119,7 @@ impl Sender {
                 idle,
                 transition_seconds: frame.transition,
                 movement_scene: true,
+                sounds,
                 ..Default::default()
             });
         let player = PlayerFrame {
@@ -180,6 +201,85 @@ mod tests {
             for clip in Clip::ALL {
                 assert_eq!(ClipMotion::of_clip(&clip_file(motion, clip)), motion);
             }
+        }
+    }
+
+    /// A new connection registers each file its scene plays as it first plays it. Playing `s62`, a
+    /// live client's registered 22 to 25 with their retransmissions, two thirds of them in the
+    /// first 25 s and none after 37 s: the locomotion clips, and the step files of the jog, the
+    /// run and the walk, drawn at random.
+    #[test]
+    fn a_new_connection_registers_the_files_of_the_first_steps() {
+        let held = crate::replication_sim::spec_run::timeline("s62")
+            .unwrap()
+            .held;
+        let scenario = Scenario::keys("s62", held);
+        for seed in 1..=10 {
+            let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), true);
+            sender = sender.stepping(seed);
+            let mut registered = Vec::new();
+            for frame in &scenario.frames {
+                if let Some(sent) = sender.frame(frame) {
+                    registered.extend(sent.registrations.iter().map(|_| frame.t));
+                }
+            }
+            assert!(
+                (15..=23).contains(&registered.len()),
+                "seed {seed}: {registered:?}"
+            );
+            let early = registered.iter().filter(|t| **t < 25.0).count();
+            assert!(early >= 9, "seed {seed}: {registered:?}");
+            assert!(
+                registered.iter().all(|t| *t < 57.0),
+                "seed {seed}: {registered:?}"
+            );
+        }
+    }
+
+    /// The scene's steps under a key script's keys: a foot every third of a second of a jog, every
+    /// 0.27 s of a run and every half a second of a walk, as the live scene steps, and none while
+    /// the player stands.
+    #[test]
+    fn a_key_scripts_player_steps_at_its_gaits_pace() {
+        use crate::replication_sim::source::{Held, Key, Steps};
+        for (keys, walk, steps, every) in [
+            (vec![Key::Forward], false, Steps::Jog, 1.0 / 3.0),
+            (vec![Key::Run, Key::Forward], false, Steps::Run, 4.0 / 15.0),
+            (vec![Key::Forward], true, Steps::Walk, 0.5),
+        ] {
+            let held = |from, to, keys| Held {
+                from,
+                to,
+                keys,
+                walk,
+            };
+            let scenario = Scenario::keys(
+                "a move and a stand",
+                vec![
+                    held(0.0, 1.0, vec![]),
+                    held(1.0, 7.0, keys),
+                    held(7.0, 9.0, vec![]),
+                ],
+            );
+            let stepped: Vec<(f64, Steps)> = scenario
+                .frames
+                .iter()
+                .filter_map(|frame| Some((frame.t, frame.step?)))
+                .collect();
+            assert!(stepped.iter().all(|(t, _)| (1.0..7.5).contains(t)));
+            let paced: Vec<f64> = stepped
+                .iter()
+                .filter(|(t, _)| (2.0..7.0).contains(t))
+                .map(|(t, step)| {
+                    assert_eq!(*step, steps);
+                    *t
+                })
+                .collect();
+            for pair in paced.windows(2) {
+                let apart = pair[1] - pair[0];
+                assert!((apart - every).abs() < 0.02, "{steps:?}: {apart} s");
+            }
+            assert!(paced.len() as f64 > 4.5 / every, "{steps:?}: {paced:?}");
         }
     }
 }
