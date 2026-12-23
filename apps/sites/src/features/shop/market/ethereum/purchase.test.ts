@@ -224,6 +224,11 @@ describe("an email account's Ethereum purchase", () => {
       expect(refused.snapshot().send).toMatchObject({ kind: "failed" });
       // Pressed once more on the same review: it has been used.
       await refused.confirmWith(ethereumWalletNow(signer.address), seen, onUpdated);
+      // And while it is read again, how that try ended still on screen.
+      const again = refused.refresh();
+      expect(refused.snapshot().send).toMatchObject({ kind: "failed" });
+      await refused.confirmWith(ethereumWalletNow(signer.address), seen, onUpdated);
+      await again;
       const sent = store(NAME, undefined, walletHeld);
       await sent.refresh();
       const review = sent.snapshot().review;

@@ -66,6 +66,7 @@ describe("AllowMarketplace", () => {
       await pressedOnTheOldOne();
       const next = review(4n);
       rerender({ review: null, busy: true });
+      expect(screen.queryByText(LINE)).toBeNull();
       rerender({ review: next, busy: false, funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 20n, balance: 10n } } });
       expect(screen.queryByText(LINE)).toBeNull();
       rerender({ funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 4n, balance: 10n } } });
