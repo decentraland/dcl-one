@@ -43,6 +43,8 @@ export interface CameraBridge {
   focus(position: { x: number; y: number; z: number }): void;
   /** Reset the editor camera to a default framing of the given scene-local point. */
   reset(position: { x: number; y: number; z: number }): void;
+  /** Move the editor camera to a scene-local pose in that many seconds (0 = at once). */
+  fly(position: BusVec3, target: BusVec3, seconds: number): void;
   /** Dolly the editor fly-camera in/out (delta > 0 = in, < 0 = out; magnitude = steps). */
   zoom(delta: number): void;
   /**
@@ -86,6 +88,7 @@ export function createCameraBridge(options: CameraBridgeOptions = {}): CameraBri
     setMode: (mode: CameraMode) => post({ kind: 'set-camera', mode }),
     focus: position => post({ kind: 'focus-camera', position }),
     reset: position => post({ kind: 'reset-camera', position }),
+    fly: (position, target, seconds) => post({ kind: 'fly-camera', position, target, seconds }),
     zoom: (delta: number) => post({ kind: 'zoom-camera', delta }),
     setFlyInput: (input: FlyInput) => post({ kind: 'set-fly-input', ...input }),
     setAvatarVisible: (visible: boolean) => post({ kind: 'set-avatar-visible', visible }),

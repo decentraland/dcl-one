@@ -93,6 +93,7 @@ let tween: {
   fromPitch: number;
   toPitch: number;
   elapsed: number;
+  duration: number;
 } | null = null;
 
 function clampPitch(p: number): number {
@@ -114,7 +115,7 @@ function aimAlong(dir: Vector3): void {
 }
 
 /** Begin an eased move to `toPos` aiming along `lookDir`, from the current pose. */
-function startTween(toPos: Vector3, lookDir: Vector3): void {
+function startTween(toPos: Vector3, lookDir: Vector3, duration = TWEEN_DURATION): void {
   if (camEntity === null) return;
   const horiz = Math.sqrt(lookDir.x * lookDir.x + lookDir.z * lookDir.z);
   const rawYaw = Math.atan2(lookDir.x, lookDir.z);
@@ -128,6 +129,7 @@ function startTween(toPos: Vector3, lookDir: Vector3): void {
     fromPitch: pitch,
     toPitch: clampPitch(Math.atan2(-lookDir.y, horiz)),
     elapsed: 0,
+    duration,
   };
 }
 
@@ -169,6 +171,24 @@ export function resetCamera(sceneLocalCenter: { x: number; y: number; z: number 
   // A ¾ overhead view: back on +Z, up on +Y — the usual editor "home" angle.
   const from = Vector3.add(center, Vector3.create(0, 12, 18));
   startTween(from, Vector3.subtract(center, from));
+}
+
+/** Move the editor camera to a scene-local pose, in that many seconds (0 = at once). */
+export function flyTo(
+  position: { x: number; y: number; z: number },
+  target: { x: number; y: number; z: number },
+  seconds: number,
+): void {
+  if (camEntity === null) return;
+  if (mode !== 'free') setCameraMode('free');
+  const from = Vector3.create(position.x, position.y, position.z);
+  const at = Vector3.create(target.x, target.y, target.z);
+  // The next frame ends a tween that takes no time.
+  startTween(
+    Vector3.add(from, sceneOffset),
+    Vector3.subtract(at, from),
+    Math.max(seconds, Number.EPSILON),
+  );
 }
 
 /** Fixed dolly distance per zoom step (toolbar button / one scroll notch). */
@@ -305,7 +325,7 @@ function cameraSystemInner(dt: number): void {
       tween = null;
     } else {
       tween.elapsed += dt;
-      const u = Math.min(1, tween.elapsed / TWEEN_DURATION);
+      const u = Math.min(1, tween.elapsed / tween.duration);
       const e = u * u * (3 - 2 * u); // smoothstep
       yaw = tween.fromYaw + (tween.toYaw - tween.fromYaw) * e;
       pitch = tween.fromPitch + (tween.toPitch - tween.fromPitch) * e;

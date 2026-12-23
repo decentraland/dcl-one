@@ -12,6 +12,7 @@ import {
   resetEntityIdFloor,
   parseMaxLiveEntityId,
 } from '../../sdk/entity-id-floor';
+import { getSelectedCopy } from '../../sdk/blueprints';
 import { isStaged } from '../../sdk/stage';
 import { snapManager } from '../../babylon/decentraland/snap-manager';
 import { connectStagedReverseChannel } from '../reverse-channel';
@@ -36,7 +37,7 @@ import { createShiftSnapToggle } from './shift-snap-toggle';
 import { setEngineAudioMuted } from './engine-audio';
 import { createAreaSelectBridge } from './area-select-bridge';
 import type { AreaSelectBridge } from './area-select-bridge';
-import { createEntityHulls } from './entity-hulls';
+import { createEntityHulls, getBounds } from './entity-hulls';
 import { createPickBridge } from './pick-bridge';
 import type { HoverHint } from './hover-hint-bridge';
 import { createHoverHintBridge } from './hover-hint-bridge';
@@ -44,7 +45,7 @@ import { createPreviewBridge } from './preview-bridge';
 import { createSceneBaseBridge } from './scene-base-bridge';
 import { createSceneRunBridge } from './scene-run-bridge';
 import { createSceneRunPoster } from './scene-run-poster';
-import { createSelectionBridge } from './selection-bridge';
+import { createSelectionBridge, createSelectionHighlights } from './selection-bridge';
 import { createSpawnAreasBridge } from './spawn-areas-bridge';
 import { createSpawnGizmoBridge } from './spawn-gizmo-bridge';
 import { createBrokenAssetsBridge } from './broken-assets-bridge';
@@ -309,7 +310,7 @@ export function registerBevyRenderer(): void {
           hideCameraAttachments: isEditingWithFreeCamera,
           requestReload: reason => buildReload.requestReload(reason),
         });
-        forwardBridge.showStage(bevy.context.stage?.root ?? null);
+        void forwardBridge.showStage(bevy.context.stage?.root ?? null);
 
         // Live gizmo preview: a drag emits `previewTransforms` every frame (merged
         // by the reverse-channel, not written to the CRDT). Push each straight to
@@ -332,6 +333,10 @@ export function registerBevyRenderer(): void {
           // Axis letters and digits are ordinary scene input until numeric
           // transform entry is armed (#1087).
           isTransformInputArmed,
+          isEnterShortcut: () => getSelectedCopy(bevy.context.stage?.sdk ?? bevy.context) !== null,
+          onDoubleClick: () => {
+            if (bevy.interaction.isEditingEnabled()) bevy.events.emit('doubleClick', undefined);
+          },
         });
 
         // Fly-camera keys: while the free camera is active the host owns WASD /
@@ -379,6 +384,7 @@ export function registerBevyRenderer(): void {
       const disconnectPick = createPickBridge({
         events: bevy.events,
         isMultiSelect: () => modifiers.isMultiSelect(),
+        isAlt: () => modifiers.isAlt(),
         isDrag: () => areaSelect?.isDrag() ?? false,
         // Convert committed/previewed gizmo world positions into each entity's
         // local frame so nested children don't jump by their parent's offset.
@@ -436,8 +442,10 @@ export function registerBevyRenderer(): void {
         onShiftChange: cb => modifiers.onShiftChange(cb),
         snap: snapManager,
       });
+      const highlights = createSelectionHighlights();
       const disconnectSelection = createSelectionBridge({
         context: bevy.context,
+        highlights,
         gizmos: bevy.gizmos,
         snap: {
           getSnap: () =>
@@ -535,6 +543,7 @@ export function registerBevyRenderer(): void {
       bevy.setFocusPoster(position => cameraBridge.focus(position));
       bevy.setResetPoster(position => cameraBridge.reset(position));
       bevy.setZoomPoster(delta => cameraBridge.zoom(delta));
+      bevy.setFlyPoster((position, target, seconds) => cameraBridge.fly(position, target, seconds));
       // "Interact" toggle (#1458): forward editing-enabled to the agent so it stops
       // intercepting viewport clicks for pick/gizmo — clicks reach the running scene.
       bevy.setEditingEnabledPoster(enabled => cameraBridge.setEditingEnabled(enabled));
@@ -800,11 +809,22 @@ export function registerBevyRenderer(): void {
           spawnAreas.refresh();
           showSpawnGizmo();
         });
-      bevy.showStage = stage => {
+      bevy.setOutlined = highlights.setOutlined;
+      bevy.setSelectionVisible = highlights.setVisible;
+      bevy.getBounds = async top => {
+        const { engine, Transform } = bevy.context;
+        const isWithin = (entity: Entity | undefined): boolean =>
+          entity === top || (!!entity && isWithin(Transform.getOrNull(entity)?.parent));
+        const within = [...engine.getEntitiesWith(Transform)]
+          .map(([entity]) => entity)
+          .filter(isWithin);
+        return getBounds([...(await entityHulls.read(new Set(within))).values()].flat(2));
+      };
+      bevy.showStage = async stage => {
         reverseChannel.showStage(stage);
         bevy.context.stage = stage;
-        forwardBridge?.showStage(stage?.root ?? null);
         syncSpawnMarkers();
+        await forwardBridge?.showStage(stage?.root ?? null);
       };
       const offSpawnMarkersStopped = sceneRunBridge.onStoppedChange(syncSpawnMarkers);
       const offSpawnMarkersPendingRun = bevy.onPendingRunChange(syncSpawnMarkers);

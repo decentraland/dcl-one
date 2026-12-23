@@ -72,4 +72,6 @@ export function createStageContainer(onAdd: (entity: Entity) => void): IEntityCo
 const tops = new WeakMap<IEngine, Entity>();
 
 export const setTop = (engine: IEngine, top: Entity) => void tops.set(engine, top);
+/** The top of what the engine holds, or undefined for the scene. */
+export const getTop = (engine: IEngine) => tops.get(engine);
 export const isTop = (engine: IEngine, entity: Entity) => tops.get(engine) === entity;

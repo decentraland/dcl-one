@@ -5,12 +5,13 @@ import {
   ErrorType,
   error,
   getAssetCatalog,
-  getDataLayerInterface,
+  getActiveDataLayer,
   updateUndoRedoState,
   connected,
   undo,
   redo,
   refreshUndoRedoState,
+  isDocumentActive,
   selectCanRedo,
   selectCanUndo,
 } from '..';
@@ -27,12 +28,13 @@ const changesFiles = ({ type }: UndoRedoResponse) => type === 'file' || type ===
  * off (Babylon) no write follows.
  */
 function* notifyHistoryEdit(canApply: boolean): Generator<any, void, any> {
+  if (isDocumentActive()) return;
   const preferences = yield select(selectInspectorPreferences);
   if (canApply && preferences?.autosaveEnabled !== false) yield call(notifySceneEdited);
 }
 
 function* updateUndoRedoAvailability(): Generator<any, void, any> {
-  const dataLayer: IDataLayer = yield call(getDataLayerInterface);
+  const dataLayer: IDataLayer = yield call(getActiveDataLayer);
   if (!dataLayer) return;
 
   try {
@@ -51,7 +53,7 @@ function* updateUndoRedoAvailability(): Generator<any, void, any> {
 }
 
 export function* undoSaga(): Generator<any, void, any> {
-  const dataLayer: IDataLayer = yield call(getDataLayerInterface);
+  const dataLayer: IDataLayer = yield call(getActiveDataLayer);
   if (!dataLayer) return;
   try {
     yield call(settlePendingWork);
@@ -63,7 +65,7 @@ export function* undoSaga(): Generator<any, void, any> {
       yield put(getAssetCatalog());
     }
 
-    yield put(updateCanSave({ dirty: true }));
+    if (!isDocumentActive()) yield put(updateCanSave({ dirty: true }));
 
     yield call(updateUndoRedoAvailability);
   } catch (e) {
@@ -72,7 +74,7 @@ export function* undoSaga(): Generator<any, void, any> {
 }
 
 export function* redoSaga(): Generator<any, void, any> {
-  const dataLayer: IDataLayer = yield call(getDataLayerInterface);
+  const dataLayer: IDataLayer = yield call(getActiveDataLayer);
   if (!dataLayer) return;
   try {
     yield call(settlePendingWork);
@@ -84,7 +86,7 @@ export function* redoSaga(): Generator<any, void, any> {
       yield put(getAssetCatalog());
     }
 
-    yield put(updateCanSave({ dirty: true }));
+    if (!isDocumentActive()) yield put(updateCanSave({ dirty: true }));
 
     yield call(updateUndoRedoAvailability);
   } catch (e) {

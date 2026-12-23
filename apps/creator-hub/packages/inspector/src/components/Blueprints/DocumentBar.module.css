@@ -1,0 +1,41 @@
+.bar {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 8;
+  display: flex;
+  gap: var(--s-2);
+  animation: arrive 250ms ease-out;
+}
+
+/* The buttons stand over any scene, so nothing of it shows through them. */
+.bar button,
+.bar button:disabled {
+  background-color: var(--base-19);
+  opacity: 1;
+}
+
+.bar button:not(:disabled):last-child {
+  background-color: var(--primary-main);
+}
+
+.bar button:disabled {
+  color: var(--palette-neutral-gray4);
+}
+
+.bar svg {
+  flex: none;
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar {
+    animation: none;
+  }
+}

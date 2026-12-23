@@ -1,2 +1,2 @@
-import { SdkContext, SdkProvider } from './SdkProvider';
-export { SdkContext, SdkProvider };
+import { SdkContext, SdkProvider, SdkScope } from './SdkProvider';
+export { SdkContext, SdkProvider, SdkScope };

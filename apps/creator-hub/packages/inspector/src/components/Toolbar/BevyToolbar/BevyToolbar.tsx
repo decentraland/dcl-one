@@ -27,6 +27,7 @@ import {
 } from '../../../hooks/useHotkey';
 import type { EditorCameraMode } from '../../../lib/renderer/types';
 import { deactivateTool } from '../../../lib/tools/active';
+import { useBlueprintTabs } from '../../Blueprints/context';
 import { EditorToolButtons } from '../../EditorTools';
 import { BevyGizmos } from '../BevyGizmos';
 import { PreviewControls } from '../PreviewControls';
@@ -46,6 +47,9 @@ const BevyToolbar = withSdk(({ sdk }) => {
   const sceneInfoContent = useAppSelector(selectSceneInfo).content;
   const dispatch = useAppDispatch();
   const [uiState, updateUIState] = useInspectorUIState();
+  const blueprintTabs = useBlueprintTabs();
+  // An open blueprint has nothing of the scene's.
+  const isDocument = !!blueprintTabs?.document;
 
   const showSceneInfoButton = !!sceneInfoContent;
   const isSceneInfoPanelOpen = !!uiState?.sceneInfoPanelVisible;
@@ -84,9 +88,13 @@ const BevyToolbar = withSdk(({ sdk }) => {
   const previewState = useScenePreview();
   const handleRunScene = useCallback(() => {
     if (!sceneRun) return;
-    dispatch(setSceneRunIntent({ running: true }));
-    sceneRun.setRunning(true);
-  }, [dispatch, sceneRun]);
+    const play = () => {
+      dispatch(setSceneRunIntent({ running: true }));
+      sceneRun.setRunning(true);
+    };
+    if (blueprintTabs) blueprintTabs.leaveToPlay(play);
+    else play();
+  }, [dispatch, sceneRun, blueprintTabs]);
   const handlePauseScene = useCallback(() => {
     if (!sceneRun) return;
     dispatch(setSceneRunIntent({ running: false }));
@@ -147,7 +155,7 @@ const BevyToolbar = withSdk(({ sdk }) => {
 
   // The ⋮ menu holds the camera choice and what the Scene Info button did.
   const menuOptions: ViewportMenuOption[] = [];
-  if (showSceneInfoButton) {
+  if (showSceneInfoButton && !isDocument) {
     menuOptions.push({
       label: 'Scene info',
       checked: isSceneInfoPanelOpen,
@@ -179,7 +187,7 @@ const BevyToolbar = withSdk(({ sdk }) => {
           </ToolButton>
         </ToolGroup>
         <BevyGizmos />
-        <EditorToolButtons variant="bevy" />
+        {!isDocument && <EditorToolButtons variant="bevy" />}
         {audio && (
           <ToolFrame>
             <ToolButton
@@ -201,19 +209,23 @@ const BevyToolbar = withSdk(({ sdk }) => {
         />
       )}
       <div className={styles.right}>
-        <ToolGroup>
-          <ToolButton
-            label="Edit scene settings"
-            onClick={handleEditScene}
-          >
-            <EditorEdit size={24} />
-          </ToolButton>
-        </ToolGroup>
-        <div
-          className={styles.divider}
-          role="separator"
-          aria-orientation="vertical"
-        />
+        {!isDocument && (
+          <>
+            <ToolGroup>
+              <ToolButton
+                label="Edit scene settings"
+                onClick={handleEditScene}
+              >
+                <EditorEdit size={24} />
+              </ToolButton>
+            </ToolGroup>
+            <div
+              className={styles.divider}
+              role="separator"
+              aria-orientation="vertical"
+            />
+          </>
+        )}
         <ViewportMenu
           camera={editorCamera ? { mode: cameraMode, onSelect: handleSetCameraMode } : undefined}
           options={menuOptions}

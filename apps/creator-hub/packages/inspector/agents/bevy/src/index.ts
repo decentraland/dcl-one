@@ -13,6 +13,7 @@ import {
   setCameraSceneOffset,
   setFlyInput,
   setupCamera,
+  flyTo,
   zoomCamera,
 } from './camera';
 import {
@@ -149,6 +150,11 @@ export function main(): void {
     // Reset the editor camera to a default framing of the scene.
     if (msg.kind === 'reset-camera') {
       resetCamera(msg.position);
+      return;
+    }
+    // Move the editor camera to a pose, eased or at once.
+    if (msg.kind === 'fly-camera') {
+      flyTo(msg.position, msg.target, msg.seconds);
       return;
     }
     // Dolly the editor fly-camera in/out (toolbar zoom buttons + scroll).

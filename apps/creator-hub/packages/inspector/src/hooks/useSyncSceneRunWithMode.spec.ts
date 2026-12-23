@@ -17,8 +17,8 @@ vi.mock('../redux/hooks', () => ({
     selector({ ui: { hiddenPanels: mocks.hiddenPanels, sceneRunIntent: mocks.runIntent } }),
 }));
 
-vi.mock('./sdk/useSdk', () => ({
-  useSdk: () => ({ renderer: { sceneRun: mocks.sceneRun } }),
+vi.mock('./sdk/useSceneSdk', () => ({
+  useSceneSdk: () => ({ renderer: { sceneRun: mocks.sceneRun } }),
 }));
 
 beforeEach(() => {

@@ -12,7 +12,11 @@ import { withSdk } from '../../hoc/withSdk';
 import './Hierarchy.css';
 import { useAppSelector } from '../../redux/hooks';
 import { selectCustomAssets } from '../../redux/app';
-import { areBlueprintsEnabled } from '../../lib/sdk/blueprints';
+import { areBlueprintsEnabled, findCopy } from '../../lib/sdk/blueprints';
+import { getTop } from '../../lib/sdk/stage';
+import { OpenCopyButton } from '../Blueprints/OpenCopyButton';
+import { useBlueprintTabs } from '../Blueprints/context';
+import ActionArea from '../Tree/ActionArea/ActionArea';
 import { TextField } from '../ui';
 import { ContextMenu } from './ContextMenu';
 import PlayerTree from './PlayerTree';
@@ -107,6 +111,10 @@ const Hierarchy = withSdk(({ sdk }) => {
     centerViewOnEntity,
     isRoot,
   } = useTree();
+  const blueprintTabs = useBlueprintTabs();
+  // An open blueprint has one top, and no player or camera.
+  const top = getTop(sdk.engine);
+  const rootEntity = top ?? ROOT;
   const selectedEntities = useEntitiesWith(components => components.Selection);
   const [lastSelectedItem, setLastSelectedItem] = useState<Entity | undefined>(undefined);
   const [search, setSearch] = useState('');
@@ -117,8 +125,9 @@ const Hierarchy = withSdk(({ sdk }) => {
 
   // Entities that match the search (or have a matching descendant), or null when not filtering
   const visibleEntities = useMemo(
-    () => (searchTerm ? filterEntityTree([ROOT, CAMERA], getChildren, getLabel, searchTerm) : null),
-    [searchTerm, getChildren, getLabel],
+    () =>
+      searchTerm ? filterEntityTree([rootEntity, CAMERA], getChildren, getLabel, searchTerm) : null,
+    [searchTerm, rootEntity, getChildren, getLabel],
   );
   const isFiltering = visibleEntities !== null;
 
@@ -168,10 +177,10 @@ const Hierarchy = withSdk(({ sdk }) => {
       }
     };
 
-    traverse(ROOT);
+    traverse(rootEntity);
 
     return entities;
-  }, [getFilteredChildren, isOpenInTree, isHiddenInTree]);
+  }, [rootEntity, getFilteredChildren, isOpenInTree, isHiddenInTree]);
 
   const handleRangeSelection = useCallback(
     (fromEntity: Entity, toEntity: Entity) => {
@@ -307,7 +316,32 @@ const Hierarchy = withSdk(({ sdk }) => {
     setScrollTarget(null);
   }, [scrollTarget, tree, visibleEntities]);
 
-  const showPlayer = !isFiltering || 'player'.includes(searchTerm);
+  const showPlayer = top === undefined && (!isFiltering || 'player'.includes(searchTerm));
+
+  const openCopy = useCallback(
+    (entity: Entity): boolean => {
+      const copy = blueprintTabs ? findCopy(sdk.engine, entity) : null;
+      if (copy?.top !== entity) return false;
+      blueprintTabs?.open(copy.link.blueprint, entity);
+      return true;
+    },
+    [sdk, blueprintTabs],
+  );
+  const handleDoubleSelect = useCallback(
+    (entity: Entity) => {
+      if (!openCopy(entity)) centerViewOnEntity(entity);
+    },
+    [openCopy, centerViewOnEntity],
+  );
+  const renderActionArea = useCallback(
+    (entity: Entity) => (
+      <>
+        <OpenCopyButton entity={entity} />
+        <ActionArea entity={entity} />
+      </>
+    ),
+    [],
+  );
 
   const props = {
     getExtraContextMenu: ContextMenu,
@@ -316,7 +350,7 @@ const Hierarchy = withSdk(({ sdk }) => {
     onRemove: remove,
     onRename: rename,
     onSelect: handleSelect,
-    onDoubleSelect: centerViewOnEntity,
+    onDoubleSelect: handleDoubleSelect,
     onSetOpen: handleSetOpen,
     onDuplicate: duplicate,
     getId: getId,
@@ -335,6 +369,7 @@ const Hierarchy = withSdk(({ sdk }) => {
     canReorder: canReorder,
     onLastSelectedChange: handleLastSelectedChange,
     isRoot: isRoot,
+    renderActionArea,
   };
 
   return (
@@ -367,12 +402,14 @@ const Hierarchy = withSdk(({ sdk }) => {
         {showPlayer && (
           <PlayerTree onSelect={(entity, multiple) => void select(entity, !!multiple)} />
         )}
+        {top === undefined && (
+          <EntityTree
+            value={CAMERA}
+            {...props}
+          />
+        )}
         <EntityTree
-          value={CAMERA}
-          {...props}
-        />
-        <EntityTree
-          value={ROOT}
+          value={rootEntity}
           {...props}
         />
       </div>

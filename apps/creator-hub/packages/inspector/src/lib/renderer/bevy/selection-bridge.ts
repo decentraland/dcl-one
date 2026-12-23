@@ -56,12 +56,40 @@ export interface SelectionBridgeOptions {
     getSnap(): { position: number; rotation: number; scale: number } | null;
     onChange(cb: () => void): () => void;
   };
+  /** What the editor shows in place of the plain selection for a moment. */
+  highlights?: SelectionHighlights;
   /** Test seam: the channel to post on. Defaults to a real BroadcastChannel. */
   channel?: Channel;
 }
 
+/** Entities to outline that are not selected, and whether the selection shows at all. */
+export function createSelectionHighlights() {
+  const listeners = new Set<() => void>();
+  let outlined: readonly Entity[] = [];
+  let isVisible = true;
+  const notify = () => listeners.forEach(listener => listener());
+  return {
+    getOutlined: () => outlined,
+    isVisible: () => isVisible,
+    setOutlined(entities: readonly Entity[]) {
+      outlined = entities;
+      notify();
+    },
+    setVisible(visible: boolean) {
+      isVisible = visible;
+      notify();
+    },
+    onChange(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  };
+}
+
+export type SelectionHighlights = ReturnType<typeof createSelectionHighlights>;
+
 export function createSelectionBridge(options: SelectionBridgeOptions): () => void {
-  const { context, gizmos } = options;
+  const { context, gizmos, highlights } = options;
   const channel = options.channel ?? (new BroadcastChannel(EDITOR_BUS_CHANNEL) as Channel);
   const Selection = context.editorComponents.Selection;
   const Lock = context.editorComponents.Lock;
@@ -99,6 +127,13 @@ export function createSelectionBridge(options: SelectionBridgeOptions): () => vo
       if (e === context.stage?.top && selection.gizmo !== GizmoType.SCALE) continue;
       if (gizmo === undefined) gizmo = selection.gizmo;
       selected.push(e);
+    }
+    for (const entity of highlights?.getOutlined() ?? []) {
+      if (!highlight.includes(entity)) highlight.push(entity);
+    }
+    if (highlights && !highlights.isVisible()) {
+      selected.length = 0;
+      highlight.length = 0;
     }
     const mode = toGizmoMode(gizmo);
     // Send each entity's world position + rotation: the agent scene can't read
@@ -157,11 +192,13 @@ export function createSelectionBridge(options: SelectionBridgeOptions): () => vo
   // re-quantizes its drags).
   const offGizmos = gizmos?.onChange(post);
   const offSnap = options.snap?.onChange(post);
+  const offHighlights = highlights?.onChange(post);
 
   return () => {
     off();
     offGizmos?.();
     offSnap?.();
+    offHighlights?.();
     channel.close();
   };
 }

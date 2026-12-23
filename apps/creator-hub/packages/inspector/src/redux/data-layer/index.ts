@@ -44,6 +44,23 @@ export function getDataLayerInterface(): IDataLayer {
   return dataLayerInterface;
 }
 
+let documentDataLayer: DataLayerRpcClient | null = null;
+
+/** Sets the data layer of the blueprint that is on screen, or null while that is the scene. */
+export function setDocumentDataLayer(dataLayer: DataLayerRpcClient | null): void {
+  documentDataLayer = dataLayer;
+}
+
+/**
+ * The data layer whose undo history the creator's edits go to. The files are the same for all, but
+ * the scene and each open blueprint have a history of their own.
+ */
+export function getActiveDataLayer(): IDataLayer {
+  return documentDataLayer ?? dataLayerInterface;
+}
+
+export const isDocumentActive = (): boolean => documentDataLayer !== null;
+
 export interface DataLayerState {
   reconnectAttempts: number;
   error: ErrorType | undefined;

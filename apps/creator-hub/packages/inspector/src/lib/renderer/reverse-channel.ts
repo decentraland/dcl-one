@@ -4,6 +4,7 @@ import { Quaternion, Vector3 } from '@dcl/ecs-math';
 
 import type { createOperations } from '../sdk/operations';
 import type { EditorComponents, SdkComponents } from '../sdk/components';
+import { areBlueprintsEnabled, findCopy } from '../sdk/blueprints';
 import { isTop } from '../sdk/stage';
 import { getAncestors, getNodes, isAncestor, mapNodes } from '../sdk/nodes';
 import {
@@ -11,7 +12,7 @@ import {
   snapRotationValue,
   snapScaleValue,
 } from '../babylon/decentraland/snap-manager';
-import type { PickTarget, RendererEvents, Stage } from './types';
+import type { PickModifiers, PickTarget, RendererEvents, Stage } from './types';
 
 /**
  * The minimal surface the reverse-channel handler needs from a renderer's scene
@@ -106,6 +107,9 @@ export function connectStagedReverseChannel(
   };
 }
 
+/** How far apart a double click and what it hit can be told. */
+const DOUBLE_CLICK_MS = 600;
+
 export function connectReverseChannel(
   context: ReverseChannelTarget,
   options: ReverseChannelOptions = {},
@@ -135,7 +139,21 @@ export function connectReverseChannel(
     void operations.dispatch();
   }
 
-  function applyPick(target: PickTarget, modifiers: { multi: boolean }) {
+  // A renderer can tell of the second click before what it hit, or after.
+  let lastCopy: { entity: Entity; at: number } | null = null;
+  let doubleClickedAt = -Infinity;
+
+  function openDoubleClicked() {
+    const now = performance.now();
+    if (!lastCopy || Math.max(now - lastCopy.at, now - doubleClickedAt) > DOUBLE_CLICK_MS) return;
+    const { entity } = lastCopy;
+    lastCopy = null;
+    doubleClickedAt = -Infinity;
+    context.rendererEvents.emit('openCopy', { entity });
+  }
+
+  function applyPick(target: PickTarget, modifiers: PickModifiers) {
+    lastCopy = null;
     switch (target.kind) {
       case 'entity': {
         // Entities the running scene created in CODE (they appear only on Play)
@@ -147,17 +165,23 @@ export function connectReverseChannel(
           options.onPickUnauthored?.(target.entity);
           break;
         }
-        if (!isSelectable(target.entity)) {
+        const copy = areBlueprintsEnabled() ? findCopy(engine, target.entity) : null;
+        const entity = copy && !modifiers.alt ? copy.top : target.entity;
+        if (!isSelectable(target.entity) || !isSelectable(entity)) {
           // It counts as empty space, except to a multi-select click: that one meant to
           // add an item, so it must not cost the items already selected.
           if (!modifiers.multi) clearSelection();
           break;
         }
-        expandAncestors([target.entity]);
-        operations.updateSelectedEntity(target.entity, modifiers.multi);
+        expandAncestors([entity]);
+        operations.updateSelectedEntity(entity, modifiers.multi);
         // Selecting an entity clears any spawn-point selection (renderer-side
         // spawn state is already cleared by the renderer before emitting).
         void operations.dispatch();
+        if (copy && !modifiers.alt && !modifiers.multi) {
+          lastCopy = { entity, at: performance.now() };
+          openDoubleClicked();
+        }
         break;
       }
       case 'spawnPoint': {
@@ -178,7 +202,10 @@ export function connectReverseChannel(
   function applyAreaSelect({ entities, mode }: RendererEvents['areaSelect']) {
     const authored = new Set(getNodes(engine).map(node => node.entity));
     // One selected from the tree, or locked since, can still be taken out of the selection.
-    const affected = entities.filter(
+    const whole = areBlueprintsEnabled()
+      ? new Set(entities.map(entity => findCopy(engine, entity)?.top ?? entity))
+      : entities;
+    const affected = [...whole].filter(
       entity => authored.has(entity) && (mode === 'remove' || isSelectable(entity)),
     );
     if (mode !== 'remove' && affected.length > 0) expandAncestors(affected);
@@ -311,6 +338,10 @@ export function connectReverseChannel(
     flushPending();
     applyPick(target, modifiers);
   };
+  const onDoubleClick = () => {
+    doubleClickedAt = performance.now();
+    openDoubleClicked();
+  };
   const onAreaSelect = (event: RendererEvents['areaSelect']) => {
     flushPending();
     applyAreaSelect(event);
@@ -322,12 +353,14 @@ export function connectReverseChannel(
   const onGizmoCommitEnd = () => flushPending();
 
   context.rendererEvents.on('pick', onPick);
+  context.rendererEvents.on('doubleClick', onDoubleClick);
   context.rendererEvents.on('areaSelect', onAreaSelect);
   context.rendererEvents.on('gizmoCommit', onGizmoCommit);
   context.rendererEvents.on('gizmoDrag', onGizmoPreview);
   context.rendererEvents.on('gizmoCommitEnd', onGizmoCommitEnd);
 
   return () => {
+    context.rendererEvents.off('doubleClick', onDoubleClick);
     // Flush any drag still in flight at teardown rather than stranding the write.
     flushPending();
     context.rendererEvents.off('pick', onPick);

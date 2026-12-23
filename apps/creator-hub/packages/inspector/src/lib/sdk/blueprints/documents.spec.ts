@@ -125,7 +125,7 @@ describe('the open blueprints', () => {
     await settle();
 
     const { sdk, top, stageRoot } = editor.documents.getActive()!;
-    expect(editor.documents.getState()).toEqual({
+    expect(editor.documents.getState()).toMatchObject({
       active: id,
       tabs: [{ id, name: 'Gate', isDirty: false, from: null }],
     });
@@ -156,7 +156,7 @@ describe('the open blueprints', () => {
 
     await editor.documents.close(id);
     await settle();
-    expect(editor.documents.getState()).toEqual({ active: null, tabs: [] });
+    expect(editor.documents.getState()).toMatchObject({ active: null, tabs: [] });
     expect(editor.showStage).toHaveBeenLastCalledWith(null);
     expect(countStaged(editor)).toBe(0);
   });

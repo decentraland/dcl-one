@@ -1,5 +1,6 @@
 import { getComponentName } from '../../hooks/sdk/useEntityComponent';
-import type { Override } from '../../lib/sdk/blueprints';
+import type { DocumentEvent, Override } from '../../lib/sdk/blueprints';
+import type { NotificationType } from '../../hooks/useSnackbar';
 import { NAME } from '../../lib/sdk/blueprints';
 import { formatLabel } from '../EntityInspector/ScriptInspector/ScriptParamField/labels';
 
@@ -33,4 +34,46 @@ export function getOverrideLabel({
   // A component whose format changed has a version in its name.
   const name = getComponentName(component).replace(/-v\d+$/, '');
   return [name, ...steps].join(' › ');
+}
+
+type Notice = { severity: NotificationType; message: string; description?: string };
+
+/** What the creator is told about an open blueprint. */
+export function describeEvent(event: DocumentEvent): Notice {
+  const { name } = event;
+  switch (event.kind) {
+    case 'saved': {
+      const { updated, kept } = event;
+      const copies = updated.length === 1 ? '1 copy' : `${updated.length} copies`;
+      const changes =
+        kept.length === 0
+          ? ''
+          : kept.length === 1
+            ? ` ${kept[0]} keeps its own changes.`
+            : ` ${kept.length} of them keep their own changes.`;
+      return {
+        severity: 'success',
+        message: `${name} saved`,
+        description: updated.length ? `${copies} updated.${changes}` : undefined,
+      };
+    }
+    case 'restored':
+      return {
+        severity: 'info',
+        message: `${name} has changes from last time that are not saved`,
+        description: event.isOutdated
+          ? 'Its file changed since. Saving replaces what is in it.'
+          : undefined,
+      };
+    case 'conflict':
+      return {
+        severity: 'warning',
+        message: event.isGone
+          ? `The file of ${name} was deleted by another program`
+          : `The file of ${name} was changed by another program`,
+        description: event.isGone
+          ? 'Your open copy of it is still here. Saving writes the file again.'
+          : 'Your changes are still here. Saving replaces what is in the file.',
+      };
+  }
 }

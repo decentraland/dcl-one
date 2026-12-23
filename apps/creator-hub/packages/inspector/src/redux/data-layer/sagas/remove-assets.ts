@@ -1,14 +1,14 @@
 import { call, put } from 'redux-saga/effects';
 
 import type { IDataLayer, removeAssets } from '..';
-import { ErrorType, error, getAssetCatalog, getDataLayerInterface, clearRemoveAssets } from '..';
+import { ErrorType, error, getAssetCatalog, getActiveDataLayer, clearRemoveAssets } from '..';
 import type { RemovalResult } from '../../../lib/data-layer/remove-assets';
 import { removeAssetFiles, removeEmptyFolders } from '../../../lib/data-layer/remove-assets';
 import { getStorage } from '../../../lib/data-layer/client/storage';
 import type { Storage } from '../../../lib/logic/storage/types';
 
 export function* removeAssetsSaga(action: ReturnType<typeof removeAssets>) {
-  const dataLayer: IDataLayer = yield call(getDataLayerInterface);
+  const dataLayer: IDataLayer = yield call(getActiveDataLayer);
   if (!dataLayer) return;
   try {
     const { removed, error: failure }: RemovalResult = yield call(

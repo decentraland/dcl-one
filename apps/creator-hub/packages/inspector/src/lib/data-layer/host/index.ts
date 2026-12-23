@@ -1,4 +1,5 @@
 import type { IEngine, IEntityContainer, OnChangeFunction } from '@dcl/ecs';
+import { initComponents } from '@dcl/asset-packs';
 import type { DataLayerRpcClient, DataLayerRpcServer, FileSystemInterface } from '../types';
 import { isStaged } from '../../sdk/stage';
 import { DocumentProvider } from './document-provider';
@@ -68,6 +69,8 @@ export async function createDocumentHost(
     onChangeFunction: (...change) => listeners.forEach(listener => listener(...change)),
   });
   fill(engine);
+  // What the panels expect to be there, such as the actions that smart items can do.
+  initComponents(engine);
   await engine.update(1);
   const methods = await initRpcMethods(
     fs,

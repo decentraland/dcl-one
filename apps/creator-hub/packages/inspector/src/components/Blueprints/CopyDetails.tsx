@@ -69,6 +69,17 @@ export const CopyDetails = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
           />
           <span className={styles.chipName}>{blueprint?.name ?? 'Missing blueprint'}</span>
         </span>
+        {blueprint && blueprints.tabs && (
+          <Button
+            variant="secondary"
+            size="sm"
+            aria-label={`Open the ${blueprint.name} blueprint`}
+            title="Edit the original, which changes every copy"
+            onClick={() => blueprints.tabs?.open(blueprint.id, top)}
+          >
+            Open
+          </Button>
+        )}
         {isTop && (
           <Button
             variant="secondary"

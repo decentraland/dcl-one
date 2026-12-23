@@ -80,6 +80,7 @@ import {
   updateSceneSdk,
 } from '../../lib/sdk/operations/add-asset/scene-sdk';
 import { IncompatibleAssetModal } from '../IncompatibleAssetModal';
+import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
 import { Warnings } from '../Warnings';
 import { CameraSpeed } from './CameraSpeed';
 import { Shortcuts } from './Shortcuts';
@@ -88,7 +89,8 @@ import { Metrics } from './Metrics';
 import { SceneMinimap } from './SceneMinimap';
 import { PreviewStatus } from './PreviewStatus';
 import { EditorToolOverlay } from '../EditorTools';
-import { useBlueprints } from '../Blueprints';
+import { SdkScope } from '../SdkProvider';
+import { DocumentBar, useBlueprints } from '../Blueprints';
 import { deleteSelectedEntities, duplicateSelectedEntities } from './entity-shortcuts';
 
 import './Renderer.css';
@@ -118,6 +120,7 @@ const Renderer: React.FC = () => {
     return () => setViewportElement(null);
   }, []);
   const sdk = useSdk();
+  const scene = useSceneSdk();
   const blueprints = useBlueprints();
   const [isLoading, setIsLoading] = useState(false);
   const isMounted = useIsMounted();
@@ -574,11 +577,14 @@ const Renderer: React.FC = () => {
       )}
       {isLoading && <Loading />}
       <PreviewStatus />
+      <DocumentBar />
       <Warnings />
       <CameraSpeed />
-      <TransformInput />
-      {!hiddenPanels[PanelName.METRICS] && <Metrics />}
-      <SceneMinimap />
+      <TransformInput key={blueprints?.tabs?.active ?? 'scene'} />
+      <SdkScope sdk={scene}>
+        {!hiddenPanels[PanelName.METRICS] && <Metrics />}
+        <SceneMinimap />
+      </SdkScope>
       <EditorToolOverlay />
       {!hiddenPanels[PanelName.SHORTCUTS] && (
         <Shortcuts

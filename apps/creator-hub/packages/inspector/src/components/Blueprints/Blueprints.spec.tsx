@@ -71,6 +71,7 @@ function show(
       value={{
         session: session as unknown as BlueprintSession,
         state: { ...EMPTY_STATE, isLoaded: true, blueprints: new Map([blueprint('door', 'Door')]) },
+        tabs: null,
         startCreating: () => {},
         run: async edit => void (await edit()),
         ...value,

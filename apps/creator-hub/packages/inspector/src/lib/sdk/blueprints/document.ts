@@ -50,7 +50,10 @@ export function openContents(engine: IEngine, blueprint: Blueprint, place: Place
   Transform.create(top, { parent, position, rotation });
   Names.create(top, { value: blueprint.name });
   const Nodes = engine.getComponent(EditorComponentNames.Nodes) as EditorComponents['Nodes'];
-  Nodes.createOrReplace(engine.RootEntity, { value: pushChild(engine, engine.RootEntity, top) });
+  const value = pushChild(engine, engine.RootEntity, top).map(node =>
+    node.entity === top ? { ...node, open: true } : node,
+  );
+  Nodes.createOrReplace(engine.RootEntity, { value });
   const contents: Contents = { top, parts: new Map(), nextPart: 0 };
   writeContents(engine, contents, blueprint);
   return contents;

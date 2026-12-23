@@ -32,6 +32,7 @@ export const DUPLICATE_ALT = `${COMMAND}+d`;
 export const SELECT_ALL = `${CTRL}+a`;
 export const SELECT_ALL_ALT = `${COMMAND}+a`;
 export const ESCAPE = 'esc';
+export const ENTER = 'enter';
 export const ARROW_UP = 'up';
 export const ARROW_DOWN = 'down';
 export const ARROW_LEFT = 'left';

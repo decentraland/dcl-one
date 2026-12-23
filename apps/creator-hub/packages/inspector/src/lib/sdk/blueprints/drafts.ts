@@ -3,8 +3,11 @@ import type { Blueprint } from './blueprint';
 import { readBlueprint, saveBlueprint } from './blueprint';
 import type { OpenDocument } from './open-document';
 
-/** In the editor's own folder: not part of the scene, and no reason to build it again. */
-const DRAFTS_DIR = '.editor/blueprint-drafts';
+/**
+ * In the editor's own folder: not part of the scene, and no reason to build it again. The host
+ * lets the editor write these files and no others there.
+ */
+export const EDITOR_DIR = '.editor/blueprints';
 const WRITE_DELAY_MS = 1000;
 
 /** `base`: the version that the edits were made on. */
@@ -13,7 +16,7 @@ type Draft = { base: string; blueprint: Blueprint };
 /** Keeps the edits of open blueprints that aren't saved, for when the editor closes on them. */
 export function createDrafts(fs: FileSystemInterface) {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
-  const getPath = (id: string) => `${DRAFTS_DIR}/${id.replace(/[^\w-]/g, '_')}.json`;
+  const getPath = (id: string) => `${EDITOR_DIR}/${id.replace(/[^\w-]/g, '_')}.json`;
 
   const remove = async (id: string) => {
     clearTimeout(timers.get(id));
@@ -31,6 +34,14 @@ export function createDrafts(fs: FileSystemInterface) {
 
   return {
     remove,
+    /** Which blueprints have edits that were not saved. */
+    async list(blueprints: Iterable<Pick<Blueprint, 'id'>>): Promise<string[]> {
+      if (!(await fs.existFile(EDITOR_DIR))) return [];
+      const names = new Set((await fs.readdir(EDITOR_DIR)).map(({ name }) => name));
+      return [...blueprints]
+        .map(({ id }) => id)
+        .filter(id => names.has(getPath(id).slice(EDITOR_DIR.length + 1)));
+    },
     /** Writes it soon, once for many edits in a row. */
     schedule(id: string, document: OpenDocument) {
       clearTimeout(timers.get(id));

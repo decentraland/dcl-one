@@ -1,7 +1,9 @@
 import type { Entity, IEngine } from '@dcl/ecs';
 
 import { getConfig } from '../../logic/config';
+import type { SdkContextValue } from '../context';
 import { isTop } from '../stage';
+import type { Copy } from './copies';
 import { findCopy, isInsideCopy } from './copies';
 
 /** What the host names in `experimentalTools` once the creator turns blueprints on. */
@@ -32,3 +34,14 @@ export const canRearrange = (engine: IEngine, entity: Entity): boolean =>
 /** Whether the entity can get children: nothing in a copy can. */
 export const canHoldChildren = (engine: IEngine, entity: Entity): boolean =>
   !guarded.has(engine) || !findCopy(engine, entity);
+
+/** The copy that is selected on its own and can be opened, or null. */
+export function getSelectedCopy({
+  engine,
+  operations,
+}: Pick<SdkContextValue, 'engine' | 'operations'>): Copy | null {
+  if (!areBlueprintsEnabled()) return null;
+  const selected = operations.getSelectedEntities();
+  const copy = selected.length === 1 ? findCopy(engine, selected[0]) : null;
+  return copy?.top === selected[0] ? copy : null;
+}

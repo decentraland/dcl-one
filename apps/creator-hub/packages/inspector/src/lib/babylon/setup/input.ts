@@ -53,6 +53,8 @@ export function initKeyboard(canvas: HTMLCanvasElement, scene: BABYLON.Scene) {
       scene.getEngine().getRenderingCanvas()!.focus();
       if (evt.button === 0 && !isToolPointerCaptured())
         interactWithScene(scene, 'pointerDown', evt.offsetX, evt.offsetY, evt.pointerId);
+    } else if (e.type === BABYLON.PointerEventTypes.POINTERDOUBLETAP) {
+      getSceneContext(scene)?.rendererEvents.emit('doubleClick', undefined);
     } else if (e.type === BABYLON.PointerEventTypes.POINTERUP) {
       const evt = e.event as PointerEvent;
       if (evt.button === 0 && !isToolPointerCaptured())
@@ -191,7 +193,10 @@ export function interactWithScene(
     spawnPointManager.selectSpawnPoint(null);
     context.rendererEvents.emit('pick', {
       target: { kind: 'entity', entity: entity.entityId },
-      modifiers: { multi: !!keyState[Keys.KEY_CTRL] || !!keyState[Keys.KEY_SHIFT] },
+      modifiers: {
+        multi: !!keyState[Keys.KEY_CTRL] || !!keyState[Keys.KEY_SHIFT],
+        alt: !!keyState[Keys.KEY_ALT],
+      },
     });
   } else if (
     !entity &&

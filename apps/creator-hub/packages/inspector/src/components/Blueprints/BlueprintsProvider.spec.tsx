@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   dataLayer: undefined as unknown,
   state: {} as unknown,
   pushNotification: vi.fn(),
+  dispatch: vi.fn(),
 }));
 
 vi.mock('../../hooks/sdk/useSdk', () => ({ useSdk: () => mocks.sdk }));
@@ -23,6 +24,7 @@ vi.mock('../../lib/logic/config', () => ({
   getConfig: () => ({ experimentalTools: ['dcl.blueprints'] }),
 }));
 vi.mock('../../redux/hooks', () => ({
+  useAppDispatch: () => mocks.dispatch,
   useAppSelector: (select: (state: unknown) => unknown) => select(mocks.state),
 }));
 vi.mock('../../redux/data-layer', async original => ({
@@ -31,7 +33,11 @@ vi.mock('../../redux/data-layer', async original => ({
 }));
 
 const setError = (error?: ErrorType) => {
-  mocks.state = { app: { assetsCatalog: undefined }, dataLayer: { ...initialState, error } };
+  mocks.state = {
+    app: { assetsCatalog: undefined },
+    dataLayer: { ...initialState, error },
+    sdk: {},
+  };
 };
 
 const createDataLayer = (getFilesSizes: () => Promise<unknown>) => ({

@@ -6,25 +6,42 @@ import type { Blueprint } from '../../lib/sdk/blueprints';
 import { DropTypesEnum } from '../../lib/sdk/drag-drop';
 import { AssetSearchField } from '../AssetSearchField';
 import { Alert } from '../ui';
-import { useBlueprints } from './context';
+import { useBlueprints, useBlueprintTabs } from './context';
 
 import styles from './Blueprints.module.css';
 
 function BlueprintTile({ id, name }: Pick<Blueprint, 'id' | 'name'>) {
+  const tabs = useBlueprintTabs();
+  const picture = tabs?.pictures.get(id);
   const [, drag] = useDrag(
     () => ({ type: DropTypesEnum.Blueprint, item: { value: id, context: {} } }),
     [id],
   );
   return (
     <li className={styles.tile}>
-      <div
+      <button
+        type="button"
         className={styles.picture}
         ref={drag}
-        title={`Drag “${name}” into the scene`}
+        aria-label={tabs ? `Open the ${name} blueprint` : name}
+        title={`Drag “${name}” into the scene${tabs ? ', or double-click to open it' : ''}`}
         data-test-id="blueprint-tile"
+        onDoubleClick={() => tabs?.open(id)}
+        onClick={event => {
+          // From the keyboard or a screen reader, which have no double click.
+          if (event.detail === 0) tabs?.open(id);
+        }}
       >
-        <EditorNodeTypePrefab aria-hidden />
-      </div>
+        {picture ? (
+          <img
+            src={picture}
+            alt=""
+            draggable={false}
+          />
+        ) : (
+          <EditorNodeTypePrefab aria-hidden />
+        )}
+      </button>
       <span className={styles.name}>{name}</span>
     </li>
   );

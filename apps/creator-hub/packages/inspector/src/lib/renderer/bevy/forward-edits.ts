@@ -686,6 +686,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       position: { x: 0, y: -500, z: 0 },
       rotation: { x: 0, y: 0, z: 0, w: 1 },
       scale: { x: 0, y: 0, z: 0 },
+      parent: 0,
     };
     try {
       await send('new_entity', newEntityArgs(PARKED, { value: 'Out of view' }));
@@ -709,28 +710,35 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     }
     return tops;
   };
-  const forwardTops = (tops: Iterable<[Entity, EngineTransform]>) => {
+  const forwardTops = async (tops: Iterable<[Entity, EngineTransform]>) => {
+    const done: Promise<unknown>[] = [];
     for (const [entity, transform] of tops) {
       enqueue(entity, async () => {
         await ensureInstantiated(entity);
         await forwardSet(entity, 'Transform', transform);
       });
+      done.push(queues.get(entity) ?? Promise.resolve());
     }
+    await Promise.all(done);
   };
-  const showStage = (root: Entity | null) => {
+  /** Resolves once the engine has it. */
+  const showStage = async (root: Entity | null) => {
     if (root === stageRoot) return;
     const tops = [...getTops()];
     const before = new Set(tops.filter(top => isOutOfView(...top)).map(([entity]) => entity));
     stageRoot = root;
     const changed = tops.filter(top => isOutOfView(...top) !== before.has(top[0]));
     // What comes into view first, so nothing is empty in between.
-    forwardTops(changed.filter(([entity]) => before.has(entity)));
-    forwardTops(changed.filter(([entity]) => !before.has(entity)));
+    await Promise.all([
+      forwardTops(changed.filter(([entity]) => before.has(entity))),
+      forwardTops(changed.filter(([entity]) => !before.has(entity))),
+    ]);
   };
   /** After a reload, the engine has what the scene has, where the scene has it. */
   const restoreStage = () => {
     hasParkingSpot = false;
-    if (stageRoot !== null) forwardTops([...getTops()].filter(([entity]) => !isStaged(entity)));
+    if (stageRoot !== null)
+      void forwardTops([...getTops()].filter(([entity]) => !isStaged(entity)));
   };
 
   const forgetEntity = (entity: Entity) => {
