@@ -1838,6 +1838,11 @@ fn avatar_emission(factor: f32) -> f32 {
 /// worst point of its capsule, so all of it shows the floor. Higher than text's for that reason.
 const AVATAR_DITHER_BASE_OPACITY: f32 = 0.5;
 
+/// A glTF primitive takes its name from the mesh, which may also use the bone prefix.
+fn is_avatar_bone(lowercase_name: &str, mesh: Option<&Mesh3d>) -> bool {
+    mesh.is_none() && lowercase_name.starts_with("avatar_")
+}
+
 // update materials and hide base parts
 fn process_avatar(
     mut commands: Commands,
@@ -1970,8 +1975,8 @@ fn process_avatar(
             }
 
             // record bone entities
-            if name.to_lowercase().starts_with("avatar_") {
-                target_armature_entities.insert(name.to_lowercase(), scene_ent);
+            if is_avatar_bone(&name, maybe_h_mesh) {
+                target_armature_entities.insert(name.clone(), scene_ent);
             }
 
             if let Some(h_mesh) = maybe_h_mesh {
@@ -2366,8 +2371,8 @@ fn process_avatar(
                 let name = name.to_lowercase();
 
                 // record bone entities so we can remap them, and delete this instance
-                if name.to_lowercase().starts_with("avatar_") {
-                    if let Some(target) = target_armature_entities.get(&name.to_lowercase()) {
+                if is_avatar_bone(&name, maybe_h_mesh) {
+                    if let Some(target) = target_armature_entities.get(&name) {
                         armature_map.insert(scene_ent, target);
                     }
                     if parent_name == "armature" {

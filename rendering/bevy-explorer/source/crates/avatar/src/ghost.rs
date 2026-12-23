@@ -342,7 +342,7 @@ fn dress_ghosts(
             let name = name.to_lowercase();
             if name == "armature" {
                 armature = Some(entity);
-            } else if name.starts_with("avatar_") {
+            } else if crate::is_avatar_bone(&name, mesh) {
                 bones.push(entity);
             }
             if let Some(mesh) = mesh {

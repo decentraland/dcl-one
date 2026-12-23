@@ -481,11 +481,26 @@ fn built_avatar(
     wearable_uses_colours: bool,
     skinned: bool,
 ) -> (App, [Handle<Mesh>; 3]) {
+    built_avatar_with_mesh_names(
+        body_uses_colours,
+        wearable_uses_colours,
+        skinned,
+        ["Body", "Hat"],
+    )
+}
+
+fn built_avatar_with_mesh_names(
+    body_uses_colours: bool,
+    wearable_uses_colours: bool,
+    skinned: bool,
+    [body_name, hat_name]: [&'static str; 2],
+) -> (App, [Handle<Mesh>; 3]) {
     use bevy::render::mesh::VertexAttributeValues;
 
     let mut app = app_with_avatar_scenes();
     // the scene spawner fails an instance whose component types are not registered
     app.register_type::<Mesh3d>()
+        .register_type::<MeshMaterial3d<StandardMaterial>>()
         .register_type::<SkinnedMesh>()
         .register_type::<bevy::render::view::VisibilityClass>();
     let coloured_mesh = |app: &mut App| {
@@ -520,7 +535,7 @@ fn built_avatar(
     let bystander_mesh = coloured_mesh(&mut app);
     // added through the asset server: a wearable's model is instanced only once the server
     // holds it as loaded
-    let model = |app: &mut App, name: &'static str, mesh: &Handle<Mesh>| {
+    let model = |app: &mut App, name, primitive, mesh: &Handle<Mesh>| {
         let mut scene = World::new();
         let armature = scene
             .spawn((
@@ -537,12 +552,25 @@ fn built_avatar(
                 ChildOf(armature),
             ))
             .id();
-        let mesh = scene
+        let node = scene
             .spawn((
                 Name::new(name),
-                Mesh3d(mesh.clone()),
                 Transform::default(),
+                Visibility::default(),
                 ChildOf(armature),
+            ))
+            .id();
+        let material = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let mesh = scene
+            .spawn((
+                Name::new(primitive),
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material),
+                Transform::default(),
+                ChildOf(node),
             ))
             .id();
         if skinned {
@@ -566,8 +594,8 @@ fn built_avatar(
             .resource::<AssetServer>()
             .add(gltf_with_scene(Some(scene)))
     };
-    let body_gltf = model(&mut app, "Body", &body_mesh);
-    let hat_gltf = model(&mut app, "Hat", &hat_mesh);
+    let body_gltf = model(&mut app, "Body", body_name, &body_mesh);
+    let hat_gltf = model(&mut app, "Hat", hat_name, &hat_mesh);
     app.update();
     for gltf in [&body_gltf, &hat_gltf] {
         assert!(app.world().resource::<AssetServer>().is_loaded(gltf));
@@ -647,6 +675,38 @@ fn body_and_hat(app: &mut App) -> [Entity; 2] {
             .map(|(entity, _)| entity)
             .expect("the avatar has the mesh")
     })
+}
+
+#[test]
+fn a_wearable_mesh_named_like_a_bone_is_drawn_and_skinned() {
+    for names in [["Body", "HatMesh"], ["Avatar_Head", "Avatar_Hat"]] {
+        let (mut app, [body, hat, _]) = built_avatar_with_mesh_names(false, false, true, names);
+        app.update();
+        let world = app.world_mut();
+        let meshes = world.resource::<Assets<Mesh>>();
+        assert!(
+            meshes
+                .get(&hat)
+                .unwrap()
+                .asset_usage
+                .contains(RenderAssetUsages::RENDER_WORLD),
+            "{} was never uploaded",
+            names[1]
+        );
+
+        let mut drawn =
+            world.query_filtered::<(&Mesh3d, &SkinnedMesh, Has<AnimationTarget>), With<MeshMaterial3d<SceneMaterial>>>();
+        let [body_hips, hat_hips] = [body, hat].map(|handle| {
+            let (_, skin, animated) = drawn
+                .iter(world)
+                .find(|(mesh, ..)| mesh.0 == handle)
+                .unwrap();
+            assert!(!animated);
+            skin.joints[0]
+        });
+        assert_eq!(hat_hips, body_hips);
+        assert!(world.get::<AnimationTarget>(body_hips).is_some());
+    }
 }
 
 #[test]
