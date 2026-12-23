@@ -550,4 +550,4 @@ pub(crate) fn answer_scene_storage(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

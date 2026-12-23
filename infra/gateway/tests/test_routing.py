@@ -283,8 +283,11 @@ class PrimaryUpstreamTest(unittest.TestCase):
             self.assertEqual(named[path], expected, path)
         policy = "proxy_next_upstream error timeout http_503;"
         self.assertEqual(config.count(policy), 6)
-        self.assertEqual(config.count("proxy_pass http://connector;\nproxy_connect_timeout 2s;\n"
-                                      + policy + "\nproxy_next_upstream_tries 2;"), 6)
+        self.assertEqual(config.count("proxy_pass http://connector;\n" + policy
+                                      + "\nproxy_next_upstream_tries 2;"), 6)
+        # Every destination takes the server-wide limit.
+        self.assertEqual(config.count("proxy_connect_timeout"), 1)
+        self.assertIn("proxy_connect_timeout 2s;", config)
         self.assertNotIn("non_idempotent", config)
         default, _, _ = self.targets({})
         self.assertNotIn(policy, default)

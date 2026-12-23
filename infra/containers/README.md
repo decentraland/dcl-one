@@ -218,6 +218,10 @@ are external. Explorer images: pipeline.
   The presenter renders slides on demand. Complex Office effects can differ.
   The primary answers `GET /cast-presenter-service/ping` with plain text `/ping`
   even if all slots are occupied. Use an actual presentation to check media readiness.
+  `GET /cast-presenter-service/status` on the primary answers `{"active": true}` while a
+  presentation starts, runs or closes, else `{"active": false}`, never cached. Replacing
+  that process ends its presentations, so read the route first. A process that does not
+  host the presenter answers 404.
 - The Drive endpoint `/cast-presenter-service/api/drive-video?fileId=…` accepts
   a single forward byte range for a public video active in a presentation.
   An operator can authorize additional public file IDs with the comma-separated
@@ -498,7 +502,8 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
   not raise it: Social's key-package claims, message blob budget, direct messages,
   community federation calls and community post content uploads; Shop's trade posts,
   studio grants, federation calls, tip forwards and Wert signing requests;
-  Explore's place reports and poster uploads; the player report evidence budgets per
+  Explore's place reports and poster uploads; Builder's newsletter subscriptions per email
+  and for the node; the player report evidence budgets per
   client address; content deployments per pointer, for an entity of at most 1,000
   pointers. `DATABASE.md`, "Shared rate limit buckets", lists each scope with its
   value. A spend waits at most 250 ms for the database; past that the process applies its
@@ -528,20 +533,21 @@ holds at once:
 
 | Process | Connections |
 | --- | --- |
-| `catalyst serve`, primary (`FLEET_JOBS_ENABLED=true`) | `PG_POOL_SIZE` (60) + 5, plus the sync pool with `SYNC_ENABLED=true`: `SYNC_PG_POOL_SIZE`, or a third of `PG_POOL_SIZE` between 2 and 16 |
-| `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 5; it never holds the `sync` lease, so it opens no sync pool |
+| `catalyst serve`, primary (`FLEET_JOBS_ENABLED=true`) | `PG_POOL_SIZE` (60) + 6, plus the sync pool with `SYNC_ENABLED=true`: `SYNC_PG_POOL_SIZE`, or a third of `PG_POOL_SIZE` between 2 and 16 |
+| `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 6; it never holds the `sync` lease, so it opens no sync pool |
 | `catalyst serve`, fleet-jobs standby (`FLEET_JOBS_STANDBY=true`, same `FLEET_JOBS_REQUIRE` as primary) | As the primary: it can hold the `sync` lease |
 | `catalyst index` | `PG_POOL_SIZE` + 4 |
-| `catalyst pulse` with a deployment audience | 2 |
+| `catalyst pulse` with a deployment audience | 3: a pool of 2 and the session that holds its lease |
 | `catalyst-message-router`, each replica | `MESSAGE_ROUTER_DB_MAX_CONNECTIONS` (4) |
 
 The budget beside the pools covers the job lease session, the credits balance listener
 (two while a stalled one closes) and the lock session of an index build. Each `serve` can
-also open one shared listener for periodic jobs. A pool opens connections as requests need
-them and closes one idle for 60 s. These figures are ceilings.
+also open one shared listener for periodic jobs, and a connector candidate a lease session
+for that role alone. A pool opens connections as requests need them and closes one idle for
+60 s. These figures are ceilings.
 
 With the defaults, one primary that syncs, three API replicas and an indexer can hold
-81 + 3 × 65 + 64 = 340 connections, beside Pulse and the message router. A PostgreSQL left at
+82 + 3 × 66 + 64 = 344 connections, beside Pulse and the message router. A PostgreSQL left at
 `max_connections = 100` admits 97 of them. Set `PG_POOL_SIZE` on each process and
 `max_connections` on the server so the sum fits, with room for migrations, `psql` and monitoring.
 `PG_POOL_SIZE` has no measured value for a replica yet; the pool's use under production load is
@@ -550,16 +556,16 @@ what to size it from.
 At startup `serve` logs what it can open and what the server admits to its role (the server's
 `max_connections` less its reserved slots, lowered by the role's or the database's
 `CONNECTION LIMIT`). It warns when the peak estimate exceeds that limit. Multiply
-`PG_POOL_SIZE + 5` by the peak API count and add one sync pool per
+`PG_POOL_SIZE + 6` by the peak API count and add one sync pool per
 `FLEET_SYNC_PROCESSES`. Without that setting, a process with sync enabled
 counts all declared general job contenders. With both role counts omitted,
 the estimate assumes every peer has the local role. Use the explicit sync
 count for mixed deployments. The estimate assumes identical pool sizes.
 
-At the default sizes, two sync contenders can open 162 connections.
-With `FLEET_API_SURGE=1`, an identical replacement raises the peak to 243.
+At the default sizes, two sync contenders can open 164 connections.
+With `FLEET_API_SURGE=1`, an identical replacement raises the peak to 246.
 If only one of the three opens a sync pool, set `FLEET_SYNC_PROCESSES=1`
-for an estimate of 211. Two API-only processes need up to 130 before surge.
+for an estimate of 214. Two API-only processes need up to 132 before surge.
 Add indexers, other services and maintenance headroom separately.
 `catalyst index` warns about its own ceiling. Neither process refuses to start
 on a budget warning. Check the pooler limit and actual pool settings separately.
@@ -777,6 +783,7 @@ describes cache scope, trust boundaries, stale-entry replacement and retention.
 - Publication is not atomic: deploy APIs and Sites from one verified SHA or recorded digests.
 - APIs and Sites set `COMMIT_HASH` to the build revision (`unversioned` outside git): APIs report it in `/about` and the status routes, Sites in `window.__DCL_PUBLIC__.commitHash`, which `/play`'s sign-in screens show as their build when the Vite build recorded none. A deployment's own `COMMIT_HASH` overrides it.
 - APIs listen on 5210, Sites on 5212, as `1000:1000`. APIs need `DATABASE_URL`, posture, public URL, encryption key and integration secrets, and, behind the gateway, `HTTP_TRUSTED_PROXY_CIDRS` with the gateway's network ([gateway](../gateway/README.md)), without which signed requests on paths the gateway rewrites are refused and the transaction relay's per-client burst limit is off; Sites needs `CATALYST_URL`, `CATALYST_DATABASE_URL` and a session secret.
+- Each Sites image serves only its own build's `/assets/` files. While a release replaces Sites pods, a page from one build can ask a pod of the other for files it doesn't have. That 404 carries `Cache-Control: no-store`, so a cache in front never keeps it past the release.
 - Sites' `/download` takes two addresses from the deployment: `EXPLORER_INSTALLERS_URL` is the host of the Explorer launcher installers (unset, the page offers no installer, the home page's download call leads to `/download` and `/download_success` answers 404: the node serves none), and `DOWNLOAD_COUNTS_URL` is the JSON of the download counts per platform (unset or unreachable, the page shows no total and the home page shows "+400K").
 - Sites' `/shop/cart` can send one document that a shared cache (a CDN) may keep: with `SHOP_CART_SHARED_CACHE=true` (off when unset) and `PUBLIC_CATALYST_URL` set (the document's links must not come from a request), a top-level navigation gets `Cache-Control: public, max-age=0, s-maxage=60`, `CDN-Cache-Control: max-age=60, stale-while-revalidate=300` and `Vary: Sec-Fetch-Dest`, without the visitor's session, wallet or language (`apps/sites/src/routes/shop/shared-cart.ts`). Browsers keep no copy. Turn it on only behind a cache that keys on `Sec-Fetch-Dest` and that a deploy purges.
 - Behind the gateway, `/play` dials Pulse on the page's host. Pulse is UDP, which an HTTP-only front (a CDN proxy, a load balancer) cannot carry, so a deployment whose Pulse sits elsewhere sets `PUBLIC_PULSE_SERVER` (`host[:port]`, port 7743 when omitted) on Sites, which hands it to `/play` as `window.__DCL_PUBLIC__.pulseServer`. Where `/play` composes services from a base domain instead (a `decentraland.*` subdomain, or a `?baseDomain=` other than the page host), it ignores it. The engine writes the Pulse host into every link it syncs, so changing or removing `PUBLIC_PULSE_SERVER` later sends links that still carry the old host through the untrusted-link gate.

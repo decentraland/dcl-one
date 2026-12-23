@@ -174,7 +174,7 @@ pub fn scene_threads(
     if let Some(Ok(command)) = input.take() {
         let threads = command.threads.unwrap_or(4);
         config.override_for_run(ConfigValue::SceneThreads(threads));
-        input.reply_ok("scene simultaneous thread count set to {threads}");
+        input.reply_ok(format!("scene simultaneous thread count set to {threads}"));
     }
 }
 
@@ -189,7 +189,7 @@ pub fn set_fps(mut input: ConsoleCommand<FpsCommand>, mut config: ResMut<AppConf
     if let Some(Ok(command)) = input.take() {
         let fps = command.fps;
         config.override_for_run(ConfigValue::FpsTarget(fps));
-        input.reply_ok("target frame rate set to {fps}");
+        input.reply_ok(format!("target frame rate set to {fps}"));
     }
 }
 
@@ -335,5 +335,67 @@ fn parse_grass(value: &str) -> Option<ParcelGrassSetting> {
         "mid" => Some(ParcelGrassSetting::Mid),
         "high" => Some(ParcelGrassSetting::High),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{mpsc, Arc};
+
+    use bevy_console::ConsoleCommandEntered;
+    use console::ConsolePlugin;
+
+    use super::*;
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins(ConsolePlugin {
+            add_bevy_console: false,
+        })
+        .init_resource::<AppConfig>()
+        .add_systems(Update, (scene_threads, set_fps));
+        app
+    }
+
+    /// Sends `command` with `args` and returns its reply.
+    fn reply(app: &mut App, command: &str, args: &[&str]) -> Result<String, String> {
+        let (tx, rx) = mpsc::channel();
+        app.world_mut().send_event(ConsoleCommandEntered {
+            command_name: command.into(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            responder: Some(Arc::new(move |result| drop(tx.send(result)))),
+        });
+        for _ in 0..3 {
+            app.update();
+            if let Ok(reply) = rx.try_recv() {
+                return reply;
+            }
+        }
+        panic!("no reply to {command} {args:?}");
+    }
+
+    #[test]
+    fn scene_threads_replies_the_count_it_set() {
+        let mut app = app();
+        assert_eq!(
+            reply(&mut app, "/scene_threads", &["7"]),
+            Ok("scene simultaneous thread count set to 7".to_owned())
+        );
+        assert_eq!(app.world().resource::<AppConfig>().scene_threads, 7);
+        // without a count it sets the default, and says which
+        assert_eq!(
+            reply(&mut app, "/scene_threads", &[]),
+            Ok("scene simultaneous thread count set to 4".to_owned())
+        );
+    }
+
+    #[test]
+    fn fps_replies_the_frame_rate_it_set() {
+        let mut app = app();
+        assert_eq!(
+            reply(&mut app, "/fps", &["90"]),
+            Ok("target frame rate set to 90".to_owned())
+        );
+        assert_eq!(app.world().resource::<AppConfig>().graphics.fps_target, 90);
     }
 }
