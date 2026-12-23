@@ -3667,6 +3667,60 @@ async fn participant_joins(
     (status, connected)
 }
 
+/// A moderator who asks for voice credentials again is present from then on,
+/// however long ago they first joined.
+#[tokio::test]
+async fn a_returning_voice_moderator_keeps_the_room_when_the_other_leaves() {
+    let Some(pool) = scratch().await else { return };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let [returning, leaving] =
+        [random_key(), random_key()].map(|key| Address::parse(&address_of(&key)).unwrap());
+    let community = crate::CommunityId::from_uuid(Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO social.communities(id,name,owner_address,private,unlisted) VALUES($1,'long voice chat',$2,true,true)",
+    )
+    .bind(community)
+    .bind(&returning)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let voice = &h.state.voice_db;
+    for wallet in [&returning, &leaving] {
+        voice
+            .join_user_to_community_room(community, wallet, true)
+            .await
+            .unwrap();
+    }
+    let room = voice.community_room(community).await.unwrap();
+    for wallet in [&returning, &leaving] {
+        assert_eq!(
+            participant_joins(&h, &room, wallet.as_str(), json!({}), "PA_a").await,
+            (StatusCode::OK, true)
+        );
+    }
+    sqlx::query("UPDATE social.community_voice_chat_users SET joined_at=joined_at-interval '10 minutes' WHERE community_id=$1")
+        .bind(community)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    voice
+        .join_user_to_community_room(community, &returning, true)
+        .await
+        .unwrap();
+    let left = json!({"id": format!("EV_{}", tag()), "event": "participant_left",
+        "createdAt": 101, "room": {"name": room, "sid": "RM_cast"},
+        "participant": {"sid": format!("PA_a_{leaving}"), "identity": leaving.as_str(),
+            "disconnectReason": "CLIENT_INITIATED"}});
+    crate::gatekeeper::webhook::dispatch_for_tests(&h.state, &left)
+        .await
+        .unwrap();
+    assert_eq!(
+        voice.bulk_community_status(&[community]).await.unwrap(),
+        [(community, (1, 1))].into()
+    );
+}
+
 /// Distinct physical joins within one emission second both run the guard;
 /// opaque SID spelling supplies no lifecycle order.
 #[tokio::test]
