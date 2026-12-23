@@ -614,7 +614,7 @@ async fn archipelago_handler_inner(
             bail!("received empty packet")
         };
 
-        match handshake_reply(message, &wallet).await? {
+        match handshake_reply(message, &wallet, &url).await? {
             Some(reply) => {
                 stream.send(reply.encode_to_vec().into()).await?;
                 debug!(">> auth chain sent");
@@ -719,10 +719,41 @@ async fn archipelago_handler_inner(
     }
 }
 
+/// Whether a challenge that names no host is still signed. Servers from before the
+/// host-naming challenge, third-party realms among them, issue only that kind; turn this off
+/// once they are no longer supported.
+pub(crate) const SIGN_HOSTLESS_CHALLENGES: bool = true;
+
+/// Whether `challenge` is one the socket at `socket` may ask this wallet to sign for a
+/// `protocol` handshake (`archipelago`, `ws-room`). A challenge of the form
+/// `dcl-<protocol>:<host>:<nonce>` names its issuer and must name this socket's host (with
+/// the port when it is not the scheme's default); `dcl-<nonce>` names none and follows
+/// [`SIGN_HOSTLESS_CHALLENGES`].
+pub(crate) fn may_sign_challenge(challenge: &str, protocol: &str, socket: &reqwest::Url) -> bool {
+    let Some(rest) = challenge.strip_prefix("dcl-") else {
+        return false;
+    };
+    let Some((named_protocol, rest)) = rest.split_once(':') else {
+        return SIGN_HOSTLESS_CHALLENGES;
+    };
+    let Some((named_host, nonce)) = rest.rsplit_once(':') else {
+        return false;
+    };
+    let Some(host) = socket.host_str() else {
+        return false;
+    };
+    let host = match socket.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    named_protocol == protocol && !nonce.is_empty() && named_host.eq_ignore_ascii_case(&host)
+}
+
 /// The signed reply to a handshake packet, or `None` once the server welcomes this peer.
 async fn handshake_reply(
     message: server_packet::Message,
     wallet: &Wallet,
+    socket: &reqwest::Url,
 ) -> Result<Option<ClientPacket>, anyhow::Error> {
     match message {
         server_packet::Message::Welcome(_) => Ok(None),
@@ -739,7 +770,7 @@ async fn handshake_reply(
                 debug!("archipelago reports an existing session for this wallet");
             }
             debug!("archipelago challenge received");
-            if !challenge_to_sign.starts_with("dcl-") {
+            if !may_sign_challenge(&challenge_to_sign, "archipelago", socket) {
                 return Err(AdmissionError::new(FailureKind::Invalid).into());
             }
             let chain = wallet.sign_message(challenge_to_sign).await?;
@@ -1198,7 +1229,9 @@ mod tests {
         use dcl_component::proto_components::kernel::comms::v3::KickedMessage;
         let mut wallet = Wallet::default();
         wallet.finalize_as_guest_with_seed([7; 32]);
-        let reply = |message| futures_lite::future::block_on(handshake_reply(message, &wallet));
+        let socket = reqwest::Url::parse("wss://realm.example/ws").unwrap();
+        let reply =
+            |message| futures_lite::future::block_on(handshake_reply(message, &wallet, &socket));
 
         let signed = reply(server_packet::Message::ChallengeResponse(
             ChallengeResponseMessage {
@@ -1225,6 +1258,123 @@ mod tests {
             kicked.downcast_ref::<AdmissionError>().unwrap().kind,
             FailureKind::IdentityConflict
         );
+    }
+
+    #[test]
+    fn a_challenge_naming_another_host_is_not_signed() {
+        let mut wallet = Wallet::default();
+        wallet.finalize_as_guest_with_seed([7; 32]);
+        let socket = reqwest::Url::parse("wss://realm.example/ws").unwrap();
+        let reply = |challenge: &str| {
+            futures_lite::future::block_on(handshake_reply(
+                server_packet::Message::ChallengeResponse(ChallengeResponseMessage {
+                    challenge_to_sign: challenge.to_owned(),
+                    already_connected: false,
+                }),
+                &wallet,
+                &socket,
+            ))
+        };
+
+        let own = "dcl-archipelago:realm.example:00ff";
+        let Some(ClientPacket {
+            message: Some(client_packet::Message::SignedChallenge(signed)),
+            ..
+        }) = reply(own).unwrap()
+        else {
+            panic!("expected a signed challenge");
+        };
+        assert!(signed.auth_chain_json.contains(own));
+
+        for refused in [
+            "dcl-archipelago:other.example:00ff",
+            "dcl-archipelago:realm.example:8443:00ff",
+            "dcl-ws-room:realm.example:00ff",
+            "dcl-archipelago:realm.example:",
+            "dcl-realm.example:00ff",
+            "challenge",
+        ] {
+            let error = reply(refused).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<AdmissionError>().unwrap().kind,
+                FailureKind::Invalid,
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn challenge_hosts_compare_as_the_socket_was_dialed() {
+        let url = |address: &str| reqwest::Url::parse(address).unwrap();
+        for (challenge, protocol, socket, signs) in [
+            (
+                "dcl-archipelago:realm.example:ab",
+                "archipelago",
+                "wss://realm.example/ws",
+                true,
+            ),
+            (
+                "dcl-archipelago:realm.example:ab",
+                "archipelago",
+                "wss://Realm.Example:443/ws",
+                true,
+            ),
+            (
+                "dcl-archipelago:127.0.0.1:5000:ab",
+                "archipelago",
+                "ws://127.0.0.1:5000/ws",
+                true,
+            ),
+            (
+                "dcl-archipelago:[::1]:5000:ab",
+                "archipelago",
+                "ws://[::1]:5000/ws",
+                true,
+            ),
+            (
+                "dcl-ws-room:realm.example:ab",
+                "ws-room",
+                "wss://realm.example/rooms/a",
+                true,
+            ),
+            (
+                "dcl-archipelago:127.0.0.1:ab",
+                "archipelago",
+                "ws://127.0.0.1:5000/ws",
+                false,
+            ),
+            (
+                "dcl-archipelago:realm.example:ab",
+                "ws-room",
+                "wss://realm.example/ws",
+                false,
+            ),
+            (
+                "dcl-archipelago:realm.example.evil.example:ab",
+                "archipelago",
+                "wss://realm.example/ws",
+                false,
+            ),
+            // Older servers name no host.
+            (
+                "dcl-0.k3j2h1",
+                "archipelago",
+                "wss://realm.example/ws",
+                SIGN_HOSTLESS_CHALLENGES,
+            ),
+            (
+                "dcl-00ff",
+                "ws-room",
+                "wss://realm.example/ws",
+                SIGN_HOSTLESS_CHALLENGES,
+            ),
+        ] {
+            assert_eq!(
+                may_sign_challenge(challenge, protocol, &url(socket)),
+                signs,
+                "{challenge} at {socket}"
+            );
+        }
     }
 
     /// Pulse's `DuplicateSession` puts the open socket in identity conflict: it closes, and is not

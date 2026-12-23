@@ -99,6 +99,17 @@ impl ChallengeStore {
         })
     }
 
+    /// The text a socket signs for `nonce`. It starts with `dcl-`, which is all older clients
+    /// look for. With a configured host it is `dcl-archipelago:<host>:<nonce>`, so a client
+    /// can tell which server asked for the signature; without one, `dcl-<nonce>`.
+    pub fn challenge_text(&self, nonce: &[u8; 32]) -> String {
+        let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        match &self.cfg.challenge_host {
+            Some(host) => format!("dcl-archipelago:{host}:{nonce}"),
+            None => format!("dcl-{nonce}"),
+        }
+    }
+
     pub fn issue(&self, challenge: &str) -> Issuance {
         self.put_for_key(&uuid::Uuid::new_v4().to_string(), challenge)
     }
@@ -1023,6 +1034,48 @@ mod tests {
               "signature": signer.sign_message_sync(challenge.as_bytes()).unwrap().to_string() }
         ]))
         .unwrap()
+    }
+
+    /// A challenge names the host that issued it, and a host redeems only its own.
+    #[tokio::test]
+    async fn a_challenge_names_its_host_and_another_hosts_is_not_redeemed() {
+        let host = |name: &str| {
+            ChallengeStore::new(AuthConfig {
+                challenge_host: Some(name.to_owned()),
+                ..cfg()
+            })
+        };
+        let (here, there) = (host("realm.example"), host("other.example:5000"));
+        let nonce = [0xab; 32];
+        let hex = "ab".repeat(32);
+        assert_eq!(
+            here.challenge_text(&nonce),
+            format!("dcl-archipelago:realm.example:{hex}")
+        );
+        assert_eq!(
+            there.challenge_text(&nonce),
+            format!("dcl-archipelago:other.example:5000:{hex}")
+        );
+        // No configured host: the challenge older servers issue.
+        assert_eq!(
+            ChallengeStore::new(cfg()).challenge_text(&nonce),
+            format!("dcl-{hex}")
+        );
+
+        let signer = alloy::signers::local::PrivateKeySigner::random();
+        let (ours, theirs) = (here.challenge_text(&nonce), there.challenge_text(&nonce));
+        let issued = here.issue(&ours);
+        assert!(matches!(
+            here.redeem_and_verify_payload(&issued, &ours, &signed(&signer, &theirs), None)
+                .await,
+            Err(AuthError::ChallengeMismatch)
+        ));
+        assert_eq!(
+            here.redeem_and_verify_payload(&issued, &ours, &signed(&signer, &ours), None)
+                .await
+                .unwrap(),
+            format!("{:#x}", signer.address())
+        );
     }
 
     #[test]

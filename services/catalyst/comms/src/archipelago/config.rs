@@ -78,6 +78,39 @@ pub struct AuthConfig {
     /// and never speaks holds a connection for nothing.
     pub challenge_request_timeout_ms: u64,
     pub deny_list_url: Option<String>,
+    /// The host (and port, when not the scheme's default) clients dial for `/ws`, named in
+    /// every challenge so a client can tell which server asked for its signature. `None`
+    /// issues the challenge without one.
+    pub challenge_host: Option<String>,
+}
+
+/// The host a challenge names for a node advertising `adapters` (`COMMS_FIXED_ADAPTER`,
+/// `COMMS_ADAPTER`): the host of their archipelago socket URL. `None` when no adapter is an
+/// archipelago one, or when two of them name different hosts, since a client that dialed the
+/// other one would refuse the challenge.
+pub fn advertised_challenge_host<'a>(
+    adapters: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    let mut hosts = adapters.into_iter().filter_map(archipelago_adapter_host);
+    let host = hosts.next()?;
+    hosts.all(|other| other == host).then_some(host)
+}
+
+/// `host[:port]` of the socket URL in an archipelago adapter (`archipelago:<ws url>`, with
+/// any `fixed-adapter:` or repeated `archipelago:` prefix), the port only when it is not the
+/// scheme's default.
+fn archipelago_adapter_host(adapter: &str) -> Option<String> {
+    let adapter = adapter.trim();
+    let at = adapter.find("wss://").or_else(|| adapter.find("ws://"))?;
+    if !adapter[..at].split(':').any(|part| part == "archipelago") {
+        return None;
+    }
+    let url = url::Url::parse(&adapter[at..]).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
 }
 
 impl Default for AuthConfig {
@@ -88,6 +121,7 @@ impl Default for AuthConfig {
             handshake_timeout_ms: 60_000,
             challenge_request_timeout_ms: 10_000,
             deny_list_url: None,
+            challenge_host: None,
         }
     }
 }
@@ -122,6 +156,8 @@ pub struct RawSettings {
     pub challenge_request_timeout_ms: u64,
     /// `DENY_LIST_URL`.
     pub deny_list_url: Option<String>,
+    /// [`advertised_challenge_host`] of the adapters this node advertises.
+    pub challenge_host: Option<String>,
     /// `ISLAND_CHANGED_DEDUP_MS`.
     pub island_changed_dedup_ms: f64,
     /// `COMMIT_HASH`.
@@ -142,6 +178,7 @@ impl Settings {
             .deny_list_url
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
+        auth.challenge_host = raw.challenge_host;
         let max_sockets = raw.max_sockets.max(1);
         let server = ServerConfig {
             max_sockets,
@@ -263,9 +300,63 @@ mod tests {
             handshake_timeout_ms: 0,
             challenge_request_timeout_ms,
             deny_list_url: None,
+            challenge_host: None,
             island_changed_dedup_ms: 10_000.0,
             commit_hash: None,
         }
+    }
+
+    #[test]
+    fn the_challenge_host_is_the_advertised_archipelago_socket_host() {
+        for (adapters, host) in [
+            (
+                vec!["archipelago:wss://Realm.Example/ws"],
+                Some("realm.example"),
+            ),
+            (
+                vec!["archipelago:wss://realm.example:443/ws"],
+                Some("realm.example"),
+            ),
+            (
+                vec!["fixed-adapter:archipelago:ws://127.0.0.1:5000/ws"],
+                Some("127.0.0.1:5000"),
+            ),
+            (
+                vec!["archipelago:wss://realm.example/ws", "offline:offline", ""],
+                Some("realm.example"),
+            ),
+            (
+                vec![
+                    "archipelago:wss://realm.example/ws",
+                    "fixed-adapter:archipelago:wss://realm.example/ws",
+                ],
+                Some("realm.example"),
+            ),
+            // Two advertised sockets on different hosts: no single host to name.
+            (
+                vec![
+                    "archipelago:wss://a.example/ws",
+                    "archipelago:archipelago:wss://b.example/ws",
+                ],
+                None,
+            ),
+            (vec!["livekit:wss://sfu.example?access_token=t"], None),
+            (vec!["ws-room:wss://realm.example/ws"], None),
+            (vec!["offline:offline"], None),
+            (vec![], None),
+        ] {
+            assert_eq!(
+                advertised_challenge_host(adapters.iter().copied()).as_deref(),
+                host,
+                "{adapters:?}"
+            );
+        }
+        let mut raw = raw(0, 0);
+        raw.challenge_host = Some("realm.example".into());
+        assert_eq!(
+            Settings::resolve(raw).auth.challenge_host.as_deref(),
+            Some("realm.example")
+        );
     }
 
     #[test]
@@ -303,6 +394,7 @@ mod tests {
             handshake_timeout_ms: process.worlds.handshake_timeout,
             challenge_request_timeout_ms: process.worlds.challenge_request_timeout,
             deny_list_url: process.worlds.deny_list(),
+            challenge_host: None,
             island_changed_dedup_ms: process.worlds.island_changed_dedup_ms,
             commit_hash: process.node.commit_hash,
         });

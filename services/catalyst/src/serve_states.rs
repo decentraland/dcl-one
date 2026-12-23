@@ -479,6 +479,14 @@ pub(super) async fn comms_states(
         handshake_timeout_ms: config.worlds.handshake_timeout,
         challenge_request_timeout_ms: config.worlds.challenge_request_timeout,
         deny_list_url: config.worlds.deny_list(),
+        challenge_host: archipelago::config::advertised_challenge_host(
+            [
+                config.explore.comms_fixed_adapter.as_deref(),
+                Some(config.explore.comms_adapter.as_str()),
+            ]
+            .into_iter()
+            .flatten(),
+        ),
         island_changed_dedup_ms: config.worlds.island_changed_dedup_ms,
         commit_hash: config.node.commit_hash.clone(),
     });

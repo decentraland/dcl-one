@@ -237,6 +237,8 @@ handshake. Each client source, counted like the per-source socket cap, holds at 
 `WS_MAX_PENDING_HANDSHAKES_PER_IP` pending handshakes (default 8, 0 unlimited), beyond that 429;
 a socket must send its challenge request within `CHALLENGE_REQUEST_TIMEOUT` (default 10 s) of opening and its signed challenge
 within `HANDSHAKE_TIMEOUT` (default 60 s, as the pinned upstream ws-connector) of the challenge;
+the challenge names the host of the archipelago socket the node advertises (`COMMS_FIXED_ADAPTER`, `COMMS_ADAPTER`) as
+`dcl-archipelago:<host>:<nonce>`, and is `dcl-<nonce>` when neither advertises one or the two name different hosts;
 `WS_MAX_SOCKETS_PER_IP` (default 64, 0 unlimited) limits sockets per attributable client
 source (IPv4 address or IPv6 /64), with 429 beyond the limit. Catalyst uses a valid `X-Real-IP`
 from a proxy in `HTTP_TRUSTED_PROXY_CIDRS` or the address of an unlisted public TCP peer.

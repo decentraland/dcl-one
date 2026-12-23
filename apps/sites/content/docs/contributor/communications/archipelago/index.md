@@ -14,6 +14,8 @@ After opening the socket, request and sign a challenge to verify your identity.
 
 The first message a client sends is a [`ChallengeRequestMessage`](#challengerequestmessage) with their Ethereum address. They will receive a [`ChallengeResponseMessage`](#challengeresponsemessage) with a randomly generated string to sign, and must respond with a [`SignedChallengeMessage`](#signedchallengemessage).
 
+The challenge always starts with `dcl-`. A connector that knows its advertised host issues `dcl-archipelago:<host>:<nonce>`, where `<host>` is the host of the advertised WebSocket URL, followed by `:<port>` when the port is not the scheme's default. A client that receives this form should sign it only when `<host>` is the host it connected to. Other connectors issue `dcl-<nonce>`, which names no host. The connector accepts a signature only over the exact challenge it issued on that socket.
+
 The [`SignedChallengeMessage`](#signedchallengemessage) carries a JSON-serialized [authentication chain](/docs/contributor/authentication/authchain/) that begins with the provided address, and ends with the challenge signature.
 
 The connector sends a [`WelcomeMessage`](#welcomemessage) after verifying the signed challenge and admitting the session.
