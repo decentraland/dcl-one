@@ -231,6 +231,7 @@ describe('UpdatePriceFlow', () => {
       live = false
       await act(async () => last(update.mutate)[1].onError?.(new Error('ended')))
       expect(screen.getByTestId('sale-error-modal-description')).toHaveTextContent(/no longer on sale.*put the item on sale again/i)
+      expect(screen.getByTestId('sale-error-cancel')).toHaveTextContent('Close')
       expect(screen.queryByTestId('sale-error-retry')).not.toBeInTheDocument()
     })
 
@@ -251,6 +252,7 @@ describe('UpdatePriceFlow', () => {
       prepared = { kind: 'gone' }
       renderFlow('managed')
       expect(screen.getByTestId('sale-error-modal-description')).toHaveTextContent(/no longer on sale/i)
+      expect(screen.getByTestId('sale-error-cancel')).toHaveTextContent('Cancel')
       expect(screen.queryByTestId('sale-error-retry')).not.toBeInTheDocument()
     })
   })

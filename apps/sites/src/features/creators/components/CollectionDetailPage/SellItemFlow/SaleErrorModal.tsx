@@ -29,7 +29,7 @@ export function SaleErrorModal({ stage, reason, onCancel, onRetry }: Props) {
       description={t(description)}
       art={{ src: errorArt }}
       onClose={onCancel}
-      cancel={{ label: t('sell_item_modal.cancel'), onClick: onCancel, testId: 'sale-error-cancel' }}
+      cancel={{ label: t(reason === 'review_ended' ? 'sell_item_modal.error.close' : 'sell_item_modal.cancel'), onClick: onCancel, testId: 'sale-error-cancel' }}
       confirm={
         canRetry
           ? { label: t('sell_item_modal.error.try_again'), onClick: onRetry, testId: 'sale-error-retry' }

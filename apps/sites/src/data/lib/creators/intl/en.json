@@ -520,6 +520,7 @@
       "description_update": "Something went wrong while updating the price. Please wait a moment and try again.",
       "description_sold_out": "Every unit of this item has already been minted, so it can’t be put on sale.",
       "try_again": "Try again",
+      "close": "Close",
       "description_not_listed": "This item is no longer on sale, so there is nothing to change. Refresh the page to see its current status.",
       "description_review_ended": "Your item is no longer on sale: the old price was removed, but the new one wasn’t listed. Close this and put the item on sale again.",
       "title_send": "We couldn’t send your items",
