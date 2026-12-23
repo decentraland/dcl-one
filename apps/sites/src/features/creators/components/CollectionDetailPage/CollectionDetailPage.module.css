@@ -3,15 +3,11 @@
   flex-direction: column;
   gap: var(--dcl-space-24);
   /* One screen under the shell's padding, so an empty state grows to fill it. */
-  min-height: calc(100vh - var(--nav-h) - var(--sub-nav-h) - 108px);
+  min-height: calc(100vh - var(--nav-h) - var(--sub-nav-h) - 2 * var(--page-pad-y));
+}
 
-  @media (max-width: 768px) {
-    min-height: calc(100vh - var(--nav-h) - var(--sub-nav-h) - 64px);
-  }
-
-  & > [data-testid="collection-no-items"] {
-    flex: 1;
-  }
+.fill {
+  flex: 1;
 }
 
 .header {
@@ -160,11 +156,6 @@
   align-items: center;
   gap: var(--dcl-space-8);
   min-width: 0;
-
-  /* Figma's pill-icon-text: 8px before its 24px icon. */
-  & button:has(> svg:first-child) {
-    padding-left: var(--dcl-space-8);
-  }
 
   @media (max-width: 768px) {
     max-width: 100%;

@@ -78,19 +78,24 @@ export default function CreatorsShell({ page, sid }: { page: CreatorsPage; sid: 
   else if (gated) content = <NotFoundPage />
   else content = <Page />
 
-  const body = (
-    <div
-      className={`${styles.root} ${sectionField}`}
-      data-creators
-      data-fullscreen={fullscreen || undefined}
-      data-glow={GLOW.includes(page) || undefined}
-    >
+  const frame = (
+    <>
       {!fullscreen && <SubNav />}
       <main className={styles.page}>
         <ErrorBoundary>
           <Suspense fallback={<Loading />}>{content}</Suspense>
         </ErrorBoundary>
       </main>
+    </>
+  )
+
+  const body = (
+    <div
+      className={`${styles.root} ${sectionField}`}
+      data-creators
+      data-fullscreen={fullscreen || undefined}
+    >
+      {GLOW.includes(page) ? <div className={styles.glow}>{frame}</div> : frame}
       <Toasts />
     </div>
   )

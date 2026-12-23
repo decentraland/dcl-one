@@ -13,6 +13,12 @@ describe('Chip', () => {
       expect(toggle.parentElement!.className).toMatch(/pillText/)
     })
 
+    it('holds its icon in the 24px slot of pill-icon-text', () => {
+      render(<Chip variant="pill-text" label="Wearables" icon={<svg data-testid="glyph" />} data-testid="wearables" />)
+      expect(screen.getByTestId('glyph').parentElement!.className).toMatch(/icon/)
+      expect(screen.getByTestId('glyph').parentElement!.parentElement).toBe(screen.getByTestId('wearables'))
+    })
+
     it('reads an announced badge as part of its name', () => {
       render(<Chip variant="pill-text" label="Rejected" badge={<CountBadge count={2} announce />} />)
       expect(screen.getByRole('button', { name: 'Rejected 2' })).toBeInTheDocument()

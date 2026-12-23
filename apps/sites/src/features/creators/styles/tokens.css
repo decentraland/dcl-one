@@ -50,6 +50,9 @@
   --color-red-tint: rgba(204, 29, 44, 0.2);
   --color-muted-tint: rgba(160, 155, 168, 0.2);
   --color-violet-tint: rgba(165, 36, 179, 0.3);
+  /* The blurred glows behind the collections pages; no foundation token carries them yet. */
+  --color-glow-orchid: #dd56ff;
+  --color-glow-lilac: #bf56ff;
 
   --gradient-cerise: linear-gradient(135deg, #ff2d55 0%, #c640cd 100%);
   --gradient-flare: linear-gradient(157.44deg, #ffbc5b 0%, #ff2d55 50.52%, #c640cd 100%);
