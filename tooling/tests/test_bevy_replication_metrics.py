@@ -381,16 +381,16 @@ class ReplicationMetricsTest(unittest.TestCase):
     def test_a_cell_pools_the_starts_of_the_runs_that_have_one(self):
         def raw(jumps, start):
             zeros = {k: [] for k in rm.LISTS} | dict.fromkeys(rm.MAXES, 0.0)
-            keys = ('runs', 'secs', 'window_s', 'undrawn_s', 'jumps', 'steady_s', 'hitch_s', 'back_n', 'run_s',
+            keys = ('runs', 'secs', 'window_s', 'whole_s', 'undrawn_s', 'jumps', 'steady_s', 'hitch_s', 'back_n', 'run_s',
                     'back_straight_n', 'straight_s', 'back_stop_n', 'back_turn_n', 'a_run_s', 'ex_n', 'mov_n', 'corr_n',
                     'b_s', 'far_n', 'far_on', 'tier_flips', 'tier_s', 'frames', 'frame_s', 'hitch_frames',
                     'slow20_frames')
             return {**zeros, **dict.fromkeys(keys, 0), 'runs': 1, 'secs': 30.0, 'steady_s': 30.0, 'jumps': jumps,
-                    'start': start}
+                    'whole_s': 30.0, 'fresh': True, 'start': start}
 
         c = rm.cell([raw(1, raw(10, None)), raw(3, raw(20, None)), raw(2, None)])
         self.assertEqual((c['jumps04_pm'], c['start_jumps04_pm'], c['start_jumps04_pm_med']), (4.0, 30.0, 30.0))
-        self.assertEqual((c['runs_with']['jumps04_pm'], c['runs_with']['start_jumps04_pm']), (3, 2))
+        self.assertEqual((c['runs_with']['jumps04_pm'], c['runs_with']['start_jumps04_pm'], c['fresh']), (3, 2, 3))
 
     def test_a_time_undrawn_is_left_out_and_reported(self):
         whole = trajectory(hitch=(0, 0), extrap=(0, 0), corr=(0, 0))
@@ -1070,10 +1070,70 @@ class StartTest(unittest.TestCase):
         # each run of the rig connects anew
         self.assertEqual(self.check(self.runs('rig', ghost=self.shaky, clock='rig'))[0], 1)
 
-    def test_a_live_runs_reconnect_makes_its_case_a_new_session(self):
-        meta = {'replies': {'aWallet': WALLET, 'n3.reconnect': {'off': 1.0}, 'clean': 'ok'}}
-        self.assertEqual(rm.reconnected(meta), ('n3',))
-        self.assertEqual(rm.reconnected({}), ())
+    def test_a_live_run_tells_that_its_case_began_on_a_new_session(self):
+        flows = {'cases': [{'label': 'clean', 'flows': {'a': 1, 'b': 1}}]}
+        reply = {'replies': {'clean.reconnect': {'authenticated': 1.0}}}
+        self.assertEqual(rm.reconnected({**flows, **reply}), ('clean', 'clean'))
+        old = ({}, {'cases': [{'label': 'clean', 'flows': {'a': 0, 'b': 1}}]}, {'cases': [{'label': 'n3', 'flows': {'a': 1}}]},
+               {'replies': {'clean.reconnect': 'reconnect failed: timeout'}})
+        frames = [(k, k / FPS, (6.0 * abs((k / FPS + 4) % 8 - 4), 0.0),
+                   self.shaky(k / FPS, 6.0 * abs((k / FPS + 3.8) % 8 - 4))) for k in range(58 * FPS)]
+        for write in (write_trace, write_pair):
+            path = self.dir / write.__name__
+            write(path, frames)
+            meta = {'marks': [{'name': 'k=clean', 'w': 1000.0 * 1000}, {'name': 'done', 'w': 1000.0 * 1058}]}
+            for told, fresh in ((flows, 1), (reply, 1), *((m, 0) for m in old)):
+                with self.subTest(write=write.__name__, told=told):
+                    (path / 'meta.json').write_text(json.dumps(
+                        {**meta, **told, 'replies': {'aWallet': WALLET, **told.get('replies', {})}}), encoding='utf-8')
+                    ref = self.dir / 'live.json'
+                    run_cli([str(path), '--write-reference', str(ref), '--sha', 'client=abc'])
+                    values = json.loads(ref.read_text(encoding='utf-8'))['cases']['clean']['values']
+                    self.assertEqual((values['fresh'], values['start_jumps04_pm'] is not None), (fresh, bool(fresh)))
+
+    def test_a_cell_takes_no_start_of_an_older_session(self):
+        def raws(fresh):
+            raw = rm.measure_raw(rm.from_recording(next(self.headed.iterdir())))[0][1]
+            return [{**raw, 'fresh': f, 'start': {**raw['start'], 'jumps': 90}} for f in fresh]
+
+        old, new = rm.cell(raws([False] * 5)), rm.cell(raws([True] * 5))
+        self.assertTrue(math.isnan(old['start_jumps04_pm']))
+        self.assertGreater(new['start_jumps04_pm'], 0)
+        for layer, headed in ((old, old), (old, new), (new, old)):
+            r = rm.agree(layer, headed, 'clean')['start_jumps04_pm']
+            self.assertEqual((r['ok'], r['why']), (None, 'only 0 runs on a new session'))
+        self.assertIs(rm.agree(new, new, 'clean')['start_jumps04_pm']['ok'], True)
+        # an older repeat beside a new one leaves the run no start
+        runs, _ = rm.case_runs([('x', 'clean#0', raws([True])[0]), ('x', 'clean#1', raws([False])[0])])
+        self.assertEqual(rm.cell([raw for _, raw in runs['clean']])['fresh'], 0)
+
+    def test_a_player_lost_in_the_start_disagrees_on_any_session(self):
+        def lost(since, until):
+            return lambda t, x: None if since < t < until else self.drawn(t, x)
+
+        for name, ghost, share in (('gone', lost(20, 99), 0.66), ('back', lost(3, 23), 0.357)):
+            with self.subTest(name=name):
+                code, rows = self.check(self.runs(name, ghost=ghost))
+                self.assertEqual((code, rows['undrawn_share']['ok']), (1, False))
+                self.assertAlmostEqual(rows['undrawn_share']['layer'], share, delta=0.01)
+                self.assertNotIn(None, rows)  # no run is left out
+
+    def test_a_case_is_measured_as_most_of_its_runs(self):
+        ref = self.dir / 'short.json'
+        run_cli([str(self.runs('most short', secs=(48, 48, 58))), '--write-reference', str(ref), '--sha', 'client=abc'])
+        case = json.loads(ref.read_text(encoding='utf-8'))['cases']['clean']
+        self.assertEqual((case['n'], case['values']['split'], [d['input'] for d in case['dropped']]),
+                         (2, False, ['clean__60fps_s2']))
+
+    def test_a_start_metric_that_the_reference_lacks_makes_no_exit_code(self):
+        ref = json.loads(self.ref.read_text(encoding='utf-8'))
+        case = ref['cases']['clean']
+        case['values']['start_stop_over_max_cm_med'] = None
+        for run in case['runs']:
+            run['start_stop_over_max_cm'] = None
+        path = self.dir / 'no stop.json'
+        path.write_text(json.dumps(ref), encoding='utf-8')
+        self.assertEqual(self.check(self.headed, '--new-session', ref=path)[0], 0)
 
     def test_events_of_the_start_alone_disagree(self):
         def overshoot(t, x):
@@ -1110,6 +1170,8 @@ class StartTest(unittest.TestCase):
         (_, m), = rm.measure(rm.from_recording(next(still.iterdir())))
         self.assertEqual((m['secs'], m['lag_ms']), (56.0, 200))
         self.assertTrue(math.isnan(m['start_lag_ms']))
+        code, rows = self.check(self.dir / 'still')
+        self.assertEqual((code, rows[None]['why']), (3, 'nothing to measure after its start'))
 
     def test_the_fewest_frames_a_second_may_fall_in_the_start(self):
         path = self.runs('slow', secs=(58,)) / 'clean__60fps_s0.jsonl'

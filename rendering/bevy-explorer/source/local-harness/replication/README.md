@@ -157,9 +157,9 @@ that arrives after the input that names it makes the server send the player's la
 a later time, and the observer draws a stop and a dash. By 25 s of `s62` the files of its jog and its run
 are registered, and from there on a case jumps as often on a new session as on an older one. The
 `start_` metrics tell how a remote player looks in its first seconds. They are compared only over runs known to
-have played the case on a new session: a live run whose `meta.json` holds the reconnect before the case
-(`<label>.reconnect` in `replies`), a run of the rig, or any run with `--new-session`; with fewer than five
-of those on either side they decide nothing. A shorter window, as a pause's, is measured whole. Where
+have played the case on a new session: a live run whose `meta.json` records a new flow of the sender for the
+case (the live runner's `cases[].flows`), a run of the rig, or any run with `--new-session`; with fewer than
+five of those on either side they decide nothing. A shorter window, as a pause's, is measured whole. Where
 a case is measured in two parts, a run too short for that is left out and named, as one that stopped early.
 
 The lag is searched up to 0.9 s. A fit that ends there, or at 0 as when two wall clocks disagree, is no
@@ -244,7 +244,7 @@ beside the other metrics, or record more runs.
 
 Percentages are of the reference's value. A comparison counts only with at least five runs on each
 side that have a value of the metric (ten for the longest hole, whose median of five runs one lossy run
-moves); with fewer, `agree` reports how it would stand without deciding. A layer with enough runs, more of
+moves, and for the jumps and Δv P99 on `n3`, `dl-burst` and `mobile-4g-both`); with fewer, `agree` reports how it would stand without deciding. A layer with enough runs, more of
 whose repeats or holds lack a value than of the reference's, does not agree. Resyncs and disconnects
 come from the session, not the recordings, so the caller adds them to a cell (`cell(raws, extra)`).
 
@@ -400,7 +400,8 @@ matrix to the same bytes, so the other options cannot move the self replica's nu
 one trajectory alike, reads the lag of a link held for 2 s, writes and checks a reference file, fits a known delay to the millisecond, puts a known disturbance in the right part
 of Δv and a disturbed start in the `start_` metrics alone, and checks each threshold of `AGREE` at its edge.
 
-A live comparison of two builds decides only with at least five alternating boots per arm. The
+A live comparison of two builds decides only with at least five alternating boots per arm, ten for the jumps
+and Δv P99 on `n3`, `dl-burst` and `mobile-4g-both`. The
 arms differ when their pooled cells differ by more than the reference's run-to-run spread: Δv P99
 steady by max(1.4 m/s, 30 %), position P95 by max(4 cm, 35 %) or the lag by 17 ms. A smaller
 difference is noise; Δv P50 and P95, which single episodes move less, stand beside it.
