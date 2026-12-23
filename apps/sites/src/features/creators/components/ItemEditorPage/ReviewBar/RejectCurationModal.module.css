@@ -39,7 +39,7 @@
   align-items: center;
   gap: 4px;
   padding: 4px 8px;
-  border-radius: calc(var(--dcl-radius-sm) / 2);
+  border-radius: var(--radius-chip);
   background: var(--dcl-transparencies-black-60);
   font-size: 12px;
   font-weight: 600;
