@@ -267,6 +267,16 @@ convert it. A longer run is explained up to there and says what was `NOT RECORDE
 pnpm run perf explain tour --app <build folder> --param visits=1 --hold 10
 ```
 
+## Every night
+
+`.github/workflows/bevy-explorer-nightly-memory.yml` runs `tour` three times on the live page, on the
+Windows GPU runner, and keeps the results folders and a page with the three as an artifact for 90 days.
+It judges nothing and opens no issue: a limit needs weeks of nights first. A start that fails is tried
+up to three times and counted in the run's summary, and a launch that fails later is kept and not
+repeated. It runs only while the `BEVY_EXPLORER_NIGHTLY_MEMORY` repository variable is `true`; unset, it
+is skipped, a manual run included. It should take the runner about half an hour (an estimate), and a
+loading-time check or a pull request's scenarios wait for it. It ends early once dcl.dev refuses a file.
+
 ## When it fails
 
 A run fails, with exit code 1, when the scenario throws, its time limit passes (`timeoutMs`,
