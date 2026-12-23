@@ -1683,6 +1683,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     } else {
       const following: GroupProgress =
         progress.status === 'submitted' || progress.status === 'pending' ? progress : { ...progress, status: op.txHash || progress.txHash ? 'pending' : 'submitted', txHash: progress.txHash ?? op.txHash ?? null }
+      // The watcher skips an attempt its store doesn't hold, as when the checkout's own writes were lost: put it back.
+      const held = store.getSnapshot().checkout?.groups[0]
+      if (!held || held.attemptId !== following.attemptId) store.replaceCheckout({ id: op.id, account: op.buyer, groups: [following], createdAt: op.createdAt })
       const result = await svc.watch(watchDeps(op, store), following).catch((): GroupResult => ({ status: 'pending', txHash: following.txHash }))
       if (result.status === 'confirmed') {
         settled(op, 'succeeded', { txHash: result.txHash })
