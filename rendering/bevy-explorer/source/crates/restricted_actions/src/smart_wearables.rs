@@ -586,6 +586,7 @@ fn resolve_entries(
                     .and_then(|key| preview.content.hash(&key).map(|h| h.into_owned()))
                 {
                     None => Phase::NotSmart,
+                    Some(hash) if common::self_preview::is_draft_hash(&hash) => Phase::NotSmart,
                     Some(scene_json_hash) => {
                         // the preview's content, registered as a wearable's collection would be
                         let collection = format!("{scene_json_hash}-preview");
