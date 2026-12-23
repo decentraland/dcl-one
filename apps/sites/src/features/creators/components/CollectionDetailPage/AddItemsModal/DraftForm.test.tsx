@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { TranslationProvider } from '@/data/lib/creators/intl'
 import { BodyShapeType, ItemType, type Item } from '@/data/lib/creators/items'
+import { EmotePlayMode } from '@/data/lib/creators/itemFactory'
 import { createDraft, type ItemDraft } from './AddItemsModal.state'
 import { DraftForm } from './DraftForm'
 
@@ -14,6 +15,7 @@ vi.mock('../../../hooks/useThumbnailValidation', () => ({ useThumbnailValidation
 const wrapper = ({ children }: { children: ReactNode }) => <TranslationProvider>{children}</TranslationProvider>
 
 function renderForm(patch: Partial<ItemDraft>, extra: Partial<Parameters<typeof DraftForm>[0]> = {}) {
+  const onUpdate = vi.fn()
   const draft: ItemDraft = {
     ...createDraft(new File([''], 'jacket.glb')),
     status: 'ready',
@@ -30,7 +32,7 @@ function renderForm(patch: Partial<ItemDraft>, extra: Partial<Parameters<typeof 
       draft={draft}
       drafts={[draft]}
       collectionItems={[]}
-      onUpdate={vi.fn()}
+      onUpdate={onUpdate}
       onOpenThumbnail={onOpenThumbnail}
       onOpenVideo={vi.fn()}
       onVideoChange={vi.fn()}
@@ -38,7 +40,7 @@ function renderForm(patch: Partial<ItemDraft>, extra: Partial<Parameters<typeof 
     />,
     { wrapper }
   )
-  return { onOpenThumbnail }
+  return { draft, onOpenThumbnail, onUpdate }
 }
 
 describe('DraftForm thumbnail', () => {
@@ -65,6 +67,35 @@ describe('DraftForm thumbnail', () => {
     renderForm({ isVariant: false, metrics: null })
     expect(screen.getAllByTestId('draft-metrics-loading')).toHaveLength(3)
     expect(screen.queryByTestId('draft-thumbnail-loading')).not.toBeInTheDocument()
+  })
+})
+
+describe('DraftForm choices with the keyboard', () => {
+  it('moves the play mode with the arrow keys from its one tab stop', async () => {
+    const { draft, onUpdate } = renderForm({ type: ItemType.EMOTE, playMode: EmotePlayMode.SIMPLE })
+    const loop = screen.getByTestId('play-mode-loop')
+    const once = screen.getByTestId('play-mode-simple')
+    expect(loop).toHaveAttribute('tabindex', '-1')
+    expect(once).toHaveAttribute('tabindex', '0')
+    once.focus()
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(onUpdate).toHaveBeenCalledWith(draft.id, { playMode: EmotePlayMode.LOOP })
+    expect(loop).toHaveFocus()
+  })
+
+  it('answers the variant question with the arrow keys', async () => {
+    const { draft, onUpdate } = renderForm({ isVariant: false })
+    screen.getByRole('radio', { name: 'No' }).focus()
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(onUpdate).toHaveBeenCalledWith(draft.id, { isVariant: true, variantTargetId: null })
+  })
+
+  it('moves the body shape with the arrow keys, wrapping at the end', async () => {
+    const { draft, onUpdate } = renderForm({ bodyShape: BodyShapeType.MALE })
+    screen.getByTestId('body-shape-male').focus()
+    await userEvent.keyboard('{ArrowRight}')
+    expect(onUpdate).toHaveBeenCalledWith(draft.id, expect.objectContaining({ bodyShape: BodyShapeType.BOTH }))
+    expect(screen.getByTestId('body-shape-both')).toHaveFocus()
   })
 })
 

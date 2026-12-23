@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Button } from '@dcl/one-ui'
 import { AddIcon, CloseIcon, RemoveIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { track } from '@/data/lib/creators/analytics'
@@ -146,30 +147,30 @@ export function TransferCard({
       </ol>
       <div className={styles.recipientActions}>
         {!full && (
-          <button
-            className={styles.linkButton}
-            type="button"
+          <Button
+            variant="outline"
+            size="sm"
+            startIcon={<AddIcon />}
             disabled={showInput}
             data-testid={`${testId}-add-recipient`}
             onClick={() => setAdding(true)}
           >
-            <AddIcon />
             {t('send_items_modal.add_recipient')}
-          </button>
+          </Button>
         )}
         {transfer.recipients.length > 1 && (
-          <button
-            className={styles.linkButton}
-            type="button"
+          <Button
+            variant="outline"
+            size="sm"
+            startIcon={<CloseIcon />}
             data-testid={`${testId}-clear-recipients`}
             onClick={() => {
               setRecipients([])
               setAdding(false)
             }}
           >
-            <CloseIcon />
             {t('send_items_modal.clear_recipients')}
-          </button>
+          </Button>
         )}
       </div>
 
