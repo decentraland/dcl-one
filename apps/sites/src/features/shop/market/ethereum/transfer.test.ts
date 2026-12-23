@@ -1116,6 +1116,15 @@ describe("a transfer on Ethereum", () => {
       expect(kept()).toEqual({ to: ANA, others: [], halfway: true });
     });
 
+    it("should go on with one left halfway when its record step was sent twice at one nonce, both put away, and the first arrived", () => {
+      const key = purchaseKey(name(), TEST_CHAIN);
+      records.write(account, [
+        { purchase: key, step: "approve", attempt: "first", hash: `0x${"a1".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock - 2 * LOST_AFTER_MS, outcome: "success", block: "99", settledAt: clock, dismissed: true },
+        { purchase: key, step: "approve", attempt: "again", hash: `0x${"a2".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock - LOST_AFTER_MS, outcome: "dropped", settledAt: clock, dismissed: true },
+      ]);
+      expect(kept()).toEqual({ to: ANA, others: [], halfway: true });
+    });
+
     it("should hand over no record to a contract that can't receive the NAME", async () => {
       code.set(ANA, "0x6001");
       chain.estimate = ({ data }) => {
