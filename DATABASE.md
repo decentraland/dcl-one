@@ -992,7 +992,11 @@ takes every pointer or none, and two holds that share pointers wait for each
 other in one direction. A release (the write failed or stored nothing) deletes
 the rows that still carry this hold's `full_at`, in a task. A refusal names each
 held pointer and the time it has left; the process records them in memory, so
-the next attempt and its `Retry-After` reach no statement. The statement costs
+the next attempt and its `Retry-After` reach no statement. Before it answers a
+type-window refusal, the deploy looks for its own entity in
+`content.deployments` every 200 ms for at most 2 s (about ten reads by
+`entity_id`): a client's retry can meet the hold of its first copy in another
+process, and answers what that copy stores. The hold statement costs
 about 17 µs a pointer on the machine below (one client, 200,000 other rows in
 the table): 0.14 ms for one pointer, 1.8 ms for 100, 17 ms for 1,000 and 160 ms
 for 10,000. A hold therefore takes at most 1,000 keys (`MAX_HOLD_KEYS`); an
