@@ -297,7 +297,7 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<NftFilters, ApiError>
     let rental_days: Vec<i64> = p
         .get_list("rentalDays", &[])
         .into_iter()
-        .filter_map(|d| d.parse::<i64>().ok())
+        .filter_map(|d| d.parse::<i64>().ok().filter(|days| *days > 0))
         .collect();
     Ok(NftFilters {
         first: p.get_integer("first"),
@@ -702,7 +702,8 @@ pub fn nft_from_graph(n: &Value, network: Network, now_ms: i64) -> NftResult {
 
 /// The old component's rental legs around the page: `isOnRent` over a LAND
 /// category (or `isLand`) narrows it to the assets of the newest listings
-/// in `rentalStatus`, and its parcels and estates carry their listing. A
+/// in `rentalStatus` (of a `tenant`, those it rents now; with `rentalDays`,
+/// those it can be rented for), and its parcels and estates carry their listing. A
 /// walker reads the listings on its catalogue snapshot. The compatibility reader
 /// logs a failed rental read and serves the page without listings.
 pub async fn list_nfts(
@@ -824,11 +825,25 @@ pub async fn list_nfts(
     let mut prefetched = None;
     let narrowed;
     if wants_rentals {
+        let rented_now = match &f.tenant {
+            Some(tenant) if statuses.iter().any(|s| s == "executed") => {
+                let conn = snapshot.as_mut().map(|(conn, _)| conn);
+                rented_now(state, conn, chain_id, tenant, now).await?
+            }
+            _ => Vec::new(),
+        };
+        let narrowing = super::rentals::Narrowing {
+            tenant: f.tenant.as_deref(),
+            rented_now: &rented_now,
+            days: &f.rental_days,
+        };
         let listings = match snapshot.as_mut() {
-            Some((conn, _)) => super::rentals::newest_listings(&mut **conn, chain_id, &statuses)
-                .await
-                .map_err(super::readers::index_read_error)?,
-            None => super::rentals::newest_listings(&state.pool, chain_id, &statuses)
+            Some((conn, _)) => {
+                super::rentals::newest_listings(&mut **conn, chain_id, &statuses, &narrowing)
+                    .await
+                    .map_err(super::readers::index_read_error)?
+            }
+            None => super::rentals::newest_listings(&state.pool, chain_id, &statuses, &narrowing)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(error = %e, "/v1/nfts: the rentals read failed");
@@ -994,6 +1009,30 @@ pub async fn list_nfts(
         }
     }
     Ok((data, total))
+}
+
+/// The LAND and estates `tenant` rents now, on the page's snapshot when it
+/// has one; the unavailable envelope while the rentals index is not published.
+async fn rented_now(
+    state: &MarketplaceState,
+    conn: Option<&mut super::nft_reads::ReadConn>,
+    chain_id: i64,
+    tenant: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<String>, Response> {
+    use crate::rentals::{active::tenant_nft_ids, index::RentalsChain};
+    let ids = match (RentalsChain::from_id(chain_id), conn) {
+        (None, _) => Ok(None),
+        (Some(chain), Some(conn)) => tenant_nft_ids(&mut **conn, chain, tenant, now).await,
+        (Some(chain), None) => tenant_nft_ids(&state.pool, chain, tenant, now).await,
+    };
+    ids.map_err(super::readers::index_read_error)?
+        .ok_or_else(|| {
+            super::unavailable(
+                super::Source::RentalsIndex,
+                "The rentals index is not ready",
+            )
+        })
 }
 
 fn validate(f: &NftFilters) -> Result<(), Response> {
@@ -1374,8 +1413,8 @@ mod tests {
 
     /// The rental filters no longer answer a deferred envelope: `isOnRent`
     /// over LAND with no listing in the statuses is the old empty page, and
-    /// `tenant`/`rentalDays` pass through to the reader as the old builder
-    /// let them (here without the nft index: the index's own envelope). A
+    /// `tenant`/`rentalDays` without a rented LAND page are left out, as
+    /// upstream (here without the nft index: the index's own envelope). A
     /// database of its own, so no other test's published index reaches it.
     #[tokio::test]
     async fn the_rental_filters_are_served() {

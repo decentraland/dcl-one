@@ -16427,6 +16427,13 @@ another registry is a different asset. Membership probes stop at the
 requested size bounds. Only the selected page loads full token metadata
 and exact estate sizes. Other combinations use the general NFT reader.
 
+The listing lookup applies `tenant` and `rentalDays` before its limit of
+1,000. `rentalDays` probes `signatures.rental_periods` by listing. For
+`executed` listings a `tenant` also reads the wallet's current rentals from
+the published Rentals index, as `GET /v1/rentals/{address}` does, because a
+listing stays `executed` after its period ends. While that index has no
+current publication the page returns the `rentals-index` 503.
+
 An owner filter that includes LAND also reads the Rentals publication for its
 Ethereum chain. On Sepolia the raw history uses the `rentals_sepolia` cursor
 and `sepolia` rental events. Signed listing enrichment also requires the

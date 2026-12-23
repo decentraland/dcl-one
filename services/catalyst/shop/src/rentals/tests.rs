@@ -2663,10 +2663,15 @@ async fn expired_offer_is_hidden_before_pagination_and_relisting_has_one_winner(
             .is_none()
     );
     assert!(
-        crate::market::rentals::newest_listings(&own.pool, 1, &["open".to_owned()])
-            .await
-            .unwrap()
-            .is_empty()
+        crate::market::rentals::newest_listings(
+            &own.pool,
+            1,
+            &["open".to_owned()],
+            &Default::default()
+        )
+        .await
+        .unwrap()
+        .is_empty()
     );
     // A duplicate signature must roll back the physical close as well.
     assert!(insert(&db, "27", LESSOR, "old").await.is_err());

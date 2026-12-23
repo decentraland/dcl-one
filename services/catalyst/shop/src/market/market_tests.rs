@@ -12899,6 +12899,134 @@ async fn sepolia_owner_pages_require_the_matching_publications_and_keep_the_wire
     db.drop().await;
 }
 
+/// `tenant` narrows a rented LAND page to what the wallet rents now, and
+/// `rentalDays` an `isOnRent` page to listings with a period that takes them.
+#[tokio::test]
+async fn rented_land_pages_apply_the_tenant_and_the_rental_days() {
+    use crate::land_authz::LAND_MAINNET;
+    use crate::rentals::index::{RENTALS_MAINNET as VENUE, tests::seed_listing};
+    const DAY: i64 = 86_400;
+
+    let Some(db) = super::tests::support::OwnDb::create("tenant_land_pages").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let mut settings = Settings::for_tests();
+    settings.eth_network = "mainnet".into();
+    settings.market.indexes.nft_enabled = true;
+    let app = market_router(Arc::new(super::MarketplaceState::new(
+        pool.clone(),
+        crate::http::Outbound::for_tests(),
+        settings,
+    )));
+    let land = LAND_MAINNET.land_registry;
+    let estate = LAND_MAINNET.estate_registry;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO land_authz.index_cursor(network,land_registry,estate_registry,last_block,folded_block,folded_at,full_replay_started)
+         VALUES ('ethereum-mainnet','{land}','{estate}',40,40,timezone('UTC',now()),true);
+         INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,folded_block,folded_at,full_history,chain_id)
+         VALUES ('nft','ethereum',0,40,40,timezone('UTC',now()),true,1),
+                ('rentals','ethereum',0,40,40,timezone('UTC',now()),true,1);
+         INSERT INTO land_authz.token_right(token_address,token_id,owner,x,y,updated_block,updated_log)
+         SELECT '{land}',id,'{VENUE}',0,id,1,0 FROM generate_series(1,7) id;"
+    ))).execute(pool).await.unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let mut listings = Vec::new();
+    // Token, tenant, days since the rent, its days, whether it extends one.
+    for (block, (token, tenant, ago, days, extension)) in [
+        ("1", WALLET_A, 1, 7, false),
+        // Over, and not claimed by its lessor yet.
+        ("2", WALLET_A, 9, 7, false),
+        ("3", WALLET_B, 1, 7, false),
+        // The extension's own days are over; the whole period is not.
+        ("4", WALLET_A, 9, 9, false),
+        ("4", WALLET_A, 2, 1, true),
+        // Rented again by another wallet, with no claim in between.
+        ("5", WALLET_A, 9, 7, false),
+        ("5", WALLET_B, 1, 7, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let signature = format!("0xa{block}");
+        let started = now - ago * DAY;
+        sqlx::query(
+            "INSERT INTO shop.rental_event(network,rentals_address,kind,contract_address,token_id,block_number,log_index,block_time,signer,tenant,rental_days,price_per_day,is_extension,signature,tx_hash)
+             VALUES ('ethereum',$1,'rented',$2,$3::numeric,$4,0,$5,$6,$7,$8,1,$9,$10,'0x02')",
+        )
+        .bind(VENUE).bind(land).bind(token).bind(block as i64 + 1).bind(started).bind(CREATOR)
+        .bind(tenant).bind(days).bind(extension).bind(&signature)
+        .execute(pool).await.unwrap();
+        let id = seed_listing(pool, land, token, ["0"; 3], &signature, CREATOR, VENUE).await;
+        sqlx::query(
+            "WITH l AS (UPDATE signatures.rental_listings SET tenant=$2 WHERE id=$1)
+             UPDATE signatures.rentals SET status='executed',rented_days=$3,
+               started_at=timezone('UTC',to_timestamp($4)),created_at=timezone('UTC',to_timestamp($4)) WHERE id=$1",
+        )
+        .bind(id).bind(tenant).bind(days).bind(started)
+        .execute(pool).await.unwrap();
+        listings.push(id.to_string());
+    }
+    // Two open listings: 1 to 30 days, and 60 to 90.
+    seed_listing(pool, land, "6", ["0"; 3], "0xb6", CREATOR, VENUE).await;
+    let long = seed_listing(pool, land, "7", ["0"; 3], "0xb7", CREATOR, VENUE).await;
+    sqlx::query("UPDATE signatures.rental_periods SET min_days=60,max_days=90 WHERE rental_id=$1")
+        .bind(long)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let page = |query: String| {
+        let app = app.clone();
+        async move {
+            let (code, body) =
+                get(app, &format!("/v1/nfts?isLand=true&isOnRent=true&{query}")).await;
+            assert_eq!(code, StatusCode::OK, "{query}: {body}");
+            let mut rows: Vec<(String, String)> = body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+                    (text(&r["nft"]["tokenId"]), text(&r["rental"]["id"]))
+                })
+                .collect();
+            assert_eq!(body["total"], rows.len(), "{query}: {body}");
+            rows.sort();
+            rows
+        }
+    };
+    let row = |token: &str, listing: usize| (token.to_owned(), listings[listing].clone());
+    let rented = |tenant: &str| format!("tenant={tenant}&rentalStatus=executed");
+    assert_eq!(page(rented(WALLET_A)).await, [row("1", 0), row("4", 4)]);
+    assert_eq!(page(rented(WALLET_B)).await, [row("3", 2), row("5", 6)]);
+    assert_eq!(page(rented(CREATOR)).await, []);
+    assert_eq!(page("rentalStatus=executed".into()).await.len(), 5);
+    let tokens = |rows: Vec<(String, String)>| rows.into_iter().map(|r| r.0).collect::<Vec<_>>();
+    assert_eq!(tokens(page("rentalDays=7".into()).await), ["6"]);
+    assert_eq!(tokens(page("rentalDays=75".into()).await), ["7"]);
+    assert_eq!(
+        tokens(page("rentalDays=7&rentalDays=75".into()).await),
+        ["6", "7"]
+    );
+    assert_eq!(
+        tokens(page("rentalDays=45".into()).await),
+        Vec::<String>::new()
+    );
+
+    // What a wallet rents now comes from the published rentals index.
+    sqlx::query("UPDATE shop.chain_cursor SET folded_block=NULL WHERE indexer='rentals'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let uri = format!("/v1/nfts?isLand=true&isOnRent=true&{}", rented(WALLET_A));
+    let (code, body) = get(app.clone(), &uri).await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["source"], "rentals-index");
+    assert_eq!(page("rentalStatus=executed".into()).await.len(), 5);
+    db.drop().await;
+}
+
 /// Cancelling an optional V3 statement leaves the parcel page's required
 /// rental read usable on the same snapshot.
 #[tokio::test]
