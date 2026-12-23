@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
@@ -24,5 +24,22 @@ describe("AllowMarketplace", () => {
     render(<AllowMarketplace token={token} reviewed={reviewed} title="Sell item" blocked={<p>blocked</p>} onAllowed={vi.fn()} onClose={vi.fn()} />);
     expect(screen.getByText(shown)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+  });
+
+  it("should confirm the review of the press, not one read again while it is checked", async () => {
+    s.buying = null;
+    const confirmWith = vi.fn(async (_wallet: unknown, _reviewed?: unknown) => false);
+    const review = (max: bigint) => ({ fee: { likely: 1n, max }, steps: ["allow"] });
+    const seen = review(2n);
+    s.view = { funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n } }, review: seen, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, refresh: vi.fn(async () => false), confirmWith };
+    let checked: (needed: boolean) => void = () => {};
+    const page = () => <AllowMarketplace token={token} reviewed={reviewed} title="Sell item" beforeAllow={() => new Promise((resolve) => (checked = resolve))} onAllowed={vi.fn()} onClose={vi.fn()} />;
+    const { rerender } = render(page());
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    s.view = { ...s.view, review: review(4n) };
+    rerender(page());
+    await act(async () => checked(true));
+    expect(confirmWith).toHaveBeenCalledOnce();
+    expect(confirmWith.mock.calls[0]![1]).toBe(seen);
   });
 });

@@ -138,6 +138,21 @@ describe("the wallet an offer is held to", () => {
     expect(walletHeld(s.intents[0] as object, ACCOUNT)).toBe(false);
   });
 
+  it("should hold the approval to the review of the press, whatever is read again while the offer is checked", async () => {
+    show();
+    await mount();
+    await type();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    // An order of ETH that ends meanwhile reads the review again.
+    api.open.mockImplementationOnce(async () => {
+      show({ review: { ...REVIEW, fee: { likely: 2n * 10n ** 15n, max: 4n * 10n ** 15n } } });
+      return 0n;
+    });
+    await send();
+    await waitFor(() => expect(did.confirmWith).toHaveBeenCalledOnce());
+    expect(did.confirmWith.mock.calls[0]![1]).toBe(REVIEW);
+  });
+
   it.each([
     ["signs in again while the offer is checked", true],
     ["stays signed in as it was", false],
@@ -151,7 +166,7 @@ describe("the wallet an offer is held to", () => {
     if (again) signsInAgainOnTheCheck();
     await send();
     await waitFor(() => expect(did.confirmWith).toHaveBeenCalledOnce());
-    expect(did.confirmWith).toHaveBeenCalledWith(pressed);
+    expect(did.confirmWith).toHaveBeenCalledWith(pressed, REVIEW);
     if (again) {
       expect(await screen.findByRole("button", { name: /^(Offer|Send offer)/ })).toBeInTheDocument();
       expect(api.sign).not.toHaveBeenCalled();
