@@ -77,10 +77,10 @@ def write_trace(directory, frames, band=lambda t: 0):
         'replies': {'aWallet': WALLET}}), encoding='utf-8')
 
 
-def write_recording(path, frames, band=lambda t: {'farTier': False}):
+def write_recording(path, frames, band=lambda t: {'farTier': False}, clock=None):
     """The same trajectory as one self-replica recording, on the frame start clock 1000 s on. `band(t)` is the
-    ghost's `interval` or, in older recordings, its `farTier`."""
-    lines = [{'type': 'header', 'format': 'dcl-self-replica/2', 'net': {'profile': 'custom'}}]
+    ghost's `interval` or, in older recordings, its `farTier`; `clock`, the header's."""
+    lines = [{'type': 'header', 'format': 'dcl-self-replica/2', 'net': {'profile': 'custom'}, 'clock': clock}]
     for (k, t, (ax, az), g), dt in zip(frames, dts(frames)):
         frame = {'type': 'frame', 'i': k, 't': t + 1000.0, 'dt': dt, 'ghost': None,
                  'player': {'pos': [ax, 0.0, az], 'yaw': 0.0, 'grounded': True}}
@@ -369,6 +369,9 @@ class ReplicationMetricsTest(unittest.TestCase):
         self.assertGreater(shaky['start_jumps04_pm'], 100)
         self.assertGreater(shaky['start_dv_p99_steady'], 1.0)
         self.assertAlmostEqual(late['start_pos_p95_cm'], 30, delta=2)  # 0.05 s at 6 m/s
+        # a window from 30 s that has no start leaves out of its position what the case before left: 0.05 s at 6 m/s
+        self.assertEqual(measured('settling', 42, late=0.05)['pos_p95_cm'], measured('settled', 42)['pos_p95_cm'])
+        self.assertAlmostEqual(measured('brief', 24, late=0.05)['pos_p95_cm'], 30, delta=2)
         # a window too short to spare its start is measured whole, with no start
         short = measured('short', 40, shaky=25.0)
         self.assertEqual((short['secs'], short['window_s']), (38.0, 38.0))
@@ -813,8 +816,8 @@ class ReferenceTest(unittest.TestCase):
     def test_a_reference_of_another_start_is_refused(self):
         ref = json.loads(self.ref.read_text(encoding='utf-8'))
         self.assertEqual(ref['warmup_s'], rm.WARMUP)
-        for warmup in (8.0, None):
-            ref['warmup_s'] = warmup
+        for warmup, window in ((8.0, rm.START_WINDOW), (None, None), (rm.WARMUP, 40.0)):
+            ref.update(warmup_s=warmup, start_window_s=window)
             self.ref.write_text(json.dumps(ref), encoding='utf-8')
             self.assertEqual(run_cli([str(self.headed), '--reference', str(self.ref)], entry=rm.cli)[0], 2)
 
@@ -1010,6 +1013,115 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(e.exception.code, 2)
 
 
+class StartTest(unittest.TestCase):
+    """A layer's starts against a reference's, on runs of `s62`'s length."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.dir = Path(cls.tmp.name)
+        cls.ref, cls.old_ref = cls.dir / 'new.json', cls.dir / 'old.json'
+        cls.headed = cls.runs('headed')
+        for ref, options in ((cls.ref, ['--new-session']), (cls.old_ref, [])):
+            run_cli([str(cls.headed), '--write-reference', str(ref), '--sha', 'client=abc', *options])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    @staticmethod
+    def drawn(t, x):
+        """The ghost of a player at `x`."""
+        return {'pos': (x, 0.0), 'extrap': False, 'corr': 0.0}
+
+    @staticmethod
+    def shaky(t, x):
+        """A 3 Hz wobble across the way over the first 24 s."""
+        return {'pos': (x, 0.15 * math.sin(6 * math.pi * t) if t < 24 else 0.0), 'extrap': False, 'corr': 0.0}
+
+    @classmethod
+    def runs(cls, name, secs=(58,) * rm.MIN_RUNS, ghost=None, clock=None, still_from=math.inf):
+        """A run of each of `secs` of a jog out, a stand and a jog back, 3, 1 and 3 s and 1 s more, drawn 0.2 s late;
+        the player stands from `still_from`."""
+        def at(t):
+            t = min(max(t, 0.0), still_from)
+            u = t % 8.0
+            return 6.0 * (min(u, 3.0) - min(max(u - 4.0, 0.0), 3.0))
+
+        directory = cls.dir / name
+        directory.mkdir()
+        for seed, end in enumerate(secs):
+            write_recording(directory / f'clean__60fps_s{seed}.jsonl',
+                            [(k, k / FPS, (at(k / FPS), 0.0), (ghost or cls.drawn)(k / FPS, at(k / FPS - 0.2)))
+                             for k in range(end * FPS)], clock=clock)
+        return directory
+
+    def check(self, layer, *options, ref=None):
+        code, text = run_cli([str(layer), '--reference', str(ref or self.ref), *options])
+        return code, {r['metric']: r for r in map(json.loads, text.splitlines())}
+
+    def test_a_start_decides_only_between_runs_on_a_new_session(self):
+        shaky = self.runs('shaky', ghost=self.shaky)
+        code, rows = self.check(shaky, '--new-session')
+        self.assertEqual((code, rows['start_jumps04_pm']['ok'], rows['jumps04_pm']['ok']), (1, False, True))
+        for options, ref in (([], self.ref), (['--new-session'], self.old_ref)):
+            code, rows = self.check(shaky, *options, ref=ref)
+            self.assertEqual((code, rows['start_jumps04_pm']['ok'], rows['jumps04_pm']['ok']), (0, None, True))
+        # each run of the rig connects anew
+        self.assertEqual(self.check(self.runs('rig', ghost=self.shaky, clock='rig'))[0], 1)
+
+    def test_a_live_runs_reconnect_makes_its_case_a_new_session(self):
+        meta = {'replies': {'aWallet': WALLET, 'n3.reconnect': {'off': 1.0}, 'clean': 'ok'}}
+        self.assertEqual(rm.reconnected(meta), ('n3',))
+        self.assertEqual(rm.reconnected({}), ())
+
+    def test_events_of_the_start_alone_disagree(self):
+        def overshoot(t, x):
+            # past the stop at 18 m, over the second that the player stands there
+            u = (t - 0.2) % 8.0
+            return self.drawn(t, x + (0.6 * math.sin(math.pi * (u - 3.0)) if t < 24 and 3.0 < u < 4.0 else 0.0))
+
+        def corrected(t, x):
+            return {**self.drawn(t, x), 'corr': 0.5 if t < 24 and t % 1.0 < 0.3 else 0.0}
+
+        def extrapolated(t, x):
+            return {**self.drawn(t, x), 'extrap': t < 24 and t % 2.0 < 0.4}
+
+        for ghost, metric in ((overshoot, 'stop_over_max_cm_med'), (corrected, 'corr025_pm'), (extrapolated, 'hole300_pm')):
+            with self.subTest(metric=metric):
+                code, rows = self.check(self.runs(metric, ghost=ghost), '--new-session')
+                self.assertEqual((code, rows[f'start_{metric}']['ok'], rows[metric]['ok']), (1, False, True))
+
+    def test_a_run_too_short_for_a_start_stays_out_of_a_case_that_has_one(self):
+        # 46 s are over 80 % of the reference's 56 s, but the start would count in the steady part
+        mixed = self.runs('mixed', secs=(58,) * 5 + (48,), ghost=self.shaky)
+        code, rows = self.check(mixed)
+        self.assertEqual((code, rows[None]['input'], rows[None]['why']),
+                         (3, 'clean__60fps_s5', 'stopped early: 46.0 s, too short to measure its start apart'))
+        self.assertEqual((rows['jumps04_pm']['ok'], rows['jumps04_pm']['layer']), (True, 0.0))
+        ref = self.dir / 'mixed.json'
+        run_cli([str(mixed), '--write-reference', str(ref), '--sha', 'client=abc'])
+        case = json.loads(ref.read_text(encoding='utf-8'))['cases']['clean']
+        self.assertEqual((case['n'], case['values']['jumps04_pm'], [d['input'] for d in case['dropped']]),
+                         (5, 0.0, ['clean__60fps_s5']))
+
+    def test_a_player_that_stands_after_its_start_is_measured_whole(self):
+        still = self.runs('still', secs=(58,), still_from=23.0)
+        (_, m), = rm.measure(rm.from_recording(next(still.iterdir())))
+        self.assertEqual((m['secs'], m['lag_ms']), (56.0, 200))
+        self.assertTrue(math.isnan(m['start_lag_ms']))
+
+    def test_the_fewest_frames_a_second_may_fall_in_the_start(self):
+        path = self.runs('slow', secs=(58,)) / 'clean__60fps_s0.jsonl'
+        rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
+        kept = [r for r in rows if r['type'] != 'frame' or r['t'] >= 1020.0 or r['i'] % 4 == 0]
+        for r, after in zip(kept[1:], kept[2:]):
+            after['dt'] = after['t'] - r['t']
+        write_jsonl(path, kept)
+        code, text = run_cli([str(path), '--reference', str(self.ref), '--min-fps', '58'])
+        self.assertIn('dropped: ', text)
+
+
 def a_cell(**values):
     """A synthetic cell: MIN_RUNS runs on each side unless `n` says otherwise."""
     return {'n': rm.MIN_RUNS, **values}
@@ -1049,13 +1161,18 @@ class AgreeTest(unittest.TestCase):
         ('start_jumps04_pm', None, 20.0, 16.0), ('start_jumps04_pm', None, 60.0, 33.0),
         ('start_dv_p99_steady', None, 0.5, 1.5), ('start_dv_p99_steady', None, 10.0, 4.5),
         ('start_pos_p95_cm', None, 10.0, 5.0), ('start_pos_p95_cm', None, 40.0, 14.0),
+        ('start_back_pm', None, 2.0, 7.0), ('start_back_pm', None, 20.0, 10.0),
+        ('start_stop_over_max_cm_med', None, 2.0, 4.0), ('start_stop_over_max_cm_med', None, 20.0, 10.0),
+        ('start_hole300_pm', None, 0.0, 3.5), ('start_hole300_pm', None, 10.0, 8.0),
+        ('start_corr025_pm', None, 0.0, 4.0), ('start_corr025_pm', None, 10.0, 7.0),
+        ('start_tier_pm', None, 0.0, 5.0), ('start_tier_pm', None, 20.0, 7.0),
         ('start_undrawn_share', None, 0.0, 0.002),
         ('undrawn_share', None, 0.0, 0.002), ('resyncs', None, 1.0, 2.0), ('resyncs', None, 30.0, 9.0),
     ]
-    RUNS = {r.metric: r.runs for r in rm.AGREE}
+    NEEDS = {r.metric: r.needs for r in rm.AGREE}
 
     def check(self, metric, case, headed, layer, ok, shift=0.0, n=None, layer_name=None):
-        n = n or self.RUNS[metric]
+        n = n or self.NEEDS[metric](case)
         r = rm.agree(a_cell(n=n, **{metric: layer}), a_cell(n=n, **{metric: headed}), case, shift,
                      layer_name=layer_name)[metric]
         self.assertEqual(r['ok'], ok, (metric, case, headed, layer, r))
@@ -1105,6 +1222,14 @@ class AgreeTest(unittest.TestCase):
         for case in ('clean', 'j30-both', 'mobile-4g-both'):
             with self.subTest(case=case):
                 self.check('jumps04_pm', case, 100.0, 120.0 + past, False, layer_name='headless')
+
+    def test_the_cases_of_loss_episodes_need_ten_runs(self):
+        for metric in ('jumps04_pm', 'dv_p99_steady'):
+            for case, runs in (('n3', 10), ('dl-burst', 10), ('mobile-4g-both', 10), ('j30-both', 5)):
+                with self.subTest(metric=metric, case=case):
+                    self.check(metric, case, 10.0, 90.0, False, n=runs)
+                    self.assertEqual(self.check(metric, case, 10.0, 90.0, None, n=runs - 1)['why'],
+                                     f'n<{runs}: would fail')
 
     def test_a_headed_zero_asks_for_zero(self):
         self.check('hole300_pm', None, 0.0, 0.0, True)

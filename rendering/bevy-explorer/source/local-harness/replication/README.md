@@ -156,8 +156,11 @@ sender, which registers each scene file, a clip or a step's sound, as it first p
 that arrives after the input that names it makes the server send the player's last position again under
 a later time, and the observer draws a stop and a dash. By 25 s of `s62` the files of its jog and its run
 are registered, and from there on a case jumps as often on a new session as on an older one. The
-`start_` metrics tell how a remote player looks in its first seconds; they compare two layers only
-where both played the case on a new session. A shorter window, as a pause's, is measured whole.
+`start_` metrics tell how a remote player looks in its first seconds. They are compared only over runs known to
+have played the case on a new session: a live run whose `meta.json` holds the reconnect before the case
+(`<label>.reconnect` in `replies`), a run of the rig, or any run with `--new-session`; with fewer than five
+of those on either side they decide nothing. A shorter window, as a pause's, is measured whole. Where
+a case is measured in two parts, a run too short for that is left out and named, as one that stopped early.
 
 The lag is searched up to 0.9 s. A fit that ends there, or at 0 as when two wall clocks disagree, is no
 measurement: the lag and every
@@ -220,14 +223,24 @@ and each fraction lies just above the worst noise of the median over the cases.
 | Run back after the release | median of runs | max(5 cm, 50 %); 80 % on `pause-3.0` |
 | Run past the player's farthest point | median of runs | max(4 cm, 50 %) |
 | Share of time undrawn | pooled | 0.2 points |
+| Pulse resyncs per run | median of runs | max(2, 30 %) |
+| Disconnect share (binary outcomes) | share | exactly equal |
 | On the start, the first 25 s of a window of 50 s or more: | | |
 | Jumps per min | pooled | max(16, 55 %) |
 | Δv P99 steady | pooled | max(1.5 m/s, 45 %); only reported on `home-wifi-both` |
 | Position P95 | pooled | max(5 cm, 35 %); only reported on `bloat-up`, `handover-obs`, `mobile-4g-both` and `u150-up` |
 | Lag | median of runs | 17 ms, as above; only reported on `bloat-up` |
+| Back steps per min | pooled | max(7, 50 %) |
+| Largest stop overshoot | median of runs | max(4 cm, 50 %); only reported on `bloat-up` and `mobile-4g-both` |
+| Holes of 0.3 s or more per min | pooled | max(3.5, 80 %); only reported on `bloat-up` |
+| Corrections past 0.25 m per min | pooled | max(4, 70 %) |
+| Band changes per min | pooled | max(5, 35 %) |
 | Share of time undrawn | pooled | 0.2 points |
-| Pulse resyncs per run | median of runs | max(2, 30 %) |
-| Disconnect share (binary outcomes) | share | exactly equal |
+
+The steady part of `s62` is 31 s, so on `n3`, `dl-burst` and `mobile-4g-both`, where a few loss episodes
+decide them, the jumps and Δv P99 need ten runs on each side. Even then two pools of ten headed runs differ in
+jumps by up to 36 to 52 % (95th percentile, bootstrap), past the tolerance of 20 %: read one failure there
+beside the other metrics, or record more runs.
 
 Percentages are of the reference's value. A comparison counts only with at least five runs on each
 side that have a value of the metric (ten for the longest hole, whose median of five runs one lossy run
@@ -236,8 +249,8 @@ whose repeats or holds lack a value than of the reference's, does not agree. Res
 come from the session, not the recordings, so the caller adds them to a cell (`cell(raws, extra)`).
 
 The reference is a JSON file with one cell per case: its values, the spread of the runs' own, the
-number of runs, the builds it was recorded on and the length of the start (`warmup_s`); a file with
-another start is refused. Write it from the headed runs, then test a layer's
+number of runs, the builds it was recorded on, the length of the start (`warmup_s`) and of the shortest
+window that has one (`start_window_s`); a file with others is refused. Write it from the headed runs, then test a layer's
 runs of the same cases against it:
 
 ```sh
