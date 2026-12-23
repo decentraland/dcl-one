@@ -6,12 +6,7 @@ import type { AdminTools } from './AdminTools';
 
 export type AdminConfig = Pick<
   AdminTools,
-  | 'adminPermissions'
-  | 'authorizedAdminUsers'
-  | 'moderationControl'
-  | 'textAnnouncementControl'
-  | 'videoControl'
-  | 'smartItemsControl'
+  'moderationControl' | 'textAnnouncementControl' | 'videoControl' | 'smartItemsControl'
 >;
 
 let current: { config: AdminConfig; owner: Entity } | undefined;

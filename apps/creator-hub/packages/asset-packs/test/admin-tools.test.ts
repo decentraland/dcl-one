@@ -56,7 +56,7 @@ describe('AdminTools', () => {
     });
 
     it('should give the other files its settings', () => {
-      expect(getAdminConfig().adminPermissions).toBe('PUBLIC');
+      expect(getAdminConfig()).toBe(admin);
     });
 
     describe('and its entity is removed', () => {

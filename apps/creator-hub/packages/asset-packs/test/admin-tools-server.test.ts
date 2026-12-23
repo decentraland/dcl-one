@@ -159,9 +159,16 @@ async function load(id: string, settings: { videoControl?: object } = {}) {
   const Visibility = ecs.components.VisibilityComponent(engine);
   const Sync = ecs.components.SyncComponents(engine);
   const Realm = ecs.components.RealmInfo(engine);
-  const Modifiers = ecs.components.GltfNodeModifiers(engine);
-  const Material = ecs.components.Material(engine);
-  const NetworkEntity = ecs.components.NetworkEntity(engine);
+  for (const define of [
+    ecs.components.GltfNodeModifiers,
+    ecs.components.Material,
+    ecs.components.NetworkEntity,
+    ecs.components.NetworkParent,
+    ecs.components.Transform,
+    ecs.components.Tween,
+  ]) {
+    define(engine);
+  }
   const inRoom = (isConnectedSceneRoom: boolean) =>
     Realm.createOrReplace(engine.RootEntity, {
       baseUrl: '',
@@ -177,17 +184,10 @@ async function load(id: string, settings: { videoControl?: object } = {}) {
   const { VideoScreen, Actions } = getComponents(engine);
   // The engine of an SDK with the multiplayer server has this check on every component.
   const checks = new Map<string, (change: object) => boolean>();
-  for (const [name, component] of Object.entries({
-    VideoPlayer,
-    Sync,
-    Modifiers,
-    Material,
-    NetworkEntity,
-  })) {
-    // The one the engine holds: `Material` is a wrapper of it.
-    Object.assign(engine.getComponent(component.componentId), {
+  for (const component of engine.componentsIter()) {
+    Object.assign(component, {
       validateBeforeChange: (entity: Entity, check: (change: object) => boolean) =>
-        checks.set(`${name}:${entity}`, check),
+        checks.set(`${component.componentName}:${entity}`, check),
     });
   }
 
@@ -707,18 +707,33 @@ describe('when something else writes a screen in a player scene', () => {
     const own = { componentIds: [server.Visibility.componentId] };
     const check = (name: string, change: object) =>
       server.checks.get(`${name}:${server.screen}`)!(change);
-    expect(check('VideoPlayer', { newValue: { src: SHOW_URL }, senderAddress: ALICE })).toBe(false);
-    // The material puts the video on the screen's mesh.
-    for (const name of ['Modifiers', 'Material', 'NetworkEntity']) {
+    expect(check('core::VideoPlayer', { newValue: { src: SHOW_URL }, senderAddress: ALICE })).toBe(
+      false,
+    );
+    for (const name of [
+      // The material puts the video on the screen's mesh.
+      'core::GltfNodeModifiers',
+      'core::Material',
+      // A visitor must not hide or move the screen for everybody either.
+      'core::VisibilityComponent',
+      'core::Transform',
+      'core::Tween',
+      'core-schema::Network-Entity',
+      'core-schema::Network-Parent',
+    ]) {
       expect(check(name, { newValue: {}, senderAddress: VISITOR })).toBe(false);
       expect(server.checks.has(`${name}:${server.other}`)).toBe(true);
       expect(server.checks.has(`${name}:${server.item}`)).toBe(false);
     }
-    expect(check('Sync', { currentValue: own, newValue: own })).toBe(true);
+    // The scene's own components on a screen stay as the scene syncs them.
+    expect(server.checks.has(`asset-packs::Actions:${server.screen}`)).toBe(false);
+    expect(check('core-schema::Sync-Components', { currentValue: own, newValue: own })).toBe(true);
     const withVideo = {
       componentIds: [...own.componentIds, server.VideoPlayer.componentId],
     };
-    expect(check('Sync', { currentValue: own, newValue: withVideo })).toBe(false);
+    expect(check('core-schema::Sync-Components', { currentValue: own, newValue: withVideo })).toBe(
+      false,
+    );
   });
 });
 

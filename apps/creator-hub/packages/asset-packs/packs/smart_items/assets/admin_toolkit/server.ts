@@ -1,10 +1,4 @@
-import {
-  GltfNodeModifiers,
-  Material,
-  NetworkEntity,
-  SyncComponents,
-  VisibilityComponent,
-} from '@dcl/sdk/ecs';
+import { NetworkEntity, NetworkParent, SyncComponents, VisibilityComponent } from '@dcl/sdk/ecs';
 import type { Entity, IEngine } from '@dcl/sdk/ecs';
 import type players from '@dcl/sdk/players';
 import { Storage } from '@dcl/sdk/server';
@@ -81,11 +75,15 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
   // The smart items an admin hid or showed, where the SDK does not sync their visibility itself.
   const visibility = new Map<Entity, boolean>();
 
-  // A player's scene must not write what a screen shows past the messages below: neither its video,
-  // nor the material that puts the video on its mesh, nor which entity it is on the network.
-  const guarded = [VideoPlayer, GltfNodeModifiers, Material, NetworkEntity].map(
-    ({ componentId }) => engine.getComponent(componentId) as typeof NetworkEntity,
-  );
+  // A player's scene must not change a screen past the messages below: nothing that the explorer
+  // draws it from, such as its video, material, position and visibility, nor which entity it is on
+  // the network. The SDK refuses a component that this scene doesn't have. It has no check for a
+  // player's scene that deletes the whole entity.
+  const network = [NetworkEntity.componentId, NetworkParent.componentId];
+  const guarded = [...engine.componentsIter()].filter(
+    ({ componentId, componentName }) =>
+      componentName.startsWith('core::') || network.includes(componentId),
+  ) as unknown as (typeof NetworkEntity)[];
   stopSyncingPlayers(engine, screens);
   for (const entity of screens) {
     for (const component of guarded) component.validateBeforeChange(entity, () => false);

@@ -19,46 +19,22 @@ export class AdminTools {
    * Every field below configures one section of the panel. The whole UI is plain
    * `@dcl/react-ecs`, in the files next to this one, so you can read and extend it.
    *
-   * @param adminPermissions - Who is allowed to open the admin panel.
-   * @param authorizedAdminUsers - Which groups (you, scene owners, an allow-list) count as admins.
-   * @param moderationControl - Kick players and manage the admin allow-list.
+   * @param moderationControl - Add and remove admins, and ban players.
    * @param textAnnouncementControl - Scene-wide text announcements.
    * @param videoControl - Video and stream screens the admin can control.
    * @param smartItemsControl - Other smart items whose actions the admin can trigger.
    *
-   * The `@components`, `@actionsOf` and `@format` tags on the fields below only shape the
-   * editor's pickers (which entities a list offers, which actions, an address field).
+   * The `@components` and `@actionsOf` tags on the fields below only shape the editor's pickers
+   * (which entities a list offers, which actions).
    */
   constructor(
     public src: string, // DO NOT REMOVE
     public entity: Entity, // DO NOT REMOVE
-    public adminPermissions: 'PUBLIC' | 'PRIVATE' = 'PUBLIC',
-    public authorizedAdminUsers: {
-      me: boolean;
-      sceneOwners: boolean;
-      allowList: boolean;
-      /** @format wallet */
-      adminAllowList: string[];
-    } = { me: true, sceneOwners: true, allowList: true, adminAllowList: [] },
-    public moderationControl: {
-      isEnabled: boolean;
-      kickCoordinates: { x: number; y: number; z: number };
-      allowNonOwnersManageAdminAllowList: boolean;
-    } = {
-      isEnabled: true,
-      kickCoordinates: { x: 0, y: 0, z: 0 },
-      allowNonOwnersManageAdminAllowList: false,
-    },
-    public textAnnouncementControl: {
-      isEnabled: boolean;
-      playSoundOnEachAnnouncement: boolean;
-      showAuthorOnEachAnnouncement: boolean;
-    } = { isEnabled: true, playSoundOnEachAnnouncement: true, showAuthorOnEachAnnouncement: true },
+    public moderationControl: { isEnabled: boolean } = { isEnabled: true },
+    public textAnnouncementControl: { isEnabled: boolean } = { isEnabled: true },
     public videoControl: {
       isEnabled: boolean;
       disableVideoPlayersSound: boolean;
-      showAuthorOnVideoPlayers: boolean;
-      linkAllVideoPlayers: boolean;
       videoPlayers: Array<{
         /** @components asset-packs::VideoScreen */
         entity: Entity;
@@ -67,13 +43,10 @@ export class AdminTools {
     } = {
       isEnabled: true,
       disableVideoPlayersSound: false,
-      showAuthorOnVideoPlayers: true,
-      linkAllVideoPlayers: false,
       videoPlayers: [],
     },
     public smartItemsControl: {
       isEnabled: boolean;
-      linkAllSmartItems: boolean;
       smartItems: Array<{
         /** @components asset-packs::Actions */
         entity: Entity;
@@ -81,7 +54,7 @@ export class AdminTools {
         /** @actionsOf entity */
         defaultAction: string;
       }>;
-    } = { isEnabled: true, linkAllSmartItems: false, smartItems: [] },
+    } = { isEnabled: true, smartItems: [] },
   ) {}
 
   start() {

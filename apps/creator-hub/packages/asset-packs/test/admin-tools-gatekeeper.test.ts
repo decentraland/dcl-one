@@ -68,6 +68,43 @@ describe("the gatekeeper's address", () => {
   });
 });
 
+describe('when two reads of the admin list are under way', () => {
+  const REFUSED = { ok: false, status: 503, body: 'unavailable' };
+  let answers: ((response: object) => void)[];
+  let older: Promise<boolean>;
+  let newer: Promise<boolean>;
+
+  beforeEach(async () => {
+    answers = [];
+    mocks.signedFetch.mockImplementation(() => new Promise(resolve => answers.push(resolve)));
+    older = moderation.refreshAdmins();
+    newer = moderation.refreshAdmins();
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+  });
+
+  it('should keep the list of the older one when the newer one fails', async () => {
+    answers[1](REFUSED);
+    expect(await newer).toBe(false);
+    answers[0](listed(ADMIN));
+    expect(await older).toBe(true);
+    expect(moderation.isAdmin(ADMIN)).toBe(true);
+  });
+
+  it.each([
+    ['a list', listed(VISITOR)],
+    ['a failure', REFUSED],
+  ])(
+    'should keep the list of the newer one when the older one ends later with %s',
+    async (_, late) => {
+      answers[1](listed(ADMIN));
+      expect(await newer).toBe(true);
+      answers[0](late);
+      expect(await older).toBe(true);
+      expect(moderation.sceneAdmins().map(({ address }) => address)).toEqual([ADMIN]);
+    },
+  );
+});
+
 describe('who the panel shows for', () => {
   it('should be an admin of the scene, and nobody else', async () => {
     expect(moderation.isAdmin(ADMIN)).toBe(false);

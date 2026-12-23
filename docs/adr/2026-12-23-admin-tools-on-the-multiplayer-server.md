@@ -7,7 +7,7 @@
 
 The Admin Tools smart item lets the admins of a scene choose what its screens show, send announcements, and play or hide smart items. Its clients exchanged those changes with each other over the SDK's `MessageBus`: each client checked the sender against its own copy of the admin list, and a client that arrived asked the others for the current state. A late client had no answer when no admin was running the scene.
 
-The SDK's multiplayer server runs the scene's own code in a process that no player controls. It knows the verified wallet of each message's sender, and it has storage. `MessageBus` is not supported in scenes that use it.
+The SDK's multiplayer server runs the scene's own code in a process that no player controls. It knows the verified wallet of each message's sender, and it has storage. `MessageBus` goes from player to player, so the server can't check what it carries.
 
 ## Decision
 
@@ -15,7 +15,7 @@ The item's script runs on the server and in each player's scene. The server owns
 
 - **Messages.** Players send only to the server and accept only the server's messages (`messages.ts`). An admin's change is a request. It is applied, on that admin's scene too, when the server announces it.
 - **Authorization.** The server checks the sender of every request against the scene's admin list. It reads the list from the comms gatekeeper every 5 seconds, and within a second when an admin edits it. One read runs at a time and always counts, so messages that ask for reads can't keep a removed admin in. While the gatekeeper does not answer, the last list counts for 5 minutes; after that, and before the first answer, the server refuses every request. A local preview has no admin list, and everybody is an admin there.
-- **Screens.** A player's scene can't write a listed screen past those messages: the server refuses its writes to the screen's `VideoPlayer`, `GltfNodeModifiers`, `Material` and `NetworkEntity`. The materials put the video on the screen's mesh. So an action that changes a listed screen's material, run in a player's scene, changes it for that player only. The stock screens have no such action. The scene's own server code can still write them.
+- **Screens.** A player's scene can't write a listed screen past those messages: the server refuses its writes to every `core::` component of the screen, such as `VideoPlayer`, `Material`, `Transform` and `VisibilityComponent`, and to its `NetworkEntity` and `NetworkParent`. So an action that moves, hides or changes the look of a listed screen, run in a player's scene, does not reach the other players. The stock screens have no such action. The scene's own server code can still write them.
 - **Only what admins changed.** The server keeps, stores and sends only the fields that an admin changed. The rest stays as the player's scene has it, so a video that a visitor started goes on. The server removes its own copy of each listed `VideoPlayer`, because the SDK sends an arriving player every component the server has on a networked entity, synced or not. Where the item's settings turn the sound off, every client holds its screens at volume 0, with or without a server.
 - **Arrival.** A client that arrives sends one empty message, and the server answers it with what admins changed on each screen, the announcement and the hidden items. The client never sends the state its scene loads with, so an admin who arrives changes nothing.
 - **Restart.** The server stores what admins changed on the screens in the scene's storage, for the deployment that wrote it. It writes only after a read worked, and what it read fills in what no admin changed since the start. Announcements and hidden items end with the server: clients that stayed drop them when they reach the new one, and read the admin list again. A hidden item whose visibility the SDK syncs is the exception: the SDK keeps it.
@@ -37,6 +37,7 @@ The item takes one function from `@dcl/asset-packs`, `getActionEvents`, because 
 - The item needs an `@dcl/sdk` release that has the multiplayer server, and a scene with `authoritativeMultiplayer`. It cannot ship before that release. That SDK's build must turn the setting on for a scene that uses `@dcl/sdk/network`, as this item does, even where `scene.json` says `false`: the editor writes `false` when it saves a scene that has it off.
 - The first player of an empty scene waits for the server to start, from several seconds to a couple of minutes. The scene is usable meanwhile; the Admin Tools are not.
 - Hiding a smart item hides it for everybody.
+- A player's scene can still delete a listed screen for everybody. The SDK's server passes on the deletion of an entity without asking the scene, so only a change in the SDK can close this. A parent of a screen is not guarded either: moving it moves the screen.
 - The server's check covers what the panel asks for. A smart item's own synced components follow that item's rules.
 - The two steps of a [video restart](2026-11-26-toolkit-video-restarts.md) stay on each client; the server sends the command.
 - Scenes must take the new version of the item. A deployed scene keeps the version it was built with.
