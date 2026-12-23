@@ -2605,6 +2605,12 @@ fresh external same-session bindings are read-only. Uncertain mutations retain t
 before/after row identities, assignment digest and admission work credit until a
 locked conditional read settles them. No reset, predecessor restoration, broad
 wallet release, assignment index or per-service pool is required.
+A connector that hands its role over cleanly sets `updated_at` to `-infinity` on the
+settled rows it still owns, matched on every ownership field, so its successor can
+claim them at once. It writes at most 1,000 rows per transaction, skips locked rows,
+ends each transaction with the connector's lease fence and stops after two seconds.
+With the default bound of 20,000 selected wallets that is at most 20 transactions per
+handoff, and none on the steady path.
 An explicit Pulse no-selected-owner proof can retire a local retry slot only after
 the same wallet-before-realm read has settled any uncertain mutation and its work
 credit. The exact desired generation, selected identity and outstanding operations

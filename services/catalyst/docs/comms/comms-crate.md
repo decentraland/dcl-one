@@ -780,7 +780,9 @@ exact owned predecessor or a lapsed row. Fresh unknown same-session rows are bor
 fresh foreign sessions remain conflicts. Socket delivery retains the exact transport, immutable
 admission stamp and committed SQL fence. SQL timeouts retain before/after identities and their
 existing queue credit until conditional reconciliation. No old row is restored or broadly released.
-Ownership loss stops renewal; the existing 90-second lease bounds residual authority. These
+Ownership loss stops renewal; the existing 90-second lease bounds residual authority. A connector
+that stops while it holds its role lapses the exact settled rows it owns before it gives the role up
+(`PgAssignmentFence::release_owned`), so the next holder mints a changed island at once. These
 paths require the coordinated maintenance cutover in the
 [selected evidence ADR](../../../../docs/adr/2026-11-12-pulse-selected-room-evidence.md);
 source implementation alone does not establish rollout readiness.
