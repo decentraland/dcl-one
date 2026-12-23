@@ -688,6 +688,21 @@ describe("a transfer on Ethereum", () => {
       expect(signer.signed).toEqual([]);
     });
 
+    it("should say who an earlier transfer took it to, waiting for nothing, when it went through while this one waited for it", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      // Since the review: a transfer to BETO from another tab, which the node has, and which BETO already holds by the time
+      // this one reads where the token went (its receipt not yet read here).
+      const elsewhere = { purchase: purchaseKey(transfer(BETO), TEST_CHAIN), step: "buy" as const, attempt: "elsewhere", hash: `0x${"b7".repeat(32)}` as Hex, nonce: 4, maxFee: "1", sentAt: clock };
+      records.write(account, [elsewhere]);
+      chain.known.add(elsewhere.hash);
+      chain.pendingNonce = 5;
+      owner = BETO;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot()).toMatchObject({ wentTo: BETO, waitsForAnother: null, send: { kind: "failed", reason: "rejected" } });
+      expect(signer.signed).toEqual([]);
+    });
+
     it("should not take its own transfer, sent from another tab at a lost one's nonce, for another one to wait for", async () => {
       const s = store(transfer(ANA));
       await s.refresh();

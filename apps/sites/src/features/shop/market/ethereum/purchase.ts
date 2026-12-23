@@ -702,9 +702,9 @@ export class EthereumPurchaseStore {
   private async refused(cause: ShopEthereumRefusal | null, known?: Halfway): Promise<void> {
     const wentTo = await this.whereItWent();
     const halfway = known ?? (await this.halfway());
-    this.set({ wentTo, ...halfway });
-    // It is theirs already: nothing is waited for any more.
-    if (wentTo !== null && wentTo === this.recipient()) return this.set({ send: null, done: { kind: "transferred", steps: [] }, waitsForAnother: null, mustStayOpen: false, busy: false });
+    // Where it went is known, to this transfer's recipient or by an earlier one: nothing is waited for any more.
+    this.set({ wentTo, ...halfway, ...(wentTo !== null ? { waitsForAnother: null } : {}) });
+    if (wentTo !== null && wentTo === this.recipient()) return this.set({ send: null, done: { kind: "transferred", steps: [] }, mustStayOpen: false, busy: false });
     this.fail("rejected", halfway.stillHeld === false ? "moved" : cause);
   }
 
