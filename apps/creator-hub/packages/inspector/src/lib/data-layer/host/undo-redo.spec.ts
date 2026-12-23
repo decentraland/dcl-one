@@ -165,4 +165,30 @@ describe('[UNDO] Inspector<->DataLayer<->Babylon', () => {
     // A single undo removes ALL of them — the whole burst is one entry, nothing dropped.
     expect(bulkEntities.some(e => getTransform(dataLayerEngine).has(e))).toBe(false);
   });
+  it('should undo files and the edit that was said to follow them in one step', async () => {
+    const { inspectorEngine, dataLayerEngine, inspectorOperations, dataLayer, tick } = context;
+    await settleAutosave();
+    const path = 'assets/blueprints/door/blueprint.json';
+    await dataLayer.importAsset({
+      content: new Map([[path, new Uint8Array([1])]]),
+      basePath: '',
+      assetPackageName: '',
+      editFollows: true,
+    });
+    // Longer than files wait for an edit otherwise.
+    await settleAutosave();
+    const Transform = getTransform(inspectorEngine);
+    const entity = inspectorEngine.addEntity();
+    Transform.create(entity);
+    await inspectorOperations.dispatch();
+    await tick();
+    expect(getTransform(dataLayerEngine).has(entity)).toBe(true);
+
+    await dataLayer.undo({});
+    await tick();
+
+    expect(getTransform(dataLayerEngine).has(entity)).toBe(false);
+    const { files } = await dataLayer.getFilesSizes({ path: 'assets/blueprints', ignore: [] });
+    expect(files).toEqual([]);
+  });
 });

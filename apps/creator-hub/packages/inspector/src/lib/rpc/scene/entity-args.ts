@@ -1,5 +1,5 @@
 import type { Entity, IEngine } from '@dcl/ecs';
-import { EntityState } from '@dcl/ecs';
+import { EntityState, Transform as TransformEngine } from '@dcl/ecs';
 
 import { canHoldChildren, canRearrange } from '../../sdk/blueprints';
 
@@ -82,4 +82,12 @@ export function requireRoomForChildren(engine: IEngine, entity: Entity): Entity 
   throw new Error(
     `Entity ${entity} is in a blueprint copy, which has the parts of its blueprint. Add to another entity, or unlink the copy in the editor first.`,
   );
+}
+
+/** Throws when a Transform with this `parent` would move a part of a copy, or add to one. */
+export function requireTransformParent(engine: IEngine, entity: Entity, parent: unknown): void {
+  const Transform = engine.getComponent(TransformEngine.componentId) as typeof TransformEngine;
+  if (typeof parent !== 'number' || parent === Transform.getOrNull(entity)?.parent) return;
+  requireRearrangeable(engine, entity);
+  requireRoomForChildren(engine, parent as Entity);
 }

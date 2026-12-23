@@ -19,7 +19,7 @@ const REFRESH_MS = 100;
 
 const WARNINGS: Record<Exclude<CopyStatus, 'ok'>, string> = {
   outdated: 'This copy is behind its blueprint.',
-  changed: 'Parts were added to this copy, or deleted from it, in an editor without blueprints.',
+  changed: 'Parts of this copy were added, deleted or moved in an editor without blueprints.',
   missing: 'The blueprint of this copy is not in the scene, so the copy no longer follows it.',
 };
 
@@ -95,7 +95,7 @@ export const CopyDetails = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
           )}
         </Alert>
       )}
-      {blueprint && overrides.length > 0 && (
+      {blueprint && status !== 'changed' && overrides.length > 0 && (
         <>
           <div className={styles.changesHeader}>
             <h3 className={styles.changesTitle}>Changed here ({overrides.length})</h3>

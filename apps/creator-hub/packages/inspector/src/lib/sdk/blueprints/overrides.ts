@@ -1,7 +1,7 @@
 import type { Entity, IEngine } from '@dcl/ecs';
 
 import type { BlueprintOverride } from '../components';
-import { EditorComponentNames } from '../components';
+import { CoreComponents, EditorComponentNames } from '../components';
 import { createTokens } from '../smart-item-updates/composite';
 import { isEqual } from '../smart-item-updates/merge';
 import type { Blueprint } from './blueprint';
@@ -12,6 +12,7 @@ import {
   findOverrides,
   getLinks,
   getNames,
+  getTransforms,
   hasOtherInputs,
   isSameName,
   isValue,
@@ -33,6 +34,16 @@ export type Override = Link['overrides'][number];
 
 export const isSameOverride = (a: Override, b: Override) =>
   a.part === b.part && a.component === b.component && isSamePath(a.path, b.path);
+
+/**
+ * Whether an override may say more than what was changed. That is so while the version of the copy
+ * isn't known, when there is nothing to tell the changed properties by.
+ */
+const isRough = ({ part, component, path }: Override) =>
+  component !== NAME &&
+  (!path.length || (part === TOP_PART && component === CoreComponents.TRANSFORM));
+
+export const hasRoughOverrides = ({ overrides }: Link) => overrides.some(isRough);
 
 const copyOverride = ({ part, component, path }: Override): BlueprintOverride => ({
   part,
@@ -66,15 +77,20 @@ function readOverrides(
 ): { overrides: BlueprintOverride[]; hasNewInputs: boolean } {
   const entities = toEntityMap(link);
   const tokens = createTokens(engine, entities);
+  const Transform = getTransforms(engine);
   const overrides: BlueprintOverride[] = [];
   let hasNewInputs = false;
   for (const [part, components] of changes) {
-    const entity = entities.get(part)!;
+    const entity = entities.get(part);
+    if (entity === undefined || !Transform.has(entity)) continue;
     if (!blueprint) {
+      const isTop = part === TOP_PART;
       for (const component of components ?? []) {
-        if (component !== EditorComponentNames.BlueprintInstance && part !== TOP_PART) {
-          overrides.push({ part, component, path: [] });
-        }
+        if (component === EditorComponentNames.BlueprintInstance) continue;
+        if (isTop && component === NAME) continue;
+        // Where the top stands is the copy's own anyway.
+        const path = isTop && component === CoreComponents.TRANSFORM ? ['scale'] : [];
+        overrides.push({ part, component, path });
       }
       continue;
     }
@@ -127,7 +143,9 @@ export function recordChanges(
   }
   let hasAnyNewInputs = false;
   for (const { copy, parts } of copies.values()) {
-    const { overrides, hasNewInputs } = readOverrides(engine, copy, getBlueprint(copy.link), parts);
+    const blueprint = getBlueprint(copy.link);
+    if (!blueprint && written.has(copy.top)) continue;
+    const { overrides, hasNewInputs } = readOverrides(engine, copy, blueprint, parts);
     const others = copy.link.overrides.filter(
       item =>
         (written.has(copy.top) || !parts.get(item.part)?.has(item.component)) &&
@@ -141,15 +159,19 @@ export function recordChanges(
 
 /**
  * Notes everything in which the copy differs from its blueprint, such as after an older editor.
- * Returns whether it found something.
+ * Returns whether its overrides are others now.
  */
 export function recordDifferences(engine: IEngine, copy: Copy, blueprint: Blueprint): boolean {
   const all = new Map([...blueprint.parts.keys()].map(part => [part, null]));
   const { overrides } = readOverrides(engine, copy, blueprint, all);
-  const known = copy.link.overrides.map(copyOverride);
+  const isFound = (item: Override) => overrides.some(override => isSameOverride(item, override));
+  const known = copy.link.overrides
+    .filter(item => !isRough(item) || isFound(item))
+    .map(copyOverride);
   const found = overrides.filter(override => !known.some(item => isSameOverride(item, override)));
-  if (found.length) writeOverrides(engine, copy, [...known, ...found]);
-  return found.length > 0;
+  if (!found.length && known.length === copy.link.overrides.length) return false;
+  writeOverrides(engine, copy, [...known, ...found]);
+  return true;
 }
 
 /** The values that `overrides` stand for, in the copy and in its blueprint. */

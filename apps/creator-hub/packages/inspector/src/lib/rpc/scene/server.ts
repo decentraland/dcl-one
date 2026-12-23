@@ -1,6 +1,6 @@
 import { ScreenshotTools, Vector3 } from '@babylonjs/core';
 import type { Entity, IEngine } from '@dcl/ecs';
-import { Name as NameEngine } from '@dcl/ecs';
+import { Name as NameEngine, Transform as TransformEngine } from '@dcl/ecs';
 import type { Transport } from '@dcl/mini-rpc';
 import { RPC } from '@dcl/mini-rpc';
 
@@ -63,6 +63,7 @@ import {
   requireEntityName,
   requireRearrangeable,
   requireRoomForChildren,
+  requireTransformParent,
   resolveComponent,
 } from './entity-args';
 import {
@@ -71,7 +72,7 @@ import {
   type CreatedEntity,
   planCreateEntities,
 } from './create-entities';
-import { notifyHistoryApplied } from '../../tools/history';
+import { notifyHistoryApplied, settlePendingWork } from '../../tools/history';
 
 enum Method {
   TOGGLE_COMPONENT = 'toggle_component',
@@ -492,6 +493,9 @@ export class SceneServer extends RPC<Method, Params, Result> {
           }
           requireEntityName(value.value);
         }
+        if (comp.componentName === TransformEngine.componentName) {
+          requireTransformParent(engine, target, value.parent);
+        }
         if (comp.has(target)) {
           operations.updateValue(comp as never, target, value);
         } else {
@@ -505,6 +509,9 @@ export class SceneServer extends RPC<Method, Params, Result> {
         const target = requireEntity(engine, entity);
         const comp = resolveComponent(engine, component);
         if (comp === null) throw new Error(`Unknown component "${component}".`);
+        if (comp.componentName === TransformEngine.componentName) {
+          requireRearrangeable(engine, target);
+        }
         operations.removeComponent(target, comp as never);
         await operations.dispatch();
         return { entity, component: comp.componentName };
@@ -640,6 +647,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
       // (called N times for the N undo entries a turn produced). Awaits the host so the
       // caller can serialize repeated undos.
       this.handle('undo', async () => {
+        await settlePendingWork();
         await getDataLayerInterface()?.undo({});
         notifyHistoryApplied();
         store.dispatch(refreshUndoRedoState());

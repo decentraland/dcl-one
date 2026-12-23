@@ -2,17 +2,18 @@ import type { Entity, IEngine, Vector3Type } from '@dcl/ecs';
 
 import type { DataLayerRpcClient } from '../../data-layer/types';
 import type { EditorComponents } from '../components';
-import { EditorComponentNames } from '../components';
+import { CoreComponents, EditorComponentNames } from '../components';
 import type { SdkContextValue } from '../context';
 import { pushChild } from '../nodes';
 import { onBeforeDispatch } from '../operations/before-dispatch';
 import setParent from '../operations/set-parent';
 import { createTokens } from '../smart-item-updates/composite';
+import type { Json } from '../smart-item-updates/merge';
 import { isEqual } from '../smart-item-updates/merge';
 import type { Blueprint } from './blueprint';
 import { readBlueprint, saveBlueprint } from './blueprint';
 import type { Copy } from './copies';
-import { findCopy, isIntact } from './copies';
+import { findCopy, findMovedParts, isIntact } from './copies';
 import {
   buildBlueprint,
   findCreateProblem,
@@ -22,7 +23,7 @@ import {
 } from './create';
 import { BLUEPRINTS_DIR, getNewBlueprintPath, isBlueprintPath } from './format';
 import type { GetBlueprint, Override } from './overrides';
-import { getChanges, isSameOverride, recordChanges } from './overrides';
+import { getChanges, isSameOverride, recordChanges, recordDifferences } from './overrides';
 import {
   getChildren,
   getLinks,
@@ -36,6 +37,7 @@ import {
 import { getAt, setAt } from './paths';
 import { readInputs, refreshInputs } from './scripts';
 import type { Blueprints } from './sync';
+import { guardParts } from './switch';
 import { applySync, findLoops, planSync, syncBlueprints } from './sync';
 import { createNamer, writeCopies, writeValues } from './write-copies';
 
@@ -51,7 +53,7 @@ export type BlueprintsState = {
   loops: ReadonlySet<string>;
 };
 
-/** `missing`: its blueprint is gone. `changed`: it lost or gained parts in another editor. */
+/** `missing`: its blueprint is gone. `changed`: another editor added, deleted or moved parts. */
 export type CopyStatus = 'ok' | 'outdated' | 'changed' | 'missing';
 
 export const EMPTY_STATE: BlueprintsState = {
@@ -92,23 +94,23 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
     return result;
   };
 
-  const writeFiles = async (files: Map<string, Uint8Array>) => {
-    if (files.size) {
-      await dataLayer.importAsset({ content: files, basePath: '', assetPackageName: '' });
-    }
-  };
+  type Contents = ReadonlyMap<string, string | null>;
+  /** The text of each blueprint's file, or null when it couldn't be read. */
+  let contents: Contents = new Map();
 
-  let contents = new Map<string, string>();
+  type Read = Pick<BlueprintsState, 'blueprints' | 'problems'> & { contents: Contents };
 
-  /** Reads the files again. Returns the blueprints, or null when no file changed. */
-  const readFiles = async () => {
+  /** Reads the files again. Returns what is in them, or null when no file changed. */
+  const readFiles = async (): Promise<Read | null> => {
     const { files: listed } = await dataLayer.getFilesSizes({ path: BLUEPRINTS_DIR, ignore: [] });
     const paths = listed.map(({ path }) => path).filter(isBlueprintPath);
     const { files } = paths.length ? await dataLayer.getFilesList({ paths }) : { files: [] };
     const next = new Map(
       files
-        .filter(({ success }) => success)
-        .map(({ path, content }) => [path, new TextDecoder().decode(content)] as const)
+        .map(
+          ({ path, content, success }) =>
+            [path, success ? new TextDecoder().decode(content) : null] as const,
+        )
         .sort(([a], [b]) => (a < b ? -1 : 1)),
     );
     const isSame =
@@ -122,6 +124,7 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
     const problems: BlueprintsState['problems'] = [];
     for (const [path, text] of next) {
       try {
+        if (text === null) throw new Error('the file can’t be read');
         const known = contents.get(path) === text ? before.get(path) : undefined;
         const blueprint = known ?? readBlueprint(path, new TextEncoder().encode(text));
         const other = blueprints.get(blueprint.id);
@@ -132,37 +135,53 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
         problems.push({ path, message: error instanceof Error ? error.message : `${error}` });
       }
     }
-    contents = next;
     remember(blueprints.values());
-    return { blueprints, problems };
+    return { blueprints, problems, contents: next };
   };
 
-  /** Writes `files` and then brings the scene up to `blueprints`, as one undo step. */
+  /**
+   * Writes `files` and then brings the scene up to `blueprints`, as one undo step. Nothing changes
+   * when the files can't be written.
+   */
   const update = async (
     blueprints: Blueprints,
     files: Map<string, Uint8Array>,
-    { isFirst = false, edit = () => false }: { isFirst?: boolean; edit?: () => boolean } = {},
+    { edit, read }: { edit?: () => void; read?: Read } = {},
   ) => {
-    await writeFiles(files);
-    for (const [path, content] of files) contents.set(path, new TextDecoder().decode(content));
+    const isOpening = !state.isLoaded;
+    if (files.size) {
+      const editFollows = !!edit || planSync(engine, blueprints, getVersion).outdated.length > 0;
+      await dataLayer.importAsset({
+        content: files,
+        basePath: '',
+        assetPackageName: '',
+        editFollows,
+      });
+    }
+    const written = [...files].map(
+      ([path, content]) => [path, new TextDecoder().decode(content)] as const,
+    );
+    contents = new Map([...(read?.contents ?? contents), ...written]);
     remember(blueprints.values());
-    setState({ blueprints });
-    const hasEdit = edit();
-    const plan = planSync(engine, blueprints);
-    const { hasChanged, lostOverrides } = applySync(engine, plan, isFirst ? getVersion : undefined);
+    setState({ blueprints, problems: read?.problems ?? state.problems, isLoaded: true });
+    edit?.();
+    const plan = planSync(engine, blueprints, getVersion);
+    const { hasChanged, lostOverrides } = applySync(engine, plan, getVersion, { isOpening });
     if (lostOverrides) {
       console.warn(`${lostOverrides} changes of blueprint copies no longer have a place`);
     }
-    if (hasEdit || hasChanged) await operations.dispatch();
+    if (edit || hasChanged) await operations.dispatch();
   };
 
   const load = async ({ isHistory = false, areInputsNew = false } = {}) => {
     const isFirst = !state.isLoaded;
     const read = await readFiles();
     if (!read && !areInputsNew) return;
-    const { blueprints, problems } = read ?? state;
-    if (isHistory) {
-      setState({ blueprints, problems, isLoaded: true });
+    const { blueprints } = read ?? state;
+    if (isHistory && !isFirst) {
+      if (!read) return;
+      contents = read.contents;
+      setState({ blueprints, problems: read.problems, isLoaded: true });
       return;
     }
     const inputs =
@@ -173,8 +192,7 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
           )
         : new Map();
     const synced = syncBlueprints(blueprints, getVersion, own => refreshInputs(own, inputs));
-    setState({ problems, isLoaded: true });
-    await update(synced.blueprints, synced.files, { isFirst });
+    await update(synced.blueprints, synced.files, { read: read ?? undefined });
   };
 
   const getCopy = (top: Entity): { copy: Copy; blueprint: Blueprint } => {
@@ -184,6 +202,16 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
     return { copy: { top, link }, blueprint };
   };
 
+  /** The copy and its blueprint, whose values can only be told apart part by part. */
+  const getIntactCopy = (top: Entity) => {
+    const found = getCopy(top);
+    if (isIntact(engine, found.copy, getVersion(found.copy.link))) return found;
+    throw new Error('Repair this copy first: it has other parts than its blueprint');
+  };
+
+  let close!: () => void;
+  const closed = new Promise<void>(resolve => (close = resolve));
+  const letGo = guardParts(engine);
   const stopRecording = onBeforeDispatch(engine, () => {
     if (!recordChanges(engine, getChanges(engine), getVersion)) return;
     enqueue(() => load({ areInputsNew: true })).catch(error =>
@@ -197,9 +225,16 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    dispose: stopRecording,
-    /** Resolves once the edits so far are done. */
-    settle: () => enqueue(async () => {}),
+    dispose() {
+      stopRecording();
+      letGo();
+      close();
+    },
+    /**
+     * Resolves once the edits so far are done, or the session is closed: a request that a lost
+     * connection took along never ends.
+     */
+    settle: () => Promise.race([enqueue(async () => {}), closed]),
 
     /** Reads the files, and brings the copies up to date with the ones that changed. */
     load: () => enqueue(() => load()),
@@ -209,7 +244,7 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
     getStatus({ top, link }: Copy): CopyStatus {
       const blueprint = state.blueprints.get(link.blueprint);
       if (!blueprint) return 'missing';
-      if (!isIntact(engine, { top, link })) return 'changed';
+      if (!isIntact(engine, { top, link }, getVersion(link))) return 'changed';
       return blueprint.revision === link.revision ? 'ok' : 'outdated';
     },
 
@@ -218,6 +253,8 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
       enqueue(async () => {
         const problem = findCreateProblem(engine, chosen);
         if (problem) throw new Error(problem);
+        // Which names are taken is only known once the files were read.
+        if (!state.isLoaded) await load();
         const path = getNewBlueprintPath(name, [...contents.keys()]);
         const selection = selectParts(engine, chosen);
         const { blueprint, content } = buildBlueprint(engine, selection, {
@@ -233,7 +270,6 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
             edit: () => {
               top = linkSelection(engine, selection, blueprint);
               operations.updateSelectedEntity(top);
-              return true;
             },
           },
         );
@@ -258,7 +294,7 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
     /** Gives the copy the blueprint's value back, for one override or for all of them. */
     reset: (top: Entity, override?: Override) =>
       enqueue(async () => {
-        const { copy, blueprint } = getCopy(top);
+        const { copy, blueprint } = getIntactCopy(top);
         const overrides = override
           ? copy.link.overrides.filter(item => !isSameOverride(item, override))
           : [];
@@ -269,7 +305,7 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
     /** Makes the copy's own values the blueprint's, for one override or for all of them. */
     applyToBlueprint: (top: Entity, override?: Override) =>
       enqueue(async () => {
-        const { copy, blueprint } = getCopy(top);
+        const { copy, blueprint } = getIntactCopy(top);
         if (copy.link.revision !== blueprint.revision) {
           throw new Error('Update this copy before you change its blueprint');
         }
@@ -277,35 +313,38 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
         const { engine: own, nextPart } = saveBlueprint(blueprint).blueprint;
         const entities = toEntityMap(copy.link);
         const read = readForBlueprint(engine, entities);
-        const sceneTokens = createTokens(engine, entities);
         const ownTokens = createTokens(
           own,
           new Map([...blueprint.parts.keys()].map(part => [part, part as Entity])),
         );
-        const kept = copy.link.overrides.filter(
-          item => !applied.some(other => isSameOverride(item, other)),
-        );
+        const readOwn = ({ part, component, path }: Override): Json => {
+          const entity = entities.get(part)!;
+          if (component === NAME) return getNames(engine).get(entity).value;
+          const values = readPart(engine, part, entity, createTokens(engine, entities));
+          return getAt(values.get(component), [...path]);
+        };
+        /** What the blueprint got for each override. */
+        const given: { override: Override; value: Json }[] = [];
         const changes = new Map<Entity, Set<string>>();
         for (const part of new Set(applied.map(item => item.part))) {
           const { values: before } = blueprint.parts.get(part)!;
           const clean = read(part);
-          const mine = readPart(engine, part, entities.get(part)!, sceneTokens);
           const values = new Map(before);
           for (const item of applied.filter(other => other.part === part)) {
             const { component } = item;
             const path = [...item.path];
             changes.set(part as Entity, (changes.get(part as Entity) ?? new Set()).add(component));
             if (component === NAME) {
-              const name = getNames(engine).get(entities.get(part)!).value;
-              getNames(own).createOrReplace(part as Entity, { value: name });
+              const { value } = getNames(engine).get(entities.get(part)!);
+              getNames(own).createOrReplace(part as Entity, { value });
+              given.push({ override: item, value });
               continue;
             }
             const value = getAt(clean.get(component), path);
             const next = setAt(values.get(component), path, value);
             if (next?.value === undefined) values.delete(component);
             else if (next) values.set(component, next.value);
-            // What it names outside the blueprint can't go there, so it stays the copy's own.
-            if (!isEqual(value, getAt(mine.get(component), path))) kept.push(item);
+            given.push({ override: item, value });
           }
           writeValues(own, part as Entity, values, before, ownTokens, () => 0 as Entity);
         }
@@ -320,12 +359,14 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
           synced.blueprints,
           new Map([[blueprint.path, saved.content], ...synced.files]),
           {
+            // The copy keeps what the blueprint didn't get: what it names outside of it, and what
+            // the creator changed since.
             edit: () => {
-              getLinks(engine).getMutable(top).overrides = kept.map(item => ({
-                ...item,
-                path: [...item.path],
-              }));
-              return true;
+              const link = getLinks(engine).getMutable(top);
+              link.overrides = link.overrides.filter(item => {
+                const found = given.find(({ override }) => isSameOverride(override, item));
+                return !found || !isEqual(found.value, readOwn(item));
+              });
             },
           },
         );
@@ -335,16 +376,21 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
     update: (top: Entity) =>
       enqueue(async () => {
         const { copy, blueprint } = getCopy(top);
+        const Transform = getTransforms(engine);
+        if (!Transform.has(top)) Transform.create(top);
+        const version = getVersion(copy.link);
+        if (version) putPartsBack(engine, copy, version);
         const own = new Set(toEntityMap(copy.link).values());
-        const parent = (getTransforms(engine).get(top).parent ?? engine.RootEntity) as Entity;
+        const parent = (Transform.get(top).parent ?? engine.RootEntity) as Entity;
         // What was added to the copy is the creator's work, so it moves out and stays.
         const children = getChildren(engine);
         const added = new Set(getTree(children, top).filter(entity => !own.has(entity)));
         for (const entity of added) {
-          const above = getTransforms(engine).get(entity).parent as Entity;
+          const above = Transform.get(entity).parent as Entity;
           if (!added.has(above)) setParent(engine)(entity, parent);
         }
-        writeCopies(engine, [{ top, blueprint, link: copy.link }]);
+        if (version) recordDifferences(engine, copy, version);
+        writeCopies(engine, [{ top, blueprint, link: getLinks(engine).get(top) }]);
         await operations.dispatch();
       }),
 
@@ -357,6 +403,25 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
         await operations.dispatch();
       }),
   };
+}
+
+/** Puts the parts under the entity they were under, where they are in the world. */
+function putPartsBack(engine: IEngine, copy: Copy, version: Blueprint) {
+  const EPSILON = 1e-4;
+  const Transform = getTransforms(engine);
+  for (const { part, entity, parent } of findMovedParts(engine, copy, version)) {
+    setParent(engine)(entity, parent);
+    // One that didn't move in the world is back where the blueprint has it, and not a change.
+    const base = version.parts.get(part)!.values.get(CoreComponents.TRANSFORM) as object;
+    const transform = Transform.getMutable(entity);
+    for (const [key, vector] of Object.entries(base ?? {})) {
+      const mine = transform[key as 'position'] as unknown as Record<string, number>;
+      const isSame = Object.entries(vector as Record<string, number>).every(
+        ([axis, value]) => Math.abs(mine[axis] - value) < EPSILON,
+      );
+      if (isSame) Object.assign(mine, vector);
+    }
+  }
 }
 
 function unlinkCopy(engine: IEngine, { top, link }: Copy) {

@@ -243,7 +243,7 @@ export async function initRpcMethods(
       return { basePath, assets: assets.map($ => ({ path: $ })) };
     },
 
-    async importAsset({ assetPackageName, basePath, content }) {
+    async importAsset({ assetPackageName, basePath, content, editFollows }) {
       return stateManager.executeTransaction('external', async () => {
         const baseFolder = basePath.length ? basePath + '/' : '';
         const undoAcc: FileOperation[] = [];
@@ -277,7 +277,7 @@ export async function initRpcMethods(
           }
           throw error;
         } finally {
-          undoRedoProvider.addUndoFile(undoAcc);
+          undoRedoProvider.addUndoFile(undoAcc, editFollows);
         }
         return {};
       });

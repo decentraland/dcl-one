@@ -419,6 +419,177 @@ describe('blueprints', () => {
       expect(scene.session.getStatus({ top, link: scene.Link.get(top) })).toBe('missing');
       expect(scene.TextShape.get(handle).text).toBe('Pull');
     });
+
+    it('should report a file the host can’t read, and not write over it', async () => {
+      const path = pathOf(scene, id);
+      const text = scene.dataLayer.files.get(path)!;
+      const list = scene.dataLayer.getFilesSizes.getMockImplementation()!;
+      scene.dataLayer.files.delete(path);
+      scene.dataLayer.getFilesSizes.mockImplementation(async request => {
+        const { files } = await list(request);
+        return { files: [...files, { path, size: text.length }] };
+      });
+      await scene.session.load();
+      expect(scene.session.getState().problems).toMatchObject([{ path }]);
+
+      const tree = scene.operations.addChild(ROOT, 'Tree');
+      const other = await scene.session.create([tree], 'Red Door');
+      expect(pathOf(scene, scene.Link.get(other).blueprint)).not.toBe(path);
+    });
+
+    it('should put a part that moved inside its copy back where it was', async () => {
+      const lever = scene.operations.addChild(door, 'Lever');
+      scene.Transform.getMutable(lever).position = { x: 2, y: 0, z: 0 };
+      await scene.operations.dispatch();
+      await scene.session.unlink(top);
+      const lock = await scene.session.create([door], 'Lock');
+      const copy = scene.session.place(scene.Link.get(lock).blueprint, { x: 9, y: 0, z: 0 });
+      await scene.operations.dispatch();
+      const [ownHandle, ownLever] = [0, 1].map(index => childOf(scene, copy, index));
+      scene.operations.setParent(ownLever, ownHandle);
+      await scene.operations.dispatch();
+      const status = () => scene.session.getStatus({ top: copy, link: scene.Link.get(copy) });
+      expect(status()).toBe('changed');
+
+      await scene.session.update(copy);
+
+      expect(status()).toBe('ok');
+      expect(scene.Transform.get(ownLever)).toMatchObject({ parent: copy, position: { x: 2 } });
+      expect(scene.Link.get(copy).overrides).toEqual([]);
+    });
+
+    it('should not give a blueprint the values of a part that its copy lost', async () => {
+      const copy = placeAt(9);
+      scene.TextShape.getMutable(childOf(scene, copy)).text = 'Push';
+      await scene.operations.dispatch();
+      scene.operations.removeEntity(childOf(scene, copy));
+      await scene.operations.dispatch();
+      const file = scene.dataLayer.files.get(pathOf(scene, id));
+
+      await expect(scene.session.applyToBlueprint(copy)).rejects.toThrow('Repair this copy first');
+      await expect(scene.session.reset(copy)).rejects.toThrow('Repair this copy first');
+
+      expect(scene.dataLayer.files.get(pathOf(scene, id))).toBe(file);
+      expect(scene.TextShape.get(handle).text).toBe('Pull');
+    });
+  });
+
+  describe('when the version of a copy is not known', () => {
+    let copy: Entity;
+    let file: Uint8Array;
+
+    beforeEach(async () => {
+      scene.TextShape.create(top, { text: 'Base' });
+      await scene.operations.dispatch();
+      await scene.session.applyToBlueprint(top);
+      copy = placeAt(9);
+      await scene.operations.dispatch();
+      file = scene.dataLayer.files.get(pathOf(scene, id))!;
+      scene.session.dispose();
+      scene = openScene(scene.dataLayer.files, scene.engine);
+    });
+
+    it('should keep what changed on the top until its file is back', async () => {
+      const [path] = scene.dataLayer.files.keys();
+      scene.dataLayer.files.delete(path);
+      await scene.session.load();
+      scene.TextShape.getMutable(copy).text = 'Mine';
+      await scene.operations.dispatch();
+      scene.dataLayer.files.set(path, file);
+      setText(scene.dataLayer.files, path, 512, 'New');
+      await scene.session.load();
+
+      expect(scene.TextShape.get(copy).text).toBe('Mine');
+      expect(scene.TextShape.get(top).text).toBe('New');
+    });
+
+    it('should note only the changed property once it is known', async () => {
+      scene.TextShape.getMutable(childOf(scene, copy)).text = 'Early';
+      scene.Transform.getMutable(copy).position = { x: 1, y: 0, z: 0 };
+      await scene.operations.dispatch();
+      await scene.session.load();
+      expect(scene.Link.get(copy).overrides).toEqual([
+        { part: 513, component: 'core::TextShape', path: ['text'] },
+      ]);
+    });
+
+    it('should let a duplicate follow the blueprint like the copy it is of', async () => {
+      const duplicate = scene.operations.duplicateEntity(copy);
+      await scene.operations.dispatch();
+      expect(scene.Link.get(duplicate).overrides).toEqual([]);
+    });
+  });
+
+  describe('when its files can’t be written', () => {
+    const fail = () => scene.dataLayer.importAsset.mockRejectedValueOnce(new Error('disk full'));
+
+    it('should load once they can', async () => {
+      const wall = scene.operations.addChild(ROOT, 'Wall');
+      scene.session.place(id, { x: 1, y: 0, z: 0 }, wall);
+      await scene.operations.dispatch();
+      const room = await scene.session.create([wall], 'Room');
+      const inner = childOf(scene, room);
+      setText(scene.dataLayer.files, pathOf(scene, id), 513, 'New');
+      scene = reopen(scene);
+      fail();
+      await expect(scene.session.load()).rejects.toThrow('disk full');
+      expect(scene.session.getState().isLoaded).toBe(false);
+
+      await scene.session.load();
+      expect(scene.session.getState().blueprints.size).toBe(2);
+      expect(scene.TextShape.get(childOf(scene, inner)).text).toBe('New');
+    });
+
+    it('should apply a change to the blueprints around it at the next try', async () => {
+      const wall = scene.operations.addChild(ROOT, 'Wall');
+      scene.session.place(id, { x: 1, y: 0, z: 0 }, wall);
+      await scene.operations.dispatch();
+      const room = await scene.session.create([wall], 'Room');
+      scene.TextShape.getMutable(handle).text = 'Push';
+      await scene.operations.dispatch();
+      fail();
+      await expect(scene.session.applyToBlueprint(top)).rejects.toThrow('disk full');
+      expect(scene.Link.get(top).overrides).toHaveLength(1);
+
+      await scene.session.applyToBlueprint(top);
+      expect(scene.TextShape.get(childOf(scene, childOf(scene, room))).text).toBe('Push');
+    });
+  });
+
+  describe('when a value changes while it is given to the blueprint', () => {
+    it('should keep the newer one on the copy', async () => {
+      const text = () => scene.TextShape.getMutable(handle);
+      text().text = 'Push';
+      await scene.operations.dispatch();
+      const write = scene.dataLayer.importAsset.getMockImplementation()!;
+      scene.dataLayer.importAsset.mockImplementationOnce(async request => {
+        text().text = 'Push hard';
+        text().fontSize = 9;
+        await scene.operations.dispatch();
+        return write(request);
+      });
+      await scene.session.applyToBlueprint(top);
+
+      expect(scene.TextShape.get(handle)).toMatchObject({ text: 'Push hard', fontSize: 9 });
+      expect(scene.Link.get(top).overrides.map(({ path }) => path)).toEqual([
+        ['text'],
+        ['fontSize'],
+      ]);
+      expect(scene.TextShape.get(childOf(scene, placeAt(9)))).toMatchObject({
+        text: 'Push',
+        fontSize: 3,
+      });
+    });
+  });
+
+  describe('when the connection is lost', () => {
+    it('should not hold an undo back', async () => {
+      scene.dataLayer.getFilesSizes.mockReturnValueOnce(new Promise(() => {}));
+      void scene.session.load();
+      const settled = scene.session.settle();
+      scene.session.dispose();
+      await expect(settled).resolves.toBeUndefined();
+    });
   });
 
   describe('when a blueprint is inside another', () => {

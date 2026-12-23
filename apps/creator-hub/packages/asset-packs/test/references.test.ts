@@ -5,9 +5,7 @@ import { createComponents, type Script } from '../src/definitions';
 import { mapEntityReferences, readMethodInputs } from '../src/references';
 
 const scriptWith = (params: unknown, actions?: unknown): Script => ({
-  value: [
-    { path: 'src/door.ts', priority: 0, layout: JSON.stringify({ params, actions }) },
-  ],
+  value: [{ path: 'src/door.ts', priority: 0, layout: JSON.stringify({ params, actions }) }],
 });
 const paramsOf = (script: Pick<Script, 'value'>) => JSON.parse(script.value[0].layout!).params;
 

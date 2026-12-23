@@ -9,10 +9,22 @@ const BLUEPRINTS_TOOL = 'dcl.blueprints';
 export const areBlueprintsEnabled = (): boolean =>
   getConfig().experimentalTools.includes(BLUEPRINTS_TOOL);
 
+/**
+ * The scenes that have their blueprints open. In any other, such as one whose SDK is too old for
+ * them, the parts of a copy are ordinary entities: nothing there could unlink the copy.
+ */
+const guarded = new WeakSet<IEngine>();
+
+/** Keeps the parts of copies as they are. Returns what lets go of them. */
+export function guardParts(engine: IEngine): () => void {
+  guarded.add(engine);
+  return () => guarded.delete(engine);
+}
+
 /** Whether the entity can be deleted, moved or duplicated: the parts of a copy can't. */
 export const canRearrange = (engine: IEngine, entity: Entity): boolean =>
-  !areBlueprintsEnabled() || !isInsideCopy(engine, entity);
+  !guarded.has(engine) || !isInsideCopy(engine, entity);
 
 /** Whether the entity can get children: nothing in a copy can. */
 export const canHoldChildren = (engine: IEngine, entity: Entity): boolean =>
-  !areBlueprintsEnabled() || !findCopy(engine, entity);
+  !guarded.has(engine) || !findCopy(engine, entity);

@@ -1,7 +1,8 @@
 import type { Entity, IEngine } from '@dcl/ecs';
 
+import type { Blueprint } from './blueprint';
 import type { Link } from './parts';
-import { getChildren, getLinks, getTransforms, getTree } from './parts';
+import { getChildren, getLinks, getTransforms, getTree, toEntityMap } from './parts';
 
 export type Copy = { top: Entity; link: Link };
 
@@ -40,18 +41,43 @@ export function findCopies(engine: IEngine): Copy[] {
 export const getPart = ({ parts }: Link, entity: Entity): number | undefined =>
   parts.find(item => item.entity === entity)?.part;
 
+/** The parts under another entity than in `version`, the blueprint as the copy was made from it. */
+export function findMovedParts(
+  engine: IEngine,
+  { link }: Copy,
+  version: Blueprint,
+): { part: number; entity: Entity; parent: Entity }[] {
+  const Transform = getTransforms(engine);
+  const entities = toEntityMap(link);
+  return [...version.parts].flatMap(([part, { parent: above }]) => {
+    const entity = entities.get(part);
+    const parent = above === null ? undefined : entities.get(above);
+    if (entity === undefined || parent === undefined) return [];
+    if (!Transform.has(entity) || !Transform.has(parent)) return [];
+    return Transform.get(entity).parent === parent ? [] : [{ part, entity, parent }];
+  });
+}
+
 /**
- * Whether the copy still has its parts and nothing else. An editor without blueprints lets the
- * creator add, delete and move them.
+ * Whether the copy still has its parts, where they were, and nothing else. An editor without
+ * blueprints lets the creator add, delete and move them. Moves inside the copy only show when the
+ * version it was made from is known.
  */
 export function isIntact(
   engine: IEngine,
-  { top, link }: Copy,
+  copy: Copy,
+  version: Blueprint | undefined,
   children = getChildren(engine),
 ): boolean {
+  const { top, link } = copy;
+  if (!getTransforms(engine).has(top)) return false;
   const entities = new Set(link.parts.map(({ entity }) => entity as Entity));
   const tree = getTree(children, top);
-  return tree.length === entities.size && tree.every(entity => entities.has(entity));
+  return (
+    tree.length === entities.size &&
+    tree.every(entity => entities.has(entity)) &&
+    (!version || !findMovedParts(engine, copy, version).length)
+  );
 }
 
 /** Whether the parts of the scene can change: a copy has the ones of its blueprint. */

@@ -1,15 +1,11 @@
 import type { Entity, IEngine } from '@dcl/ecs';
 
 import { createEngineContext } from '../../data-layer/host/utils/engine';
-import { getConfig } from '../../logic/config';
+import { requireTransformParent } from '../../rpc/scene/entity-args';
 import { createOperations } from '../operations';
 import { ROOT } from '../tree';
-import { getLinks } from './parts';
-import { canHoldChildren, canRearrange } from './switch';
-
-vi.mock('../../logic/config', () => ({
-  getConfig: vi.fn(() => ({ experimentalTools: [] })),
-}));
+import { getLinks, getTransforms } from './parts';
+import { canHoldChildren, canRearrange, guardParts } from './switch';
 
 describe('the parts of a copy', () => {
   let engine: IEngine;
@@ -26,11 +22,12 @@ describe('the parts of a copy', () => {
     getLinks(engine).create(top, { blueprint: 'door', revision: '1', parts: [], overrides: [] });
   });
 
-  const setTools = (experimentalTools: string[]) =>
-    vi.mocked(getConfig).mockReturnValue({ experimentalTools } as ReturnType<typeof getConfig>);
+  describe('when the blueprints of the scene are open', () => {
+    let letGo: () => void;
 
-  describe('when blueprints are on', () => {
-    beforeEach(() => setTools(['dcl.blueprints']));
+    beforeEach(() => {
+      letGo = guardParts(engine);
+    });
 
     it('should let the copy move but not its parts', () => {
       expect([top, part, other].map(entity => canRearrange(engine, entity))).toEqual([
@@ -47,13 +44,24 @@ describe('the parts of a copy', () => {
         true,
       ]);
     });
-  });
 
-  describe('when blueprints are off', () => {
-    it('should be like any other entity', () => {
-      setTools([]);
+    it('should let a scene tool change where a part stands, but not under what', () => {
+      const { parent } = getTransforms(engine).get(part);
+      expect(() => requireTransformParent(engine, part, parent)).not.toThrow();
+      expect(() => requireTransformParent(engine, part, undefined)).not.toThrow();
+      expect(() => requireTransformParent(engine, part, other)).toThrow('part of a blueprint copy');
+      expect(() => requireTransformParent(engine, other, top)).toThrow('is in a blueprint copy');
+    });
+
+    it('should let go of them once closed', () => {
+      letGo();
       expect(canRearrange(engine, part)).toBe(true);
       expect(canHoldChildren(engine, top)).toBe(true);
     });
+  });
+
+  it('should be like any other entity in a scene without', () => {
+    expect(canRearrange(engine, part)).toBe(true);
+    expect(canHoldChildren(engine, top)).toBe(true);
   });
 });

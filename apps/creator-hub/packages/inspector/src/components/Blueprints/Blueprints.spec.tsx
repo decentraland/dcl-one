@@ -131,10 +131,11 @@ describe('the details of a copy', () => {
     );
   });
 
-  it('should offer to repair a copy that lost or gained parts', () => {
-    const { top } = setUp();
+  it('should only offer to repair a copy that lost or gained parts', () => {
+    const { top } = setUp({ overrides });
     const session = show(<CopyDetails entity={top} />, { status: 'changed' });
 
+    expect(screen.queryByRole('listitem')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Repair' }));
 
     expect(session.update).toHaveBeenCalledWith(top);

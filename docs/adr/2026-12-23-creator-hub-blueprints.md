@@ -57,12 +57,14 @@ entity inside it, and an **override** is a value changed on one copy.
    blueprints all use it. A reference to something outside the group is left alone when
    duplicating. A blueprint cannot hold one: it is cleared there, and stays on the copy that had
    it as an override.
-9. **The logic lives in the editor page,** not in the process that saves the scene, and it uses
-   only file and component calls that released hosts have. One edit is one undo step: the
-   files are written first and the component changes follow in one dispatch.
+9. **The logic lives in the editor page,** not in the process that saves the scene, which only
+   reads and writes files and components as for anything else. One edit is one undo step: the
+   files are written first and the component changes follow in one dispatch. `ImportAsset` says so
+   with `edit_follows`, and the host then waits up to 10 seconds for them instead of 0.1. When the
+   files can't be written, nothing changes.
 10. **The feature is experimental.** `dcl.blueprints` in the `experimentalTools` config parameter
-    turns it on; Creator Hub passes it from a switch that is off by default. With it off, copies
-    behave as ordinary entities.
+    turns it on; Creator Hub passes it from a switch that is off by default. With it off, or
+    with a host that can't keep links, copies behave as ordinary entities.
 
 Custom Items keep their own format and behaviour. The blueprint format takes nothing from it.
 
@@ -85,7 +87,9 @@ Custom Items keep their own format and behaviour. The blueprint format takes not
   own `@dcl/inspector`, so a newer SDK can still hold an older host.
 - An editor without blueprints shows and saves copies as ordinary entities. A value changed there
   is recorded as an override the next time the scene opens in an editor with blueprints, unless the
-  blueprint changed in between: then the update replaces it. A copy whose parts were added,
+  blueprint changed in between: then the update replaces it. A change made in this editor while the
+  version of a copy is unknown, such as with its blueprint missing, is kept as an override of the
+  whole component until that version is known. A copy whose parts were added,
   deleted or moved there is not updated until the creator chooses Repair or Unlink.
 - Smart items inside a copy are not offered catalog updates in the scene, since those can add and
   remove entities. They follow the blueprint.

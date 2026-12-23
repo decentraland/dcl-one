@@ -78,7 +78,11 @@ describe('entity shortcuts', () => {
     });
 
     it('should duplicate every selected entity', () => {
-      expect(sdk.operations.duplicateEntities).toHaveBeenCalledExactlyOnceWith([512, 513, 514], 0, 514);
+      expect(sdk.operations.duplicateEntities).toHaveBeenCalledExactlyOnceWith(
+        [512, 513, 514],
+        0,
+        514,
+      );
     });
 
     it('should track one Duplicate Entity with the count and the shortcut source', () => {
