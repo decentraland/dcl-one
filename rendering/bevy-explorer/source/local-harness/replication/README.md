@@ -157,7 +157,9 @@ metric read at it are then left empty. A hole of 0.75 s or more is a hold, a lin
 nothing while the player runs on: the lag is fitted outside it and the catch-up after it, and the row
 adds how long the ghost froze (`freeze_s`), how fast it was drawn after the release (`rel_peak`,
 `rel_dv_max`), how long it ran faster than the player (`rel_fast_s`), how late it arrived
-(`rel_late_s`) and how far it ran back or past (`rel_back_cm`, `rel_over_cm`).
+(`rel_late_s`) and how far it ran back or past (`rel_back_cm`, `rel_over_cm`). A hold sets its
+corrections and tier changes off once, so they are also counted per hold (`corr025_per_hold`,
+`tier_per_hold`), which no length of the recording changes.
 
 Each row also splits Δv by what the player did last within 3 s: `straight`, `after_stop` (moving
 again after standing for 0.2 s or more) and `after_turn` (heading changed by more than 20° within
@@ -196,6 +198,15 @@ and each fraction lies just above the worst noise of the median over the cases.
 | Longest back step | median of runs | only reported |
 | Corrections > 0.25 m per min | pooled | max(2.5, 30 %); 50 % on `n3` |
 | Tier changes per min | pooled | max(4, 35 %) |
+| On the `pause-*` cases of 1 s or more, in place of the two rates above: | | |
+| Corrections, tier changes per hold | pooled | max(0.5, 30 %) |
+| Freeze | median of runs | max(0.1 s, 5 %) |
+| Peak speed after the release | median of runs | max(1 m/s, 10 %); only reported on `pause-3.0` |
+| Largest Δv after the release | median of runs | max(1.5 m/s, 15 %); only reported on `pause-3.0` |
+| Time drawn faster than the player | median of runs | max(0.1 s, 10 %) |
+| Arrival after the player stopped | median of runs | max(0.1 s, 10 %) |
+| Run back after the release | median of runs | max(5 cm, 50 %); 80 % on `pause-3.0` |
+| Run past the player's farthest point | median of runs | max(4 cm, 50 %) |
 | Pulse resyncs per run | median of runs | max(2, 30 %) |
 | Disconnect share (binary outcomes) | share | exactly equal |
 

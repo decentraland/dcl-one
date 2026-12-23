@@ -424,19 +424,21 @@ class LivePairTest(unittest.TestCase):
             rm.load(self.dir / 'other')
 
 
-def held(secs=2.0, extrap=True):
+def held(secs=2.0, extrap=True, speed=12.0, corr=False, end=12):
     """Frames of A jogging 4 m/s east from 2 to 6 s while the link holds everything A sends for `secs` from 3 s on.
     B draws A 0.2 s late, runs 0.2 s past the last state, stands, and after the release follows A's path at
-    12 m/s until it is 0.2 s behind again."""
+    `speed` m/s until it is 0.2 s behind again, with one 0.3 m correction at the release when `corr`. The
+    recording ends at `end` s."""
     def x(t):
         return 4.0 * min(max(t - 2.0, 0.0), 4.0)
 
     out, bx = [], 0.0
-    for k in range(int(12 * FPS)):
+    for k in range(int(end * FPS)):
         t = k / FPS
         on = 3.2 <= t < 3.2 + secs
-        bx = min(x(t - 0.2), x(3.2)) if t < 3.2 + secs else min(x(t - 0.2), bx + 12.0 / FPS)
-        out.append((k, t, (x(t), 0.0), {'pos': (bx, 0.0), 'extrap': on and extrap, 'corr': 0.0}))
+        bx = min(x(t - 0.2), x(3.2)) if t < 3.2 + secs else min(x(t - 0.2), bx + speed / FPS)
+        c = 0.3 if corr and 0.0 <= t - 3.2 - secs < 0.2 else 0.0
+        out.append((k, t, (x(t), 0.0), {'pos': (bx, 0.0), 'extrap': on and extrap, 'corr': c}))
     return out
 
 
@@ -483,6 +485,12 @@ class HoldTest(unittest.TestCase):
                           'back_max_cm', 'back_stop_n', 'stops', 'stop_over_max_cm', 'extrap_moving'):
                     self.assertTrue(math.isnan(m[f]), (f, m[f]))
                 self.assertEqual((m['delay_p50_ms'], m['hole300_pm']), (200, 0.0))  # these read no lag
+
+    def test_a_holds_corrections_count_per_hold_whatever_the_recordings_length(self):
+        short, long = self.measure(held(corr=True, end=9)), self.measure(held(corr=True, end=18))
+        self.assertGreater(short['corr025_pm'], 2 * long['corr025_pm'])  # one correction over each one's minutes
+        for m in (short, long):
+            self.assertEqual((m['holds'], m['corr025_per_hold']), (1, 1.0))
 
     def test_a_short_hole_is_no_hold(self):
         m = self.measure(held(secs=0.7))
@@ -568,6 +576,44 @@ class ReferenceTest(unittest.TestCase):
         code, rows = self.check(self.layer('other', case='n3'))
         self.assertEqual((code, rows['n3', None]['why']), (3, 'not in the reference'))
         self.assertEqual(self.check(self.dir / 'other', options=('--alias', 'n3=clean'))[0], 0)
+
+    def pauses(self, name, case='pause-2.0', **kw):
+        directory = self.dir / name
+        directory.mkdir()
+        for seed in range(rm.MIN_RUNS):
+            write_recording(directory / f'{case}__60fps_s{seed}.jsonl', held(**{'corr': True, 'end': 15, **kw}))
+        return directory
+
+    def test_a_pause_is_judged_by_how_the_observer_freezes_and_catches_up(self):
+        def verdicts(name, **kw):
+            code, rows = self.check(self.pauses(name, **kw))
+            return code, {metric: r['ok'] for (_, metric), r in rows.items()}
+
+        headed = [str(self.pauses('headed-pause')), str(self.pauses('headed-stall', case='sender-stall-2s'))]
+        run_cli([*headed, '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        own = ('freeze_s_med', 'rel_peak_med', 'rel_dv_max_med', 'rel_fast_s_med', 'rel_late_s_med', 'rel_back_cm_med',
+               'rel_over_cm_med', 'corr025_per_hold', 'tier_per_hold')
+        code, rows = verdicts('same')
+        self.assertEqual((code, {rows[m] for m in own}), (0, {True}))
+        # one correction a hold in a recording half as long: twice as many a minute, as many a hold
+        code, rows = verdicts('short', end=8.5)
+        self.assertEqual((code, rows['corr025_per_hold'], rows['corr025_pm']), (0, True, None))
+        self.assertIs(verdicts('uncorrected', corr=False)[1]['corr025_per_hold'], False)
+        code, rows = verdicts('slow', speed=7.0)
+        self.assertEqual((code, rows['freeze_s_med'], rows['rel_peak_med'], rows['rel_late_s_med']),
+                         (1, True, False, False))
+        self.assertIs(verdicts('longer', secs=2.3)[1]['freeze_s_med'], False)
+        # a layer whose link never held has no freeze to compare
+        code, rows = verdicts('unheld', secs=0.2)
+        self.assertEqual((code, rows['freeze_s_med']), (1, False))
+        # another case's holds are not a pause's
+        self.assertFalse(set(own) & set(verdicts('stall', case='sender-stall-2s')[1]))
+
+    @unittest.skipUnless((SCRIPT.parent / 'cases.json').exists(), 'the shared case spec is not in this tree')
+    def test_every_case_that_holds_a_hop_past_the_threshold_is_a_pause(self):
+        cases = json.loads((SCRIPT.parent / 'cases.json').read_text(encoding='utf-8'))['cases']
+        long = {c['name'] for c in cases if 'hold' in c and c['hold']['ms'] >= 1000 * rm.HOLD}
+        self.assertEqual(long, set(rm.PAUSE_CASES))
 
     def test_a_constant_lag_shift_is_given_or_fitted(self):
         directory = self.dir / 'shifted'
@@ -668,6 +714,14 @@ class AgreeTest(unittest.TestCase):
         ('dv_p99_steady', 'n3', 6.0, 1.8), ('dv_p99_steady', 'mobile-4g-both', 6.0, 1.8),
         ('corr025_pm', None, 2.0, 2.5), ('corr025_pm', None, 10.0, 3.0), ('corr025_pm', 'n3', 10.0, 5.0),
         ('tier_pm', 'j30-up-far', 10.0, 4.0), ('tier_pm', 'j30-up-far', 20.0, 7.0),
+        ('corr025_per_hold', 'pause-1.0', 1.0, 0.5), ('corr025_per_hold', 'pause-3.0', 2.0, 0.6),
+        ('tier_per_hold', 'pause-1.0', 0.0, 0.5),
+        ('freeze_s_med', 'pause-1.0', 0.43, 0.10), ('freeze_s_med', 'pause-3.0', 2.45, 0.1225),
+        ('rel_peak_med', 'pause-1.0', 13.7, 1.37), ('rel_dv_max_med', 'pause-1.0', 12.9, 1.935),
+        ('rel_fast_s_med', 'pause-3.0', 0.0, 0.10), ('rel_fast_s_med', 'pause-2.0', 1.2, 0.12),
+        ('rel_late_s_med', 'pause-1.0', 0.18, 0.10), ('rel_late_s_med', 'pause-3.0', 4.7, 0.47),
+        ('rel_back_cm_med', 'pause-1.0', 0.0, 5.0), ('rel_back_cm_med', 'pause-3.0', 57.5, 46.0),
+        ('rel_over_cm_med', 'pause-1.0', 2.6, 4.0),
         ('resyncs', None, 1.0, 2.0), ('resyncs', None, 30.0, 9.0),
     ]
     RUNS = {r.metric: r.runs for r in rm.AGREE}

@@ -92,6 +92,8 @@ metrics run from the hole's start until A and B have both stood for 1 s, or to t
 largest `rel_back_cm` and `rel_over_cm` count, of the others the median over its holds:
 
   holds          the holds in the window
+  corr025_per_hold, tier_per_hold   the corrections of `corr025_pm` and the band changes of `tier_pm`, per hold: a hold
+                 sets them off once, however long the recording runs on after it
   freeze_s       B's longest stand (below 0.5 m/s) that begins in the hole and ends with B moving again
   rel_peak       B's largest speed once that stand ends (the release), m/s
   rel_fast_s     how long after the release B is drawn faster than 1.1 times A's median speed while it moves
@@ -167,6 +169,8 @@ AFTER = 3.0            # Δv's parts: motion this long after A's last stop or tu
 PARTS = ('straight', 'after_stop', 'after_turn')
 PAUSE = {'freeze_s': 2, 'rel_peak': 2, 'rel_fast_s': 2, 'rel_late_s': 2, 'rel_dv_max': 2,
          'rel_back_cm': 1, 'rel_over_cm': 1}  # a hold's numbers and their decimals
+PAUSE_CASES = ('pause-1.0', 'pause-1.3', 'pause-1.5', 'pause-1.7', 'pause-1.8', 'pause-2.0',
+               'pause-3.0')  # the cases of `cases.json` that hold a hop for HOLD or longer, once in a straight run
 PAUSE_WORST = ('rel_back_cm', 'rel_over_cm')  # of several holds the largest counts, of the others the median
 LAG_TOL = 0.01         # the sub-step lag fit ends within this many grid steps
 FAR_INTERVAL = 0.17    # a delta interval above this puts A in the far band, s: the far band sends every 0.2 s,
@@ -914,6 +918,8 @@ def summarize(raw):
             (f'dv_p99_{p}', rounded(percentile(raw[f'dvs_{p}'], 99), 2)),
             (f'dv_{p}_s', at_lag(round(STEP * len(raw[f'dvs_{p}']), 1))))},
         'holds': len(raw['holds']),
+        'corr025_per_hold': rounded(raw['corr_n'] / len(raw['holds']), 2) if raw['holds'] and raw['b_s'] else math.nan,
+        'tier_per_hold': rounded(raw['tier_flips'] / len(raw['holds']), 2) if raw['holds'] and raw['tier_s'] else math.nan,
         **{f: rounded((worst if f in PAUSE_WORST else median)([h[f] for h in raw['holds']]), digits)
            for f, digits in PAUSE.items()},
     }
@@ -941,7 +947,7 @@ FIELDS = ['secs', 'lag_ms', 'pos_p50_cm', 'pos_p95_cm', 'dv_p50_steady', 'dv_p95
           'jumps04_pm', 'steady_s', 'hitch_share', 'back_pm', 'back_max_cm', 'back_straight_pm',
           'back_straight_max_cm', 'back_stop_n', 'back_turn_n', 'stops', 'stop_over_max_cm', 'hole_pm',
           'hole300_pm', 'hole_max_ms', 'extrap_moving', 'corr025_pm', 'corr_max_m', 'far_share', 'tier_pm',
-          'delay_p50_ms', 'b_fps', 'b_hitch_frames', 'b_frames20', 'holds', *PAUSE]
+          'delay_p50_ms', 'b_fps', 'b_hitch_frames', 'b_frames20', 'holds', 'corr025_per_hold', 'tier_per_hold', *PAUSE]
 OVERSHOOT = 20.0  # cm: a stop drawn this far past A's rest point is an overshoot episode
 
 
@@ -980,11 +986,12 @@ class Rule:
     diag   compared for the record only, never fails
     `cases` changes the rule for named cases: {case: {'floor': .., 'frac': .., 'kind': ..}}, or for one layer
     on a case: {(layer, case): ..}, which comes first. `runs` is how
-    many runs each side needs before the comparison decides (MIN_RUNS unless a metric's noise needs more)."""
+    many runs each side needs before the comparison decides (MIN_RUNS unless a metric's noise needs more).
+    `only` names the cases the rule is for; the others leave it out."""
 
-    def __init__(self, metric, kind, floor=0.0, frac=0.0, cases=None, runs=MIN_RUNS):
+    def __init__(self, metric, kind, floor=0.0, frac=0.0, cases=None, runs=MIN_RUNS, only=None):
         self.metric, self.kind, self.floor, self.frac, self.cases = metric, kind, floor, frac, cases or {}
-        self.runs = runs
+        self.runs, self.only = runs, only
 
     def at(self, case, layer=None):
         over = self.cases.get((layer, case), self.cases.get(case, {}))
@@ -1021,8 +1028,21 @@ AGREE = (
     # headed observers of one case differ by up to 0.92 a minute
     Rule('back_straight_pm', 'tol', 1.0, 0.50),
     Rule('back_max_cm_med', 'diag', 30.0, 0.60),
-    Rule('corr025_pm', 'tol', 2.5, 0.30, cases={'n3': {'frac': 0.50}}),
-    Rule('tier_pm', 'tol', 4.0, 0.35),
+    # on a pause the minute is mostly the stand after it, as long as each layer records it: per hold instead
+    Rule('corr025_pm', 'tol', 2.5, 0.30, cases={'n3': {'frac': 0.50}, **{c: {'kind': 'diag'} for c in PAUSE_CASES}}),
+    Rule('tier_pm', 'tol', 4.0, 0.35, cases={c: {'kind': 'diag'} for c in PAUSE_CASES}),
+    # a pause's own: each tolerance covers the 95th percentile of the difference between two medians of five of
+    # the headed runs. A script that turns or stops inside a hold has no one arrival to measure, so no other case
+    Rule('corr025_per_hold', 'tol', 0.5, 0.30, only=PAUSE_CASES),
+    Rule('tier_per_hold', 'tol', 0.5, 0.30, only=PAUSE_CASES),
+    Rule('freeze_s_med', 'tol', 0.10, 0.05, only=PAUSE_CASES),
+    # held to the script's end the catch-up starts as A stops, and one or two runs of five decide its peak
+    Rule('rel_peak_med', 'tol', 1.0, 0.10, cases={'pause-3.0': {'kind': 'diag'}}, only=PAUSE_CASES),
+    Rule('rel_dv_max_med', 'tol', 1.5, 0.15, cases={'pause-3.0': {'kind': 'diag'}}, only=PAUSE_CASES),
+    Rule('rel_fast_s_med', 'tol', 0.10, 0.10, only=PAUSE_CASES),
+    Rule('rel_late_s_med', 'tol', 0.10, 0.10, only=PAUSE_CASES),
+    Rule('rel_back_cm_med', 'tol', 5.0, 0.50, cases={'pause-3.0': {'frac': 0.80}}, only=PAUSE_CASES),
+    Rule('rel_over_cm_med', 'tol', 4.0, 0.50, only=PAUSE_CASES),
     Rule('resyncs', 'tol', 2.0, 0.30),
     Rule('disconnect_share', 'exact'),
 )
@@ -1045,6 +1065,8 @@ def agree(layer, headed, case=None, shift_ms=0.0, rules=AGREE, layer_name=None):
     it would stand), or when the metric is only diagnostic."""
     out = {}
     for rule in rules:
+        if rule.only is not None and case not in rule.only:
+            continue
         kind, floor, frac = rule.at(case, layer_name)
         lv, hv = layer.get(rule.metric, math.nan), headed.get(rule.metric, math.nan)
         r = {'layer': lv, 'headed': hv, 'ok': None, 'margin': math.nan, 'tol': math.nan, 'why': ''}
@@ -1170,7 +1192,7 @@ def compare(cells, reference, layer=None, shift_ms=0.0):
             unjudged = True
             continue
         verdicts = agree(c, reference[case], case, shift_ms, layer_name=layer)
-        for rule in AGREE:
+        for rule in (r for r in AGREE if r.metric in verdicts):
             v = verdicts[rule.metric]
             has = [x is not None and x == x for x in (v['layer'], v['headed'])]
             if has == [False, True] and rule.at(case, layer)[0] != 'diag':
