@@ -10,7 +10,7 @@
 
 import { decodeFunctionData, keccak256, type Hex } from "viem";
 
-import { groupInFlight } from "@shop/cart/machine";
+import { groupInFlight, sameAttempt } from "@shop/cart/machine";
 import type { CartStorage } from "@shop/cart/storage";
 import { readCheckout } from "@shop/cart/store";
 import { MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
@@ -68,6 +68,9 @@ export function signedPayment(progress: GroupProgress, buyer: string): Unanswere
   return { payment: payment as SignedPayment, call: execution.functionData, chainId: key.chainId as ChainId, venue: { address: payment.to, metaTx } };
 }
 
+/** Whether the payment went to the relay more than once. */
+export const sentAgain = (payment: SignedPayment): boolean => payment.unansweredAt !== payment.firstSentAt;
+
 /** Whether the payment may have gone out in two transactions: it was sent again after the relay could stop answering with the first. */
 export function mayHaveTwoTransactions(payment: SignedPayment): boolean {
   const apart = payment.unansweredAt - payment.firstSentAt;
@@ -112,8 +115,8 @@ export function coversEverySend(payment: SignedPayment, now: number): boolean {
 export const UNANSWERED_ELSEWHERE = "You already have a payment for this item waiting for an answer, in your cart or in Buy now. Check that one again first. This new payment wasn't sent.";
 
 /**
- * Whether the buyer's cart, or this tab's Buy now, holds a payment for one of `lineIds` that hasn't ended, in a checkout
- * other than `mine`: it may have gone through, and buying the line here as well would pay for it twice.
+ * Whether the buyer's cart, or this tab's Buy now, holds a payment for one of `lineIds` that hasn't ended and that `mine`
+ * doesn't follow: it may have gone through, and buying the line here as well would pay for it twice.
  */
 export function unansweredElsewhere(buyer: string, lineIds: readonly string[], mine: PurchaseState | null): boolean {
   const account = buyer.toLowerCase();
@@ -122,7 +125,10 @@ export function unansweredElsewhere(buyer: string, lineIds: readonly string[], m
     tab && { getItem: (key) => tab.getItem(buyNowNamespace(lineId) + key), setItem: () => {}, removeItem: () => {} };
   return [pageLocalStorage(), ...lineIds.map(buyNow)].some((storage) => {
     const checkout = readCheckout(storage, account);
-    return !!checkout && checkout.id !== mine?.id && checkout.groups.some((g) => groupInFlight(g) && !!g.payment && g.lineIds.some((id) => lineIds.includes(id)));
+    if (!checkout) return false;
+    // By attempt: two checkouts started at one reading of the clock have the same id.
+    const followed = (g: GroupProgress) => !!mine?.groups.some((m) => sameAttempt(g, checkout, m, mine));
+    return checkout.groups.some((g) => groupInFlight(g) && !!g.payment && g.lineIds.some((id) => lineIds.includes(id)) && !followed(g));
   });
 }
 

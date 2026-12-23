@@ -11,6 +11,7 @@ import { createDemo, DemoShell, type DemoScenario } from "./demo";
 
 const COLLECTION_STORE = "0x214ffc0f0103735728dc66b61a22e4f163e275ae";
 const RESEND = /didn't get an answer about this payment\. Check again to send the same payment once more/;
+const WAIT = /Too many fee-free requests/;
 const UNKNOWN = /can't tell whether this payment went through, and it can't be sent again from here/;
 
 function memoryStorage(): CartStorage {
@@ -97,6 +98,27 @@ describe("a cart whose MANA payment got no answer", () => {
     expect(demo.relay.posts).toEqual([]);
   });
 
+  it.each([
+    ["takes the payment", "ok"],
+    ["doesn't answer", "down"],
+  ] as const)("asked for again after a rate limit, stops saying to wait when the relay %s", async (_answer, mode) => {
+    const { demo } = openCart(memoryStorage(), "refuse", (d) => {
+      Object.assign(d.relay.state, { refuseStatus: 429, refuseEvidence: false, refuseBody: { code: "rate_limited" }, confirm: "none" });
+      // The page keeps a relay's wait by its address: the other tests' relay has none.
+      d.services.relayerUrl = `https://throttled-${mode}.test/transactions-api/v1`;
+    });
+    await press(() => screen.getByTestId("pay-with-mana"));
+    const row = await screen.findByTestId("checkout-group");
+    await waitFor(() => expect(row).toHaveTextContent(WAIT));
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now + 5 * 60_000);
+    demo.relay.state.mode = mode;
+    await press(() => screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(demo.relay.posts).toHaveLength(2));
+    await waitFor(() => expect(row).not.toHaveTextContent(WAIT));
+    await waitFor(() => expect(!!group(demo).txHash).toBe(mode === "ok"));
+  });
+
   it("sends nothing by itself when the cart is opened again", async () => {
     const { storage } = await payAndLoseTheAnswer();
     cleanup();
@@ -134,6 +156,7 @@ describe("a cart whose MANA payment got no answer", () => {
 });
 
 describe("a cart whose MANA payment was declined, open in two tabs", () => {
+  const FAILED = /Oops! Something went wrong/;
   const UNFINISHED = "A purchase from this cart didn't finish";
   const CONFIRMING = "A purchase from this cart is still being confirmed";
   const signatures = (demo: ReturnType<typeof createDemo>) => demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4").length;
@@ -177,6 +200,18 @@ describe("a cart whose MANA payment was declined, open in two tabs", () => {
     expect(group(first.demo)).toMatchObject({ status: "submitted", payment: { data: sentCalls(second.demo)[0] } });
     expect(new Set([...sentCalls(first.demo), ...sentCalls(second.demo)]).size).toBe(1);
     expect(signatures(first.demo)).toBe(1);
+  });
+
+  it("paid for in one, shows the other that payment when it pays too, not its own last failure", async () => {
+    const { first, second } = await declinedInBoth("down");
+    const view = within(first.view.container);
+    await resume(second);
+    await within(second.view.container).findByText(CONFIRMING);
+    fireEvent.click(within(screen.getByTestId("cart-checkout")).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByText(FAILED)).toBeNull());
+    await press(() => view.getByTestId("pay-with-mana"));
+    await view.findByText(CONFIRMING);
+    expect(screen.queryByText(FAILED)).toBeNull();
   });
 
   it("resumed in both and bought in one, leaves nothing to buy in the other", async () => {

@@ -41,12 +41,13 @@ import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import type { UsdCents } from "@shop/model/money";
 import { creditsCeil } from "@shop/model/money";
 
-// A status check cannot recover the original relay headers. Keep the wait only while that payment is unresolved.
+// A page following a payment can't recover the relay's headers: it keeps the wait until the payment has a transaction, or the
+// relay was asked again (the result names a wait then, even none).
 function watchedResults(prev: Record<string, GroupResult>, next: Record<string, GroupResult>) {
   const merged = { ...prev, ...next };
   for (const [key, result] of Object.entries(next)) {
     const old = prev[key];
-    if (result.status === "pending" && !result.wait && old?.status === "pending" && old.wait) {
+    if (result.status === "pending" && !("wait" in result) && !result.txHash && old?.status === "pending" && old.wait) {
       merged[key] = { ...result, wait: old.wait };
     }
   }
@@ -745,13 +746,19 @@ export function useCheckout(
       const runnable = payableGroups.filter((g) => g.lineIds.every((id) => resolved.has(id)));
       narrowReview(reviewedCart.current, runnable);
       if (runnable.length === 0) return;
-      // Another tab may have paid from this cart meanwhile: its purchase is shown and followed, and nothing starts.
+      // Another tab may have paid from this cart meanwhile: its purchase is shown and followed, not this tab's last try, and
+      // nothing starts.
       const lineIds = runnable.flatMap((g) => g.lineIds);
-      if (services.cart.syncCheckout(lineIds)) return;
+      const takenElsewhere = () => {
+        const taken = services.cart.syncCheckout(lineIds);
+        if (taken) setResults({});
+        return taken;
+      };
+      if (takenElsewhere()) return;
       let existing = services.cart.getSnapshot().checkout;
       if (existing && inProgress(existing)) {
         existing = await releaseAuthorizing(d, existing);
-        if (services.cart.syncCheckout(lineIds)) return;
+        if (takenElsewhere()) return;
       }
       if (!existing || !inProgress(existing)) services.cart.startCheckout(runnable);
       else {

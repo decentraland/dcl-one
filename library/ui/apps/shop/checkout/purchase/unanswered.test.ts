@@ -283,7 +283,113 @@ describe("a MANA payment whose answer was lost", () => {
     });
   });
 
-  it("sent in one transaction that reverted, ends not bought, whatever the chain's evidence", async () => {
+  describe("sent again after the buyer's clock was set back", () => {
+    /** Sixteen minutes passed for the relay, which sent the bytes in a second transaction, and twelve by this clock. */
+    async function inTwoTransactionsUnseen() {
+      const b = await browser({ mint: true });
+      b.relay.mines = false;
+      b.relay.fate = "lostAnswer";
+      await b.pay();
+      later(12 * MINUTE);
+      b.relay.fate = "answer";
+      b.deps.ctx.fetchImpl = (async (url: string, init?: RequestInit) => {
+        later(4 * MINUTE);
+        const answer = await b.relay.fetchImpl(url, init);
+        later(-4 * MINUTE);
+        return answer;
+      }) as typeof fetch;
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+      expect(b.group().payment!.unansweredAt - b.group().payment!.firstSentAt).toBe(12 * MINUTE);
+      b.relay.mine(1);
+      b.chain.receipts.set(hashOf(2), "reverted");
+      return b;
+    }
+
+    it("ends bought when the first one ran and the second reverted", async () => {
+      const b = await inTwoTransactionsUnseen();
+      expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+    });
+
+    it("stays pending when the second reverted and the nonce can't be read", async () => {
+      const b = await inTwoTransactionsUnseen();
+      b.chain.call = async () => {
+        throw new Error("RPC down");
+      };
+      b.evidence.finalized = async () => {
+        throw new Error("RPC down");
+      };
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+      expect(b.group().status).not.toBe("failed");
+    });
+  });
+
+  describe("read slowly, while it ended and the buyer paid again", () => {
+    /** A read that `answer()` lets through. */
+    function held<T>(real: () => Promise<T>) {
+      let answer: (() => void) | undefined;
+      return {
+        read: () => new Promise<T>((resolve) => (answer = () => resolve(real()))),
+        asked: () => vi.waitFor(() => expect(answer).toBeDefined()),
+        answer: () => answer!(),
+      };
+    }
+    const slowEvidence = (b: Browser) => {
+      const slow = held(() => b.evidence.finalized(137));
+      vi.spyOn(b.evidence, "finalized").mockImplementationOnce(slow.read);
+      return slow;
+    };
+
+    /** The first payment ends while `slow` still reads it, and the next one gets no answer. */
+    async function paidAgain(b: Browser, slow: { asked(): Promise<void>; answer(): void }) {
+      const first = b.checkAgain();
+      await slow.asked();
+      expect(await b.checkAgain()).toMatchObject({ status: "failed" });
+      // The fake wallet signs every payment alike: a day later the relay takes the next one for a new one.
+      later(25 * HOUR);
+      b.relay.mines = true;
+      b.relay.fate = "lostAnswer";
+      expect(await b.pay()).toMatchObject({ status: "pending" });
+      const next = b.group();
+      expect(next).toMatchObject({ status: "submitted", payment: { data: b.relay.posts.at(-1)!.data } });
+      slow.answer();
+      expect(await first).toEqual({ status: "skipped", reason: CHANGED_ELSEWHERE });
+      expect(b.group()).toEqual(next);
+      expect(await b.checkAgain()).toMatchObject({ status: "confirmed" });
+    }
+
+    it("sent and unanswered, leaves the next payment alone", async () => {
+      const b = await browser({ mint: true });
+      b.relay.fate = "lostRequest";
+      await b.pay();
+      b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
+      await paidAgain(b, slowEvidence(b));
+    });
+
+    it("sent in two transactions, leaves the next payment alone", async () => {
+      const b = await browser({ mint: true });
+      b.relay.mines = false;
+      b.relay.fate = "lostAnswer";
+      await b.pay();
+      later(16 * MINUTE);
+      b.relay.fate = "answer";
+      await b.checkAgain();
+      b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
+      b.chain.receipts.set(hashOf(2), "reverted");
+      await paidAgain(b, slowEvidence(b));
+    });
+
+    it("sent in one transaction that reverted, leaves the next payment alone", async () => {
+      const b = await browser({ mint: true });
+      b.relay.mines = false;
+      expect(await b.pay()).toMatchObject({ status: "pending", txHash: hashOf(1) });
+      b.chain.receipts.set(hashOf(1), "reverted");
+      const slow = held(() => b.chain.receipt(137, hashOf(1)));
+      vi.spyOn(b.chain, "receipt").mockImplementationOnce(slow.read);
+      await paidAgain(b, slow);
+    });
+  });
+
+  it("sent in one transaction that reverted with the nonce unused, ends not bought", async () => {
     const b = await browser({ mint: true });
     b.relay.mines = false;
     b.relay.fate = "lostAnswer";
@@ -450,13 +556,14 @@ describe("a MANA payment whose answer was lost", () => {
     expect(b.relay.posts).toHaveLength(1);
   });
 
-  it("that did run isn't paid for again from another checkout of the item: that one is refused before it signs", async () => {
+  it("that did run isn't paid for again from another checkout of the item, started at the same moment: that one is refused before it signs", async () => {
     const cart = await browser({ mint: true });
     cart.relay.fate = "lostAnswer";
     await cart.pay();
     vi.stubGlobal("localStorage", cart.storage);
     const buyNow = await browser({ mint: true });
-    buyNow.deps.unansweredElsewhere = (lineIds) => unansweredElsewhere(BOOK.buyer, lineIds, null);
+    buyNow.deps.unansweredElsewhere = (lineIds) => unansweredElsewhere(BOOK.buyer, lineIds, buyNow.store.getSnapshot().checkout);
+    expect(buyNow.store.getSnapshot().checkout!.id).toBe(cart.store.getSnapshot().checkout!.id);
     expect(await buyNow.pay()).toMatchObject({ status: "failed", failure: { kind: "refused", message: UNANSWERED_ELSEWHERE } });
     expect(buyNow.signatures()).toBe(0);
     expect(buyNow.relay.posts).toEqual([]);
