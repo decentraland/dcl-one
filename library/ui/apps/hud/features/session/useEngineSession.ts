@@ -5631,6 +5631,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     editorTravels.current++
     editorFromLobby.current = false
     setEditorTravelling(false)
+    // a travel of the HUD's own from the scene (a passport's Jump In) still waiting: its answer would close the lobby
+    travelSeq.current++
+    setTravellingTo(null)
     setLobby(true)
     setDestinationPicked(false)
     return true
