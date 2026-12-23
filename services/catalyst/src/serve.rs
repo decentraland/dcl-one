@@ -778,11 +778,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         grid.upgrade().is_some_and(|api| api.map.is_ready())
     }));
 
-    // Only an effective fixed adapter attaches the local Comms probe.
-    let (_, fixed_adapter) = config.explore.realm_adapters();
+    // Worlds still use the configured SFU probe when Genesis is offline.
+    let (_, genesis_fixed) = config.explore.realm_adapters();
+    let attach_genesis = genesis_fixed.is_some();
     let about_comms = content::about_comms::Settings::resolve(content::about_comms::RawSettings {
         protocol: &config.about_comms.comms_protocol,
-        fixed_adapter,
+        fixed_adapter: config.explore.configured_fixed_adapter(),
         version: config.about_comms.comms_version.as_deref(),
         commit_hash: config.about_comms.comms_commit_hash.as_deref(),
         max_users: config.about_comms.max_users,
@@ -1452,10 +1453,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     samples.comms.get_or_init(|| {
         comms::metrics::ServeSample::new(Arc::downgrade(&comms_stage.archipelago), pool.clone())
     });
-    match about_comms {
+    if let Some(about) = &about_comms {
+        about.spawn_jobs(&jobs, http_client.raw().clone());
+    }
+    match about_comms.filter(|_| attach_genesis) {
         Some(about) => {
             about.attach_core(comms_stage.archipelago.statistics.clone());
-            about.spawn_jobs(&jobs, http_client.raw().clone());
             tracing::info!(adapter = %about.settings.fixed_adapter, sfu_probe = %about.sfu.target(), "/about advertises comms");
             content.attach_about_comms(about);
         }

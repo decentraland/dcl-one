@@ -2082,7 +2082,7 @@ async fn realm_about_only_advertises_a_configured_fixed_adapter() {
             None,
         ),
         (Some(offline), None, offline, None),
-        (None, Some(offline), offline, Some(offline)),
+        (None, Some(offline), offline, None),
         (Some(" "), None, offline, None),
         (None, None, offline, None),
     ] {

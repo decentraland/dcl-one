@@ -278,14 +278,15 @@ pub struct ExploreConfig {
     /// or in `COMMS_FIXED_ADAPTER` to enable multiplayer. A public URL alone
     /// leaves the adapter offline. With this setting alone, entry depends
     /// on content health and discovery reports zero users. Set `offline:offline`
-    /// to disable multiplayer even when a fixed address is configured.
+    /// to disable Genesis multiplayer even when a fixed address is configured.
+    /// Worlds keep their own Comms settings.
     #[arg(long, env = "COMMS_ADAPTER")]
     comms_adapter: Option<String>,
 
     /// The realm document's optional `fixedAdapter`. A nonblank value enables
     /// the content server's `/about` comms block and attaches the local Comms
-    /// probe for realm health and user counts unless the primary adapter
-    /// explicitly disables multiplayer.
+    /// probe for realm health and user counts unless Genesis is offline.
+    /// A probeable fixed address also supplies the SFU health check for Worlds.
     #[arg(long, env = "COMMS_FIXED_ADAPTER")]
     comms_fixed_adapter: Option<String>,
 
@@ -295,6 +296,15 @@ pub struct ExploreConfig {
 }
 
 impl ExploreConfig {
+    /// Worlds can still need the SFU health check while Genesis is offline.
+    /// Use `realm_adapters` for the addresses clients can discover.
+    pub fn configured_fixed_adapter(&self) -> Option<&str> {
+        self.comms_fixed_adapter
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
     /// Primary and fixed addresses shared by realm discovery and content `/about`.
     /// An explicit offline choice hides the fixed address from both readers.
     pub fn realm_adapters(&self) -> (Option<&str>, Option<&str>) {
@@ -303,12 +313,8 @@ impl ExploreConfig {
             .as_deref()
             .map(|s| s.trim().trim_end_matches('/'))
             .filter(|s| !s.is_empty());
-        let fixed = self
-            .comms_fixed_adapter
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        if let Some(adapter) = primary {
+        let fixed = self.configured_fixed_adapter();
+        if let Some(adapter) = primary.or(fixed) {
             let adapter = adapter.strip_prefix("v3:").unwrap_or(adapter);
             if matches!(adapter, "offline:offline" | "fixed-adapter:offline:offline") {
                 return (primary, None);
@@ -573,7 +579,7 @@ fn absolute_dir(value: &str) -> Result<PathBuf, String> {
 mod tests {
     #[test]
     fn explicit_offline_hides_the_fixed_address_for_both_about_documents() {
-        let fixed = "archipelago:wss://node.example/ws";
+        let fixed = "signed-login:https://node.example/login";
         let primary = "archipelago:archipelago:wss://external.example/ws";
         for (configured, expected) in [
             (None, (None, Some(fixed))),
@@ -590,7 +596,14 @@ mod tests {
             }
             let config = crate::config::Config::parse_env_for_tests(vars).unwrap();
             assert_eq!(config.explore.realm_adapters(), expected);
+            assert_eq!(config.explore.configured_fixed_adapter(), Some(fixed));
         }
+        let offline = crate::config::Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres://x/y"),
+            ("COMMS_FIXED_ADAPTER", "offline:offline"),
+        ])
+        .unwrap();
+        assert_eq!(offline.explore.realm_adapters(), (None, None));
     }
 
     #[test]

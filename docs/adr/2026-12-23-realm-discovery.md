@@ -20,6 +20,9 @@ one entry. A `?catalyst=` query cannot select a different deployment.
 - **Identity.** Use the configured `REALM_NAME` for discovery, signed Genesis
   requests and scene rooms. An unset or blank name defaults to `main`.
   The path `/main/about` can therefore advertise a custom name.
+  Hosting Genesis scene rooms requires a name that parses unchanged,
+  contains no colon and does not name a World. Discovery does not check
+  those hosting constraints.
 - **Entry.** Return HTTP 200 when content reports `Syncing` and any attached
   Comms probe is healthy. Otherwise return HTTP 503 with the same diagnostic
   document, including `healthy: false` and `acceptingUsers: false`.
@@ -38,8 +41,11 @@ one entry. A `?catalyst=` query cannot select a different deployment.
   the connection. Setting `COMMS_ADAPTER=offline:offline` explicitly
   disables it. The provider omits `fixedAdapter` and the root content
   document omits its Comms block so neither can restore the connection.
+  A fixed setting of `offline:offline` alone has the same effect.
   Only an active fixed setting attaches the local Comms probe. Without
   it, entry depends on content health and the provider reports zero users.
+  These settings control Genesis discovery. Worlds keep their own Comms
+  policy and the SFU health check for a probeable fixed address.
 - **Hot scenes.** Both the provider's `/hot-scenes` and the root Stats route
   read Genesis parcel activity from the serving deployment's Pulse population.
   World members and activity from other deployments are excluded. When the

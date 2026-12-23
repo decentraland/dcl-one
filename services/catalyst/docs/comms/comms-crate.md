@@ -558,12 +558,15 @@ content health and reports zero users regardless of Pulse activity.
 | `COMMS_ADAPTER` | `COMMS_FIXED_ADAPTER` | Realm provider | Root content `/about` |
 |---|---|---|---|
 | Unset or blank | Unset or blank | Offline | No Comms block |
+| Unset or blank | `offline:offline` | Offline, omit `fixedAdapter` | No Comms block or local probe |
 | Unset or blank | Connection address | Derive the adapter from the fixed address and include `fixedAdapter` | Comms block and local probe |
 | Connection address | Unset or blank | Advertise the primary address alone | No Comms block |
 | `offline:offline` | Connection address | Offline, omit `fixedAdapter` | No Comms block or local probe |
 
 To restore a fixed connection after disabling multiplayer, remove the explicit
 offline setting. Keep any explicitly configured online addresses consistent.
+This switch controls Genesis discovery. Worlds use their own Comms settings
+and retain the SFU health check when the configured fixed address supports it.
 
 Stats and connector requests use the shared HTTP metrics on the serve process's private `/metrics` endpoint. Readiness reports the `server` check from the listener lifecycle. Serve samples connector diagnostics on scrape at most once every five seconds. Pulse registers simulation and cluster metrics in its own process. See the [scrape addresses and recording conventions](../../../../docs/adr/2026-11-24-shared-service-metrics.md).
 
