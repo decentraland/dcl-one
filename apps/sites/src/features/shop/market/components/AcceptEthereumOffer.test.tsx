@@ -342,6 +342,35 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(isOfferAcceptLocked(KEY)).toBe(false);
   });
 
+  it.each([
+    ["when it did", true],
+    ["when it didn't", false],
+  ])("should, closed before it is known whether its new fee sent it, keep the token only %s", async (_, went) => {
+    const kept: object[] = [];
+    const page = open(await offer(), { records: { show: () => kept } } as never);
+    await screen.findByTestId("shop-accept-confirm");
+    type("8");
+    const moved = view({ review: null, send: { kind: "fee-moved", confirmedMax: 1n, fee: { likely: 1n, max: 2n }, ethBalance: ETH.balance, steps: [{ step: "accept", state: "waiting" }] } });
+    did.confirm.mockImplementation(async () => ((s.views.acceptOffer = moved), page.again(), false));
+    fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+    let end: () => void = () => {};
+    did.confirmFee.mockImplementation(async () => {
+      s.views.acceptOffer = { ...moved, busy: true };
+      page.again();
+      await new Promise<void>((resolve) => (end = resolve));
+      return went;
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm the new fee" }));
+    await waitFor(() => expect(did.confirmFee).toHaveBeenCalledOnce());
+    page.unmount();
+    expect(isOfferAcceptLocked(KEY)).toBe(true);
+    const { purchaseKey } = await import("../ethereum/venue");
+    if (went) kept.push({ purchase: purchaseKey(s.seen.at(-1) as never, 1), sentAt: Date.now() });
+    end();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(isOfferAcceptLocked(KEY)).toBe(went);
+  });
+
   it("should say that an earlier send it takes the place of can still go through", async () => {
     const page = open(await offer());
     await screen.findByTestId("shop-accept-confirm");

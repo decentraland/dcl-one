@@ -145,7 +145,7 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   const name = tokenName(token);
   const price = acceptablePrice(bid);
   const collectionName = useCollectionName(bid.contractAddress);
-  const { view, done, under, close, screen, fee, ready } = useEthereumAction({ reviewed, account, purpose: "accept", done: "sold", feeTestId: "shop-accept-fee", onClose, env });
+  const { view, done, under, close, screen, fee, ready } = useEthereumAction({ reviewed, account, purpose: "accept", done: "sold", feeTestId: "shop-accept-fee", onClose, env, onConfirmFee: () => void follow(view.confirmFee) });
 
   // No other offer on this token is accepted from this page while this one may still go through.
   const hold = useRef<OfferReservation | null>(null);
@@ -161,6 +161,16 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
     hold.current = null;
   };
   const failed = view.send?.kind === "failed";
+  /** Confirms it, or its new fee, and lets the lock go if nothing went. */
+  const follow = (confirm: () => Promise<boolean>) => {
+    const key = purchaseKey(reviewed.purchase, token.chainId as EthereumChainId);
+    const since = Date.now();
+    void confirm().finally(() => {
+      // Nothing went: the review is there again. Closed meanwhile, only a record of the try says that it may have gone.
+      const went = closed.current ? recordsOf((env?.records ?? pageRecords).show(account ?? ""), key).some((r) => r.sentAt >= since) : latest.current || feeMoved.current;
+      if (!went) letGo();
+    });
+  };
   useEffect(() => {
     // Opened again while its acceptance may still go through: this dialog ends the lock the earlier one left.
     hold.current ??= heldOfferAccept(tokenKey(token), offerKey(bid));
@@ -224,13 +234,7 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   const confirm = () => {
     hold.current ??= reserveOfferAccept(tokenKey(token), { offer: offerKey(bid), purchase: purchaseKey(reviewed.purchase, token.chainId as EthereumChainId) });
     if (!hold.current) return setTaken(true);
-    const key = purchaseKey(reviewed.purchase, token.chainId as EthereumChainId);
-    const since = Date.now();
-    void view.confirm().finally(() => {
-      // Nothing went: the review is there again. Closed meanwhile, only a record of the try says that it may have gone.
-      const went = closed.current ? recordsOf((env?.records ?? pageRecords).show(account ?? ""), key).some((r) => r.sentAt >= since) : latest.current || feeMoved.current;
-      if (!went) letGo();
-    });
+    follow(view.confirm);
   };
   return (
     <DialogShell {...shell} busy={view.busy} tall>

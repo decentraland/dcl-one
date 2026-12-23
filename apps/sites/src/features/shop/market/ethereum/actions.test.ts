@@ -593,6 +593,27 @@ describe("an account's token sold to an offer on Ethereum", () => {
       expect(s.snapshot()).toMatchObject({ send: null, review: { steps: ["accept"] } });
       expect(s.snapshot().review).not.toHaveProperty("replaces");
     });
+
+    it("should neither outbid nor mention one whose end is only seen once its failed read is made again", async () => {
+      // Outbid, it would take more than an acceptance may offer.
+      lost(other(), 5_500_000_000n);
+      const hash = `0x${"ab".repeat(32)}` as Hex;
+      chain.receipts.set(hash, { status: 0, gasUsed: 1n, price: 1n, block: chain.block });
+      chain.minedNonce = 5n;
+      chain.pendingNonce = 5;
+      const get = chain.receipts.get.bind(chain.receipts);
+      let asked = 0;
+      chain.receipts.get = (of) => {
+        if (of === hash && asked++ === 0) throw new Error("no answer");
+        return get(of);
+      };
+      const s = store(acceptance());
+      await s.refresh();
+      expect(asked).toBeGreaterThan(1);
+      expect(s.snapshot()).toMatchObject({ send: null, review: { steps: ["accept"] } });
+      expect(s.snapshot().review).not.toHaveProperty("replaces");
+      expect(records.read(account)[0]).toMatchObject({ outcome: "reverted" });
+    });
   });
 
   it.each([
