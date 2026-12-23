@@ -617,6 +617,15 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
             json!([{"id":format!("{CARL}-2"),"sales":3,"volume":"300"}]),
         ),
         ("/v1/rankings/emotes/month?rarity=mythic", json!([])),
+        (
+            "/v1/rankings/wearables/week?category=upper_body",
+            json!([{"id":format!("{CARL}-3"),"sales":4,"volume":"25"}]),
+        ),
+        (
+            "/v1/rankings/emotes/week?category=dance&rarity=rare",
+            json!([{"id":format!("{CARL}-2"),"sales":3,"volume":"300"}]),
+        ),
+        ("/v1/rankings/emotes/week?category=stunt", json!([])),
     ] {
         let (code, resp) = get_json(&app, url).await;
         assert_eq!(code, StatusCode::OK, "{url} {resp}");
