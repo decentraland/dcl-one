@@ -53,7 +53,7 @@ export function UpdatePriceFlow({ item, collection, listing, session, onClose }:
   const attempt = useRef(0)
   // The prepared order's review, kept for a retry that only lists the new order once the old one is gone.
   const review = useRef<ReviewToken | undefined>(undefined)
-  // Set while a prepared order's cancellation is on its way: a second submit sends nothing.
+  // Set while a prepared order's cancellation, or a new order on its own, is on its way: a second submit sends nothing.
   const sending = useRef(false)
   const [again, setAgain] = useState(0)
   const queryClient = useQueryClient()
@@ -90,6 +90,8 @@ export function UpdatePriceFlow({ item, collection, listing, session, onClose }:
   }
 
   function submit(formValues: PriceFormValues, price: PricedSale) {
+    // Before it counts as an attempt: the one on its way must still say how it ends.
+    if (sending.current) return
     setValues(formValues)
     const id = ++attempt.current
     const guard =
@@ -98,8 +100,9 @@ export function UpdatePriceFlow({ item, collection, listing, session, onClose }:
         attempt.current === id && fn(arg)
     if (terms.current) {
       // The old order is already gone: only the new signature is left.
+      sending.current = true
       setStep('sign')
-      if (!social) setView('signing')
+      setView(social ? 'storing' : 'signing')
       sell.mutate(
         {
           collection,
@@ -109,13 +112,22 @@ export function UpdatePriceFlow({ item, collection, listing, session, onClose }:
           review: review.current,
           onSigned: guard<void>(() => setView('storing'))
         },
-        { onSuccess: guard(() => setView('success')), onError: guard(fail) }
+        {
+          onSuccess: () => {
+            sending.current = false
+            if (attempt.current === id) setView('success')
+          },
+          onError: cause => {
+            sending.current = false
+            if (attempt.current === id) fail(cause)
+          }
+        }
       )
       return
     }
     let ready: UpdatePriceVariables['prepared']
     if (prepared.kind !== 'off') {
-      if (prepared.kind !== 'ready' || sending.current) return
+      if (prepared.kind !== 'ready') return
       // Signed in anew since it was read: read it again for this sign-in.
       if (!prepared.review.live()) return setAgain(n => n + 1)
       ready = { order: prepared.order, review: prepared.review }

@@ -208,6 +208,43 @@ describe('UpdatePriceFlow', () => {
       expect(last(sell.mutate)[0]).toMatchObject({ review, beneficiary: ADDRESS })
     })
 
+    it('should still say how a price change ends when it was submitted twice', async () => {
+      prepared = { kind: 'ready', order: ORDER, review }
+      renderFlow('managed')
+      await userEvent.type(screen.getByTestId('update-price-input'), '80')
+      const submit = screen.getByTestId('update-price-submit')
+      act(() => {
+        submit.click()
+        submit.click()
+      })
+      expect(update.mutate).toHaveBeenCalledTimes(1)
+      await act(async () => last(update.mutate)[1].onSuccess?.(undefined))
+      expect(screen.queryByTestId('update-price-pending')).not.toBeInTheDocument()
+      expect(screen.getByText('Price updated!')).toBeInTheDocument()
+    })
+
+    it('should list the new order once however often its retry is submitted, and again only after that fails', async () => {
+      prepared = { kind: 'ready', order: ORDER, review }
+      renderFlow('managed')
+      await submitPrice('80')
+      await act(async () => last(update.mutate)[0].onCancelled?.({ beneficiary: ADDRESS, expiresAt: NO_EXPIRATION }))
+      await act(async () => last(update.mutate)[1].onError?.(new Error('relay down')))
+      await userEvent.click(screen.getByTestId('sale-error-retry'))
+      const submit = screen.getByTestId('update-price-submit')
+      act(() => {
+        submit.click()
+        submit.click()
+      })
+      expect(sell.mutate).toHaveBeenCalledTimes(1)
+      // Nothing left to submit while it is signed and stored.
+      expect(screen.getByTestId('update-price-pending')).toBeInTheDocument()
+      expect(screen.queryByTestId('update-price-submit')).not.toBeInTheDocument()
+      await act(async () => last(sell.mutate)[1].onError?.(new Error('relay down')))
+      await userEvent.click(screen.getByTestId('sale-error-retry'))
+      await userEvent.click(screen.getByTestId('update-price-submit'))
+      expect(sell.mutate).toHaveBeenCalledTimes(2)
+    })
+
     it('should read it again after a failure before the old order is down, and when the sign-in changed', async () => {
       prepared = { kind: 'ready', order: ORDER, review }
       renderFlow('managed')
