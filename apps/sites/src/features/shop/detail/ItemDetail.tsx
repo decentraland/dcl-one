@@ -52,6 +52,8 @@ import { mergeSuggestions, SUGGESTIONS_TARGET } from "@shop/discovery/lib/sugges
 
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { useEthereumPay, useSendsOnEthereum } from "./lib/useEthereumPay";
+import { useEthereumByEmail } from "../market/ethereum/capability";
+import { landChainId } from "@/data/lib/shop/land-chain";
 import { useReadOnClose } from "./lib/useReadOnClose";
 import {
   fetchClassicItemOrders,
@@ -368,6 +370,8 @@ export default function ItemDetail() {
   const itemQ = useShopQuery(!isTokenRoute && validContract && routeItemId ? ["item-meta", contractAddress, routeItemId] : null, (signal) => fetchItemMeta(contractAddress, routeItemId!, shopReads(signal)), { staleMs: 5 * 60_000 });
   const onPage = isTokenRoute ? tokenQ.data : itemQ.data;
   const sendsOnEthereum = useSendsOnEthereum(onPage?.chainId != null ? { chainId: onPage.chainId, contractAddress } : null);
+  // An email account gives a token on Ethereum from its own address (TransferDialog), a NAME too: no buyer's reclaim is involved.
+  const byEmail = useEthereumByEmail();
   const marketplaceAccess = useMarketplaceAccess("mana", { sendsOnEthereum });
   const marketplace = marketplaceAccess === "on";
 
@@ -825,9 +829,11 @@ export default function ItemDetail() {
   const owns = isTokenRoute && !!ownedQ.data;
   // The owner's own listing price (Figma owner-remove), read from the listing whatever the owner may pay with.
   const ownListingMana = owns && ownedQ.data?.isOnSale ? parseManaWei(current.manaWei ?? null) : null;
-  // An owner transfers on Polygon through the relay whatever the account, on Ethereum only from a web3 wallet; selling,
-  // editing and taking a listing down are a web3 wallet's, and an email account's where it may trade (`emailTrades`).
-  const canTransfer = marketplaceWeb3 || (marketplacePublic && relayedTransfer({ chainId: current.chainId, category: current.category }));
+  // An owner transfers on Polygon through the relay whatever the account, on Ethereum from a web3 wallet or, with the
+  // switch, from an email account's own address; selling, editing and taking a listing down are a web3 wallet's, and an
+  // email account's where it may trade (`emailTrades`).
+  const transfersByEmail = byEmail && current.chainId === landChainId();
+  const canTransfer = marketplaceWeb3 || (marketplacePublic && (transfersByEmail || relayedTransfer({ chainId: current.chainId, category: current.category })));
   const canSell = marketplaceWeb3 || emailTrades;
   const canAccept = canSell || tradesOnEthereum;
   const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer;

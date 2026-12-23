@@ -1195,6 +1195,18 @@ describe("the token route (one existing copy)", () => {
       expect(manage.textContent).toContain("You own this");
     });
 
+    it.each([
+      ["a wearable", "wearable"],
+      ["a NAME", "ens"],
+    ])("with the switch on, an email account transfers %s on Ethereum from its own address, and still can't resell it", async (_, category) => {
+      capability.on = true;
+      onTestFinished(() => void (capability.on = false));
+      tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false, { chainId: 1, network: "ETHEREUM", category }) });
+      const manage = await screen.findByTestId("manage-actions");
+      expect(await within(manage).findByTestId("owner-transfer")).toHaveAttribute("href", expect.stringMatching(/\/transfer$/));
+      expect(within(manage).queryByTestId("owner-resell")).toBeNull();
+    });
+
     it("an Ethereum copy needs a web3 wallet to move, so the page only says it is theirs", async () => {
       tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false, { chainId: 1, network: "ETHEREUM" }) });
       const manage = await screen.findByTestId("manage-actions");

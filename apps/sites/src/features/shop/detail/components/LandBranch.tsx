@@ -72,6 +72,7 @@ import { useCancelledOffers } from "../../market/store/cancelledOffers";
 import { EnsureQueryClient } from "../../market/components/kit";
 import { useTradesOnEthereum } from "../../market/emailTrading";
 import { useEthereumPay, useSendsOnEthereum } from "../lib/useEthereumPay";
+import { useEthereumByEmail } from "../../market/ethereum/capability";
 import { useReadOnClose } from "../lib/useReadOnClose";
 import backIcon from "./landbranch-assets/onBack.png";
 import pinIcon from "./landbranch-assets/pin-land.svg";
@@ -687,6 +688,8 @@ type SaleRentBoxProps = { result: NftResult; land: LandNftData; account: string 
 
 function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBoxProps) {
   const web3 = useLandActions();
+  // An email account gives its LAND from its own address (TransferDialog), with no Manage page to reach it from.
+  const byEmail = useEthereumByEmail();
   const navigate = useNavigate();
   const { nft, order, rental } = result;
   const asset = { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, owner: nft.owner };
@@ -864,6 +867,12 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
         {isOwner && web3 ? (
           <LinkButton to={shopPath("tokenManage", params)} testId="land-manage" variant="secondary">
             Manage
+          </LinkButton>
+        ) : null}
+        {/* Not while it is on sale or the Rentals contract holds it: the transfer dialog refuses it then. */}
+        {isOwner && !web3 && byEmail && nft.chainId === landChainId() && !order && !isHeldByRentals(asset) ? (
+          <LinkButton to={shopPath("tokenTransfer", params)} testId="land-transfer" variant="secondary">
+            Transfer
           </LinkButton>
         ) : null}
       </div>
