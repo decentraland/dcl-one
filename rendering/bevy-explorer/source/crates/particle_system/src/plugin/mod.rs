@@ -37,8 +37,8 @@ use scene_runner::{
 
 use crate::ParticleSystem;
 use config::{
-    features, scene_rate_multiplier, EmitterConfig, ParticleRing, SimParams, Spawn, Spawner,
-    MAX_CAPACITY, PARTICLE_SIZE,
+    features, EmitterConfig, ParticleRing, SceneScale, SimParams, Spawn, Spawner, PARTICLE_SIZE,
+    SMALL_EMITTER_PARTICLES,
 };
 use material::ParticleMaterial;
 use simulate::ParticleSimulatePlugin;
@@ -248,10 +248,7 @@ fn sync_emitters(
                 );
                 // modify in place: live particles survive value changes; the buffer only
                 // grows, so lowering max_particles keeps the old limit
-                let capacity = config
-                    .max_particles
-                    .clamp(1, MAX_CAPACITY)
-                    .max(emitter.capacity);
+                let capacity = config::capacity(&config).max(emitter.capacity);
                 if capacity != emitter.capacity {
                     emitter.buffer = buffers.add(particle_buffer(capacity));
                     emitter.capacity = capacity;
@@ -282,7 +279,7 @@ fn sync_emitters(
                 emitter.config = config;
             }
             None => {
-                let capacity = config.max_particles.clamp(1, MAX_CAPACITY);
+                let capacity = config::capacity(&config);
                 config.render.capacity = capacity;
                 let buffer = buffers.add(particle_buffer(capacity));
                 let material = materials.add(ParticleMaterial {
@@ -340,25 +337,44 @@ fn particle_system_on_remove(
     }
 }
 
-/// Live particles by scene, across every emitter of the scene.
-fn scene_live_particles<'a>(
+/// What each scene's emitters ask for: the particles they hold once they have run a lifetime,
+/// in all and from the emitters small enough never to be thinned.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct SceneDemand {
+    total: f32,
+    small: f32,
+}
+
+impl SceneDemand {
+    fn scale(&self) -> SceneScale {
+        SceneScale::new(self.total, self.small)
+    }
+}
+
+/// Each scene's demand, across every emitter of the scene.
+fn scene_demand<'a>(
     emitters: impl Iterator<Item = &'a ParticleEmitter>,
-    live: &mut HashMap<Entity, u32>,
+    demand: &mut HashMap<Entity, SceneDemand>,
 ) {
-    live.clear();
+    demand.clear();
     for emitter in emitters {
-        *live.entry(emitter.scene_root).or_default() += emitter.ring.alive();
+        let asked = emitter.spawner.demand(&emitter.config);
+        let scene = demand.entry(emitter.scene_root).or_default();
+        scene.total += asked;
+        if asked <= SMALL_EMITTER_PARTICLES {
+            scene.small += asked;
+        }
     }
 }
 
 /// Build this frame's simulation steps: the spawner decides how many particles to emit,
 /// the ring tracks which slots are live, the shader does the rest. The live range goes to
 /// the vertex shader through the mesh tag, and the mesh is sized to the live count.
-/// A scene holding more than its particle budget emits at a scaled-down rate.
+/// A scene whose emitters ask for more particles than its limit has them thinned to it.
 fn tick_emitters(
     time: Res<Time>,
     active_scenes: Res<ActiveScenes>,
-    mut scene_live: Local<HashMap<Entity, u32>>,
+    mut scenes: Local<HashMap<Entity, SceneDemand>>,
     mut particle_meshes: ResMut<ParticleMeshes>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut emitters: Query<(
@@ -370,13 +386,12 @@ fn tick_emitters(
     )>,
 ) {
     let dt = time.delta_secs();
-    scene_live_particles(
-        emitters.iter().map(|(emitter, ..)| emitter),
-        &mut scene_live,
-    );
+    scene_demand(emitters.iter().map(|(emitter, ..)| emitter), &mut scenes);
     for (mut emitter, transform, mut tag, mut mesh, mut visibility) in &mut emitters {
-        let rate_multiplier =
-            scene_rate_multiplier(scene_live.get(&emitter.scene_root).copied().unwrap_or(0));
+        let scale = scenes
+            .get(&emitter.scene_root)
+            .map_or(SceneScale::WHOLE, SceneDemand::scale)
+            .of(emitter.spawner.demand(&emitter.config));
         let ParticleEmitter {
             capacity,
             config,
@@ -436,17 +451,13 @@ fn tick_emitters(
             let step = config.sim.lifetime / count as f32;
             for _ in 0..count {
                 // prewarmed particles are as if emitted where the emitter is now
-                push(
-                    step,
-                    spawner.tick(step, config, rate_multiplier),
-                    Vec3::ZERO,
-                );
+                push(step, spawner.tick(step, config, scale), Vec3::ZERO);
             }
         }
 
         if playing {
             let spawn = if emitting {
-                spawner.tick(dt, config, rate_multiplier)
+                spawner.tick(dt, config, scale)
             } else {
                 Spawn::default()
             };
@@ -590,17 +601,8 @@ mod tests {
         (app, emitter)
     }
 
-    /// Particles that outlive the test, a thousand a second.
-    fn flood() -> PbParticleSystem {
-        PbParticleSystem {
-            rate: Some(1000.),
-            lifetime: Some(1000.),
-            max_particles: Some(10_000),
-            ..Default::default()
-        }
-    }
-
-    /// One one-second frame; returns each emitter's (rate particles, live particles).
+    /// One one-second frame; returns each emitter's (rate particles, live particles), no rate
+    /// particles for one that took no step.
     fn second(app: &mut App, emitters: &[Entity]) -> Vec<(u32, u32)> {
         app.world_mut()
             .resource_mut::<Time>()
@@ -610,7 +612,8 @@ mod tests {
             .iter()
             .map(|&entity| {
                 let emitter = app.world().get::<ParticleEmitter>(entity).unwrap();
-                (emitter.steps[0].spread_count, emitter.ring.alive())
+                let rate_count = emitter.steps.first().map_or(0, |step| step.spread_count);
+                (rate_count, emitter.ring.alive())
             })
             .collect()
     }
@@ -619,104 +622,153 @@ mod tests {
         (actual as f32 - expected).abs() <= 1.
     }
 
-    #[test]
-    fn a_scene_over_its_particle_budget_scales_down_its_emission_rates() {
-        let mut app = tick_app();
-        let scene = active_scene(&mut app);
-        let emitters = [
-            spawn_emitter(&mut app, scene, &flood()),
-            spawn_emitter(&mut app, scene, &flood()),
-        ];
-        // within the budget, at the full rate: 2000 live, twice the budget
-        assert_eq!(second(&mut app, &emitters), vec![(1000, 1000); 2]);
-        // over it, each rate times 1000 / 2000 - 0.2
-        let frame = second(&mut app, &emitters);
-        for &(rate_count, alive) in &frame {
-            assert!(near(rate_count, 300.), "{frame:?}");
-            assert!(near(alive, 1300.), "{frame:?}");
+    /// An emitter that holds `held` particles once it has run its 5 s lifetime.
+    fn asking(held: f32) -> PbParticleSystem {
+        PbParticleSystem {
+            rate: Some(held / 5.),
+            lifetime: Some(5.),
+            max_particles: Some(10_000),
+            ..Default::default()
         }
-        // and the share shrinks as the scene fills: 1000 / 2600 - 0.2
-        let live: u32 = frame.iter().map(|(_, alive)| alive).sum();
-        let expected = 1000. * (1000. / live as f32 - 0.2);
-        let frame = second(&mut app, &emitters);
-        for &(rate_count, _) in &frame {
-            assert!(near(rate_count, expected), "{frame:?}, {expected}");
-        }
-        // the rates reach zero at five times the budget: the scene closes in on it and stops
-        // there, past it by at most the particle each emitter's rate still owed
-        let mut live = 0;
-        for _ in 0..1000 {
-            live = second(&mut app, &emitters)
-                .iter()
-                .map(|(_, alive)| alive)
-                .sum::<u32>();
-            assert!(live <= 5 * MAX_SCENE_PARTICLES + 2, "{live} live");
-            if live >= 5 * MAX_SCENE_PARTICLES {
-                break;
-            }
-        }
-        assert!(live >= 5 * MAX_SCENE_PARTICLES, "{live} live");
-        let frame = second(&mut app, &emitters);
-        assert_eq!(
-            frame.iter().map(|(rate_count, _)| rate_count).sum::<u32>(),
-            0
-        );
+    }
+
+    fn live(frame: &[(u32, u32)]) -> u32 {
+        frame.iter().map(|(_, alive)| alive).sum()
     }
 
     #[test]
-    fn a_full_scene_emits_no_rate_particles_but_keeps_its_bursts() {
+    fn a_scene_over_its_limit_is_thinned_to_hold_it_steadily() {
+        let limit = MAX_SCENE_PARTICLES as f32;
         let mut app = tick_app();
         let scene = active_scene(&mut app);
-        let mut burst = flood();
-        burst.rate = Some(0.);
         let emitters = [
+            spawn_emitter(&mut app, scene, &asking(limit)),
+            spawn_emitter(&mut app, scene, &asking(2. * limit)),
+        ];
+        // the scene asks for three times its limit: each emitter emits a third of its rate
+        let frame = second(&mut app, &emitters);
+        assert!(near(frame[0].0, limit / 15.), "{frame:?}");
+        assert!(near(frame[1].0, 2. * limit / 15.), "{frame:?}");
+        // it fills to the limit over one lifetime, then holds it, with no swing
+        for _ in 0..4 {
+            second(&mut app, &emitters);
+        }
+        for _ in 0..20 {
+            let frame = second(&mut app, &emitters);
+            let held = live(&frame) as f32;
+            assert!((held - limit).abs() <= 2., "{frame:?}");
+        }
+    }
+
+    #[test]
+    fn a_scene_within_its_limit_emits_as_configured() {
+        let limit = MAX_SCENE_PARTICLES as f32;
+        let mut app = tick_app();
+        let scene = active_scene(&mut app);
+        // asks for more than its own capacity: it fills, stops and pulses, as the scene chose
+        let pulsing = PbParticleSystem {
+            rate: Some(2. * limit / 5.),
+            lifetime: Some(5.),
+            max_particles: Some(MAX_SCENE_PARTICLES / 2),
+            ..Default::default()
+        };
+        let emitters = [spawn_emitter(&mut app, scene, &pulsing)];
+        let frame = second(&mut app, &emitters);
+        assert!(near(frame[0].0, 2. * limit / 5.), "{frame:?}");
+        for _ in 0..5 {
+            second(&mut app, &emitters);
+        }
+        assert_eq!(second(&mut app, &emitters)[0].1, MAX_SCENE_PARTICLES / 2);
+    }
+
+    #[test]
+    fn a_thinned_emitter_never_fills_and_leaves_no_gap() {
+        let limit = MAX_SCENE_PARTICLES as f32;
+        let mut app = tick_app();
+        let scene = active_scene(&mut app);
+        // a rate that would fill its capacity in a second and then stop for the rest of the
+        // lifetime: thinned, it emits what its capacity keeps alive, times the scale
+        let overfull = PbParticleSystem {
+            rate: Some(10. * limit),
+            lifetime: Some(5.),
+            max_particles: Some(2 * MAX_SCENE_PARTICLES),
+            ..Default::default()
+        };
+        let emitters = [spawn_emitter(&mut app, scene, &overfull)];
+        for _ in 0..30 {
+            let frame = second(&mut app, &emitters);
+            assert!(near(frame[0].0, limit / 5.), "{frame:?}");
+            assert!(frame[0].1 as f32 <= limit + 1., "{frame:?}");
+        }
+    }
+
+    #[test]
+    fn a_paused_emitter_counts_but_does_not_silence_the_scene() {
+        let limit = MAX_SCENE_PARTICLES as f32;
+        let mut app = tick_app();
+        let scene = active_scene(&mut app);
+        let mut paused = asking(2. * limit);
+        paused.playback_state = Some(pb_particle_system::PlaybackState::PsPaused as i32);
+        let emitters = [
+            spawn_emitter(&mut app, scene, &paused),
+            spawn_emitter(&mut app, scene, &asking(limit)),
+        ];
+        // 3000 asked for in all, the paused emitter's included: the other emits a third
+        for _ in 0..10 {
+            let frame = second(&mut app, &emitters);
+            assert!(near(frame[1].0, limit / 15.), "{frame:?}");
+        }
+    }
+
+    #[test]
+    fn a_thinned_scene_keeps_its_small_emitters_whole_and_fires_smaller_bursts() {
+        let limit = MAX_SCENE_PARTICLES as f32;
+        let mut app = tick_app();
+        let scene = active_scene(&mut app);
+        let small = PbParticleSystem {
+            rate: Some(1.),
+            lifetime: Some(5.),
+            max_particles: Some(10),
+            ..Default::default()
+        };
+        let mut burst = asking(0.);
+        burst.bursts = Some(pb_particle_system::BurstConfiguration {
+            values: vec![pb_particle_system::Burst {
+                time: 0.,
+                count: 2 * MAX_SCENE_PARTICLES,
+                cycles: Some(0),
+                interval: Some(5.),
+                probability: None,
+            }],
+        });
+        let emitters = [
+            spawn_emitter(&mut app, scene, &small),
             spawn_emitter(&mut app, scene, &burst),
-            spawn_emitter(&mut app, scene, &flood()),
+            spawn_emitter(&mut app, scene, &asking(2. * limit)),
         ];
-        let mut emitter = app
-            .world_mut()
-            .get_mut::<ParticleEmitter>(emitters[0])
-            .unwrap();
-        let ParticleEmitter {
-            config, spawner, ..
-        } = &mut *emitter;
-        config.bursts = vec![config::BurstConfig {
-            time: 1.5,
-            count: 5 * MAX_SCENE_PARTICLES,
-            cycles: Some(2),
-            interval: 1.,
-            probability: 1.,
-        }];
-        spawner.sync_bursts(config);
-        assert_eq!(second(&mut app, &emitters), vec![(0, 0), (1000, 1000)]);
-        // the burst fills the scene to over five times its budget
+        // 5 + 2000 + 2000 asked for: the small emitter keeps its rate, the two large ones share
+        // what it leaves of the limit
+        let scale = (limit - 5.) / (4. * limit);
         let frame = second(&mut app, &emitters);
-        assert_eq!(frame[0], (0, 5 * MAX_SCENE_PARTICLES));
-        // now the rate stops, and the burst still fires in full
-        let frame = second(&mut app, &emitters);
-        assert_eq!(frame[1].0, 0, "{frame:?}");
-        assert_eq!(frame[0].1, 10 * MAX_SCENE_PARTICLES, "{frame:?}");
+        assert_eq!(frame[0].0, 1, "{frame:?}");
+        assert!(near(frame[1].1, 2. * limit * scale), "{frame:?}");
+        assert!(near(frame[2].0, 2. * limit / 5. * scale), "{frame:?}");
     }
 
     #[test]
-    fn each_scene_has_its_own_particle_budget() {
+    fn each_scene_has_its_own_particle_limit() {
+        let limit = MAX_SCENE_PARTICLES as f32;
         let mut app = tick_app();
         let full = active_scene(&mut app);
         let other = active_scene(&mut app);
         let emitters = [
-            spawn_emitter(&mut app, full, &flood()),
-            spawn_emitter(&mut app, full, &flood()),
-            spawn_emitter(&mut app, other, &flood()),
+            spawn_emitter(&mut app, full, &asking(2. * limit)),
+            spawn_emitter(&mut app, other, &asking(limit)),
         ];
-        second(&mut app, &emitters);
-        // 3000 live in all, 1000 of them in the other scene: that one is at its budget, not over
+        // the full scene asks for twice its limit and emits at half its rate; the other is whole
         let frame = second(&mut app, &emitters);
-        assert!(near(frame[0].0, 300.), "{frame:?}");
-        assert!(near(frame[1].0, 300.), "{frame:?}");
-        assert_eq!(frame[2], (1000, 2000));
-        // and the full scene's live count does not slow the other's emitter further
-        let frame = second(&mut app, &emitters);
-        assert!(near(frame[2].0, 1000. * (1000. / 2000. - 0.2)), "{frame:?}");
+        assert!(near(frame[0].0, limit / 5.), "{frame:?}");
+        assert!(near(frame[1].0, limit / 5.), "{frame:?}");
     }
 
     fn trail() -> PbParticleSystem {

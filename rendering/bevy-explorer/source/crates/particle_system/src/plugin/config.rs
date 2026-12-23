@@ -20,20 +20,57 @@ pub const PARTICLE_SIZE: u64 = 80;
 /// The ring offset and count share a u32 mesh tag.
 pub const MAX_CAPACITY: u32 = u16::MAX as u32;
 pub const WORKGROUP_SIZE: u32 = 64;
-/// Live particles one scene may hold across its emitters before their rates are scaled down.
-pub const MAX_SCENE_PARTICLES: u32 = 1000;
-/// Subtracted from an over-budget scene's budget ratio, so its rates reach zero at five times
-/// the budget.
-const OVER_BUDGET_EXTRA_CUT: f32 = 0.2;
+/// Steady live particles one scene may ask for across its emitters. A scene that asks for more
+/// has its emitters thinned so that, together, they hold this many.
+pub const MAX_SCENE_PARTICLES: u32 = 5000;
+/// An emitter that asks for at most this many particles is never thinned: thinned, it would
+/// show its few particles late and blink.
+pub const SMALL_EMITTER_PARTICLES: f32 = 10.;
 
-/// The factor on every emission rate of a scene holding `live` particles: 1 within the budget,
-/// then the budget's share of the live count less a margin, down to 0 at five times the budget.
-/// Bursts are not scaled.
-pub fn scene_rate_multiplier(live: u32) -> f32 {
-    if live <= MAX_SCENE_PARTICLES {
-        1.
-    } else {
-        (MAX_SCENE_PARTICLES as f32 / live as f32 - OVER_BUDGET_EXTRA_CUT).max(0.)
+/// What one scene's emitters may emit: an emitter asking for at most
+/// [`SMALL_EMITTER_PARTICLES`] takes `small`, every other one takes `large`, and 1 leaves an
+/// emitter as it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneScale {
+    pub small: f32,
+    pub large: f32,
+}
+
+impl SceneScale {
+    pub const WHOLE: Self = Self {
+        small: 1.,
+        large: 1.,
+    };
+
+    /// The scale for a scene whose emitters ask for `total` particles, `small` of them from
+    /// emitters asking for at most [`SMALL_EMITTER_PARTICLES`]. Within the limit nothing is
+    /// thinned. Over it the large emitters share what the small ones leave of the limit, all at
+    /// the same scale; if the small ones alone fill it, every emitter takes the same scale.
+    pub fn new(total: f32, small: f32) -> Self {
+        let limit = MAX_SCENE_PARTICLES as f32;
+        if total <= limit {
+            Self::WHOLE
+        } else if small < limit {
+            Self {
+                small: 1.,
+                large: (limit - small) / (total - small),
+            }
+        } else {
+            let scale = limit / total;
+            Self {
+                small: scale,
+                large: scale,
+            }
+        }
+    }
+
+    /// The scale of an emitter asking for `demand` particles.
+    pub fn of(&self, demand: f32) -> f32 {
+        if demand <= SMALL_EMITTER_PARTICLES {
+            self.small
+        } else {
+            self.large
+        }
     }
 }
 
@@ -461,6 +498,11 @@ impl EmitterConfig {
     }
 }
 
+/// The particles an emitter's buffer holds, as `sync_emitters` sizes it.
+pub fn capacity(config: &EmitterConfig) -> u32 {
+    config.max_particles.clamp(1, MAX_CAPACITY)
+}
+
 #[derive(Clone, Debug)]
 struct BurstState {
     config: BurstConfig,
@@ -519,9 +561,54 @@ impl Spawner {
             .collect();
     }
 
-    /// One step, with the continuous rate times `rate_multiplier`; bursts keep their counts.
-    pub fn tick(&mut self, dt: f32, config: &EmitterConfig, rate_multiplier: f32) -> Spawn {
-        let rate = config.rate * rate_multiplier;
+    /// The live particles the emitter holds once it has run a lifetime, from its rate and its
+    /// bursts, up to its capacity. A stopped or inactive emitter asks for none, and so does a
+    /// cycle that has ended and whose particles have died; a paused emitter keeps its particles
+    /// and still asks for them.
+    pub fn demand(&self, config: &EmitterConfig) -> f32 {
+        if !config.active || config.playback == PlaybackState::PsStopped {
+            return 0.;
+        }
+        let lifetime = config.sim.lifetime;
+        let rate = if config.looping {
+            config.rate * lifetime
+        } else if self.time < CYCLE_DURATION + lifetime {
+            config.rate * lifetime.min(CYCLE_DURATION)
+        } else {
+            0.
+        };
+        let bursts: f32 = self
+            .bursts
+            .iter()
+            .filter(|burst| {
+                burst.remaining != Some(0)
+                    || self.time < burst.next - burst.config.interval + lifetime
+            })
+            .map(|burst| {
+                let firings = (lifetime / burst.config.interval).ceil();
+                let firings = burst
+                    .config
+                    .cycles
+                    .map_or(firings, |cycles| firings.min(cycles as f32));
+                burst.config.count as f32 * burst.config.probability * firings
+            })
+            .sum();
+        (rate + bursts).min(capacity(config) as f32)
+    }
+
+    /// One step. At a `scale` under 1 the emitter is thinned: its rate is first held to what its
+    /// capacity can keep alive, so it never fills and stops, then scaled, and each burst fires
+    /// that share of its count, at least one particle. At 1 it emits as configured.
+    pub fn tick(&mut self, dt: f32, config: &EmitterConfig, scale: f32) -> Spawn {
+        let thinned = scale < 1.;
+        let rate = if thinned {
+            config
+                .rate
+                .min(capacity(config) as f32 / config.sim.lifetime)
+                * scale
+        } else {
+            config.rate
+        };
         let start = self.time;
         self.time += dt;
 
@@ -551,7 +638,11 @@ impl Spawner {
                 if burst.config.probability >= 1.
                     || rand::random::<f32>() < burst.config.probability
                 {
-                    count += burst.config.count;
+                    count += if thinned && burst.config.count > 0 {
+                        ((burst.config.count as f32 * scale).round() as u32).max(1)
+                    } else {
+                        burst.config.count
+                    };
                 }
                 burst.next += burst.config.interval;
                 if let Some(remaining) = burst.remaining.as_mut() {
@@ -926,5 +1017,137 @@ mod tests {
         let mut spawner = Spawner::new(&config);
         let spawn = spawner.tick(0.05, &config, 1.);
         assert_eq!((spawn.count, spawn.rate_count), (12, 5));
+    }
+
+    fn emitter(rate: f32, lifetime: f32, max_particles: u32) -> EmitterConfig {
+        EmitterConfig::from_proto(&PbParticleSystem {
+            rate: Some(rate),
+            lifetime: Some(lifetime),
+            max_particles: Some(max_particles),
+            ..Default::default()
+        })
+    }
+
+    fn demand(config: &EmitterConfig) -> f32 {
+        Spawner::new(config).demand(config)
+    }
+
+    #[test]
+    fn an_emitters_demand_is_what_it_holds_after_a_lifetime() {
+        assert_near(demand(&emitter(100., 5., 10_000)), 500.);
+        // up to its capacity
+        assert_near(demand(&emitter(100., 5., 300)), 300.);
+        // a paused emitter keeps its particles; a stopped or inactive one holds none
+        let mut paused = emitter(100., 5., 10_000);
+        paused.playback = PlaybackState::PsPaused;
+        assert_near(demand(&paused), 500.);
+        let mut stopped = paused.clone();
+        stopped.playback = PlaybackState::PsStopped;
+        assert_near(demand(&stopped), 0.);
+        let mut inactive = emitter(100., 5., 10_000);
+        inactive.active = false;
+        assert_near(demand(&inactive), 0.);
+    }
+
+    #[test]
+    fn a_burst_adds_the_particles_its_firings_keep_alive() {
+        let mut config = emitter(0., 5., 10_000);
+        let burst = BurstConfig {
+            time: 0.,
+            count: 50,
+            cycles: Some(1),
+            interval: 1.,
+            probability: 1.,
+        };
+        config.bursts = vec![burst];
+        assert_near(demand(&config), 50.);
+        // a burst every second for ever: five firings alive at once
+        config.bursts = vec![BurstConfig {
+            cycles: None,
+            ..burst
+        }];
+        assert_near(demand(&config), 250.);
+        // three cycles: never more than three alive
+        config.bursts = vec![BurstConfig {
+            cycles: Some(3),
+            ..burst
+        }];
+        assert_near(demand(&config), 150.);
+        config.bursts = vec![BurstConfig {
+            probability: 0.5,
+            ..burst
+        }];
+        assert_near(demand(&config), 25.);
+    }
+
+    #[test]
+    fn an_ended_cycle_asks_for_nothing_once_its_particles_have_died() {
+        let mut config = emitter(100., 2., 10_000);
+        config.looping = false;
+        config.bursts = vec![BurstConfig {
+            time: 0.,
+            count: 50,
+            cycles: Some(1),
+            interval: 1.,
+            probability: 1.,
+        }];
+        let mut spawner = Spawner::new(&config);
+        // one second of emission at 100 a second, and the burst
+        assert_near(spawner.demand(&config), 150.);
+        spawner.tick(1.5, &config, 1.);
+        assert_near(spawner.demand(&config), 150.);
+        // the cycle ended at 1 s and the last particles die at 3 s
+        spawner.tick(2., &config, 1.);
+        assert_near(spawner.demand(&config), 0.);
+    }
+
+    #[test]
+    fn a_scene_over_its_limit_scales_its_large_emitters_alike() {
+        let limit = MAX_SCENE_PARTICLES as f32;
+        assert_eq!(SceneScale::new(limit, 0.), SceneScale::WHOLE);
+        let scale = SceneScale::new(4. * limit, 0.);
+        assert_near(scale.of(2. * limit), 0.25);
+        assert_near(scale.of(SMALL_EMITTER_PARTICLES + 1.), 0.25);
+        // small emitters stay whole and the large ones share the rest of the limit
+        let scale = SceneScale::new(4. * limit, 20.);
+        assert_near(scale.of(SMALL_EMITTER_PARTICLES), 1.);
+        assert_near(scale.of(limit), (limit - 20.) / (4. * limit - 20.));
+        // small emitters that fill the limit by themselves are scaled with the rest
+        let scale = SceneScale::new(2. * limit, limit);
+        assert_near(scale.of(1.), 0.5);
+        assert_near(scale.of(limit), 0.5);
+    }
+
+    #[test]
+    fn a_thinned_emitter_emits_what_its_capacity_keeps_alive_times_the_scale() {
+        // 1000 a second, but 100 slots that live a second: held to 100 a second, then halved
+        let config = emitter(1000., 1., 100);
+        let mut spawner = Spawner::new(&config);
+        assert_eq!(spawner.tick(1., &config, 0.5).rate_count, 50);
+        // whole, it emits as configured
+        assert_eq!(spawner.tick(1., &config, 1.).rate_count, 1000);
+    }
+
+    #[test]
+    fn a_thinned_burst_fires_smaller_but_still_fires() {
+        let mut config = emitter(0., 5., 10_000);
+        config.bursts = vec![
+            BurstConfig {
+                time: 0.,
+                count: 100,
+                cycles: Some(1),
+                interval: 1.,
+                probability: 1.,
+            },
+            BurstConfig {
+                time: 0.,
+                count: 1,
+                cycles: Some(1),
+                interval: 1.,
+                probability: 1.,
+            },
+        ];
+        let mut spawner = Spawner::new(&config);
+        assert_eq!(spawner.tick(0.1, &config, 0.25).count, 26);
     }
 }

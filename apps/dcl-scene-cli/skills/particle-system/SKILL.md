@@ -15,9 +15,9 @@ Particle size is controlled exclusively by `initialSize` and `sizeOverTime` (Flo
 
 Players viewing the scene from outside its parcels see nothing. Particles are not part of the scene LOD silhouette. Position emitters within parcel bounds.
 
-## RULE: Engine caps total particles at ~1000
+## RULE: A scene gets about 5000 particles
 
-The engine enforces a per-scene particle budget and will scale down emission rates across all active particle systems if total live particles would exceed the limit. Cap each system with `maxParticles` and prefer fewer impactful systems over many small ones.
+The engine adds up what the scene's particle systems ask for: each one's `rate` × `lifetime` (up to its `maxParticles`) plus its bursts, paused systems included. When the total is over 5000, every system but the smallest (10 particles or fewer) is thinned by the same factor, so that together they hold about 5000: rates and bursts are scaled down, and every burst still fires. Within 5000 nothing changes. Cap each system with `maxParticles`, stop or deactivate systems you don't need (a paused one still counts), and prefer fewer impactful systems over many small ones.
 
 ## RULE: prewarm requires loop = true
 

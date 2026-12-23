@@ -2115,6 +2115,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   turbulence
   is a scrolling value noise sampled where the particle is, not Unity's noise module integrated
   over its path, and the particles do not spin, so the flames' motion differs in detail.
+- **A scene's particle budget is 5000 and thins emitters by what they ask for.** Unity allows
+  1000 live particles per scene and, over it, multiplies every rate by `1000 / live - 0.2`. That
+  does not hold the budget (a scene asking for 3000 settles near 1460), swings as it settles, and
+  stops all rate emission at 5000 live, which one paused emitter can hold for ever. Here each
+  emitter asks for `min(rate × lifetime, max_particles)` plus its bursts, paused emitters
+  included (`Spawner::demand`). Over 5000 in a scene, emitters asking for 10 or fewer stay whole
+  and every other one takes the same scale, so the scene holds 5000 (`SceneScale`). A thinned
+  emitter emits `min(rate, max_particles / lifetime) × scale`, so it never fills and leaves no
+  gap, and each burst fires that share of its count, at least one. A scene within 5000 emits as
+  configured. The limit comes from frame times on an integrated GPU (Radeon 610M, Chrome): up
+  to 10,000 particles of 0.15 m cost nothing measurable and 50,000 about 3 ms, but 1 m particles
+  close to the camera cost about 5 ms per 1000. A platform can lower `MAX_SCENE_PARTICLES`.
+  ([#5369](https://github.com/decentraland/dcl-one/pull/5369))
 - **The local player's footsteps.** The movement scene (`movement-scene/src/sounds.ts`) steps
   on the foot-down frames of the clip it plays, only on the ground and above a movement blend of
   0.1. The sounds and the least interval between steps (walk 0.37 s, jog 0.31 s, run 0.25 s)
