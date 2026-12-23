@@ -732,6 +732,8 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const offersHere = useSendsOnEthereum(nft);
   // And it puts its own up for sale, once it may sell.
   const tradesHere = useTradesOnEthereum(nft);
+  // What it can manage from there: a rental listing to remove, or a LAND to claim back.
+  const managesRental = offersHere && !!rental && !!account && (rentalOpen || canBeClaimed(account, rental, asset));
   const onEthereum = useEthereumPay({
     token: web3 ? null : { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId },
     listing:
@@ -863,12 +865,13 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
             ) : null}
           </>
         )}
-        {isOwner && web3 ? (
+        {isOwner && (web3 || managesRental) ? (
           <LinkButton to={shopPath("tokenManage", params)} testId="land-manage" variant="secondary">
             Manage
           </LinkButton>
-        ) : isOwner && offersHere && order?.tradeId ? (
-          // An email account takes down what it signed, from its own address; the rest of the manage page is a web3 wallet's.
+        ) : null}
+        {isOwner && !web3 && offersHere && order?.tradeId ? (
+          // An email account takes down what it signed, from its own address.
           <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="secondary">
             Remove listing
           </LinkButton>

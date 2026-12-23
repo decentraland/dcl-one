@@ -134,9 +134,11 @@ entry per action: the contract of the book its one call goes to, what it
 refuses, the call, and the most gas it may take. The sender compares each
 transaction with its entry's call byte for byte, with no ETH and no
 authorization of MANA. An action outside the table can't be sent, and none
-carries an address or calldata of its own. It has three:
+carries an address or calldata of its own. It has five:
 
 - taking down a listing the account signed;
+- withdrawing the rental listings of a LAND or an Estate it owns;
+- claiming one back from the Rentals contract once its rental ended;
 - allowing a marketplace to move a collection's tokens when they sell;
 - accepting a signed offer on a token it holds.
 
@@ -209,6 +211,18 @@ opens from the token's page.
   transaction, and the token is listed again. An account that stops after the
   first keeps the token with no listing, and the dialog says that nobody can
   buy it in between.
+
+### Managing a rented LAND
+
+The two on a rental are on the LAND's manage page. Their dialog reads the
+Rentals contract as it opens, and that answer is what is confirmed.
+
+- A withdrawal names the index the open listing was signed at. When the contract
+  is past it, the listing isn't open any more and there is nothing to send. The
+  call also ends any other rental listing the account signed for that LAND.
+- A claim names when the rental ended, by the time of the chain's block.
+- A LAND rented since the dialog read it is told so, and nothing is sent.
+- Listing a LAND for rent still needs a web3 wallet.
 
 ## Where its state lives
 

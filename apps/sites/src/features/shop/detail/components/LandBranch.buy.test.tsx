@@ -355,6 +355,23 @@ describe("an email account on a LAND for sale", () => {
   });
 
   it.each([
+    ["a listing to remove", { status: "open", nonces: ["0", "0", "0"] }, false, true, true],
+    ["a LAND to claim back", { status: "executed", tenant: RESELLER, startedAt: Date.UTC(2026, 0, 1), rentedDays: 7 }, true, true, true],
+    ["a rental still under way", { status: "executed", tenant: RESELLER, startedAt: Date.now(), rentedDays: 7 }, true, true, false],
+    ["an ended listing", { status: "cancelled" }, false, true, false],
+    ["a listing, while it can't send on Ethereum", { status: "open", nonces: ["0", "0", "0"] }, false, false, false],
+  ] as const)("sends the owner to its manage page for %s: %#", async (_, over, inContract, on, shown) => {
+    capability.on = on;
+    listing = "trade";
+    const own = parcel(BOUGHT);
+    const rental = rentalListing({ ...over, tokenId: BOUGHT, contractAddress: BOOK.land, lessor: BOOK.buyer } as never);
+    page({ ...own, nft: { ...own.nft, owner: inContract ? landNetwork(1).rentals : BOOK.buyer }, rental } as never);
+    await screen.findByTestId("land-sale-box");
+    if (shown) expect(await screen.findByTestId("land-manage")).toHaveAttribute("href", `/shop/token/${BOOK.land}/${BOUGHT}/manage`);
+    else expect(screen.queryByTestId("land-manage")).toBeNull();
+  });
+
+  it.each([
     ["its own offer", BOOK.buyer, true, 1],
     ["its own offer while it can't send on Ethereum", BOOK.buyer, false, 0],
     ["somebody else's offer", BOOK.reseller, true, 0],

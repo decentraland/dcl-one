@@ -158,6 +158,7 @@ describe('ShopEthereumSend, by what is sent', () => {
     ['approval', 'approve', 'Authorizing your MANA', "Your MANA wasn't authorized", "Your MANA wasn't spent."],
     ['cancel', 'cancel', 'Cancelling your offer', "Your offer wasn't cancelled", 'so your offer is still open.'],
     ['unlist', 'unlist', 'Removing your listing', "Your listing wasn't removed", "so your listing wasn't removed."],
+    ['take-back', 'take-back', 'Claiming your LAND back', "Your LAND wasn't claimed back", 'so your LAND is still in the Rentals contract.'],
     ['allow', 'allow', 'Allowing the marketplace', "The marketplace wasn't allowed", "so the marketplace can't move your items."],
     ['accept', 'accept', 'Accepting the offer', "The offer wasn't accepted", "so the item wasn't sold."],
     ['transfer', 'transfer', 'Transfer in progress', "The transfer didn't go through", "so it didn't go to that address."]
@@ -528,5 +529,16 @@ describe('an offer that can no longer be accepted', () => {
   ] as const)('should say why for %s', (cause, text) => {
     render(<ShopEthereumSend purpose="accept" state={{ kind: 'failed', reason: 'rejected', cause, steps: [{ step: 'accept', state: 'waiting' }] }} onClose={noop} />)
     expect(screen.getByRole('status')).toHaveTextContent(text)
+  })
+})
+
+describe('a rental listing or a LAND that somebody rented first', () => {
+  it.each([
+    ['unlist', 'Removing the listing: not sent yet'],
+    ['take-back', 'Claiming it back: not sent yet']
+  ] as const)('should say so for %s, and that nothing was charged', (step, waiting) => {
+    render(<ShopEthereumSend purpose={step} state={{ kind: 'failed', reason: 'rejected', cause: 'rented', steps: [{ step, state: 'waiting' }] }} onClose={noop} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Someone rented it, so nothing was sent. Nothing was charged.')
+    expect(screen.getByText(waiting)).toBeInTheDocument()
   })
 })

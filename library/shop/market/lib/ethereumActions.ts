@@ -7,6 +7,8 @@
 
 import { encodeFunctionData, toFunctionSelector, type Hex } from "viem";
 
+import { landCategoryOf, landNetwork } from "../../land/contracts";
+import { RENTALS_ABI } from "../../land/rentalsAbi";
 import { deployedOffChainMarketplaces, latestOffChainMarketplace, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { ADDRESS, ASSET_TYPE, HEX, isContractSignature, mismatch, ZERO_ADDRESS } from "./intentParts";
 import { soldCollections } from "./sendable";
@@ -16,6 +18,13 @@ import type { EthereumChainId, OnChainTrade } from "./sendIntent";
 export type EthereumActionArgs = {
   /** A listing of the account's own `token`, taken down on the marketplace it was signed for. `trade`: as reviewed. */
   unlist: { marketplace: string; token: { contract: string; tokenId: bigint }; trade: OnChainTrade };
+  /**
+   * A LAND's or an Estate's rental listings withdrawn: every one the account signed for it at `index`, the asset's index in
+   * the Rentals contract. `until`: when its last rental ends or ended, as read with it (0 for none), which tells one taken since.
+   */
+  withdrawRental: RentedAsset & { index: bigint };
+  /** A LAND or an Estate taken back from the Rentals contract, once its rental, which ended at `until`, is over. */
+  takeBack: RentedAsset;
   /** `marketplace` let move every token `owner` has in `collection`, until it is revoked: what a sale there needs first. */
   allowSales: SalesPermission;
   /** The account's `token` given for an offer signed on `marketplace`, for `price`. `trade`: as reviewed, paid to the account. */
@@ -23,6 +32,9 @@ export type EthereumActionArgs = {
 };
 
 export type SalesPermission = { owner: string; collection: string; marketplace: string };
+
+/** `lessor`: the account it is rented by, which its call doesn't name. `until` in seconds. */
+export type RentedAsset = { lessor: string; contract: string; tokenId: bigint; until: bigint };
 
 export type EthereumActionName = keyof EthereumActionArgs;
 
@@ -68,6 +80,51 @@ const unlist: EthereumActionEntry<EthereumActionArgs["unlist"]> = {
     if (!takes || others.length > 0 || (takes.assetType !== ASSET_TYPE.ERC20 && takes.assetType !== ASSET_TYPE.USD_PEGGED_MANA) || !same(takes.contractAddress, manaToken(chainId).address)) mismatch("received");
   },
   call: ({ trade }) => encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[trade]] } as never),
+};
+
+const selectorOf = (functionName: string): Hex => toFunctionSelector(RENTALS_ABI.find((item) => item.name === functionName) as never);
+const rentals = (chainId: EthereumChainId): string => landNetwork(chainId).rentals.toLowerCase();
+const MAX_UINT = (1n << 256n) - 1n;
+
+/** Refuses what isn't the account's own LAND or Estate on `chainId`. */
+function checkRented({ lessor, contract, tokenId, until }: RentedAsset, chainId: EthereumChainId, account: string): void {
+  if (!same(lessor, account)) mismatch("from");
+  const { land, estate } = landNetwork(chainId);
+  if (!same(contract, land) && !same(contract, estate)) mismatch("venue");
+  if (tokenId < 0n || tokenId > MAX_UINT || until < 0n) mismatch("intent");
+}
+
+/** The Rentals contract is the only one there is on a chain, so its two calls name it by the asset's chain. */
+const onRentals = { contracts: (chainId: EthereumChainId) => [rentals(chainId)], contract: ({ contract }: RentedAsset) => rentalsOf(contract), value: 0n } as const;
+
+/** The Rentals contract of the chain `contract` is LAND or an Estate of; the zero address for anything else, which no book has. */
+function rentalsOf(contract: string): string {
+  return landCategoryOf(contract)?.network.rentals.toLowerCase() ?? ZERO_ADDRESS;
+}
+
+const withdrawRental: EthereumActionEntry<EthereumActionArgs["withdrawRental"]> = {
+  ...onRentals,
+  selector: selectorOf("bumpAssetIndex"),
+  // It takes 54,425 on a fork of mainnet (`lessor.fork.test.ts`).
+  gasCeiling: 120_000n,
+  check(args, chainId, account) {
+    checkRented(args, chainId, account);
+    if (args.index < 0n) mismatch("intent");
+  },
+  call: ({ contract, tokenId }) => encodeFunctionData({ abi: RENTALS_ABI, functionName: "bumpAssetIndex", args: [contract as Hex, tokenId] }),
+};
+
+/** Nobody but its lessor can take it back, and only once its rental ended: the page asks the chain, and the contract holds it. */
+const takeBack: EthereumActionEntry<EthereumActionArgs["takeBack"]> = {
+  ...onRentals,
+  selector: selectorOf("claim"),
+  // It takes 126,563 for a parcel and 150,574 for an Estate there.
+  gasCeiling: 300_000n,
+  check(args, chainId, account) {
+    checkRented(args, chainId, account);
+    if (args.until === 0n) mismatch("intent");
+  },
+  call: ({ contract, tokenId }) => encodeFunctionData({ abi: RENTALS_ABI, functionName: "claim", args: [[contract as Hex], [tokenId]] }),
 };
 
 const marketplaces = (chainId: EthereumChainId): readonly string[] => deployedOffChainMarketplaces(chainId).map(({ address }) => address.toLowerCase());
@@ -118,7 +175,7 @@ const acceptOffer: EthereumActionEntry<EthereumActionArgs["acceptOffer"]> = {
 };
 
 /** Every action, by name. */
-export const ETHEREUM_ACTIONS: { readonly [N in EthereumActionName]: EthereumActionEntry<EthereumActionArgs[N]> } = Object.freeze({ unlist, allowSales, acceptOffer });
+export const ETHEREUM_ACTIONS: { readonly [N in EthereumActionName]: EthereumActionEntry<EthereumActionArgs[N]> } = Object.freeze({ unlist, withdrawRental, takeBack, allowSales, acceptOffer });
 
 function entryOf(action: EthereumAction): EthereumActionEntry<EthereumActionArgs[EthereumActionName]> {
   if (!Object.hasOwn(ETHEREUM_ACTIONS, action.name)) mismatch("venue");

@@ -23,7 +23,10 @@ import {
 } from "./LandSections";
 import RentalListingModal from "./RentalListingModal";
 import SignInGate from "./SignInGate";
+import EthereumRentalAction from "./EthereumRentalAction";
 import RentalTxModal, { type RentalTxKind } from "./RentalTxModal";
+import { waitUntilRentalChangesStatus } from "./rentals";
+import { useSendsOnEthereum } from "../detail/lib/useEthereumPay";
 import {
   canBeClaimed,
   hasRentalEnded,
@@ -75,6 +78,9 @@ export default function ManageAsset(props: ManageAssetProps) {
   const [dialog, setDialog] = useState<Dialog>(null);
   const dialogOpener = useRef<HTMLButtonElement>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // What an email account does from its own address: `rental` as it was when it opened, which the page's reads don't change.
+  const [byEmail, setByEmail] = useState<{ kind: RentalTxKind; rental: RentalListing } | null>(null);
+  const sendsHere = useSendsOnEthereum(asset.data?.nft);
   const now = (props.now ?? Date.now)();
 
   const tokenHref = `/shop/token/${contractAddress}/${tokenId}`;
@@ -143,9 +149,14 @@ export default function ManageAsset(props: ManageAssetProps) {
   };
   const finished = (text: string) => {
     setDialog(null);
+    setByEmail(null);
     setNotice(text);
     asset.reload();
   };
+
+  // The listing shows what the chain did once the node read it: asked for as it ends, and shown as it is known.
+  const settled = ({ kind, rental: of }: { kind: RentalTxKind; rental: RentalListing }) =>
+    void waitUntilRentalChangesStatus(of.id, kind === "claim" ? "claimed" : "cancelled", { client: props.client, ...props.timing?.poll }).then(asset.reload, () => {});
 
   return (
     <div className="shop-land-page shop-land-manage">
@@ -159,7 +170,13 @@ export default function ManageAsset(props: ManageAssetProps) {
         </div>
       ) : null}
 
-      {!canTransact ? (
+      {sendsHere ? (
+        <div className="shop-land-note" role="note">
+          <p>
+            You can claim your {assetWord.toLowerCase()} back and remove its rental listing from this account. Listing it for rent or for sale needs a web3 wallet.
+          </p>
+        </div>
+      ) : !canTransact ? (
         <div className="shop-land-note shop-land-note--warn" role="note">
           <p>
             Listing, renting out, claiming and transferring LAND are {chainLabel(chainId)} transactions: they need a web3 wallet for {account} with some{" "}
@@ -222,8 +239,8 @@ export default function ManageAsset(props: ManageAssetProps) {
           <section className="shop-land-box" aria-labelledby="shop-land-sell">
             <div className="shop-land-box__head">
               <h2 id="shop-land-sell">{order ? "Selling" : "Sell"}</h2>
-              {locked ? (
-                <Button size="sm" disabled title={`Locked until the rent has finished and the ${assetWord.toLowerCase()} has been claimed back.`}>
+              {locked || sendsHere ? (
+                <Button size="sm" disabled title={locked ? `Locked until the rent has finished and the ${assetWord.toLowerCase()} has been claimed back.` : "Listing it for sale needs a web3 wallet."}>
                   {order ? "Edit listing" : "List for sale"}
                 </Button>
               ) : (
@@ -252,15 +269,29 @@ export default function ManageAsset(props: ManageAssetProps) {
             claimable={claimable}
             now={now}
             tokenHref={tokenHref}
-            disabled={!canTransact || wrongNetwork}
+            disabled={!sendsHere && (!canTransact || wrongNetwork)}
+            onRemove={sendsHere ? () => rental && setByEmail({ kind: "remove", rental }) : undefined}
             onList={(event) => openDialog({ kind: "list", again: listAgain }, event.currentTarget)}
-            onClaim={(event) => openDialog({ kind: "claim" }, event.currentTarget)}
+            onClaim={(event) => (sendsHere && rental ? setByEmail({ kind: "claim", rental }) : openDialog({ kind: "claim" }, event.currentTarget))}
           />
 
           {d.kind === "estate" ? <EstateParcels parcels={d.parcels} total={d.size} /> : null}
           <RentalHistory contractAddress={contractAddress} tokenId={tokenId} client={props.client} />
         </div>
       </div>
+
+      {byEmail ? (
+        <EthereumRentalAction
+          kind={byEmail.kind}
+          asset={{ chainId, contractAddress, tokenId, name: result.nft.name, image: result.nft.image, category: d.kind === "estate" ? "estate" : "parcel" }}
+          rental={byEmail.rental}
+          onEnded={() => settled(byEmail)}
+          onClose={(ended) => {
+            if (!ended) return setByEmail(null);
+            finished(byEmail.kind === "claim" ? `${result.nft.name} is back in your account.` : "The rental listing was removed.");
+          }}
+        />
+      ) : null}
 
       {dialog && wallet.provider && wallet.signer ? (
         dialog.kind === "list" ? (
@@ -305,6 +336,7 @@ function RentBox({
   disabled,
   onList,
   onClaim,
+  onRemove,
 }: {
   rental: RentalListing | null;
   assetWord: string;
@@ -314,6 +346,8 @@ function RentBox({
   disabled: boolean;
   onList(event: MouseEvent<HTMLButtonElement>): void;
   onClaim(event: MouseEvent<HTMLButtonElement>): void;
+  /** An email account's way to end an open listing. With it, nothing here lists. */
+  onRemove?(): void;
 }) {
   const open = isRentalOpen(rental);
   const executed = isRentalExecuted(rental);
@@ -331,7 +365,13 @@ function RentBox({
               View listing
             </Button>
           ) : null}
-          {!rental || (isRentalCancelled(rental) && !claimable) ? (
+          {onRemove ? (
+            open ? (
+              <Button size="sm" variant="secondary" onClick={onRemove}>
+                Remove listing
+              </Button>
+            ) : null
+          ) : !rental || (isRentalCancelled(rental) && !claimable) ? (
             <Button size="sm" onClick={onList} disabled={disabled}>
               List for rent
             </Button>
@@ -357,7 +397,7 @@ function RentBox({
           <Button size="sm" onClick={onClaim} disabled={disabled}>
             Claim {assetWord}
           </Button>
-          {!open ? (
+          {!open && !onRemove ? (
             <Button size="sm" variant="secondary" onClick={onList} disabled={disabled}>
               List for rent again
             </Button>
