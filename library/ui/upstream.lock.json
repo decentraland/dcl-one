@@ -605,7 +605,7 @@
       },
       "files": {
         "library/ui/figma/MAINTENANCE.md": {
-          "sha256": "7368ba2514bd4e9f065f58ccd00362d3c6126f63c55274eee1ba06250634ef25",
+          "sha256": "7338c6321cf5c0e5dd42db7af1ef44c3036476f5e42348c9fcc988e06cd4ae22",
           "fds": null,
           "deviation": [
             "live-access-removed",
@@ -627,7 +627,8 @@
             "install-file-ownership",
             "promotion-include-scope",
             "preview-selection-cleanup",
-            "mapping-manifest"
+            "mapping-manifest",
+            "manifest-name-identity"
           ]
         },
         "library/ui/figma/agent-kit/cli.mjs": {
@@ -684,7 +685,7 @@
           ]
         },
         "library/ui/figma/agent-kit/skills/implement-figma-design/SKILL.md": {
-          "sha256": "5a0c362ac450066e4236dce71ab1c5b1c9cf6ae45a90e0b8790dfef1c69d69ce",
+          "sha256": "d79ab2b37f81f6a764c1522a940c339a732b39403c5630c8fd81e2e83e005529",
           "fds": {
             "path": "component-library/agent-kit/skills/implement-figma-design/SKILL.md",
             "sha256": "d817e30d4343b12e02dba7597879696382176eba05d8b21f51911e47b02a25d2"
@@ -697,7 +698,8 @@
             "accepted-limits",
             "skill-kit-followups",
             "resolver-followups",
-            "hand-written-public-components"
+            "hand-written-public-components",
+            "manifest-name-identity"
           ]
         },
         "library/ui/figma/agent-kit/skills/maintain-figma-library/SKILL.md": {
@@ -2588,12 +2590,13 @@
           ]
         },
         "library/ui/figma/src/contract/batch.test.ts": {
-          "sha256": "1becbbb68582144b3cee5169fbf8fb19bbeaa3e85aa128a6b6fef810fcdc0736",
+          "sha256": "838e7d836a98ade26db0a72821e1a6bb398f9cf357c9d2bd3745b899696d9134",
           "fds": null,
           "deviation": [
             "name-identity",
             "skill-kit-followups",
-            "resolver-followups"
+            "resolver-followups",
+            "manifest-name-identity"
           ]
         },
         "library/ui/figma/src/contract/batch.ts": {
@@ -2620,7 +2623,7 @@
           ]
         },
         "library/ui/figma/src/contract/diagnostics.ts": {
-          "sha256": "b300a40e97ad0149c7987353f9812f5481beac6724cd02f17d45f8052da36bc1",
+          "sha256": "ac78e92eaf7d5b27c87cde208240fd89b5e382c34c798b485deead7e01e059bb",
           "fds": {
             "path": "dcl-mcp-figma/src/contract/diagnostics.ts",
             "sha256": "ad74f960ce5ba957ba964bb2e7710261088331cc7a0c16eabfab0ec075cda12a"
@@ -2630,7 +2633,8 @@
             "name-identity",
             "accepted-limits",
             "resolver-followups",
-            "mapping-manifest"
+            "mapping-manifest",
+            "manifest-name-identity"
           ]
         },
         "library/ui/figma/src/contract/figma-index.test.ts": {
@@ -2680,6 +2684,13 @@
             "contract-posix-paths"
           ]
         },
+        "library/ui/figma/src/contract/manifest-identity.test.ts": {
+          "sha256": "9325d5a46c0763d36dc24797133fe0b4fa40ba1574473a73b98050ee8d0e0164",
+          "fds": null,
+          "deviation": [
+            "manifest-name-identity"
+          ]
+        },
         "library/ui/figma/src/contract/manifest-refresh.test.ts": {
           "sha256": "a4dd2042a94e6ab0b3cce2a0c8fc9f9ee3d1bd67c70ffecd79cff0b09e790167",
           "fds": null,
@@ -2695,18 +2706,19 @@
           ]
         },
         "library/ui/figma/src/contract/mapping-file.test.ts": {
-          "sha256": "f8b86fac208adcbe7c976f32d025642a95eae14c1b357cfbd560e000002c27e3",
+          "sha256": "e9c04bc4ce16b3a3a1c55633a3ab29fd698d3e258514430be59ea48045208fb3",
           "fds": {
             "path": "dcl-mcp-figma/src/contract/mapping-file.test.ts",
             "sha256": "3fc7f835ac082aa0117c60440364287f96ee802971494dad338141f514b62413"
           },
           "deviation": [
             "capture-removed",
-            "resolver-followups"
+            "resolver-followups",
+            "manifest-name-identity"
           ]
         },
         "library/ui/figma/src/contract/mapping-file.ts": {
-          "sha256": "5a48dde71632a3fd4bcac7f6fd034fbfb0275cc39130f55585ec45f19172d497",
+          "sha256": "5a46b258948959b65db446dc5995a72c4d43f21cbfccfc98f06e693e888764f5",
           "fds": {
             "path": "dcl-mcp-figma/src/contract/mapping-file.ts",
             "sha256": "bac389ac52dfd780a0964aab671ffcccb69f59921d3aeaacef4ec3058d5e8b34"
@@ -2715,7 +2727,8 @@
             "note",
             "live-access-removed",
             "resolver-contract",
-            "resolver-followups"
+            "resolver-followups",
+            "manifest-name-identity"
           ],
           "note": "differed from figma-design-system before this pull request; this pull request removes its live Figma access"
         },
@@ -2727,24 +2740,26 @@
           ]
         },
         "library/ui/figma/src/contract/mapping-manifest.ts": {
-          "sha256": "6d0236219b875c8530540d07b88c51fc2bc168767194e42d49a2336f2200aa0f",
+          "sha256": "550597f86bcc9d72fb90b352165f1418758aef7776cee15f98897101f57c1fac",
           "fds": null,
           "deviation": [
-            "mapping-manifest"
+            "mapping-manifest",
+            "manifest-name-identity"
           ]
         },
         "library/ui/figma/src/contract/name-identity.ts": {
-          "sha256": "fd345835dd6f83d98e679a58e6298666c8716b7ceb14ad7dc78238808d69de35",
+          "sha256": "8ccf77471bc52a39a1875a56a41a139ab67989e637d7d9ec9098d226025f8d21",
           "fds": null,
           "deviation": [
             "name-identity",
             "skill-kit-followups",
             "resolver-followups",
-            "contract-posix-paths"
+            "contract-posix-paths",
+            "manifest-name-identity"
           ]
         },
         "library/ui/figma/src/contract/resolve.test.ts": {
-          "sha256": "74d4acae440d8c3b092993b849eee2912489415c80471c44f6f1d98562f1b1b6",
+          "sha256": "8bf51100098f126b764c5f9789d7df6c720a66040d8f2618daf6732b8d574236",
           "fds": {
             "path": "dcl-mcp-figma/src/contract/resolve.test.ts",
             "sha256": "d1b50c99ff3cf99f3e7dd425facf4ba9ad171fd8cbe214df0bc3a34bc1ee3bc5"
@@ -2755,11 +2770,12 @@
             "name-identity",
             "accepted-limits",
             "skill-kit-followups",
-            "resolver-followups"
+            "resolver-followups",
+            "manifest-name-identity"
           ]
         },
         "library/ui/figma/src/contract/resolve.ts": {
-          "sha256": "e927688f843fc180416d28e61dec1064fb937090215332e26b5b8d08471a2d84",
+          "sha256": "98e2dd0dc9274ec8b0272767f0d00ed35ef9ab3c44bbcebe3cf8cb664e87721e",
           "fds": {
             "path": "dcl-mcp-figma/src/contract/resolve.ts",
             "sha256": "cac48b26148bef9db5d087d2857a7e9eaf89ae33745125d47957678de71dc596"
@@ -2772,7 +2788,8 @@
             "skill-kit-followups",
             "resolver-followups",
             "mapping-manifest",
-            "contract-posix-paths"
+            "contract-posix-paths",
+            "manifest-name-identity"
           ]
         },
         "library/ui/figma/src/contract/test-fixtures.ts": {
@@ -4118,7 +4135,7 @@
           }
         },
         "library/ui/figma/src/tools/contract.ts": {
-          "sha256": "3d900a6200f54136061349ef6331315e379e10ddc04b64e9226cab8a11cd4922",
+          "sha256": "72c64a7bcff561f1d0a9d9029d1ffd538787dfc427e01298e3569f03d5573e64",
           "fds": {
             "path": "dcl-mcp-figma/src/tools/contract.ts",
             "sha256": "0fd585ba8c1895767b3563571695edd4148c30db3196e0e7d3e0f3b954a2259b"
@@ -4127,7 +4144,8 @@
             "resolver-contract",
             "name-identity",
             "skill-kit-followups",
-            "resolver-followups"
+            "resolver-followups",
+            "manifest-name-identity"
           ]
         },
         "library/ui/figma/src/tools/icon-export.test.ts": {
@@ -4561,6 +4579,7 @@
         "live-access-removed": "Live Figma access and capture ingest are removed: figma-design-system owns every read of Figma. Gone are pull-live and its automation modules, the REST source and its mappers, the Figma REST client, probe, the figma_screenshot MCP tool, the --source rest option, the capture-ingest and capture-merge commands with merge-component-chunks and split-icon-frames, the figma/capture plugin scripts and ingest-text-metrics, and their tests. The MCP tools that read the fetch-source cache stay. ingest-chunks and png-decode go too: strip-image-metadata keeps its own copy of the transport checksum, and its test proves byte equality instead of decoding. The key guard is the only reader of FIGMA_FILE_KEY: stripFileKey, stripFileKeyText and the CLI and MCP error text replace fileKey fields and Figma file URLs by pattern and read no environment, which also makes fetch-source's keyless transform independent of the environment. image-metadata-scan and its gate (figma/test/image-metadata.test.ts) stay: they check that no raster under library/ui/figma or in the public component assets carries non-rendering metadata, which covers product assets.",
         "live-read-restored": "Owner decision: stored captures leave this tree, live Figma read access stays for local inspection. Restored from before the removal: the Figma REST client and token provider, the REST source and its mappers (their two helpers, download and svgProblem, now live in sources/rest-assets.ts because the live pull and chunk ingest stay removed), probe, `--source rest` for diff and the MCP read tools, figma_screenshot (the PNG is returned to the caller in memory, never written), and the env-only file-key readers (readFileKey, requireFileKey, redactFileKey), with error text redacting the key again. Shipped output comes from the pinned capture only: sync refuses the live source, figma_export_icons refuses to write live icons to disk, and no CI job runs live code or sets FIGMA_TOKEN. pull-live and the chunk ingest stay removed: they write captures. The verified-cache boundary: createApp requires snapshotLock unless a test opts out explicitly, sync and retire verify the cache before reading anything derived from it, and an unreadable marker or capture is an FdsCacheError; test fixtures carry their own lock and marker.",
         "local-components-plan": "Add a source-neutral component installation plan and retire public mock asset exceptions. The shared installation dispatch and product controls remain pending.",
+        "manifest-name-identity": "Without a capture, resolve reads the tracked mapping manifest once per batch and identifies a component set by its exact name and the exact variant properties of one of its variants, then follows the node id path (identifyByManifest in name-identity.ts, findMappingManifest in mapping-manifest.ts). A missing manifest keeps the declared names; an unreadable one is the mapping-manifest-unreadable warning. The consumer skill, MAINTENANCE.md and the MCP descriptions say so. manifest-identity.test.ts compares name and node id for every tracked variant.",
         "mapping-manifest": "check-mappings reads the tracked library/ui/figma-mapping-manifest.json instead of the page capture: src/contract/mapping-manifest.ts parses and writes it (schema 1, node ids and plain names only, refusing a Figma URL, a key-shaped string, a repeated node or an unknown field, and writing it in one rename), src/contract/manifest-refresh.ts builds it from the nodes the mappings name through the REST nodes endpoint and reports differences, cli.ts adds manifest refresh and manifest verify and checks the library's own mappings against the manifest, resolve.ts fails a mapping the manifest lacks and an entry no mapping names, diagnostics.ts adds the manifest-orphan reason, and MAINTENANCE.md and the maintain-figma-library skill describe the workflow.",
         "name-identity": "Component identity across files (owner decision: component keys are never committed). In a design file a library instance carries neither the library node ids nor anything the capture records except its set name and variant properties, so without a capture a set name resolves to exactly one mapping (component header, template id, or the code name componentNames gives it, read with the contract block) and only after the instance's variant properties fit that mapping; an unconfirmed or incompatible name is identity-uncertain, two matches are identity-ambiguous, and every name match carries the identity-name-match warning. With a capture, sets captured on two pages count once and a name shared by distinct sets resolves only when the variant properties fit exactly one. The fallback is marked TODO(figma-identity) in src/contract/name-identity.ts. resolve --batch resolves a JSON list in input order with a summary and exits 1 on any failure. Review follow-up: two mappings answering to one name are identity-ambiguous name-mappings with a report action; a name is confirmed only when at least one enum property the mapping reads is given; the fallback lives in src/contract/name-identity.ts; a batch repeat shares the earlier answer and node ids are normalized for that comparison; a refused entry echoes only accepted fields and the names of others; an unreadable batch exits 2; the skill script returns name, variantProperties and texts and the example reads standard input.",
         "navigation-settle": "The Review build checks read a page only after its navigation settles: capture-browser tracks the top frame's document-replacing navigations, its loading state (from the navigation request to frameStoppedLoading) and its committed loaders from Page events; session.navigate resolves once the document of the loader Page.navigate started has committed and the frame stopped loading; an evaluation that an observed navigation interrupted rejects with NavigationInterrupted, and any other lost context stays an ordinary error. check-build navigates through session.navigate, polls only an idle frame, keeps a value only when no navigation started while it was read, and reads a poll again after an interruption; navbar-bounds and runtime-cascade navigate through session.navigate.",
@@ -4646,7 +4665,7 @@
         }
       },
       "icon-additions.tsx": {
-        "sha256": "26ae4273300266e2a784f918cb7aef0fdcc2160571f4ee8272cc8e0d947fe08e",
+        "sha256": "989038834fc93b2d663bf78420722500a02d94a141622d4541bfbde4d91b52d4",
         "origin": {
           "kind": "source",
           "repository": "https://github.com/decentraland/dcl-one"
@@ -4765,7 +4784,7 @@
         }
       },
       "index.ts": {
-        "sha256": "765b3ce2cb690378cb745ac55b33780b947d40744bdcd601502b78494504f72d",
+        "sha256": "5c3347e043518b826c6c71fad32a586ed1bef28e4ee68821c066ecb6757f7a32",
         "origin": {
           "kind": "source",
           "repository": "https://github.com/decentraland/dcl-one"

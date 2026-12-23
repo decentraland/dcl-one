@@ -74,7 +74,7 @@ async fn upstream_community_edits_import_after_a_ranking_pass() {
         .unwrap()
         .and_hms_opt(0, 0, 0)
         .unwrap();
-    ranking::recalculate_ids(&rig.pool, &[id], ranking_at)
+    ranking::recalculate_ids(&rig.pool, &[id], ranking_at, None)
         .await
         .unwrap();
     let score: f32 = sqlx::query_scalar("SELECT ranking_score FROM social.communities WHERE id=$1")
@@ -280,7 +280,7 @@ async fn local_event_ends_use_occurrence_receipts_local_attendees_and_the_tracki
         has_description: 1,
         ..Default::default()
     }) as f32;
-    ranking::recalculate_ids(&rig.pool, &[id.as_uuid()], now)
+    ranking::recalculate_ids(&rig.pool, &[id.as_uuid()], now, None)
         .await
         .unwrap();
     let actual: f32 =
@@ -408,7 +408,7 @@ async fn ranking_pass_scores_imported_counters_and_thumbnails() {
     sqlx::query("INSERT INTO social.community_thumbnails(community_id,thumbnail_hash) VALUES($1,'QmImported') ON CONFLICT (community_id) DO UPDATE SET thumbnail_hash=EXCLUDED.thumbnail_hash")
         .bind(id).execute(&rig.pool).await.unwrap();
     let now = chrono::Utc::now().naive_utc();
-    ranking::recalculate_ids(&rig.pool, &[id.as_uuid()], now)
+    ranking::recalculate_ids(&rig.pool, &[id.as_uuid()], now, None)
         .await
         .unwrap();
     let expected = ranking::score(&Metrics {

@@ -12,11 +12,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use socketioxide::SocketIo;
 use socketioxide::extract::{AckSender, SocketRef, TryData};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     AppState, CreateRequestBody, CreateRequestResponse, DEFAULT_BODY_SIZE_BYTES,
-    HttpOutcomeMessage, RelayJson, claim_outcome, create_request, get_request_v2, naive,
-    now_micros, post_request_validation, submit_outcome,
+    HttpOutcomeMessage, RateLimitDecision, Receipt, ReceiptOutcome, RelayJson, acknowledge_receipt,
+    claim_outcome, create_request, get_request_v2, naive, now_micros, post_request_validation,
+    receipt_hash, submit_outcome,
 };
 use crate::jobs::Jobs;
 use crate::shared::cors::{decentraland_cors, is_decentraland_origin};
@@ -51,33 +53,67 @@ pub(crate) struct SocketBindings {
 struct Binding {
     socket: SocketRef,
     expiration: DateTime<Utc>,
+    resume_hash: Option<[u8; 32]>,
     validation_sent: bool,
 }
 
 impl SocketBindings {
+    /// Only the creator and a socket proving possession of its receipt may bind.
+    fn bind(
+        &self,
+        id: String,
+        socket: SocketRef,
+        expiration: DateTime<Utc>,
+        resume_hash: Option<[u8; 32]>,
+    ) {
+        use dashmap::mapref::entry::Entry;
+        let binding = Binding {
+            socket,
+            expiration,
+            resume_hash,
+            validation_sent: false,
+        };
+        match self.bindings.entry(id) {
+            Entry::Occupied(mut current) => {
+                // Periodic resume on a live socket needs neither another
+                // validation prompt nor an early observer wakeup.
+                if current.get().socket.id == binding.socket.id {
+                    return;
+                }
+                current.insert(binding);
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(binding);
+            }
+        }
+        self.bound.notify_one();
+    }
+
     pub(crate) fn spawn(&self, state: &AppState, jobs: &Jobs) {
         let state = std::sync::Arc::downgrade(state);
-        jobs.spawn_periodic_with_local_wake(
-            "auth-api-socket-push",
-            PUSH_INTERVAL,
+        let cancel = jobs.root_token();
+        jobs.watch_local_activity(
+            crate::shared::notifications::wake::AUTH_OUTCOMES,
             self.bound.clone(),
-            move |ctx| {
+            PUSH_INTERVAL,
+            IDLE_CHECK,
+            move || {
                 let state = state.clone();
+                let cancel = cancel.clone();
                 async move {
                     if let Some(app) = state.upgrade()
                         && !app.auth_sockets.bindings.is_empty()
                     {
-                        app.auth_sockets.push(&app).await?;
-                        return Ok(PUSH_INTERVAL);
+                        app.auth_sockets.push(&app, &cancel).await?;
+                        return Ok(!app.auth_sockets.bindings.is_empty());
                     }
-                    ctx.progress("no socket bindings");
-                    Ok(IDLE_CHECK)
+                    Ok(false)
                 }
             },
         );
     }
 
-    pub(super) async fn push(&self, state: &AppState) -> sqlx::Result<()> {
+    async fn push(&self, state: &AppState, cancel: &CancellationToken) -> sqlx::Result<()> {
         let now = now_micros();
         self.bindings
             .retain(|_, binding| binding.expiration >= now && binding.socket.connected());
@@ -94,20 +130,25 @@ impl SocketBindings {
                 .iter()
                 .map(|(id, wanted)| (id.as_str(), *wanted))
                 .unzip();
-            let ready: Vec<(String, i16, bool, String)> = sqlx::query_as(
-            "SELECT request_id, code, requires_validation, status
-             FROM explore_api.auth_requests
-             JOIN unnest($1::text[], $3::boolean[]) AS bound(id, wants_validation) ON request_id=bound.id
-             WHERE expiration >= $2
-               AND ((requires_validation AND bound.wants_validation) OR status <> 'pending')",
-        )
-        .bind(&ids)
-        .bind(naive(now))
-        .bind(validation)
-        .fetch_all(&state.pool)
-        .await?;
+            let read = sqlx::query_as::<_, (String, i16, bool, String)>(
+                "SELECT request_id, code, requires_validation, status
+                 FROM explore_api.auth_requests
+                 JOIN unnest($1::text[], $3::boolean[]) AS bound(id, wants_validation) ON request_id=bound.id
+                 WHERE expiration >= $2
+                   AND ((requires_validation AND bound.wants_validation) OR status <> 'pending')",
+            )
+            .bind(&ids)
+            .bind(naive(now))
+            .bind(validation)
+            .fetch_all(&state.pool);
+            let Some(ready) = cancel.run_until_cancelled(read).await else {
+                return Ok(());
+            };
 
-            for (id, code, needs_validation, status) in ready {
+            for (id, code, needs_validation, status) in ready? {
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
                 if status == "fulfilled" {
                     self.bindings.remove(&id);
                     continue;
@@ -126,8 +167,12 @@ impl SocketBindings {
                 }
                 if status == "signed" {
                     let socket = binding.socket.clone();
+                    let hash = binding.resume_hash;
                     drop(binding);
-                    if let Err(error) = self.deliver_outcome(state, &id, &socket).await {
+                    if let Err(error) = self
+                        .deliver_outcome(state, &id, &socket, hash, cancel)
+                        .await
+                    {
                         tracing::warn!(%error, "auth relay socket outcome delivery failed");
                     }
                 }
@@ -141,9 +186,32 @@ impl SocketBindings {
         state: &AppState,
         id: &str,
         socket: &SocketRef,
+        resume_hash: Option<[u8; 32]>,
+        cancel: &CancellationToken,
     ) -> sqlx::Result<()> {
-        let mut tx = state.pool.begin().await?;
-        if let Some(outcome) = claim_outcome(&mut *tx, id, now_micros()).await? {
+        // Before emit, dropping an uncommitted claim rolls it back. Once
+        // queued, finish the commit even if shutdown has started.
+        let Some(tx) = cancel.run_until_cancelled(state.pool.begin()).await else {
+            return Ok(());
+        };
+        let mut tx = tx?;
+        let Some(outcome) = cancel
+            .run_until_cancelled(async {
+                match resume_hash {
+                    None => claim_outcome(&mut *tx, id, now_micros()).await,
+                    Some(hash) => {
+                        match super::read_receipt(&mut tx, id, &hash, now_micros()).await? {
+                            ReceiptOutcome::Signed(outcome) => Ok(Some(outcome)),
+                            ReceiptOutcome::Pending | ReceiptOutcome::NotFound => Ok(None),
+                        }
+                    }
+                }
+            })
+            .await
+        else {
+            return Ok(());
+        };
+        if let Some(outcome) = outcome? {
             let outcome: Value =
                 serde_json::from_str(&outcome).map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
             if socket.emit("outcome", &outcome).is_err() {
@@ -153,7 +221,8 @@ impl SocketBindings {
         }
 
         // An enqueued outcome must not be sent again on this socket if commit fails.
-        self.bindings.remove(id);
+        self.bindings
+            .remove_if(id, |_, current| current.socket.id == socket.id);
         tx.commit().await
     }
 }
@@ -243,6 +312,10 @@ fn client_source(
     )
 }
 
+fn receipt_throttled(ack: AckSender) {
+    let _ = ack.send(&json!({"error":"Too many receipt events","retryAfter":2}));
+}
+
 fn bad_message(ack: AckSender) {
     let _ = ack.send(&json!({ "error": "Invalid request body" }));
 }
@@ -263,7 +336,14 @@ fn register(socket: SocketRef, state: AppState) {
                 let source = client_source(&state, peer.as_ref(), &headers);
                 let response = crate::shared::eip1654_budget::with_source(source, async {
                     crate::shared::eip1654_budget::debug_assert_scoped("the auth socket's request");
-                    create_request(State(state.clone()), peer, headers, RelayJson(body)).await
+                    create_request(
+                        State(state.clone()),
+                        peer,
+                        headers,
+                        socket.req_parts().uri.clone(),
+                        RelayJson(body),
+                    )
+                    .await
                 })
                 .await;
                 if response.status() != StatusCode::CREATED {
@@ -274,16 +354,82 @@ fn register(socket: SocketRef, state: AppState) {
                     && ack.send(&body).is_ok()
                     && socket.connected()
                 {
-                    state.auth_sockets.bindings.insert(
+                    state.auth_sockets.bind(
                         created.request_id,
-                        Binding {
-                            socket,
-                            expiration: created.expiration,
-                            validation_sent: false,
-                        },
+                        socket,
+                        created.expiration,
+                        created.resume_token.as_deref().map(receipt_hash),
                     );
-                    state.auth_sockets.bound.notify_one();
                 }
+            }
+        },
+    );
+
+    let resume_state = state.clone();
+    socket.on(
+        "resume",
+        move |socket: SocketRef, TryData(data): TryData<Receipt>, ack: AckSender| {
+            let state = resume_state.clone();
+            async move {
+                EVENTS.handle(["resume"]).increment(1);
+                let Ok(Receipt {
+                    request_id: Some(id),
+                    resume_token,
+                }) = data
+                else {
+                    return bad_message(ack);
+                };
+                if state.receipt_limits.socket.check(socket.id.as_str()) == RateLimitDecision::Deny
+                {
+                    return receipt_throttled(ack);
+                }
+                let id = id.to_string();
+                let hash = resume_token.0;
+                match super::receipt_expiry(&state, &id, &hash).await {
+                    Ok(Some(expiration)) if socket.connected() => {
+                        state
+                            .auth_sockets
+                            .bind(id, socket, expiration.and_utc(), Some(hash));
+                        let _ = ack.send(&json!({"resumed": true}));
+                    }
+                    Ok(_) => {
+                        let _ = ack.send(&json!({"resumed": false}));
+                    }
+                    Err(err) => {
+                        ack_response(
+                            ack,
+                            super::internal_error("auth-api: rebinding request", err),
+                        )
+                        .await
+                    }
+                }
+            }
+        },
+    );
+
+    let acknowledge_state = state.clone();
+    socket.on(
+        "acknowledge",
+        move |socket: SocketRef, TryData(data): TryData<Receipt>, ack: AckSender| {
+            let state = acknowledge_state.clone();
+            async move {
+                EVENTS.handle(["acknowledge"]).increment(1);
+                let Ok(Receipt {
+                    request_id: Some(id),
+                    resume_token,
+                }) = data
+                else {
+                    return bad_message(ack);
+                };
+                if state.receipt_limits.socket.check(socket.id.as_str()) == RateLimitDecision::Deny
+                {
+                    return receipt_throttled(ack);
+                }
+                ack_response(
+                    ack,
+                    acknowledge_receipt(&state, &id.to_string(), &resume_token.0).await,
+                )
+                .await;
             }
         },
     );

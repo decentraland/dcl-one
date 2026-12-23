@@ -7,17 +7,20 @@
 //!   the reads consult follows at once. A durable operator write, so behind
 //!   `OPS_WRITES_ENABLED` (the 503 envelope) like the failed-deployments
 //!   purge. `POST /admin/api/content/denylist/list`: the table's ids, open.
-//! - `POST /admin/api/content/challenge/refresh`: replaces this process's
-//!   `/challenge` text (otherwise one UUID per process, as upstream).
-//! - `POST /admin/api/content/read-only` `{enabled}`: the old `READ_ONLY`
-//!   toggle; while on, `POST /entities` and `DELETE /scenes/{coord}` answer
-//!   the old 403 (`CONTENT_WRITES_ENABLED` is the static gate in front).
+//! - `POST /admin/api/content/challenge/refresh`: a new `/challenge` text
+//!   for every replica (before the first, one UUID per process, as upstream).
+//! - `POST /admin/api/content/read-only` `{enabled}`: while on, `POST
+//!   /entities` and `DELETE /scenes/{coord}` answer the router's not-found
+//!   (`CONTENT_WRITES_ENABLED` is the static gate in front, and `READ_ONLY`
+//!   stays on whatever is stored).
 //! - `POST /admin/api/content/accepting-users` `{enabled}`: whether `/about`
 //!   reports `acceptingUsers` on a healthy node.
 //!
-//! The last three change process state only (a restart restores the
-//! defaults: writable, accepting), so they stay open while operator writes
-//! are disabled, like the sync controls, and are audited after the effect.
+//! The last three are one row every replica follows
+//! ([`operator_control::Switches`]) and a restart keeps. The edit and its
+//! audit row commit together; the answer holds this process's value and how
+//! soon the others follow. They stay open while operator writes are
+//! disabled, like the sync controls.
 //! Authorization is the console's: every route takes [`AdminSession`] (403
 //! without an allowlisted same-origin cookie), checked before the switch.
 //! Envelopes are the old `{ok, status, body}`.
@@ -29,12 +32,13 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::post;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::api::{AdminEnvelope, ops_refused};
+use super::api::{AdminEnvelope, control_error, edit_control, ops_refused};
 use super::auth::AdminSession;
 use super::{SharedState, audit};
 use crate::content::denylist;
+use crate::content::operator_control::{self, SwitchEdit};
 
 const DOMAIN: &str = "content";
 
@@ -111,7 +115,7 @@ async fn denylist_edit(
     audit::record(&mut *tx, &entry).await?;
     tx.commit().await?;
     if changed {
-        crate::jobs::shared_cache::hint(&state.pool, "content-denylist-reload");
+        crate::jobs::hint(&state.pool, "content-denylist-reload");
     }
     state.content.load_denylist().await?;
     Ok(changed)
@@ -168,17 +172,58 @@ pub async fn denylist_list(session: AdminSession, State(state): State<SharedStat
     }
 }
 
+/// Stores the edit with its audit row, follows it here and answers `field`,
+/// the value now in force in this process, beside the `stored` one, which
+/// `READ_ONLY` can override.
+async fn switch(
+    state: &SharedState,
+    session: &AdminSession,
+    action: &'static str,
+    edit: SwitchEdit,
+    field: &'static str,
+    in_force: fn(&crate::content::ContentState) -> Value,
+) -> Response {
+    let (value, detail) = match &edit {
+        SwitchEdit::ReadOnly(on) | SwitchEdit::AcceptingUsers(on) => {
+            (json!(on), json!({ "enabled": on }))
+        }
+        SwitchEdit::Challenge(text) => (json!(text), json!({})),
+    };
+    let outcome = edit_control(state, session, action, move |conn| {
+        Box::pin(async move { Ok((operator_control::edit_switches(conn, edit).await?, detail)) })
+    })
+    .await;
+    match outcome {
+        Ok(stored) => {
+            let revision = stored.revision;
+            state.content.observe_switches(stored);
+            operator_control::hint_switches(&state.content.pool);
+            AdminEnvelope::success(json!({
+                field: in_force(&state.content),
+                "stored": value,
+                "revision": revision,
+                "scope": "fleet-background-refresh",
+                "propagationTargetSecs": operator_control::PROPAGATION_TARGET_SECS
+            }))
+        }
+        Err(error) => control_error("operator-switch-unavailable", error, "/admin/api/jobs"),
+    }
+}
+
 pub async fn challenge_refresh(
     session: AdminSession,
     State(state): State<SharedState>,
 ) -> Response {
-    let text = state.content.refresh_challenge();
-    audit::record_after(
-        &state.pool,
-        &audit::Entry::new(session.address(), DOMAIN, "challenge.refresh"),
+    let edit = SwitchEdit::Challenge(crate::content::challenge_text());
+    switch(
+        &state,
+        &session,
+        "challenge.refresh",
+        edit,
+        "challenge",
+        |c| c.challenge().into(),
     )
-    .await;
-    AdminEnvelope::success(json!({ "challenge": text }))
+    .await
 }
 
 pub async fn read_only(
@@ -186,14 +231,11 @@ pub async fn read_only(
     State(state): State<SharedState>,
     Json(req): Json<ToggleReq>,
 ) -> Response {
-    let now = state.content.set_read_only(req.enabled);
-    audit::record_after(
-        &state.pool,
-        &audit::Entry::new(session.address(), DOMAIN, "read-only")
-            .detail(json!({ "enabled": req.enabled })),
-    )
-    .await;
-    AdminEnvelope::success(json!({ "readOnly": now }))
+    let edit = SwitchEdit::ReadOnly(req.enabled);
+    switch(&state, &session, "read-only", edit, "readOnly", |c| {
+        c.is_read_only().into()
+    })
+    .await
 }
 
 pub async fn accepting_users(
@@ -201,21 +243,24 @@ pub async fn accepting_users(
     State(state): State<SharedState>,
     Json(req): Json<ToggleReq>,
 ) -> Response {
-    let now = state.content.set_accepting_users(req.enabled);
-    audit::record_after(
-        &state.pool,
-        &audit::Entry::new(session.address(), DOMAIN, "accepting-users")
-            .detail(json!({ "enabled": req.enabled })),
+    let edit = SwitchEdit::AcceptingUsers(req.enabled);
+    switch(
+        &state,
+        &session,
+        "accepting-users",
+        edit,
+        "acceptingUsers",
+        |c| c.is_accepting_users().into(),
     )
-    .await;
-    AdminEnvelope::success(json!({ "acceptingUsers": now }))
+    .await
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, header};
-    use serde_json::Value;
     use sqlx::PgPool;
     use tower::ServiceExt;
 
@@ -288,11 +333,57 @@ mod tests {
         );
     }
 
-    /// The process toggles work while operator writes are off; the durable
-    /// edits answer the 503 envelope with `Retry-After`.
+    /// Throwing the switch on one replica closes the write routes of every
+    /// other one, and what the first process answers says so.
+    #[tokio::test]
+    async fn read_only_set_on_one_replica_refuses_a_write_on_another() {
+        let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+            return;
+        };
+        let (app, admin) = harness(pool.clone(), true).await;
+        let cookie = cookie(&admin, ADMIN);
+        let other = Arc::new(ContentState::new(
+            sqlx::postgres::PgPoolOptions::new()
+                .max_connections(3)
+                .connect_with((*pool.connect_options()).clone())
+                .await
+                .unwrap(),
+            ContentSettings::for_tests(),
+            admin.content.storage.clone(),
+        ));
+        let jobs = crate::jobs::Jobs::new();
+        operator_control::spawn_cache_refresh(&jobs, other.clone());
+        let deploy = || async {
+            let req = Request::post("/entities").body(Body::empty()).unwrap();
+            let routes = crate::content::build_router(other.clone());
+            routes.oneshot(req).await.unwrap().status()
+        };
+        assert_ne!(deploy().await, StatusCode::NOT_FOUND, "writable at first");
+
+        for (enabled, refused) in [(true, true), (false, false)] {
+            let body = json!({ "enabled": enabled });
+            let (status, body) = post(&app, READ_ONLY, Some(&cookie), body).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let follows = async {
+                while (deploy().await == StatusCode::NOT_FOUND) != refused {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(11), follows)
+                .await
+                .unwrap_or_else(|_| panic!("the other replica never followed read-only={enabled}"));
+        }
+        jobs.shutdown(std::time::Duration::from_secs(2)).await;
+    }
+
+    /// The switches work while operator writes are off and a restart keeps
+    /// them; the denylist edits answer the 503 envelope with `Retry-After`.
     #[tokio::test]
     async fn toggles_stay_open_and_denylist_edits_follow_ops_writes() {
-        let (app, admin) = harness(lazy_pool(), false).await;
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let (app, admin) = harness(pool.clone(), false).await;
         let admin_cookie = cookie(&admin, ADMIN);
 
         let (status, body) = post(
@@ -306,7 +397,10 @@ mod tests {
             (status, body),
             (
                 StatusCode::OK,
-                json!({"ok": true, "status": 200, "body": {"readOnly": true}})
+                json!({"ok": true, "status": 200, "body": {
+                    "readOnly": true, "stored": true, "revision": 1,
+                    "scope": "fleet-background-refresh", "propagationTargetSecs": 11
+                }})
             )
         );
         assert!(admin.content.is_read_only());
@@ -327,7 +421,7 @@ mod tests {
             json!({"enabled": false}),
         )
         .await;
-        assert_eq!(body["body"], json!({"acceptingUsers": false}));
+        assert_eq!(body["body"]["acceptingUsers"], false, "{body}");
         assert!(!admin.content.is_accepting_users());
 
         let before = admin.content.challenge();
@@ -337,6 +431,15 @@ mod tests {
         assert!(uuid::Uuid::parse_str(refreshed).is_ok(), "{refreshed}");
         assert_ne!(refreshed, before);
         assert_eq!(admin.content.challenge(), refreshed);
+
+        let restarted = ContentState::new(
+            pool.clone(),
+            ContentSettings::for_tests(),
+            admin.content.storage.clone(),
+        );
+        restarted.load_switches().await.unwrap();
+        assert!(!restarted.is_accepting_users() && !restarted.is_read_only());
+        assert_eq!(restarted.challenge(), refreshed);
 
         for path in [DENYLIST_ADD, DENYLIST_REMOVE] {
             let req = Request::builder()
@@ -352,6 +455,49 @@ mod tests {
             assert_eq!(resp.headers()[header::RETRY_AFTER], "3600");
         }
         assert!(admin.content.denylist.operator_ids().is_empty());
+    }
+
+    /// `READ_ONLY` keeps this process closed, and the answer says so.
+    #[tokio::test]
+    async fn turning_read_only_off_reports_a_process_that_stays_closed() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let mut state = admin_state(pool.clone(), true, ADMIN, None).await;
+        let settings = ContentSettings {
+            read_only: true,
+            ..ContentSettings::for_tests()
+        };
+        state.content = Arc::new(ContentState::new(
+            pool,
+            settings,
+            state.content.storage.clone(),
+        ));
+        let admin = SharedState::from(state);
+        let cookie = cookie(&admin, ADMIN);
+        let off = json!({ "enabled": false });
+        let (status, body) = post(&router(admin), READ_ONLY, Some(&cookie), off).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            (&body["body"]["readOnly"], &body["body"]["stored"]),
+            (&json!(true), &json!(false))
+        );
+    }
+
+    /// A switch that could not be stored is not reported as thrown.
+    #[tokio::test]
+    async fn a_switch_that_was_not_stored_answers_503_and_changes_nothing() {
+        let (app, admin) = harness(lazy_pool(), true).await;
+        let cookie = cookie(&admin, ADMIN);
+        let challenge = admin.content.challenge();
+        for path in [READ_ONLY, ACCEPTING_USERS, CHALLENGE_REFRESH] {
+            let on = json!({ "enabled": path == READ_ONLY });
+            let (status, body) = post(&app, path, Some(&cookie), on).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {body}");
+            assert_eq!(body["body"]["outcome"], "not-committed", "{body}");
+        }
+        assert!(!admin.content.is_read_only() && admin.content.is_accepting_users());
+        assert_eq!(admin.content.challenge(), challenge);
     }
 
     /// A durable edit: the row, its audit row in the same transaction, the

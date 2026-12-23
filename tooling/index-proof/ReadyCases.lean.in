@@ -1,0 +1,18 @@
+@ALLOWED@
+
+def number (n : Option Int) : String :=
+  n.elim "NULL" toString
+
+-- Emit SQL literals for the same domain as readyCorrespondence, with now = 0.
+def main : IO Unit := do
+  for network in ["matic", "ethereum"] do
+    for chain in ([some 1, some 137, some 80002, none] : List (Option Int)) do
+      for height in ([some 99, some 100, some 101, none] : List (Option Int)) do
+        for stamp in ([none, some (-1800000001), some (-1800000000), some 0,
+                        some 600000000, some 600000001] : List (Option Int)) do
+          for full in [true, false] do
+            for quarantine in [true, false] do
+              let answer := allowed full (height == some 100)
+                (chain == some (if network == "ethereum" then 1 else 137)) quarantine
+                (stamp.any (fun t => decide (-600000000 ≤ 0 - t ∧ 0 - t ≤ 1800000000)))
+              IO.println s!"('{network}',{number chain},{number height},{number stamp},{full},{quarantine},{answer})"

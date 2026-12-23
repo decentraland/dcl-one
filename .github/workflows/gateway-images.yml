@@ -63,6 +63,11 @@ jobs:
           docker load --input .cache/gateway-image/image.tar.gz
       - name: Test routing and access controls on the exact image
         run: python3 infra/gateway/smoke.py --revision "$GITHUB_SHA" --arch "${{ matrix.arch }}"
+      - name: Test replica withdrawal and recovery with the packaged nginx
+        run: |
+          docker run --rm --network none --entrypoint python3 -v "$PWD/infra/gateway:/test:ro" \
+            -e GATEWAY_TEST_NGINX=nginx foundation-gateway:nix \
+            -B -m unittest discover -s /test/tests -p 'test_ready_*.py' -v
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gateway-image-linux-${{ matrix.arch }}-${{ github.sha }}

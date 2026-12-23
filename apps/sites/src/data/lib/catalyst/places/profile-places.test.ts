@@ -72,7 +72,10 @@ describe("fetchProfilePlaces", () => {
 
       it("should map scenes and worlds to what a card shows", () => {
         expect(result.places).toEqual([
-          { id: "place-1", title: "ABC Clubhouse", image: "https://example.com/a.png", owner: OWNER.toLowerCase(), world: false, basePosition: "-31,-27", worldName: undefined },
+          expect.objectContaining({
+            id: "place-1", title: "ABC Clubhouse", image: "https://example.com/a.png", owner: OWNER.toLowerCase(), world: false,
+            basePosition: "-31,-27", worldName: undefined, details: expect.objectContaining({ favorites: 0, approval: null, visits: 0 }),
+          }),
           expect.objectContaining({ id: "abcdcl.dcl.eth", world: true, worldName: "abcdcl.dcl.eth" }),
         ]);
       });

@@ -5,7 +5,7 @@
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -144,7 +144,7 @@ impl FakeRoom {
             .send_modify(|room| room.metadata = metadata.to_string());
     }
     fn participants(&self, count: usize) {
-        self.state.send_modify(|room| room.participants = count);
+        self.state.send_modify(|room| room.set_participants(count));
     }
 }
 
@@ -153,6 +153,7 @@ impl FakeRoom {
 /// runs before it.
 struct FakeLauncher {
     room_metadata: String,
+    initially_empty: bool,
     /// The room metadata once the bot sends its first data packet.
     metadata_on_first_data: Option<String>,
     /// How long a connect takes.
@@ -169,6 +170,7 @@ impl FakeLauncher {
     fn slow(room_metadata: Value, delay: Duration) -> Arc<Self> {
         Arc::new(Self {
             room_metadata: room_metadata.to_string(),
+            initially_empty: false,
             metadata_on_first_data: None,
             delay,
             dialed: Mutex::new(Vec::new()),
@@ -209,7 +211,8 @@ impl BotLauncher for FakeLauncher {
         let (state_tx, room) = watch::channel(RoomState {
             sid: "RM_test".to_owned(),
             metadata: self.room_metadata.clone(),
-            participants: 1,
+            participants: usize::from(!self.initially_empty),
+            empty_since: self.initially_empty.then(tokio::time::Instant::now),
             media_ended: None,
         });
         let state = Arc::new(state_tx);
@@ -402,7 +405,7 @@ async fn settle() {
 
 /// Waits up to 10 s of real time for `done`, then settles; panics if it
 /// never holds. The wait never advances tokio time, so it also works while
-/// the clock is paused and rendering runs on blocking threads.
+/// the clock is paused and rendering runs in a child process.
 async fn settle_until(done: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !done() {
@@ -1332,22 +1335,51 @@ async fn a_bot_that_ends_without_leaving_is_removed_from_its_room() {
 }
 
 #[tokio::test]
+async fn stopping_releases_the_idle_room_watcher() {
+    let (presenter, launcher, info) = presenting(1).await;
+    let (_, room) = launcher.last();
+    presenter.stop(&info.id).await;
+    settle_until(|| room.state.receiver_count() == 0).await;
+}
+
+#[tokio::test]
+async fn initially_empty_room_gets_the_full_grace_period() {
+    let mut launcher = FakeLauncher::new(json!({}));
+    Arc::get_mut(&mut launcher).unwrap().initially_empty = true;
+    let presenter = Presenter::new(launcher.clone(), target(), 1, None);
+    presenter.set_room_service(TestRooms::offline());
+    presenter
+        .create(test_pdf(1), &GOOD, "a.pdf", None)
+        .await
+        .unwrap();
+    let (bot, _) = launcher.last();
+    tokio::time::pause();
+    tokio::time::advance(IDLE_TIMEOUT - Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(presenter.active_sessions(), 1);
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle_until(|| bot.sent.lock().last() == Some(&Sent::Shutdown)).await;
+    assert_eq!(presenter.active_sessions(), 0);
+}
+
+#[tokio::test]
 async fn sessions_without_participants_stop_after_five_minutes() {
     let (presenter, launcher, _) = presenting(1).await;
     let (bot, events) = launcher.last();
-    let start = Instant::now();
-    // With a participant the session stays active.
-    presenter.reap_idle(start + IDLE_TIMEOUT * 2).await;
+    tokio::time::pause();
+    tokio::time::advance(IDLE_TIMEOUT * 2).await;
     assert_eq!(presenter.active_sessions(), 1);
     events.participants(0);
-    settle().await;
-    presenter
-        .reap_idle(start + IDLE_TIMEOUT * 2 + Duration::from_secs(60))
-        .await;
+    tokio::time::advance(IDLE_TIMEOUT - Duration::from_secs(1)).await;
+    // Even a brief visit coalesced by watch resets the empty-room deadline.
+    events.participants(1);
+    events.participants(0);
+    tokio::time::advance(IDLE_TIMEOUT - Duration::from_secs(1)).await;
     assert_eq!(presenter.active_sessions(), 1);
-    presenter
-        .reap_idle(start + IDLE_TIMEOUT * 3 + Duration::from_secs(1))
-        .await;
+    // A duplicate empty report does not extend the deadline.
+    events.participants(0);
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle_until(|| bot.sent.lock().last() == Some(&Sent::Shutdown)).await;
     assert_eq!(presenter.active_sessions(), 0);
     assert_eq!(bot.sent.lock().last(), Some(&Sent::Shutdown));
 }
@@ -1748,6 +1780,66 @@ async fn a_token_stays_taken_until_its_stopped_bot_shut_down() {
     assert!(presenter.reserve(&GOOD).await.is_ok());
 }
 
+async fn assert_active(presenter: &Arc<Presenter>, active: bool) {
+    let (status, headers, body) = fetch(presenter.clone(), "/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers, "application/json; no-store");
+    // The whole body: the route is public.
+    assert_eq!(
+        String::from_utf8(body).unwrap(),
+        format!(r#"{{"active":{active}}}"#)
+    );
+}
+
+#[tokio::test]
+async fn the_status_is_active_from_the_reservation_until_the_bot_has_shut_down() {
+    let launcher = FakeLauncher::new(json!({}));
+    let presenter = Presenter::new(launcher.clone(), target(), 3, None);
+    assert_active(&presenter, false).await;
+
+    let slot = presenter.reserve(&GOOD).await.ok().unwrap();
+    assert_active(&presenter, true).await;
+    drop(slot);
+    assert_active(&presenter, false).await;
+
+    let info = presenter
+        .create(test_pdf(1), &GOOD, "a.pdf", None)
+        .await
+        .unwrap();
+    assert_active(&presenter, true).await;
+
+    // The stop announces, holding the session's locks, then shuts the bot down.
+    let (bot, _room) = launcher.last();
+    let (publish, shutdown) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    *bot.publish_gate.lock() = Some(publish.clone());
+    *bot.shutdown_gate.lock() = Some(shutdown.clone());
+    let stopping = tokio::spawn({
+        let presenter = presenter.clone();
+        async move { presenter.stop(&info.id).await }
+    });
+    settle_until(|| bot.publish_waiting.load(Ordering::SeqCst)).await;
+    assert_eq!(presenter.active_sessions(), 0);
+    assert_active(&presenter, true).await;
+    let sent = data_messages(&bot).len();
+    publish.notify_one();
+    settle_until(|| data_messages(&bot).len() > sent).await;
+    assert_active(&presenter, true).await;
+    shutdown.notify_one();
+    stopping.await.unwrap();
+    assert_active(&presenter, false).await;
+}
+
+#[tokio::test]
+async fn the_status_without_a_bot_is_inactive() {
+    let (status, headers, body) = fetch(None, "/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers, "application/json; no-store");
+    assert_eq!(body, br#"{"active":false}"#);
+}
+
 #[tokio::test]
 async fn the_concurrency_limit_answers_before_connecting() {
     let launcher = FakeLauncher::new(json!({}));
@@ -2049,7 +2141,18 @@ async fn the_route_answers_upstreams_errors() {
         post(app(), &ct, mp).await,
         (
             StatusCode::UNPROCESSABLE_ENTITY,
-            err("Unable to render the presentation")
+            err("Invalid or unsupported PPTX. Export an unencrypted .pptx and try again.")
+        )
+    );
+    let (ct, mp) = multipart(
+        Some(("locked.pptx", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")),
+        &creds(),
+    );
+    assert_eq!(
+        post(app(), &ct, mp).await,
+        (
+            StatusCode::BAD_REQUEST,
+            err("Encrypted or legacy PowerPoint file. Export an unencrypted .pptx and try again.")
         )
     );
     // A token LiveKit refuses on the multipart path is upstream's generic 500.
@@ -2093,14 +2196,380 @@ async fn the_route_answers_upstreams_errors() {
 
 #[tokio::test]
 async fn a_multipart_pptx_upload_reports_the_deck_type_and_slide_count() {
-    let presenter = Presenter::new(FakeLauncher::new(json!({})), target(), 1, None);
+    let launcher = FakeLauncher::new(json!({}));
+    let presenter = Presenter::new(launcher.clone(), target(), 1, Some(SLIDES_AT.into()));
+    presenter.set_room_service(TestRooms::offline());
     let deck = super::render::pptx_tests::deck();
     let (ct, mp) = multipart(Some(("slides.pptx", &deck)), &creds());
-    let (status, body) = post(super::router(Some(presenter)), &ct, mp).await;
+    let (status, body) = post(super::router(Some(presenter.clone())), &ct, mp).await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(body["fileType"], "pptx");
     assert_eq!(body["slideCount"], 2);
     assert_eq!(body["currentSlide"], 0);
+    let (bot, room) = launcher.last();
+    let first = states(&bot)[0]["slide"]["url"].as_str().unwrap().to_owned();
+    for (action, target) in [("next", 1), ("prev", 0)] {
+        let before = data_messages(&bot).len();
+        room.data(
+            PRESENTER,
+            command_packet(
+                json!({"type": "presentation:navigate", "action": action}),
+                "scene",
+            ),
+        )
+        .await;
+        settle_until(|| data_messages(&bot).len() > before).await;
+        let states = data_messages(&bot);
+        let (state, scene) = states.last().unwrap();
+        assert_eq!(scene, "scene");
+        assert_eq!(state["currentSlide"], target);
+        let url = state["slide"]["url"].as_str().unwrap();
+        assert_eq!(url == first, target == 0);
+        let path = url.strip_prefix(SLIDES_AT).unwrap();
+        assert_eq!(fetch(presenter.clone(), path).await.0, StatusCode::OK);
+    }
+    room.data(
+        PRESENTER,
+        command_packet(json!({"type": "presentation:stop"}), "scene"),
+    )
+    .await;
+    settle_until(|| bot.sent.lock().last() == Some(&Sent::Shutdown)).await;
+    assert_eq!(presenter.active_sessions(), 0);
+    assert_eq!(
+        fetch(presenter, first.strip_prefix(SLIDES_AT).unwrap())
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+async fn presenting_pptx() -> (
+    Arc<Presenter>,
+    Arc<FakeLauncher>,
+    Arc<TestRooms>,
+    PresentationInfo,
+) {
+    let launcher = FakeLauncher::new(json!({}));
+    let presenter = Presenter::new(launcher.clone(), target(), 1, None);
+    let rooms = TestRooms::offline();
+    presenter.set_room_service(rooms.clone());
+    let info = presenter
+        .create(
+            super::render::pptx_tests::deck(),
+            &GOOD,
+            "slides.pptx",
+            None,
+        )
+        .await
+        .unwrap();
+    (presenter, launcher, rooms, info)
+}
+
+#[tokio::test]
+async fn stop_drops_the_navigation_waiter_before_it_updates_the_scene() {
+    let (presenter, launcher, rooms, info) = presenting_pptx().await;
+    let (bot, room) = launcher.last();
+    let before = rooms.authority_calls.load(Ordering::SeqCst);
+    presenter
+        .with_locked_state(&info.id, async {
+            // No scene id, so navigation itself is first in the mutex queue.
+            room.data(
+                PRESENTER,
+                br#"{"type":"presentation:navigate","action":"next"}"#.to_vec(),
+            )
+            .await;
+            room.data(
+                PRESENTER,
+                command_packet(json!({"type":"presentation:stop"}), "stop-scene"),
+            )
+            .await;
+            settle_until(|| rooms.authority_calls.load(Ordering::SeqCst) == before + 2).await;
+        })
+        .await;
+    settle_until(|| bot.sent.lock().contains(&Sent::Shutdown)).await;
+    let messages = data_messages(&bot);
+    let (last, scene) = messages.last().unwrap();
+    assert_eq!(last["type"], "presentation:stopped");
+    assert_eq!(scene, "stop-scene");
+    assert_eq!(presenter.active_sessions(), 0);
+}
+
+#[tokio::test]
+async fn a_slide_decoder_panic_keeps_the_previous_slide_and_allows_skipping_ahead() {
+    let (presenter, launcher, _) = presenting(3).await;
+    let (bot, room) = launcher.last();
+    presenter.next_child(super::worker::TestChild::RenderPanic);
+    let before = data_messages(&bot).len();
+    for slide in [1, 2] {
+        room.data(
+            PRESENTER,
+            command_packet(
+                json!({
+                    "type":"presentation:navigate", "action":"goto", "slideIndex":slide
+                }),
+                "scene",
+            ),
+        )
+        .await;
+    }
+    settle_until(|| {
+        data_messages(&bot).len() >= before + 2 || bot.sent.lock().contains(&Sent::Shutdown)
+    })
+    .await;
+    assert_eq!(presenter.active_sessions(), 1);
+    let messages = data_messages(&bot);
+    assert_eq!(messages[before].0["currentSlide"], 0);
+    assert_eq!(messages[before + 1].0["currentSlide"], 2);
+}
+
+#[tokio::test]
+async fn losing_a_navigation_worker_stops_the_session_before_a_queued_retry() {
+    let (presenter, launcher, rooms, _) = presenting_pptx().await;
+    let (bot, room) = launcher.last();
+    let before = rooms.authority_calls.load(Ordering::SeqCst);
+    presenter.next_child(super::worker::TestChild::Exit);
+    let next = command_packet(
+        json!({"type":"presentation:navigate","action":"next"}),
+        "scene",
+    );
+    room.data(PRESENTER, next.clone()).await;
+    room.data(PRESENTER, next).await;
+    settle_until(|| {
+        bot.sent.lock().contains(&Sent::Shutdown)
+            || rooms.authority_calls.load(Ordering::SeqCst) > before + 1
+    })
+    .await;
+    assert_eq!(rooms.authority_calls.load(Ordering::SeqCst), before + 1);
+    assert_eq!(
+        data_messages(&bot).last().unwrap().0["type"],
+        "presentation:stopped"
+    );
+    assert_eq!(presenter.active_sessions(), 0);
+    drop(presenter.hold_render_slots().await);
+    presenter
+        .create(super::render::pptx_tests::deck(), &GOOD, "retry.pptx", None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn authorized_stop_reaps_an_already_started_navigation_child() {
+    let (presenter, launcher, _, _) = presenting_pptx().await;
+    let (bot, room) = launcher.last();
+    let (started, running) = tokio::sync::oneshot::channel();
+    presenter.next_child(super::worker::TestChild::Hang(started));
+    room.data(
+        PRESENTER,
+        command_packet(
+            json!({"type":"presentation:navigate","action":"next"}),
+            "scene",
+        ),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .unwrap()
+        .unwrap();
+    room.data(
+        PRESENTER,
+        command_packet(json!({"type":"presentation:stop"}), "scene"),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        settle_until(|| bot.sent.lock().contains(&Sent::Shutdown)).await;
+        drop(presenter.hold_render_slots().await);
+    })
+    .await
+    .unwrap();
+    assert_eq!(presenter.active_sessions(), 0);
+}
+
+#[tokio::test]
+async fn navigation_waiting_for_a_slot_replays_commands_in_order() {
+    let (presenter, launcher, rooms, _) = presenting_pptx().await;
+    let (bot, room) = launcher.last();
+    let slots = presenter.hold_render_slots().await;
+    let before = rooms.authority_calls.load(Ordering::SeqCst);
+    let next = json!({"type":"presentation:navigate","action":"next"});
+    let first = json!({"type":"presentation:navigate","action":"goto","slideIndex":0});
+    for message in [next.clone(), first, next] {
+        room.data(PRESENTER, command_packet(message, "scene")).await;
+    }
+    // Reaching this unauthorized stop proves both trailing commands were queued.
+    room.data(
+        "0xViewer",
+        command_packet(json!({"type":"presentation:stop"}), "ignored"),
+    )
+    .await;
+    settle_until(|| rooms.authority_calls.load(Ordering::SeqCst) == before + 2).await;
+    drop(slots);
+    let slides = || {
+        data_messages(&bot)
+            .into_iter()
+            .filter(|(message, _)| message["type"] == "presentation:state")
+            .map(|(message, _)| message["currentSlide"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    settle_until(|| slides().len() >= 4).await;
+    assert_eq!(slides(), [0, 1, 0, 1]);
+}
+
+#[tokio::test]
+async fn a_busy_extractor_reports_playback_failure_without_rejecting_the_clip_format() {
+    let (presenter, launcher, _, _) = presenting_pptx().await;
+    let (bot, room) = launcher.last();
+    let _slots = presenter.hold_render_slots().await;
+    tokio::time::pause();
+    room.data(
+        PRESENTER,
+        command_packet(
+            json!({"type":"presentation:video:play","videoIndex":0}),
+            "scene",
+        ),
+    )
+    .await;
+    tokio::time::sleep(super::session::RENDER_WAIT * 2).await;
+    let errors = || {
+        data_messages(&bot)
+            .into_iter()
+            .filter(|(message, _)| message["type"] == "presentation:error")
+            .collect::<Vec<_>>()
+    };
+    settle_until(|| !errors().is_empty()).await;
+    assert_eq!(errors()[0].0["code"], "video-playback-failed");
+    assert_eq!(presenter.active_sessions(), 1);
+}
+
+#[tokio::test]
+async fn an_early_renderer_exit_is_a_server_error_and_releases_the_seat() {
+    let launcher = FakeLauncher::new(json!({}));
+    let presenter = Presenter::new(launcher.clone(), target(), 1, None);
+    presenter.next_child(super::worker::TestChild::Exit);
+    let deck = super::render::pptx_tests::deck();
+    let (ct, mp) = multipart(Some(("slides.pptx", &deck)), &creds());
+    let (status, _) = post(super::router(Some(presenter.clone())), &ct, mp).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(launcher.last().0.sent.lock().last(), Some(&Sent::Shutdown));
+    assert_eq!(presenter.active_sessions(), 0);
+    presenter
+        .create(deck, &GOOD, "retry.pptx", None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn only_an_authorized_stop_interrupts_a_pending_pptx_slide() {
+    let (presenter, launcher, _, _) = presenting_pptx().await;
+    let (bot, room) = launcher.last();
+    let slots = presenter.hold_render_slots().await;
+    let stop = command_packet(json!({"type": "presentation:stop"}), "scene");
+    room.data(
+        PRESENTER,
+        command_packet(
+            json!({"type": "presentation:navigate", "action": "next"}),
+            "scene",
+        ),
+    )
+    .await;
+    room.data("0xViewer", stop.clone()).await;
+    settle().await;
+    assert_eq!(presenter.active_sessions(), 1);
+    room.data(PRESENTER, stop).await;
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        settle_until(|| bot.sent.lock().contains(&Sent::Shutdown)),
+    )
+    .await
+    .unwrap();
+    drop(slots);
+    assert_eq!(presenter.active_sessions(), 0);
+    assert_eq!(
+        data_messages(&bot)
+            .iter()
+            .filter(|(s, _)| s["type"] == "presentation:state")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn replacing_a_pptx_keeps_the_other_rooms_picture_and_session() {
+    let launcher = FakeLauncher::new(json!({}));
+    let presenter = Presenter::new(launcher.clone(), target(), 2, Some(SLIDES_AT.into()));
+    let rooms = TestRooms::offline();
+    rooms.revoke("scene:room", "access:old");
+    presenter.set_room_service(rooms);
+    let other_token = room_token("other", "access:1");
+    let deck = super::render::pptx_tests::deck();
+    let (first, other) = tokio::join!(
+        presenter.create(deck.clone(), &GOOD, "first.pptx", None),
+        presenter.create(deck.clone(), &other_token, "other.pptx", None)
+    );
+    let first = first.unwrap();
+    let other = other.unwrap();
+    assert_ne!(first.id, other.id);
+    assert_eq!(presenter.active_sessions(), 2);
+    // The same bytes and page in both rooms give the same PNG hash. Only
+    // the session ID distinguishes the two grants.
+    let (bot, _) = launcher.last();
+    let state = states(&bot);
+    let hash = state[0]["slide"]["url"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .strip_suffix(".png")
+        .unwrap();
+    let picture = presenter.slide_picture(&other.id, hash).await.unwrap();
+    // A revoked credential cannot evict the running deck for a new upload.
+    assert!(matches!(
+        presenter.reserve(&bot_token("access:old")).await,
+        Err(super::session::CreateError::MaxConcurrent(2))
+    ));
+    assert_eq!(
+        presenter.slide_picture(&first.id, hash).await.as_ref(),
+        Some(&picture)
+    );
+    let replacement = presenter
+        .create(
+            deck,
+            &bot_token("access:replacement"),
+            "replacement.pptx",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_ne!(first.id, replacement.id);
+    assert_eq!(presenter.active_sessions(), 2);
+    assert!(presenter.slide_picture(&first.id, hash).await.is_none());
+    presenter.stop(&replacement.id).await;
+    assert_eq!(presenter.active_sessions(), 1);
+    assert_eq!(
+        presenter.slide_picture(&other.id, hash).await,
+        Some(picture)
+    );
+    presenter.stop(&other.id).await;
+    assert_eq!(presenter.active_sessions(), 0);
+}
+
+#[tokio::test]
+async fn invalid_pptx_releases_the_bot_and_seat_for_a_retry() {
+    let launcher = FakeLauncher::new(json!({}));
+    let presenter = Presenter::new(launcher.clone(), target(), 1, None);
+    let bad = super::render::pptx_tests::oversized_xml();
+    assert!(matches!(
+        presenter.create(bad, &GOOD, "bad.pptx", None).await,
+        Err(super::session::CreateError::InvalidPptx)
+    ));
+    let (bot, _) = launcher.last();
+    assert_eq!(bot.sent.lock().last(), Some(&Sent::Shutdown));
+    assert_eq!(presenter.active_sessions(), 0);
+    presenter
+        .create(super::render::pptx_tests::deck(), &GOOD, "retry.pptx", None)
+        .await
+        .unwrap();
+    assert_eq!(presenter.active_sessions(), 1);
 }
 
 #[tokio::test]
@@ -2351,78 +2820,14 @@ async fn uploads_are_read_under_a_permit() {
     assert!(unlimited.upload_permit().unwrap().is_none());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn timed_out_renders_keep_their_thread_and_no_more_start() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    let pool = Arc::new(super::session::RenderPool::new(
-        2,
-        Duration::from_millis(100),
-        Duration::from_millis(100),
-    ));
-    let release = Arc::new(AtomicBool::new(false));
-    let (running, started, finished) = (
-        Arc::new(AtomicUsize::new(0)),
-        Arc::new(AtomicUsize::new(0)),
-        Arc::new(AtomicUsize::new(0)),
-    );
-    let stuck = || {
-        let (release, running, started, finished) = (
-            release.clone(),
-            running.clone(),
-            started.clone(),
-            finished.clone(),
-        );
-        move || {
-            started.fetch_add(1, Ordering::SeqCst);
-            running.fetch_add(1, Ordering::SeqCst);
-            while !release.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            running.fetch_sub(1, Ordering::SeqCst);
-            finished.fetch_add(1, Ordering::SeqCst);
-        }
-    };
-    // Six renders that never end on their own, three rounds of two: the
-    // first two time out and keep their threads, the rest find none free.
-    for round in 0..3 {
-        let runs: Vec<_> = (0..2)
-            .map(|_| {
-                let pool = pool.clone();
-                let work = stuck();
-                tokio::spawn(async move { pool.run(work).await })
-            })
-            .collect();
-        for run in runs {
-            let outcome = run.await.unwrap();
-            if round == 0 {
-                assert!(matches!(
-                    outcome,
-                    Err(super::session::RenderError::TimedOut)
-                ));
-            } else {
-                assert!(matches!(outcome, Err(super::session::RenderError::Busy)));
-            }
-        }
-    }
-    // Only the first two ever ran: the rest were busy waiting for a thread.
-    assert_eq!(started.load(Ordering::SeqCst), 2);
-    assert_eq!(running.load(Ordering::SeqCst), 2);
-    // Once they return, their threads serve again.
-    release.store(true, Ordering::SeqCst);
-    while finished.load(Ordering::SeqCst) < 2 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert!(matches!(pool.run(|| 7).await, Ok(7)));
-}
-
 #[tokio::test]
 async fn a_full_render_pool_drops_slide_changes_and_creations_but_stops_nothing() {
     let (presenter, launcher, _) = presenting(3).await;
     let (bot, events) = launcher.last();
     let next = json!({"type": "presentation:navigate", "action": "next"});
-    // Stuck renders elsewhere hold every thread; the waits below run on
+    // Stuck renders elsewhere hold every slot; the waits below run on
     // paused time.
-    let threads = presenter.hold_render_threads().await;
+    let threads = presenter.hold_render_slots().await;
     tokio::time::pause();
     let frames = |bot: &FakeBot| {
         bot.sent
@@ -2455,7 +2860,7 @@ async fn a_full_render_pool_drops_slide_changes_and_creations_but_stops_nothing(
     assert_eq!(presenter.active_sessions(), 1);
     let (other, _) = launcher.last();
     assert_eq!(other.sent.lock().last(), Some(&Sent::Shutdown));
-    // With threads free again, the next slide change renders.
+    // With slots free again, the next slide change renders.
     drop(threads);
     tokio::time::resume();
     events
@@ -2663,7 +3068,12 @@ async fn a_presentation_goes_live_on_a_real_livekit() {
     let replaced = signed_token(key, secret, replaced_bot, "room");
     let last = signed_token(key, secret, last_bot, "room");
     presenter
-        .create(test_pdf(1), &replaced, "Replaced.pdf", None)
+        .create(
+            super::render::pptx_tests::deck(),
+            &replaced,
+            "Replaced.pptx",
+            None,
+        )
         .await
         .unwrap();
     let service = || super::bot::Rooms::room_service(&*rooms);

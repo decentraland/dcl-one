@@ -317,39 +317,42 @@ pub async fn process_batch(state: &SharedState, limit: i64) -> Result<u64, ApiEr
     let mut after = state.goal_scan_after.load(Ordering::Relaxed);
     let mut horizon = state.goal_scan_horizon.load(Ordering::Relaxed);
     const RECONCILE_INTERVAL_MS: i64 = 5 * 60 * 1000;
-    let current_horizon =
-        sqlx::query_scalar::<_, i64>("SELECT COALESCE(max(id),0) FROM camera_reel.photo_events")
-            .fetch_one(&state.credits.pool)
-            .await?;
     let select = |after, horizon| {
         sqlx::query_scalar::<_,i64>("SELECT e.id FROM camera_reel.photo_events e WHERE e.id>$2 AND e.id<=$3 AND e.kind='photo-taken' AND NOT EXISTS(SELECT 1 FROM credits.photo_goal_receipts r WHERE r.photo_id=e.photo_id) ORDER BY e.id LIMIT $1").bind(limit).bind(after).bind(horizon).fetch_all(&state.credits.pool)
     };
-    if horizon == 0 && state.goal_scan_retry.swap(false, Ordering::Relaxed) {
-        // Retry the events a previous round failed, even while new photos
-        // keep arriving above the cursor.
-        after = 0;
-        horizon = current_horizon;
-    } else if horizon == 0 && current_horizon > after {
-        horizon = current_horizon;
-    } else if horizon == 0 {
+    let mut reconciliation = None;
+    if horizon == 0 {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let reconciled_at = state.goal_scan_reconcile_at_ms.load(Ordering::Relaxed);
-        if now_ms.saturating_sub(reconciled_at) < RECONCILE_INTERVAL_MS {
-            return Ok(0);
+        if state.goal_scan_retry.load(Ordering::Relaxed)
+            || now_ms.saturating_sub(reconciled_at) >= RECONCILE_INTERVAL_MS
+        {
+            // Retry failed events and reconcile older gaps even under steady uploads.
+            after = 0;
+            reconciliation = Some(now_ms);
+        } else {
+            // Sequence values can commit out of order. Revisit a bounded tail
+            // once per new round without rewinding a partially consumed page.
+            after = after.saturating_sub(100).max(0);
         }
-        // Sequence values may commit out of order. Revisit old unreceipted
-        // events periodically, without rescanning the full retention window
-        // on every five-second worker tick.
-        after = 0;
-        horizon = current_horizon;
-        state
-            .goal_scan_reconcile_at_ms
-            .store(now_ms, Ordering::Relaxed);
+        horizon = sqlx::query_scalar::<_, i64>(
+            "SELECT COALESCE(max(id),0) FROM camera_reel.photo_events",
+        )
+        .fetch_one(&state.credits.pool)
+        .await?;
     }
     if horizon == 0 {
         return Ok(0);
     }
     let ids = select(after, horizon).await?;
+    // Start the clock only after a successful full scan query. A tail pass
+    // must never postpone reconciliation of older, late-committing events.
+    if let Some(started) = reconciliation {
+        state.goal_scan_retry.store(false, Ordering::Relaxed);
+        state
+            .goal_scan_reconcile_at_ms
+            .store(started, Ordering::Relaxed);
+    }
     state.goal_scan_after.store(after, Ordering::Relaxed);
     state.goal_scan_horizon.store(horizon, Ordering::Relaxed);
     let round_complete = ids.len() < usize::try_from(limit).unwrap_or(usize::MAX)
@@ -373,9 +376,6 @@ pub async fn process_batch(state: &SharedState, limit: i64) -> Result<u64, ApiEr
     if round_complete {
         state.goal_scan_after.store(horizon, Ordering::Relaxed);
         state.goal_scan_horizon.store(0, Ordering::Relaxed);
-        state
-            .goal_scan_reconcile_at_ms
-            .store(chrono::Utc::now().timestamp_millis(), Ordering::Relaxed);
     }
     if let Some(error) = error {
         return Err(error);
@@ -668,6 +668,14 @@ async fn process_pass(
     last_sample: &parking_lot::Mutex<Option<std::time::Instant>>,
 ) -> Result<(u64, Option<String>), ApiError> {
     let result = process_batch(state, 100).await;
+    let sample = sample_if_due(&state.credits.pool, last_sample).await;
+    result.map(|processed| (processed, sample))
+}
+
+async fn sample_if_due(
+    pool: &sqlx::PgPool,
+    last_sample: &parking_lot::Mutex<Option<std::time::Instant>>,
+) -> Option<String> {
     let should_sample = {
         let mut last = last_sample.lock();
         let now = std::time::Instant::now();
@@ -679,12 +687,11 @@ async fn process_pass(
             false
         }
     };
-    let sample = if should_sample {
-        sample_oldest(&state.credits.pool).await
+    if should_sample {
+        sample_oldest(pool).await
     } else {
         None
-    };
-    result.map(|processed| (processed, sample))
+    }
 }
 
 pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
@@ -698,9 +705,11 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     }
     let state = Arc::clone(state);
     let last_sample = Arc::new(parking_lot::Mutex::new(None));
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "credits-photo-goals",
-        PeriodicCfg::every(Duration::from_secs(5)),
+        PeriodicCfg::every(Duration::from_secs(5))
+            .with_wake(crate::shared::notifications::wake::PHOTO_GOALS)
+            .with_batched_wakes(),
         move |ctx| {
             let state = state.clone();
             let last_sample = last_sample.clone();

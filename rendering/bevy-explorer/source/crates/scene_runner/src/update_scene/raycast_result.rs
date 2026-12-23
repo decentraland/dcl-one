@@ -26,7 +26,9 @@ use crate::{
     },
     update_world::{
         gltf_container::GLTF_LOADING,
-        mesh_collider::{GlobalGroundCollider, RaycastResult, SceneColliderData},
+        mesh_collider::{
+            GlobalGroundCollider, RaycastResult, SceneColliderData, LANDSCAPE_CAMERA_MASK,
+        },
         raycast::Raycast,
     },
     ContainingScene, RendererSceneContext, SceneEntity, SceneSets, SceneUpdates,
@@ -36,7 +38,7 @@ use dcl_component::{
     proto_components::{
         common::Vector3,
         sdk::components::{
-            common::RaycastHit, pb_raycast::Direction, ColliderLayer, PbRaycastResult,
+            common::RaycastHit, pb_raycast::Direction, ColliderLayer, PbRaycast, PbRaycastResult,
             RaycastQueryType, RaycastShape,
         },
         RoughRoundExt,
@@ -472,9 +474,7 @@ fn prepare(
     }
     .normalize();
 
-    let mask = raycast
-        .collision_mask
-        .unwrap_or(ColliderLayer::ClPointer as u32 | ColliderLayer::ClPhysics as u32);
+    let mask = raycast_layers(raycast);
 
     // Everything else (normal scenes, and super-user scenes with no pinned target) is own
     // scene, or the world via `include_world`.
@@ -530,6 +530,15 @@ fn prepare(
         targets,
         results: Vec::new(),
     })
+}
+
+/// The layers a raycast asks for, short of the bit that only the camera asks for: a scene that
+/// asks for every layer doesn't hit the landscape's leaves, which nothing else meets.
+fn raycast_layers(raycast: &PbRaycast) -> u32 {
+    raycast
+        .collision_mask
+        .unwrap_or(ColliderLayer::ClPointer as u32 | ColliderLayer::ClPhysics as u32)
+        & !LANDSCAPE_CAMERA_MASK
 }
 
 /// Casts prepared jobs, on the compute pool once there are enough of them. Reads colliders only;
@@ -790,7 +799,9 @@ mod world_target_tests {
         update_world::mesh_collider::{regions_of_parcels, ColliderId},
     };
     use bevy::ecs::system::RunSystemOnce;
-    use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
+    use rapier3d_f64::prelude::{
+        ColliderBuilder, Group, InteractionGroups, InteractionTestMode, SharedShape,
+    };
 
     const MASK: u32 = ColliderLayer::ClPointer as u32 | ColliderLayer::ClPhysics as u32;
 
@@ -905,6 +916,34 @@ mod world_target_tests {
 
     fn world() -> RaycastTargets {
         RaycastTargets::World(vec![(scene(), 0.0)])
+    }
+
+    #[test]
+    fn a_raycast_for_every_layer_hits_a_landscape_trunk_through_the_leaves() {
+        let landscape = |index| ColliderId::new(SceneEntityId::ROOT, Some("tree".into()), index);
+        let mut ground = SceneColliderData::default();
+        ground.set_camera_shape(
+            &landscape(0),
+            SharedShape::ball(1.0),
+            Vec3::new(5.0, 0.0, 0.0),
+            Quat::IDENTITY,
+        );
+        let trunk = landscape(1);
+        ground.set_physics_capsule(
+            &trunk,
+            Vec3::new(7.0, -1.0, 0.0),
+            Vec3::new(7.0, 1.0, 0.0),
+            0.5,
+            true,
+        );
+        for collision_mask in [None, Some(u32::MAX)] {
+            let layers = raycast_layers(&PbRaycast {
+                collision_mask,
+                ..Default::default()
+            });
+            let hit = ground.cast_ray_nearest(Vec3::ZERO, Vec3::X, 10.0, layers, true, false, None);
+            assert_eq!(hit.map(|hit| hit.id), Some(trunk.clone()), "{layers:#x}");
+        }
     }
 
     #[test]

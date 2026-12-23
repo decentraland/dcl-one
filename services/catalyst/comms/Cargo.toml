@@ -69,6 +69,12 @@ urlencoding.workspace = true
 multer.workspace = true
 ts-rs = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [build-dependencies]
 prost-build.workspace = true
 prost-types.workspace = true
@@ -79,6 +85,7 @@ ts = ["dep:ts-rs", "catalyst-shared/ts", "catalyst-config/ts", "catalyst-chain-i
 test-support = ["dep:rustls-native-certs", "catalyst-shared/test-support", "catalyst-config/test-support", "catalyst-chain-index/test-support", "catalyst-content/test-support"]
 
 [dev-dependencies]
+catalyst-jobs = { path = "../jobs", features = ["test-support"] }
 catalyst-shared = { path = "../shared", features = ["test-support"] }
 catalyst-config = { path = "../config", features = ["test-support"] }
 catalyst-chain-index = { path = "../chain-index", features = ["test-support"] }

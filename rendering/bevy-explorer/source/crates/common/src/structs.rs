@@ -26,8 +26,8 @@ pub use platform::{
     GRADING_MIDTONES_RANGE, GRADING_SHADOWS_WEIGHT,
 };
 use serde::{Deserialize, Serialize};
-use system_api_types::SatelliteView;
 pub use system_api_types::{PermissionLevel, PermissionType, PermissionValue, PointerTargetType};
+use system_api_types::{RealmKind, SatelliteView};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::inputs::{Action, InputIdentifier, InputMapSerialized, SystemAction};
@@ -951,6 +951,7 @@ pub struct AppConfig {
 #[serde(untagged)]
 pub enum ConfigValue {
     FpsTarget(usize),
+    RunInBackground(bool),
     /// From a host, down to [`MIN_HOST_RENDER_SCALE`].
     RenderScale(f32),
     ParcelGrass(ParcelGrassSetting),
@@ -983,6 +984,7 @@ impl ConfigValue {
     fn write(&self, config: &mut AppConfig) {
         match self {
             Self::FpsTarget(fps) => config.graphics.fps_target = *fps,
+            Self::RunInBackground(on) => config.graphics.run_in_background = *on,
             Self::RenderScale(scale) => config.graphics.render_scale = *scale,
             Self::ParcelGrass(grass) => config.parcel_grass_setting = *grass,
             Self::MaxAvatars { count, unlimited } => {
@@ -1012,6 +1014,7 @@ impl ConfigValue {
     fn read(&self, config: &AppConfig) -> Self {
         match self {
             Self::FpsTarget(_) => Self::FpsTarget(config.graphics.fps_target),
+            Self::RunInBackground(_) => Self::RunInBackground(config.graphics.run_in_background),
             Self::RenderScale(_) => Self::RenderScale(config.graphics.render_scale),
             Self::ParcelGrass(_) => Self::ParcelGrass(config.parcel_grass_setting),
             Self::MaxAvatars { .. } => Self::MaxAvatars {
@@ -1041,6 +1044,7 @@ impl ConfigValue {
     pub fn field(&self) -> ConfigField {
         match self {
             Self::FpsTarget(_) => ConfigField::Fps,
+            Self::RunInBackground(_) => ConfigField::RunInBackground,
             Self::RenderScale(_) => ConfigField::RenderScale,
             Self::ParcelGrass(_) => ConfigField::Grass,
             Self::MaxAvatars { .. } => ConfigField::MaxAvatars,
@@ -1066,6 +1070,7 @@ impl ConfigValue {
 #[strum(serialize_all = "snake_case")]
 pub enum ConfigField {
     Fps,
+    RunInBackground,
     RenderScale,
     Grass,
     MaxAvatars,
@@ -1900,6 +1905,8 @@ pub struct GraphicsSettings {
     pub log_fps: bool,
     pub msaa: AaSetting,
     pub fps_target: usize,
+    #[cfg_attr(not(target_arch = "wasm32"), serde(skip))]
+    pub run_in_background: bool,
     pub shadow_distance: f32,
     pub shadow_settings: ShadowSetting,
     pub light_count: usize,
@@ -1968,6 +1975,7 @@ impl Default for GraphicsSettings {
             // FXAA, not MSAA, so depth of field stays on (see `DofSetting::apply_to_camera`)
             msaa: AaSetting::FxaaHigh,
             fps_target: 60,
+            run_in_background: false,
             // one cascade on the 2048 map (`visuals`), so a short distance keeps its texels small
             shadow_distance: 20.0,
             // one cascade
@@ -2846,6 +2854,12 @@ pub struct EngineMovementControl {
     /// an imposed orientation survives until the scene reads the new transform and
     /// echoes it back.
     pub accept_movement_after: f64,
+    /// A console walk that ignores input modifiers is running (`/walk_player_to
+    /// --ignore-input-modifiers`): the next `AvatarMovementInfo` broadcast sends the scenes no
+    /// `active_input_modifier`, so the movement scene walks as it would with none set. The walk sets
+    /// it each frame it runs and the broadcast clears it, as it does `walk_target`. Only an
+    /// engine-origin walk sets it: a scene's never does.
+    pub ignore_input_modifier: bool,
 }
 
 impl EngineMovementControl {
@@ -3269,7 +3283,8 @@ pub struct AudioEmitter {
     pub volume: f32,
     pub global: bool,
     pub seek_time: Option<f32>,
-    /// This write asks a clip that is playing to jump to `seek_time`.
+    /// This write asks for the clip to play again from `seek_time`, replacing a play that has
+    /// started.
     pub seek: bool,
     pub ty: AudioType,
     /// How the sound fades with its distance to the listener, unless `global`.
@@ -3830,6 +3845,29 @@ impl CurrentRealm {
             .local_scene_parcels
             .as_ref()
             .is_some_and(|parcels| !parcels.is_empty())
+    }
+
+    /// The kind this realm's `about` makes it: a project being developed is local, a realm that
+    /// lists no scenes is a city, any other is a world. The one place the rule is written. It
+    /// looks at the configuration only, so it answers before a realm has been set; see `kind`.
+    pub fn classify(&self) -> RealmKind {
+        if self.is_local() {
+            RealmKind::Local
+        } else if self.config.lists_scenes() {
+            RealmKind::World
+        } else {
+            RealmKind::GenesisCity
+        }
+    }
+
+    /// Whether this is a city: it lists no scenes, so they are resolved around the player.
+    pub fn is_city(&self) -> bool {
+        self.classify() == RealmKind::GenesisCity
+    }
+
+    /// [`classify`](Self::classify), or `None` until a realm has been set.
+    pub fn kind(&self) -> Option<RealmKind> {
+        (!self.address.is_empty()).then(|| self.classify())
     }
 }
 
@@ -5504,6 +5542,45 @@ mod tests {
         assert!(config(r#"{"scenesUrn":["urn:decentraland:entity:a"]}"#).lists_scenes());
         assert!(!config(r#"{"scenesUrn":[]}"#).lists_scenes());
         assert!(!config(r#"{"realmName":"main"}"#).lists_scenes());
+    }
+
+    #[test]
+    fn a_realm_is_a_city_a_world_or_local_as_its_about_says() {
+        let realm = |address: &str, config: &str| CurrentRealm {
+            address: address.to_owned(),
+            config: serde_json::from_str(config).unwrap(),
+            ..Default::default()
+        };
+        // no scenes listed: a city, whether or not it advertises a satellite map
+        let city = r#"{"realmName":"dcl-one-poc","scenesUrn":[],"map":{"sizes":[]}}"#;
+        assert_eq!(
+            realm("https://dcl.dev", city).kind(),
+            Some(RealmKind::GenesisCity)
+        );
+        assert_eq!(
+            realm("https://realm.example", r#"{"realmName":"main"}"#).kind(),
+            Some(RealmKind::GenesisCity)
+        );
+        // scenes listed up front: a world
+        let world = r#"{"realmName":"boedo.dcl.eth","scenesUrn":["urn:decentraland:entity:a"]}"#;
+        assert_eq!(
+            realm("https://worlds.example/world/boedo.dcl.eth", world).kind(),
+            Some(RealmKind::World)
+        );
+        // a project being developed lists its parcels, and its scenes too: local first
+        let project = r#"{"scenesUrn":["urn:decentraland:entity:a"],"localSceneParcels":["0,0"]}"#;
+        assert_eq!(
+            realm("http://localhost:8000", project).kind(),
+            Some(RealmKind::Local)
+        );
+        // before any realm is set nothing is known, not a city
+        assert_eq!(realm("", "{}").kind(), None);
+        // the rule itself looks at the configuration alone, which scene bounds rely on
+        assert_eq!(realm("", "{}").classify(), RealmKind::GenesisCity);
+        assert!(realm("", "{}").is_city());
+        assert!(realm("https://dcl.dev", city).is_city());
+        assert!(!realm("https://worlds.example/world/boedo.dcl.eth", world).is_city());
+        assert!(!realm("http://localhost:8000", project).is_city());
     }
 
     #[test]

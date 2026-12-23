@@ -21,7 +21,7 @@ use crate::http::Outbound;
 use crate::shared::notifications::SendFailure;
 
 /// A recorder with the credits families declared, and its exposition.
-fn recorder() -> (
+pub(super) fn recorder() -> (
     dcl_metrics::PrometheusRecorder,
     dcl_metrics::PrometheusHandle,
 ) {
@@ -35,7 +35,7 @@ fn recorder() -> (
 }
 
 /// The value of one rendered series (`name{labels}`), 0 when absent.
-fn value(handle: &dcl_metrics::PrometheusHandle, series: &str) -> f64 {
+pub(super) fn value(handle: &dcl_metrics::PrometheusHandle, series: &str) -> f64 {
     handle
         .render()
         .lines()
@@ -47,11 +47,12 @@ fn value(handle: &dcl_metrics::PrometheusHandle, series: &str) -> f64 {
 }
 
 #[test]
-fn wallet_flags_count_every_ignored_message() {
+fn wallet_flags_distinguish_legacy_ingress_from_ignored_messages() {
     let (recorder, handle) = recorder();
     let _local = dcl_metrics::set_default_local_recorder(&recorder);
     super::wallet_flags::observe_stray();
     super::wallet_flags::observe_stray();
+    assert_eq!(value(&handle, "credits_wallet_flags_received_total"), 0.0);
     assert_eq!(value(&handle, "credits_wallet_flags_ignored_total"), 2.0);
 }
 
@@ -594,7 +595,7 @@ fn the_families_register_and_render() {
         metrics::SNAPSHOT_SQL
             .matches(&format!("status IN {LIVE_STATUSES}"))
             .count(),
-        2
+        1
     );
 }
 
@@ -607,6 +608,79 @@ async fn wait_for(handle: &dcl_metrics::PrometheusHandle, series: &str, want: f6
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     panic!("{series} never read {want}:\n{}", handle.render());
+}
+
+/// A completed pass cancels its own token, but the snapshot must survive until
+/// the report loses its lease. Reacquiring the lease must arm a fresh clear.
+#[tokio::test]
+async fn settlement_gauges_follow_the_report_lease_through_loss_and_shutdown() {
+    use crate::jobs::{Jobs, LeaseSettings, Leases};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let Some(db) = OwnDatabase::create("settlement_lease").await else {
+        return;
+    };
+    let (recorder, handle) = recorder();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    authorization(
+        &db.pool,
+        &salt(),
+        &scratch_wallet().address,
+        100,
+        "authorized",
+        super::store::now() + chrono::Duration::minutes(10),
+    )
+    .await;
+    let settings = LeaseSettings {
+        // Drive the first keepalive only after the peer takes the lease.
+        keepalive: Duration::from_secs(60),
+        poll: Duration::from_millis(100),
+        ..Default::default()
+    };
+    let jobs = Jobs::with_leases(db.pool.clone(), settings.clone()).with_first_pass_now(true);
+    super::settlement::register_report(
+        &jobs,
+        state_credits(&db.pool),
+        true,
+        Duration::from_secs(3600),
+    );
+    jobs.start_expiry_dispatcher();
+    let leases = jobs.leases().unwrap();
+    wait_for(&handle, "credits_pledges_live", 1.0).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while jobs.expiry_reports()[0].passes == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(leases.held(), ["credits-settlement-report"]);
+    assert_eq!(value(&handle, "credits_pledged_usd_cents"), 100.0);
+
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+        .bind(leases.backend_pid().await.unwrap())
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(terminated);
+    let peer = Arc::new(Leases::new(db.pool.clone(), settings));
+    let held = peer
+        .try_acquire("credits-settlement-report")
+        .await
+        .unwrap()
+        .unwrap();
+    leases.keepalive_once().await;
+    wait_for(&handle, "credits_pledges_live", 0.0).await;
+    assert_eq!(value(&handle, "credits_pledged_usd_cents"), 0.0);
+
+    held.release().await;
+    wait_for(&handle, "credits_pledges_live", 1.0).await;
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    wait_for(&handle, "credits_pledges_live", 0.0).await;
+    assert!(leases.held().is_empty());
+    drop(peer);
+    db.drop().await;
 }
 
 /// A job's gauges read 0 once the lease they were set under ends (here the
@@ -632,14 +706,17 @@ async fn a_job_clears_its_gauges_when_its_lease_ends() {
     )
     .await;
     let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
-    super::settlement::spawn_settlement_job(
+    super::settlement::register_report(
         &jobs,
         state_credits(&pool),
-        None,
         true,
         std::time::Duration::from_secs(3600),
     );
+    assert_eq!(jobs.expiry_names(), ["credits-settlement-report"]);
+    jobs.start_expiry_dispatcher();
     wait_for(&handle, "credits_pledges_live", 1.0).await;
+    tokio::task::yield_now().await;
+    assert_eq!(value(&handle, "credits_pledges_live"), 1.0);
     jobs.shutdown(std::time::Duration::from_secs(5)).await;
     wait_for(&handle, "credits_pledges_live", 0.0).await;
 
@@ -659,7 +736,6 @@ async fn a_job_clears_its_gauges_when_its_lease_ends() {
         Outbound::for_tests(),
         settings,
         std::sync::Arc::new(super::tests::FakeMarket::default()),
-        std::sync::Arc::new(super::tests::MockPayments::default()),
         None,
     ));
     let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);

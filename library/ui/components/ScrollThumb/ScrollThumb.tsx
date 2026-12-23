@@ -1,6 +1,8 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import styles from './ScrollThumb.module.css'
 
+export const webScrollbarClassName = styles.nativeWeb
+
 const MIN_THUMB = 40
 
 export type ScrollThumbProps = {

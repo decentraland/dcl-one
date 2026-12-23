@@ -356,6 +356,7 @@ describe('the shell purchase', () => {
     expect(t.run).toHaveBeenCalledTimes(1)
     const [deps] = t.run.mock.calls[0]
     expect(deps.creditSurface).toBe('in_world')
+    expect(deps.shopCheckout).toBe('buy_now')
     expect(deps.ctx).toMatchObject({ buyer: BUYER, walletKind: 'managed' })
     const [provider, intent] = t.guard.mock.calls[0]
     // The login's wallet, bound to the purchase confirmed (innermost: the guard asks about what it will sign).
@@ -1534,6 +1535,7 @@ describe('a purchase of several items (the cart)', () => {
     handlers.onConfirm?.()
     const done = await t.until('success')
     expect(done.view.step === 'success' && done.view.items).toHaveLength(3)
+    expect(t.run.mock.calls[0][0].shopCheckout).toBe('cart')
     // One group, one transaction: the guard bound to every unit of it.
     expect(t.run).toHaveBeenCalledTimes(1)
     const units = t.guard.mock.calls[0][1].units

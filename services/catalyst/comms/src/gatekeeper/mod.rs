@@ -159,6 +159,8 @@ pub struct RawSettings {
     /// `CAST2_URL`: the Cast 2.0 web app the stream and watcher links name;
     /// empty uses upstream's default.
     pub cast2_url: String,
+    pub cast_relay_bin: Option<String>,
+    pub cast_max_relays: usize,
     /// `COMMIT_HASH` for `/status`.
     pub commit_hash: Option<String>,
     /// `ALLOW_LOCAL_PREVIEW`: a local preview scene (a `b64-` id or a
@@ -167,6 +169,12 @@ pub struct RawSettings {
     pub allow_local_preview: bool,
     /// `REALM_NAME`: this node's Genesis City realm name (default `main`).
     pub realm_name: Option<String>,
+    /// `PUBLIC_URL`: the base URL clients reach this node at.
+    pub public_url: Option<String>,
+    /// `GATEWAY_DOMAIN`: the gateway's base domain, when this node knows it.
+    pub gateway_domain: Option<String>,
+    /// `GATEWAY_HOST_ALIASES`: the gateway's extra apex hosts.
+    pub gateway_host_aliases: Option<String>,
 }
 
 const BAN_REMOVAL_JOB: &str = "comms-livekit-ban-removal";
@@ -174,10 +182,12 @@ const STREAMING_CLEANUP_JOB: &str = "comms-streaming-cleanup";
 const PLACE_REMOVAL_JOB: &str = "comms-place-removal";
 const VOICE_EXPIRATION_JOB: &str = "comms-voice-expiration";
 
+pub const CONNECTOR_ROLE_JOB: &str = "comms-connector-primary";
+
 const WEBHOOK_COMPACTION_JOB: &str = "comms-webhook-compaction";
 
-/// Every serve can compact shared webhook receipts. The other cleanup leases
-/// also need a replica configured to perform their media operations.
+/// Every serve can compact shared webhook receipts. The other cleanup
+/// leases also need a replica configured to perform their media operations.
 pub fn standby_cleanup_jobs(media_cleanup: bool) -> &'static [&'static str] {
     if media_cleanup {
         &[
@@ -203,6 +213,7 @@ impl RawSettings {
             community_voice_no_moderator_ttl_ms: 300_000,
             voice_expired_batch_size: 50,
             report_evidence_daily_mib: 2048,
+            cast_max_relays: 8,
             ..Default::default()
         }
     }
@@ -235,11 +246,16 @@ pub struct Settings {
     pub report_evidence_daily_bytes: i64,
     /// The Cast 2.0 web app base of the stream links, no trailing slash.
     pub cast2_url: String,
+    pub cast_relay_bin: Option<String>,
+    pub cast_max_relays: usize,
     pub commit_hash: Option<String>,
     /// Local preview scenes skip the Genesis deployment check (`ALLOW_LOCAL_PREVIEW`).
     pub allow_local_preview: bool,
     /// This node's Genesis City realm name: never read as a world's label.
     pub realm_name: String,
+    /// The hosts a scene's signed realm must stand on, unless `PUBLIC_URL` is
+    /// unset or loopback (`moderation::context::realm_hosts`).
+    pub realm_hosts: Option<moderation::context::RealmHosts>,
 }
 
 /// Masks the moderator and gatekeeper tokens (the LiveKit secret is masked
@@ -437,6 +453,8 @@ impl Settings {
                 expired_batch_size: raw.voice_expired_batch_size,
             },
             report_evidence_daily_bytes: i64::from(raw.report_evidence_daily_mib) * 1024 * 1024,
+            cast_relay_bin: raw.cast_relay_bin.filter(|path| !path.trim().is_empty()),
+            cast_max_relays: raw.cast_max_relays,
             cast2_url: match raw.cast2_url.trim().trim_end_matches('/') {
                 "" => streaming::cast::DEFAULT_CAST2_URL.to_string(),
                 url => url.to_string(),
@@ -444,6 +462,11 @@ impl Settings {
             commit_hash: raw.commit_hash,
             allow_local_preview: raw.allow_local_preview,
             realm_name,
+            realm_hosts: moderation::context::realm_hosts(
+                raw.public_url.as_deref(),
+                raw.gateway_domain.as_deref(),
+                raw.gateway_host_aliases.as_deref(),
+            )?,
         })
     }
 
@@ -472,13 +495,21 @@ impl Settings {
                 RawSettings::defaults().report_evidence_daily_mib,
             ) * 1024
                 * 1024,
+            cast_relay_bin: None,
+            cast_max_relays: 8,
             cast2_url: streaming::cast::DEFAULT_CAST2_URL.to_string(),
             commit_hash: None,
             allow_local_preview: false,
             realm_name: crate::world_identity::GENESIS_CITY_REALM.to_string(),
+            realm_hosts: None,
         }
     }
 }
+
+const ROOM_PASS_CONCURRENCY: usize = 4;
+const INVENTORY_CONCURRENCY: usize = 2;
+const BACKGROUND_ROOM_SLOTS: usize = 6;
+const _: () = assert!(INVENTORY_CONCURRENCY + ROOM_PASS_CONCURRENCY <= BACKGROUND_ROOM_SLOTS);
 
 /// The dapps flag whose variant payload lists the moderator wallets.
 pub const PLATFORM_USER_MODERATORS_FLAG: &str = "platform_user_moderators";
@@ -487,14 +518,20 @@ crate::shared::send_sync_once! {
     pub struct CommsState {
         pub deny_list: Arc<crate::deny_list::DenyList>,
         pub pool: PgPool,
+        /// Set once before starting the leased subscriber. Empty between terms.
+        pub(crate) connector_term: std::sync::OnceLock<parking_lot::Mutex<Option<crate::jobs::Fence>>>,
         /// The guarded client: the LAND operators and the lease authorizations
         /// (user-influenced URLs).
         pub http: Outbound,
+        island_removal_http: livekit::RemovalHttp,
         pub settings: Settings,
         pub livekit: LiveKit,
         pub moderation: Moderation,
         pub bans: Arc<dyn moderation::BanStatus>,
         pub social: Arc<dyn crate::interfaces::SocialDirectory>,
+        // Only metadata inventory (listing or projections) and due repairs.
+        // Voice teardown has its own budget and cannot delay repair permits.
+        background_rooms: tokio::sync::Semaphore,
         metadata_cursor: Mutex<Option<String>>,
         authority_hints: streaming::AuthorityHints,
         pub voice_db: VoiceDb,
@@ -556,6 +593,13 @@ crate::shared::send_sync_once! {
 pub type SharedState = Arc<CommsState>;
 
 impl CommsState {
+    async fn background_room(&self) -> tokio::sync::SemaphorePermit<'_> {
+        self.background_rooms
+            .acquire()
+            .await
+            .expect("the room budget is never closed")
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "the state takes each shared service it wires"
@@ -576,6 +620,7 @@ impl CommsState {
             moderation: Moderation::with_social(pool.clone(), social.clone()),
             bans: Arc::new(Moderation::new(pool.clone())),
             social,
+            background_rooms: tokio::sync::Semaphore::new(BACKGROUND_ROOM_SLOTS),
             metadata_cursor: Mutex::new(None),
             authority_hints: streaming::AuthorityHints::default(),
             voice_db: VoiceDb::new(pool.clone(), settings.voice),
@@ -586,6 +631,8 @@ impl CommsState {
             island_safety: admission::cluster::safety::SafetyStore::new(pool.clone()),
             pool,
             http,
+            island_removal_http: livekit::RemovalHttp::new()
+                .expect("the removal client is built from fixed settings"),
             settings,
             marketplace,
             name_owners: None,
@@ -602,6 +649,7 @@ impl CommsState {
             world_access_cursor: parking_lot::Mutex::new(None),
             cluster: admission::cluster::ClusterConfig::default(),
             bus: Arc::new(bus::DisabledBus),
+            connector_term: Default::default(),
             assignments: None,
             island_feed: Mutex::new(Weak::new()),
             platform_moderator_flags: std::sync::OnceLock::new(),
@@ -901,8 +949,10 @@ impl CommsState {
         self.eip1654.as_deref()
     }
 
-    /// Every serving replica recovers presence, webhook work and room metadata
-    /// independently of fleet leases. World room events feed each replica's online view.
+    /// Every serving replica recovers presence and replays webhooks. Replicas
+    /// with LiveKit also repair room metadata. With job leases enabled, only
+    /// the lease holder compacts webhook receipts. Otherwise each replica does.
+    /// Room events invalidate cached LiveKit occupancy on each replica.
     pub fn spawn_presence_recovery(self: &Arc<Self>, jobs: &Jobs) {
         use crate::protocol::bus::room_events::{RoomEvent, SUBJECT};
         let presence = self.presence.clone();
@@ -916,7 +966,7 @@ impl CommsState {
             }),
         );
         self.presence.spawn_recovery(self.clone(), events, jobs);
-        webhook::spawn_recovery(self, jobs);
+        webhook::register_compaction(self.pool.clone(), jobs);
         room_metadata::spawn_recovery(self, jobs);
     }
 
@@ -1016,6 +1066,16 @@ impl CommsState {
         )
     }
 
+    /// RoomService for island removals, whose outcome decides admission.
+    pub(crate) fn island_removals(&self) -> livekit::RoomServiceClient<'_> {
+        livekit::RoomServiceClient::for_removals(
+            &self.island_removal_http,
+            &self.livekit.api_url,
+            &self.livekit.api_key,
+            &self.livekit.api_secret,
+        )
+    }
+
     pub fn ingress(&self) -> livekit::IngressClient<'_> {
         livekit::IngressClient::new(
             self.http.raw(),
@@ -1033,9 +1093,10 @@ impl CommsState {
         // Connector ownership is assigned separately from cleanup leases.
         self.bus.connect();
         streaming::spawn_jobs(self, jobs);
+        streaming::cast::run_cast_relay(self, jobs);
         removal::spawn_jobs(self, jobs);
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_media(
             PLACE_REMOVAL_JOB,
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
@@ -1045,17 +1106,12 @@ impl CommsState {
             },
         );
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_media(
             "comms-room-maintenance",
             PeriodicCfg::every(Duration::from_secs(60)),
             move |ctx| {
                 let state = state.clone();
-                async move {
-                    if ctx.cancel.is_cancelled() {
-                        return Ok(());
-                    }
-                    revocation::sweep(&state).await
-                }
+                async move { ctx.interruptible(revocation::sweep(&state)).await? }
             },
         );
         let pool = self.pool.clone();
@@ -1075,7 +1131,7 @@ impl CommsState {
             },
         );
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_media(
             VOICE_EXPIRATION_JOB,
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
@@ -1084,13 +1140,13 @@ impl CommsState {
                 async move { voice::expire_voice_chats(&state).await }
             },
         );
+        jobs.start_media_dispatcher();
     }
 
     /// Starts the island subscriber (`comms-cluster-subscriber`) with `sockets`, the `/ws`
     /// connector's, attached: what it mints from Pulse's cluster feed reaches them by call, and
-    /// [`Self::announce_session`] reaches it. `serve` calls this once the connector is built, in
-    /// the primary only: the one process that holds the sockets. Without `NATS_URL` the
-    /// subscriber stays idle and no island is minted.
+    /// [`Self::announce_session`] reaches it. Test harnesses run the subscriber directly.
+    /// Production candidates always use [`Self::start_island_feed_leased`].
     pub fn start_island_feed(
         self: &Arc<Self>,
         jobs: &Jobs,
@@ -1101,17 +1157,20 @@ impl CommsState {
     }
 
     /// [`Self::start_island_feed`] under the lease `role`: the subscriber runs, and `term`
-    /// admits sockets, only while this process holds it.
+    /// admits sockets, only while this process holds it. Cancel the returned job token
+    /// to stop contending and drain the current term before releasing the lease.
     pub fn start_island_feed_leased(
         self: &Arc<Self>,
         jobs: &Jobs,
         sockets: Arc<dyn admission::cluster::sockets::IslandSockets>,
         role: &'static str,
+        rollout_cohort: Option<String>,
         term: Arc<dyn admission::cluster::ConnectorTerm>,
-    ) {
-        let gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway> =
-            Arc::new(admission::cluster::gateway::StateGateway::new(self.clone()));
-        self.start_island_feed_leased_through(jobs, sockets, gateway, role, term);
+    ) -> tokio_util::sync::CancellationToken {
+        let gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway> = Arc::new(
+            admission::cluster::gateway::StateGateway::leased(self.clone()),
+        );
+        self.start_island_feed_leased_through(jobs, sockets, gateway, role, rollout_cohort, term)
     }
 
     pub(crate) fn start_island_feed_leased_through(
@@ -1120,8 +1179,9 @@ impl CommsState {
         sockets: Arc<dyn admission::cluster::sockets::IslandSockets>,
         gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway>,
         role: &'static str,
+        rollout_cohort: Option<String>,
         term: Arc<dyn admission::cluster::ConnectorTerm>,
-    ) {
+    ) -> tokio_util::sync::CancellationToken {
         let runtime = admission::cluster::ClusterRuntime::with_gateway(
             self.bus.clone(),
             gateway,
@@ -1129,8 +1189,10 @@ impl CommsState {
             self.assignments.clone(),
         );
         runtime.subscriber.attach_sockets(sockets);
-        runtime.start_leased(jobs, role, term);
+        self.connector_term.get_or_init(Default::default);
+        let cancel = runtime.start_leased(jobs, role, rollout_cohort, term);
         *self.island_feed.lock() = Arc::downgrade(&runtime.subscriber);
+        cancel
     }
 
     /// [`Self::start_island_feed`] minting through `gateway` in place of this state's ban store

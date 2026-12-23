@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum AppError {
     #[error("{0}")]
     InvalidRequest(String),
@@ -126,8 +126,8 @@ impl From<crate::storage::StorageError> for AppError {
                 tracing::warn!(%error, "blob authority unavailable");
                 AppError::ServiceUnavailable("Content authority temporarily unavailable".into())
             }
-            crate::storage::StorageError::NotRefreshed(error) => {
-                tracing::warn!(%error, "a stored blob could not be kept; the store is refused for now");
+            error if error.retryable_write() => {
+                tracing::warn!(%error, "a stored blob could not be published");
                 AppError::RetryLater {
                     message: "The content store is busy; retry shortly".into(),
                     after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
