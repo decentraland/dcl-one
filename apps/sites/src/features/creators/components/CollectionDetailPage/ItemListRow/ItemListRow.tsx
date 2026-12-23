@@ -33,7 +33,7 @@ import styles from './ItemListRow.module.css'
 import shared from '../../../styles/shared.module.css'
 
 const EMPTY = (
-  <span className={styles.empty} data-empty-value>
+  <span className={styles.empty}>
     -
   </span>
 )
