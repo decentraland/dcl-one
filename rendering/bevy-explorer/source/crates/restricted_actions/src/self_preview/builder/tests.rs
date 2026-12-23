@@ -49,7 +49,7 @@ fn entry(base_url: String, state: CollectionState, grant: Option<GrantTimes>) ->
         old_base: None,
         denied: false,
         registered: Vec::new(),
-        fingerprints: HashMap::new(),
+        registrations: HashMap::new(),
         state,
         generation: 0,
         busy: false,
@@ -122,7 +122,7 @@ fn a_full_collection_of_ordinary_items_is_accepted() {
 fn the_document_names_the_draft_urn() {
     let urn = builder_preview_urn(ITEM);
     let doc: Value =
-        serde_json::from_slice(&entity_document(&item(), &item_hash(ITEM), &urn).unwrap()).unwrap();
+        serde_json::from_slice(&entity_document(&item(), &fresh_hash(), &urn).unwrap()).unwrap();
     assert_eq!(doc["metadata"]["id"], urn.as_str());
     assert_eq!(doc["metadata"]["name"], "Hat");
     assert_eq!(doc["pointers"][0], urn.as_str());
@@ -357,6 +357,32 @@ fn an_unchanged_item_is_not_registered_again() {
             .len(),
         2
     );
+}
+
+#[test]
+fn each_registration_reads_under_a_hash_of_its_own() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut drafts = system.get_mut(&mut world);
+    let mut registered = entry(granted(), CollectionState::Registered, None);
+    registered.items = vec![emote()];
+    apply_items(&mut registered, API, &mut drafts, false);
+    let first = registered.hash_of(EMOTE).unwrap().to_owned();
+    assert!(!first.contains(EMOTE), "the item id does not name it");
+    apply_items(&mut registered, API, &mut drafts, false);
+    assert_eq!(registered.hash_of(EMOTE), Some(first.as_str()), "kept");
+
+    // a recovery registers the same content: its GLB is asked for under a path no failed load holds
+    apply_items(&mut registered, API, &mut drafts, true);
+    let second = registered.hash_of(EMOTE).unwrap().to_owned();
+    assert_ne!(second, first, "the same content registered again");
+    let held = |hash: &str| bevy::tasks::block_on(drafts.ipfs.entity_definition(hash)).is_some();
+    assert!(!held(&first) && held(&second));
+
+    registered.items.clear();
+    apply_items(&mut registered, API, &mut drafts, false);
+    assert!(bevy::tasks::block_on(drafts.ipfs.entity_definition(&second)).is_none());
+    assert_eq!(registered.hash_of(EMOTE), None);
 }
 
 #[test]
@@ -596,8 +622,12 @@ fn refusing_server() -> String {
 /// Reads the draft's model until the server has refused it.
 fn read_refused(app: &App) {
     let ipfs = app.world().resource::<IpfsResource>().inner.clone();
+    let hash = app.world().resource::<PreviewCollections>().collections[0]
+        .hash_of(ITEM)
+        .unwrap()
+        .to_owned();
     let path = std::path::PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
-        item_hash(ITEM),
+        hash,
         "model.glb".to_owned(),
     )));
     let mut read =

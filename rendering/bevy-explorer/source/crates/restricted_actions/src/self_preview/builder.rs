@@ -108,15 +108,26 @@ pub(super) struct Registered {
     pub items: Vec<PreviewItem>,
     /// The items the collectibles hold now, by kind and id.
     pub registered: Vec<(PreviewItemKind, String)>,
-    /// A fingerprint of each registered item as it was registered, so an unchanged one is kept.
-    fingerprints: HashMap<String, u64>,
+    /// Each registered item's registration, by id.
+    registrations: HashMap<String, Registration>,
     pub state: CollectionState,
     /// Bumped by a new registration or an account change; a task of an older one is dropped.
     generation: u64,
     busy: bool,
 }
 
+struct Registration {
+    /// The item as it was registered, so an unchanged one is kept.
+    fingerprint: u64,
+    hash: String,
+}
+
 impl Registered {
+    /// The hash `id`'s files are read under now.
+    pub(super) fn hash_of(&self, id: &str) -> Option<&str> {
+        self.registrations.get(id).map(|r| r.hash.as_str())
+    }
+
     fn live(&self) -> bool {
         matches!(
             self.state,
@@ -218,8 +229,10 @@ pub(super) fn signs_for(builder_api: &str, page_origin: Option<&str>) -> bool {
         }
 }
 
-fn item_hash(item_id: &str) -> String {
-    format!("builder-preview-{item_id}")
+/// A hash no other entity can name and no earlier registration used: entities of every source share
+/// one map, and a new path makes an asset that failed under the old one load again.
+fn fresh_hash() -> String {
+    format!("builder-preview-{}", uuid::Uuid::new_v4().simple())
 }
 
 /// The items of `collection` the engine can load; an error refuses the whole collection.
@@ -316,10 +329,10 @@ fn register_item<T: CollectibleType>(
     ipfs: &IpfsResource,
     collectibles: &mut Collectibles<T>,
     item: &PreviewItem,
+    hash: String,
     base_url: &str,
 ) -> Result<(), String> {
     let urn = builder_preview_urn(&item.id);
-    let hash = item_hash(&item.id);
     let document = format!("inline-doc-{hash}");
     let bytes = entity_document(item, &hash, &urn)?;
     let parsed = collectibles::urn::CollectibleUrn::<T>::new_quiet(&urn)
@@ -334,8 +347,11 @@ fn unregister_item<T: CollectibleType>(
     ipfs: &IpfsResource,
     collectibles: &mut Collectibles<T>,
     id: &str,
+    hash: Option<&str>,
 ) {
-    ipfs.remove_collection(&item_hash(id));
+    if let Some(hash) = hash {
+        ipfs.remove_collection(hash);
+    }
     if let Ok(urn) = collectibles::urn::CollectibleUrn::<T>::new_quiet(&builder_preview_urn(id)) {
         collectibles.remove_inline(urn);
     }
@@ -358,19 +374,21 @@ pub(super) struct Drafts<'w> {
 }
 
 impl Drafts<'_> {
-    fn register(&mut self, item: &PreviewItem, base_url: &str) -> Result<(), String> {
+    fn register(&mut self, item: &PreviewItem, hash: String, base_url: &str) -> Result<(), String> {
         match item.kind {
             PreviewItemKind::Wearable => {
-                register_item(&self.ipfs, &mut self.wearables, item, base_url)
+                register_item(&self.ipfs, &mut self.wearables, item, hash, base_url)
             }
-            PreviewItemKind::Emote => register_item(&self.ipfs, &mut self.emotes, item, base_url),
+            PreviewItemKind::Emote => {
+                register_item(&self.ipfs, &mut self.emotes, item, hash, base_url)
+            }
         }
     }
 
-    fn unregister(&mut self, kind: PreviewItemKind, id: &str) {
+    fn unregister(&mut self, kind: PreviewItemKind, id: &str, hash: Option<&str>) {
         match kind {
-            PreviewItemKind::Wearable => unregister_item(&self.ipfs, &mut self.wearables, id),
-            PreviewItemKind::Emote => unregister_item(&self.ipfs, &mut self.emotes, id),
+            PreviewItemKind::Wearable => unregister_item(&self.ipfs, &mut self.wearables, id, hash),
+            PreviewItemKind::Emote => unregister_item(&self.ipfs, &mut self.emotes, id, hash),
         }
         self.tell(kind, id);
     }
@@ -391,32 +409,49 @@ fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts, r
         &format!("{builder_api}{BUILDER_STORAGE_PATH}"),
         &builder_unsigned_base(builder_api),
     );
-    // before any is registered: an item listed under its other kind keeps its hash
+    // before any is registered, so an item listed under its other kind ends with that kind's urn
     let before = std::mem::take(&mut entry.registered);
+    let mut previous = std::mem::take(&mut entry.registrations);
     for (kind, id) in &before {
         if !entry.items.iter().any(|i| i.kind == *kind && i.id == *id) {
-            drafts.unregister(*kind, id);
+            let hash = previous.remove(id).map(|r| r.hash);
+            drafts.unregister(*kind, id, hash.as_deref());
         }
     }
-    let fingerprints = std::mem::take(&mut entry.fingerprints);
     for item in &entry.items {
         let key = (item.kind, item.id.clone());
-        let print = fingerprint(item);
+        let fingerprint = fingerprint(item);
+        let old = previous.remove(&item.id);
         // re-parsing a list's unchanged items would cost a frame on the web for nothing
-        if !reread && before.contains(&key) && fingerprints.get(&item.id) == Some(&print) {
-            entry.fingerprints.insert(key.1.clone(), print);
+        if let Some(old) = old
+            .as_ref()
+            .filter(|old| !reread && before.contains(&key) && old.fingerprint == fingerprint)
+        {
+            entry.registrations.insert(
+                key.1.clone(),
+                Registration {
+                    fingerprint,
+                    hash: old.hash.clone(),
+                },
+            );
             entry.registered.push(key);
             continue;
         }
-        match drafts.register(item, &entry.base_url) {
+        let hash = fresh_hash();
+        match drafts.register(item, hash.clone(), &entry.base_url) {
             Ok(()) => {
+                if let Some(old) = &old {
+                    drafts.ipfs.remove_collection(&old.hash);
+                }
                 drafts.tell(key.0, &key.1);
-                entry.fingerprints.insert(key.1.clone(), print);
+                entry
+                    .registrations
+                    .insert(key.1.clone(), Registration { fingerprint, hash });
                 entry.registered.push(key);
             }
             Err(e) => {
                 warn!("self preview: {e}");
-                drafts.unregister(item.kind, &item.id);
+                drafts.unregister(item.kind, &item.id, old.map(|r| r.hash).as_deref());
             }
         }
     }
@@ -660,9 +695,10 @@ impl PreviewCollections {
             let dead = dead_base(&builder_api(), &entry.id);
             move_to(entry, &drafts.ipfs, dead);
             entry.items.clear();
-            entry.fingerprints.clear();
+            let mut registrations = std::mem::take(&mut entry.registrations);
             for (kind, id) in std::mem::take(&mut entry.registered) {
-                drafts.unregister(kind, &id);
+                let hash = registrations.remove(&id).map(|r| r.hash);
+                drafts.unregister(kind, &id, hash.as_deref());
             }
         }
     }
@@ -735,7 +771,7 @@ pub(super) fn set_preview_collection(
                     grant: None,
                     items: Vec::new(),
                     registered: Vec::new(),
-                    fingerprints: HashMap::new(),
+                    registrations: HashMap::new(),
                     state: CollectionState::Stale,
                     generation: 0,
                     busy: false,
@@ -1042,19 +1078,16 @@ pub(super) fn answer_thumbnails(
         let SystemApi::GetPreviewThumbnail(item_id, sender) = event else {
             continue;
         };
-        let file = state
-            .collections
-            .iter()
-            .filter(|c| c.live())
-            .flat_map(|c| &c.items)
-            .find(|item| item.id == *item_id)
-            .and_then(thumbnail_file);
-        let Some(file) = file else {
+        let found = state.collections.iter().filter(|c| c.live()).find_map(|c| {
+            let item = c.items.iter().find(|item| item.id == *item_id)?;
+            Some((c.hash_of(item_id)?.to_owned(), thumbnail_file(item)?))
+        });
+        let Some((hash, file)) = found else {
             sender.send(None);
             continue;
         };
         let path = std::path::PathBuf::from(
-            &IpfsPath::new(IpfsType::new_content_file(item_hash(item_id), file)).with_keyvalue(
+            &IpfsPath::new(IpfsType::new_content_file(hash, file)).with_keyvalue(
                 // one byte over the bound, so a larger file is told apart
                 IpfsKey::Prefix,
                 (MAX_THUMBNAIL_BYTES + 1).to_string(),
