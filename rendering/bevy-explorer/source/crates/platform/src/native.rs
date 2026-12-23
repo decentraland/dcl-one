@@ -1,4 +1,4 @@
-use crate::CameraLook;
+use crate::{CameraLook, JoinRelativeExt};
 use async_tungstenite::{async_std::ConnectStream, WebSocketStream};
 use bevy::{
     core_pipeline::tonemapping::DebandDither, ecs::bundle::Bundle, pbr::ShadowFilteringMethod,
@@ -283,17 +283,21 @@ fn local_composite_path(scene_target: &str) -> Option<std::path::PathBuf> {
 
 // Write bytes into a local scene project at `rel_path` (relative to the project root), creating
 // parent dirs. Used to persist imported assets into the edited scene so it renders on a normal
-// (non-live) load. Err for a remote (non-local) scene.
+// (non-live) load. Err for a remote (non-local) scene, and for a path that would leave the project
+// folder (`crate::check_scene_path`).
 pub async fn write_scene_file(
     _scene_hash: &str,
     rel_path: &str,
     bytes: &[u8],
     scene_target: &str,
 ) -> Result<(), String> {
+    crate::check_scene_path(rel_path).map_err(|why| format!("refused: {why}"))?;
     let Some(root) = local_scene_root(scene_target) else {
         return Err("not a local scene".to_string());
     };
-    let dest = root.join(rel_path);
+    let dest = root
+        .join_relative(rel_path)
+        .ok_or_else(|| "refused: the path leaves the scene folder".to_owned())?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
@@ -345,6 +349,44 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    fn write_in_scene(root: &std::path::Path, rel_path: &str) -> Result<(), String> {
+        let target = serde_json::json!({ "root": root }).to_string();
+        futures_lite::future::block_on(write_scene_file("scene", rel_path, b"bytes", &target))
+    }
+
+    #[test]
+    fn a_scene_file_is_written_under_the_project_root() {
+        let dir = directory("scene_file");
+        let root = dir.join("project");
+        write_in_scene(&root, "assets/imported/asset/model.glb").unwrap();
+        assert_eq!(
+            std::fs::read(root.join("assets/imported/asset/model.glb")).unwrap(),
+            b"bytes"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_scene_file_outside_the_project_root_is_refused_and_not_written() {
+        let dir = directory("scene_file_escape");
+        let root = dir.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = dir.join("escape.glb");
+        for rel_path in [
+            "../escape.glb".to_owned(),
+            "assets/../../escape.glb".to_owned(),
+            outside.display().to_string(),
+            "assets\\..\\..\\escape.glb".to_owned(),
+        ] {
+            let error = write_in_scene(&root, &rel_path).unwrap_err();
+            assert!(error.starts_with("refused: "), "{rel_path}: {error}");
+        }
+        assert!(!outside.exists());
+        assert_eq!(files(&dir), ["project"]);
+        assert!(files(&root).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

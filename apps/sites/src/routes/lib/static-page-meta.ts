@@ -30,6 +30,10 @@ export const STATIC_PAGE_CARDS = {
     title: "You're almost done — finish installing Decentraland",
     description: "Open the file you just downloaded to finish installing Decentraland and start exploring.",
   },
+  "/discord": {
+    title: "Join Discord",
+    description: "Join the Decentraland community on Discord.",
+  },
   "/help": {
     title: "Help & Support",
     description: "Find answers, troubleshoot issues, and get the most out of Decentraland.",

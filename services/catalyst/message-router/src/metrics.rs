@@ -7,6 +7,7 @@
 //!   did not answer within `routing::PUBLISH_TIMEOUT` (`timeout`);
 //! - `message_delivery_latency`: one routed packet, from decode to the last batch, in
 //!   milliseconds as upstream, over millisecond buckets;
+//! - `connect_failures_total{stage,status}`: failed router connection attempts;
 //! - `livekit_connection_status`: 1 while connected to the room, 0 otherwise.
 //!
 //! [`serve`] answers `/metrics`, `/health/live` and `/health/ready` (ready while connected).
@@ -22,6 +23,7 @@ use dcl_metrics::{
     Registry, Unit,
 };
 
+use crate::connection::Stage;
 use crate::routing::Outcome;
 
 pub const DELIVERY_TOTAL: &str = "message_delivery_total";
@@ -52,6 +54,12 @@ const LATENCY: HistogramFamily<0> = HistogramFamily::new(
     &[],
     &LATENCY_BUCKETS_MS,
 );
+const CONNECT_FAILURES: CounterFamily<2> = CounterFamily::new(
+    "connect_failures_total",
+    "Failed router connection attempts by stage and HTTP status.",
+    Some(Unit::Count),
+    &["stage", "status"],
+);
 const CONNECTION: GaugeFamily<0> = GaugeFamily::new(
     CONNECTION_STATUS,
     "Connection to the messages room.",
@@ -63,6 +71,7 @@ const FAMILIES: &[Descriptor] = &[
     DELIVERIES.descriptor,
     FAILURES.descriptor,
     LATENCY.descriptor,
+    CONNECT_FAILURES.descriptor,
     CONNECTION.descriptor,
 ];
 
@@ -73,6 +82,25 @@ pub fn outcome(outcome: Outcome) {
 /// One batch's publish failed: `reason` is `error` or `timeout`.
 pub fn batch_failed(reason: &'static str) {
     FAILURES.handle([reason]).increment(1);
+}
+
+/// Keep common operational statuses distinct and bound the label set for arbitrary peers.
+pub(crate) fn connect_failed(stage: Stage, status: Option<StatusCode>) {
+    let status = match status.map(|s| s.as_u16()) {
+        Some(401) => "401",
+        Some(403) => "403",
+        Some(408) => "408",
+        Some(429) => "429",
+        Some(500) => "500",
+        Some(503) => "503",
+        Some(400..=499) => "other_4xx",
+        Some(500..=599) => "other_5xx",
+        Some(_) => "other",
+        None => "none",
+    };
+    CONNECT_FAILURES
+        .handle([stage.label(), status])
+        .increment(1);
 }
 
 pub fn latency(elapsed: Duration) {
@@ -173,6 +201,9 @@ mod tests {
             outcome(Outcome::RateLimited);
             outcome(Outcome::Overloaded);
             batch_failed("timeout");
+            connect_failed(Stage::Setup, None);
+            connect_failed(Stage::Request, Some(StatusCode::BAD_GATEWAY));
+            connect_failed(Stage::Request, Some(StatusCode::GATEWAY_TIMEOUT));
             latency(Duration::from_millis(7));
             connection.set(true);
         });
@@ -217,6 +248,12 @@ mod tests {
             text.contains(r#"message_delivery_latency_bucket{le="5"} 0"#),
             "{text}"
         );
+        for sample in [
+            r#"connect_failures_total{stage="token_setup",status="none"} 1"#,
+            r#"connect_failures_total{stage="token_request",status="other_5xx"} 2"#,
+        ] {
+            assert!(text.contains(sample), "{text}");
+        }
         assert!(text.contains("livekit_connection_status 1"), "{text}");
 
         let ready = |app: axum::Router| async move {

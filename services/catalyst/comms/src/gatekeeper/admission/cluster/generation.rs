@@ -45,6 +45,23 @@ pub async fn lock(
     }
     Ok(value)
 }
+/// Proves `source` is no registered Pulse, under `audience`'s generation lock. Every Pulse
+/// registers a fresh UUID before it serves, so a source absent here never returns.
+pub async fn lock_superseded(
+    tx: &mut Transaction<'_, Postgres>,
+    audience: &str,
+    source: &str,
+) -> Result<(), FenceError> {
+    let row = sqlx::query("SELECT epoch,source_incarnation::text FROM social.pulse_authority_generation WHERE deployment_audience=$1 FOR SHARE")
+        .bind(audience).fetch_optional(&mut **tx).await.map_err(|_| FenceError::Unavailable)?.ok_or(FenceError::Unavailable)?;
+    binding(audience, row)?;
+    let registered: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.pulse_authority_generation WHERE source_incarnation::text=$1)")
+        .bind(source).fetch_one(&mut **tx).await.map_err(|_| FenceError::Unavailable)?;
+    if registered {
+        return Err(FenceError::Conflict);
+    }
+    Ok(())
+}
 /// Exact, short completion permission. Generic cached generation status grants nothing.
 pub struct GenerationGrant {
     binding: PulseGenerationBinding,

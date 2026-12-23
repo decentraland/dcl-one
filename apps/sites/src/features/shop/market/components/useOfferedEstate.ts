@@ -28,14 +28,18 @@ async function readParcels(contractAddress: string, tokenId: string): Promise<Pa
   return land.parcels;
 }
 
-/** Why the Estate can't go with what is signed. `why` says it alone; the message adds that nothing was sent. */
+/**
+ * Why the Estate can't go with what is signed. `why` says it alone, and `later` whether to try again in a moment; the
+ * message adds that nothing was sent, which a screen that may have sent something before it says its own way.
+ */
 export class EstateCheckError extends Error {
   override name = "EstateCheckError";
   constructor(
     readonly why: string,
-    message: string,
+    /** The parcels couldn't be read yet: the same press may work in a moment. */
+    readonly later = false,
   ) {
-    super(message);
+    super(`${why} Nothing was sent${later ? "; try again in a moment" : ""}.`);
   }
 }
 
@@ -91,8 +95,8 @@ export function useOfferedEstate(target: { contractAddress: string; chainId: num
     detail: estate && shown ? `Estate · ${shown.length} ${shown.length === 1 ? "parcel" : "parcels"}` : undefined,
     fingerprint: async ({ tries = 1 } = {}) => {
       if (!estate) return undefined;
-      if (empty) throw new EstateCheckError(empty, `${empty} Nothing was sent.`);
-      if (!shown) throw new EstateCheckError("This Estate's parcels are still being read.", "This Estate's parcels are still being read. Nothing was sent; try again in a moment.");
+      if (empty) throw new EstateCheckError(empty);
+      if (!shown) throw new EstateCheckError("This Estate's parcels are still being read.", true);
       const signal = closed.current!.signal;
       const read = async (left: number): Promise<Awaited<ReturnType<typeof readEstateAsShown>>> =>
         readEstateAsShown(rpcReader(chainId), contractAddress, tokenId, shown, signal).catch((error: unknown) => {
@@ -100,10 +104,10 @@ export function useOfferedEstate(target: { contractAddress: string; chainId: num
           throw error;
         });
       const held = await read(tries).catch(() => {
-        throw new EstateCheckError("We couldn't read this Estate's parcels.", "We couldn't read this Estate's parcels. Nothing was sent; try again in a moment.");
+        throw new EstateCheckError("We couldn't read this Estate's parcels.", true);
       });
       const changed = "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now.";
-      if (!held.asShown) throw new EstateCheckError(changed, `${changed} Nothing was sent.`);
+      if (!held.asShown) throw new EstateCheckError(changed);
       return held.fingerprint;
     },
   };

@@ -50,6 +50,19 @@ pub async fn values<'e>(pool: impl sqlx::PgExecutor<'e>, list: &str) -> sqlx::Re
     Ok(rows.into_iter().map(|(v,)| v).collect())
 }
 
+/// [`digest`] of what [`values`] answers for the banned names, as one scalar.
+pub const BANNED_NAMES_DIGEST: &str = "(SELECT encode(sha256(convert_to(
+    COALESCE(string_agg(value, E'\\n' ORDER BY value COLLATE \"C\"), ''), 'UTF8')), 'hex')
+  FROM (SELECT value FROM explore_api.lists WHERE list = 'banned-names'
+        UNION
+        SELECT value FROM explore_api.lists_local WHERE list = 'banned-names' AND present) v
+  WHERE value NOT IN (SELECT value FROM explore_api.lists_local WHERE list = 'banned-names' AND NOT present))";
+
+pub fn digest(values: &[String]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(values.join("\n")))
+}
+
 /// `present = true` adds a value to the effective list. `false` hides it.
 pub async fn set_local(pool: &PgPool, list: &str, value: &str, present: bool) -> sqlx::Result<()> {
     sqlx::query(

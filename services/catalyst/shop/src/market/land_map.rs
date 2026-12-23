@@ -297,20 +297,21 @@ async fn trades_path(
     super::land_listing::gate_fallback(conn, offers, now.naive_utc()).await
 }
 
-/// The hex SHA-256 of the rows of `rows_sql` (a subquery), as text, ordered
+/// The hex SHA-256 of the rows of subquery `x`, as text, ordered
 /// by `order_by` and then by the whole row: a total order, so equal rows
 /// give equal digests whatever plan reads them (a trade has a row per
 /// asset, so its `id` alone ties).
-fn rows_digest(rows_sql: &str, order_by: &str) -> String {
+fn rows_digest(order_by: &str) -> String {
     format!(
-        "(SELECT encode(sha256(convert_to(coalesce(string_agg(x::text, ',' ORDER BY {order_by}, x::text), ''), 'UTF8')), 'hex') \
-          FROM ({rows_sql}) x)"
+        "encode(sha256(convert_to(coalesce(string_agg(x::text, ',' ORDER BY {order_by}, x::text), ''), 'UTF8')), 'hex')"
     )
 }
 
 /// What the map build watches on Shop's side ([`land_market_marks`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LandMarketMarks {
+    /// The next minute is clear of clock boundaries and price dependencies.
+    pub can_idle: bool,
     /// Every source [`land_market`] needs is ready.
     pub ready: bool,
     /// Moves whenever a row [`land_market`] reads changes, or its readiness
@@ -346,7 +347,7 @@ fn newest_position(table: &str, filter: &str, contracts_p: &str) -> String {
 }
 
 /// The second at which the build next drops a live order of the registries
-/// `contracts_p`, or `-`. An order is live at `now_s` (now in seconds
+/// `contracts_p`, or NULL. An order is live at `now_s` (now in seconds
 /// rounded half up) while its expiry, rounded half up to seconds, is past
 /// it: `floor((expires_at + 500) / 1000) > now_s`, which for whole
 /// milliseconds is `expires_at >= now_s * 1000 + 500`. That form is a range
@@ -354,10 +355,10 @@ fn newest_position(table: &str, filter: &str, contracts_p: &str) -> String {
 /// registry, and saturated expiries round without overflow as numeric.
 fn next_expiry(contracts_p: &str, now_s_p: &str) -> String {
     format!(
-        "coalesce((SELECT min(x.s)::text FROM unnest({contracts_p}::text[]) a(addr) \
+        "(SELECT min(x.s) FROM unnest({contracts_p}::text[]) a(addr) \
            CROSS JOIN LATERAL (SELECT floor((o.expires_at::numeric + 500) / 1000) AS s FROM shop.nft_order o \
                                WHERE {orders} AND o.status = 'open' AND o.expires_at >= {now_s_p}::bigint * 1000 + 500 \
-                               ORDER BY o.expires_at LIMIT 1) x), '-')",
+                               ORDER BY o.expires_at LIMIT 1) x)",
         orders = orders_filter("o", "= a.addr"),
     )
 }
@@ -391,7 +392,7 @@ fn next_expiry(contracts_p: &str, now_s_p: &str) -> String {
 /// The rentals are a small set, marked by a digest of the very rows
 /// [`land_market`] reads at `$1`. The trades are marked by the path they are
 /// read on ([`trades_path`]): on the offers (`offers`), by what the offers
-/// read depends on (`land_listing::map_marks_sql`: the generation and the
+/// read depends on (`land_listing::MAP_MARKS`: the generation and the
 /// next clock, floor and publication transitions, a few index pages);
 /// live, by a digest of the rows, which have both an open verdict and
 /// published LAND or Estate ownership.
@@ -405,23 +406,37 @@ fn marks_sql(offers: bool) -> String {
     } else {
         "SELECT 1 FROM map_trades WHERE usd".to_owned()
     };
+    // Live trades have no indexed lower bound on the next transition.
+    // The order clock rounds to seconds, so cover the next half-second too.
+    let quiet = if offers {
+        "coalesce(o.expiry > $2::bigint + 61, true) \
+         AND coalesce(r.expiration > $1::timestamp + interval '1 minute', true) \
+         AND (SELECT coalesce(expires > $1::timestamp + interval '1 minute', true) \
+                 AND coalesce(starts > $1::timestamp + interval '1 minute', true) \
+                 AND coalesce(mirrored > $4::timestamp + interval '1 minute', true) FROM map_boundaries)"
+    } else {
+        "false"
+    };
     format!(
-        "WITH {cte} \
+        "WITH {cte}, map_orders AS MATERIALIZED (SELECT {next_expiry} AS expiry) \
          SELECT EXISTS (SELECT 1 FROM shop.chain_cursor c WHERE c.indexer = 'nft' AND c.network = 'ethereum' AND {nft_ready}) AS nft_ready, \
            EXISTS (SELECT 1 FROM shop.chain_cursor c WHERE c.indexer = 'trade_events' AND c.network = 'ethereum' AND {verdicts_ready}) AS verdicts_ready, \
            concat_ws('|', \
              coalesce((SELECT c.reorg_rewinds || '.' || c.rebuilds FROM shop.chain_cursor c WHERE c.indexer = 'nft' AND c.network = 'ethereum'), '-'), \
-             {next_expiry}, \
+             coalesce(o.expiry::text, '-'), \
              {orders}, \
              {data}, \
              coalesce({trades}, '-'), \
-             {rentals}) AS marks, EXISTS ({pegged}) AS pegged",
+             r.digest) AS marks, EXISTS ({pegged}) AS pegged, {quiet} AS can_idle \
+           FROM map_orders o CROSS JOIN (SELECT {digest} AS digest, min(x.expiration) AS expiration \
+                FROM ({rentals}) x) r",
         nft_ready = chain_walk::ready_sql("c", "$1"),
         next_expiry = next_expiry("$3", "$2"),
         orders = newest_position("shop.nft_order", &orders_filter("t", "= a.addr"), "$3"),
         data = newest_position("shop.land_data", &data_filter("t", "= a.addr"), "$3"),
         verdicts_ready = super::trade_events::verdicts_ready_sql("c", "$1"),
-        rentals = rows_digest(&rentals_sql("$3", "$1", "$6", "$7"), "x.id"),
+        digest = rows_digest("x.id"),
+        rentals = rentals_sql("$3", "$1", "$6", "$7"),
     )
 }
 
@@ -432,8 +447,12 @@ fn trade_marks_sql(offers: bool) -> (String, String) {
     if offers {
         let land = super::land_listing::land_network();
         (
-            super::land_listing::publication_ctes_sql(land, "$1"),
-            super::land_listing::map_marks_sql("$1", "$4"),
+            format!(
+                "{}, {}",
+                super::land_listing::publication_ctes_sql(land, "$1"),
+                super::land_listing::MAP_BOUNDARIES
+            ),
+            super::land_listing::MAP_MARKS.to_owned(),
         )
     } else {
         (
@@ -443,10 +462,7 @@ fn trade_marks_sql(offers: bool) -> (String, String) {
                 trade_columns(),
                 land_trades_filter("$5")
             ),
-            format!(
-                "'T.' || {}",
-                rows_digest("SELECT * FROM map_trades", "x.id")
-            ),
+            format!("'T.' || (SELECT {} FROM map_trades x)", rows_digest("x.id")),
         )
     }
 }
@@ -469,6 +485,7 @@ pub async fn land_market_marks(
     let mainnet = ChainNet::Ethereum.chain_id();
     let (Some(mana), true) = (super::listings::mana_token(chain_id), chain_id == mainnet) else {
         return Ok(LandMarketMarks {
+            can_idle: false,
             ready: false,
             marks: format!("chain {chain_id}"),
         });
@@ -483,7 +500,7 @@ pub async fn land_market_marks(
     let offers = trades_path(conn, chain_id, land, estate, now)
         .await?
         .is_none();
-    let (nft_ready, verdicts_ready, marks, pegged): (bool, bool, String, bool) =
+    let (nft_ready, verdicts_ready, marks, pegged, can_idle): (bool, bool, String, bool, bool) =
         sqlx::query_as(sqlx::AssertSqlSafe(marks_sql(offers)))
             .bind(naive_now)
             .bind((now.timestamp_millis() + 500).div_euclid(1000))
@@ -508,6 +525,7 @@ pub async fn land_market_marks(
         }
     }
     Ok(LandMarketMarks {
+        can_idle: can_idle && !pegged,
         ready: nft_ready && trades_ready && verdicts_ready,
         marks,
     })
@@ -1046,6 +1064,26 @@ pub(crate) mod for_tests {
         .fetch_one(&mut *conn)
         .await
         .unwrap()
+    }
+
+    pub(crate) async fn quiet_minute(
+        conn: &mut PgConnection,
+        now: DateTime<Utc>,
+        since: Option<NaiveDateTime>,
+    ) -> bool {
+        let (_, _, _, pegged, quiet): (bool, bool, String, bool, bool) =
+            sqlx::query_as(sqlx::AssertSqlSafe(marks_sql(true)))
+                .bind(now.naive_utc())
+                .bind((now.timestamp_millis() + 500).div_euclid(1000))
+                .bind(contracts())
+                .bind(since)
+                .bind(super::super::listings::mana_token(1).unwrap())
+                .bind(1_i32)
+                .bind(rentals_contract(1))
+                .fetch_one(conn)
+                .await
+                .unwrap();
+        !pegged && quiet
     }
 
     /// The plans' text of the offers read and of the marks' probes on
@@ -1735,6 +1773,7 @@ mod tests {
         let now = Utc::now();
         let unpublished = marks_at(&state, now).await;
         assert!(!unpublished.ready, "the nft index has not published");
+        assert!(!unpublished.can_idle, "live trades have no clock bound");
         let mut tx = snapshot(&db.pool).await;
         let sepolia = land_market_marks(&state, &mut tx, SEPOLIA, LAND, ESTATE, now, None)
             .await

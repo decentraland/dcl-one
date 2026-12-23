@@ -367,6 +367,12 @@ fn collider_triangles_ignore_incomplete_nonindexed_faces() {
 }
 
 #[test]
+fn a_gltf_collider_carries_no_pseudo_normals() {
+    let shape = mesh_to_parry_shape(&triangle()).unwrap();
+    assert!(shape.as_trimesh().unwrap().pseudo_normals().is_none());
+}
+
+#[test]
 fn collider_triangles_use_the_placeholder_when_every_indexed_face_is_invalid() {
     let mut mesh = triangle();
     mesh.insert_indices(Indices::U32(vec![3, 4, 5]));
@@ -1352,7 +1358,6 @@ fn written_app() -> App {
 
     let mut app = app();
     app.init_asset::<EntityDefinition>()
-        .init_asset::<Image>()
         .init_resource::<ScenePointers>()
         .init_resource::<LiveScenes>()
         .init_resource::<PortableScenes>()
@@ -1874,6 +1879,90 @@ fn a_stand_ins_part_does_not_follow_its_masks() {
     write_masks(&mut app, root, container, None, Some(512));
 
     assert_loaded_again(&mut app, root, container, Some((PHYSICS | POINTER, 1)));
+}
+
+#[test]
+fn a_scene_material_leaves_out_a_base_colour_texture_it_cannot_filter() {
+    use bevy::{
+        asset::RenderAssetUsages,
+        render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    };
+
+    let image = |format| {
+        Image::new_fill(
+            Extent3d::default(),
+            TextureDimension::D2,
+            &[0; 16][..format_bytes(format)],
+            format,
+            RenderAssetUsages::default(),
+        )
+    };
+    fn format_bytes(format: TextureFormat) -> usize {
+        format.block_copy_size(None).unwrap() as usize
+    }
+    let mut images = Assets::<Image>::default();
+    let mut base_materials = Assets::<StandardMaterial>::default();
+    let mut materials = Assets::<SceneMaterial>::default();
+    let mut lookup = SceneResourceLookup::default();
+    let bounds = SceneBounds::default();
+    let mut texture_of = |format| {
+        let texture = images.add(image(format));
+        let material = base_materials.add(StandardMaterial {
+            base_color_texture: Some(texture),
+            ..Default::default()
+        });
+        let (made, _) = scene_gltf_material(
+            &mut lookup,
+            &base_materials,
+            &images,
+            &mut materials,
+            &material,
+            &bounds,
+            0.0,
+        )
+        .unwrap();
+        materials
+            .get(&made)
+            .unwrap()
+            .base
+            .base_color_texture
+            .clone()
+    };
+    assert!(texture_of(TextureFormat::Rgba8UnormSrgb).is_some());
+    assert!(texture_of(TextureFormat::R32Float).is_none());
+}
+
+/// A scene `Material` that takes a glTF material as its base and sets no texture of its own
+/// falls back on the base's texture through the same check as the model's own materials.
+#[test]
+fn a_gltf_base_for_a_scene_material_gives_no_texture_it_cannot_filter() {
+    use bevy::{
+        asset::RenderAssetUsages,
+        render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    };
+
+    let mut images = Assets::<Image>::default();
+    let mut base_of = |format: TextureFormat| StandardMaterial {
+        base_color_texture: Some(images.add(Image::new_fill(
+            Extent3d::default(),
+            TextureDimension::D2,
+            &[0; 16][..format.block_copy_size(None).unwrap() as usize],
+            format,
+            RenderAssetUsages::default(),
+        ))),
+        ..Default::default()
+    };
+    let filterable = base_of(TextureFormat::Rgba8UnormSrgb);
+    let unfilterable = base_of(TextureFormat::R32Float);
+    assert_eq!(
+        filterable_base_color(&images, &filterable),
+        filterable.base_color_texture
+    );
+    assert_eq!(filterable_base_color(&images, &unfilterable), None);
+    assert_eq!(
+        filterable_base_color(&images, &StandardMaterial::default()),
+        None
+    );
 }
 
 /// A model the asset server loads: one node named `name`.

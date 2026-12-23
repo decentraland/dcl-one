@@ -21,13 +21,29 @@ The lists lead to those pages. Such an account browses LAND, as everyone does.
 An item on Ethereum, which the catalogue's search finds for everyone, shows it
 the copies on sale. Resales on Polygon stay for who holds MANA there.
 
-Used NAMEs stay with web3 wallets for now, offers on them included. Their new
-owner has to reclaim the NAME's ENS record in another transaction. The Shop
-doesn't send it yet, and an email account sends only what the Shop's screens
-confirm.
+Used NAMEs stay with web3 wallets for now, offers on them included. Their
+buyer has to reclaim the NAME's ENS record in another transaction. The Shop
+doesn't send that reclaim after a purchase yet, and an email account sends only
+what the Shop's screens confirm. A transfer is not that case: it hands the
+record over itself, as below.
 
-The account qualifies while the switch is on and this browser holds its in-app
-session. Accounts whose wallet cannot send here never qualify.
+The account qualifies while the switch is on and this browser holds its
+sign-in:
+- its thirdweb in-app session;
+- or its Magic sign-in (Google, Apple, Discord, X), with
+  `dapps-shop-ethereum-by-magic` on too, and only while this browser holds no
+  thirdweb session at all. Another account's thirdweb session here doesn't say
+  which sign-in is the live one, so it rules Magic out.
+
+When this browser holds the account's thirdweb session, thirdweb signs. The
+wallet is picked when the buyer presses to confirm, and the whole purchase or
+offer is held to it: each signature asks only that wallet, and if it fails, the
+other one is never tried. Right before the wallet is asked, with
+nothing awaited in between, the attempt must still be within its time and its
+review still open, and the wallet and sign-in must be the same; otherwise the
+wallet is asked nothing. A change of wallet or sign-in while it signs drops the
+signature. Accounts whose wallet cannot send here never
+qualify.
 
 ## Why no server rule changes
 
@@ -72,6 +88,39 @@ of an account goes out at a time.
 - When the node's answer to a signed offer is lost, the offer may be out. The
   dialog says so and sends only the same signed offer again.
 
+## Giving a token away
+
+The same store and sender can give a token of the account's to another address.
+Nobody can undo that, so who it is for is part of what is confirmed.
+
+- The only call is the token's own `safeTransferFrom`. The plain transfer also
+  goes to a contract that can't hold the token, where it is lost.
+- What can be given is a list: LAND, Estates, NAMEs and the wearable
+  collections with tokens on Ethereum
+  ([`sendable.ts`](../../library/shop/market/lib/sendable.ts)).
+- A NAME takes two transactions. A transfer alone leaves its ENS record with the
+  sender, who would keep deciding where the NAME points, so the registrar hands
+  the record over first, and only while the NAME's own transfer would go
+  through. The NAME goes only while the record is still the recipient's. If
+  the second one fails, the NAME is still the sender's, and a new try skips
+  the first while the record is still theirs. The record keeps pointing where
+  it did until the recipient changes it.
+- Each recipient has a review of its own, which shows the address as it will be
+  sent. Addresses where a token is known to be lost are refused, and so are
+  Decentraland's contracts on every chain: one that is only on Polygon has no
+  code on Ethereum, and nobody could move what is sent there. The review tells
+  when any other address is a contract on Polygon alone.
+- An Estate goes only with the parcels its page showed. Its registry would give
+  away whatever it holds by then.
+- Signing can take a while. What a transfer relies on (whose the token is, an
+  Estate's parcels, a NAME's record) is read again once the wallet has signed,
+  and the signature is dropped unsent when it changed.
+- A transfer the network lost can still arrive. One to somebody else takes its
+  nonce, so only one of the two can be mined, and offers at least an eighth more
+  per gas. The review names both recipients, and the end says which one got it.
+  A new try that stops before it is sent says that the earlier one can still go
+  through.
+
 ## Where its state lives
 
 A purchase holds its balances, fee, nonce and progress in one store per account
@@ -96,3 +145,15 @@ it sends nothing.
 - The in-app wallet comes from `thirdweb`, pinned to one exact version. No bot
   updates it. A person bumps it by hand and checks it against its
   [pin test](../../apps/sites/src/features/shop/market/ethereum/thirdweb.pin.test.ts).
+- A Magic account signs through `magic-sdk`, at the version Sites signs in with:
+  - A client of its own is made per chain, as decentraland.org does, through
+    Decentraland's RPC for Magic. Magic's frame refuses RPCs it doesn't allow.
+  - Before each signature, Magic must still be logged in as the account, on
+    that chain.
+  - It is asked only to sign (`eth_signTransaction`), and the Shop broadcasts
+    what it signed, as with thirdweb. With the Magic account settings it was
+    tested with, it opened no window of its own for that. Whether it does
+    depends on those settings, not on the Shop's code.
+  - The Shop checks the bytes Magic signs, as it checks thirdweb's.
+  - Magic's own switch stays off until a purchase and an offer have gone
+    through with a Magic account.

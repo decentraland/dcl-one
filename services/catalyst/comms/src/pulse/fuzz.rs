@@ -242,7 +242,7 @@ mod tests {
         assert_eq!(applied, DEFAULT_INPUT_BURST as usize);
         assert_eq!(
             server.peers[&FUZZ_PEER].connection_state,
-            PeerConnectionState::PendingDisconnect
+            PeerConnectionState::Authenticated
         );
 
         let interval = 1000 / DEFAULT_INPUT_MAX_HZ;

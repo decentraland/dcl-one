@@ -283,7 +283,12 @@ impl Jobs {
 
     /// A request consumes the pending permit. No observer or timer is needed.
     pub fn lazy_signal(&self, topic: &'static str) -> Arc<Notify> {
-        let signal = self.cache_signal(topic);
+        self.lazy_signals(&[topic])
+    }
+
+    /// One pending permit for any of these inputs, including while a pass is running.
+    pub fn lazy_signals(&self, topics: &[&'static str]) -> Arc<Notify> {
+        let signal = self.wakes.subscribers.subscribe(topics);
         if self.wakes.pool.is_some() {
             self.start_listener();
         }
@@ -416,7 +421,9 @@ async fn listen(
     }
 }
 
-pub(super) async fn wait(
+/// Wait for the recovery deadline or one coalesced hint after `min_gap`.
+/// Pass `None` during backoff. Returns false when the lease is cancelled.
+pub async fn wait(
     cancel: &CancellationToken,
     delay: Duration,
     wake: Option<&Notify>,
@@ -985,6 +992,30 @@ mod tests {
         jobs.wakes.subscribers.signal("source");
         assert_eq!(passes.recv().await, Some(Duration::from_secs(41)));
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_leased_pass_coalesces_inputs_and_respects_recovery_backoff_and_cancellation() {
+        let jobs = Jobs::new();
+        let signal = jobs.lazy_signals(&["market", "land"]);
+        let cancel = CancellationToken::new();
+        let gap = Duration::from_secs(5);
+        let recovery = Duration::from_secs(60);
+        let started = tokio::time::Instant::now();
+        for source in ["market", "land", "market"] {
+            jobs.wakes.subscribers.signal(source);
+        }
+        assert!(wait(&cancel, recovery, Some(&signal), gap).await);
+        assert_eq!(started.elapsed(), gap);
+        assert!(wait(&cancel, recovery, Some(&signal), gap).await);
+        assert_eq!(started.elapsed(), gap + recovery);
+        jobs.wakes.subscribers.catch_up();
+        assert!(wait(&cancel, recovery, None, gap).await);
+        assert_eq!(started.elapsed(), gap + recovery * 2);
+        assert!(wait(&cancel, recovery, Some(&signal), gap).await);
+        assert_eq!(started.elapsed(), gap * 2 + recovery * 2);
+        cancel.cancel();
+        assert!(!wait(&cancel, recovery, Some(&signal), gap).await);
     }
 
     #[tokio::test]
