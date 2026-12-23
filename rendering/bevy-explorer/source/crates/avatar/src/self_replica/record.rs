@@ -9,7 +9,8 @@
 //!   `/net_impair` reports them).
 //! - `frame`, one a rendered frame from the first after the start: `i`, `t` and `dt` (real
 //!   seconds since the start, the one clock of both sides), `player` and `ghost` ([`Side`]; `ghost`
-//!   is null until its first state arrived; its `play` is [`playback_json`]'s), and `io`: what the
+//!   is null while the client shows none: until its first state arrived and from a `left` to the
+//!   next state; its `play` is [`playback_json`]'s), and `io`: what the
 //!   frame sent (`sent` frames, `sentAnims` of them with a scene animation packet) and what reached
 //!   the ghost (`movements`, `teleports` of them flagged as a teleport, `anims`).
 //! - `net`, when `/net_impair` changes the conditions mid-run: `t` and `net`.
@@ -18,6 +19,7 @@
 //!   `playback`.
 //! - `teleport`, when the player is moved at once: `t`, `pos` (engine space, where it was moved to)
 //!   and `sent` (whether the teleport went to the server model: false off the Pulse grid).
+//! - `left`, when the server model told the ghost's observer that the player left its sight: `t`.
 //! - `footer`, last, on stop: `frames`, `dropped` (lines dropped undrained, oldest first; never the
 //!   header) and `links` (what each hop of the loopback did with its sends).
 

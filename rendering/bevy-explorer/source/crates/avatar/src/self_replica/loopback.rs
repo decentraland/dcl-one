@@ -40,6 +40,9 @@ pub enum Arrival {
     },
     /// A scene-driven animation packet of the source, as LiveKit delivers it.
     SceneAnim(rfc4::SceneDrivenAnimation),
+    /// The server said the source left the observer's sight: the client shows it no more until it
+    /// joins again.
+    Left,
 }
 
 /// What each hop did with its sends.
@@ -264,6 +267,12 @@ impl Loopback {
         self.observer_east = east;
     }
 
+    /// The tier the server sends the observer the sender at now, `None` while it is out of the
+    /// observer's sight ([`Server::tier_now`]).
+    pub fn tier_now(&self) -> Option<Tier> {
+        self.server.tier_now()
+    }
+
     /// From now on, lose every delta that stops the subject on its way down to the observer, as
     /// an unreliable send the path lost: the server sends nothing after it while the subject
     /// stands.
@@ -483,6 +492,7 @@ impl Loopback {
                     // the observer sends what it handles this frame, in time order with the
                     // retries below
                     PulseEvent::Resync(request) => self.request(now_ms, at_ms, request),
+                    PulseEvent::Left { .. } => arrivals.push((at_ms, Arrival::Left)),
                     _ => {}
                 }
             }
@@ -649,7 +659,7 @@ mod tests {
                         .scene_driven_animation
                         .and_then(|animation| animation.content_hash),
                 )),
-                Arrival::SceneAnim(_) => None,
+                Arrival::SceneAnim(_) | Arrival::Left => None,
             })
             .collect();
         assert_eq!(
@@ -710,7 +720,7 @@ mod tests {
                         Some((animation.content_hash?, animation.sound_content_hashes))
                     }),
                 )),
-                Arrival::SceneAnim(_) => None,
+                Arrival::SceneAnim(_) | Arrival::Left => None,
             })
             .collect();
         assert_eq!(
@@ -809,6 +819,7 @@ mod tests {
                         receipt.seq, receipt.kind, movement.position_x
                     ),
                     Arrival::SceneAnim(anim) => format!("{at} a {}", anim.sequence()),
+                    Arrival::Left => format!("{at} l"),
                 });
             }
             if t % 100.0 == 0.0 {

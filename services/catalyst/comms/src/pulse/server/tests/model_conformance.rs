@@ -5,6 +5,9 @@
 //! messages, byte for byte. A change to what the server sends fails here first: rewrite the file
 //! with `PULSE_MODEL_CONFORMANCE_WRITE=1` and change the model to match.
 //!
+//! No case plays a scene animation, a scene file's registration, a pointing target, an emote or a
+//! second subject, so a change to what the server sends of those does not fail here.
+//!
 //! The subject's first input stands for its handshake's initial state, and a refused subject is
 //! cleaned up as its disconnection cleans it up; what that cleanup sends the observer is listed
 //! with the tick after it, as the model sends it. Every input carries the time the subject sampled
@@ -233,6 +236,64 @@ fn burst() -> Vec<Step> {
     in_order(steps)
 }
 
+/// A teleport out of the observer's sight and enough inputs after it for the server's history to
+/// lose it, the observer back before the sweep: the teleport goes out as the newest state.
+fn history() -> Vec<Step> {
+    let observer = |at: u32, parcel_z: i32| {
+        let step = Step::Observer {
+            parcel: (0, parcel_z),
+            local: (8.0, 8.0),
+        };
+        (at, step)
+    };
+    let mut steps = run_east(0, 10);
+    steps.push(Step::Teleport {
+        now: START + 1_110,
+        request: TeleportRequest {
+            parcel_index: parcel_index(0, 0),
+            position_x: spec::POSITION_X.encode(3.0),
+            position_y: spec::POSITION_Y.encode(0.0),
+            position_z: spec::POSITION_Z.encode(8.0),
+            realm: REALM.into(),
+        },
+    });
+    steps.extend(run_east(1_200, 28));
+    steps.extend(ticks(20, 4_200));
+    let mut timed: Vec<(u32, Step)> = steps
+        .into_iter()
+        .map(|step| (step.now() - START, step))
+        .collect();
+    timed.extend([observer(0, 1), observer(1_050, 17), observer(3_700, 1)]);
+    timed.sort_by_key(|(at, step)| (*at, !matches!(step, Step::Observer { .. })));
+    timed.into_iter().map(|(_, step)| step).collect()
+}
+
+/// An uplink that delivers more than the budget again and again, each burst within a second of the
+/// one before: the server drops what is past the budget, and after five seconds of it disconnects
+/// the sender, which leaves the observer.
+fn overflow() -> Vec<Step> {
+    let mut steps = vec![Step::Observer {
+        parcel: (0, 1),
+        local: (8.0, 8.0),
+    }];
+    steps.extend(run_east(0, 2));
+    for burst in 0..7u32 {
+        let at = 1_000 + burst * 900;
+        steps.extend((0..19u16).map(|step| Step::Input {
+            now: START + at,
+            state: running(1.0 + 0.5 * f32::from(step), 6.0),
+            sample_ms: sampled(at + u32::from(step)),
+        }));
+    }
+    steps.extend(run_east(6_600, 2));
+    steps.extend(
+        (25..7_000)
+            .step_by(450)
+            .map(|at| Step::Tick { now: START + at }),
+    );
+    in_order(steps)
+}
+
 fn hex_message(message: &ServerMessage, mode: PacketMode) -> Value {
     json!({
         "reliable": mode == PacketMode::Reliable,
@@ -355,16 +416,22 @@ fn play(steps: &[Step]) -> Vec<Value> {
 }
 
 fn fixture() -> Value {
-    let cases: Vec<Value> = [("near", near()), ("tiers", tiers()), ("burst", burst())]
-        .into_iter()
-        .map(|(name, steps)| {
-            json!({
-                "name": name,
-                "first_tick": FIRST_TICK,
-                "steps": play(&steps),
-            })
+    let cases: Vec<Value> = [
+        ("near", near()),
+        ("tiers", tiers()),
+        ("burst", burst()),
+        ("history", history()),
+        ("overflow", overflow()),
+    ]
+    .into_iter()
+    .map(|(name, steps)| {
+        json!({
+            "name": name,
+            "first_tick": FIRST_TICK,
+            "steps": play(&steps),
         })
-        .collect();
+    })
+    .collect();
     json!({
         "about": "Written by model_conformance.rs; read by the explorer's Pulse server model.",
         "wallet": WALLET,
@@ -416,7 +483,8 @@ fn the_server_sends_what_the_model_is_held_to() {
 
 /// the cases reach what they are for: a delta dropped for a repeat, a resync and a teleport
 /// answered, every tier, the full state on a nearer tier, a sweep, inputs past the budget dropped
-/// with the sender kept, a velocity sent at the far tier and a late input sent at its sample time
+/// with the sender kept, a velocity sent at the far tier, a late input sent at its sample time, a
+/// teleport the history has lost and a sender disconnected for its overflow
 #[test]
 fn the_cases_reach_what_they_are_for() {
     let kinds = |steps: &[Step]| -> Vec<String> {
@@ -451,6 +519,25 @@ fn the_cases_reach_what_they_are_for() {
     assert_eq!(count(&tiers, "full"), 1, "{tiers:?}");
     let burst = kinds(&burst());
     assert_eq!(count(&burst, "left"), 0, "{burst:?}");
+    let overflow = kinds(&overflow());
+    assert_eq!(count(&overflow, "left"), 1, "{overflow:?}");
+    assert_eq!(overflow.last().map(String::as_str), Some("left"));
+
+    // the teleport is the eleventh state, and goes out as one the history still holds
+    let teleported: Vec<u32> = play(&history())
+        .iter()
+        .filter_map(|step| step["sent"].as_array().cloned())
+        .flatten()
+        .filter_map(|sent| {
+            let bytes = hex::decode(sent["message"].as_str().expect("hex")).expect("hex");
+            match ServerMessage::decode(&*bytes).expect("a message").message {
+                Some(server_message::Message::Teleported(teleported)) => Some(teleported.sequence),
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(teleported.len(), 1, "{teleported:?}");
+    assert!(teleported[0] >= 10 + 20, "{teleported:?}");
 
     // each delta a case sends: the tick that sends it, its time, whether it carries a velocity and
     // how many states it moves the observer on
