@@ -6,7 +6,7 @@
 
 import type { Sale } from "@catalyst-api/market/Sale";
 import type { SalesSummary } from "@catalyst-api/market/SalesSummary";
-import { readPages } from "../api/pages";
+import { readPages, type PagesOptions } from "../api/pages";
 import { type ShopClient } from "../api/shop";
 
 export type { SalesSummary };
@@ -57,7 +57,7 @@ export type SalesFilters = {
   skip?: number;
 };
 
-async function get(filters: SalesFilters, c: ShopClient): Promise<{ data: SaleRow[]; total: number }> {
+async function get(filters: SalesFilters, c: ShopClient, signal?: AbortSignal): Promise<{ data: SaleRow[]; total: number }> {
   const res = await c.market.sales({
     seller: filters.seller?.toLowerCase(),
     contractAddress: filters.contractAddress,
@@ -68,7 +68,7 @@ async function get(filters: SalesFilters, c: ShopClient): Promise<{ data: SaleRo
     first: filters.first ?? 100,
     skip: filters.skip || undefined,
     sortBy: "recently_sold",
-  });
+  }, { signal });
   return { data: (res.data ?? []).map(toRow), total: res.total ?? 0 };
 }
 
@@ -93,8 +93,8 @@ const SALES_CAP = 2000;
 /** Upstream `fetchSellerSales`: every sale in the window up to `cap`, and whether that cut it short. */
 export async function fetchSellerSales(
   filters: Omit<SalesFilters, "first" | "skip">,
-  opts: { cap?: number },
+  opts: { cap?: number } & PagesOptions,
   c: ShopClient,
 ): Promise<{ rows: SaleRow[]; total: number; truncated: boolean }> {
-  return readPages((page) => get({ ...filters, ...page }, c), opts.cap ?? SALES_CAP);
+  return readPages((page) => get({ ...filters, ...page }, c, opts.signal), opts.cap ?? SALES_CAP, opts);
 }

@@ -11,10 +11,11 @@ import accessibility from "../ShopAccessibility.module.css";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { signedInAs } from "@/data/lib/auth/typed-data";
-import { SignInEndedError } from "@/data/lib/auth/wallet";
+import { ThirdwebError } from "@/data/lib/auth/thirdweb";
+import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { createLimiter } from "@/data/lib/creators/limiter";
 
 import { Button, CopyFeedback, GeneralCheck, GeneralCopy, ProfilePic, ShopFlowBanner as FlowBanner, Spinner, Switch } from "@dcl/one-ui";
@@ -33,6 +34,7 @@ import {
   setAuthorization,
   type ShopAuthorizationDescriptor,
 } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { provedNotSent } from "@shop/checkout/chain/metatx";
 import { friendlyError, isRejection, relayLimitText } from "@shop/checkout/lib/errors";
 import { readPages } from "@shop/api/pages";
@@ -137,10 +139,12 @@ type Control = "change" | "revoke" | "none";
 
 const SIGN_IN_AGAIN = "Sign in again to turn this off. It's still on.";
 
-/** Why an email account's permission wasn't turned off. `signed`: its signature was made, so the relay may have been asked. */
-function revokeFailure(e: unknown, signed: boolean, signedIn: boolean): string {
-  // A confirmation that ended is read right before the relay is asked: nothing was handed over.
-  if (signed && !provedNotSent(e) && !(e instanceof ReviewEndedError)) return "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.";
+/** Whether a revocation that failed with `e` may still land. A confirmation that ended is read right before the relay is asked: nothing was handed over. */
+const mayHaveLanded = (e: unknown, signed: boolean) => signed && !provedNotSent(e) && !(e instanceof ReviewEndedError);
+
+/** Why an email account's permission wasn't turned off. `sent`: this press, or one before it, may have reached the relay. */
+function revokeFailure(e: unknown, sent: boolean, signedIn: boolean): string {
+  if (sent) return "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.";
   if (!signedIn) return SIGN_IN_AGAIN;
   return `${relayLimitText(e) ?? "We couldn't turn this off right now. Try again later."} It's still on.`;
 }
@@ -157,6 +161,8 @@ function Authorization({ grant, account, control }: { grant: Grant; account: str
   const [error, setError] = useState<{ text: string; switchTo?: number } | null>(null);
   // Each change is the buyer's confirmation (`@shop/model/review`), ended when the page goes.
   const attempts = useReviewAttempts();
+  /** A revocation of this page's whose outcome is unknown: it may still land, so no later failure says the permission is on. */
+  const sent = useRef(false);
   const status = useQuery({
     queryKey: statusKey(grant, account),
     queryFn: () => getAuthorizationStatus(grant, account, undefined, services.reader),
@@ -181,7 +187,7 @@ function Authorization({ grant, account, control }: { grant: Grant; account: str
         provider: {
           async request(asked) {
             const answer = await provider.request(asked).catch((e: unknown) => {
-              ended ||= e instanceof SignInEndedError;
+              ended ||= e instanceof WalletSignInEndedError || (e instanceof ThirdwebError && e.status === 401);
               throw e;
             });
             signed ||= asked.method === "eth_signTypedData_v4";
@@ -197,7 +203,8 @@ function Authorization({ grant, account, control }: { grant: Grant; account: str
         review: liveWhile(attempts.begin(), signedIn),
       });
     } catch (e) {
-      setError({ text: revokeFailure(e, signed, signedIn() && !ended) });
+      sent.current ||= mayHaveLanded(e, signed);
+      setError({ text: revokeFailure(e, sent.current, signedIn() && !ended) });
     } finally {
       // Whatever the relay answered, the chain says whether it is still on: once it isn't, its row goes.
       if (signed) await qc.invalidateQueries({ queryKey: ["shop-authorization", grant.id] });
@@ -345,11 +352,11 @@ function SettingsScreen() {
     // Read with or without the Marketplace: a selling approval granted before is the broadest this page lists, and
     // it must stay revocable (below, under the Marketplace's own group while it is off).
     enabled: !!account,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const { rows, truncated } = await readPages(async (page) => {
-        const body = await services.client.market.nfts<{ data?: { nft?: { contractAddress?: string; chainId?: number } }[]; total?: number }>({ owner: account!, ...page });
+        const body = await services.client.market.nfts<{ data?: { nft?: { contractAddress?: string; chainId?: number } }[]; total?: number }>({ owner: account!, ...page }, { signal });
         return { data: body?.data ?? [], total: body?.total ?? 0 };
-      }, HELD_COLLECTIBLES_TO_SCAN);
+      }, HELD_COLLECTIBLES_TO_SCAN, { signal, sleep: defaultSleep });
       return { collections: rows.map(({ nft }) => ({ contract: nft?.contractAddress, chainId: nft?.chainId })), cut: truncated };
     },
   });
@@ -357,8 +364,8 @@ function SettingsScreen() {
   const sold = useQuery({
     queryKey: ["shop-sold-collections", account],
     enabled: !!account,
-    queryFn: async () => {
-      const read = (type: "order" | "bid") => fetchSellerSales({ seller: account!, type }, { cap: SALES_TO_SCAN }, services.client);
+    queryFn: async ({ signal }) => {
+      const read = (type: "order" | "bid") => fetchSellerSales({ seller: account!, type }, { cap: SALES_TO_SCAN, signal, sleep: defaultSleep }, services.client);
       // One after the other, for the server answers few sales reads at once.
       const orders = await read("order");
       const bids = await read("bid");
@@ -376,6 +383,7 @@ function SettingsScreen() {
     })),
   });
   const selling = sellable.filter((_, i) => sellingStatus[i]?.data === true);
+  const checking = held.isPending || sold.isPending || sellingStatus.some((q) => q.isPending);
   // A permission this page couldn't look for is said to be missing, never taken for one that isn't there.
   const partial = held.isError || sold.isError || !!held.data?.cut || !!sold.data?.cut || sellingStatus.some((q) => q.isError);
 
@@ -417,7 +425,7 @@ function SettingsScreen() {
         <div className="shop-settings__value">
           {!selfCustody ? (
             <FlowBanner tone="info" title="Handled for you">
-              Your account approves what each purchase needs as you buy, so there is nothing to set up here.
+              Your account approves what each purchase needs as you buy{!checking && !partial && selling.length === 0 ? ", so there is nothing to set up here" : null}.
               {selling.some((grant) => controlOf(grant) === "revoke") ? " Selling lets the Marketplace transfer your items in a collection, and that stays on until you turn it off below." : null}
             </FlowBanner>
           ) : null}
@@ -428,11 +436,14 @@ function SettingsScreen() {
             <Group label="Granted to the Marketplace" grants={marketplace ? revocable : [...revocable, ...selling]} account={account} controlOf={controlOf} />
           ) : null}
           {marketplace && selling.length > 0 ? <Group label="For selling" grants={selling} account={account} controlOf={controlOf} /> : null}
-          {partial ? (
-            <p className="shop-settings__partial" role="status">
-              We couldn&apos;t check every collection you have items in or sold items from, so a permission to sell may be missing here.
-            </p>
-          ) : null}
+          {/* Always here, so a screen reader hears what it says as it changes. */}
+          <p className="shop-settings__partial" role="status">
+            {checking
+              ? "Checking the collections you have items in or sold items from…"
+              : partial
+                ? "We couldn't check every collection you have items in or sold items from, so a permission to sell may be missing here."
+                : null}
+          </p>
         </div>
       </div>
     </main>

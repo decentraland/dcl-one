@@ -13,7 +13,7 @@
 
 import { magicApiKey } from "./magic-config";
 import { signInKindFor } from "./signin-kind";
-import { SignInEndedError } from "./wallet";
+import { WalletSignInEndedError } from "./wallet";
 
 type Eip1193 = { request(args: { method: string; params?: unknown[] }): Promise<unknown> };
 export type MagicClient = {
@@ -66,7 +66,7 @@ export async function magicAccountState(magic: MagicLogin, account: string): Pro
 }
 
 export async function requireMagicAccount(magic: MagicLogin, account: string): Promise<void> {
-  if ((await magicAccountState(magic, account)) !== "current") throw new SignInEndedError("Your sign-in has ended. Sign in again on this site.");
+  if ((await magicAccountState(magic, account)) !== "current") throw new WalletSignInEndedError("Your sign-in has ended. Sign in again on this site.");
 }
 
 /** A Magic client; with `network`, one whose provider is on that chain through that RPC (Magic's frame reaches only the RPCs it allows). */

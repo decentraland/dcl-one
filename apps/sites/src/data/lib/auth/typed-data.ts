@@ -6,7 +6,7 @@ import {
   type Eip712TypedData,
 } from "./thirdweb";
 import { magicClient, magicSessionMark, magicSigningKeyFor, requireMagicAccount } from "./magic-session";
-import { signTypedData as walletSignTypedData, SignInEndedError } from "./wallet";
+import { signTypedData as walletSignTypedData, WalletSignInEndedError } from "./wallet";
 
 type TypedDataInput = {
   domain: Record<string, unknown> & { chainId?: string | number; salt?: string };
@@ -100,7 +100,7 @@ export type Confirmed = { live: () => boolean; signIn: ManagedSignIn | null };
 /** Refuses once the confirmation ended, or `from`'s sign-in is no longer the one it was confirmed under (another, or a new one of the same account). */
 export function holdConfirmed(from: string, { live, signIn }: Confirmed): void {
   if (!live()) throw new ReviewEndedError();
-  if (!sameSignIn(managedSignIn(from), signIn)) throw new SignInEndedError(SIGN_IN_ENDED);
+  if (!sameSignIn(managedSignIn(from), signIn)) throw new WalletSignInEndedError(SIGN_IN_ENDED);
 }
 
 /**
@@ -124,14 +124,14 @@ export async function signTypedData(typedData: TypedDataInput, from: string, con
       .catch(() => null);
     if (dev) return dev;
   }
-  throw new SignInEndedError(SIGN_IN_ENDED);
+  throw new WalletSignInEndedError(SIGN_IN_ENDED);
 }
 
 async function signAs(typedData: TypedDataInput, from: string, confirmed: Confirmed): Promise<string> {
   // Only a managed sign-in signs a confirmed operation: with none (a browser wallet's account, the developer identity) it is refused.
   const held = (): ManagedSignIn => {
     holdConfirmed(from, confirmed);
-    if (confirmed.signIn === null) throw new SignInEndedError(SIGN_IN_ENDED);
+    if (confirmed.signIn === null) throw new WalletSignInEndedError(SIGN_IN_ENDED);
     return confirmed.signIn;
   };
   let signature: string;
@@ -139,7 +139,7 @@ async function signAs(typedData: TypedDataInput, from: string, confirmed: Confir
   if (signIn.kind === "thirdweb") {
     // Read and asked in one step: the session the request carries is the one just compared.
     const inApp = signWithInAppSession(typedData, from);
-    if (!inApp) throw new SignInEndedError(SIGN_IN_ENDED);
+    if (!inApp) throw new WalletSignInEndedError(SIGN_IN_ENDED);
     signature = await inApp;
   } else {
     const magic = await magicClient(signIn.key);

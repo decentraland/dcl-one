@@ -498,6 +498,11 @@ describe("signing intents", () => {
       expect(withTypedData(added).get(TYPED_DATA)).toEqual({ networked: true, indirect: [] });
     });
 
+    it("follows a networked call through an exported require of the module", () => {
+      const added = 'export import kept = require("./magic-session");\nconst c = kept.magicClient(key, network);';
+      expect(withTypedData(added).get(TYPED_DATA)?.networked).toBe(true);
+    });
+
     it.each([
       ["a renamed import", `${IMPORT("magicClient as make")}const c = make(key, network);`],
       ["a renamed import, called by the key alone", `${IMPORT("magicClient as make")}const c = make(key);`],
