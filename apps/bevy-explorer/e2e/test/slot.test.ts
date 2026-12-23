@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
-import { freshSlot, slotsDir, takeSlot, type Slot } from '../driver/slot.ts'
+import { freshSlot, shareSlot, slotsDir, takeSlot, type Slot } from '../driver/slot.ts'
 
 /** A port with free ones after it. */
 async function freePort(): Promise<number> {
@@ -109,6 +109,57 @@ describe('when a run takes a slot', () => {
     it('should still keep other runs out of the slot', async () => {
       assert.notEqual((await take()).port, slot.port)
     })
+  })
+})
+
+describe('when launches one after another share a slot', () => {
+  let root: string
+  let slot: Slot
+  let shared: ReturnType<typeof shareSlot>
+  /** Open a page in the slot and close it again, as a launch does. */
+  const launch = async (): Promise<void> => {
+    const server = createServer()
+    await shared.each.serve((port) => new Promise<void>((resolve, reject) => void server.once('error', reject).listen(port, '127.0.0.1', resolve)))
+    await new Promise((resolve) => server.close(resolve))
+    await shared.each.release()
+  }
+  const taken = async (): Promise<boolean> => {
+    const other = await takeSlot(root, slot.port)
+    await other.release()
+    return other.port !== slot.port
+  }
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'slot-test-'))
+    slot = await takeSlot(root, await freePort())
+    shared = shareSlot(slot)
+    await launch()
+  })
+
+  afterEach(async () => {
+    await shared.release()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it('should keep other runs out between two launches', async () => {
+    assert.equal(await taken(), true)
+  })
+
+  it('should let the next launch serve on the same port, with a guest that is no longer new', async () => {
+    assert.equal(shared.each.reused, false)
+    await launch()
+    assert.equal(shared.each.reused, true)
+  })
+
+  it('should keep the slot when a launch ends before it served anything', async () => {
+    await shared.each.release()
+    assert.equal(await taken(), true)
+    await launch()
+  })
+
+  it('should free it once all are done', async () => {
+    await shared.release()
+    assert.equal(await taken(), false)
   })
 })
 

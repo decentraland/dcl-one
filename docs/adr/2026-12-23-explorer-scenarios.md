@@ -46,8 +46,16 @@ Measuring keeps to the same rule:
   its record. The profiler was chosen over the engine's own (`performance-profiler`), which needs a
   build of its own and sees neither the browser nor the scenes. It reads the names in the build, so it
   refuses one without them. The trace can hold credentials and is deleted unless it is asked for.
+- **It judges one thing: the engine's memory kept, in pairs of launches.** `perf compare` launches two
+  builds in turn and takes one number from each launch, for a metric named before the run. The verdict is
+  the exact interval of the median difference (order statistics, at least 95 %), which needs six pairs and
+  no assumption about how readings spread. An interval that includes zero is no verdict, never no
+  difference. A launch that broke a rule is listed and its pair replaced, for reasons that never look at
+  the metric. Averages over the visits inside a launch were rejected: they share caches, so they are not
+  samples.
 - **It gives no verdict on frame time or peak memory.** The laptop benchmark
   (`rendering/bevy-explorer/docs/guidelines/benchmark.md`) stays the judge of those for a pull request.
+  It reads the most memory a session used, not what stays from visit to visit.
 
 Feature tests keep `spec()` and `scenario()` (`driver/harness.ts`): they need the shared client, the
 automation account and the visual references.
