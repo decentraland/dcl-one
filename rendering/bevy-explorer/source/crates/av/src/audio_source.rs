@@ -170,6 +170,25 @@ pub(crate) fn clip_clock(elapsed: f64, duration: f64, looping: bool) -> f64 {
     }
 }
 
+/// The web backend's clock for a play after one more frame. The page plays in real time, also
+/// through a frame the engine was long over and while its tab was hidden, so the frame's real
+/// length counts in full: the engine's own time holds a frame to a quarter of a second, and a
+/// clock counted in it would fall behind the sound by the rest.
+#[cfg(any(feature = "html", test))]
+pub(crate) fn advance_clip_clock(
+    clock: f64,
+    frame: &Time<Real>,
+    playback_speed: f32,
+    duration: f64,
+    looping: bool,
+) -> f64 {
+    clip_clock(
+        clock + frame.delta_secs_f64() * playback_speed as f64,
+        duration,
+        looping,
+    )
+}
+
 /// The playback a scene's AudioSource asks for: every value of its emitter but the clip, the bus
 /// and the distance curve.
 fn playback(source: &PbAudioSource) -> AudioEmitter {
@@ -326,11 +345,14 @@ fn track_clip_load(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use bevy::prelude::{Real, Time};
     use common::structs::AudioEmitter;
 
     use super::{
-        asks_to_seek, clip_clock, clip_rests, continues_play, reads_clip_load, replays, ClipLoad,
-        PbAudioSource,
+        advance_clip_clock, asks_to_seek, clip_clock, clip_rests, continues_play, reads_clip_load,
+        replays, ClipLoad, PbAudioSource,
     };
 
     #[test]
@@ -496,6 +518,33 @@ mod tests {
         assert!(clock_after(0.0, 3.1, 3.0, false) >= 3.0);
         // a looping play started past the clip's end is within a pass too
         assert!((clip_clock(7.0, 3.0, true) - 1.0).abs() < 1e-9);
+    }
+
+    /// One frame of the engine as real time counts it, `seconds` long.
+    fn frame_of(seconds: f64) -> Time<Real> {
+        let mut frame = Time::<Real>::default();
+        frame.update_with_duration(Duration::ZERO);
+        frame.update_with_duration(Duration::from_secs_f64(seconds));
+        frame
+    }
+
+    #[test]
+    fn a_long_frame_counts_in_full_on_the_web_clock() {
+        // the tab was hidden for 12 s, which the engine sees as one frame: a clip of 8 s that
+        // was 2 s in has played out on the page, so its clock is past the end
+        let away = frame_of(12.0);
+        assert!(advance_clip_clock(2.0, &away, 1.0, 8.0, false) >= 8.0);
+        // a looping clip of 3 s that was 1 s in is 1 s into a later pass, with 2 s of it left
+        // when `loop` is then turned off
+        let looped = advance_clip_clock(1.0, &away, 1.0, 3.0, true);
+        assert!((looped - 1.0).abs() < 1e-6, "{looped}");
+        // the pitch scales the frame as it scales the sound
+        let slowed = advance_clip_clock(2.0, &away, 0.5, 30.0, false);
+        assert!((slowed - 8.0).abs() < 1e-6, "{slowed}");
+        // an ordinary frame
+        let frame = frame_of(0.016);
+        let next = advance_clip_clock(2.0, &frame, 1.0, 8.0, false);
+        assert!((next - 2.016).abs() < 1e-6, "{next}");
     }
 
     #[test]

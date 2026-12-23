@@ -9,7 +9,7 @@ use scene_runner::{ContainingScene, SceneEntity};
 use crate::{
     audio_buffer_changes::{buffer_changes, BufferChange},
     audio_host_wasm::{send, AudioCommand, InstanceId},
-    audio_source::{clip_clock, replaces_play, Playing, RetryEmitter},
+    audio_source::{advance_clip_clock, clip_clock, replaces_play, Playing, RetryEmitter},
 };
 
 pub struct AudioSourcePluginImpl;
@@ -166,7 +166,8 @@ fn manage_audio_sources(
     player: Query<Entity, With<PrimaryUser>>,
     settings: Res<AudioSettings>,
     pan: VolumePanning,
-    time: Res<Time>,
+    // the page plays in real time, so a play is counted in it ([`advance_clip_clock`])
+    time: Res<Time<Real>>,
 ) {
     let current_scenes = player
         .single()
@@ -175,7 +176,6 @@ fn manage_audio_sources(
         .unwrap_or_default();
 
     let mut prev_instances = std::mem::take(&mut audio.graphs);
-    let elapsed = time.delta_secs_f64();
 
     for (ent, emitter, maybe_gt, maybe_scene_ent, maybe_layers, maybe_retry) in query.iter() {
         commands.entity(ent).try_remove::<RetryEmitter>();
@@ -228,8 +228,10 @@ fn manage_audio_sources(
 
         let instance = match existing {
             Some(existing) => {
-                existing.elapsed_time = clip_clock(
-                    existing.elapsed_time + elapsed * emitter.playback_speed as f64,
+                existing.elapsed_time = advance_clip_clock(
+                    existing.elapsed_time,
+                    &time,
+                    emitter.playback_speed,
                     existing.duration,
                     emitter.r#loop,
                 );

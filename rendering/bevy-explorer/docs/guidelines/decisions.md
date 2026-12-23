@@ -543,9 +543,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   from the moment it asks for the play. Here a play that was asked for and has not started reads
   `MS_LOADING`, or stays `MS_READY` when a ready clip is played again: kira has made no instance
   for it yet (the clip is still decoding, or there is no output device), or on the web the page
-  has no buffer for it. `MS_PLAYING` is sent once the backend has the play. On the web the engine
-  counts a play from the start it sent to the page, so a page whose audio is suspended still
-  reads `MS_PLAYING`. The other states are as in unity-explorer.
+  has no buffer for it. `MS_PLAYING` is sent once the backend has the play. On the web the page
+  does not report a sound's end, so the engine counts each play itself, from the start it sent
+  to the page and in real time, as the page plays it: a frame the engine was long over, and the
+  time its tab was hidden, count in full, where the engine's own time holds a frame to a quarter
+  of a second. A page whose audio is suspended still reads `MS_PLAYING`. The other states are as
+  in unity-explorer.
 - **A clip that ends tells its scene, and only a write that asks to play it plays it again.**
   When a clip that does not loop plays to its end, the engine writes the scene's `AudioSource`
   back with `playing` false, once, as unity-explorer does and as the Animator does for a clip
@@ -584,10 +587,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   such request to sound sends a `currentTime`, as `playSound` does.
 
   On the web one case of `loop` turned on is left. The engine tells a play that is still
-  running from its own clock, as it stood a frame earlier, and the page does not report a
-  sound's end. A write that turns `loop` on in the last frame or two of a clip can find that
-  clock short of the end when the page has already played the clip out. The play is then kept,
-  the page does not start a sound that ended again, and the clip reads `MS_PLAYING` in silence
+  running from its own clock, as it stood a frame earlier. A write that turns `loop` on in the
+  last frame or two of a clip can find that clock short of the end when the page has already
+  played the clip out, and so can one made in the first frame after a long one, such as the
+  frame that follows a hidden tab, when the clip ended in between. The play is then kept, the
+  page does not start a sound that ended again, and the clip reads `MS_PLAYING` in silence
   until the scene stops it, seeks or names another clip.
 
   `/set_component` writes at the timestamp the scene's store gives it, so it reads as a write
