@@ -2,9 +2,11 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import type { Reading } from '../../driver/run-scenario.ts'
+import { until } from '../../driver/wait.ts'
 import { PhaseMeasure, summarize, type Probe } from '../../profile/measure.ts'
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+const happens = (what: string, done: () => boolean): Promise<boolean> => until(done, Boolean, { timeoutMs: 10_000, intervalMs: 1, what })
 
 describe('when a phase is measured', () => {
   let calls: string[]
@@ -34,9 +36,8 @@ describe('when a phase is measured', () => {
 
   it('should read again and again while it lasts', async () => {
     await measure.begin()
-    await pause(60)
-    await measure.end()
-    assert.ok(calls.filter((call) => call === 'sample').length > 3)
+    await happens('a fourth reading', () => calls.filter((call) => call === 'sample').length > 3)
+    assert.ok(!calls.includes('end'))
   })
 
   it('should stop reading once the run is over inside the phase', async () => {
@@ -64,7 +65,7 @@ describe('when a phase is measured', () => {
     }
     await measure.begin()
     measure.hold()
-    await pause(60)
+    await happens('the last reading', () => readings.length === 0)
     await assert.rejects(measure.end(), /the page crashed/)
     assert.deepEqual(measure.taken(), { memory: { value: 700, peak: 900 } })
   })
