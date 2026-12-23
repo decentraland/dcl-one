@@ -727,35 +727,43 @@ class ContentMigrationCases(harness.PostgresCase):
         request = 'e0000000-0000-4000-8000-000000000001'
         self.sql(db, f"""
             CREATE TABLE collections (id uuid PRIMARY KEY, updated_at timestamp NOT NULL);
-            INSERT INTO collections VALUES ('{COLLECTION}', '2026-01-01');
+            INSERT INTO collections VALUES ('{COLLECTION}', '2020-01-01');
             CREATE TABLE collection_events (id uuid PRIMARY KEY, collection_id uuid, type text, actor text,
                 actor_address text, payload jsonb DEFAULT '{{}}', created_at timestamp);
             INSERT INTO collection_events (id, collection_id, type, actor, payload, created_at) VALUES
-              ('{request}', '{COLLECTION}', 'review.approval_requested', 'system', '{{"wasApproved":true}}', '2026-01-02'),
-              (gen_random_uuid(), '{COLLECTION}', 'review.comment', 'creator', '{{}}', '2026-01-03'),
-              (gen_random_uuid(), '{self.MISSING}', 'review.approved', 'curator', '{{}}', '2026-01-04');
+              ('{request}', '{COLLECTION}', 'review.approval_requested', 'system', '{{"wasApproved":true}}', '2020-01-02'),
+              (gen_random_uuid(), '{COLLECTION}', 'review.comment', 'creator', '{{}}', '2020-01-03'),
+              (gen_random_uuid(), '{self.MISSING}', 'review.approved', 'curator', '{{}}', '2020-01-04');
         """)
-        extracted = f"SELECT changed_at FROM ({event.extract.read_text()}) e WHERE id = '{request}';"
+        extracted = f"SELECT changed_at FROM ({event.extract.read_text()}) e WHERE id = '{request}'"
         self.assertEqual(self.sql(db, extracted).strip(), '')
-        self.sql(db, f"""INSERT INTO collection_events (id, collection_id, type, actor, created_at)
-            VALUES (gen_random_uuid(), '{COLLECTION}', 'review.rejected', 'curator', '2026-01-05');""")
-        self.assertEqual(self.sql(db, extracted).strip(), '2026-01-05 00:00:00+00')
         env = {'BUILDER_SERVER_DATABASE_URL': self.url(db), 'TARGET_DATABASE_URL': self.url(db)}
+
+        def walk():
+            code, out = self.migrate('run', 'builder-server', '--step', 'collection_event',
+                                     '--batch-size', '1', sources_dir=harness.migrate.SOURCES)
+            self.assertEqual(code, 0, out)
+
         with patch.dict(os.environ, env):
+            walk()
+            self.assertEqual(self.sql(db, 'SELECT type FROM builder.collection_events;').strip(), 'review.comment')
+            self.sql(db, f"""INSERT INTO collection_events (id, collection_id, type, actor, created_at)
+                VALUES (gen_random_uuid(), '{COLLECTION}', 'review.rejected', 'curator',
+                        clock_timestamp() AT TIME ZONE 'UTC');""")
+            self.assertEqual(self.sql(db, f"""SELECT ({extracted}) = (SELECT created_at AT TIME ZONE 'UTC'
+                FROM collection_events WHERE type = 'review.rejected');""").strip(), 't')
             for _ in range(2):
-                code, out = self.migrate('run', 'builder-server', '--step', 'collection_event', '--restart',
-                                         '--batch-size', '1', sources_dir=harness.migrate.SOURCES)
-                self.assertEqual(code, 0, out)
+                walk()
                 self.assertEqual(self.sql(db, """SELECT e.id, e.type, e.actor, e.payload, e.created_at
                     FROM builder.collection_events e JOIN dcl_migration.builder_imported i
                     ON i.step = 'collection_event' AND i.id = e.id::text
                     WHERE e.type = 'review.approval_requested';""").strip(),
-                    f'{request}\treview.approval_requested\tsystem\t{{"wasApproved": true}}\t2026-01-02 00:00:00')
+                    f'{request}\treview.approval_requested\tsystem\t{{"wasApproved": true}}\t2020-01-02 00:00:00')
                 self.assertEqual(self.sql(db, """SELECT string_agg(type, ',' ORDER BY created_at)
                     FROM builder.collection_events;""").strip(),
                     'review.approval_requested,review.comment,review.rejected')
         self.sql(db, f"""INSERT INTO collection_events (id, collection_id, type, actor, created_at)
-            VALUES (gen_random_uuid(), '{COLLECTION}', 'changes.submitted', 'creator', '2026-01-04');""")
+            VALUES (gen_random_uuid(), '{COLLECTION}', 'changes.submitted', 'creator', '2020-01-04');""")
         self.assertEqual(self.sql(db, extracted).strip(), '')
 
     def test_when_importing_slot_cheques_it_should_keep_each_salt_once_for_its_collections_provider(self):
