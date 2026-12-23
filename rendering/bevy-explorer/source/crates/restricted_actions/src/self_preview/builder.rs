@@ -211,7 +211,10 @@ fn upstream(builder_api: &str) -> bool {
 /// A file prefix no node accepts, for a collection with no grant. Each collection has its own, so
 /// moving one's files leaves the others'.
 fn dead_base(builder_api: &str, collection_id: &str) -> String {
-    builder_granted_base(builder_api, &format!("-{collection_id}"))
+    // random per session, so no other collection can be put on it and moved with it
+    static SESSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let session = SESSION.get_or_init(|| uuid::Uuid::new_v4().simple().to_string());
+    builder_granted_base(builder_api, &format!("-{collection_id}-{session}"))
 }
 
 /// Whether a grant may be sent to `builder_api`: Decentraland's own builder, the builder route of
@@ -889,6 +892,7 @@ pub(super) fn drive_grants(
                 // a read refused meanwhile failed for good where it was shown
                 if std::mem::take(&mut entry.denied) || !matches!(purpose, Purpose::Renew) {
                     apply_items(entry, &builder_api, &mut drafts, true);
+                    entry.old_base = None;
                 }
                 if let Purpose::Register(waiting) = purpose {
                     for sender in waiting {
