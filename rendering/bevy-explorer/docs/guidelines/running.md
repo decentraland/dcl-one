@@ -123,14 +123,22 @@ certificates are checked against the operating system's trust store.
 Native scene Fetch ignores automatic proxy settings, including proxy environment variables.
 It requires a direct connection on networks that mandate an HTTP proxy.
 
-A scene can load an image from a URL it does not deploy, as a texture source or as an image a
-glTF references by URI; other asset types load only from the scene's deployed files. On
-desktop, that image request follows the native Fetch address rule: a public address after name
-resolution and after every redirect, with loopback and LAN addresses also reachable in preview
-and link-local and metadata addresses never. It also ignores automatic proxy settings, so
-external images need a direct connection on networks that mandate an HTTP proxy. On web, the
-browser resolves names and follows redirects, so the rule covers only an address or `localhost`
-written in the URL.
+A scene can load an image from a URL it does not deploy, as a texture source or as an image
+that a glTF at the scene's root references by URI. A glTF in a folder resolves such a URI under
+its own folder, so it names a file, not a URL. Every other asset that loads through the content
+reader (a model, a sound clip, a font) comes only from the scene's deployed files. Video and
+audio streams open their URLs themselves and are not covered by this rule. On desktop, the
+image request follows the native Fetch address rule: a public address after name resolution
+and after every redirect, and link-local and metadata addresses never. Loopback and LAN
+addresses are also reachable in preview and, outside preview, for the bundled bridge and an
+operator-selected `--system-scene`, as they are for that scene's Fetch. The allowance belongs
+to the scene's entity for the session. It also ignores automatic proxy settings, so external
+images need a direct connection on networks that mandate an HTTP proxy. On web, the browser
+resolves names and follows redirects, so the rule covers only an address or `localhost`
+written in the URL. A URL under the asset variants base is an exception: it is treated as the
+engine's own file, such as a remote LOD mesh, so any asset type loads from it and the general
+content client fetches it. The check looks only at the base prefix, so a scene can name a URL
+there as well. The host is the operator's own asset server.
 
 On web, a scene's Fetch and WebSocket go through the same permission, the same limits (five
 requests and thirty-two sockets a scene, the caps on what a socket buffers and receives, and on

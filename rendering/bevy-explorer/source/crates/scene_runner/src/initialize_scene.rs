@@ -320,13 +320,18 @@ pub(crate) fn load_scene_entity(
 
 pub(crate) fn load_scene_json(
     mut commands: Commands,
-    mut loading_scenes: Query<(Entity, &mut SceneLoading, &SceneEntityDefinitionHandle)>,
+    mut loading_scenes: Query<(
+        Entity,
+        &mut SceneLoading,
+        &SceneEntityDefinitionHandle,
+        Has<SuperUserScene>,
+    )>,
     scene_definitions: Res<Assets<EntityDefinition>>,
     ipfas: IpfsAssetServer,
 ) {
-    for (entity, mut state, h_scene) in loading_scenes
+    for (entity, mut state, h_scene, super_user) in loading_scenes
         .iter_mut()
-        .filter(|(_, state, _)| matches!(**state, SceneLoading::SceneEntity))
+        .filter(|(_, state, ..)| matches!(**state, SceneLoading::SceneEntity))
     {
         let mut fail = |msg: &str| {
             warn!("{entity:?} failed to initialize scene: {msg}");
@@ -363,6 +368,11 @@ pub(crate) fn load_scene_json(
             None,
             definition.metadata.as_ref().map(|v| v.to_string()),
         );
+        // the images a system scene names by url follow the address rule of its own requests
+        // (`dcl_js::request_policy::allow_private_network`)
+        if super_user && !server_mode() {
+            ipfas.ipfs().allow_local_network_urls(&definition.id);
+        }
 
         let crdt = definition.content.hash("main.crdt").map(|_| {
             ipfas

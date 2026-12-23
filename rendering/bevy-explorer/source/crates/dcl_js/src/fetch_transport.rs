@@ -102,24 +102,7 @@ pub async fn read_body(
     Ok(chunk)
 }
 
-pub use common::scene_http::{public_only_redirect, scene_client_builder};
-
-/// The default client for a scene's own requests. On the authoritative server redirects are
-/// disabled entirely (a 3xx must not silently re-target or forward signed headers). The
-/// desktop client keeps following them — matching the browser — but through
-/// [`public_only_redirect`]: a hostname hop is re-resolved by the client's public-only resolver at
-/// connect, and an IP-literal hop (dialled with no DNS lookup, so the resolver never sees it)
-/// is vetted by the policy.
-pub fn build_scene_client(allow_private: bool, is_server: bool) -> reqwest::Client {
-    scene_client_builder(allow_private)
-        .redirect(if is_server {
-            reqwest::redirect::Policy::none()
-        } else {
-            public_only_redirect(allow_private)
-        })
-        .build()
-        .unwrap()
-}
+pub use common::scene_http::{build_scene_client, public_only_redirect, scene_client_builder};
 
 /// Parse a URL host component as an IP literal, tolerating the brackets the `url` crate keeps
 /// around an IPv6 literal (`[::1]`). Returns `None` for a hostname.

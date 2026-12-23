@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    failed_remotes::Repeat, ipfs_path::IpfsType, ContentMap, EndpointConfig, IpfsEntity,
-    RealmConfig, ServerAbout,
+    download::DownloadClient, failed_remotes::Repeat, ipfs_path::IpfsType, ContentMap,
+    EndpointConfig, IpfsEntity, RealmConfig, ServerAbout,
 };
 use common::sync::MutexExt;
 use tokio::{
@@ -54,6 +54,14 @@ impl Server {
     }
 }
 
+const GENERAL: DownloadClient = DownloadClient::General;
+const PUBLIC_ONLY: DownloadClient = DownloadClient::EntityUrl {
+    local_network: false,
+};
+const LOCAL_NETWORK: DownloadClient = DownloadClient::EntityUrl {
+    local_network: true,
+};
+
 fn ipfs() -> Arc<IpfsIo> {
     IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
     Arc::new(IpfsIo::new(
@@ -79,7 +87,7 @@ fn asset(
         server.url(path),
         None,
         owner.map(str::to_owned),
-        false,
+        GENERAL,
     ))
 }
 
@@ -90,7 +98,7 @@ fn shared(io: &Arc<IpfsIo>, server: &Server, path: &str, owner: &str) -> SharedR
         path.into(),
         server.url(path),
         Some(owner.to_owned()),
-        false,
+        GENERAL,
     );
     if let Some(task) = task {
         IoTaskPool::get().spawn_compat(task).detach();
@@ -472,7 +480,7 @@ async fn a_stale_upgrade_cannot_revive_a_download_after_its_last_reader_left() {
         let mut old_result = old.result();
         drop(old);
         let (new, task) = io.share_download(CacheKey::Url("same".into()), 2, "same".into(),
-            server.url("same"), Some("next-scene".into()), false);
+            server.url("same"), Some("next-scene".into()), GENERAL);
         IoTaskPool::get().spawn_compat(task.expect("a generation with zero readers is terminal")).detach();
         assert!(!Arc::ptr_eq(&new.download, &stale));
         // A stale lookup can still hold the task handle when the last real reader goes.
@@ -561,7 +569,7 @@ async fn shared_downloads_keep_arrival_order_when_workers_poll_in_reverse() {
                 name.into(),
                 server.url(name),
                 Some("scene".into()),
-                false,
+                GENERAL,
             )
         };
         let (_first_reader, first) = share("first");
@@ -642,7 +650,7 @@ async fn a_failed_download_says_whether_asking_again_may_pass() {
         drop(closed);
         let error = io
             .clone()
-            .download(1, "refused".into(), url, None, None, false)
+            .download(1, "refused".into(), url, None, None, GENERAL)
             .await
             .err()
             .expect("nothing answers");
@@ -695,7 +703,7 @@ async fn fail_shared(
     key: CacheKey,
     status: &str,
 ) -> AssetReaderError {
-    let (reader, task) = io.share_download(key, 1, path.into(), server.url(path), None, false);
+    let (reader, task) = io.share_download(key, 1, path.into(), server.url(path), None, GENERAL);
     IoTaskPool::get().spawn_compat(task.unwrap()).detach();
     server.reply(path, &status_only(status)).await;
     let mut result = reader.result();
@@ -722,10 +730,12 @@ async fn a_content_hash_that_answers_a_client_error_is_remembered_for_the_sessio
             let key = CacheKey::Content(format!("bafk{path}"));
             let error = fail_shared(&io, &server, path, key, status).await;
             assert!(error.to_string().contains(&code.to_string()), "{error}");
-            let repeat =
-                io.failed_remotes
-                    .lock_ignore_poison()
-                    .repeat(&server.url(path), later, true);
+            let repeat = io.failed_remotes.lock_ignore_poison().repeat(
+                &server.url(path),
+                GENERAL,
+                later,
+                true,
+            );
             assert_eq!(
                 repeat,
                 Some(Repeat::Session(
@@ -774,12 +784,17 @@ async fn transient_and_url_keyed_failures_keep_the_retry_window() {
         let mut failed = io.failed_remotes.lock_ignore_poison();
         for url in &urls {
             assert_eq!(
-                failed.repeat(url, Instant::now(), false),
+                failed.repeat(url, GENERAL, Instant::now(), false),
                 Some(Repeat::Recent),
                 "{url}"
             );
             assert_eq!(
-                failed.repeat(url, Instant::now() + Duration::from_secs(11), false),
+                failed.repeat(
+                    url,
+                    GENERAL,
+                    Instant::now() + Duration::from_secs(11),
+                    false
+                ),
                 None,
                 "{url}"
             );
@@ -872,7 +887,7 @@ async fn a_preview_client_does_not_keep_a_content_failure_for_the_session() {
         let mut failed = io.failed_remotes.lock_ignore_poison();
         assert_eq!(failed.session_len(), 0);
         assert_eq!(
-            failed.repeat(&server.url("missing"), Instant::now(), false),
+            failed.repeat(&server.url("missing"), GENERAL, Instant::now(), false),
             Some(Repeat::Recent)
         );
     })
@@ -889,9 +904,12 @@ fn seed_session_404_at(io: &Arc<IpfsIo>, server: &Server, at: Instant) {
         "http://{}/contents/{MISSING}",
         server.0.local_addr().unwrap()
     );
-    io.failed_remotes
-        .lock_ignore_poison()
-        .record(url, Some(reqwest::StatusCode::NOT_FOUND), at);
+    io.failed_remotes.lock_ignore_poison().record(
+        url,
+        GENERAL,
+        Some(reqwest::StatusCode::NOT_FOUND),
+        at,
+    );
 }
 
 #[tokio::test]
@@ -934,7 +952,7 @@ async fn a_session_failure_answers_only_content_reads() {
         assert_eq!(
             io.failed_remotes
                 .lock_ignore_poison()
-                .repeat(&url, Instant::now(), true),
+                .repeat(&url, GENERAL, Instant::now(), true),
             Some(Repeat::Session(reqwest::StatusCode::NOT_FOUND))
         );
     })
@@ -950,6 +968,7 @@ async fn a_successful_download_clears_a_failure_of_its_url() {
         let url = server.url("found");
         io.failed_remotes.lock_ignore_poison().record(
             url.clone(),
+            GENERAL,
             Some(reqwest::StatusCode::NOT_FOUND),
             Instant::now(),
         );
@@ -957,7 +976,7 @@ async fn a_successful_download_clears_a_failure_of_its_url() {
         server.reply("found", OK).await;
         assert!(download.await.unwrap().is_ok());
         let mut failed = io.failed_remotes.lock_ignore_poison();
-        assert_eq!(failed.repeat(&url, Instant::now(), true), None);
+        assert_eq!(failed.repeat(&url, GENERAL, Instant::now(), true), None);
         assert_eq!(failed.session_len(), 0);
     })
     .await
@@ -1005,6 +1024,7 @@ async fn a_loopback_404_is_answered_from_memory_only_within_the_retry_window() {
         assert_eq!(
             io.failed_remotes.lock_ignore_poison().repeat(
                 &url,
+                GENERAL,
                 Instant::now() + Duration::from_secs(11),
                 false
             ),
@@ -1050,7 +1070,7 @@ async fn download_x(
     path: &str,
     key: CacheKey,
 ) -> Result<SharedBytes, AssetReaderError> {
-    let (reader, task) = io.share_download(key, 1, path.into(), server.url(path), None, false);
+    let (reader, task) = io.share_download(key, 1, path.into(), server.url(path), None, GENERAL);
     IoTaskPool::get().spawn_compat(task.unwrap()).detach();
     server.reply(path, OK).await;
     let mut result = reader.result();
@@ -1091,15 +1111,20 @@ async fn a_hash_mismatch_is_asked_for_again_after_the_retry_window() {
         {
             let mut failed = io.failed_remotes.lock_ignore_poison();
             assert_eq!(
-                failed.repeat(&url, Instant::now(), true),
+                failed.repeat(&url, GENERAL, Instant::now(), true),
                 Some(Repeat::Recent)
             );
             assert_eq!(
-                failed.repeat(&url, Instant::now() + Duration::from_secs(11), true),
+                failed.repeat(
+                    &url,
+                    GENERAL,
+                    Instant::now() + Duration::from_secs(11),
+                    true
+                ),
                 None
             );
             assert_eq!(failed.session_len(), 0);
-            assert!(!failed.may_pass(&url));
+            assert!(!failed.may_pass(&url, GENERAL));
         }
         // the next download of the url, answered with the right bytes, is read
         let right = CacheKey::Content(crate::content_hash::raw_cid(b"x"));
@@ -1431,6 +1456,89 @@ async fn preview_reads_an_image_url_on_the_local_network_but_follows_no_redirect
     );
 }
 
+/// A system scene's image on the local network loads outside preview, as its own requests reach
+/// it; another scene's does not, and no redirect leaves for a link-local address.
+#[tokio::test]
+async fn an_allowed_entity_reads_an_image_url_on_the_local_network() {
+    let server = Server::start().await;
+    let io = ipfs();
+    loopback_realm(&io, &server).await;
+    io.allow_local_network_urls(SCENE);
+
+    let image = scene_file(&server.url("probe.png"), true);
+    assert_eq!(read_served(&io, &server, &image, "probe.png").await, b"x");
+    // still no file of the scene's, and no link-local address
+    read_refused(&io, &server, &scene_file(&server.url("probe.glb"), false)).await;
+    let metadata = scene_file("http://169.254.169.254/latest/probe.png", true);
+    read_refused(&io, &server, &metadata).await;
+
+    // the allowance is that entity's alone
+    let other = IpfsPath::new(IpfsType::new_content_file(
+        "another-scene".to_owned(),
+        server.url("other.png"),
+    ))
+    .with_keyvalue(IpfsKey::Variant, "cc-lll-s-r".to_owned());
+    read_refused(&io, &server, &PathBuf::from(&other)).await;
+
+    let moved = scene_file(&server.url("moved.png"), true);
+    let redirect = b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let read = async {
+        match io.read(&moved).await {
+            Ok(_) => panic!("the redirect was followed"),
+            Err(e) => e,
+        }
+    };
+    let (error, ()) = timeout(LIMIT, async {
+        tokio::join!(read, server.reply("moved.png", redirect))
+    })
+    .await
+    .expect("a refused redirect fails the read at once");
+    assert!(
+        format!("{error:?}").contains("non-public address"),
+        "{error:?}"
+    );
+}
+
+/// A url one client failed to fetch is still asked for through another: what the entity url
+/// client cannot reach (it ignores the system proxy), the general client may.
+#[tokio::test]
+async fn a_failure_is_remembered_for_the_client_that_met_it() {
+    timeout(LIMIT, async {
+        let io = ipfs();
+        let server = Server::start().await;
+        let url = server.url("shared.png");
+        let download = |client: DownloadClient| {
+            tokio::spawn(io.clone().download(
+                1,
+                "shared.png".into(),
+                url.clone(),
+                None,
+                None,
+                client,
+            ))
+        };
+        let failed = download(LOCAL_NETWORK);
+        server
+            .reply(
+                "shared.png",
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        assert!(failed.await.unwrap().is_err());
+
+        let mut memory = io.failed_remotes.lock_ignore_poison();
+        let now = Instant::now();
+        assert_eq!(
+            memory.repeat(&url, LOCAL_NETWORK, now, false),
+            Some(Repeat::Recent)
+        );
+        assert_eq!(memory.repeat(&url, GENERAL, now, false), None);
+        assert_eq!(memory.repeat(&url, PUBLIC_ONLY, now, false), None);
+    })
+    .await
+    .expect("the download did not settle");
+}
+
 #[tokio::test]
 async fn a_read_joins_only_a_download_its_own_client_sends() {
     timeout(LIMIT, async {
@@ -1438,29 +1546,35 @@ async fn a_read_joins_only_a_download_its_own_client_sends() {
         Arc::get_mut(&mut io).unwrap().is_preview = true;
         io.preview_delay_ms.store(60_000, Ordering::Relaxed);
         let server = Server::start().await;
-        let share = |entity_url: bool| {
+        let share = |client: DownloadClient| {
             let (reader, task) = io.share_download(
                 CacheKey::Url("probe.png".to_owned()),
                 1,
                 "probe.png".into(),
                 server.url("probe.png"),
                 None,
-                entity_url,
+                client,
             );
             (reader, task.is_some())
         };
-        let (general, started) = share(false);
+        let (general, started) = share(GENERAL);
         assert!(started);
-        let (entity, started) = share(true);
+        let (entity, started) = share(PUBLIC_ONLY);
         assert!(
             started,
             "an entity url read joined the general client's download"
         );
         assert!(!Arc::ptr_eq(&general.download, &entity.download));
-        let (joined, started) = share(true);
+        let (local, started) = share(LOCAL_NETWORK);
+        assert!(
+            started,
+            "a read the local network is open to shared a download with one it is closed to"
+        );
+        assert!(!Arc::ptr_eq(&entity.download, &local.download));
+        let (joined, started) = share(PUBLIC_ONLY);
         assert!(!started);
         assert!(Arc::ptr_eq(&entity.download, &joined.download));
-        assert_eq!(io.in_flight.lock_ignore_poison().len(), 2);
+        assert_eq!(io.in_flight.lock_ignore_poison().len(), 3);
     })
     .await
     .expect("sharing did not settle");

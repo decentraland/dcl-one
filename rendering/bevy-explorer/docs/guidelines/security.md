@@ -222,15 +222,23 @@ the addresses it dials. Native scene Fetch fails where an HTTP proxy is required
 for outbound connections. This policy is separate from the backend URL guard.
 
 An asset load fetches a URL that an entity names in place of a file it deploys only for an
-image: a texture source, or an image a glTF references by URI
-([`IpfsIo::read`](../../source/crates/ipfs/src/lib.rs)). A model, a sound, a font or any other
-file named that way is not found, including an image listed for preloading. The URL must be
-`http` or `https` and must not name this machine or its network; preview allows loopback and LAN
-addresses, never link-local. On desktop a client built on the scene HTTP base fetches the image,
+image: a texture source, or an image that a glTF at the entity's root references by URI
+([`IpfsIo::read`](../../source/crates/ipfs/src/lib.rs)). A glTF in a folder resolves a URI under
+its own folder, so it cannot name a URL. A model, a sound, a font or any other
+file named that way is not found, including an image listed for preloading. Video and audio
+streams do not go through `IpfsIo::read`, so this rule does not cover them. The URL must be
+`http` or `https` and must not name this machine or its network. Loopback and LAN addresses are
+allowed in preview and for the entity of a scene whose own Fetch reaches them, the bundled
+bridge or an operator-selected system scene, outside the authoritative server
+(`IpfsIo::allow_local_network_urls`, set where `allow_private_network` holds); link-local
+addresses never are. On desktop the scene HTTP client (`common::scene_http::build_scene_client`,
+the constructor scene Fetch uses) fetches the image under the same allowance,
 so the addresses a hostname resolves to and each redirect are checked as well, and automatic
-proxy settings are ignored. On the web the browser resolves names and follows redirects, so the
+proxy settings are ignored. Downloads in flight and remembered failures are kept per client, so
+a read never takes another client's result. On the web the browser resolves names and follows redirects, so the
 check covers only what the URL itself says. A URL under the asset variants base, such as a
-remote LOD mesh, is the engine's own and uses the general content client. The authoritative
+remote LOD mesh, is the engine's own and uses the general content client. That exemption is by
+prefix alone, so it also applies to a URL a scene writes under that base. The authoritative
 server and offline captures fetch no URL named in place of a content file. The rule for when a
 file name is fetched as a URL has one definition, `IpfsType::unlisted_url`, which both the URL
 resolution and this check use.

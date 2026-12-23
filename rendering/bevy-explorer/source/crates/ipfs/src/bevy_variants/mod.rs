@@ -1414,7 +1414,7 @@ impl IpfsIo {
                     url.clone(),
                     Some(scene.to_owned()),
                     VARIANT_FETCH,
-                    false,
+                    crate::download::DownloadClient::General,
                 );
                 if let Some(task) = task {
                     IoTaskPool::get().spawn_compat(task).detach();

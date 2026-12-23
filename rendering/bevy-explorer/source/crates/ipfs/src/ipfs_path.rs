@@ -248,11 +248,11 @@ impl IpfsType {
                 .entities
                 .get(scene_hash)
                 .and_then(|entity| entity.collection.hash(file_path))
+                // not in the content map, or no content map registered: only a url can still be
+                // fetched, under the one rule `url_target` fetches it by
                 .or_else(|| {
-                    // not in the content map, or no content map registered: only a url can still
-                    // be fetched (see `url_target`)
-                    (!context.require_content_map && is_url(file_path))
-                        .then(|| Cow::Owned(digest_name(file_path)))
+                    self.unlisted_url(context)
+                        .map(|url| Cow::Owned(digest_name(url)))
                 }),
             IpfsType::UrlCached { hash, .. } => Some(Cow::Borrowed(hash)),
             IpfsType::Entity { hash, .. } => Some(Cow::Borrowed(hash)),

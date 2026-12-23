@@ -63,3 +63,20 @@ pub fn public_only_redirect(allow_private: bool) -> reqwest::redirect::Policy {
         }
     })
 }
+
+/// The default client for a scene's own requests, and for the urls the engine fetches because a
+/// scene named them. On the authoritative server redirects are disabled entirely (a 3xx must not
+/// silently re-target or forward signed headers). The desktop client keeps following them —
+/// matching the browser — but through [`public_only_redirect`]: a hostname hop is re-resolved by
+/// the client's public-only resolver at connect, and an IP-literal hop (dialled with no DNS
+/// lookup, so the resolver never sees it) is vetted by the policy.
+pub fn build_scene_client(allow_private: bool, is_server: bool) -> reqwest::Client {
+    scene_client_builder(allow_private)
+        .redirect(if is_server {
+            reqwest::redirect::Policy::none()
+        } else {
+            public_only_redirect(allow_private)
+        })
+        .build()
+        .unwrap()
+}
