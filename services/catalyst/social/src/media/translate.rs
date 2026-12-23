@@ -116,10 +116,15 @@ pub const SOURCE_CHARS_PER_HOUR: u32 = 100_000;
 /// Characters the node sends to the engine a day, all clients together.
 pub const NODE_CHARS_PER_DAY: u32 = 5_000_000;
 const NODE_KEY: &str = "node";
+/// What one text costs the engine besides its own characters, an empty text
+/// included: the `llm` engine answers each text with a completion of its
+/// own, instructions and all.
+pub const TEXT_OVERHEAD_CHARS: u32 = 100;
 
 /// What `POST /translate` spends: a request of its client address, and the
-/// characters the cache lacks, which go to the engine, of that address and
-/// of the node. A cached answer spends no characters.
+/// texts the cache lacks, which go to the engine, of that address and of the
+/// node, each text as its characters plus [`TEXT_OVERHEAD_CHARS`]. A cached
+/// answer spends no characters.
 pub struct Limits {
     requests: FleetLimiter,
     source_chars: FleetLimiter,
@@ -127,9 +132,11 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// The character budgets are never below one request's `TRANSLATE_CHAR_LIMIT`.
+    /// The character budgets are never below what one request can cost:
+    /// `TRANSLATE_CHAR_LIMIT` and the overhead of `TRANSLATE_BATCH_LIMIT`
+    /// texts.
     pub fn new(settings: &Settings) -> Self {
-        let request = u32::try_from(settings.char_limit).unwrap_or(u32::MAX);
+        let request = engine_cost(settings.char_limit, settings.batch_limit);
         Self::with_budgets(
             REQUESTS_PER_MINUTE,
             SOURCE_CHARS_PER_HOUR.max(request),
@@ -168,16 +175,15 @@ impl Limits {
         }
     }
 
-    /// Spends the characters of `texts` before they go to the engine. The
-    /// spend stays when the engine fails.
+    /// Spends what `texts` cost before they go to the engine. The spend
+    /// stays when the engine fails.
     async fn spend_engine(
         &self,
         pool: &PgPool,
         client: &str,
         texts: &[String],
     ) -> Result<(), ApiError> {
-        let chars: usize = texts.iter().map(|t| t.chars().count()).sum();
-        let chars = u32::try_from(chars).unwrap_or(u32::MAX);
+        let chars = engine_cost(texts.iter().map(|t| t.chars().count()).sum(), texts.len());
         let Ok(source) = self.source_chars.reserve(pool, client, chars).await else {
             return Err(ApiError::http(
                 429,
@@ -198,6 +204,17 @@ impl Limits {
         }
         Ok(())
     }
+}
+
+/// What `texts` texts of `chars` characters in all spend of the character
+/// budgets.
+fn engine_cost(chars: usize, texts: usize) -> u32 {
+    let overhead = u32::try_from(texts)
+        .unwrap_or(u32::MAX)
+        .saturating_mul(TEXT_OVERHEAD_CHARS);
+    u32::try_from(chars)
+        .unwrap_or(u32::MAX)
+        .saturating_add(overhead)
 }
 
 /// The client address the budgets count: the one `serve` pins to the socket
@@ -813,7 +830,9 @@ mod tests {
         let (one, other) = (Some("2001:db8:1:1::7"), Some("2001:db8:1:2::7"));
         let request = json!({ "q": ["hola", "mundo"], "target": "en" });
 
-        let app = limited(100, 10, 1000);
+        // Two texts of nine characters in all.
+        let cost = 9 + 2 * TEXT_OVERHEAD_CHARS;
+        let app = limited(100, cost, 1000);
         let (status, _) = post_from(&app, one, request.clone()).await;
         assert_eq!(status, StatusCode::OK);
         // The same /64 is the same client.
@@ -826,7 +845,7 @@ mod tests {
         let (status, _) = post_from(&app, other, request.clone()).await;
         assert_eq!(status, StatusCode::OK);
 
-        let app = limited(100, 1000, 10);
+        let app = limited(100, 1000, cost);
         let (status, _) = post_from(&app, one, request.clone()).await;
         assert_eq!(status, StatusCode::OK);
         let (status, body) = post_from(&app, other, request).await;
@@ -844,6 +863,78 @@ mod tests {
         let limits = Limits::new(&settings);
         let text = vec!["a".repeat(6_000_000)];
         assert!(limits.spend_engine(&lazy_pool(), "", &text).await.is_ok());
+
+        // As many texts as one batch holds, the overhead of each included.
+        let mut settings = Settings::for_tests(BackendKind::Mock);
+        settings.char_limit = 6_000_000;
+        settings.batch_limit = 60_000;
+        let limits = Limits::new(&settings);
+        let batch = vec!["a".repeat(100); 60_000];
+        assert!(limits.spend_engine(&lazy_pool(), "", &batch).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn every_text_for_the_engine_spends_the_budgets_whatever_its_length() {
+        let (one, other) = (Some("198.51.100.7"), Some("198.51.100.8"));
+
+        // An empty text spends the overhead of one text.
+        let app = limited(100, TEXT_OVERHEAD_CHARS, 1000);
+        let request = json!({ "q": "", "target": "en" });
+        let (status, _) = post_from(&app, one, request.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = post_from(&app, one, request.clone()).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            body["error"],
+            "Too much text to translate from this address, try again later"
+        );
+        let (status, _) = post_from(&app, other, request).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Ten texts of one character each spend ten overheads and ten
+        // characters, of the address and of the node.
+        let batch: Vec<String> = (0..10).map(|i| i.to_string()).collect();
+        let request = json!({ "q": batch, "target": "en" });
+        let cost = 10 * (1 + TEXT_OVERHEAD_CHARS);
+        let app = limited(100, cost - 1, 10 * cost);
+        let (status, _) = post_from(&app, one, request.clone()).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let app = limited(100, cost, 10 * cost);
+        let (status, _) = post_from(&app, one, request.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = post_from(&app, one, request.clone()).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let app = limited(100, 10 * cost, cost);
+        let (status, _) = post_from(&app, one, request.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = post_from(&app, other, request).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            body["error"],
+            "Translation budget exhausted, try again later"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_spend_the_node_refuses_leaves_the_address_its_budget() {
+        let text = texts(&["hola"]);
+        let cost = 4 + TEXT_OVERHEAD_CHARS;
+        let limits = Limits::with_budgets(100, cost, 2 * cost);
+        let pool = lazy_pool();
+        // Two addresses leave the node less than one more text costs.
+        for client in ["198.51.100.7", "198.51.100.8"] {
+            assert!(limits.spend_engine(&pool, client, &text).await.is_ok());
+        }
+        let refused = limits.spend_engine(&pool, "198.51.100.9", &text).await;
+        assert!(
+            matches!(refused, Err(ApiError::Http { status: 429, message }) if message.contains("budget exhausted"))
+        );
+        // The refused address still has all of its own budget.
+        let receipt = limits
+            .source_chars
+            .reserve(&pool, "198.51.100.9", cost)
+            .await;
+        assert!(receipt.is_ok());
     }
 
     /// The same text asked from another source language or in another
@@ -969,6 +1060,53 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_expired_translation_is_served_as_kept_when_the_budget_is_spent() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let (backend, calls) = counting_engine().await;
+        let mut settings = Settings::for_tests(BackendKind::Http);
+        settings.cache_ttl_days = Some(1);
+        // No text fits the address's budget.
+        let app = router(Arc::new(
+            MediaState::with_backend(pool.clone(), settings, backend)
+                .with_translate_limits(Limits::with_budgets(100, 1, 1000)),
+        ));
+        let text = uuid::Uuid::new_v4().simple().to_string();
+        let hash = cache::key_hash("auto", "text", &text);
+        sqlx::query(
+            "INSERT INTO social.translation_cache \
+             (backend, target_lang, text_sha256, translated_text, created_at) \
+             VALUES ('http', 'en', $1, 'kept', timezone('UTC', now()) - interval '2 days')",
+        )
+        .bind(&hash)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let client = Some("198.51.100.7");
+        let (status, body) = post_from(&app, client, json!({ "q": text, "target": "en" })).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["translatedText"], "kept");
+        // A text the cache lacks is still refused.
+        let missing = format!("{text}-missing");
+        let (status, _) = post_from(
+            &app,
+            client,
+            json!({ "q": [text, missing], "target": "en" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        sqlx::query(
+            "DELETE FROM social.translation_cache WHERE backend = 'http' AND text_sha256 = $1",
+        )
+        .bind(&hash)
+        .execute(&pool)
+        .await
+        .unwrap();
     }
 
     /// The contract the cache exists for: a second request with the same
