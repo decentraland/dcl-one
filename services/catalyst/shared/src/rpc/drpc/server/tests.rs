@@ -4,17 +4,18 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use prost::Message;
-use tokio::sync::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::{Mutex, Semaphore};
 
 use super::{RpcServer, RpcServerPort};
-use crate::rpc::drpc::client::{RpcClient, RpcClientModule, ServiceClient};
+use crate::rpc::drpc::client::{ClientResultError, RpcClient, RpcClientModule, ServiceClient};
 use crate::rpc::drpc::rpc_protocol::{
     CreatePort, CreatePortResponse, DestroyPort, RemoteError, Request, RequestModule, Response,
     RpcMessageTypes, StreamMessage,
     parse::{build_message_identifier, parse_header},
 };
 use crate::rpc::drpc::service_module_definition::ServiceModuleDefinition;
+use crate::rpc::drpc::stream_protocol::Generator;
 use crate::rpc::drpc::transport::memory::MemoryTransport;
 use crate::rpc::drpc::transport::{Transport, TransportError, TransportMessage};
 
@@ -259,6 +260,187 @@ async fn closing_a_connection_removes_only_its_ports() {
     };
     assert_eq!(server.ports.len(), 1);
     assert!(!server.ports.contains_key(&closed));
+}
+
+#[tokio::test]
+async fn a_connection_holds_a_bounded_number_of_ports() {
+    let mut server = server();
+    let events = server.get_server_events_sender();
+    tokio::spawn(async move { server.run().await });
+
+    let (client, transport) = MemoryTransport::create();
+    events.send_attach_transport(Arc::new(transport)).unwrap();
+    client.receive().await.unwrap();
+    let header = |kind: RpcMessageTypes, number| build_message_identifier(kind as u32, number);
+    let create = async |number| {
+        let create = CreatePort {
+            message_identifier: header(RpcMessageTypes::CreatePort, number),
+            port_name: "port".to_string(),
+        };
+        client.send(create.encode_to_vec()).await.unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), client.receive());
+        reply.await.unwrap().unwrap()
+    };
+    let mut last = Vec::new();
+    for number in 1..=8 {
+        last = create(number).await;
+        let created = Some((RpcMessageTypes::CreatePortResponse, number));
+        assert_eq!(parse_header(&last), created);
+    }
+    let refused = Some((RpcMessageTypes::RemoteErrorResponse, 9));
+    assert_eq!(parse_header(&create(9).await), refused);
+
+    healthy_client_is_served(&events).await;
+    let destroy = DestroyPort {
+        message_identifier: header(RpcMessageTypes::DestroyPort, 10),
+        port_id: CreatePortResponse::decode(last.as_slice()).unwrap().port_id,
+    };
+    client.send(destroy.encode_to_vec()).await.unwrap();
+    let created = Some((RpcMessageTypes::CreatePortResponse, 11));
+    assert_eq!(parse_header(&create(11).await), created);
+}
+
+struct Loaded(RpcClientModule<MemoryTransport>);
+
+impl ServiceClient<MemoryTransport> for Loaded {
+    fn set_client_module(module: RpcClientModule<MemoryTransport>) -> Self {
+        Loaded(module)
+    }
+}
+
+/// `Module` with a call that waits for `gate`, counted in `started` and `finished`, and a
+/// stream of the numbers 1 to 3.
+#[derive(Clone)]
+struct Gated {
+    gate: Arc<Semaphore>,
+    started: Arc<AtomicUsize>,
+    finished: Arc<AtomicUsize>,
+}
+
+impl Gated {
+    fn new() -> Self {
+        Self {
+            gate: Arc::new(Semaphore::new(0)),
+            started: Arc::default(),
+            finished: Arc::default(),
+        }
+    }
+
+    fn serve(&self) -> super::ServerEventsSender<dyn Transport> {
+        let mut server = RpcServer::<(), dyn Transport>::create(());
+        let state = self.clone();
+        server.set_module_registrator_handler(move |port| {
+            let mut module = ServiceModuleDefinition::new();
+            let state = state.clone();
+            module.add_unary("wait", move |_, _| {
+                let state = state.clone();
+                Box::pin(async move {
+                    state.started.fetch_add(1, Ordering::SeqCst);
+                    state.gate.acquire().await.unwrap().forget();
+                    state.finished.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![])
+                })
+            });
+            module.add_server_streams("count", |_, _| {
+                Box::pin(async {
+                    let (generator, source) = Generator::create();
+                    for number in 1..=3 {
+                        let _ = source.r#yield(number.to_string().encode_to_vec()).await;
+                    }
+                    Ok(generator)
+                })
+            });
+            port.register_module("Module".to_string(), module);
+        });
+        let events = server.get_server_events_sender();
+        tokio::spawn(async move { server.run().await });
+        events
+    }
+}
+
+async fn connect_loaded(
+    events: &super::ServerEventsSender<dyn Transport>,
+) -> (RpcClient<MemoryTransport>, Arc<Loaded>) {
+    let (client, transport) = MemoryTransport::create();
+    events.send_attach_transport(Arc::new(transport)).unwrap();
+    let mut client = RpcClient::new(client).await.unwrap();
+    let port = client.create_port("port").await.unwrap();
+    let module = Arc::new(port.load_module::<Loaded>("Module").await.unwrap());
+    (client, module)
+}
+
+#[tokio::test]
+async fn calls_past_the_connection_limit_are_refused_and_hold_up_nothing_else() {
+    let state = Gated::new();
+    let events = state.serve();
+    let (_client, module) = connect_loaded(&events).await;
+    let mut stream = module
+        .0
+        .call_server_streams_procedure::<(), String>("count", ())
+        .await
+        .unwrap();
+    let call = || {
+        let module = module.clone();
+        tokio::spawn(async move { module.0.call_unary_procedure::<(), ()>("wait", ()).await })
+    };
+    let running: Vec<_> = (0..32).map(|_| call()).collect();
+    wait_for(&state.started, 32).await;
+
+    let refused = tokio::time::timeout(Duration::from_secs(5), call());
+    let refused = refused.await.expect("the call past the limit is answered");
+    assert!(matches!(
+        refused.unwrap(),
+        Err(ClientResultError::Remote(error)) if error.error_code == 6
+    ));
+    // Each item is sent only after the acknowledgement of the one before it.
+    for number in ["1", "2", "3"] {
+        let item = tokio::time::timeout(Duration::from_secs(5), stream.next());
+        assert_eq!(item.await.unwrap().as_deref(), Some(number));
+    }
+    healthy_client_is_served(&events).await;
+
+    state.gate.add_permits(33);
+    for call in running {
+        call.await.unwrap().unwrap();
+    }
+    call().await.unwrap().unwrap();
+    assert_eq!(state.finished.load(Ordering::SeqCst), 33);
+}
+
+#[tokio::test]
+async fn a_running_call_finishes_after_its_connection_closes() {
+    let state = Gated::new();
+    let events = state.serve();
+    let (client, module) = connect_loaded(&events).await;
+    let call =
+        tokio::spawn(async move { module.0.call_unary_procedure::<(), ()>("wait", ()).await });
+    wait_for(&state.started, 1).await;
+    drop(client);
+    call.abort();
+    healthy_client_is_served(&events).await;
+    state.gate.add_permits(1);
+    wait_for(&state.finished, 1).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_hands_the_server_loop_a_bounded_number_of_frames() {
+    let mut server = server();
+    let (tx, mut notifications) = unbounded_channel();
+    server.process_server_events(tx);
+    let (transport, client, _) = stalled(0);
+    server
+        .get_server_events_sender()
+        .send_new_transport(1, transport)
+        .unwrap();
+    for _ in 0..100 {
+        client.send(vec![42]).unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(notifications.len(), 32);
+    for _ in 0..100 {
+        let frame = tokio::time::timeout(Duration::from_secs(1), notifications.recv());
+        assert!(frame.await.unwrap().is_some());
+    }
 }
 
 /// Connected callbacks follow attach order even when an older ServerReady

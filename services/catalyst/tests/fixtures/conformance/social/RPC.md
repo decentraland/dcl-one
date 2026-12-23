@@ -188,6 +188,7 @@ on the zero address and a second address created for the run). The local answers
 | Different addresses have separate channels | separate subscribers | `pubsub.rs` `each_address_has_its_own_channel` | ported |
 | A detached address's channel goes | remove subscriber on detach (2) | `pubsub.rs` `a_channel_without_subscribers_is_forgotten_on_the_next_publish` | covered |
 | The private call ends when the address's last socket detaches, not before | 3 cases | `context.rs` `presence_counts_sockets_per_address` (the predicate); PV `a_caller_that_disconnects_ends_the_call_for_the_callee` (the end) | covered, ported |
+| One socket holds at most 8 ports and runs at most 32 unary calls at once; one more of either is answered with a `RemoteError` (code 6) and changes nothing | — | `shared/src/rpc/drpc/server/tests.rs` `a_connection_holds_a_bounded_number_of_ports`, `calls_past_the_connection_limit_are_refused_and_hold_up_nothing_else` | differs: a limit of this node. The known clients use one port and a few calls at once; subscriptions are not counted (`docs/comms/comms-crate.md`) |
 | Start without creators, service registration, Redis channels, emitter internals | 6 cases | — | n/a |
 
 ## Friends, blocks and settings

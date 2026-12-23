@@ -16,7 +16,7 @@ use super::{
 use prost::Message;
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{
-    Mutex,
+    Mutex, Semaphore,
     mpsc::{self, UnboundedSender},
     oneshot::{Receiver as OneShotReceiver, Sender as OneShotSender, channel as oneshot_channel},
 };
@@ -33,10 +33,24 @@ struct InputFrame {
     payload: Option<Vec<u8>>,
 }
 
-#[derive(Default)]
+/// Unary calls one connection runs at once. A stream is not a call: it stays open for the
+/// life of the connection.
+const MAX_CALLS: usize = 32;
+
 pub struct ServerMessagesHandler {
     pub streams_handler: Arc<StreamsHandler>,
     listeners: parking_lot::Mutex<HashMap<u32, mpsc::Sender<InputFrame>>>,
+    calls: Arc<Semaphore>,
+}
+
+impl Default for ServerMessagesHandler {
+    fn default() -> Self {
+        Self {
+            streams_handler: Arc::default(),
+            listeners: parking_lot::Mutex::default(),
+            calls: Arc::new(Semaphore::new(MAX_CALLS)),
+        }
+    }
 }
 
 impl ServerMessagesHandler {
@@ -49,15 +63,23 @@ impl ServerMessagesHandler {
         self.listeners.lock().clear();
     }
 
-    /// Runs the handler in a spawned task, so requests are processed concurrently.
+    /// Runs the handler in a spawned task, so requests are processed concurrently, and to its
+    /// end even when the connection closes. A call past [`MAX_CALLS`] is refused: one waiting
+    /// here would hold up the stream acknowledgements behind it.
     pub fn process_unary_request<T: Transport + ?Sized + 'static>(
         &self,
         transport: Arc<T>,
         message_number: u32,
         procedure_handler: UnaryResponse,
-    ) {
+    ) -> ServerResult<()> {
+        let call = self.calls.clone().try_acquire_owned().map_err(|_| {
+            ServerResultError::External(ServerError::ConnectionLimit("calls in progress"))
+        })?;
         tokio::spawn(async move {
-            match procedure_handler.await {
+            let result = procedure_handler.await;
+            // Before the answer, so the client that reads it can call again.
+            drop(call);
+            match result {
                 Ok(procedure_response) => {
                     let response = Response {
                         message_identifier: build_message_identifier(
@@ -86,6 +108,7 @@ impl ServerMessagesHandler {
                 }
             };
         });
+        Ok(())
     }
 
     /// Runs the handler in a spawned task, so requests are processed concurrently.
@@ -1348,7 +1371,9 @@ mod tests {
                 .await
                 .is_err()
         );
-        handler.process_unary_request(transport.clone(), 8, Box::pin(async { Ok(vec![]) }));
+        handler
+            .process_unary_request(transport.clone(), 8, Box::pin(async { Ok(vec![]) }))
+            .unwrap();
         let reply = receive_frame(&peer).await;
         assert_eq!(parse_header(&reply), Some((RpcMessageTypes::Response, 8)));
         resume.send(()).unwrap();

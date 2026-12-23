@@ -695,6 +695,15 @@ Actual source verifier captures and real socket replays cover 81
 combinations. The Bevy Social client, the Unity explorer and
 `social-rpc-client-js` sign `/`.
 
+One `/social-rpc` socket holds at most 8 ports and runs at most 32 unary calls
+at once; `DestroyPort` and a finished call make room again. One more of either
+is answered at once with a `RemoteError` of code 6. It is not made to wait: the
+socket's stream acknowledgements come behind it on the same connection.
+Subscriptions are not calls and are not counted. A call that started runs to
+its end when the socket closes. At most 32 frames of a socket wait for its
+receiver and 32 for the server loop, which every socket shares and which never
+waits; past them the socket is not read until one is handled.
+
 A fleet configures the same `NATS_URL` on every Serve process. A single Serve process may opt into brokerless local messaging with `SERVE_STANDALONE=true`. Brokerless startup requires `ARCHIPELAGO_CONTROL_V4_AUDIENCE` to be unset.
 
 When the shared bus is enabled, Social registers its event subscription before
