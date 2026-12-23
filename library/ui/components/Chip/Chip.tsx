@@ -82,6 +82,8 @@ export function Chip({
     .filter(Boolean)
     .join(' ')
   const style = campaignGradient(accent, accentColors)
+  // pill-icon-text holds its icon in a 24px box, 8px from the start, whatever the icon's own size.
+  const iconSlot = variant === 'pill-text' && icon != null ? <span className={styles.icon}>{icon}</span> : icon
   if (clearOnly) {
     return (
       <button type="button" className={`${classes} ${styles.clearOnly}`} style={style} onClick={onClear} aria-label={clearLabel} data-accent={accent}>
@@ -94,7 +96,7 @@ export function Chip({
   return (
     <span className={classes} style={style} data-accent={accent}>
       <button type="button" className={styles.main} aria-pressed={selected} onClick={onClick} data-testid={testId}>
-        {icon}
+        {iconSlot}
         <span className={styles.label}>{label}</span>
         {badge != null && <> {badge}</>}
       </button>

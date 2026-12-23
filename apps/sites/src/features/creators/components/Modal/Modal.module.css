@@ -179,3 +179,8 @@
   border-top: 1px solid var(--dcl-transparencies-white-20);
   background: var(--dcl-brand-purple-dark);
 }
+
+/* An acceptance checkbox takes the free space above the actions, so the footer sits right under it. */
+.dialog [data-testid="checkbox-label"] ~ .footer {
+  margin-top: 0;
+}

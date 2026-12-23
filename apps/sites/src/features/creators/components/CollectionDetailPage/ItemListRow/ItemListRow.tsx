@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ItemThumb, type RarityTagRarity } from '@dcl/one-ui'
+import { ItemThumb } from '@dcl/one-ui'
 import { useIntl } from '@/data/lib/creators/intl'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { ITEM_NAME_MAX_LENGTH, isValidItemName } from '@/data/lib/creators/itemFactory'
@@ -221,8 +221,8 @@ export function ItemListRow({
   }
 
   const thumbnail = (
-    <ItemThumb size={60} rarity={isRarity(item.rarity) ? (item.rarity as RarityTagRarity) : undefined}>
-      <ItemFileImage className={styles.thumbImage} item={item} hash={thumbnailHash} />
+    <ItemThumb size={60} rarity={isRarity(item.rarity) ? item.rarity : undefined}>
+      <ItemFileImage className={styles.thumbImage} item={item} hash={thumbnailHash} loading="lazy" />
     </ItemThumb>
   )
 
