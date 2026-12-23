@@ -82,6 +82,11 @@ export function crdtSceneSystem(
   const receivedMessages: ReceiveMessage[] = []
   // Messages already processed by the engine but that we need to broadcast to other transports.
   const broadcastMessages: OutgoingMessage[] = []
+  // Children of a network parent that the renderer may have without it: the parent was not known
+  // here when their Transform was sent on, or it was named after that. They are looked at again
+  // when an entity peers know of, or the name of a parent, is new here.
+  const looseChildren = new Set<Entity>()
+  let parentsMayBeNew = false
 
   /**
    * Reads a chunk of binary messages and adds all the valid
@@ -176,6 +181,51 @@ export function crdtSceneSystem(
   }
 
   /**
+   * The local entity that is the child's network parent, if there is one here: it may not have
+   * arrived yet, or have been removed. The number peers have for it is never the answer, as it
+   * can be any other entity here. To the renderer such a child has no parent, which is also what
+   * it makes of a child whose parent was removed.
+   */
+  function findNetworkParent(child: Entity): Entity | undefined {
+    const { entityId, network } = findNetworkId(NetworkParent.get(child))
+    return network && entityId
+  }
+
+  /**
+   * The Transform of a child as the renderer is to have it, with its network parent as `parent`.
+   */
+  function transformForRenderer(child: Entity, message: ReceiveMessage): Uint8Array {
+    const parent = findNetworkParent(child)
+    if (parent === undefined) looseChildren.add(child)
+    else looseChildren.delete(child)
+    return networkUtils.fixTransformParent(message, Transform.get(child), parent)
+  }
+
+  /**
+   * Writes for the renderer the Transform of each loose child whose parent is here now. It has
+   * the timestamp it had: only the parent is new, and peers have nothing to hear of it. The
+   * renderer takes it, as between equal timestamps the greater bytes win and no parent is 0.
+   */
+  function attachLooseChildren(buffer: ReadWriteByteBuffer) {
+    if (!parentsMayBeNew) return
+    parentsMayBeNew = false
+    for (const child of looseChildren) {
+      const state = NetworkEntity.has(child) && NetworkParent.has(child) ? Transform.getCrdtState?.(child) : undefined
+      if (!state) {
+        // nothing to attach, or nothing yet: a Transform that arrives is sent with its parent
+        looseChildren.delete(child)
+        continue
+      }
+      const parent = findNetworkParent(child)
+      if (parent === undefined) continue
+      looseChildren.delete(child)
+      const message = { type: CrdtMessageType.PUT_COMPONENT, entityId: child, data: state.data } as ReceiveMessage
+      const data = networkUtils.fixTransformParent(message, undefined, parent)
+      PutComponentOperation.write(child, state.timestamp, Transform.componentId, data, buffer)
+    }
+  }
+
+  /**
    * The entities the renderer reserves (the root, the player, the camera and the avatars) are
    * the renderer's to change: a message for one is taken only from a transport that says it
    * may change those (`allowReservedEntities`), which the renderer's does.
@@ -233,6 +283,7 @@ export function crdtSceneSystem(
       entityId = engine.addEntity()
       network = { entityId: msg.entityId, networkId: msg.networkId }
       NetworkEntity.createOrReplace(entityId, network)
+      parentsMayBeNew = true
     }
     if (msg.type === CrdtMessageType.DELETE_ENTITY || msg.type === CrdtMessageType.DELETE_ENTITY_NETWORK) {
       // (a reserved entity is removed only by a transport that may change those)
@@ -279,6 +330,10 @@ export function crdtSceneSystem(
         if (!conflictMessage) {
           // Add message to transport queue to be processed by others transports
           broadcastMessages.push({ ...msg, localEntityId: entityId })
+          if (component.componentId === NetworkParent.componentId) {
+            looseChildren.add(entityId)
+            parentsMayBeNew = true
+          }
           onProcessEntityComponentChange && onProcessEntityComponentChange(entityId, msg.type, component, value)
         }
       } else {
@@ -426,6 +481,8 @@ export function crdtSceneSystem(
       const updates = component.getCrdtUpdates(shared)
       let ran = !quiet(entry, updates)
       for (const message of updates) {
+        // an entity this scene shares can be the parent a child of a peer's waits for
+        if (component.componentId === NetworkEntity.componentId) parentsMayBeNew = true
         const offset = buffer.currentWriteOffset()
         // Avoid creating messages if there is no transport that will handle it
         if (transports.some((t) => t.filter(message))) {
@@ -533,8 +590,7 @@ export function crdtSceneSystem(
 
         // If there was a LOCAL change in the transform. Add the parent to that transform
         if (isRendererTransport && message.type === CrdtMessageType.PUT_COMPONENT && transformNeedsFix) {
-          const parent = findNetworkId(NetworkParent.get(entityId))
-          const transformData = networkUtils.fixTransformParent(message, Transform.get(entityId), parent.entityId)
+          const transformData = transformForRenderer(entityId, message)
           const offset = buffer.currentWriteOffset()
           PutComponentOperation.write(entityId, message.timestamp, message.componentId, transformData, buffer)
           transportBuffer.writeBuffer(buffer.buffer().subarray(offset, buffer.currentWriteOffset()), false)
@@ -546,8 +602,7 @@ export function crdtSceneSystem(
           // PUT_NETWORK_COMPONENT -> PUT_COMPONENT
           let transformData: Uint8Array = 'data' in message ? message.data : new Uint8Array()
           if (transformNeedsFix) {
-            const parent = findNetworkId(NetworkParent.get(entityId))
-            transformData = networkUtils.fixTransformParent(message, Transform.get(entityId), parent.entityId)
+            transformData = transformForRenderer(entityId, message)
           }
           networkUtils.networkMessageToLocal(
             { ...message, data: transformData } as any,
@@ -573,6 +628,8 @@ export function crdtSceneSystem(
         // Common message
         transportBuffer.writeBuffer(message.messageBuffer, false)
       }
+
+      if (isRendererTransport) attachLooseChildren(transportBuffer)
 
       if (isNetworkTransport && transportBuffer.currentWriteOffset()) {
         __NetworkMessagesBuffer.push(transportBuffer.toBinary())
