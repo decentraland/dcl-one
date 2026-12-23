@@ -187,6 +187,12 @@ pub(crate) fn update_billboards(
 #[cfg(test)]
 mod tests {
     use bevy::transform::plugins::propagate_transforms;
+    use dcl_component::ComponentNameRegistry;
+
+    use crate::{
+        update_world::{mesh_renderer::tests::give_context, CrdtExtractors, TrackComponents},
+        SceneLoopSchedule,
+    };
 
     use super::*;
 
@@ -201,7 +207,23 @@ mod tests {
             PostUpdate,
             update_billboards.before(TransformSystem::TransformPropagate),
         );
+        let (camera, child) = spawn_billboard(
+            &mut app,
+            parent_transform,
+            child_transform,
+            camera_transform,
+            mode,
+        );
+        (app, camera, child)
+    }
 
+    fn spawn_billboard(
+        app: &mut App,
+        parent_transform: Transform,
+        child_transform: Transform,
+        camera_transform: Transform,
+        mode: BillboardMode,
+    ) -> (Entity, Entity) {
         let camera = app
             .world_mut()
             .spawn((PrimaryCamera::default(), camera_transform))
@@ -228,7 +250,7 @@ mod tests {
             ))
             .id();
 
-        (app, camera, child)
+        (camera, child)
     }
 
     #[test]
@@ -457,11 +479,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn scene_write_in_the_dead_zone_survives_both_billboard_steps() {
-        #[derive(Resource)]
-        struct NextCamera(Vec3);
+    /// Where `PostUpdateSets::CameraUpdate` puts the camera.
+    #[derive(Resource)]
+    struct NextCamera(Vec3);
 
+    /// The plugin's two steps, with a camera that moves between them.
+    fn plugin_app(camera_transform: Transform) -> (App, Entity) {
         fn move_camera(
             next: Res<NextCamera>,
             mut camera: Single<&mut Transform, With<PrimaryCamera>>,
@@ -470,52 +493,72 @@ mod tests {
         }
 
         let mut app = App::new();
-        let near = |direction| camera_near_billboard(direction, 0.24).translation;
-        app.add_plugins(TransformPlugin)
-            .insert_resource(NextCamera(near(Vec3::NEG_X)))
-            .add_systems(
+        app.init_resource::<CrdtExtractors>()
+            .init_resource::<ComponentNameRegistry>()
+            .init_resource::<SceneLoopSchedule>()
+            .init_resource::<TrackComponents>()
+            .insert_resource(NextCamera(camera_transform.translation))
+            .add_plugins((TransformPlugin, BillboardPlugin))
+            .configure_sets(
                 PostUpdate,
                 (
-                    propagate_transforms,
-                    update_billboards,
-                    move_camera,
-                    update_billboards,
+                    PostUpdateSets::EarlyTransformPropagate,
+                    PostUpdateSets::EarlyBillboard,
+                    PostUpdateSets::CameraUpdate,
+                    PostUpdateSets::Billboard,
                 )
                     .chain()
                     .before(TransformSystem::TransformPropagate),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    propagate_transforms.in_set(PostUpdateSets::EarlyTransformPropagate),
+                    move_camera.in_set(PostUpdateSets::CameraUpdate),
+                ),
             );
-        app.world_mut().spawn((
-            PrimaryCamera::default(),
-            Transform::from_translation(near(Vec3::X)),
-        ));
-        let root = app.world_mut().spawn(PARENT).id();
-        let billboard = app
-            .world_mut()
-            .spawn((
-                Transform::from_translation(BILLBOARD_LOCAL),
-                ChildOf(root),
-                Billboard {
-                    mode: BillboardMode(BillboardMode::ALL),
-                    target: None,
-                },
-                SceneEntity {
-                    root,
-                    scene_id: crate::SceneId(root),
-                    id: SceneEntityId::new(1, 0),
-                },
-            ))
-            .id();
+        let (_, billboard) = spawn_billboard(
+            &mut app,
+            PARENT,
+            Transform::from_translation(BILLBOARD_LOCAL),
+            camera_transform,
+            BillboardMode(BillboardMode::ALL),
+        );
         app.update();
+        (app, billboard)
+    }
 
+    fn write_scene_rotation(app: &mut App, billboard: Entity) {
         app.world_mut()
             .get_mut::<Transform>(billboard)
             .unwrap()
             .rotation = scene_rotation();
+    }
+
+    #[test]
+    fn scene_write_in_the_dead_zone_survives_both_billboard_steps() {
+        let (mut app, billboard) = plugin_app(camera_near_billboard(Vec3::X, 0.24));
+        app.world_mut().resource_mut::<NextCamera>().0 =
+            camera_near_billboard(Vec3::NEG_X, 0.24).translation;
+        write_scene_rotation(&mut app, billboard);
         app.update();
         assert_eq!(rotation(&app, billboard), scene_rotation());
 
-        app.world_mut().resource_mut::<NextCamera>().0 = near(Vec3::X) + Vec3::X;
+        // the early step still sees the camera inside
+        app.world_mut().resource_mut::<NextCamera>().0 =
+            camera_near_billboard(Vec3::X, 3.0).translation;
         assert!(frame_writes(&mut app, billboard));
+    }
+
+    #[test]
+    fn scene_write_as_the_camera_enters_the_dead_zone_keeps_the_last_facing() {
+        let (mut app, billboard) = plugin_app(camera_near_billboard(Vec3::X, 3.0));
+        let last_facing = rotation(&app, billboard);
+        app.world_mut().resource_mut::<NextCamera>().0 =
+            camera_near_billboard(Vec3::Z, 0.24).translation;
+        write_scene_rotation(&mut app, billboard);
+        app.update();
+        assert!(rotations_equal(rotation(&app, billboard), last_facing));
     }
 
     #[test]
@@ -531,27 +574,11 @@ mod tests {
                 .spawn((target, GlobalTransform::from(target)))
                 .id();
             let root = app.world().get::<SceneEntity>(billboard).unwrap().root;
-            let mut context = RendererSceneContext::new(
-                crate::SceneId(root),
-                "hash".to_owned(),
-                String::new(),
-                false,
-                0,
-                "title".to_owned(),
-                IVec2::ZERO,
-                [IVec2::ZERO].into_iter().collect(),
-                default(),
-                default(),
-                default(),
-                root,
-                0.0,
-                false,
-                "7",
-                false,
-                false,
-            );
-            context.associate_bevy_entity(target_id, target);
-            app.world_mut().entity_mut(root).insert(context);
+            give_context(&mut app, root);
+            app.world_mut()
+                .get_mut::<RendererSceneContext>(root)
+                .unwrap()
+                .associate_bevy_entity(target_id, target);
             app.world_mut()
                 .get_mut::<Billboard>(billboard)
                 .unwrap()

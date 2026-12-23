@@ -2550,6 +2550,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Unity shows the frame empty when its `HEAD` request fails or names neither an image nor a
   video. Unity's 8 MiB limit on a still NFT image, which applies only with its texture converter
   off, is not applied.
+- **A billboard's scene write is replaced in the frame the camera comes within 0.25 m.** Closer
+  than that a billboard keeps its rotation, and one its scene writes there stays as written, as in
+  the Unity client. `EarlyBillboard` runs before the camera moves, so in the frame the camera
+  enters it still turns a billboard whose transform the scene has just written, and `Billboard`
+  then leaves it. The scene's next write there shows. Deferring the early step to this frame's
+  camera would leave a virtual camera parented to a billboard reading the scene's raw rotation.
 
 ## Deliberate choices that look like mistakes
 
