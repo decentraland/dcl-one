@@ -42,7 +42,8 @@ class TestDuplicateReads(unittest.TestCase):
 
     def test_sweep_matches_pairwise_classification(self):
         rng = random.Random(42)
-        for ttl in (0, 1, 10, 1000):
+        # 50 keeps the sweep and expires intervals inside it.
+        for ttl in (0, 1, 10, 50, 1000):
             rows = []
             for seq in range(400):
                 first = rng.randrange(25)
