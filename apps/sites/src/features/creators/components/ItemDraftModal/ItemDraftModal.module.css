@@ -5,6 +5,10 @@
   height: min(736px, calc(100vh - 112px));
   overflow: hidden;
 
+  @media (max-width: 768px) {
+    flex-direction: column;
+  }
+
   &[data-uploading] {
     pointer-events: none;
     opacity: 0.7;
@@ -205,6 +209,7 @@
   align-items: center;
   gap: 4px;
   font-size: 12px;
+  font-weight: 400;
   line-height: normal;
   color: var(--dcl-neutrals-silver);
 
@@ -219,34 +224,10 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
 
-  /* Yes/No: the two-option segmented switch, a dark track holding a white selected pill. */
-  &[data-joined] {
-    align-self: flex-start;
-    gap: 4px;
-    padding: 4px;
-    border-radius: var(--dcl-radius-full);
-    background: var(--dcl-transparencies-black-40);
-
-    & > * {
-      justify-content: center;
-      width: 48px;
-      height: 32px;
-      padding: 0;
-      border-radius: var(--dcl-radius-full);
-      background: none;
-      color: var(--dcl-neutrals-silver);
-      font-size: 16px;
-      font-weight: 600;
-      line-height: 1.5;
-      text-transform: none;
-      letter-spacing: 0;
-    }
-    & > [data-selected] {
-      background: var(--dcl-neutrals-white);
-      color: var(--dcl-neutrals-shadow);
-    }
-  }
+.switch {
+  align-self: flex-start;
 }
 
 /* The design's toggle-icon-text-button (md, web), drawn here as a radio so the group keeps its arrow keys. */
@@ -310,6 +291,7 @@
 .errorText {
   margin: 0;
   font-size: 13px;
+  font-weight: 400;
   color: var(--color-err-strong);
 }
 
@@ -335,9 +317,10 @@
 .footer {
   display: flex;
   flex-shrink: 0;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 8px 16px;
   padding-top: 24px;
   border-top: 1px solid var(--dcl-transparencies-white-20);
 
@@ -345,16 +328,24 @@
     padding: 16px 24px;
   }
 
-  @media (max-width: 1200px) {
+  /* One group of buttons on phones: the main action takes its own row when they don't all fit. */
+  @media (max-width: 768px) {
     & button {
-      min-width: 0;
+      flex: 1 0 auto;
     }
   }
 }
 
 .footerRight {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
+  margin-left: auto;
+
+  @media (max-width: 768px) {
+    display: contents;
+  }
 }
 
 .processingPane {

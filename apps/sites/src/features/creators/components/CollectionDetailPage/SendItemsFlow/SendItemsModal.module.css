@@ -135,22 +135,6 @@
   gap: 8px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--dcl-transparencies-white-20);
-
-  /* The design's small outline button. */
-  & > .linkButton {
-    gap: 6px;
-    min-height: 32px;
-    padding: 0 12px;
-    border: 1.5px solid var(--dcl-transparencies-white-40);
-    border-radius: var(--dcl-radius-sm);
-    font-size: 12px;
-    text-transform: uppercase;
-
-    &:hover {
-      background: var(--dcl-transparencies-white-10);
-      text-decoration: none;
-    }
-  }
 }
 
 .label {

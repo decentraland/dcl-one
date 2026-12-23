@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { SegmentedSwitchText } from '@dcl/one-ui'
 import { CategorySelect } from '../../CategorySelect'
 import {
   ExpandMoreIcon,
@@ -22,9 +23,11 @@ import type { Mapping } from '@/data/lib/creators/mappings'
 import { decodeLinkedUrn, type LinkedContract } from '@/data/lib/creators/thirdParty'
 import { MappingEditor } from '../../MappingEditor'
 import { getCategoryOptions, getVariantTargets, type ItemDraft } from './AddItemsModal.state'
-import { BodyShapePicker, DraftPreviewPane } from '../../ItemDraftModal'
+import { BodyShapePicker, DraftPreviewPane, pickRadioWithKeys } from '../../ItemDraftModal'
 import draftModal from '../../ItemDraftModal/ItemDraftModal.module.css'
 import styles from './AddItemsModal.module.css'
+
+const PLAY_MODES = [EmotePlayMode.LOOP, EmotePlayMode.SIMPLE] as const
 
 type Props = {
   draft: ItemDraft
@@ -160,27 +163,17 @@ export function DraftForm({
         {isSingleShape && (
           <div className={draftModal.field}>
             {t('add_items_modal.variant_question')}
-            <div
-              className={draftModal.segmented}
-              data-joined
-              role="radiogroup"
+            <SegmentedSwitchText
+              className={draftModal.switch}
+              size="md"
               aria-label={t('add_items_modal.variant_question')}
-            >
-              {[true, false].map(answer => (
-                <button
-                  className={draftModal.segmentButton}
-                  key={String(answer)}
-                  type="button"
-                  role="radio"
-                  aria-checked={draft.isVariant === answer}
-                  data-selected={draft.isVariant === answer || undefined}
-                  data-testid={`variant-${answer ? 'yes' : 'no'}`}
-                  onClick={() => onUpdate(draft.id, { isVariant: answer, variantTargetId: null })}
-                >
-                  {t(answer ? 'add_items_modal.yes' : 'add_items_modal.no')}
-                </button>
-              ))}
-            </div>
+              value={draft.isVariant ? 'yes' : 'no'}
+              options={[
+                { value: 'yes', label: t('add_items_modal.yes') },
+                { value: 'no', label: t('add_items_modal.no') }
+              ]}
+              onChange={answer => onUpdate(draft.id, { isVariant: answer === 'yes', variantTargetId: null })}
+            />
           </div>
         )}
 
@@ -221,8 +214,15 @@ export function DraftForm({
         {isEmote && showItemFields && (
           <div className={draftModal.field}>
             {t('add_items_modal.play_mode')}
-            <div className={draftModal.segmented} role="radiogroup" aria-label={t('add_items_modal.play_mode')}>
-              {[EmotePlayMode.LOOP, EmotePlayMode.SIMPLE].map(mode => (
+            <div
+              className={draftModal.segmented}
+              role="radiogroup"
+              aria-label={t('add_items_modal.play_mode')}
+              onKeyDown={event =>
+                pickRadioWithKeys(event, PLAY_MODES, draft.playMode, playMode => onUpdate(draft.id, { playMode }))
+              }
+            >
+              {PLAY_MODES.map(mode => (
                 <Tooltip
                   key={mode}
                   content={t(`add_items_modal.play_mode_tooltip.${mode}`)}
@@ -236,6 +236,7 @@ export function DraftForm({
                     aria-checked={draft.playMode === mode}
                     data-selected={draft.playMode === mode || undefined}
                     data-testid={`play-mode-${mode}`}
+                    tabIndex={draft.playMode === mode ? 0 : -1}
                     onClick={() => onUpdate(draft.id, { playMode: mode })}
                   >
                     {mode === EmotePlayMode.LOOP ? <LoopIcon /> : <PlayOnceIcon />}

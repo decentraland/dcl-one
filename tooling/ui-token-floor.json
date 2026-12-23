@@ -233,7 +233,7 @@
   },
   "apps/sites/src/features/creators/components/ItemDraftModal/ItemDraftModal.module.css": {
     "primitives": 0,
-    "tokens": 33
+    "tokens": 27
   },
   "apps/sites/src/features/creators/components/ItemEditorPage/AvatarCustomizer/AvatarCustomizer.module.css": {
     "primitives": 0,
