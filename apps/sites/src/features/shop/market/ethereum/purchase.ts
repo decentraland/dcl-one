@@ -323,7 +323,12 @@ export class EthereumPurchaseStore {
     else if (result.kind === "plan") this.set({ funds: result.funds, review: result.plan.review, send: null });
     else if (result.kind === "ended") this.set({ funds: result.funds, review: null, stillOut: this.stillOut(), send: { kind: "failed", reason: "rejected", ...(result.cause ? { cause: result.cause } : {}), steps: [] } });
     else if (result.kind === "done") this.set({ funds: result.funds, review: null, send: null, done: { kind: doneKindOf(this.purchase) ?? "approved", steps: sent } });
-    else this.set({ funds: result.funds, review: null, waitsForAnother: result.kind === "behind" ? { hash: result.another, earlierTransfer: result.earlierTransfer } : null });
+    else if (result.kind === "behind") {
+      // A NAME left halfway is read again as it waits: what is known of it isn't put away for the wait.
+      const halfway = await this.halfway();
+      if (!mine()) return;
+      this.set({ funds: result.funds, review: null, waitsForAnother: { hash: result.another, earlierTransfer: result.earlierTransfer }, ...halfway });
+    } else this.set({ funds: result.funds, review: null, waitsForAnother: null });
     this.set({ busy: false });
   }
 

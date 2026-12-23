@@ -1198,6 +1198,24 @@ describe("a transfer on Ethereum", () => {
       expect(s.snapshot().review?.steps).toEqual(["record", "transfer"]);
     });
 
+    it("should keep what it read of a NAME left halfway when it is read again and waits for another send", async () => {
+      await leaveHalfway();
+      const s = store(name());
+      await s.refresh();
+      status = 0;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot()).toMatchObject({ stillHeld: true, stillGiven: true, halfway: true });
+      status = 1;
+      // Another tab sends the NAME to somebody else, which the node has; this one checks again meanwhile.
+      const nonce = chain.pendingNonce;
+      const elsewhere = { purchase: purchaseKey(name(BETO), TEST_CHAIN), step: "buy" as const, attempt: "elsewhere", hash: `0x${"b9".repeat(32)}` as Hex, nonce, maxFee: "1", sentAt: clock };
+      records.write(account, [...records.read(account), elsewhere]);
+      chain.known.add(elsewhere.hash);
+      chain.pendingNonce = nonce + 1;
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: elsewhere.hash }, stillHeld: true, stillGiven: true, halfway: true });
+    });
+
     it("should still say that only the record went when a one-step try is turned down, and after a reload", async () => {
       await leaveHalfway();
       const s = store(name());
