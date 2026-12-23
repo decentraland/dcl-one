@@ -119,9 +119,8 @@ describe('buildInspectorUrl', () => {
 
   describe('when experimental tools are turned on', () => {
     it('should list them for the inspector', () => {
-      expect(buildParams({ experimentalTools: ['dcl.terrain'] }).get('experimentalTools')).toBe(
-        'dcl.terrain',
-      );
+      const params = buildParams({ experimentalTools: ['dcl.terrain', 'dcl.blueprints'] });
+      expect(params.get('experimentalTools')).toBe('dcl.terrain,dcl.blueprints');
     });
 
     it('should leave the parameter out when none are on', () => {

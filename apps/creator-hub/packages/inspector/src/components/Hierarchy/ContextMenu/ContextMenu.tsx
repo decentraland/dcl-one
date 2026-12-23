@@ -1,8 +1,9 @@
 import { useCallback } from 'react';
 import { Item, Submenu, Separator } from 'react-contexify';
+import { EditorNodeTypePrefab } from '@dcl/one-ui';
 import type { Entity } from '@dcl/ecs';
 import { useContextMenu } from '../../../hooks/sdk/useContextMenu';
-import { useEntityComponent } from '../../../hooks/sdk/useEntityComponent';
+import { isRoot, useEntityComponent } from '../../../hooks/sdk/useEntityComponent';
 import { getComponentValue } from '../../../hooks/sdk/useComponentValue';
 import { useSdk } from '../../../hooks/sdk/useSdk';
 import { analytics, Event } from '../../../lib/logic/analytics';
@@ -13,6 +14,8 @@ import { useAppDispatch, useAppSelector } from '../../../redux/hooks';
 import { stageCustomAsset } from '../../../redux/data-layer';
 import { getSelectedAssetsTab, selectAssetsTab } from '../../../redux/ui';
 import { AssetsTab } from '../../../redux/ui/types';
+import { canRearrange } from '../../../lib/sdk/blueprints';
+import { useBlueprints } from '../../Blueprints';
 import { useTree } from '../../../hooks/sdk/useTree';
 
 const ContextMenu = (value: Entity) => {
@@ -26,6 +29,9 @@ const ContextMenu = (value: Entity) => {
   const dispatch = useAppDispatch();
   const currentTab = useAppSelector(getSelectedAssetsTab);
   const { select } = useTree();
+  const blueprints = useBlueprints();
+  const canCreateBlueprint =
+    !!blueprints && !!sdk && !isRoot(value) && canRearrange(sdk.engine, value);
 
   const handleCreateCustomAsset = useCallback(async () => {
     if (!sdk) return;
@@ -43,6 +49,11 @@ const ContextMenu = (value: Entity) => {
     );
     dispatch(selectAssetsTab({ tab: AssetsTab.CreateCustomAsset }));
   }, [selectedEntities, dispatch, currentTab, sdk, value, select, hasMultipleSelection]);
+
+  const handleCreateBlueprint = useCallback(
+    () => blueprints?.startCreating(hasMultipleSelection ? selectedEntities : [value]),
+    [blueprints, hasMultipleSelection, selectedEntities, value],
+  );
 
   const handleAddComponent = async (id: string) => {
     // Only allow adding components when a single entity is selected
@@ -68,6 +79,18 @@ const ContextMenu = (value: Entity) => {
         <CustomAssetIcon />
         Create Custom Item
       </Item>
+      {canCreateBlueprint && (
+        <Item
+          itemID="create-blueprint"
+          onClick={handleAction(handleCreateBlueprint)}
+        >
+          <EditorNodeTypePrefab
+            size={16}
+            aria-hidden
+          />
+          Create Blueprint
+        </Item>
+      )}
       {!hasMultipleSelection && availableComponents.length > 0 && (
         <>
           <Separator />

@@ -1,0 +1,40 @@
+import { type Page } from 'playwright';
+
+import { AssetsTab } from '../../../src/redux/ui/types';
+import { dragAndDrop } from '../utils/drag-and-drop';
+import { Assets } from './Assets';
+import { Hierarchy } from './Hierarchy';
+
+declare const page: Page;
+
+class BlueprintsPageObject {
+  /** The part of the entity header about the copy that the selected entity is in. */
+  get details() {
+    return page.getByRole('region', { name: 'Blueprint' });
+  }
+
+  get changes() {
+    return this.details.getByRole('listitem');
+  }
+
+  async create(entityId: number, name: string) {
+    await Hierarchy.openContextMenuItem(entityId, 'create-blueprint', 'make a blueprint of');
+    const dialog = page.getByRole('dialog', { name: 'Create Blueprint' });
+    await dialog.getByLabel('Name').fill(name);
+    await dialog.getByRole('button', { name: 'Create' }).click();
+    await dialog.waitFor({ state: 'detached', timeout: 5_000 });
+  }
+
+  async names() {
+    await Assets.selectTab(AssetsTab.Blueprints);
+    return page.locator('.Assets').getByRole('listitem').allTextContents();
+  }
+
+  /** Drags the first blueprint into the scene. */
+  async place() {
+    await Assets.selectTab(AssetsTab.Blueprints);
+    await dragAndDrop('.Assets [data-test-id="blueprint-tile"]', '.Renderer canvas');
+  }
+}
+
+export const Blueprints = new BlueprintsPageObject();

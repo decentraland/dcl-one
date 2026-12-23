@@ -58,7 +58,13 @@ import {
   type SceneJsonSpawnPoint,
 } from '../../data-layer/host/utils/component';
 import { clearRollbackMark, markNextUpdateAsRollback } from '../../sdk/connect-stream';
-import { requireEntity, requireEntityName, resolveComponent } from './entity-args';
+import {
+  requireEntity,
+  requireEntityName,
+  requireRearrangeable,
+  requireRoomForChildren,
+  resolveComponent,
+} from './entity-args';
 import {
   applyCreateEntities,
   type CreateEntitiesEntry,
@@ -437,7 +443,9 @@ export class SceneServer extends RPC<Method, Params, Result> {
     if (operations && engine) {
       this.handle('create_entity', async ({ name, parent }) => {
         const parentEntity =
-          parent === undefined ? engine.RootEntity : requireEntity(engine, parent);
+          parent === undefined
+            ? engine.RootEntity
+            : requireRoomForChildren(engine, requireEntity(engine, parent));
         const entity = operations.addChild(parentEntity, requireEntityName(name ?? 'Entity'));
         await operations.dispatch();
         return { entity: entity as number };
@@ -460,13 +468,16 @@ export class SceneServer extends RPC<Method, Params, Result> {
       });
 
       this.handle('remove_entity', async ({ entity }) => {
-        operations.removeEntity(requireEntity(engine, entity));
+        operations.removeEntity(requireRearrangeable(engine, requireEntity(engine, entity)));
         await operations.dispatch();
         return { entity };
       });
 
       this.handle('set_parent', async ({ entity, parent }) => {
-        operations.setParent(requireEntity(engine, entity), requireEntity(engine, parent));
+        operations.setParent(
+          requireRearrangeable(engine, requireEntity(engine, entity)),
+          requireRoomForChildren(engine, requireEntity(engine, parent)),
+        );
         await operations.dispatch();
         return { entity, parent };
       });

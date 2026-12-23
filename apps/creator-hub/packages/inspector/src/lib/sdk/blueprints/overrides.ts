@@ -28,10 +28,13 @@ export type GetBlueprint = (link: Pick<Link, 'blueprint' | 'revision'>) => Bluep
 /** The names of the components that changed, by entity. */
 export type Changes = Map<Entity, Set<string>>;
 
-export const isSameOverride = (a: Link['overrides'][number], b: Link['overrides'][number]) =>
+/** One changed value of a copy, as its link holds it. */
+export type Override = Link['overrides'][number];
+
+export const isSameOverride = (a: Override, b: Override) =>
   a.part === b.part && a.component === b.component && isSamePath(a.path, b.path);
 
-const copyOverride = ({ part, component, path }: Link['overrides'][number]): BlueprintOverride => ({
+const copyOverride = ({ part, component, path }: Override): BlueprintOverride => ({
   part,
   component,
   path: [...path],
@@ -154,7 +157,7 @@ export function readOverride(
   engine: IEngine,
   { link }: Copy,
   blueprint: Blueprint,
-  override: Link['overrides'][number],
+  override: Override,
 ) {
   const { part, component, path } = override;
   const entities = toEntityMap(link);

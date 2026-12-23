@@ -1,7 +1,7 @@
 import type { Entity, IEngine, Vector3Type } from '@dcl/ecs';
 
 import type { DataLayerRpcClient } from '../../data-layer/types';
-import type { BlueprintOverride, EditorComponents } from '../components';
+import type { EditorComponents } from '../components';
 import { EditorComponentNames } from '../components';
 import type { SdkContextValue } from '../context';
 import { pushChild } from '../nodes';
@@ -21,7 +21,7 @@ import {
   selectParts,
 } from './create';
 import { BLUEPRINTS_DIR, getNewBlueprintPath, isBlueprintPath } from './format';
-import type { GetBlueprint } from './overrides';
+import type { GetBlueprint, Override } from './overrides';
 import { getChanges, isSameOverride, recordChanges } from './overrides';
 import {
   getChildren,
@@ -54,16 +54,18 @@ export type BlueprintsState = {
 /** `missing`: its blueprint is gone. `changed`: it lost or gained parts in another editor. */
 export type CopyStatus = 'ok' | 'outdated' | 'changed' | 'missing';
 
+export const EMPTY_STATE: BlueprintsState = {
+  isLoaded: false,
+  blueprints: new Map(),
+  problems: [],
+  loops: new Set(),
+};
+
 export type BlueprintSession = ReturnType<typeof createBlueprintSession>;
 
 /** The blueprints of the open scene, and every edit of them and of their copies. */
 export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: DataLayer) {
-  let state: BlueprintsState = {
-    isLoaded: false,
-    blueprints: new Map(),
-    problems: [],
-    loops: new Set(),
-  };
+  let state = EMPTY_STATE;
   const listeners = new Set<() => void>();
   const setState = (next: Partial<BlueprintsState>) => {
     state = { ...state, ...next };
@@ -196,6 +198,8 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
       return () => listeners.delete(listener);
     },
     dispose: stopRecording,
+    /** Resolves once the edits so far are done. */
+    settle: () => enqueue(async () => {}),
 
     /** Reads the files, and brings the copies up to date with the ones that changed. */
     load: () => enqueue(() => load()),
@@ -252,7 +256,7 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
     },
 
     /** Gives the copy the blueprint's value back, for one override or for all of them. */
-    reset: (top: Entity, override?: BlueprintOverride) =>
+    reset: (top: Entity, override?: Override) =>
       enqueue(async () => {
         const { copy, blueprint } = getCopy(top);
         const overrides = override
@@ -263,7 +267,7 @@ export function createBlueprintSession({ engine, operations }: Sdk, dataLayer: D
       }),
 
     /** Makes the copy's own values the blueprint's, for one override or for all of them. */
-    applyToBlueprint: (top: Entity, override?: BlueprintOverride) =>
+    applyToBlueprint: (top: Entity, override?: Override) =>
       enqueue(async () => {
         const { copy, blueprint } = getCopy(top);
         if (copy.link.revision !== blueprint.revision) {

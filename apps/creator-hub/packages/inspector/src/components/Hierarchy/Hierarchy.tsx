@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AiOutlineSearch as SearchIcon } from 'react-icons/ai';
 import { VscClose as ClearIcon } from 'react-icons/vsc';
 import type { Entity } from '@dcl/ecs';
+import { EditorNodeTypePrefab } from '@dcl/one-ui';
 
 import { CAMERA, PLAYER, ROOT, findParent } from '../../lib/sdk/tree';
 import { useEntitiesWith } from '../../hooks/sdk/useEntitiesWith';
@@ -11,6 +12,7 @@ import { withSdk } from '../../hoc/withSdk';
 import './Hierarchy.css';
 import { useAppSelector } from '../../redux/hooks';
 import { selectCustomAssets } from '../../redux/app';
+import { areBlueprintsEnabled } from '../../lib/sdk/blueprints';
 import { TextField } from '../ui';
 import { ContextMenu } from './ContextMenu';
 import PlayerTree from './PlayerTree';
@@ -48,12 +50,22 @@ const HierarchyIcon = withSdk<{ value: Entity }>(({ sdk, value }) => {
     return node && node.children.length > 0;
   }, [value]);
 
+  const isCopy = areBlueprintsEnabled() && sdk.components.BlueprintInstance.has(value);
+
   if (value === ROOT) {
     return <span style={{ marginRight: '4px' }}></span>;
   } else if (value === PLAYER) {
     return <span className="tree-icon player-icon"></span>;
   } else if (value === CAMERA) {
     return <span className="tree-icon camera-icon"></span>;
+  } else if (isCopy) {
+    return (
+      <EditorNodeTypePrefab
+        className="tree-icon"
+        size={16}
+        aria-hidden
+      />
+    );
   } else if (isCustom) {
     return <span className="tree-icon custom-icon"></span>;
   } else if (isGroup) {
@@ -87,6 +99,7 @@ const Hierarchy = withSdk(({ sdk }) => {
     isOpen,
     isHidden,
     canRename,
+    canAddChild,
     canRemove,
     canDuplicate,
     canDrag,
@@ -315,6 +328,7 @@ const Hierarchy = withSdk(({ sdk }) => {
     isSelected: isSelected,
     isHidden: isHiddenInTree,
     canRename: canRename,
+    canAddChild: canAddChild,
     canRemove: canRemove,
     canDuplicate: canDuplicate,
     canDrag: canDrag,

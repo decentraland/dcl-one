@@ -1,0 +1,157 @@
+/* The tab in the assets panel. */
+.browser {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: var(--s-1);
+}
+
+.tiles {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(calc(var(--tile-size, 80px) + 20px), 1fr));
+  gap: var(--s-1);
+  align-content: start;
+  margin: 0;
+  padding: var(--s-2);
+  overflow-y: auto;
+  list-style: none;
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.picture {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--tile-size, 80px);
+  height: var(--tile-size, 80px);
+  box-sizing: border-box;
+  border-radius: var(--shape-borderRadius);
+  background: var(--list-item-bg-color);
+  color: var(--palette-neutral-gray4);
+  cursor: grab;
+}
+
+.picture:hover {
+  background: var(--list-item-hover-bg-color);
+}
+
+.picture svg {
+  width: 50%;
+  height: 50%;
+}
+
+.name {
+  max-width: calc(var(--tile-size, 80px) + 20px);
+  font-size: 12px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.empty {
+  max-width: 320px;
+  margin: auto;
+  color: var(--palette-neutral-gray4);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.sdk {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-3);
+  padding: var(--s-2);
+}
+
+/* The dialog that names a new blueprint. */
+.explanation {
+  margin: 0;
+  color: var(--palette-neutral-gray4);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* The part of the entity header about its copy. */
+.copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding: 0 10px;
+}
+
+.source,
+.changesHeader,
+.changes li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sourceLabel {
+  flex: none;
+  color: var(--palette-neutral-gray4);
+}
+
+.chip {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: var(--s-2);
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 var(--s-2);
+  border-radius: var(--shape-borderRadius);
+  background-color: var(--palette-neutral-onyx);
+  color: var(--palette-neutral-gray4);
+}
+
+.chip svg {
+  flex: none;
+}
+
+.chipName,
+.change {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fix {
+  margin-top: var(--s-2);
+}
+
+.changesTitle {
+  flex: 1;
+  margin: 0;
+  color: var(--palette-neutral-softWhite);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.changes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  max-height: 180px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.change {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--palette-neutral-gray4);
+}

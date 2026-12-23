@@ -1,6 +1,7 @@
 import { getPayload, type Action, type Actions } from '@dcl/asset-packs';
 import type { ActionType } from '@dcl/asset-packs';
 import type { SdkContextValue } from '../../lib/sdk/context';
+import { isBlueprintPath } from '../../lib/sdk/blueprints';
 import { DIRECTORY, EXTENSIONS } from '../../lib/data-layer/host/fs-utils';
 import type { IDataLayer } from '../../redux/data-layer';
 import type { DataLayerRpcClient } from '../../lib/data-layer/types';
@@ -264,6 +265,28 @@ async function processTerrainAssets(
   }
 }
 
+/**
+ * Marks as used the blueprints and the files they name, also when nothing is placed from them.
+ * One that can't be read fails the scan: its files would be offered for deletion.
+ */
+async function processBlueprints(
+  usedAssets: Set<string>,
+  allFiles: FileSize[],
+  dataLayer: DataLayerRpcClient,
+): Promise<void> {
+  const paths = allFiles.map(({ path }) => path).filter(isBlueprintPath);
+  if (paths.length === 0) return;
+  const { files } = await dataLayer.getFilesList({ paths });
+  const unread = files.find(file => !file.success);
+  if (unread) throw new Error(`Could not read the blueprint ${unread.path}`);
+  const texts = files.map(({ content }) => new TextDecoder().decode(content));
+  const named = findAssetsNamedInCode(
+    texts,
+    allFiles.map(({ path }) => path),
+  );
+  for (const path of [...paths, ...named]) usedAssets.add(path.toLowerCase());
+}
+
 /** Processes model assets to find and mark their referenced external resources as used */
 async function processModelAssets(
   usedAssets: Set<string>,
@@ -408,6 +431,7 @@ export async function scanForUnusedAssets(
     } catch (error) {
       console.error('[CleanAssets] Error scanning the scene code for asset names', error);
     }
+    await processBlueprints(usedAssets, allFiles, dataLayer);
     // So does a model the terrain scatters.
     await processTerrainAssets(usedAssets, allFiles, dataLayer);
     await Promise.all([

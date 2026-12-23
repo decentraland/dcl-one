@@ -36,7 +36,7 @@ vi.mock('../../sdk/smart-item-updates', () => ({ hasOutdatedCopies: vi.fn(async 
 vi.mock('./index', () => ({ getSceneClient: vi.fn() }));
 vi.mock('../../logic/config', async orig => ({
   ...(await (orig as () => Promise<Record<string, unknown>>)()),
-  getConfig: () => ({ contentUrl: 'https://content.test' }),
+  getConfig: () => ({ contentUrl: 'https://content.test', experimentalTools: [] }),
 }));
 
 describe('SceneClient RPC', () => {

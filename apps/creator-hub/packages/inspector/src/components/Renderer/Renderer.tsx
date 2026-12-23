@@ -9,6 +9,7 @@ import type {
   CatalogAssetDrop,
   IDrop,
   LocalAssetDrop,
+  BlueprintDrop,
   CustomAssetDrop,
 } from '../../lib/sdk/drag-drop';
 import { getNode, DROP_TYPES, isDropType, DropTypesEnum } from '../../lib/sdk/drag-drop';
@@ -87,6 +88,7 @@ import { Metrics } from './Metrics';
 import { SceneMinimap } from './SceneMinimap';
 import { PreviewStatus } from './PreviewStatus';
 import { EditorToolOverlay } from '../EditorTools';
+import { useBlueprints } from '../Blueprints';
 import { deleteSelectedEntities, duplicateSelectedEntities } from './entity-shortcuts';
 
 import './Renderer.css';
@@ -116,6 +118,7 @@ const Renderer: React.FC = () => {
     return () => setViewportElement(null);
   }, []);
   const sdk = useSdk();
+  const blueprints = useBlueprints();
   const [isLoading, setIsLoading] = useState(false);
   const isMounted = useIsMounted();
   const { pushNotification } = useSnackbar();
@@ -401,6 +404,16 @@ const Renderer: React.FC = () => {
     }
   };
 
+  const placeBlueprint = async (id: string) => {
+    const position = await getDropPosition();
+    await blueprints?.run(async () => {
+      if (!sdk || !blueprints.session) return;
+      blueprints.session.place(id, position);
+      await sdk.operations.dispatch();
+      canvasRef.current?.focus();
+    });
+  };
+
   // A dropped image, sound or video spawns the matching catalog item pointed at that
   // file (#231), so the entity arrives with the components and basic view a
   // hand-placed item has instead of a bare component.
@@ -492,6 +505,11 @@ const Renderer: React.FC = () => {
           void importCustomAsset(item.value);
           return;
         }
+
+        if (isDropType<BlueprintDrop>(item, itemType, DropTypesEnum.Blueprint)) {
+          void placeBlueprint(item.value);
+          return;
+        }
       },
       hover(item: IDrop, monitor) {
         if (isDropType<CatalogAssetDrop>(item, monitor.getItemType(), DropTypesEnum.CatalogAsset)) {
@@ -506,7 +524,7 @@ const Renderer: React.FC = () => {
         }
       },
     }),
-    [addAsset, showSingleTileHint, setShowSingleTileHint],
+    [addAsset, placeBlueprint, showSingleTileHint, setShowSingleTileHint],
   );
 
   // Out-of-process renderers (Bevy) run the viewport in an iframe on top of the
