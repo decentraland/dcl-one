@@ -128,6 +128,9 @@ const LIVENESS: Liveness = Liveness {
 /// page can see; others ignore it.
 const PING_REQUEST: u64 = 1;
 
+/// A wait that ends this late was slept through, by the page or the computer.
+const SLEPT: Duration = Duration::from_secs(1);
+
 /// `next`, given up on after `limit`.
 async fn heard_within<T>(
     limit: Duration,
@@ -771,8 +774,14 @@ async fn archipelago_handler_inner(
                 Some(waited) if answers => liveness.answer.saturating_sub(waited),
                 _ => liveness.ping_interval,
             };
+            let since = Instant::now();
             let Some(next) = platform::http::within(left, read.next()).await else {
-                if left.is_zero() {
+                if since.elapsed() > left + SLEPT {
+                    // An answer sent meanwhile may still be on its way.
+                    if let Some(ping) = unanswered.lock_ignore_poison().as_mut() {
+                        *ping = Instant::now();
+                    }
+                } else if left.is_zero() {
                     return Err(AdmissionError::new(FailureKind::Transient).into());
                 }
                 continue;

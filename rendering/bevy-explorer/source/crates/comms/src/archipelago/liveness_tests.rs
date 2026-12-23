@@ -88,6 +88,15 @@ fn wallet() -> Wallet {
 /// Runs the client, sending its position all along: why it ended, if it did within `limit`, and
 /// the island it was given.
 fn connect(address: String, limit: Duration) -> (Option<anyhow::Error>, Option<StartIsland>) {
+    connect_beside(address, limit, std::future::pending())
+}
+
+/// `connect`, with `beside` on the client's thread: the client stands still while it blocks.
+fn connect_beside(
+    address: String,
+    limit: Duration,
+    beside: impl Future<Output = ()>,
+) -> (Option<anyhow::Error>, Option<StartIsland>) {
     let (positions, receiver) = tokio::sync::mpsc::channel(1);
     std::thread::spawn(move || {
         let position = rfc4::Packet {
@@ -112,6 +121,13 @@ fn connect(address: String, limit: Duration) -> (Option<anyhow::Error>, Option<S
         ConnectionHealth::default(),
         FAST,
     );
+    let client = async {
+        pin_mut!(client, beside);
+        match futures_util::future::select(client, beside).await {
+            futures_util::future::Either::Left((ended, _)) => ended,
+            futures_util::future::Either::Right((_, client)) => client.await,
+        }
+    };
     let ended = bevy::tasks::block_on(platform::http::within(limit, client));
     (ended.map(|(_, error)| error), assigned.try_recv().ok())
 }
@@ -203,6 +219,32 @@ fn a_server_that_only_acknowledges_is_kept() {
     });
     assert!(connect(address, A_WHILE).0.is_none());
     assert!(answered.try_iter().count() > 3);
+}
+
+#[test]
+fn a_ping_the_client_slept_through_gets_its_time_again() {
+    const SLEEP: Duration = Duration::from_secs(3);
+    let (pinged, asleep) = tokio::sync::oneshot::channel();
+    let address = server(move |stream| {
+        let mut socket = admit(stream);
+        let mut pings = 0;
+        let mut pinged = Some(pinged);
+        while let Ok(frame) = socket.read() {
+            pings += u32::from(frame.is_ping());
+            if pings == 2 {
+                if let Some(pinged) = pinged.take() {
+                    pinged.send(()).unwrap();
+                    std::thread::sleep(SLEEP + FAST.answer / 2);
+                }
+            }
+            let _ = socket.flush();
+        }
+    });
+    let ended = connect_beside(address, SLEEP + A_WHILE, async {
+        asleep.await.unwrap();
+        std::thread::sleep(SLEEP);
+    });
+    assert!(ended.0.is_none(), "{:?}", ended.0);
 }
 
 #[test]
