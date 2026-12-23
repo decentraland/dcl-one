@@ -2049,8 +2049,62 @@ fn opensea_reads_no_chain_or_cryptokitties_without_an_rpc_upstream() {
 }
 
 #[tokio::test]
+async fn realm_about_only_advertises_a_configured_fixed_adapter() {
+    let fixed = "archipelago:wss://node.example/ws";
+    let derived = "archipelago:archipelago:wss://node.example/ws";
+    let adapter = "fixed-adapter:archipelago:wss://node.example/ws";
+    let offline = "offline:offline";
+    for (configured, pinned, expected, expected_fixed) in [
+        (Some(adapter), None, adapter, None),
+        (Some(adapter), Some("  "), adapter, None),
+        (Some(""), Some("  "), offline, None),
+        (None, Some(fixed), derived, Some(fixed)),
+        (
+            None,
+            Some(" archipelago:wss://node.example/ws/ "),
+            "archipelago:archipelago:wss://node.example/ws/",
+            Some("archipelago:wss://node.example/ws/"),
+        ),
+        (Some(adapter), Some(fixed), adapter, Some(fixed)),
+        (Some(offline), None, offline, None),
+        (None, Some(offline), offline, Some(offline)),
+        (None, None, offline, None),
+    ] {
+        let mut vars = vec![
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("REALM_NAME", "other"),
+        ];
+        if let Some(value) = configured {
+            vars.push(("COMMS_ADAPTER", value));
+        }
+        if let Some(value) = pinned {
+            vars.push(("COMMS_FIXED_ADAPTER", value));
+        }
+        let config = Config::parse_env_for_tests(vars).unwrap();
+        let node = node_without_db(Settings::from_config(&config, Sources::defaults())).await;
+        node.state.content.sync.set_state(SyncState::Syncing);
+        let app = router(node.state.clone());
+        for alias in ["main/about", "main", "about"] {
+            let path = format!("/realm-provider-ea/{alias}");
+            let (status, doc) = call_json(&app, "GET", &path, None).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(doc["configurations"]["realmName"], "other", "{path}");
+            assert_eq!(doc["comms"]["adapter"], expected, "{path}");
+            assert_eq!(
+                doc["comms"].get("fixedAdapter"),
+                expected_fixed.map(Value::from).as_ref(),
+                "{path} with {configured:?} and {pinned:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn realm_about_keeps_the_upstream_shape_and_reflects_the_sync_state() {
-    let node = node_without_db(Settings::for_tests(Sources::defaults())).await;
+    // The captured document includes an explicit fixed adapter.
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.comms_fixed_adapter = Some("archipelago:wss://node.example/ws".into());
+    let node = node_without_db(settings).await;
     let app = router(node.state.clone());
 
     let ping = app
