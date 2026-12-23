@@ -75,6 +75,7 @@ export function SendItemsModal({
       onClose={onClose}
       closeDisabled={busy}
       testId="send-items-modal"
+      stepKey={step}
       steps={
         <StepIndicator
           current={step === 'select' ? 1 : 2}

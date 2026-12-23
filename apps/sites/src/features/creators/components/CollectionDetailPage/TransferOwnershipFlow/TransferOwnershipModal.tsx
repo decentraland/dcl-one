@@ -68,6 +68,7 @@ export function TransferOwnershipModal({
       onClose={onClose}
       closeDisabled={busy}
       testId="transfer-ownership-modal"
+      stepKey={step}
       steps={
         <StepIndicator
           current={step === 'details' ? 1 : 2}
