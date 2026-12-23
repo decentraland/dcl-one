@@ -364,6 +364,68 @@ describe("the settings page of an email account", () => {
     expect(demo.methods).not.toContain("eth_sendTransaction");
   });
 
+  it("doesn't say it is still on when an earlier press may yet turn it off", async () => {
+    const demo = settings({ relay: "down" });
+    await press();
+    const unknown = "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.";
+    expect(await screen.findByRole("alert")).toHaveTextContent(unknown);
+    // The next press stops before anything is signed.
+    setThirdwebSession(null);
+    await press();
+    await waitFor(() => expect(screen.getByRole("switch", { name: new RegExp(`^${HELD.slice(0, 6)}`, "i") })).toBeEnabled());
+    expect(await screen.findByRole("alert")).toHaveTextContent(unknown);
+    expect([signed, demo.relay.posts.length]).toEqual([1, 1]);
+  });
+
+  it("asks to sign in again when thirdweb no longer takes the session this browser holds", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "invalid session" }), { status: 401 })));
+    const demo = settings();
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign in again to turn this off. It's still on.");
+    expect(demo.relay.posts).toHaveLength(0);
+  });
+
+  describe("while it looks for permissions", () => {
+    const LOOKING = "Checking the collections you have items in or sold items from…";
+    const NOTHING = /so there is nothing to set up here/;
+    const none = { nfts: () => ({ data: [], total: 0 }) };
+
+    it("says it is checking, shows what it found, and doesn't say there is nothing to set up", async () => {
+      let end = () => {};
+      const held = new Promise<void>((resolve) => (end = resolve));
+      settings({
+        granted: [SOLD],
+        handlers: { ...none, sales: () => ({ data: [sale(SOLD, "order")], total: 1 }) },
+        before: ({ services }) => {
+          const market = services.client!.market;
+          const nfts = market.nfts.bind(market);
+          market.nfts = (async (...args: Parameters<typeof nfts>) => (await held, nfts(...args))) as typeof market.nfts;
+        },
+      });
+      expect(screen.getByText(LOOKING)).toHaveAttribute("role", "status");
+      expect(screen.queryByText(NOTHING)).toBeNull();
+      expect(await sellingSwitch(SOLD)).toBeChecked();
+      expect(screen.getByText(LOOKING)).toBeInTheDocument();
+      await act(async () => end());
+      await waitFor(() => expect(screen.queryByText(LOOKING)).toBeNull());
+      expect(screen.queryByText(NOTHING)).toBeNull();
+    });
+
+    it("says there is nothing to set up once it checked them all and found nothing", async () => {
+      settings({ granted: [] });
+      expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+      expect(screen.queryByText(LOOKING)).toBeNull();
+      expect(screen.queryByText(/may be missing here/)).toBeNull();
+    });
+
+    it("says only that it couldn't check them all when it ended so", async () => {
+      settings({ granted: [], handlers: { ...none, sales: () => ({ status: 500, body: {} }) } });
+      expect(await screen.findByText(/a permission to sell may be missing here/)).toHaveAttribute("role", "status");
+      expect(screen.queryByText(LOOKING)).toBeNull();
+      expect(screen.queryByText(NOTHING)).toBeNull();
+    });
+  });
+
   it("drops the row when the chain says it is off, though the relay's answer was lost", async () => {
     const demo = settings();
     demo.relay.state.mode = "fail-after-send";

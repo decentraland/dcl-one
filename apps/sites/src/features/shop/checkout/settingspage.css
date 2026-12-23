@@ -92,6 +92,9 @@
   font-size: 13px;
   line-height: 1.4285em;
 }
+.shop-settings__partial:empty {
+  margin: 0;
+}
 
 .shop-settings-auth {
   /* The switch's width, so its loader and the lines under its name keep their place; a finger gets a wider one. */

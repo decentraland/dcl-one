@@ -18,7 +18,7 @@ export class WalletError extends Error {
 }
 
 /** The in-app wallet can't sign because its sign-in is gone, or is no longer the one asked for: signing in again is the way on. */
-export class SignInEndedError extends WalletError {
+export class WalletSignInEndedError extends WalletError {
   constructor(message: string) {
     super(message, 4100);
   }
