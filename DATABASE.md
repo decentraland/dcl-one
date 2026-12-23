@@ -5649,9 +5649,8 @@ with a 300 s lease: the claim counts the attempt and moves `next_attempt_at`.
 The sends of a batch run outside any transaction and can outlast the lease, so
 a row can be claimed again while its first claim is still working.
 
-- A claim is named by what its statement wrote: `attempts` for the Shop outbox,
-  which never gives an attempt back, and (`attempts`, `next_attempt_at`) for
-  Social's, where a held row does.
+- A claim is named by what its statement wrote: (`attempts`, `next_attempt_at`).
+  A row can give its attempt back, so `attempts` alone would name two claims.
 - The claim is read again by primary key just before each send; a row another
   pass claimed, or that ended, is not sent. The read names the claim, not the
   time left on it: a claim whose lease ran out and that nobody took yet still
@@ -5661,6 +5660,29 @@ a row can be claimed again while its first claim is still working.
   `status` still `pending` and the claim's identity), as
   `credits.purchase_receipts` does. A pass counts each claimed row once: by its
   outcome, or as lost to another claim.
+- A send the provider did not accept (no connection, 429, 5xx) is retried after
+  30 s, doubling to an hour, with no limit on attempts. One that went out without an
+  answer may have arrived, so from the fifth attempt, whatever ended the others, it ends
+  the row `failed`. What ends a row that cannot be sent is its meaning: Social's ends
+  `skipped` (`expired`)
+  once `social.notifications.created_at`, which no retry moves, is
+  `NOTIFICATION_DELIVERY_MAX_AGE_SECS` old (7 days), or once the time its text names
+  has passed: the event's `startsAt` for `events_starts_soon` and its `endsAt` for
+  `events_started`, or 30 minutes after the notice when the metadata has no such time
+  (both retried every 5 minutes at least), the end of the UTC day for
+  `credits_reminder_usage_24_hours`,
+  the end of the UTC week for the reminders of the week's goals, and a day for
+  `credits_reminder_usage` and `worlds_missing_resources`. An availability alert ends
+  `skipped` when `shop.item_availability_watch.on_sale` is false at its send, which
+  leaves its request pending for the watcher's next transition; a receipt has no end.
+  That skip locks the watch row, as the watcher does before it enqueues, so an
+  item that comes back meanwhile keeps its alert `pending`.
+- A refused key (401, 403) refuses every message alike: the pass stops at the
+  first one and the job reports an error, so an outage of the key costs one
+  provider call a pass. The refused row is due again in 5 minutes and the other
+  claimed rows when their lease ends, all with their attempt uncounted. Any other
+  4xx ends the row `failed`.
+- A pass whose every send waits for a retry logs a warning.
 
 Shop availability watching continues on fleet workers independently of mail credentials
 and the HTTP write gate. By default, only replicas with a configured HTML mailer
@@ -8323,7 +8345,9 @@ Invariants: a purchase has at most one receipt (the primary key), and it
 exists only if the grant committed (same transaction; the foreign key's
 share lock on the purchase also waits for the grant's row lock). A row ends
 `sent`, `skipped` (no sender configured, no recipient, or the purchase no
-longer `paid`) or `failed` (a refusal, or five transient failures), and a
+longer `paid`) or `failed` (the provider refused the message, or did not answer
+by the fifth attempt); an outage or a refused key keeps it `pending`, retried at
+most hourly until it is sent. A
 terminal row holds no address (`purchase_receipts_email_check`). An outcome
 recorded for a lease another claim took over changes nothing. The bootstrap
 defines the table; an existing database gains it from the object pass, so no
