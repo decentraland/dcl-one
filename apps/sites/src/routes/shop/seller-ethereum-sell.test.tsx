@@ -1,0 +1,403 @@
+// @vitest-environment jsdom
+// Putting a token on Ethereum up for sale as an email account: from its page's form to the listing published, over the real
+// in-app wallet, signer and check. The permission's own send is tested over a chain in market/ethereum/actions.test.ts.
+import "@/features/shop/test-setup";
+import { cleanup, act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { privateKeyToAccount } from "viem/accounts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { landNetwork } from "@shop/land/contracts";
+import { resetShopQueries } from "@shop/discovery/queryCache";
+import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { CHAIN } from "@shop/model/chain";
+
+import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
+import { MANA, nftRow } from "@/features/shop/market/fixtures";
+import { tradingAllowed } from "@/features/shop/market/ethereum/defaultSender";
+import { walletHeld } from "@/features/shop/market/ethereum/capability";
+import { createOfferSigner } from "@/features/shop/market/ethereum/offerSigner";
+import { fakeChain, fakeWallet, TEST_KEY, type FakeRoute } from "@/features/shop/market/testing";
+import { mountShop, testIdentity } from "./market-test-harness";
+
+const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[] }));
+vi.mock("@/features/shop/market/ethereum/useEthereumPurchase", async (original) => ({
+  ...(await original<object>()),
+  useEthereumPurchase: (purchase: unknown) => (s.seen.push(purchase), purchase ? s.view : { ...s.view, review: null, send: null, done: null, funds: "checking" }),
+}));
+vi.mock("@/data/lib/shop/land-chain", () => ({ landChainId: () => 1 }));
+vi.mock("@/features/shop/discovery/pages/Overview", () => ({ default: () => <p>the overview</p> }));
+
+const { land: LAND, estate: ESTATE, nameRegistrar: NAMES } = landNetwork(CHAIN.ETHEREUM);
+const MARKET = latestOffChainMarketplace(CHAIN.ETHEREUM).address;
+const ID = "105312";
+const ON = { "dapps-shop-ethereum-by-email": true, "dapps-shop-email-trading": true };
+const ETH = { likelyFee: 10n ** 14n, maxFee: 2n * 10n ** 14n, balance: 10n ** 18n };
+const key = privateKeyToAccount(TEST_KEY);
+const SELLER = key.address.toLowerCase();
+const confirm = vi.fn(async () => true);
+const sign = vi.fn(async (typed: unknown): Promise<string | null> => key.signTypedData(typed as never));
+let restoreChain: () => void;
+let allowed: boolean;
+let owner: string;
+let onSale: boolean;
+let older: boolean;
+let unread: boolean;
+let booked: unknown[];
+let gate: Promise<void>;
+let posted: { signer: string; checks: { uses: number; expiration: number }; sent: { tokenId: string }[]; received: { amount: string; beneficiary: string }[] }[];
+let answer: () => { status?: number; body: unknown };
+
+const show = (over: Record<string, unknown> = {}) => {
+  s.view = { funds: { mana: { needed: 0n, balance: 0n }, eth: ETH }, review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: ["buy"] }, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, refresh: vi.fn(async () => false), confirm, confirmWith: confirm, confirmFee: vi.fn(), confirmFeeWith: vi.fn(), ...over };
+};
+
+/** `web3`: a browser wallet's page instead. */
+function mount(contract = LAND, web3?: ReturnType<typeof fakeWallet>) {
+  const plain = web3 ?? fakeWallet({ chainId: 1 });
+  setThirdwebSession({ token: "example-session-1", address: SELLER });
+  const refuse = async () => Promise.reject(new Error("never the everyday signer"));
+  const wallet = managedShopProvider(SELLER, refuse, refuse, undefined, createOfferSigner({ buildChainId: () => 1, held: (confirmed, account) => tradingAllowed(confirmed) && walletHeld(confirmed, account), sign: async (typed, _account, guard) => (guard(), sign(typed)) }));
+  const row = () => {
+    const it = nftRow({ tokenId: ID, name: "Parcel 12,-4", category: contract === NAMES ? "ens" : contract === ESTATE ? "estate" : "parcel", contract, chainId: 1, owner, ...(onSale ? { onSale: { price: MANA(5), tradeId: "old-1" } } : {}) });
+    if (contract === ESTATE) (it.nft as { data: object }).data = { estate: { size: 2, parcels: [{ x: 1, y: 2 }, { x: 1, y: 3 }], description: null } };
+    return older && it.order ? { ...it, order: { ...it.order, tradeId: undefined } } : it;
+  };
+  const routes: FakeRoute[] = [
+    { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [row()], total: 1 } }) },
+    { method: "GET", path: /^\/v1\/orders$/, reply: async () => (await gate, { body: { data: booked, total: booked.length } }) },
+    { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }: { body?: unknown }) => (posted.push(body as never), answer()) } as never,
+  ];
+  return mountShop({ path: `/shop/token/${contract}/${ID}/sell`, who: web3 ? "web3" : "web2", wallet: plain, host: web3 ? {} : { identity: testIdentity(SELLER, 365 * 86_400_000), provider: () => wallet }, routes });
+}
+/** The form filled in at `price` and sent. */
+async function fill(price = "8") {
+  fireEvent.change(await screen.findByLabelText("Price"), { target: { value: price } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+}
+const press = async () => fireEvent.click(within(await screen.findByTestId("shop-sell-confirm")).getByRole("button", { name: /Sell for/ }));
+
+beforeEach(() => {
+  resetShopQueries();
+  Object.assign(s, { seen: [] });
+  confirm.mockClear();
+  sign.mockReset();
+  sign.mockImplementation(async (typed) => key.signTypedData(typed as never));
+  show();
+  [allowed, owner, onSale, older, unread, booked, posted] = [true, SELLER, false, false, false, [], []];
+  gate = Promise.resolve();
+  answer = () => ({ body: { ok: true, data: { ...posted.at(-1), id: "new-1", contract: MARKET } } });
+  restoreChain = fakeChain({
+    contracts: {
+      [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+      [ESTATE]: { abi: ERC721_ABI, answer: () => allowed },
+      [LAND]: { abi: ERC721_ABI, answer: () => { if (unread) throw new Error("no answer"); return allowed; } },
+      [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n },
+    },
+  });
+  primeRemoteFlags(ON);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  restoreChain();
+  primeRemoteFlags(null);
+  setThirdwebSession(null);
+});
+
+describe("when an email account sells its token on Ethereum", () => {
+  it("should sign and publish the listing reviewed, once, with nothing sent to the network", async () => {
+    mount();
+    await fill();
+    const review = within(await screen.findByTestId("shop-sell-confirm"));
+    expect(review.getByTestId("shop-sell-price")).toHaveTextContent("8");
+    expect([sign.mock.calls.length, posted.length]).toEqual([0, 0]);
+    await press();
+    expect(await screen.findByTestId("shop-sell-done")).toHaveTextContent("is now on sale for");
+    expect(sign).toHaveBeenCalledOnce();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ signer: SELLER, checks: { uses: 1 }, sent: [{ tokenId: ID }], received: [{ amount: MANA(8), beneficiary: SELLER }] });
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should ask for the missing permission first, with its fee, and review the listing only once it is given", async () => {
+    allowed = false;
+    mount();
+    expect(await screen.findByText(/You first allow the Marketplace to sell it, which has a network fee\./)).toBeInTheDocument();
+    await fill();
+    const allow = within(await screen.findByTestId("shop-allow-confirm"));
+    expect(allow.getByTestId("shop-allow-covers")).toHaveTextContent("every parcel you have");
+    expect(s.seen.filter(Boolean).at(-1)).toMatchObject({ kind: "action", action: { name: "allowSales", args: { owner: SELLER, collection: LAND.toLowerCase(), marketplace: MARKET.toLowerCase() } } });
+    confirm.mockImplementationOnce(async () => ((allowed = true), show({ review: null, done: { kind: "allowed", steps: [] } }), true));
+    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    // The mocked store tells nobody: the page draws again.
+    act(() => primeRemoteFlags({ ...ON }));
+    expect(await screen.findByTestId("shop-sell-confirm")).toBeInTheDocument();
+    expect(sign).not.toHaveBeenCalled();
+    await press();
+    await screen.findByTestId("shop-sell-done");
+    expect(posted).toHaveLength(1);
+  });
+
+  /** On the permission's step, with it pressed after `change`. */
+  async function pressAllow(change: () => void) {
+    allowed = false;
+    mount();
+    await fill();
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    change();
+    fireEvent.click(allow);
+  }
+
+  it.each<[string, () => void, string]>([
+    ["it was sold meanwhile", () => (owner = `0x${"b2".repeat(20)}`), "This isn't in your account anymore. Nothing was listed."],
+    ["it went on sale meanwhile", () => (onSale = true), "This item is already on sale. Nothing was listed."],
+    ["its date passed meanwhile", () => { const later = Date.now() + 40 * 86_400_000; vi.spyOn(Date, "now").mockImplementation(() => later); }, "The expiration date has already passed."],
+  ])("should pay for no permission when %s", async (_, change, text) => {
+    await pressAllow(change);
+    expect(await screen.findByText(new RegExp(text.replace(/[.']/g, ".")))).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should go on to the review, paying for nothing, when the permission was given meanwhile", async () => {
+    await pressAllow(() => (allowed = true));
+    expect(await screen.findByTestId("shop-sell-confirm")).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should send the permission once it is read again as still missing, and keep it on screen when the switch goes off", async () => {
+    await pressAllow(() => {});
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    show({ review: null, send: { kind: "sending", steps: [{ step: "allow", state: "waiting" }] }, mustStayOpen: true });
+    act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false }));
+    expect(await screen.findByRole("dialog", { name: /^Allowing/ })).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-sell-blocked")).toBeNull();
+    show();
+    act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false, "example-other": true }));
+    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Selling from this account isn't available right now.");
+  });
+
+  it.each<[string, () => void, string]>([
+    ["it was sold meanwhile", () => (owner = `0x${"b2".repeat(20)}`), "This isn't in your account anymore. Nothing was listed."],
+    ["it went on sale meanwhile", () => (onSale = true), "This item is already on sale. Nothing was listed."],
+    ["the permission was taken back", () => (allowed = false), "The Marketplace isn't allowed to move this item yet."],
+  ])("should sign nothing when %s", async (_, change, text) => {
+    mount();
+    await fill();
+    await screen.findByTestId("shop-sell-confirm");
+    change();
+    await press();
+    expect(await screen.findByText(new RegExp(text.replace(/[.']/g, ".")))).toBeInTheDocument();
+    expect([sign.mock.calls.length, posted.length]).toEqual([0, 0]);
+  });
+
+  it.each<[string, () => void]>([
+    ["the switch goes off", () => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false })],
+    ["the sign-in changes", () => setThirdwebSession({ token: "example-session-2", address: SELLER })],
+  ])("should publish nothing when %s while it is signed", async (_, change) => {
+    sign.mockImplementation(async (typed) => {
+      act(change);
+      return key.signTypedData(typed as never);
+    });
+    mount();
+    await fill();
+    await press();
+    await waitFor(() => expect(sign).toHaveBeenCalledOnce());
+    expect(await screen.findByText(/Nothing was listed\./)).toBeInTheDocument();
+    expect(posted).toEqual([]);
+  });
+
+  it("should publish nothing when its date passes while it is signed", async () => {
+    const real = Date.now;
+    sign.mockImplementation(async (typed) => {
+      const signature = await key.signTypedData(typed as never);
+      vi.spyOn(Date, "now").mockImplementation(() => real() + 40 * 86_400_000);
+      return signature;
+    });
+    mount();
+    await fill();
+    await press();
+    expect(await screen.findByText("The expiration date has already passed. Nothing was listed.")).toBeInTheDocument();
+    expect(sign).toHaveBeenCalledOnce();
+    expect(posted).toEqual([]);
+  });
+
+  it("should say it may be on sale when the Shop's answer is lost, and offer no second listing", async () => {
+    answer = () => ({ status: 502, body: "bad gateway" });
+    mount();
+    await fill();
+    await press();
+    expect(await screen.findByTestId("shop-sell-unknown")).toHaveTextContent("we couldn't tell whether it was published");
+    expect(within(screen.getByRole("dialog")).queryByRole("button", { name: /Try again|Sell/ })).toBeNull();
+    expect(posted).toHaveLength(1);
+  });
+
+  it("should say the Shop refused it, and let it be tried again", async () => {
+    answer = () => ({ status: 400, body: { ok: false, message: "no" } });
+    mount();
+    await fill();
+    await press();
+    expect(await screen.findByText(/The Shop didn.t accept the listing\. Nothing was listed\./)).toBeInTheDocument();
+  });
+
+  it("should send a token already on sale to its removal first", async () => {
+    onSale = true;
+    mount();
+    // The LAND's own page takes it down; the item page behind it is hidden there.
+    expect(await screen.findByTestId("land-remove")).toHaveAttribute("href", `/shop/token/${LAND}/${ID}/cancel`);
+    expect(screen.queryByTestId("owner-edit-price")).toBeNull();
+    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("is already on sale. To give it another price, remove its listing first and then sell it again. In between, nobody can buy it.");
+    expect(screen.queryByLabelText("Price")).toBeNull();
+  });
+
+  it("should not send one on sale with an older kind of listing to a removal this account can't do", async () => {
+    [onSale, older] = [true, true];
+    mount();
+    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("is on sale with an older kind of listing, so it can't be removed from this account.");
+    expect(within(screen.getByTestId("shop-sell-blocked")).queryByRole("button", { name: "Remove listing" })).toBeNull();
+  });
+
+  it("should offer to remove a listing the page didn't know of, once it finds it", async () => {
+    mount();
+    await fill();
+    await screen.findByTestId("shop-sell-confirm");
+    booked = [{ id: "row-1", tradeId: "old-1", owner: SELLER, price: MANA(5), status: "open", chainId: 1, contractAddress: LAND, tokenId: ID, marketplaceAddress: MARKET, expiresAt: Date.now() + 86_400_000 }];
+    await press();
+    await screen.findByText(/This item is already on sale\. Nothing was listed\./);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Try again" }));
+    expect(within(await screen.findByTestId("shop-sell-blocked")).getByRole("button", { name: "Remove listing" })).toBeInTheDocument();
+    expect([sign.mock.calls.length, posted.length]).toEqual([0, 0]);
+  });
+
+  it("should let it be sold again once the listing it found was removed in another tab", async () => {
+    mount();
+    await fill();
+    await screen.findByTestId("shop-sell-confirm");
+    booked = [{ id: "row-1", tradeId: "old-1", owner: SELLER, price: MANA(5), status: "open", chainId: 1, contractAddress: LAND, tokenId: ID, marketplaceAddress: MARKET, expiresAt: Date.now() + 86_400_000 }];
+    await press();
+    await screen.findByText(/This item is already on sale\. Nothing was listed\./);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Try again" }));
+    await screen.findByTestId("shop-sell-blocked");
+    booked = [];
+    act(() => void window.dispatchEvent(new Event("visibilitychange")));
+    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-sell-blocked")).toBeNull();
+  });
+
+  it("should not keep a listing it found once closed for the next time it is opened", async () => {
+    allowed = false;
+    const { router, client } = mount();
+    await fill();
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    booked = [{ id: "row-1", tradeId: "old-1", owner: SELLER, price: MANA(5), status: "open", chainId: 1, contractAddress: LAND, tokenId: ID, marketplaceAddress: MARKET, expiresAt: Date.now() + 86_400_000 }];
+    let open: () => void = () => {};
+    gate = new Promise((resolve) => (open = resolve));
+    fireEvent.click(allow);
+    await act(async () => void (await router.navigate(`/shop/token/${LAND}/${ID}`)));
+    await waitFor(() => expect(screen.queryByTestId("shop-allow-confirm")).toBeNull());
+    await act(async () => (open(), void (await new Promise((resolve) => setTimeout(resolve, 100)))));
+    expect(client.getQueryCache().findAll({ queryKey: ["listing-found"] }).filter((query) => query.state.data)).toEqual([]);
+    booked = [];
+    await act(async () => void (await router.navigate(`/shop/token/${LAND}/${ID}/sell`)));
+    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should say how many parcels an Estate has, where its price is set and where it is confirmed", async () => {
+    mount(ESTATE);
+    const dialog = () => within(screen.getByTestId("shop-sell"));
+    await screen.findByLabelText("Price");
+    await waitFor(() => expect(dialog().getByText("Estate · 2 parcels")).toBeInTheDocument());
+    await fill();
+    expect(within(await screen.findByTestId("shop-sell-confirm")).getByText("Estate · 2 parcels")).toBeInTheDocument();
+  });
+
+  it("should ask for a permission taken back since it was given here, instead of taking the earlier one for it", async () => {
+    allowed = false;
+    const refresh = vi.fn(async () => (show(), false));
+    show({ review: null, done: { kind: "allowed", steps: [] }, refresh });
+    mount();
+    await fill();
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    // The mocked store tells nobody: the page draws again.
+    act(() => primeRemoteFlags({ ...ON }));
+    expect(await screen.findByTestId("shop-allow-confirm")).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-sell-confirm")).toBeNull();
+  });
+
+  it("should take no price over what it can sign, before anything is paid", async () => {
+    mount();
+    const price = await screen.findByLabelText("Price");
+    await screen.findByText(/Listing is free\./);
+    fireEvent.change(price, { target: { value: "1000000000" } });
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+    fireEvent.change(price, { target: { value: "1000000000.1" } });
+    expect(await screen.findByText("Enter 1,000,000,000 MANA or less.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+  });
+
+  it("should not call listing free while it can't tell whether the permission is needed", async () => {
+    unread = true;
+    mount();
+    expect(await screen.findByText(/We couldn.t check the Marketplace.s permission/)).toBeInTheDocument();
+    expect(screen.queryByText(/is free/)).toBeNull();
+    expect(screen.getByText(/Removing the listing before its date has a network fee\./)).toBeInTheDocument();
+  });
+
+  it("should still sell from the review when the permission can't be read again under it", async () => {
+    const view = mount();
+    await fill();
+    const review = within(await screen.findByTestId("shop-sell-confirm"));
+    unread = true;
+    await act(() => view.client.refetchQueries({ queryKey: ["resale-approval"] }));
+    expect(review.getByRole("button", { name: /Sell for/ })).toBeEnabled();
+    unread = false;
+    await press();
+    expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+  });
+
+  it("should not take the place of a wallet's sale under way when the account changes to this one", async () => {
+    const plain = fakeWallet({ chainId: 1, key: `0x${"7".repeat(64)}` });
+    owner = plain.address;
+    let asked = false;
+    const ask = plain.request.bind(plain);
+    plain.request = async (request: { method: string; params?: unknown }) => {
+      if (request.method === "eth_signTypedData_v4") await new Promise<void>(() => (asked = true));
+      return ask(request as never);
+    };
+    const view = mount(LAND, plain);
+    await fill();
+    await press();
+    await waitFor(() => expect(asked).toBe(true));
+    setThirdwebSession({ token: "example-session-1", address: SELLER });
+    view.setHost({ identity: testIdentity(SELLER, 365 * 86_400_000), walletKind: "managed" });
+    // Still the sale under way, not this account's own empty form.
+    expect(screen.getByRole("progressbar", { name: /the listing/ })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Price")).toBeNull();
+    expect(screen.queryByTestId("shop-sell-blocked")).toBeNull();
+  });
+
+  it("should not sell with the email trading switch off, nor a NAME", async () => {
+    primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false });
+    const off = mount();
+    await waitFor(() => expect(screen.queryByLabelText("Price")).toBeNull());
+    off.unmount();
+    primeRemoteFlags(ON);
+    mount(NAMES);
+    expect(await screen.findByTestId("shop-sell-blocked")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Price")).toBeNull();
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("should open the page only with the email trading switch on, whatever the Marketplace's own audience", async () => {
+    mount();
+    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+    cleanup();
+    primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false });
+    const { router } = mount();
+    expect(await screen.findByText("the overview")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/shop/overview");
+  });
+});

@@ -1203,6 +1203,14 @@ pub const BACKFILL_WITHDRAWALS: dcl_metrics::CounterFamily<1> = dcl_metrics::Cou
     Some(dcl_metrics::Unit::Count),
     &["network"],
 );
+/// Walks dispatched, once per projection: `shared` with a companion, or why
+/// the projection walked alone (`chain_jobs::alone_because`).
+pub(crate) const WALKS: dcl_metrics::CounterFamily<3> = dcl_metrics::CounterFamily::new(
+    "catalyst_index_walks_total",
+    "Projection walks by indexer, network and outcome (shared, or the reason it walked alone).",
+    Some(dcl_metrics::Unit::Count),
+    &["indexer", "network", "outcome"],
+);
 const COMMITTED_BLOCKS: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
     "catalyst_index_committed_blocks_total",
     "Forward blocks committed by a projection, including replayed ranges.",
@@ -1255,6 +1263,7 @@ const PUBLISH_LAG: dcl_metrics::HistogramFamily<2> = dcl_metrics::HistogramFamil
 pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     FOLD_HOLDS.descriptor,
     BACKFILL_WITHDRAWALS.descriptor,
+    WALKS.descriptor,
     COMMITTED_BLOCKS.descriptor,
     COMMITTED_LOGS.descriptor,
     COMMITTED_ROWS.descriptor,

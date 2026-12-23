@@ -4570,6 +4570,10 @@ async fn invalid_header_does_not_advance_the_cursor_or_persist_unknown_times() {
             .last_block,
         START as i64 - 1
     );
+    // A time past `i64` leaves the header unusable.
+    chain.header_time.store(u64::MAX - 1, Ordering::SeqCst);
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().paused);
+    assert_eq!(event_count(&db.pool).await, 0);
     chain.header_time.store(u64::MAX, Ordering::SeqCst);
     chain.headers_missing.store(true, Ordering::SeqCst);
     assert!(indexer::run_pass(&state, &ctx).await.unwrap().paused);

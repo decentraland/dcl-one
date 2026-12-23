@@ -2047,11 +2047,13 @@ pub async fn sync_range(
         // The range's last block is read before and after its logs: its
         // hash commits to every block below it, so an equal pair means the
         // logs, timestamps and cursor hash all come from one fork.
-        // A header the node cannot serve yet pauses the pass, as an
-        // unresolved timestamp does; the next pass retries the range.
+        // A header the node cannot serve yet, or serves unusable, pauses the
+        // pass as an unresolved timestamp does; the next pass retries the range.
         let before = match rpc.block_header(upper).await {
             Ok(header) => header,
-            Err(error @ (RpcError::Rpc(_) | RpcError::BlockUnavailable(_))) => {
+            Err(
+                error @ (RpcError::Rpc(_) | RpcError::Malformed(_) | RpcError::BlockUnavailable(_)),
+            ) => {
                 tracing::warn!(network = %network, block = upper, %error, "land-authz: range header unavailable; retrying next pass");
                 outcome.paused = true;
                 return Ok(());

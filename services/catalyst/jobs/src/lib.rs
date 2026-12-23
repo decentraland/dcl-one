@@ -395,6 +395,8 @@ pub struct Jobs {
     root: CancellationToken,
     jobs: Mutex<Vec<Job>>,
     leases: Option<Arc<Leases>>,
+    /// Leases held on a session of their own ([`Jobs::with_own_lease_session`]).
+    own_leases: HashMap<&'static str, Arc<Leases>>,
     /// The lease names this process spawned jobs under.
     leased: Mutex<Vec<String>>,
     nested_parents: Mutex<HashMap<String, String>>,
@@ -426,6 +428,7 @@ impl Jobs {
             leased: Mutex::new(Vec::new()),
             nested_parents: Mutex::default(),
             leases: None,
+            own_leases: HashMap::new(),
             fleet_jobs: true,
             standby_jobs: Vec::new(),
             first_pass_now: false,
@@ -451,6 +454,7 @@ impl Jobs {
             leased: Mutex::new(Vec::new()),
             nested_parents: Mutex::default(),
             leases: Some(leases.clone()),
+            own_leases: HashMap::new(),
             fleet_jobs: true,
             standby_jobs: Vec::new(),
             first_pass_now: false,
@@ -464,8 +468,13 @@ impl Jobs {
             expiries: Mutex::default(),
         }
         .with_wake_pool(pool);
+        jobs.spawn_lease_keeper("job-leases".into(), leases);
+        jobs
+    }
+
+    fn spawn_lease_keeper(&self, job: String, leases: Arc<Leases>) {
         let keepalive = leases.settings.keepalive;
-        jobs.spawn("job-leases", move |ctx| async move {
+        self.spawn(job, move |ctx| async move {
             loop {
                 if !sleep_or_cancel(&ctx.cancel, keepalive).await {
                     return Ok(());
@@ -474,7 +483,20 @@ impl Jobs {
                 ctx.progress(format!("{} lease(s) held", leases.held_count()));
             }
         });
-        jobs
+    }
+
+    /// Hold the lease `name` on its own database session, with its own keeper
+    /// `job-leases-<name>`: a stall or loss of the session the other jobs share
+    /// does not take it, nor the reverse. Costs one connection once the job
+    /// asks for the lease. Call it before spawning the job. Without leases it
+    /// does nothing.
+    pub fn with_own_lease_session(mut self, name: &'static str) -> Self {
+        if let Some(shared) = &self.leases {
+            let leases = Arc::new(Leases::new(shared.pool.clone(), shared.settings.clone()));
+            self.spawn_lease_keeper(format!("job-leases-{name}"), leases.clone());
+            self.own_leases.insert(name, leases);
+        }
+        self
     }
 
     /// Disable general fleet work on an API replica. Explicit standby leases
@@ -524,8 +546,23 @@ impl Jobs {
         }
     }
 
+    /// The session most leases of this process share.
     pub fn leases(&self) -> Option<&Arc<Leases>> {
         self.leases.as_ref()
+    }
+
+    /// The session the lease `name` is held on.
+    pub fn leases_of(&self, name: &str) -> Option<&Arc<Leases>> {
+        self.own_leases.get(name).or(self.leases.as_ref())
+    }
+
+    /// Every lease this process holds, on any of its sessions.
+    pub fn lease_observations(&self) -> Vec<LeaseObservation> {
+        self.leases
+            .iter()
+            .chain(self.own_leases.values())
+            .flat_map(|leases| leases.observations())
+            .collect()
     }
 
     /// Include a lease taken inside a job in startup collision checks without
@@ -759,7 +796,7 @@ impl Jobs {
         ready: Option<LeaseReadiness>,
     ) -> CancellationToken {
         let lease_name = name.clone();
-        let leases = self.leases.clone();
+        let leases = self.leases_of(&name).cloned();
         let eligible = self.eligible_for_lease(&name);
         if eligible && leases.is_some() {
             self.leased.lock().push(name.clone());
@@ -1112,7 +1149,7 @@ impl Jobs {
                 }
             }
         }
-        if let Some(leases) = &self.leases {
+        for leases in self.own_leases.values().chain(&self.leases) {
             leases.close().await;
         }
         aborted
@@ -1459,7 +1496,7 @@ pub struct LeaseSettings {
     /// How often a standby job asks for its lease again (plus up to a quarter of jitter).
     pub poll: Duration,
     /// How often the lease connection is checked. A check that fails or takes
-    /// longer than this loses every lease this process holds.
+    /// longer than this loses every lease held on it.
     pub keepalive: Duration,
 }
 
@@ -2305,7 +2342,7 @@ impl Leases {
     fn lose_all(&self, why: &str) -> bool {
         let held: Vec<(String, Holding)> = self.held.lock().drain().collect();
         if !held.is_empty() {
-            tracing::warn!(leases = ?held.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), "{why}: every lease of this process is lost");
+            tracing::warn!(leases = ?held.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), "{why}: every lease on this session is lost");
         }
         let any = !held.is_empty();
         if any {
@@ -2502,7 +2539,8 @@ pub struct PeriodicCfg {
     pub error_backoff_max: Option<Duration>,
     wake_topics: Vec<&'static str>,
     wake_min_gap: Duration,
-    handoff_on_failure: bool,
+    /// Failed passes in a row after which a dispatched handler returns its lease.
+    handoff_after: Option<u32>,
 }
 
 impl PeriodicCfg {
@@ -2514,7 +2552,7 @@ impl PeriodicCfg {
             error_backoff_max: None,
             wake_topics: Vec::new(),
             wake_min_gap: Duration::from_secs(1),
-            handoff_on_failure: false,
+            handoff_after: None,
         }
     }
 
@@ -3253,6 +3291,34 @@ mod lease_tests {
     }
 
     type BoxFuture = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>;
+
+    #[tokio::test]
+    async fn a_lease_on_its_own_session_is_observed_checked_and_released_with_the_process() {
+        let Some(pool) = catalyst_db::scratch::pool(6).await else {
+            return;
+        };
+        let settings = unhurried("own-session");
+        let jobs =
+            Jobs::with_leases(pool.clone(), settings.clone()).with_own_lease_session("alone");
+        let runs = Arc::new(AtomicUsize::new(0));
+        jobs.spawn_leased("alone", holder(runs.clone()));
+        jobs.spawn_leased("shared", holder(runs.clone()));
+        wait_until("both leases are held", || runs.load(Ordering::SeqCst) == 2).await;
+        jobs.verify_lease_names().await.unwrap();
+        assert_eq!(jobs.leases_of("alone").unwrap().held(), ["alone"]);
+        assert_eq!(jobs.leases().unwrap().held(), ["shared"]);
+        let observed = jobs.lease_observations();
+        assert_eq!(observed.len(), 2);
+        assert_ne!(observed[0].backend_pid, observed[1].backend_pid);
+
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        let next = Arc::new(Leases::new(pool, settings));
+        for name in ["alone", "shared"] {
+            let taken = next.try_acquire(name).await.unwrap();
+            assert!(taken.is_some(), "{name} is free after a shutdown");
+            taken.unwrap().release().await;
+        }
+    }
 
     #[tokio::test]
     async fn one_process_runs_a_fleet_job_and_the_other_stands_by_until_it_stops() {
