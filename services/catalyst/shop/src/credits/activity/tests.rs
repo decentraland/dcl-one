@@ -5136,7 +5136,6 @@ async fn signed_stripe_transitions_keep_the_legacy_reason_and_the_exact_activity
         Sources {
             market: None,
             price: None,
-            economy: None,
         },
         None,
     ));

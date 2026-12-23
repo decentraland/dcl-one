@@ -8,7 +8,7 @@
 //! under `/credits`: `/users`, `/users/{wallet}/{progress,credits}`,
 //! `/wallet/{wallet}/balance`, `/packs`, `/credits/packs`,
 //! `/packs/{sku}/intent`, `/packs/{sku}/mock-purchase`, `/topup/mock-card`,
-//! `/topup/mana[/quote]`, `/credits/checkout`, `/credits/orders/{id}`,
+//! `/credits/checkout`, `/credits/orders/{id}`,
 //! `/credits/authorize[/cancel]`, `/stripe/webhook`, `/apple/webhook`, `/credits/iap/{quote,register,verify}`, `/prices/quote`,
 //! `/seasons`, seasonal photo goals and `/captcha`, and
 //! the operator routes `/admin/credits/{grant,revoke}`,
@@ -33,9 +33,6 @@
 //!   (`credits.packs`, `purchases`, `payment_reversals`,
 //!   `dispute_revocations`, `dispute_wins`, `stripe_events`,
 //!   `purchase_receipts`) plus Stripe's API;
-//! - the MANA top-up: the economy module (`mana_payments::EconomyPayments`,
-//!   the old HTTP hop to `/v1/payments/verify` as a handler call with the
-//!   economy bearer this process holds);
 //! - `/credits/authorize`: local (`credits.authorizations`), off unless
 //!   `CREDITS_ONCHAIN_AUTHORIZE_ENABLED` with `CREDITS_SIGNER_KEY(_FILE)` and
 //!   `CREDITS_MANAGER_CONTRACT`, and minting only while the CreditUsed index
@@ -76,8 +73,7 @@
 //! Not carried: the `ts-rs`
 //! bindings, the per-service `/health`, `/ping` (the content server owns
 //! them), `CREDITS_PG_CONNECTION_STRING`, `MARKET_BASE_URL`,
-//! `PRICE_BASE_URL`, `ECONOMY_BASE_URL` and `CATALYRST_ECONOMY_ADMIN_TOKEN`
-//! (the economy module's own).
+//! `PRICE_BASE_URL` and `ECONOMY_BASE_URL`.
 
 pub mod activity;
 pub mod admin;
@@ -102,7 +98,6 @@ pub mod history;
 pub mod iap;
 pub mod ledger_stats;
 pub mod maintenance;
-pub mod mana_payments;
 pub mod metrics;
 pub mod money;
 pub mod name_route;
@@ -175,8 +170,6 @@ pub const DEFAULT_MARKETPLACE_MARKUP_BPS: i64 = 2500;
 pub use crate::config::{DEFAULT_CHECKOUT_FULFILLMENT_MODE, DEFAULT_MANA_PRICE_MAX_STALENESS_SECS};
 /// The interval of the maintenance tick (authorization expiry, 10 min TTL) and of the settlement job.
 pub const DEFAULT_CHECKOUT_WORKER_INTERVAL_SECS: u64 = 30;
-pub const DEFAULT_TOPUP_MIN_CONFIRMATIONS: u64 = 64;
-const CHAIN_SEPOLIA: i64 = 11_155_111;
 
 /// The raw values `main.rs` reads from `Config` (the old env names; the
 /// secrets through `<NAME>_FILE`). No `Debug`: several fields are credentials.
@@ -274,12 +267,6 @@ pub struct RawSettings {
     pub usage_chain_id: i64,
     /// `CREDITS_USAGE_START_BLOCK`: unset, the chain's known start (`usage::Settings::default_start_block`).
     pub usage_start_block: Option<u64>,
-    /// `CREDITS_TOPUP_START_BLOCK`: a MANA top-up mined before it is refused.
-    pub topup_start_block: Option<u64>,
-    /// MANA top-ups can verify payments: the economy bearer, broadcasting and a relayer key.
-    pub topups_enabled: bool,
-    /// `CREDITS_TOPUP_MIN_CONFIRMATIONS` (64).
-    pub topup_min_confirmations: u64,
     /// `CREDITS_USAGE_INDEX_INTERVAL_SECS` (30).
     pub usage_interval_secs: u64,
     /// `CREDITS_USAGE_INDEX_REQUESTS_PER_PASS` (50).
@@ -366,9 +353,6 @@ impl Default for RawSettings {
             usage_rpc_url: None,
             usage_chain_id: usage::CHAIN_POLYGON,
             usage_start_block: None,
-            topup_start_block: None,
-            topups_enabled: false,
-            topup_min_confirmations: DEFAULT_TOPUP_MIN_CONFIRMATIONS,
             usage_interval_secs: 30,
             usage_requests_per_pass: 50,
             usage_replay_from_block: None,
@@ -452,8 +436,6 @@ pub struct Settings {
     pub scene_rewards_trusted_roots: Vec<String>,
     /// The CreditUsed index (`usage.rs`); its contract is `credits_manager_contract`.
     pub usage: usage::Settings,
-    /// Which MANA top-up transfers are credited (`handlers::topup`).
-    pub topup: handlers::topup::TopupPolicy,
     pub credit_ttl_seconds: u64,
     pub credit_publication_ttl_seconds: u64,
     pub credit_cap_headroom_pct: u32,
@@ -462,8 +444,7 @@ pub struct Settings {
     pub credits_external_call_signer_key: Option<String>,
     /// The NAME route's own settings (`name_route`); its signer is `credits_external_call_signer_key`.
     pub name_route: name_route::Settings,
-    /// `Some` under `CREDITS_TRIAL_MODE`: only these buyers get new credit authorizations, and
-    /// the MANA top-up routes refuse.
+    /// `Some` under `CREDITS_TRIAL_MODE`: only these buyers get new credit authorizations.
     pub trial: Option<trial::TrialBuyers>,
     pub shop_base_url: String,
     /// `None` without `APPLE_BUNDLE_ID`: the App Store routes answer 503.
@@ -609,17 +590,6 @@ impl Settings {
         // The mock card grants credits for nothing. On a chain where credits are worth something, the
         // on-chain authorization, or any later spending path, would turn those into real MANA paid by the
         // treasury, so the mock routes run only where the credits chain is a testnet (Amoy).
-        // Without a start block, every earlier MANA transfer to the relayer could be claimed.
-        if raw.topups_enabled
-            && !raw.trial_mode
-            && raw.topup_start_block.is_none()
-            && !matches!(raw.usage_chain_id, usage::CHAIN_AMOY | CHAIN_SEPOLIA)
-        {
-            anyhow::bail!(
-                "CREDITS_TOPUP_START_BLOCK is required on chain {} while MANA top-ups are enabled: set it to the block at which top-ups start for the relayer address",
-                raw.usage_chain_id
-            );
-        }
         if raw.mock_card && raw.usage_chain_id != usage::CHAIN_AMOY {
             anyhow::bail!(
                 "CREDITS_MOCK_CARD grants credits without a charge and runs only on Amoy ({}); COLLECTIONS_CHAIN_ID is {}",
@@ -725,7 +695,7 @@ impl Settings {
             let buyers = trial::TrialBuyers::parse(raw.trial_buyers.as_deref())?;
             if raw.trial_all_buyers {
                 tracing::info!(
-                    "CREDITS_TRIAL_ALL_BUYERS: new credit authorizations for every wallet; MANA top-ups refuse"
+                    "CREDITS_TRIAL_ALL_BUYERS: new credit authorizations for every wallet"
                 );
                 Some(buyers.admitting_everyone())
             } else {
@@ -736,7 +706,7 @@ impl Settings {
                 } else {
                     tracing::info!(
                         buyers = buyers.len(),
-                        "CREDITS_TRIAL_MODE: new credit authorizations only for the trial's buyers; MANA top-ups refuse"
+                        "CREDITS_TRIAL_MODE: new credit authorizations only for the trial's buyers"
                     );
                 }
                 Some(buyers)
@@ -804,10 +774,6 @@ impl Settings {
                 .map(|root| vec![root.trim().to_ascii_lowercase()])
                 .unwrap_or_default(),
             usage,
-            topup: handlers::topup::TopupPolicy {
-                start_block: raw.topup_start_block,
-                min_confirmations: raw.topup_min_confirmations,
-            },
             credit_ttl_seconds: raw.credit_ttl_seconds,
             credit_publication_ttl_seconds: raw.credit_publication_ttl_seconds,
             credit_cap_headroom_pct: raw.credit_cap_headroom_pct,
@@ -887,14 +853,10 @@ fn append_query(url: &str, query: &str) -> String {
     format!("{base}{separator}{query}{fragment}")
 }
 
-/// The sources a credits state is built over: the marketplace and price
-/// modules (pricing) and the economy module (the top-up's MANA payment
-/// verification), each optional so a test or a node without the data plane
-/// can leave them out.
+/// Pricing sources are optional for tests and nodes without the data plane.
 pub struct Sources {
     pub market: Option<Arc<crate::market::MarketplaceState>>,
     pub price: Option<Arc<crate::price::State>>,
-    pub economy: Option<Arc<crate::evm::State>>,
 }
 
 pub struct State {
@@ -902,7 +864,6 @@ pub struct State {
     pub settings: Settings,
     pub credits: Credits,
     pub pricing: Arc<pricing::Pricing>,
-    pub mana_payments: Arc<dyn mana_payments::ManaPayments>,
     pub stripe: Option<stripe::StripeClient>,
     pub captcha: Option<captcha::CaptchaProvider>,
     pub card_profiles: Arc<dyn card_admission::ProfileHistory>,
@@ -974,11 +935,7 @@ impl State {
             price: sources.price,
             max_staleness_secs: settings.mana_price_max_staleness_secs,
         });
-        let mana_payments: Arc<dyn mana_payments::ManaPayments> = match sources.economy {
-            Some(economy) => Arc::new(mana_payments::EconomyPayments::new(economy)),
-            None => Arc::new(mana_payments::NoPayments),
-        };
-        let mut state = Self::with_sources(pool, http, settings, market, mana_payments, eip1654);
+        let mut state = Self::with_sources(pool, http, settings, market, eip1654);
         state.dapps_flags = dapps_flags;
         state.name_holders = name_holders;
         match &state.name_routes {
@@ -990,13 +947,12 @@ impl State {
         state
     }
 
-    /// The constructor the tests use with a fake market and MANA payments.
+    /// The constructor the tests use with a fake market.
     pub fn with_sources(
         pool: PgPool,
         http: Outbound,
         settings: Settings,
         market: Arc<dyn pricing::Market>,
-        mana_payments: Arc<dyn mana_payments::ManaPayments>,
         eip1654: Option<Arc<dyn Eip1654Validator>>,
     ) -> Self {
         let stripe = settings.stripe_secret_key.clone().map(|secret| {
@@ -1090,7 +1046,6 @@ impl State {
             credits,
             usage,
             pricing,
-            mana_payments,
             stripe,
             captcha,
             card_profiles,
@@ -1436,8 +1391,6 @@ pub fn router(state: SharedState) -> Router {
             post(handlers::packs::mock_purchase),
         )
         .route("/topup/mock-card", post(handlers::packs::mock_topup))
-        .route("/topup/mana", post(handlers::topup::mana_topup))
-        .route("/topup/mana/quote", get(handlers::topup::mana_topup_quote))
         .route("/stripe/webhook", post(handlers::stripe::webhook))
         .route("/webhook", post(handlers::stripe::webhook))
         .route("/apple/webhook", post(handlers::iap::webhook))
@@ -1580,11 +1533,6 @@ pub fn shop_router(state: SharedState) -> Router {
         .route(
             "/v1/credit-usage-index/status",
             get(handlers::authorize::usage_index_status),
-        )
-        .route("/v1/credit-topups/mana", post(handlers::topup::mana_topup))
-        .route(
-            "/v1/credit-topups/mana/quote",
-            get(handlers::topup::mana_topup_quote),
         )
         .route("/v1/stripe/webhook", post(handlers::stripe::webhook))
         .route("/v1/credit-quotes", post(handlers::prices::quote))

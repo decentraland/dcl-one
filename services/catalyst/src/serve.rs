@@ -2242,7 +2242,6 @@ mod shop_cors_mount_tests {
             shop::credits::Sources {
                 market: None,
                 price: None,
-                economy: None,
             },
             None,
         ));
