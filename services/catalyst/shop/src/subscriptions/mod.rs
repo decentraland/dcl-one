@@ -42,6 +42,7 @@ use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
 use crate::jobs::{Jobs, PeriodicCfg};
+use crate::shared::notifications::KEY_REFUSED;
 use crate::shared::signed_fetch::{self, PayloadPolicy, SignedFetchError, SignedPath};
 use crate::shared::writes::DataWrites;
 
@@ -155,6 +156,13 @@ impl State {
                         tracing::info!(?summary, "availability deliveries pass");
                         ctx.progress(format!("{summary:?}"));
                     }
+                    if summary.provider_down() {
+                        tracing::warn!(
+                            waiting = summary.retried,
+                            "the email provider took no availability alert of this pass; they wait for a retry"
+                        );
+                    }
+                    anyhow::ensure!(!summary.key_refused, KEY_REFUSED);
                     Ok(())
                 }
             },

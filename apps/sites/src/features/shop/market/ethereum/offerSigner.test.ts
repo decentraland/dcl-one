@@ -7,8 +7,10 @@ import { landNetwork } from "@shop/land/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { ReviewEndedError } from "@shop/model/review";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
-import type { BidIntent, ListingIntent } from "@shop/market/lib/signingIntent";
+import type { BidIntent, ListingIntent, RentalIntent } from "@shop/market/lib/signingIntent";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
+import { PeriodOption } from "@shop/land/rentalTerms";
+import { listingPeriods, signRental } from "../../land/rentals";
 import { createBidTrade, createManaListing } from "../lib/trades";
 import { sameEthereumWallet, type EthereumWallet } from "./capability";
 import { magicSignTypedData, resetMagicForTests, setMagicConnectForTests } from "./magic";
@@ -180,6 +182,26 @@ describe("an email account's offer on Ethereum", () => {
     it("should not be signed where no host hands the wallet a signer for it, whatever a resale's word is", async () => {
       await expect(list(listing(), PRICE, managedShopProvider(account, asked, everyday, undefined, undefined, async () => () => true))).rejects.toMatchObject({ code: 4200 });
       expect([asked.mock.calls.length, everyday.mock.calls.length]).toEqual([0, 0]);
+    });
+
+    describe("and it is a rental's", () => {
+      const rental = (over: Partial<RentalIntent> = {}): RentalIntent => ({ kind: "rentalListing", account, chainId: CHAIN.ETHEREUM, contract: land, tokenId: 7n, pricePerDay: PRICE, days: [7, 30], expiresAtMs, indexes: [0n, 1n, 4n], ...over });
+      const rent = (intent: RentalIntent, nonces = ["0", "1", "4"], from = wallet()) =>
+        signRental({ provider: intentProvider(from, confirmIntent(intent), () => live), review: REVIEW, account, asset: { chainId: CHAIN.ETHEREUM, contractAddress: land, tokenId: "7" }, periods: listingPeriods("5", [PeriodOption.ONE_WEEK, PeriodOption.ONE_MONTH]), expiresAt: expiresAtMs, nonces });
+
+      it("should be signed as its builder makes it, by the account alone", async () => {
+        await expect(rent(rental())).resolves.toMatchObject({ contractAddress: land, tokenId: "7", nonces: ["0", "1", "4"], signature: expect.stringMatching(/^0x[0-9a-f]{128}(1b|1c)$/) });
+        expect([sign.mock.calls.length, asked.mock.calls.length, everyday.mock.calls.length]).toEqual([1, 0, 0]);
+      });
+
+      it("should not be signed at another index, on another chain's LAND, unconfirmed, or once its wallet doesn't hold", async () => {
+        await expect(rent(rental(), ["0", "1", "5"])).rejects.toMatchObject({ code: 4100 });
+        await expect(rent(rental({ chainId: CHAIN.SEPOLIA }))).rejects.toMatchObject({ code: 4100 });
+        await expect(wallet().request({ method: "eth_signTypedData_v4", params: [account, { primaryType: "Listing", domain: {}, types: {}, message: {} }] })).rejects.toMatchObject({ code: 4100 });
+        holds = false;
+        await expect(rent(rental())).rejects.toMatchObject({ reason: "capability" });
+        expect(sign).not.toHaveBeenCalled();
+      });
     });
 
     it("should leave one on Polygon to the resale's own rule", async () => {

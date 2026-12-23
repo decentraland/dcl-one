@@ -11,15 +11,14 @@ export { engine_home_scene, engine_terms_accepted, engine_crash_event, engine_se
 
 // Spawns the render worker ahead of start(), so gpu_cache.js warms its device there (src/web.rs
 // engine_render_setup) while the user is still on the login screen; resolves once it has.
-// start() attaches the engine to that worker.
-export function prepareRender() {
-  return new Promise((resolve, reject) => {
+// start() attaches the engine to that worker. `onFailed` is called with the error when the worker
+// reports that it did not start, before its cache is warm (the GPU refused) or after (its surface).
+export function prepareRender(onFailed) {
+  return new Promise((resolve) => {
     window.__gpuCacheReady = resolve;
-    try {
-      engine_prepare_render(document.getElementById("mygame-canvas"), glueUrl);
-    } catch (e) {
-      reject(e);
-    }
+    const worker = engine_prepare_render(document.getElementById("mygame-canvas"), glueUrl);
+    // an older glue the browser cached returns no worker: nothing to listen to, and no failure
+    if (worker) workerReady(worker).catch(onFailed);
   });
 }
 
@@ -77,7 +76,8 @@ const glueUrl = new URL("./pkg/webgpu_build.js", import.meta.url).href;
 
 /**
  * Resolves once a worker bevy spawned has run its entry (it posts `__bevy_ready`), or rejects if
- * it failed to (`__bevy_ready` with an `error`).
+ * it failed to (`__bevy_ready` with an `error`) or its script did not load. An exception that nothing
+ * in a running worker caught is no proof that it did not start: workerCrashHandler records it.
  * @param {Worker} worker
  * @returns {Promise<void>}
  */
@@ -90,6 +90,10 @@ function workerReady(worker) {
       else resolve();
     };
     worker.addEventListener("message", onReady);
+    // a script that did not load fires a plain Event; an uncaught exception, an ErrorEvent
+    worker.addEventListener("error", (e) => {
+      if (!(e instanceof ErrorEvent)) reject(new Error("The script of one of the engine's workers could not be loaded."));
+    });
   });
 }
 
@@ -111,6 +115,10 @@ function workerCrashHandler(name) {
   };
 }
 
+/** The download's percentage. 0 while the size is unknown: the bar stays, but each chunk is still
+ *  reported, which tells the host's start-up watch a slow download from a stalled one. */
+const percentOf = (received, total) => (total ? Math.min((received / total) * 100, 100) : 0);
+
 /**
  * Fetches a URL with download progress tracking.
  * @param {string} url - URL to fetch
@@ -125,8 +133,8 @@ async function fetchWithProgress(url, onProgress, expectedSize) {
   const contentLength = response.headers.get('Content-Length');
   const total = expectedSize || (contentLength ? parseInt(contentLength, 10) : null);
 
-  if (!total || !response.body) {
-    // Fallback if no size info available or no streaming support
+  if (!response.body) {
+    // Fallback if there is no streaming support
     const buffer = await response.arrayBuffer();
     onProgress(100);
     return buffer;
@@ -142,7 +150,7 @@ async function fetchWithProgress(url, onProgress, expectedSize) {
 
     chunks.push(value);
     received += value.length;
-    onProgress(Math.min((received / total) * 100, 100));
+    onProgress(percentOf(received, total));
   }
 
   // Combine chunks into single ArrayBuffer
@@ -172,7 +180,7 @@ async function fetchWithProgress(url, onProgress, expectedSize) {
  * @param {function} onDownloaded - Called once the last byte has arrived, before the compile tail
  * @returns {Promise<WebAssembly.Module>}
  */
-async function compileWasmWithProgress(url, expectedSize, onProgress, onDownloaded) {
+export async function compileWasmWithProgress(url, expectedSize, onProgress, onDownloaded) {
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`WASM fetch failed: ${response.status} ${response.statusText}`);
@@ -182,21 +190,17 @@ async function compileWasmWithProgress(url, expectedSize, onProgress, onDownload
   const total = expectedSize || (contentLength ? parseInt(contentLength, 10) : null);
 
   if (typeof WebAssembly.compileStreaming === 'function' && response.body) {
-    let cancelProgress = () => {};
-    let progressTask = Promise.resolve();
-    if (total) {
-      const reader = response.clone().body.getReader();
-      cancelProgress = () => reader.cancel().catch(() => {});
-      progressTask = (async () => {
-        let received = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          received += value.length;
-          onProgress(Math.min((received / total) * 100, 100));
-        }
-      })().catch(() => {});
-    }
+    const reader = response.clone().body.getReader();
+    const cancelProgress = () => reader.cancel().catch(() => {});
+    const progressTask = (async () => {
+      let received = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        received += value.length;
+        onProgress(percentOf(received, total));
+      }
+    })().catch(() => {});
 
     try {
       const module = await WebAssembly.compileStreaming(response);
@@ -348,9 +352,10 @@ export function applyOptionsToUrlParams(urlParams, options) {
  * launch parameter (LaunchOptions in crates/system_api_types/src/launch_options.rs: realm,
  * position, systemScene, portables, preview, editor, imposterSource, the service overrides). It comes from
  * boot.js's __bevyLaunch, fed by the React host. Absent keys take the engine's defaults; an
- * unknown key makes engine_run throw.
+ * unknown key makes engine_run throw. `onFailed` is called with the error when the engine worker
+ * reports that engine_run failed: that is after this has returned.
  */
-export function start(options = {}) {
+export function start(options = {}, onFailed) {
   // Launch at most once per page: a second engine_run re-runs init_runtime, whose OnceCell is
   // already set, and panics ("can't init wasm queue"). One engine per page — ignore re-entry.
   if (window.__bevyStarted) {
@@ -474,7 +479,7 @@ export function start(options = {}) {
   // worker is ready once engine_run has returned, having wired the command channel.
   workerReady(engineWorker).then(() => {
     window.engine_console_command = runConsoleCommand;
-  });
+  }, onFailed);
 
   // report `document.hasFocus()` to the engine on every change
   const updatePageFocus = () => engine_set_page_focus(document.hasFocus());

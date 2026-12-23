@@ -236,7 +236,18 @@ pub fn mana_leg_sent(trade: &TradeIn) -> Option<(Address, U256)> {
         })
 }
 
-/// `accept([trade])` on the venue the trade was signed for.
+/// A bid's two assets, `(sent, received)`: what the bidder pays and the one
+/// asset it asks for. `None` for a bid that carries more or fewer on a side.
+pub fn bid_legs(trade: &TradeIn) -> Option<(&TradeAssetIn, &TradeAssetIn)> {
+    match (trade.sent.as_slice(), trade.received.as_slice()) {
+        ([sent], [received]) => Some((sent, received)),
+        _ => None,
+    }
+}
+
+/// `accept([trade])` on the venue the trade was signed for. A bid is encoded
+/// only as one asset for one ([`bid_legs`]), so the approval names all the
+/// caller gives.
 pub fn accept(
     chain: &Chain,
     venue: Address,
@@ -247,13 +258,20 @@ pub fn accept(
     if chain.marketplace(venue).is_none() {
         return Err(CallError::UnknownVenue(venue));
     }
+    let bid = if trade.trade_type == "bid" {
+        Some(bid_legs(trade).ok_or_else(|| {
+            CallError::Trade("is a bid that is not one sent asset for one received".into())
+        })?)
+    } else {
+        None
+    };
     let on_chain = on_chain_trade(trade, caller)?;
     // A bid the seller accepts moves the seller's token through the
     // marketplace: the token is what the bidder `received`, and the caller
     // approves it; a listing moves the signer's, who approved at listing time.
-    let approval = (trade.trade_type == "bid")
-        .then(|| trade.received.iter().find(|a| a.asset_type == 3))
-        .flatten()
+    let approval = bid
+        .map(|(_, received)| received)
+        .filter(|a| a.asset_type == 3)
         .and_then(|a| {
             Some((
                 a.contract_address.trim().parse().ok()?,
@@ -606,6 +624,41 @@ mod tests {
             accept(&chain, venue, &rooted, buyer, None).unwrap_err(),
             CallError::AllowedRoot
         );
+    }
+
+    #[test]
+    fn accept_encodes_a_bid_only_as_one_asset_for_one() {
+        let chain = chain();
+        let venue: Address = "0xe38ef22abe871513555cba89adfe45ab4f548ada"
+            .parse()
+            .unwrap();
+        let seller = Address::repeat_byte(0xb0);
+        let refused = |t: &TradeIn| {
+            matches!(
+                accept(&chain, venue, t, seller, None),
+                Err(CallError::Trade(_))
+            )
+        };
+        let mut two_received = trade("bid");
+        let mut second = two_received.received[0].clone();
+        second.token_id = Some("8".into());
+        two_received.received.push(second);
+        assert!(refused(&two_received), "two received assets");
+        let mut two_sent = trade("bid");
+        two_sent.sent.push(two_sent.sent[0].clone());
+        assert!(refused(&two_sent), "two sent assets");
+        let mut none_sent = trade("bid");
+        none_sent.sent.clear();
+        assert!(refused(&none_sent), "no sent asset");
+        assert!(bid_legs(&trade("bid")).is_some());
+        // A listing that sends several assets is still encoded whole.
+        let mut several = trade("public_nft_order");
+        let mut second = several.sent[0].clone();
+        second.token_id = Some("8".into());
+        several.sent.push(second);
+        let call = accept(&chain, venue, &several, seller, None).unwrap();
+        let decoded = offchain::acceptCall::abi_decode(&call.data).unwrap();
+        assert_eq!(decoded._trades[0].sent.len(), 2);
     }
 
     #[test]

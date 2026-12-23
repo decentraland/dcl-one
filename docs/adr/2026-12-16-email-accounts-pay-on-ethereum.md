@@ -11,9 +11,9 @@ from its address, behind `dapps-shop-ethereum-by-email`.
 ## Where it is offered
 
 The page of one token on Ethereum offers it, and only there: its purchase when
-it is on sale, and an offer on it. The token's owner also sells it there, as
-"Listing for sale" says below. The cart, rentals and the in-world Shop keep
-asking for a web3 wallet.
+it is on sale, and an offer on it. What an owner does with a token there is
+under its own headings below. The cart, renting a LAND from its owner and the
+in-world Shop keep asking for a web3 wallet.
 The page counts such an account as one that holds MANA
 (`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),
 by the token's own row. It then shows what a holder of Polygon MANA sees there.
@@ -134,9 +134,13 @@ entry per action: the contract of the book its one call goes to, what it
 refuses, the call, and the most gas it may take. The sender compares each
 transaction with its entry's call byte for byte, with no ETH and no
 authorization of MANA. An action outside the table can't be sent, and none
-carries an address or calldata of its own. It has three:
+carries an address or calldata of its own. It has six:
 
 - taking down a listing the account signed;
+- withdrawing the rental listings of a LAND or an Estate it owns;
+- claiming one back from the Rentals contract once its rental ended;
+- allowing the Rentals contract to move its LAND, or its Estates, when they are
+  rented;
 - allowing a marketplace to move a collection's tokens when they sell;
 - accepting a signed offer on a token it holds.
 
@@ -209,6 +213,35 @@ opens from the token's page.
   transaction, and the token is listed again. An account that stops after the
   first keeps the token with no listing, and the dialog says that nobody can
   buy it in between.
+
+### Managing a rented LAND
+
+The two on a rental are on the LAND's manage page. Their dialog reads the
+Rentals contract as it opens, and that answer is what is confirmed.
+
+- A withdrawal names the index the open listing was signed at. When the contract
+  is past it, the listing isn't open any more and there is nothing to send. The
+  call also ends any other rental listing the account signed for that LAND.
+- A claim names when the rental ended, by the time of the chain's block.
+- A LAND rented since the dialog read it is told so, and nothing is sent.
+
+### Listing for rent
+
+An account lists its LAND or Estate for rent from its manage page, behind
+`dapps-shop-email-trading` too.
+
+- The Rentals contract is allowed first, when it isn't: a transaction of its
+  own, confirmed apart, over every LAND or every Estate the account has. A LAND
+  the contract still holds from an ended rental needs none.
+- The listing is signed, not sent. The signer checks every field of it: the
+  LAND, one price a day, the periods among the ones the Shop offers, exactly the
+  date confirmed, no chosen tenant, and the three indexes read on the press. An
+  index ahead of the contract's would let the listing outlive its removal.
+- On the press, the chain is read again: still the account's, not rented, and
+  the contract still allowed. The date and the switch hold until the listing is
+  handed to the node, once. After a lost answer the dialog offers no
+  second one; a page opened again reads the listing from the node.
+- An open listing is removed before another is signed; its price isn't edited.
 
 ## Where its state lives
 

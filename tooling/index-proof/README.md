@@ -613,10 +613,11 @@ network, verified and unfinalized rows, comparing 100 cases to Lean.
 
 A timestamp flight is keyed by endpoint and the ordered list of normalized
 height/hash pins. A follower takes from each flight only the pins both hold
-and requests the rest. `VerifiedReads.partition` gives every pin exactly one
+and requests the rest at once, then retries the pins a peer failed to send.
+`VerifiedReads.partition` gives every pin exactly one
 source, `isolated` ties each reused height to the same endpoint and hash,
 and `merged` shows that any mix of peer replies and the follower's own
-request satisfies all its pins, even if some peers never reply. Sharing
+requests satisfies all its pins, even if some peers never reply. Sharing
 assumes distinct heights, exact pin lookup and validation by the leader
 before broadcast. Missing pins bypass sharing. Either interior lane
 may finish first, and the closing header must follow both. Sequence checks in

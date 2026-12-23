@@ -327,6 +327,24 @@ pub(crate) fn is_mana_price(asset_type: i32, contract_address: &str, chain_id: i
     }
 }
 
+/// [`is_mana_price`] in SQL, over the `shop.trade_assets` row `asset` of a
+/// trade on `chain_id` (a column).
+pub(crate) fn mana_price_sql(asset: &str, chain_id: &str) -> String {
+    let tokens: String = [
+        ETHEREUM_MAINNET,
+        ETHEREUM_SEPOLIA,
+        MATIC_MAINNET,
+        MATIC_AMOY,
+    ]
+    .into_iter()
+    .filter_map(|chain| Some(format!(" WHEN {chain} THEN '{}'", mana_token(chain)?)))
+    .collect();
+    format!(
+        "({asset}.asset_type = {ASSET_TYPE_USD_PEGGED_MANA} OR ({asset}.asset_type = {ASSET_TYPE_ERC20} \
+          AND lower({asset}.contract_address) = CASE {chain_id}{tokens} END))"
+    )
+}
+
 #[derive(Debug, Deserialize)]
 pub struct TradeCreation {
     pub signer: String,
