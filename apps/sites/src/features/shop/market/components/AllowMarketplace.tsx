@@ -2,7 +2,7 @@
 // (market/ethereum/actions.ts `allowSales`): a send of its own, with its fee, confirmed apart from the sale. It covers every
 // token the account has in the collection, and says so.
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { SalesPermission } from "@shop/market/lib/ethereumActions";
 import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
@@ -19,12 +19,16 @@ const OLDER: Record<string, string> = {
   estate: "If you have older Estate listings that you never removed and that haven't expired, they can be bought again at those prices.",
 };
 
-export function AllowMarketplace({ token, reviewed, title, onAllowed, onClose, env }: {
+export function AllowMarketplace({ token, reviewed, title, blocked = null, beforeAllow, onAllowed, onClose, env }: {
   token: TokenRecord;
   /** The same object while it is the same permission. */
   reviewed: { purchase: { kind: "action"; chainId: number; action: { name: "allowSales"; args: SalesPermission }; item: { name: string; kind: string } } };
   /** What it is the first step of. */
   title: string;
+  /** What takes its place while it can't be asked for; never one already on its way. */
+  blocked?: ReactNode;
+  /** Read as it is pressed: whether it is still needed. Nothing is sent otherwise. */
+  beforeAllow?: () => Promise<boolean>;
   onAllowed: () => void;
   onClose: () => void;
   env?: EthereumPurchaseEnv;
@@ -36,6 +40,21 @@ export function AllowMarketplace({ token, reviewed, title, onAllowed, onClose, e
     // Once, as it ends.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [done]);
+  const [checking, setChecking] = useState(false);
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => void (here.current = false);
+  }, []);
+  const stopped = useRef(false);
+  stopped.current = blocked !== null;
+  const allow = async () => {
+    setChecking(true);
+    const needed = beforeAllow ? await beforeAllow() : true;
+    if (!here.current) return;
+    setChecking(false);
+    if (needed && !stopped.current) void view.confirm();
+  };
   if (screen) return screen;
   const shell = { title, subject: tokenName(token), testId: "shop-allow", onClose: close, phase: "review", status: "" };
   if (done)
@@ -44,6 +63,7 @@ export function AllowMarketplace({ token, reviewed, title, onAllowed, onClose, e
         <ProcessingBody text="The Marketplace is allowed. Getting the next step ready…" />
       </DialogShell>
     );
+  if (blocked) return blocked;
   return (
     <DialogShell {...shell} busy={view.busy}>
       <DialogBody testId="shop-allow-confirm">
@@ -58,7 +78,7 @@ export function AllowMarketplace({ token, reviewed, title, onAllowed, onClose, e
           <DialogButton variant="secondary" onClick={close} disabled={view.busy}>
             Cancel
           </DialogButton>
-          <DialogButton variant="primary" onClick={() => void view.confirm()} disabled={!ready}>
+          <DialogButton variant="primary" onClick={() => void allow()} disabled={!ready || checking}>
             Allow
           </DialogButton>
         </DialogCtas>

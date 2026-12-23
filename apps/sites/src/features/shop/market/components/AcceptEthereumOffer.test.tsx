@@ -79,6 +79,10 @@ function open(bid: Bid, env?: EthereumPurchaseEnv, over?: object) {
   const { rerender, unmount } = render(page());
   return { again: () => rerender(page()), onClose, unmount };
 }
+const ORDER = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+/** The same signature with its last byte as 0 or 1, and as its twin in the upper half. */
+const zeroOrOne = (signature: string) => `${signature.slice(0, -2)}${signature.endsWith("1b") ? "00" : "01"}`;
+const highS = (signature: string) => `${signature.slice(0, 66)}${(ORDER - BigInt(`0x${signature.slice(66, 130)}`)).toString(16).padStart(64, "0")}${signature.endsWith("1b") ? "1c" : "1b"}`;
 const names = () => s.seen.map(({ action }) => action.name);
 const type = (amount: string) => fireEvent.change(screen.getByLabelText(/Enter the offer amount/), { target: { value: amount } });
 
@@ -99,7 +103,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(allow.getByTestId("shop-allow-fee")).toHaveTextContent("up to 0.0002 ETH");
     expect(s.seen.at(-1)).toMatchObject({ kind: "action", chainId: 1, action: { name: "allowSales", args: { owner: SELLER, collection: LAND.toLowerCase(), marketplace: MARKET.toLowerCase() } } });
     fireEvent.click(allow.getByRole("button", { name: "Allow" }));
-    expect(did.confirm).toHaveBeenCalledOnce();
+    await waitFor(() => expect(did.confirm).toHaveBeenCalledOnce());
     expect(names()).not.toContain("acceptOffer");
     s.views.allowSales = view({ review: null, done: { kind: "allowed", steps: [] } });
     page.again();
@@ -197,7 +201,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
 
   it("should end the hold it left when it is opened again and its sale failed", async () => {
     const bid = await offer();
-    expect(reserveOfferAccept(KEY, "t-1")).not.toBeNull();
+    expect(reserveOfferAccept(KEY, { offer: "t-1" })).not.toBeNull();
     s.views.acceptOffer = view({ review: null, send: { kind: "unconfirmed" } });
     const page = open(bid);
     await screen.findByRole("dialog", { name: "Not confirmed yet" });
@@ -205,6 +209,85 @@ describe("when an email account accepts an offer on Ethereum", () => {
     s.views.acceptOffer = view({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "accept", state: "failed", fee: 1n }] } });
     page.again();
     await waitFor(() => expect(isOfferAcceptLocked(KEY)).toBe(false));
+  });
+
+  it.each<[string, () => void, RegExp]>([
+    ["was cancelled", () => (s.states = { acceptOffer: { kind: "ended", cause: "offer-ended" } }), /no longer available/],
+    ["lost its funds", () => (s.states = { acceptOffer: { kind: "ended", cause: "bidder-short" } }), /The buyer can't pay this offer right now/],
+    ["can't be read", () => (s.states = { acceptOffer: { kind: "unknown" } }), /We couldn't check this offer/],
+  ])("should pay for no permission when the offer %s with the dialog open", async (_, change, text) => {
+    s.states = { acceptOffer: { kind: "unknown", needs: "permission" } };
+    open(await offer());
+    const allow = await screen.findByRole("button", { name: "Allow" });
+    change();
+    fireEvent.click(allow);
+    expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(text);
+    expect(did.confirm).not.toHaveBeenCalled();
+  });
+
+  it("should send no permission once its dialog closed while the offer was read again", async () => {
+    s.states = { acceptOffer: { kind: "unknown", needs: "permission" } };
+    const page = open(await offer());
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    page.unmount();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(did.confirm).not.toHaveBeenCalled();
+  });
+
+  it("should send no permission once the switch goes off while the offer is read again", async () => {
+    const needed = { kind: "unknown", needs: "permission" };
+    s.states = { acceptOffer: needed };
+    const page = open(await offer());
+    const allow = await screen.findByRole("button", { name: "Allow" });
+    let answer: (state: object) => void = () => {};
+    s.states = { acceptOffer: new Promise((resolve) => (answer = resolve)) };
+    fireEvent.click(allow);
+    s.on = false;
+    page.again();
+    answer(needed);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(did.confirm).not.toHaveBeenCalled();
+    expect(screen.getByTestId("shop-accept-blocked")).toHaveTextContent("isn't available right now");
+  });
+
+  it("should keep a permission on its way on screen when the switch goes off, and ask for no new one", async () => {
+    s.states = { acceptOffer: { kind: "unknown", needs: "permission" } };
+    const page = open(await offer());
+    await screen.findByTestId("shop-allow-confirm");
+    s.views.allowSales = view({ review: null, mustStayOpen: true, send: { kind: "sending", steps: [{ step: "allow", state: "sent" }] } });
+    s.on = false;
+    page.again();
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("isn't available right now");
+    expect(screen.queryByTestId("shop-accept-blocked")).toBeNull();
+    s.views.allowSales = view();
+    page.again();
+    expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent("isn't available right now");
+  });
+
+  it("should keep the token while a new fee waits to be confirmed, and let it go once closed there", async () => {
+    const page = open(await offer());
+    await screen.findByTestId("shop-accept-confirm");
+    type("8");
+    did.confirm.mockImplementation(async () => {
+      s.views.acceptOffer = view({ review: null, send: { kind: "fee-moved", confirmedMax: 1n, fee: { likely: 1n, max: 2n }, ethBalance: ETH.balance, steps: [{ step: "accept", state: "waiting" }] } });
+      page.again();
+      return false;
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+    await waitFor(() => expect(screen.queryByTestId("shop-accept-confirm")).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(isOfferAcceptLocked(KEY)).toBe(true);
+    page.unmount();
+    expect(isOfferAcceptLocked(KEY)).toBe(false);
+  });
+
+  it("should say that an earlier send it takes the place of can still go through", async () => {
+    const page = open(await offer());
+    await screen.findByTestId("shop-accept-confirm");
+    expect(screen.queryByTestId("shop-accept-replaces")).toBeNull();
+    s.views.acceptOffer = view({ review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: [], replaces: true } });
+    page.again();
+    expect(screen.getByTestId("shop-accept-replaces")).toHaveTextContent("An earlier sale or transfer of this item hasn't shown up on the network. Accepting this offer replaces it, but the earlier one could still go through instead.");
   });
 
   it("should ask for nothing while a transfer of the token may still go through", async () => {
@@ -271,6 +354,14 @@ describe("when an email account accepts an offer on Ethereum", () => {
     open(await offer(change, row));
     expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(text);
     expect(s.seen).toEqual([]);
+  });
+
+  it("should ask for nothing for a signature only the contract refuses", async () => {
+    // Each recovers the bidder off chain, as the node and the page do.
+    for (const twist of [zeroOrOne, highS]) {
+      const bid = await offer((t) => ({ ...t, signature: twist(t.signature) }));
+      await expect(prepareAcceptance(bid, token(), SELLER)).rejects.toThrow(OfferMismatchError);
+    }
   });
 
   it("should prepare nothing of the account's own offer", async () => {
