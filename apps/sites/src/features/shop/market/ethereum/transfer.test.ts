@@ -1121,6 +1121,32 @@ describe("a transfer on Ethereum", () => {
       expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed" }] }, stillHeld: null, stillGiven: null, halfway: true });
     });
 
+    it("should still say that it was left halfway when a one-step try is turned down and no head can be read since", async () => {
+      await leaveHalfway();
+      const s = store(name());
+      await s.refresh();
+      expect(s.snapshot().review?.steps).toEqual(["transfer"]);
+      let sent = false;
+      let head = chain.block;
+      Object.defineProperty(chain, "block", {
+        configurable: true,
+        get: () => {
+          if (sent) throw new RpcError("down", null);
+          return head;
+        },
+        set: (block: bigint) => void (head = block),
+      });
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => {
+        const hash = broadcast(raw);
+        sent = true;
+        return hash;
+      };
+      status = 0;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed" }] }, stillHeld: null, stillGiven: null, halfway: true });
+    });
+
     it("should go on with one left halfway when its record step was put away and arrived after all", async () => {
       fate = "lost";
       const s = store(name());
