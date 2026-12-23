@@ -21,7 +21,7 @@
 //! `worlds-partial-upload-cleanup` operation and `/gc`) reclaims expired ones.
 
 use crate::shared::casts::{ApproxF64, len_i64, saturating_i64};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -79,6 +79,8 @@ pub struct PartialUploadLimits {
     pub max_bytes_per_minute: u64,
     /// `COMPLETED_UPLOAD_TTL`, ms.
     pub completed_upload_ttl_ms: u64,
+    /// How long a cleanup run goes on taking further holds ([`CLEANUP_BUDGET`]).
+    pub cleanup_budget: Duration,
 }
 
 impl Default for PartialUploadLimits {
@@ -94,6 +96,7 @@ impl Default for PartialUploadLimits {
             max_pending_bytes: 53_687_091_200,
             max_bytes_per_minute: 536_870_912,
             completed_upload_ttl_ms: 86_400_000,
+            cleanup_budget: CLEANUP_BUDGET,
         }
     }
 }
@@ -317,7 +320,8 @@ pub struct PartialDeployPending {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "worlds/"))]
 pub struct ExpiredUploadsCleanup {
-    /// `success`, `deferred` (unavailable storage or a busy lock) or `error` (an upload failed).
+    /// `success`, `deferred` (unavailable storage, a busy lock, or no time left for the uploads) or
+    /// `error` (an upload failed).
     #[cfg_attr(feature = "ts", ts(type = "\"success\" | \"deferred\" | \"error\""))]
     pub outcome: &'static str,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
@@ -1544,6 +1548,10 @@ const RECLAIM_BATCH: usize = 20;
 /// leaves wait for the next run.
 const CLEANUP_BUDGET: Duration = Duration::from_secs(60);
 
+/// The pause between two holds of a batch. Another taker of the exclusive side tries at least every
+/// 50 ms, so it finds the lock free once.
+const HOLD_GAP: Duration = Duration::from_millis(75);
+
 #[derive(Debug, thiserror::Error)]
 enum ReclaimError {
     #[error("{0}")]
@@ -1646,7 +1654,7 @@ async fn run_cleanup(
     cancel: &CancellationToken,
 ) -> anyhow::Result<ExpiredUploadsCleanup> {
     let started = Instant::now();
-    let again = || !cancel.is_cancelled() && started.elapsed() < CLEANUP_BUDGET;
+    let again = || !cancel.is_cancelled() && started.elapsed() < limits.cleanup_budget;
     let ttl = limits.pending_deployment_ttl_ms.approx_f64();
     let mut report = ExpiredUploadsCleanup {
         outcome: "success",
@@ -1683,11 +1691,9 @@ async fn run_cleanup(
                 break 'run;
             }
             let mut ids: Vec<String> = batch.iter().map(|(id, _)| id.clone()).collect();
-            match reclaim(state, limits, fixed_refs, &mut ids, again, &mut report).await {
-                Ok(()) if cancel.is_cancelled() && !ids.is_empty() => {
-                    report.outcome = "deferred";
-                    break 'run;
-                }
+            match reclaim(state, fixed_refs, &mut ids, cancel, again, &mut report).await {
+                // Stopped, or out of time with uploads left: the next run takes them.
+                Ok(()) if !ids.is_empty() => report.outcome = "deferred",
                 Ok(()) => {}
                 Err(ReclaimError::Deferred(error)) => {
                     tracing::warn!(
@@ -1750,9 +1756,9 @@ fn is_aged(modified: Option<SystemTime>, floor: Duration) -> bool {
 /// `again`. `entity_ids` keeps the uploads with a file no hold reached, and so do their rows.
 async fn reclaim(
     state: &CoreState,
-    limits: &PartialUploadLimits,
     fixed: &HashSet<String>,
     entity_ids: &mut Vec<String>,
+    cancel: &CancellationToken,
     again: impl Fn() -> bool,
     report: &mut ExpiredUploadsCleanup,
 ) -> Result<(), ReclaimError> {
@@ -1773,26 +1779,33 @@ async fn reclaim(
         upload_limits.multipart_upload_timeout_ms,
         upload_limits.deployment_processing_timeout_ms,
     );
-    // Candidates are found before the lock; under it only references, a re-stat and unlinks remain.
-    let mut candidates: Vec<(String, String)> = Vec::new();
-    for (entity_id, key) in written {
-        if !fixed.contains(&key) && aged(state, &key, floor, None).await? {
-            candidates.push((entity_id, key));
-        }
-    }
+    let mut files = Files {
+        candidates: Vec::new(),
+        unchecked: written.into(),
+    };
     let mut size = catalyst_storage::gc::UNLINK_BATCH;
     loop {
-        let settled = reclaim_hold(
-            state,
-            limits,
-            floor,
-            entity_ids,
-            &mut candidates,
-            size,
-            report,
-        )
-        .await?;
+        // The next hold's candidates are found before the lock; under it only references, a
+        // re-stat and unlinks remain.
+        while files.candidates.len() < size {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            let Some((entity_id, key)) = files.unchecked.pop_front() else {
+                break;
+            };
+            if !fixed.contains(&key) && aged(state, &key, floor, None).await? {
+                files.candidates.push((entity_id, key));
+            }
+        }
+        let settled = reclaim_hold(state, floor, entity_ids, &mut files, size, report).await?;
         if entity_ids.is_empty() || !again() {
+            return Ok(());
+        }
+        if (cancel.run_until_cancelled(tokio::time::sleep(HOLD_GAP)))
+            .await
+            .is_none()
+        {
             return Ok(());
         }
         // As the collector's holds: re-check at most twice what this one settled.
@@ -1800,21 +1813,36 @@ async fn reclaim(
     }
 }
 
-/// One hold of the store lock over the first `size` of `candidates`: leaves there the files it
-/// did not reach, in `entity_ids` their uploads, and answers how many files it settled.
+/// The files a batch's uploads stored, each with its upload, that no hold has settled.
+struct Files {
+    /// Old enough to reclaim.
+    candidates: Vec<(String, String)>,
+    /// Not looked at yet.
+    unchecked: VecDeque<(String, String)>,
+}
+
+impl Files {
+    fn retain(&mut self, keep: impl Fn(&String) -> bool) {
+        self.candidates.retain(|(entity_id, _)| keep(entity_id));
+        self.unchecked.retain(|(entity_id, _)| keep(entity_id));
+    }
+}
+
+/// One hold of the store lock over the first `size` candidates: leaves in `files` those it did
+/// not reach, in `entity_ids` the uploads with a file left, and answers how many it settled.
 async fn reclaim_hold(
     state: &CoreState,
-    limits: &PartialUploadLimits,
     floor: Duration,
     entity_ids: &mut Vec<String>,
-    candidates: &mut Vec<(String, String)>,
+    files: &mut Files,
     size: usize,
     report: &mut ExpiredUploadsCleanup,
 ) -> Result<usize, ReclaimError> {
     let failed = |e: &dyn std::fmt::Display| ReclaimError::Failed(e.to_string());
+    let limits = &state.settings.partial_uploads;
     // A batch with no old files only releases SQL reservations. Keep the
     // exclusive lock and the expiry recheck for overlapping cleanup and publish.
-    let batch = if candidates.is_empty() {
+    let batch = if files.candidates.is_empty() {
         None
     } else {
         Some(
@@ -1857,8 +1885,8 @@ async fn reclaim_hold(
         return Ok(0);
     };
     let gone: HashSet<String> = gone.into_iter().collect();
-    candidates.retain(|(entity_id, _)| gone.contains(entity_id));
-    let held = &candidates[..candidates.len().min(size)];
+    files.retain(|entity_id| gone.contains(entity_id));
+    let held = &files.candidates[..files.candidates.len().min(size)];
     let mut keys: Vec<String> = held.iter().map(|(_, k)| k.clone()).collect();
     keys.sort();
     keys.dedup();
@@ -1906,9 +1934,12 @@ async fn reclaim_hold(
             broken.insert(entity_id.clone());
         }
     }
-    let settled: Vec<(String, String)> = candidates.drain(..settled).collect();
-    candidates.retain(|(entity_id, _)| !broken.contains(entity_id));
-    let unreached: HashSet<&String> = candidates.iter().map(|(id, _)| id).collect();
+    let settled: Vec<(String, String)> = files.candidates.drain(..settled).collect();
+    files.retain(|entity_id| !broken.contains(entity_id));
+    let unreached: HashSet<&String> = (files.candidates.iter())
+        .chain(&files.unchecked)
+        .map(|(id, _)| id)
+        .collect();
     if !unreached.is_empty() {
         sqlx::query("ROLLBACK TO SAVEPOINT reclaim")
             .execute(&mut *lock)

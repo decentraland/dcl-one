@@ -103,10 +103,11 @@ pub const JOB_NAME: &str = "content-partial-uploads-cleanup";
 /// A failed publication is retried by resending the last batch.
 const INTERNAL_ERROR_RETRY_AFTER_SECS: u64 = 5;
 const EXPIRED_UPLOADS_PER_PAGE: i64 = 100;
-/// Expired uploads reclaimed under one hold of the exclusive store lock.
+/// Expired uploads reclaimed together, in as many holds of the exclusive
+/// store lock as their files take.
 const RECLAIM_BATCH: usize = 20;
-/// How long a cleanup run goes on taking further holds for the uploads one
-/// did not finish. Past it a batch gets one hold, and the next run the rest.
+/// How long a cleanup run goes on taking further holds. Past it a batch gets
+/// one, and the uploads it leaves wait for the next run.
 const CLEANUP_BUDGET: Duration = Duration::from_secs(60);
 /// How long a batch waits for its entity's lock (another batch of the
 /// upload publishing it) before answering 503.
@@ -142,6 +143,8 @@ pub struct Limits {
     /// How long a reclaim waits for the exclusive store lock before deferring
     /// ([`gc::STORE_LOCK_TIMEOUT`]).
     pub store_lock_wait: Duration,
+    /// How long a cleanup run goes on taking further holds ([`CLEANUP_BUDGET`]).
+    pub cleanup_budget: Duration,
 }
 
 impl Default for Limits {
@@ -156,6 +159,7 @@ impl Default for Limits {
             bytes_per_minute: 512 * 1024 * 1024,
             global_scenes_urn: Vec::new(),
             store_lock_wait: gc::STORE_LOCK_TIMEOUT,
+            cleanup_budget: CLEANUP_BUDGET,
         }
     }
 }
@@ -181,6 +185,7 @@ impl Limits {
                 .map(str::to_string)
                 .collect(),
             store_lock_wait: gc::STORE_LOCK_TIMEOUT,
+            cleanup_budget: CLEANUP_BUDGET,
         }
     }
 }
@@ -2063,7 +2068,7 @@ pub async fn cleanup_expired(
 struct Reclaim {
     removed: usize,
     failed: usize,
-    /// The store lock stayed busy or the job stops: the rest waits for the next run.
+    /// The store lock stayed busy, the job stops or its time ran out: the rest waits for the next run.
     deferred: bool,
 }
 
@@ -2182,7 +2187,11 @@ async fn reclaim_expired(
                         return Err(e.into());
                     }
                 }
-                if ids.is_empty() || started.elapsed() >= CLEANUP_BUDGET {
+                if ids.is_empty() {
+                    break;
+                }
+                if started.elapsed() >= limits.cleanup_budget {
+                    run.deferred = true;
                     break;
                 }
             }

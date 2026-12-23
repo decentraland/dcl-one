@@ -1235,6 +1235,8 @@ async fn cleanup_until_gone(
 #[tokio::test]
 async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
     require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(4).await);
+    let recorder = crate::series::test_support::recorder();
+    let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
     let tmp = std::env::temp_dir().join(format!(
         "catalyst-partial-holds-{}",
         uuid::Uuid::new_v4().simple()
@@ -1266,6 +1268,23 @@ async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
     assert_eq!(run(stopped).await.unwrap(), 0);
     assert_eq!(pending_among(&pool, &ids).await, 1);
     assert!(storage.exist(&keys[0]).await.unwrap());
+
+    // Out of time, a run takes one hold and says that it left something.
+    let out_of_time = Limits {
+        cleanup_budget: Duration::ZERO,
+        ..Limits::default()
+    };
+    let removed = cleanup_expired(&pool, &storage, &out_of_time, CancellationToken::new());
+    assert_eq!(removed.await.unwrap(), 0);
+    assert_eq!(
+        crate::series::test_support::sample(
+            &recorder.handle().render(),
+            crate::series::PARTIAL_CLEANUP_RUNS.descriptor.name,
+            &[("outcome", "deferred")]
+        ),
+        Some(2.0),
+        "the stopped run and the one out of time"
+    );
 
     assert_eq!(run(CancellationToken::new()).await.unwrap(), 1);
     assert_eq!(pending_among(&pool, &ids).await, 0);

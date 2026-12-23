@@ -925,6 +925,69 @@ async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
     std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();
 }
 
+/// Out of time, a run takes one hold and says that it left something.
+#[tokio::test]
+async fn a_run_out_of_time_takes_one_hold_and_is_deferred() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let settings = test_settings()
+        .with_partial_uploads(limits(|l| l.cleanup_budget = std::time::Duration::ZERO))
+        .unwrap();
+    let f = fixture_on_pool(pool, PersonalWorldsPolicy::disabled(), None, settings, "").await;
+    let keys = store_old_files(&f).await;
+    pending_upload(&f.pool, "many-files", 2, &keys).await;
+
+    let report = partial::delete_expired_uploads(&f.state, CancellationToken::new()).await;
+    assert_eq!(
+        (report.outcome, report.removed, report.failed),
+        ("deferred", 0, 0)
+    );
+    assert_eq!(pending_count(&f.pool, "many-files").await, 1);
+    std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();
+}
+
+/// Files are checked as their hold comes: one that cannot be read leaves the work done before it.
+#[tokio::test]
+async fn a_file_that_cannot_be_checked_does_not_hold_back_the_ones_before_it() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let f = fixture_on_pool(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    let keys = store_old_files(&f).await;
+    pending_upload(&f.pool, "many-files", 2, &keys).await;
+    let last: String = sqlx::query_scalar(
+        "SELECT hash FROM worlds.pending_scene_files ORDER BY hash DESC LIMIT 1",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    let path = f.storage.file_path(&last).await.unwrap().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&path, &path).unwrap();
+
+    let report = partial::delete_expired_uploads(&f.state, CancellationToken::new()).await;
+    assert_eq!(
+        (report.outcome, report.removed, report.failed),
+        ("error", 0, 1)
+    );
+    assert_eq!(pending_count(&f.pool, "many-files").await, 1);
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM worlds.pending_scene_files WHERE written")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert!(left < crate::shared::casts::len_i64(keys.len()), "{left}");
+    std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();
+}
+
 #[tokio::test]
 async fn cleanup_records_failure_without_advancing_the_last_success() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
