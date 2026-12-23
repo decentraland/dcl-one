@@ -572,7 +572,7 @@ pub(super) async fn start(
         &headers,
         &form.token,
         "publishing runs on the machine hosting this preview; start it with --allow-remote-deploy to publish from elsewhere",
-        "stale or missing deploy token \u{2014} reload /deploy and press the button there",
+        super::FORM_TOKEN_WHY,
     ) {
         return refused;
     }
@@ -1068,7 +1068,7 @@ pub(super) async fn target_address(
         &headers,
         &form.token,
         "the wallet this preview checks is chosen on the machine hosting it",
-        "stale or missing token \u{2014} reload /target and use the form there",
+        super::FORM_TOKEN_WHY,
     ) {
         return refused;
     }
@@ -1109,7 +1109,7 @@ pub(super) async fn target_connect(
         &headers,
         &form.token,
         "accounts connect on the machine hosting this preview",
-        "stale or missing token \u{2014} reload /target and use the button there",
+        super::FORM_TOKEN_WHY,
     ) {
         return refused;
     }
@@ -1290,7 +1290,7 @@ pub(super) async fn target_point(
         &headers,
         &form.token,
         "the scene's destination is chosen on the machine hosting this preview",
-        "stale or missing token \u{2014} reload /target and use the button there",
+        super::FORM_TOKEN_WHY,
     ) {
         return refused;
     }
@@ -1413,7 +1413,7 @@ pub(super) async fn target_base(
         &headers,
         &form.token,
         "the scene's base parcel is chosen on the machine hosting this preview",
-        "stale or missing token \u{2014} reload /target and use the form there",
+        super::FORM_TOKEN_WHY,
     ) {
         return refused;
     }
@@ -1759,6 +1759,7 @@ pub(super) fn deploy_document(
             host: &format!("127.0.0.1:{}", st.port),
             account: known_account(st),
             token: form_token(st, headers),
+            read_only: super::read_only_here(st, headers),
         }),
         &format!("{meta}{body}"),
     ))

@@ -262,10 +262,22 @@ function doorSend(bytes, to) {
 // preview the door URL names (its path prefix kept, the door suffix dropped)
 const previewBase = doorUrl.replace(/^ws/, 'http').replace(/\/mini-comms\/[^/]+\/host$/, '')
 // the preview asks every storage writer for its capability token; whoever
-// started this isolate passes it in the environment
+// started this isolate passes it in the environment, or names the file the
+// preview leaves it in. A preview that restarts leaves another token there,
+// so the file is read again when a request is refused.
+let previewToken = process.env.DCL_SCENE_CLI_PREVIEW_TOKEN
+const previewTokenFile = process.env.DCL_SCENE_CLI_PREVIEW_TOKEN_FILE
+function readPreviewToken({ refresh } = {}) {
+  if (previewTokenFile && (refresh || !previewToken)) {
+    try {
+      previewToken = fs.readFileSync(previewTokenFile, 'utf8').trim() || previewToken
+    } catch {}
+  }
+  return previewToken
+}
 const { Storage, EnvVar } = createServerModule({
   baseUrl: previewBase,
-  token: process.env.DCL_SCENE_CLI_PREVIEW_TOKEN
+  token: readPreviewToken
 })
 
 // presence -> the sdk players lib, best effort: once the chunks are loaded the

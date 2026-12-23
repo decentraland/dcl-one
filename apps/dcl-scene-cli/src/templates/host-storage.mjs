@@ -129,12 +129,23 @@ export function createWriteQueue() {
 // [error, data, status]: the shape upstream's wrapSignedFetch returns, so the
 // scopes below read as the upstream source does.
 function createFetchJson(fetchImpl, source, token) {
-  const auth = token ? { authorization: `Bearer ${token}` } : {}
+  // `token` is the value, or a function that reads it: called with
+  // { refresh: true } after a 401, when the preview may have restarted and
+  // left another one.
+  const read = typeof token === 'function' ? token : () => token
   return async function fetchJson(url, init) {
-    const headers = { ...(init?.headers ?? {}), [SOURCE_HEADER]: source, ...auth }
+    const send = (bearer) => {
+      const auth = bearer ? { authorization: `Bearer ${bearer}` } : {}
+      return fetchImpl(url, { ...init, headers: { ...(init?.headers ?? {}), [SOURCE_HEADER]: source, ...auth } })
+    }
     let response
     try {
-      response = await fetchImpl(url, { ...init, headers })
+      const sent = read()
+      response = await send(sent)
+      if (response.status === 401) {
+        const current = read({ refresh: true })
+        if (current && current !== sent) response = await send(current)
+      }
     } catch (error) {
       console.error(`Error in ${url} endpoint`, { error })
       return [error?.message ?? String(error), null, undefined]
@@ -293,8 +304,9 @@ const NUL = String.fromCharCode(0)
 /**
  * The module a scene imports as `@dcl/sdk/server`, bound to the preview
  * serving the storage routes at `baseUrl`. `token` is the preview's
- * capability token, sent as the bearer of every request. `fetch` and
- * `isServer` are injectable for tests; the host passes neither.
+ * capability token, sent as the bearer of every request: the value, or a
+ * function that reads it again when the preview refuses the last one.
+ * `fetch` and `isServer` are injectable for tests; the host passes neither.
  */
 export function createServerModule({ baseUrl, fetch: fetchImpl, source = 'scene', isServer = () => true, config, token } = {}) {
   if (!baseUrl) throw new Error('createServerModule needs the preview base URL')

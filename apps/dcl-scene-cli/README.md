@@ -280,7 +280,7 @@ links, QR code) as the address each request arrived at, so one running `start` s
 
 | Reached as | What to do | Notes |
 | --- | --- | --- |
-| `http://127.0.0.1:8000`, `http://localhost:8000` | open the `Edit:` link `start` prints to edit | the only addresses whose pages can get the write token ([Token](#token)), and a secure context for the web explorer |
+| `http://127.0.0.1:8000`, `http://localhost:8000` | open the `Edit:` link `start` prints to edit | the only addresses whose pages can get the write token ([Token](#token)), and a secure context for the web explorer. The link signs in the host it names, `127.0.0.1`: to edit at `localhost`, change the host in the link. A page opened without it shows `Read-only` in its bar |
 | `http://<LAN address>:8000` | nothing; `--mobile` prints the QR code | desktop and mobile clients join; the hosted web explorer cannot (below) |
 | `https://<your domain>` behind a reverse proxy | `--public-url https://<your domain>` (or `DCL_SCENE_CLI_PUBLIC_URL`) | prints that address's join links; voice needs `--livekit-url wss://…` |
 | a public URL with no proxy of your own | `--tunnel` ([Share it](#share-it)) | voice needs `--livekit-url` |
@@ -356,7 +356,8 @@ Each `start` mints a capability token. Writes (`/scene-json`, `/scene-thumbnail`
 env routes, `/data-layer?token=`) need `Authorization: Bearer <token>`, else 401, whoever sends
 them. A program gets it from the `ready` event of `start --json`. `dcl-scene-cli storage` and
 `dcl-scene-cli host` read it from `.dcl-one/preview-<port>.token` in the project folder, a file only
-its owner reads, there while the preview runs.
+its owner reads, there while the preview runs. `host` reads the file again when a write is refused,
+so it keeps writing through a preview that starts after it or restarts.
 
 A page gets it by `<meta>` only in a browser that opened the `Edit:` link `start` prints
 (`http://127.0.0.1:<port>/?edit=<key>`, `launchUrl` in the `ready` event). The link answers a
@@ -576,6 +577,11 @@ itself for another address. Under the signing URL the CLI prints how another dev
 address does not print that note, because the flag wins and the variable does not open that run.
 With remote signing on, a server on `0.0.0.0` prints the note to replace `localhost` with the
 address of this machine. A server on one address prints no note: the URL names that address.
+The signing URL of a run on this machine alone is `/deploy?edit=<key>#token=…`: the key signs the
+browser in to edit ([Token](#token)). With remote signing on, the URL goes without the key, since
+another device opens it, and a server on `0.0.0.0` prints a second link with the key for a browser
+on this machine. A browser without the key signs the deployment all the same; it cannot change the
+target or the remembered wallet.
 The signing page of the `world` commands reads `DCL_SCENE_CLI_LINKER_HOST` by the same rule: the
 value is an IP address, and a value that is not one stops the command. Its URL and its note follow
 the same rules. The name `localhost` is the
@@ -586,7 +592,8 @@ one exception: `deploy` and the `world` commands read it as `127.0.0.1`. These c
 
 `deploy --programmatic` is the run the Creator Hub (or any script) drives: no browser, no
 narration, and stdout carries two JSON lines. The first, `{"event":"ready",…}`, arrives when the
-signing server is up and names its `url` (the signing page, `#token=` appended), the `api`
+signing server is up and names its `url` (the signing page: `/deploy?edit=<key>#token=…`, or
+`/deploy#token=…` with remote signing on), the `api`
 resource, the `deployToken`, the `entityId` to sign and, for a world overwrite, the
 `deleteScenesFromWorldPayload` to sign too. The last, `{"event":"state",…}`, is the final
 deployment state, after which the process exits (non-zero unless `phase` is `deployed`).

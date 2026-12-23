@@ -2062,6 +2062,127 @@ async fn the_edit_link_signs_in_a_direct_local_browser_only() {
     server.abort();
 }
 
+/// A browser on this machine that has not opened the edit link gets every
+/// page with a read-only mark in the bar, since the forms it draws carry no
+/// token; one that has opened it gets none, and neither does a visitor from
+/// elsewhere, whom each page's own notice addresses. A form posted without
+/// its token is told to open the edit link, which reloading is no help for.
+#[tokio::test]
+async fn a_local_page_without_the_edit_link_says_it_is_read_only() {
+    let (_tmp, _a, st) = one_scene("readonly");
+    let (addr, server) = serve(&st).await;
+    let client = reqwest::Client::new();
+    const MARK: &str = r#"id="read-only""#;
+    for path in ["/", "/scene", "/deploy", "/target", "/storage"] {
+        let plain = client
+            .get(format!("http://{addr}{path}"))
+            .header("accept", "text/html")
+            .header("sec-fetch-site", "none")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document");
+        let relayed = plain
+            .try_clone()
+            .unwrap()
+            .header("x-forwarded-for", "203.0.113.2")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let plain = plain.send().await.unwrap().text().await.unwrap();
+        assert!(plain.contains(MARK), "{path}: {plain:.600}");
+        assert!(plain.contains("Open the Edit link printed in the terminal"));
+        assert!(
+            !relayed.contains(MARK),
+            "{path} for a visitor from elsewhere"
+        );
+        let signed = navigate(addr, &st, path).await.text().await.unwrap();
+        assert!(!signed.contains(MARK), "{path} after the edit link");
+    }
+    let refused = client
+        .post(format!("http://{addr}/target/address"))
+        .header("origin", format!("http://{addr}"))
+        .form(&[
+            ("token", ""),
+            ("address", "0x1111111111111111111111111111111111111111"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status().as_u16(), 403);
+    let why = refused.text().await.unwrap();
+    assert!(why.contains("open the edit link"), "{why}");
+    assert!(!why.contains("reload"), "{why}");
+    server.abort();
+}
+
+/// The links of a signing run. On this machine alone the one link carries
+/// the page key. With remote signing the link another device opens goes
+/// without it, and a listener that also answers `localhost` gets a second
+/// link for a browser on this machine; one bound to a single other address
+/// has no loopback name to offer.
+#[test]
+fn remote_signing_keeps_a_keyed_link_for_this_machine() {
+    let (_tmp, _a, st) = one_scene("signinglinks");
+    let bind = |addr: [u8; 4], remote| crate::linker::SigningBind {
+        addr: IpAddr::from(addr),
+        remote,
+        openable: true,
+    };
+    let keyed = format!("http://localhost:8000/deploy?edit={}#token=t", st.page_key);
+
+    let local = signing_links(
+        &st,
+        "http://localhost:8000",
+        bind([127, 0, 0, 1], false),
+        "#token=t",
+    );
+    assert_eq!(local.url, keyed);
+    assert_eq!(local.local, None);
+
+    let every = signing_links(
+        &st,
+        "http://localhost:8000",
+        bind([0, 0, 0, 0], true),
+        "#token=t",
+    );
+    assert_eq!(every.url, "http://localhost:8000/deploy#token=t");
+    assert_eq!(every.local.as_deref(), Some(keyed.as_str()));
+
+    let one = signing_links(
+        &st,
+        "http://192.0.2.7:8000",
+        bind([192, 0, 2, 7], true),
+        "#token=t",
+    );
+    assert_eq!(one.url, "http://192.0.2.7:8000/deploy#token=t");
+    assert_eq!(one.local, None);
+}
+
+/// The scene host's door opens to a program on this machine and to nobody
+/// a proxy or the tunnel relays, as the editing routes do.
+#[tokio::test]
+async fn the_host_door_is_shut_to_a_relayed_request() {
+    let (_tmp, _a, st) = one_scene("hostdoor");
+    let (addr, server) = serve(&st).await;
+    let door = format!("http://{addr}/mini-comms/room-1/host");
+    let upgrade = || {
+        reqwest::Client::new()
+            .get(&door)
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+    };
+    for name in ["x-forwarded-for", "via", crate::tunnel::FORWARDED_HEADER] {
+        let relayed = upgrade().header(name, "1").send().await.unwrap();
+        assert_eq!(relayed.status().as_u16(), 403, "{name}");
+    }
+    assert_eq!(upgrade().send().await.unwrap().status().as_u16(), 101);
+    server.abort();
+}
+
 /// The pages that carry the token or a form token refuse to be framed by
 /// another origin: `/` in a cross-site iframe would otherwise be an editor
 /// whose every click posts with the token the page's own scripts attach.

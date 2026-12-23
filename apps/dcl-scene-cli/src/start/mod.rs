@@ -531,7 +531,7 @@ fn proxied(headers: &HeaderMap) -> bool {
 
 /// Whether this request was relayed to the socket, by the tunnel agent or
 /// by a proxy, rather than sent by a program on this machine.
-fn forwarded(headers: &HeaderMap) -> bool {
+pub(crate) fn forwarded(headers: &HeaderMap) -> bool {
     headers.contains_key(crate::tunnel::FORWARDED_HEADER)
         || PROXY_HEADERS.iter().any(|name| headers.contains_key(*name))
 }
@@ -723,6 +723,11 @@ fn constant_time_eq(given: &str, expected: &str) -> bool {
             == 0
 }
 
+/// Why a form's token was refused, and what gets it accepted. Reloading
+/// does not: a page is drawn with the form tokens only for a browser that
+/// opened the edit link.
+pub(super) const FORM_TOKEN_WHY: &str = "stale or missing token \u{2014} open the edit link printed in the terminal running dcl-scene-cli (http://127.0.0.1:<port>/?edit=…) in this browser and try again there";
+
 pub(super) const TOKEN_HINT: &str = "this write needs the preview's capability token: open the edit link dcl-scene-cli start printed (http://127.0.0.1:<port>/?edit=…) in this browser, on the machine running it, or send Authorization: Bearer <token> with the token of the ready event of start --json";
 
 fn unauthorized() -> Response {
@@ -766,6 +771,22 @@ fn page_token<'a>(st: &'a AppState, headers: &HeaderMap) -> Option<&'a str> {
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok())?;
     (loopback_host(host) && holds_page_key(st, headers)).then_some(st.token.as_str())
 }
+
+/// Whether a page answering `headers` goes to a browser on this machine
+/// that has not opened the edit link: it gets the page without the token,
+/// so the forms it draws are refused. Someone on another machine is told so
+/// by each page's own notice instead.
+fn read_only_here(st: &AppState, headers: &HeaderMap) -> bool {
+    page_token(st, headers).is_none()
+        && !forwarded(headers)
+        && headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(loopback_host)
+}
+
+/// What the bar of a read-only page says ([`read_only_here`]).
+pub(super) const READ_ONLY_NOTE: &str = "This browser has not opened the edit link, so changes made here are not saved. Open the Edit link printed in the terminal running dcl-scene-cli (http://127.0.0.1:<port>/?edit=…) to edit the scene, its storage and publish.";
 
 /// Where a page, an editor or a script reads what is wrong with the running
 /// preview: the warnings `start` printed that still hold.
@@ -1328,6 +1349,40 @@ fn programmatic_ready(
     .to_string()
 }
 
+/// The links of a signing run: `url` is the one the run prints and reports,
+/// `local` a second one for a browser on this machine when `url` goes
+/// without the page key.
+struct SigningLinks {
+    url: String,
+    local: Option<String>,
+}
+
+/// The page key signs in a browser on this machine only. With remote
+/// signing on, `url` is the link a second device opens, so it goes without
+/// the key; where the listener also answers this machine by a loopback name
+/// (`origin` is `localhost`), `local` is the same page with it.
+fn signing_links(
+    st: &AppState,
+    origin: &str,
+    signing: crate::linker::SigningBind,
+    fragment: &str,
+) -> SigningLinks {
+    let keyed = format!("{}{fragment}", st.edit_url(origin, "/deploy"));
+    if !signing.remote {
+        return SigningLinks {
+            url: keyed,
+            local: None,
+        };
+    }
+    let here = origin
+        .split_once("://")
+        .is_some_and(|(_, host)| loopback_host(host));
+    SigningLinks {
+        url: format!("{origin}/deploy{fragment}"),
+        local: here.then_some(keyed),
+    }
+}
+
 /// The origin the signing URLs name. A listener on IPv4 loopback or on every
 /// address answers `localhost`; one on another address is named by it.
 pub(crate) fn signing_origin(bound: SocketAddr) -> String {
@@ -1375,16 +1430,8 @@ async fn serve_signing_on(
             .local_addr()
             .context("reading the address of the signing server")?,
     );
-    // The page key signs in a browser on this machine only, so the link a
-    // second device opens goes without it.
-    let page = match signing.remote {
-        true => format!("{origin}/deploy"),
-        false => state.edit_url(&origin, "/deploy"),
-    };
-    let url = format!(
-        "{page}{}",
-        crate::linker::linker_fragment(signer.deploy_token())
-    );
+    let fragment = crate::linker::linker_fragment(signer.deploy_token());
+    let SigningLinks { url, local } = signing_links(&state, &origin, signing, &fragment);
     if programmatic {
         println!("{}", programmatic_ready(&origin, port, &url, &signer));
     } else {
@@ -1397,12 +1444,16 @@ async fn serve_signing_on(
         prompt("");
         prompt("Sign the deployment with your wallet in a browser:");
         prompt(&format!("  {url}"));
+        if let Some(local) = &local {
+            prompt("On this machine, this link also signs the browser in to edit:");
+            prompt(&format!("  {local}"));
+        }
         ux::note("the same server previews the scene at / while you decide");
         if let Some(note) = signing.other_device_note() {
             ux::note(note);
         }
         if open_browser {
-            crate::linker::spawn_browser(&url);
+            crate::linker::spawn_browser(local.as_deref().unwrap_or(&url));
         } else {
             ux::note("browser auto-open disabled \u{2014} open the URL manually");
         }

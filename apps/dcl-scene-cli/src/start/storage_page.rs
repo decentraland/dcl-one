@@ -799,7 +799,7 @@ pub(super) async fn set_target(
         &headers,
         &form.token,
         "the storage target only changes on the machine hosting this preview",
-        "stale or missing token \u{2014} reload /storage and try again",
+        super::FORM_TOKEN_WHY,
     ) {
         return refused;
     }

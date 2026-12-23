@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 /// token in.
 pub const TOKEN_ENV: &str = "DCL_SCENE_CLI_PREVIEW_TOKEN";
 
+/// The environment variable a host isolate started by `host` gets the path
+/// of the token file in: the preview it joins may start later, or restart
+/// and leave another token there.
+pub const TOKEN_FILE_ENV: &str = "DCL_SCENE_CLI_PREVIEW_TOKEN_FILE";
+
 fn path(root: &Path, port: u16) -> PathBuf {
     root.join(".dcl-one").join(format!("preview-{port}.token"))
 }
@@ -50,22 +55,29 @@ pub fn write(root: &Path, port: u16, token: &str) -> std::io::Result<Written> {
     })
 }
 
-/// The token of the preview at `base`, when `base` is on this machine and a
-/// preview of the project at `root` left one for its port. A base anywhere
-/// else never gets the token.
-pub fn for_base(root: &Path, base: &str) -> Option<String> {
-    let url = url::Url::parse(base)
-        .or_else(|_| url::Url::parse(&format!("http://{base}")))
-        .ok()?;
+/// Where the preview at `base` leaves its token, when `base` is on this
+/// machine: the file may not be there yet, and holds another token after the
+/// preview restarts. A base anywhere else has none.
+pub fn file_for_base(root: &Path, base: &str) -> Option<PathBuf> {
+    // `localhost:8000` alone parses as a URL of scheme `localhost`.
+    let url = match base.contains("://") {
+        true => url::Url::parse(base),
+        false => url::Url::parse(&format!("http://{base}")),
+    }
+    .ok()?;
     let loopback = match url.host()? {
         url::Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
         url::Host::Ipv4(ip) => ip.is_loopback(),
         url::Host::Ipv6(ip) => ip.is_loopback(),
     };
-    if !loopback {
-        return None;
-    }
-    let token = std::fs::read_to_string(path(root, url.port_or_known_default()?)).ok()?;
+    loopback.then(|| path(root, url.port_or_known_default().unwrap_or(80)))
+}
+
+/// The token of the preview at `base`, when `base` is on this machine and a
+/// preview of the project at `root` left one for its port. A base anywhere
+/// else never gets the token.
+pub fn for_base(root: &Path, base: &str) -> Option<String> {
+    let token = std::fs::read_to_string(file_for_base(root, base)?).ok()?;
     let token = token.trim();
     (!token.is_empty()).then(|| token.to_string())
 }
@@ -84,6 +96,8 @@ mod tests {
             "http://localhost:8123/",
             "ws://[::1]:8123/mini-comms/room-1/host",
             "127.0.0.1:8123",
+            "localhost:8123",
+            "localhost:8123/",
         ] {
             assert_eq!(for_base(&tmp.0, base).as_deref(), Some("s3cret"), "{base}");
         }
@@ -104,6 +118,19 @@ mod tests {
         }
         drop(written);
         assert_eq!(for_base(&tmp.0, "http://127.0.0.1:8123"), None);
+    }
+
+    #[test]
+    fn the_file_of_a_loopback_base_is_named_before_a_preview_writes_it() {
+        let tmp = Tmp::new("preview-token-file");
+        let file = file_for_base(&tmp.0, "localhost:8123").unwrap();
+        assert_eq!(file, path(&tmp.0, 8123));
+        assert!(!file.exists());
+        assert_eq!(file_for_base(&tmp.0, "https://storage.example:8123"), None);
+        let _first = write(&tmp.0, 8123, "first").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "first");
+        let _second = write(&tmp.0, 8123, "second").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "second");
     }
 
     #[test]
