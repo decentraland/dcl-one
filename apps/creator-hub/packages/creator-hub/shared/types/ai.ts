@@ -190,7 +190,8 @@ export interface AiShareRequest {
 // turn.
 export type AiEvent =
   | { kind: 'started'; turnId: string }
-  | { kind: 'text'; turnId: string; text: string }
+  // Appended to the reply, after dropping its last `replaces` characters when set.
+  | { kind: 'text'; turnId: string; text: string; replaces?: number }
   | { kind: 'tool'; turnId: string; tool: string; detail: string }
   // An image an MCP tool returned (Explorer/editor screenshot), as a data URL — shown
   // inline in the transcript (#1506).

@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { flatten } from '/@/modules/store/translation/flatten';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { en } from '/@/modules/store/translation/locales';
 import { setCurrentLocale } from '/@/modules/store/translation/utils';
@@ -142,6 +142,56 @@ describe('ChatView working indicator', () => {
         ],
       });
       expect(screen.queryByRole('status')).toBeNull();
+    });
+  });
+});
+
+describe('ChatView transcript scrolling', () => {
+  const HEIGHT = 1000;
+  const reply = (text: string): AiMessage => ({
+    id: 't1',
+    role: 'assistant',
+    parts: [{ kind: 'text', text }],
+    done: false,
+  });
+  let view: ReturnType<typeof renderChat>;
+  let transcript: HTMLElement;
+
+  beforeAll(() => {
+    setCurrentLocale('en', flatten(en));
+  });
+
+  beforeEach(() => {
+    view = renderChat({ busy: true, messages: [userMessage, reply('One')] });
+    transcript = screen.getByText('One').closest<HTMLElement>('[class*="transcript"]')!;
+    Object.defineProperty(transcript, 'scrollHeight', { value: HEIGHT });
+    Object.defineProperty(transcript, 'clientHeight', { value: 200 });
+  });
+
+  afterEach(cleanup);
+
+  it('should follow a reply as it is written', () => {
+    view.update({ busy: true, messages: [userMessage, reply('One two')] });
+    expect(transcript.scrollTop).toBe(HEIGHT);
+  });
+
+  describe('when the user scrolled up', () => {
+    beforeEach(() => {
+      transcript.scrollTop = 100;
+      fireEvent.scroll(transcript);
+    });
+
+    it('should stay where they are reading', () => {
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(100);
+    });
+
+    it('should go back to the end when they send another message', () => {
+      view.update({
+        busy: true,
+        messages: [userMessage, reply('One'), { ...userMessage, id: 'u-2' }],
+      });
+      expect(transcript.scrollTop).toBe(HEIGHT);
     });
   });
 });

@@ -360,6 +360,13 @@ describe('applyEvent chronological parts', () => {
     s = reducer(s, apply({ kind: 'text', turnId: 't1', text: 'lo' }));
     expect(s.messages[0].parts).toEqual([{ kind: 'text', text: 'Hello' }]);
   });
+
+  it('should replace the end of the reply when the text says so', () => {
+    let s = reducer(undefined, apply({ kind: 'started', turnId: 't1' }));
+    s = reducer(s, apply({ kind: 'text', turnId: 't1', text: 'Kept. Aband' }));
+    s = reducer(s, apply({ kind: 'text', turnId: 't1', text: 'Retried', replaces: 5 }));
+    expect(s.messages[0].parts).toEqual([{ kind: 'text', text: 'Kept. Retried' }]);
+  });
 });
 
 // main gave up waiting on an `ask_user` prompt: the block must stop accepting answers.

@@ -57,6 +57,7 @@ import { hashTools, sha256 } from '../src/modules/ai-sharing/hashes';
 import { track } from '../src/modules/analytics';
 import { setConversationShared, setSignedInWallet } from '../src/modules/ai-sharing';
 import { aiBusy, aiSend, aiStop } from '../src/modules/ai';
+import { LIVE_TEXT_BATCH_MS } from '../src/modules/ai-live-text';
 
 type FakeChild = EventEmitter & {
   pid: number;
@@ -187,6 +188,71 @@ describe('when running AI turns', () => {
         expect(events).toContainEqual(expect.objectContaining({ kind: 'done', ok: true }));
         expect(events).not.toContainEqual(expect.objectContaining({ kind: 'error' }));
       });
+    });
+  });
+
+  describe('and Claude sends its reply in pieces', () => {
+    let events: AiEvent[];
+    const piece = (text: string, parent: string | null = null) => ({
+      type: 'stream_event',
+      parent_tool_use_id: parent,
+      event: { type: 'content_block_delta', delta: { type: 'text_delta', text } },
+    });
+    const start = {
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: { type: 'message_start' },
+    };
+    const texts = () => events.filter(e => e.kind === 'text');
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      events = [];
+      await send(projectDir, e => events.push(e));
+      writeLines(child, start, piece('Hel'), piece('lo'));
+    });
+
+    afterEach(() => {
+      exitAndClose(child, 0);
+      vi.useRealTimers();
+    });
+
+    it('should show them in one batch before the block is complete', () => {
+      expect(texts()).toEqual([]);
+      vi.advanceTimersByTime(LIVE_TEXT_BATCH_MS);
+      expect(texts()).toMatchObject([{ text: 'Hello' }]);
+    });
+
+    it('should add only the missing end when the whole block arrives', () => {
+      vi.advanceTimersByTime(LIVE_TEXT_BATCH_MS);
+      writeLines(child, assistantText('Hello there'));
+      expect(texts()).toMatchObject([{ text: 'Hello' }, { text: ' there' }]);
+    });
+
+    it('should show the text before a tool that follows it', () => {
+      writeLines(child, assistantText('Hello'), {
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', name: 'Read', input: {} }] },
+      });
+      expect(events.map(e => e.kind)).toEqual(['started', 'text', 'tool']);
+    });
+
+    it('should replace the text of a reply that was started over', () => {
+      writeLines(child, start, piece('Hi'), assistantText('Hi'));
+      expect(texts()).toEqual([
+        expect.objectContaining({ text: 'Hello' }),
+        expect.objectContaining({ text: 'Hi', replaces: 5 }),
+      ]);
+    });
+
+    it('should leave out the pieces a subagent writes', () => {
+      writeLines(child, piece('inner', 'toolu_1'), assistantText('Hello'));
+      expect(texts()).toMatchObject([{ text: 'Hello' }]);
+    });
+
+    it('should show what was written so far when the user stops the turn', () => {
+      aiStop();
+      expect(events.map(e => e.kind)).toEqual(['started', 'text', 'done']);
     });
   });
 
