@@ -230,6 +230,36 @@ describe('ChatView transcript scrolling', () => {
       });
       expect(transcript.scrollTop).toBe(HEIGHT);
     });
+
+    describe('and the assistant asks a question', () => {
+      const asking = (answer?: string): AiMessage => {
+        const message = reply('One');
+        const prompt = {
+          id: 'q1',
+          question: 'Which door?',
+          options: [{ label: 'Wooden' }, { label: 'Metal' }],
+          multiSelect: false,
+          allowOther: false,
+          answer,
+        };
+        return { ...message, parts: [...message.parts, { kind: 'prompt', prompt }] };
+      };
+
+      beforeEach(() => {
+        view.update({ busy: true, messages: [userMessage, asking()] });
+      });
+
+      it('should go back to the end to show it', () => {
+        expect(transcript.scrollTop).toBe(HEIGHT);
+      });
+
+      it('should stay where they are reading if they scroll up again', () => {
+        transcript.scrollTop = 100;
+        fireEvent.scroll(transcript);
+        view.update({ busy: true, messages: [userMessage, asking('Wooden')] });
+        expect(transcript.scrollTop).toBe(100);
+      });
+    });
   });
 });
 

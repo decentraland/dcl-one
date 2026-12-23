@@ -643,12 +643,14 @@ export function ChatView(props: ChatViewProps) {
     submitCode: handleSubmitSignInCode,
   } = useCliSignIn(provider, onRecheck);
 
-  // Sending a message or opening another chat goes back to the end.
+  // Sending a message, a question from the assistant or opening another chat goes back to the end.
   const lastSentId = messages.findLast(m => m.role === 'user')?.id;
+  const lastPromptId = messages.flatMap(m => m.parts).findLast(part => part.kind === 'prompt')
+    ?.prompt.id;
   useEffect(() => {
     followReply.current = true;
     lastScrollTop.current = 0;
-  }, [lastSentId, currentSessionId]);
+  }, [lastSentId, lastPromptId, currentSessionId]);
 
   useEffect(() => {
     const el = transcriptRef.current;
