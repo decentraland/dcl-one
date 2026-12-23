@@ -5,6 +5,7 @@ import i18next from 'i18next'
 import type { CliComponents } from '../components'
 import { colors } from '../components/log'
 import { printProgressInfo } from './beautiful-logs'
+import { readCompositeJson } from './composite-file'
 import { CliError } from './error'
 import { getSceneFilePath, getValidSceneJson } from './scene-validations'
 import { getInstalledPackageVersion } from './config'
@@ -165,25 +166,110 @@ export async function startValidations(components: Pick<CliComponents, 'spawner'
  * Evaluated on every (re)build when `~sdk/script-utils` is generated.
  */
 export async function isEditorScene(components: Pick<CliComponents, 'fs'>, workingDirectory: string): Promise<boolean> {
-  const mainCompositePath = path.resolve(workingDirectory, 'assets', 'scene', 'main.composite')
-  if (!(await components.fs.fileExists(mainCompositePath))) return false
+  const mainComposite = await mainCompositeComponents(components, workingDirectory)
+  // asset-packs::Script is a build-time component — it doesn't require the initAssetPacks runtime entrypoint.
+  return mainComposite.some(({ name }) => name.startsWith('asset-packs::') && name !== 'asset-packs::Script')
+}
+
+const MAIN_COMPOSITE = 'assets/scene/main.composite'
+const ASSET_PATH_TOKEN = '{assetPath}'
+
+type CompositeComponent = { name: string; data?: unknown }
+
+/**
+ * Says whether the composites of an editor scene need asset-packs to have `@dcl/sdk/network`: only
+ * for synced entities and the Admin Toolkit, in one of `composites`, the `.composite` files that the
+ * build puts in `main.crdt`, or in a composite that an action spawns. Undefined when nothing needs
+ * it and one of those `.composite` files cannot be read.
+ */
+export async function editorSceneNeedsNetwork(
+  components: Pick<CliComponents, 'fs'>,
+  workingDirectory: string,
+  composites: string[]
+): Promise<boolean | undefined> {
+  const files = new Set([MAIN_COMPOSITE, ...composites.map((file) => file.split(path.sep).join('/'))])
+  const pending = [...files]
+  const read = new Set<string>()
+  let unreadable = false
+  // `main.composite` first: without it there is no telling whether this is an editor scene
+  while (pending.length) {
+    const src = pending.shift()!
+    if (read.has(src)) continue
+    read.add(src)
+    const composite = await compositeComponents(components, workingDirectory, src)
+    if (!composite) {
+      if (src === MAIN_COMPOSITE) {
+        return (await components.fs.fileExists(path.resolve(workingDirectory, src))) ? undefined : false
+      }
+      // a spawned composite that the build cannot read may hold synced entities
+      if (!files.has(src)) return true
+      unreadable = true
+      continue
+    }
+    for (const { name, data } of composite) {
+      // the editor leaves a component in the composite after its last entity is removed
+      if (!Object.keys(Object(data)).length) continue
+      // asset-packs names the later versions of a component with a suffix
+      if (name === 'core-schema::Sync-Components' || name.startsWith('asset-packs::AdminTools')) return true
+      if (name.startsWith('asset-packs::Actions')) {
+        const spawned = spawnedComposites(data, src)
+        if (!spawned) return true
+        pending.push(...spawned)
+      }
+    }
+  }
+  return unreadable ? undefined : false
+}
+
+/** The composites that the actions of a component spawn; undefined when one of them cannot be told. */
+function spawnedComposites(data: unknown, src: string): string[] | undefined {
+  const spawned: string[] = []
+  for (const entity of Object.values(Object(data))) {
+    const actions = Object(Object(entity).json).value
+    if (!Array.isArray(actions)) {
+      if (JSON.stringify(entity).includes('spawn_entity')) return undefined
+      continue
+    }
+    for (const action of actions) {
+      if (Object(action).type !== 'spawn_entity') continue
+      try {
+        const payload = JSON.parse(action.jsonPayload)
+        if (typeof payload.src !== 'string') return undefined
+        // asset-packs replaces the token with the folder of the composite that holds the action
+        const file = path.posix.normalize(payload.src.split(ASSET_PATH_TOKEN).join(path.posix.dirname(src)))
+        // the build reads only the scene's own files; on Windows a drive or a backslash leaves the scene too
+        if (file.startsWith('..') || file.includes('\\') || path.win32.parse(file).root) return undefined
+        spawned.push(file)
+      } catch {
+        return undefined
+      }
+    }
+  }
+  return spawned
+}
+
+async function mainCompositeComponents(
+  components: Pick<CliComponents, 'fs'>,
+  workingDirectory: string
+): Promise<CompositeComponent[]> {
+  // Malformed composite — treat as non-editor scene to avoid bundling unnecessary code
+  return (await compositeComponents(components, workingDirectory, MAIN_COMPOSITE)) ?? []
+}
+
+async function compositeComponents(
+  components: Pick<CliComponents, 'fs'>,
+  workingDirectory: string,
+  src: string
+): Promise<CompositeComponent[] | undefined> {
+  const file = path.resolve(workingDirectory, src)
+  if (!(await components.fs.fileExists(file))) return undefined
 
   try {
-    const fileBuffer = await components.fs.readFile(mainCompositePath)
-    const json = JSON.parse(new TextDecoder().decode(fileBuffer))
-    // asset-packs::Script is a build-time component — it doesn't require the initAssetPacks runtime entrypoint.
-    const SCRIPT_COMPONENT = 'asset-packs::Script'
-    return (
-      Array.isArray(json.components) &&
-      json.components.some(
-        (c: unknown) =>
-          typeof (c as Record<string, unknown>).name === 'string' &&
-          ((c as Record<string, unknown>).name as string).startsWith('asset-packs::') &&
-          (c as Record<string, unknown>).name !== SCRIPT_COMPONENT
-      )
+    const json = await readCompositeJson(components, file, src)
+    return (json.components as { name?: unknown }[]).filter(
+      (component): component is CompositeComponent => typeof component.name === 'string'
     )
   } catch {
-    // Malformed composite — treat as non-editor scene to avoid bundling unnecessary code
-    return false
+    return undefined
   }
 }

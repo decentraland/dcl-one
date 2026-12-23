@@ -27,7 +27,6 @@ describe('when a scene build configures its server logs script', () => {
     // the workspace keeps its packages out of the root node_modules, so the scene links the SDK itself
     fs.mkdirSync(path.join(directory, 'node_modules/@dcl'), { recursive: true })
     fs.symlinkSync(path.resolve(__dirname, '../../../packages/@dcl/sdk'), path.join(directory, 'node_modules/@dcl/sdk'))
-    fs.writeFileSync(path.join(directory, 'scene.json'), '{"authoritativeMultiplayer":false}')
     components = {
       fs: createFsComponent(),
       logger: { log: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }
@@ -65,7 +64,7 @@ describe('when a scene build configures its server logs script', () => {
       )
     })
 
-    it('should use Insights and retain the other package and scene settings', async () => {
+    it('should use Insights and retain the other package settings', async () => {
       await build()
       expect(
         jest.mocked(components.logger.log).mock.calls.map(([message]) => stripVTControlCharacters(message))
@@ -76,9 +75,6 @@ describe('when a scene build configures its server logs script', () => {
         name: 'scene',
         scripts: { build: 'sdk-commands build', 'server-logs': 'sdk-commands scene-insights tail' }
       })
-      expect(JSON.parse(fs.readFileSync(path.join(directory, 'scene.json'), 'utf8')).authoritativeMultiplayer).toBe(
-        false
-      )
     })
 
     it('should leave the package unchanged on a second build', async () => {

@@ -7,6 +7,7 @@ import { EditorComponentNames, dumpEngineToCrdtCommands } from '@dcl/inspector'
 
 import type { CliComponents } from '../components'
 import { printError } from './beautiful-logs'
+import { readCompositeJson } from './composite-file'
 
 type CompositeComponents = Pick<CliComponents, 'logger' | 'fs'>
 type ScriptComponent = LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Script']>
@@ -15,35 +16,9 @@ export type Script = ScriptItem & {
   entity: number
 }
 
-const COMPOSITE_FILE_MAX_BYTES = 16 * 1024 * 1024 // 16 MB — sanity cap on hand-authored composites; rejects DoS-shaped inputs without bothering legitimate ones.
-/**
- * The editor's save writes a composite in place, and the watcher rebuilds as soon as the file
- * changes, so a read can catch it half-written. Such a read fails to parse; wait this long and
- * read it once more before reporting the composite as broken.
- */
-const PARTIAL_READ_RETRY_MS = 100
-
-async function readComposite(
-  components: CompositeComponents,
-  filePath: string,
-  file: string
-): Promise<Composite.Definition> {
-  const read = async () => {
-    const fileBuffer = await components.fs.readFile(filePath)
-    if (fileBuffer.length > COMPOSITE_FILE_MAX_BYTES) {
-      throw new Error(
-        `Composite file '${file}' is ${fileBuffer.length} bytes (cap ${COMPOSITE_FILE_MAX_BYTES}); refusing to parse.`
-      )
-    }
-    return Composite.fromJson(JSON.parse(new TextDecoder().decode(fileBuffer)))
-  }
-  try {
-    return await read()
-  } catch (err) {
-    if (!(err instanceof SyntaxError)) throw err
-    await new Promise((resolve) => setTimeout(resolve, PARTIAL_READ_RETRY_MS))
-    return read()
-  }
+/** Every composite of the scene. All of them go into `main.crdt`. */
+export function findComposites(workingDirectory: string): string[] {
+  return globSync('**/*.composite', { cwd: workingDirectory })
 }
 
 export async function getAllComposites(
@@ -63,13 +38,15 @@ export async function getAllComposites(
   // embedded in `main.composite`. Only `main.composite` is later inlined into
   // the JS bundle (`compositeLines` below); secondary composites lazy-load at
   // runtime via `~system/Runtime.readFile`.
-  const watchFiles = globSync('**/*.composite', { cwd: workingDirectory })
+  const watchFiles = findComposites(workingDirectory)
   if (watchFiles.length > 0) components.logger.debug(`[composite]   .composite: ${watchFiles.join(', ')}`)
   const scripts = new Map<string, Script[]>()
 
   for (const file of watchFiles) {
     try {
-      composites[file] = await readComposite(components, path.join(workingDirectory, file), file)
+      composites[file] = Composite.fromJson(
+        await readCompositeJson(components, path.join(workingDirectory, file), file)
+      )
     } catch (err: any) {
       printError(
         components.logger,

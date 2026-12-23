@@ -2,6 +2,7 @@ import { EventEmitter } from 'events'
 import { PassThrough } from 'stream'
 import { spawn } from 'child_process'
 import {
+  multiplayerServerOnDemand,
   spawnAuthServer,
   startMultiplayerServer,
   waitForServerReady
@@ -156,6 +157,41 @@ describe('multiplayer-server', () => {
     it('should terminate the multiplayer server', async () => {
       await Promise.resolve()
       expect(child.kill).toHaveBeenCalledWith('SIGTERM')
+    })
+  })
+
+  describe('when the bevy server cannot run on the machine', () => {
+    let exit: jest.SpyInstance
+    const startAndClose = async (atStartup: boolean) => {
+      spawnAuthServer(
+        components as any,
+        { workingDirectory: '/scene', scene: { scene: { base: '0,0' } } } as any,
+        'http://localhost:8000',
+        'org',
+        atStartup
+      )
+      child.emit('close', 78, null)
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+
+    beforeEach(() => {
+      exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as any)
+      Object.assign(components.analytics, { stop: jest.fn(() => Promise.resolve()) })
+    })
+
+    afterEach(() => {
+      exit.mockRestore()
+    })
+
+    it('should end a preview that is starting', async () => {
+      await startAndClose(true)
+      expect(exit).toHaveBeenCalledWith(78)
+    })
+
+    it('should keep a preview that already runs, and say how to use the other server', async () => {
+      await startAndClose(false)
+      expect(exit).not.toHaveBeenCalled()
+      expect(components.logger.error.mock.calls.flat().join('\n')).toContain('DCL_SERVER_ENGINE=hammurabi')
     })
   })
 
@@ -381,5 +417,74 @@ describe('multiplayer-server', () => {
         expect(logged()).toContain('is not ready after 1s')
       })
     })
+  })
+})
+
+describe('when the preview starts the multiplayer server on demand', () => {
+  let spawnServer: jest.Mock<Promise<boolean> | undefined, []>
+  let log: jest.Mock
+  let server: ReturnType<typeof multiplayerServerOnDemand>
+
+  beforeEach(() => {
+    spawnServer = jest.fn(() => Promise.resolve(true))
+    log = jest.fn()
+    server = multiplayerServerOnDemand({ logger: { log } as any }, spawnServer)
+  })
+
+  it('should not start a server for a scene that needs none', () => {
+    server.start(false)
+    expect(spawnServer).not.toHaveBeenCalled()
+    expect(server.ready()).toBeUndefined()
+  })
+
+  it('should start the server once a later build needs it', async () => {
+    server.start(false)
+    server.start(true)
+    expect(spawnServer).toHaveBeenCalledTimes(1)
+    await expect(server.ready()).resolves.toBe(true)
+  })
+
+  it('should tell a start of the preview from one that a rebuild asks for', () => {
+    server.start(true)
+    expect(spawnServer).toHaveBeenLastCalledWith(true)
+    server = multiplayerServerOnDemand({ logger: { log } as any }, spawnServer)
+    server.start(false)
+    server.start(true)
+    expect(spawnServer).toHaveBeenLastCalledWith(false)
+  })
+
+  it('should keep the one server through the builds that follow', () => {
+    server.start(true)
+    server.start(false)
+    server.start(true)
+    expect(spawnServer).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['could not be started', undefined],
+    ['stopped before it was ready', Promise.resolve(false)]
+  ])('should try again at the next build when the server %s', async (_, result) => {
+    spawnServer.mockReturnValueOnce(result)
+    server.start(true)
+    await new Promise((resolve) => setImmediate(resolve))
+    server.start(true)
+    expect(spawnServer).toHaveBeenCalledTimes(2)
+    await expect(server.ready()).resolves.toBe(true)
+  })
+
+  it('should not start a second server while the first is starting', () => {
+    spawnServer.mockReturnValueOnce(new Promise(() => {}))
+    server.start(true)
+    server.start(true)
+    expect(spawnServer).toHaveBeenCalledTimes(1)
+  })
+
+  it('should say once that the server keeps running when the scene stops needing it', () => {
+    server.start(true)
+    expect(log).not.toHaveBeenCalled()
+    server.start(false)
+    server.start(false)
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(log.mock.calls[0][0]).toContain('Restart the preview')
   })
 })

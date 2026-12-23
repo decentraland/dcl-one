@@ -2,13 +2,13 @@ import esbuild from 'esbuild'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'fs'
 import os from 'os'
 import path from 'path'
-import { bundleWatchIgnored, rebuildToDisk } from '../../../packages/@dcl/sdk-commands/src/logic/bundle'
+import { BUNDLE_SOURCES, bundleWatchIgnored, rebuildToDisk } from '../../../packages/@dcl/sdk-commands/src/logic/bundle'
 
 describe('rebuildToDisk', () => {
   let directory: string
   let source: string
   let bundle: string
-  let context: esbuild.BuildContext<{ write: false }>
+  let context: esbuild.BuildContext<{ write: false; metafile: true }>
 
   beforeEach(async () => {
     directory = mkdtempSync(path.join(os.tmpdir(), 'rebuild-to-disk-'))
@@ -21,6 +21,7 @@ describe('rebuildToDisk', () => {
       format: 'cjs',
       outfile: bundle,
       write: false,
+      metafile: true,
       logLevel: 'silent'
     })
   })
@@ -56,6 +57,24 @@ describe('rebuildToDisk', () => {
     await rebuildToDisk(context)
     expect(readFileSync(bundle, 'utf8')).toContain('"second"')
   })
+})
+
+describe('BUNDLE_SOURCES', () => {
+  it.each([
+    'src/index.ts',
+    'assets/scene/main.composite',
+    'assets/custom/enemy/composite.json',
+    'assets\\enemy\\composite.json'
+  ])('rebuilds for %s', (file) => {
+    expect(BUNDLE_SOURCES.test(file)).toBe(true)
+  })
+
+  it.each(['scene.json', 'package.json', 'assets/custom/enemy/data.json', 'assets/my-composite.json'])(
+    'does not rebuild for %s',
+    (file) => {
+      expect(BUNDLE_SOURCES.test(file)).toBe(false)
+    }
+  )
 })
 
 describe('bundleWatchIgnored', () => {

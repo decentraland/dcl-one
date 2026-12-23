@@ -15,8 +15,11 @@ import type { CliComponents } from '../components'
 import { colors } from '../components/log'
 import { printProgressInfo, printProgressStep, printWarning } from './beautiful-logs'
 import { CliError } from './error'
-import { getAllComposites, type Script } from './composite'
-import { isEditorScene } from './project-validations'
+import { findComposites, getAllComposites, type Script } from './composite'
+import { editorSceneNeedsNetwork, isEditorScene } from './project-validations'
+import type { SceneWithMultiplayer } from './scene-validations'
+import { detectMultiplayerUsage, updateMultiplayerFlag } from './multiplayer'
+import type { MultiplayerUsage } from './multiplayer'
 import { watch } from 'chokidar'
 import { debounce } from './debounce'
 
@@ -42,9 +45,15 @@ export type CompileOptions = {
 
   ignoreComposite: boolean
   customEntryPoint: boolean
+
+  /** Called each time a bundle is written, with whether the scene needs its multiplayer server. */
+  onMultiplayerServer?: (needed: boolean) => void
 }
 
 const MAX_STEP = 2
+
+/** The files that a bundle is made from. An action can spawn the `composite.json` of an item. */
+export const BUNDLE_SOURCES = /(\.(ts|tsx|js|jsx|composite)|[\\/]composite\.json)$/
 
 // Keep only the last 10KB of output to prevent memory leaks in watch mode
 const MAX_OUTPUT_SIZE = 10 * 1024
@@ -176,24 +185,31 @@ export async function bundleProject(components: BundleComponents, options: Compi
     ? entrypoints.map((entrypoint) => ({ entrypoint, outputFile: entrypoint.replace(/\.ts$/, '.js') }))
     : [{ entrypoint: entrypoints[0], outputFile: sceneJson.main }]
 
-  // Auto-add build-time defaults for Multiplayer Auth Server scene builds
   if (!options.single) {
-    const dir = options.workingDirectory
-    await ensureJsonKey(components, path.join(dir, 'scene.json'), 'authoritativeMultiplayer', true)
     await ensureJsonKey(
       components,
-      path.join(dir, 'package.json'),
+      path.join(options.workingDirectory, 'package.json'),
       'scripts.server-logs',
       'sdk-commands scene-insights tail',
       'sdk-commands sdk-server-logs'
     )
   }
 
+  // scene.json follows every bundle that is written: the flag is what the bundle needs, not a setting.
+  const onBuild = options.single
+    ? undefined
+    : async (usage: MultiplayerUsage) => {
+        await updateMultiplayerFlag(components, options.workingDirectory, usage)
+        ;(sceneJson as SceneWithMultiplayer).authoritativeMultiplayer = usage.server
+        options.onMultiplayerServer?.(usage.server)
+      }
+
   for (const input of inputs) {
     await bundleSingleProject(components, {
       ...options,
       tsconfig,
-      ...input
+      ...input,
+      onBuild
     })
   }
 
@@ -204,6 +220,7 @@ type SingleProjectOptions = CompileOptions & {
   tsconfig: string
   entrypoint: string
   outputFile: string
+  onBuild?: (usage: MultiplayerUsage) => Promise<void>
 }
 
 export async function bundleSingleProject(components: BundleComponents, options: SingleProjectOptions) {
@@ -227,6 +244,7 @@ export async function bundleSingleProject(components: BundleComponents, options:
       return path.dirname(require.resolve('@dcl/sdk/package.json', { paths: [__dirname] }))
     }
   })()
+  const assetPacks: AssetPacksBoot = { codeUsesNetwork: false }
   const context = await esbuild.context({
     bundle: true,
     platform: 'browser',
@@ -328,7 +346,7 @@ export async function bundleSingleProject(components: BundleComponents, options:
     logOverride: {
       'import-is-undefined': 'silent'
     },
-    plugins: [compositeLoader(components, options)],
+    plugins: [compositeLoader(components, options, assetPacks)],
     stdin: {
       contents: getEntrypointCode(options.entrypoint, options.customEntryPoint),
       resolveDir: path.dirname(options.entrypoint),
@@ -336,6 +354,32 @@ export async function bundleSingleProject(components: BundleComponents, options:
       loader: 'ts'
     }
   })
+
+  const rebuild = async () => {
+    const usageOf = (metafile: esbuild.Metafile) =>
+      detectMultiplayerUsage(metafile, { workingDirectory: options.workingDirectory, sdk: sdkPackagePath })
+    let usage!: MultiplayerUsage
+    assetPacks.codeUsesNetwork = false
+    await rebuildToDisk(context, (metafile) => {
+      usage = usageOf(metafile)
+      // The composites need no network and the scene's code uses it. asset-packs then needs
+      // `syncEntity` too: without it, a clone of an entity that the code syncs keeps the network
+      // identity of the original.
+      assetPacks.codeUsesNetwork = usage.server && assetPacks.boot === 'local'
+      return assetPacks.codeUsesNetwork
+    })
+    printProgressInfo(components.logger, `Bundle saved ${colors.bold(options.outputFile)}`)
+    if (usage.messageBus) {
+      printWarning(
+        components.logger,
+        'MessageBus is deprecated: it sends at most 30 messages a second and drops the rest. Use registerMessages and room.send from @dcl/sdk/network.'
+      )
+    }
+    // Without the composite the bundle leaves out the scene's scripts: it can show that the scene
+    // needs a server, and cannot show that it needs none.
+    if (!usage.server && (options.ignoreComposite || assetPacks.boot === 'unknown')) return
+    await options.onBuild?.(usage)
+  }
 
   /* istanbul ignore if */
   if (options.watch) {
@@ -349,8 +393,7 @@ export async function bundleSingleProject(components: BundleComponents, options:
 
     const debouncedRebuild = debounce(async () => {
       try {
-        await rebuildToDisk(context)
-        printProgressInfo(components.logger, `Bundle saved ${colors.bold(options.outputFile)}`)
+        await rebuild()
       } catch (err: any) {
         /* istanbul ignore next */
         components.logger.error(err.toString())
@@ -359,7 +402,7 @@ export async function bundleSingleProject(components: BundleComponents, options:
 
     watcher.on('all', async (event, filePath) => {
       // Rebuild for TypeScript, JavaScript, and composite files
-      if (/\.(ts|tsx|js|jsx|composite)$/.test(filePath)) {
+      if (BUNDLE_SOURCES.test(filePath)) {
         printProgressInfo(components.logger, `File ${filePath} changed, rebuilding...`)
         debouncedRebuild()
       }
@@ -372,8 +415,7 @@ export async function bundleSingleProject(components: BundleComponents, options:
     // dead when a scene was opened with a pre-existing syntax error, with no
     // watcher alive to pick up the fix.
     try {
-      await rebuildToDisk(context)
-      printProgressInfo(components.logger, `Bundle saved ${colors.bold(options.outputFile)}`)
+      await rebuild()
     } catch (err: any) {
       /* istanbul ignore next */
       components.logger.error(err.toString())
@@ -381,13 +423,13 @@ export async function bundleSingleProject(components: BundleComponents, options:
     printProgressInfo(components.logger, `The compiler is watching for changes`)
   } else {
     try {
-      await rebuildToDisk(context)
-      printProgressInfo(components.logger, `Bundle saved ${colors.bold(options.outputFile)}`)
+      await rebuild()
     } catch (err: any) {
       /* istanbul ignore next */
       throw new CliError('BUNDLE_REBUILD_FAILED', i18next.t('errors.bundle.rebuild_failed', { error: err.toString() }))
+    } finally {
+      await context.dispose()
     }
-    await context.dispose()
   }
 
   /* istanbul ignore next */
@@ -401,9 +443,15 @@ export async function bundleSingleProject(components: BundleComponents, options:
  * writes, so the files of the last build that passed stay. When esbuild writes the files, a rebuild that fails
  * deletes them, and the preview would lose the scene until the next build that passes. A file that holds the same
  * bytes stays as it is, as with esbuild, so the preview does not reload for a build that changed nothing.
+ * `buildAgain` looks at the first build and can ask for a second, which is then the one that is written.
  */
-export async function rebuildToDisk(context: esbuild.BuildContext<{ write: false }>) {
-  const { outputFiles } = await context.rebuild()
+export async function rebuildToDisk(
+  context: esbuild.BuildContext<{ write: false; metafile: true }>,
+  buildAgain: (metafile: esbuild.Metafile) => boolean = () => false
+): Promise<void> {
+  let result = await context.rebuild()
+  if (buildAgain(result.metafile)) result = await context.rebuild()
+  const { outputFiles } = result
   for (const file of outputFiles) {
     const current = await fs.promises.readFile(file.path).catch(() => undefined)
     if (current?.equals(file.contents)) continue
@@ -478,7 +526,18 @@ function runTypeChecker(components: BundleComponents, options: CompileOptions) {
   return typeCheckerFuture
 }
 
-export function compositeLoader(components: BundleComponents, options: SingleProjectOptions): esbuild.Plugin {
+type AssetPacksBoot = {
+  /** Set before a build: the scene's own code uses the network, whatever its composites hold. */
+  codeUsesNetwork: boolean
+  /** How the last build boots asset-packs; `unknown` when a composite cannot be read. */
+  boot?: 'none' | 'local' | 'networked' | 'unknown'
+}
+
+export function compositeLoader(
+  components: BundleComponents,
+  options: SingleProjectOptions,
+  assetPacks: AssetPacksBoot
+): esbuild.Plugin {
   let shouldReload = true
   let compositeData: Awaited<ReturnType<typeof getAllComposites>> | null = null
 
@@ -547,11 +606,22 @@ export function compositeLoader(components: BundleComponents, options: SinglePro
           )
         }
 
+        const editorScene = await isEditorScene(components, options.workingDirectory)
+        const compositesNeedNetwork = await editorSceneNeedsNetwork(
+          components,
+          options.workingDirectory,
+          compositeData?.watchFiles ?? findComposites(options.workingDirectory)
+        )
+        const networked = !!compositesNeedNetwork || assetPacks.codeUsesNetwork
+        if (compositesNeedNetwork === undefined) assetPacks.boot = 'unknown'
+        else if (!editorScene) assetPacks.boot = 'none'
+        else assetPacks.boot = networked ? 'networked' : 'local'
+
         const { contents, watchFiles } = await generateInitializeScriptsModule(
           components,
           options.workingDirectory,
           compositeData,
-          { editorScene: await isEditorScene(components, options.workingDirectory) }
+          { editorScene, networked }
         )
 
         return {
@@ -713,7 +783,7 @@ export function callScriptMethod(entity, scriptPath, methodName, ..._args) {
 `
 }
 
-const ASSET_PACKS_BOOT = `
+const ASSET_PACKS_BOOT_NETWORKED = `
 import { engine } from '@dcl/sdk/ecs'
 import { syncEntity } from '@dcl/sdk/network'
 import players from '@dcl/sdk/players'
@@ -723,7 +793,23 @@ export function _initializeAssetPacks() {
 }
 `
 
+// No network import: a bundle that holds @dcl/sdk/network is a scene that needs a multiplayer server.
+const ASSET_PACKS_BOOT_LOCAL = `
+import { engine } from '@dcl/sdk/ecs'
+import players from '@dcl/sdk/players'
+import { initAssetPacks } from '@dcl/asset-packs/dist/scene-entrypoint'
+export function _initializeAssetPacks() {
+  initAssetPacks(engine, {}, players)
+}
+`
+
 const ASSET_PACKS_NOOP = 'export function _initializeAssetPacks() {}'
+
+function getAssetPacksBoot(opts?: { editorScene?: boolean; networked?: boolean }): string {
+  if (!opts?.editorScene) return ASSET_PACKS_NOOP
+  if (opts.networked) return ASSET_PACKS_BOOT_NETWORKED
+  return ASSET_PACKS_BOOT_LOCAL
+}
 
 /**
  * Generates the virtual module content with script initialization and helper functions
@@ -732,10 +818,10 @@ function generateVirtualModuleContent(
   runtimeImports: string,
   runtimeCode: string,
   scriptsArray: string,
-  editorScene: boolean
+  assetPacksBoot: string
 ): string {
   return `
-${editorScene ? ASSET_PACKS_BOOT : ASSET_PACKS_NOOP}
+${assetPacksBoot}
 ${runtimeImports}
 
 ${runtimeCode}
@@ -751,9 +837,10 @@ export async function generateInitializeScriptsModule(
   components: BundleComponents,
   workingDirectory: string,
   compositeData: { scripts: Map<string, Script[]>; [key: string]: any } | null,
-  opts?: { editorScene?: boolean }
+  opts?: { editorScene?: boolean; networked?: boolean }
 ): Promise<{ contents: string; watchFiles: string[] }> {
   const hasScripts = !!compositeData && compositeData.scripts.size > 0
+  const assetPacksBoot = getAssetPacksBoot(opts)
 
   // scriptless non-editor scenes skip the embedded script runtime entirely
   if (!hasScripts && !opts?.editorScene) {
@@ -768,7 +855,7 @@ export async function generateInitializeScriptsModule(
   // default empty implementation if no scripts
   if (!hasScripts) {
     return {
-      contents: generateVirtualModuleContent('', runtimeCode, '[]', !!opts?.editorScene),
+      contents: generateVirtualModuleContent('', runtimeCode, '[]', assetPacksBoot),
       watchFiles: []
     }
   }
@@ -790,7 +877,7 @@ export async function generateInitializeScriptsModule(
     scriptData.runtimeImports,
     runtimeCode,
     scriptData.scriptsArray,
-    !!opts?.editorScene
+    assetPacksBoot
   )
 
   return { contents, watchFiles: scriptData.watchFiles }
