@@ -12,7 +12,7 @@ export function useFeeUpdated({ ready, busy }: { ready: boolean; busy: boolean }
   const stopped = !ready && !busy;
   useEffect(() => {
     if (stopped) setUpdated(false);
-  }, [stopped]);
+  }, [stopped, updated]);
   return {
     line: updated && ready ? <FeeUpdated pressed={pressed.current} /> : null,
     press: () => {
@@ -35,7 +35,7 @@ function FeeUpdated({ pressed }: { pressed: Element | null }): ReactNode {
   }, []);
   return (
     <div ref={line}>
-      <Alert tone="info" role="status" data-testid="shop-fee-updated">
+      <Alert tone="info" data-testid="shop-fee-updated">
         We just updated the network fee, so nothing was sent. Check it and try again.
       </Alert>
     </div>

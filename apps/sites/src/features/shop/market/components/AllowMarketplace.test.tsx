@@ -74,6 +74,19 @@ describe("AllowMarketplace", () => {
       expect(screen.queryByText(LINE)).toBeNull();
     });
 
+    it("should not come up later when the action was already stopped as the press ended", async () => {
+      const eth = (maxFee: bigint) => ({ mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee, balance: 10n } });
+      press();
+      // The new fee is more than the ETH there is, before the check answers.
+      rerender({ review: review(20n), funds: eth(20n) });
+      await act(async () => checked(true));
+      expect(confirmWith).toHaveBeenCalledOnce();
+      expect(screen.queryByText(LINE)).toBeNull();
+      rerender({ review: review(4n), funds: eth(4n) });
+      expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+      expect(screen.queryByText(LINE)).toBeNull();
+    });
+
     it("should give the button back the focus it lost while it was off, and leave it where it is otherwise", async () => {
       const button = screen.getByRole("button", { name: "Allow" });
       const lose = async (to: () => void) => {

@@ -143,7 +143,7 @@ describe("the wallet an offer is held to", () => {
     await mount();
     await type();
     await waitFor(() => expect(sendButton()).toBeEnabled());
-    // Whatever reads the review again meanwhile, as an offer that changed does.
+    // A safeguard: nothing in the form reads the review again during the check today.
     api.open.mockImplementationOnce(async () => {
       show({ review: { ...REVIEW, fee: { likely: 2n * 10n ** 15n, max: 4n * 10n ** 15n } } });
       return 0n;

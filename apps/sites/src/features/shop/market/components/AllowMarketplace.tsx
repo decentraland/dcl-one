@@ -66,7 +66,7 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
     const needed = beforeAllow ? await beforeAllow() : true;
     if (!here.current) return;
     setChecking(false);
-    if (needed && !stopped.current) void (send === "confirmWith" ? view.confirmWith(wallet, reviewed, () => here.current && updated.onUpdated()) : view.confirmFeeWith(wallet));
+    if (needed && !stopped.current) void (send === "confirmWith" ? view.confirmWith(wallet, reviewed, updated.onUpdated) : view.confirmFeeWith(wallet));
   }
   // Waiting for its new fee it sent nothing, so what stops it takes its place there too; not of ETH being bought.
   if (screen && !(blocked && !buying && view.send?.kind === "fee-moved")) return screen;
