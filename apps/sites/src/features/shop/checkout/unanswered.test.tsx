@@ -110,6 +110,60 @@ describe("a cart whose MANA payment got no answer", () => {
     expect(demo.relay.posts).toEqual([]);
   });
 
+  it("read slowly by the page while the buyer turned to Credits, leaves their top-up open", async () => {
+    const { storage } = await payAndLoseTheAnswer();
+    cleanup();
+    let answer: (() => void) | undefined;
+    const { demo } = openCart(
+      storage,
+      "ok",
+      (d) => {
+        d.evidence.execute(COLLECTION_STORE, BOOK.buyer, "0xbeef", RAN);
+        const { finalized } = d.evidence;
+        d.evidence.finalized = async (chainId) => {
+          if (!answer) await new Promise<void>((resolve) => (answer = resolve));
+          return finalized(chainId);
+        };
+      },
+      { authorize: "insufficient" },
+    );
+    await waitFor(() => expect(answer).toBeDefined());
+    await press(() => screen.getByRole("button", { name: "Check again" }));
+    await screen.findByText(FAILED);
+    fireEvent.click(within(screen.getByTestId("cart-checkout")).getByRole("button", { name: "Close" }));
+    act(() => demo.cart.setMethod(demo.lines[0]!.id, "credits"));
+    await press(() => screen.getByTestId("pay-with-credits"));
+    await screen.findByTestId("cart-checkout-insufficient");
+    await act(async () => answer!());
+    expect(screen.getByTestId("cart-checkout-insufficient")).toBeInTheDocument();
+  });
+
+  it("read slowly by the page while the buyer paid again, leaves what became of the next payment", async () => {
+    const { storage } = await payAndLoseTheAnswer();
+    cleanup();
+    let answer: (() => void) | undefined;
+    const { demo } = openCart(storage, "refuse", (d) => {
+      Object.assign(d.relay.state, { refuseStatus: 429, refuseEvidence: false, refuseBody: { code: "rate_limited" } });
+      d.services.relayerUrl = "https://throttled-next.test/transactions-api/v1";
+      d.evidence.execute(COLLECTION_STORE, BOOK.buyer, "0xbeef", RAN);
+      const { finalized } = d.evidence;
+      d.evidence.finalized = async (chainId) => {
+        if (!answer) await new Promise<void>((resolve) => (answer = resolve));
+        return finalized(chainId);
+      };
+    });
+    await waitFor(() => expect(answer).toBeDefined());
+    await press(() => screen.getByRole("button", { name: "Check again" }));
+    await screen.findByText(FAILED);
+    fireEvent.click(within(screen.getByTestId("cart-checkout")).getByRole("button", { name: "Close" }));
+    await press(() => screen.getByTestId("pay-with-mana"));
+    await waitFor(() => expect(screen.getByTestId("checkout-group")).toHaveTextContent(WAIT));
+    const next = group(demo);
+    await act(async () => answer!());
+    expect(screen.getByTestId("checkout-group")).toHaveTextContent(WAIT);
+    expect(group(demo)).toEqual(next);
+  });
+
   it("sent, seen bought by the page while the buyer's own check finds no receipt, completes the purchase", async () => {
     const storage = memoryStorage();
     const { demo: before } = openCart(storage, "ok", (d) => void (d.relay.state.confirm = "none"));

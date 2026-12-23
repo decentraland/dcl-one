@@ -708,7 +708,17 @@ describe("running a credits group through the state machine", () => {
     expect(result).toMatchObject({ status: "pending", txHash: null });
     expect(statusOf(h).status).toBe("submitted");
     expect(h.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(false);
-    expect(await watchGroup(h.deps, statusOf(h))).toMatchObject({ status: "confirmed", txHash: `0x${"b".repeat(64)}` });
+    const sent = statusOf(h);
+    expect(await watchGroup(h.deps, sent)).toMatchObject({ status: "confirmed", txHash: `0x${"b".repeat(64)}` });
+
+    // A check of it that ends late says nothing of the same item's next purchase.
+    h.store.replaceCheckout(null);
+    h.store.startCheckout([h.group]);
+    await runGroup(h.deps, h.group, h.resolved);
+    const next = statusOf(h);
+    expect(await watchGroup(h.deps, sent)).toMatchObject({ status: "skipped" });
+    expect(statusOf(h)).toEqual(next);
+    expect(next.status).toBe("submitted");
   });
 
   it.each([

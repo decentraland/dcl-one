@@ -46,15 +46,21 @@ function resultsOf(results: Record<string, GroupResult>, checkout: PurchaseState
   return Object.fromEntries(Object.entries(results).filter(([keyId]) => checkout.groups.some((g) => g.keyId === keyId)));
 }
 
-// A page following a payment can't recover the relay's headers: it keeps the wait until the payment has a transaction, or the
-// relay was asked again (the result names a wait then, even none).
-function watchedResults(prev: Record<string, GroupResult>, next: Record<string, GroupResult>, checkout: PurchaseState) {
-  const merged = { ...resultsOf(prev, checkout), ...next };
-  for (const [key, result] of Object.entries(next)) {
-    const old = prev[key];
-    if (result.status === "pending" && !("wait" in result) && !result.txHash && old?.status === "pending" && old.wait) {
-      merged[key] = { ...result, wait: old.wait };
-    }
+/**
+ * `prev` with the results in `next` of `groups`, except those whose attempt `checkout`, the one stored now, no longer holds.
+ *
+ * A page following a payment can't recover the relay's headers: it keeps the wait until the payment has a transaction, or the
+ * relay was asked again (the result names a wait then, even none).
+ */
+function watchedResults(prev: Record<string, GroupResult>, groups: readonly GroupProgress[], next: Record<string, GroupResult>, checkout: PurchaseState | null) {
+  if (!checkout) return prev;
+  const merged = resultsOf(prev, checkout);
+  for (const { keyId, attemptId } of groups) {
+    const result = next[keyId];
+    if (!result || !checkout.groups.some((g) => g.keyId === keyId && g.attemptId === attemptId)) continue;
+    const old = prev[keyId];
+    const waits = result.status === "pending" && !("wait" in result) && !result.txHash && old?.status === "pending" && old.wait;
+    merged[keyId] = waits ? { ...result, wait: old.wait } : result;
   }
   return merged;
 }
@@ -799,10 +805,11 @@ export function useCheckout(
       if (!d) return;
       const out: Record<string, GroupResult> = {};
       for (const g of state.groups) if (g.status === "submitted" || g.status === "pending") out[g.keyId] = await watchGroup(d, g);
-      setResults((prev) => watchedResults(prev, out, state));
+      const now = services.cart.getSnapshot().checkout;
+      setResults((prev) => watchedResults(prev, state.groups, out, now));
       finish(inFlightGroups, out, new Map());
     },
-    [deps, inFlightGroups, finish],
+    [deps, inFlightGroups, finish, services.cart],
   );
 
   /**
@@ -848,7 +855,8 @@ export function useCheckout(
         return;
       }
       const out = await resumeCheckout(d, latest, groups, resolved);
-      setResults((prev) => watchedResults(prev, out, latest));
+      const now = services.cart.getSnapshot().checkout ?? latest;
+      setResults((prev) => watchedResults(prev, now.groups, out, now));
       finish(groups, out, resolved);
     } finally {
       reviewedCart.current = null;
@@ -882,7 +890,8 @@ export function useCheckout(
       if ((g.status !== "submitted" && g.status !== "pending") || watched.current.has(attempt)) continue;
       watched.current.add(attempt);
       void watchGroup(d, g).then((r) => {
-        setResults((prev) => watchedResults(prev, { [g.keyId]: r }, checkout));
+        const now = services.cart.getSnapshot().checkout;
+        setResults((prev) => watchedResults(prev, [g], { [g.keyId]: r }, now));
         if (r.status !== "confirmed") return;
         if (runningNow.current) {
           // a run is under way: its own finish receipts the group, from the stored record, and removes its lines

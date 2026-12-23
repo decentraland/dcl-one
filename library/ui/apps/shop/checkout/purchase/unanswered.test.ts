@@ -439,6 +439,48 @@ describe("a MANA payment whose answer was lost", () => {
       expect(await second).toEqual({ status: "confirmed", txHash: hashOf(1) });
       expect(b.group()).toEqual(stored);
     });
+
+    it("ended by one check while another sends it again, fails for both", async () => {
+      const b = await browser({ mint: true });
+      b.relay.fate = "lostRequest";
+      await b.pay();
+      const slow = slowEvidence(b);
+      const first = b.checkAgain();
+      await slow.asked();
+      const sending = held<Response>(() => Promise.reject(new TypeError("Failed to fetch")));
+      b.deps.ctx.fetchImpl = sending.read;
+      const second = b.checkAgain();
+      await sending.asked();
+      b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
+      slow.answer();
+      const ended = await first;
+      expect(ended).toMatchObject({ status: "failed" });
+      const stored = b.group();
+      sending.answer();
+      expect(await second).toEqual(ended);
+      expect(b.group()).toEqual(stored);
+    });
+
+    it("bought, leaves the item's next purchase alone", async () => {
+      const b = await browser({ mint: true });
+      b.relay.mines = false;
+      expect(await b.pay()).toMatchObject({ status: "pending", txHash: hashOf(1) });
+      b.relay.mine(1);
+      const slow = held(() => b.chain.receipt(137, hashOf(1)));
+      vi.spyOn(b.chain, "receipt").mockImplementationOnce(slow.read);
+      const first = b.checkAgain();
+      await slow.asked();
+      expect(await b.checkAgain()).toMatchObject({ status: "confirmed" });
+      b.store.replaceCheckout(null);
+      b.store.startCheckout(b.groups);
+      later(25 * HOUR);
+      b.relay.fate = "lostRequest";
+      expect(await b.pay()).toMatchObject({ status: "pending", txHash: null });
+      const next = b.group();
+      slow.answer();
+      expect(await first).toEqual({ status: "skipped", reason: CHANGED_ELSEWHERE });
+      expect(b.group()).toEqual(next);
+    });
   });
 
   it("sent in one transaction that reverted with the nonce unused, ends not bought", async () => {

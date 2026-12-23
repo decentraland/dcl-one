@@ -893,6 +893,8 @@ async function followUnanswered(deps: CheckoutDeps, progress: GroupProgress, evi
     const now = progressOf(store, keyId);
     if (!now?.txHash) {
       const sent = await resend(deps, keyId, p, now?.payment ?? p.payment);
+      const ended = movedOn(store, progress);
+      if (ended) return ended;
       if ("failure" in sent) return failed(sent.failure);
       if (!("txHash" in sent)) return { ...unknown, ...sent };
       dispatchSafe(store, keyId, { type: "hash", txHash: sent.txHash });
@@ -1056,6 +1058,8 @@ export async function watchGroup(deps: CheckoutDeps, progress: GroupProgress): P
       return { status: "pending", txHash: progress.txHash };
     }
     if (direct) await raiseDirectFloorLocked(direct.auth, direct.buyer, block, direct.locks);
+    const moved = movedOn(store, progress);
+    if (moved) return moved;
     dispatchSafe(store, progress.keyId, { type: "confirmed", txHash: progress.txHash });
     return { status: "confirmed", txHash: progress.txHash };
   }
@@ -1068,6 +1072,8 @@ export async function watchGroup(deps: CheckoutDeps, progress: GroupProgress): P
   if (!restored || restored.method !== "credits" || !creditIds) return { status: "pending", txHash: null };
   try {
     const { items } = await fetchUserPurchases(ctx.buyer, { all: true, first: 50 }, ctx.client);
+    const moved = movedOn(store, progress);
+    if (moved) return moved;
     const mine = items.filter((p) => creditIds.includes(p.id));
     const settled = mine.find((p) => p.status === "SETTLED");
     if (settled) {

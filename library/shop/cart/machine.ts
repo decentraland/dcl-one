@@ -69,6 +69,7 @@ export function canTransition(group: GroupProgress, event: GroupEvent): boolean 
   }
 }
 
+/** Only told apart, not secret: `crypto` is a host global, which this library compiles without. */
 const newAttemptId = (): string => Math.random().toString(36).slice(2);
 
 export function transition(group: GroupProgress, event: GroupEvent, now: number = Date.now()): GroupProgress {
