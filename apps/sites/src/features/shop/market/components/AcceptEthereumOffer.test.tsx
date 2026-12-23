@@ -42,7 +42,7 @@ const SELLER = `0x${"5e".repeat(20)}`;
 const ETH = { likelyFee: 10n ** 14n, maxFee: 2n * 10n ** 14n, balance: 10n ** 18n };
 let did: Record<"refresh" | "confirm" | "confirmFee", ReturnType<typeof vi.fn>>;
 const view = (over: Record<string, unknown> = {}) => ({ funds: { mana: { needed: 0n, balance: 0n }, eth: ETH }, review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: [] }, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, ...did, ...over });
-const token = () => ({ ...toMyAsset(nftRow({ tokenId: "7", itemId: null, name: "Parcel 1,2", owner: SELLER })), category: "parcel", contractAddress: LAND, chainId: CHAIN.ETHEREUM, owner: SELLER }) as never;
+const token = (over: object = {}) => ({ ...toMyAsset(nftRow({ tokenId: "7", itemId: null, name: "Parcel 1,2", owner: SELLER })), category: "parcel", contractAddress: LAND, chainId: CHAIN.ETHEREUM, owner: SELLER, ...over }) as never;
 const KEY = tokenKey({ chainId: CHAIN.ETHEREUM, contractAddress: LAND, tokenId: "7" });
 
 async function offer(over: (trade: Trade) => Trade = (trade) => trade, row: Partial<Bid> = {}): Promise<Bid> {
@@ -57,7 +57,7 @@ async function offer(over: (trade: Trade) => Trade = (trade) => trade, row: Part
   setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-1$/, reply: () => ({ body: { ok: true, data: stored } }) }], { signer: SELLER }).client);
   return { ...RECEIVED_BIDS[0]!, id: "b-1", tradeId: "t-1", tradeContractAddress: MARKET, bidder: bidder.address, seller: SELLER, price: MANA(8), contractAddress: LAND, tokenId: "7", chainId: CHAIN.ETHEREUM, expiresAt: expiresAtMs, fingerprint: "0x", ...row } as Bid;
 }
-function open(bid: Bid, env?: EthereumPurchaseEnv) {
+function open(bid: Bid, env?: EthereumPurchaseEnv, over?: object) {
   const host: ShopWalletHost = {
     identity: { signer: SELLER, ephemeral: { address: `0x${"00".repeat(19)}01`, privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
     walletKind: "managed",
@@ -69,7 +69,7 @@ function open(bid: Bid, env?: EthereumPurchaseEnv) {
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <ShopWalletProvider host={host}>
-          <AcceptEthereumOffer token={token()} bid={bid} onClose={onClose} env={env} />
+          <AcceptEthereumOffer token={token(over)} bid={bid} onClose={onClose} env={env} />
         </ShopWalletProvider>
       </MemoryRouter>
     </QueryClientProvider>
@@ -93,7 +93,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
     expect(allow.getByText(/Step 1 of 2/)).toBeInTheDocument();
     expect(allow.getByTestId("shop-allow-covers")).toHaveTextContent("This permission covers every parcel you have, now and later.");
-    expect(allow.getByTestId("shop-allow-older")).toHaveTextContent("If you have older listings in this collection that you never removed and that haven't expired, they can be bought again at those prices.");
+    expect(allow.getByTestId("shop-allow-older")).toHaveTextContent("If you have older parcel listings that you never removed and that haven't expired, they can be bought again at those prices.");
     expect(allow.getByTestId("shop-allow-fee")).toHaveTextContent("up to 0.0002 ETH");
     expect(s.seen.at(-1)).toMatchObject({ kind: "action", chainId: 1, action: { name: "allowSales", args: { owner: SELLER, collection: LAND.toLowerCase(), marketplace: MARKET.toLowerCase() } } });
     fireEvent.click(allow.getByRole("button", { name: "Allow" }));
@@ -104,6 +104,21 @@ describe("when an email account accepts an offer on Ethereum", () => {
     // Allowing sells nothing: the sale is confirmed apart.
     expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
     expect(did.confirm).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["estate", "If you have older Estate listings that you never removed and that haven't expired, they can be bought again at those prices."],
+    ["wearable", "If you have older listings in this collection that you never removed and that haven't expired, they can be bought again at those prices."],
+  ])("should say which older listings of an %s the permission brings back", async (category, text) => {
+    s.states = { acceptOffer: { kind: "unknown", needs: "permission" } };
+    open(await offer(), undefined, { category });
+    expect(await screen.findByTestId("shop-allow-older")).toHaveTextContent(text);
+  });
+
+  it("should say what stays of the token's own listing, also when it can't be read", async () => {
+    open(await offer());
+    expect(await screen.findByTestId("shop-accept-listed")).toHaveTextContent("If this item is also for sale, accepting the offer doesn't remove that listing.");
+    expect(screen.getByText("Fees and royalties, if any, are taken from the offer amount before it reaches your account.")).toBeInTheDocument();
   });
 
   it("should go straight to the sale with the permission given, and confirm it only at the exact amount", async () => {

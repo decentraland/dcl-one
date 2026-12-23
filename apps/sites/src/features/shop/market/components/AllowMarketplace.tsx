@@ -13,6 +13,11 @@ import type { TokenRecord } from "./TokenAction";
 import { useEthereumAction } from "./useEthereumAction";
 
 const COVERS: Record<string, string> = { parcel: "every parcel you have", estate: "every Estate you have" };
+/** `OLDER_LISTINGS_TEXT` for LAND, which nobody calls a collection. */
+const OLDER: Record<string, string> = {
+  parcel: "If you have older parcel listings that you never removed and that haven't expired, they can be bought again at those prices.",
+  estate: "If you have older Estate listings that you never removed and that haven't expired, they can be bought again at those prices.",
+};
 
 export function AllowMarketplace({ token, reviewed, title, onAllowed, onClose, env }: {
   token: TokenRecord;
@@ -47,7 +52,7 @@ export function AllowMarketplace({ token, reviewed, title, onAllowed, onClose, e
         <DialogHint testId="shop-allow-covers">
           This permission covers {COVERS[token.category] ?? "every item you have in this collection"}, now and later. It doesn&apos;t sell anything by itself, and you can&apos;t turn it off from the Shop yet.
         </DialogHint>
-        <DialogHint testId="shop-allow-older">{OLDER_LISTINGS_TEXT}</DialogHint>
+        <DialogHint testId="shop-allow-older">{OLDER[token.category] ?? OLDER_LISTINGS_TEXT}</DialogHint>
         {fee}
         <DialogCtas stack>
           <DialogButton variant="secondary" onClick={close} disabled={view.busy}>
