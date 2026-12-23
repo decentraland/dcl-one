@@ -142,6 +142,8 @@ export type ShopEthereumSendProps = {
    * review it again. Without it the failed screen offers only Done.
    */
   onRetry?: () => void
+  /** `failed` only, with `onRetry`: what a new try reads first, and why (an Estate's parcels that couldn't be read, or changed). */
+  retryNote?: string
   /**
    * `unconfirmed`, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. `failed`, with no
    * `onRetry`, while the store waits for another send (`waits`): read it all again.
@@ -448,6 +450,7 @@ function Body({
   changed,
   onTryAgain,
   onRetry,
+  retryNote,
   onCheckAgain,
   onDismiss,
   dismissFailed,
@@ -577,6 +580,7 @@ function Body({
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
           <ShopEthereumExplorer txUrl={txUrl} />
+          {onRetry && retryNote ? <p className={dialog.footnote}>{retryNote}</p> : null}
           {onRetry ? (
             <Button size="lg" className={dialog.wide} onClick={onRetry}>
               Try again

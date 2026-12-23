@@ -305,6 +305,27 @@ describe("an email account's transfer on Ethereum", () => {
         expect(did.refresh).not.toHaveBeenCalled();
       });
 
+      it("should read the Estate again, then its transfer, on Try again after its fingerprint couldn't be read", async () => {
+        const { EstateCheckError } = await vi.importActual<typeof import("./useOfferedEstate")>("./useOfferedEstate");
+        show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } });
+        estateHook.fingerprint = async () => {
+          throw new EstateCheckError("We couldn't read this Estate's parcels.", true);
+        };
+        open({ category: "estate" });
+        await toAddress();
+        // Said on the failed screen, by its Try again.
+        expect(await screen.findByText("We couldn't read this Estate's parcels.")).toBeInTheDocument();
+        // The node answers again.
+        let release!: () => void;
+        estateHook.fingerprint = () => new Promise((resolve) => (release = () => resolve(FINGERPRINT)));
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        await new Promise((r) => setTimeout(r, 20));
+        expect(did.refresh).not.toHaveBeenCalled();
+        release();
+        await waitFor(() => expect(did.refresh).toHaveBeenCalledOnce());
+        expect(lastPurchase()).toMatchObject({ fingerprint: FINGERPRINT });
+      });
+
       it("should not read a transfer that went through over its done screen once its fingerprint arrives", async () => {
         show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } });
         let release!: () => void;

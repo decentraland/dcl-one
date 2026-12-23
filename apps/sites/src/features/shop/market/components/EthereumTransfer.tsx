@@ -176,7 +176,22 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
       />
     );
   if (funding.dialog) return funding.dialog;
+  // Why the Estate can't go yet, once: its parcels' read and its fingerprint's can both fail.
+  const estateWhy = !isEstate || fingerprint
+    ? null
+    : (estate.empty ?? (estateRead && "why" in estateRead ? estateRead.why : estate.retry ? "We couldn't read this Estate's parcels." : null));
   // A failed transfer that a new try can send: it reads the transfer again and lands on its review, as opening the dialog again does.
+  // An Estate whose fingerprint couldn't be read is read again first, and its transfer once it is (`readOnFingerprint`).
+  const retry = () => {
+    if (isEstate && !fingerprint) {
+      readOnFingerprint.current = view.send;
+      reviewed.current = false;
+      estate.retry?.();
+      setEstateRead(null);
+      return;
+    }
+    void view.refresh();
+  };
   const failed = view.send?.kind === "failed" ? view.send : null;
   // Not while it waits for another send, which a new try would meet too: it is read again instead (Check again).
   const waiting = view.waitsForAnother !== null;
@@ -199,7 +214,8 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
-        onRetry={retryable ? () => void view.refresh() : undefined}
+        onRetry={retryable ? retry : undefined}
+        retryNote={retryable && estateWhy ? estateWhy : undefined}
         onCheckAgain={(view.send.kind === "unconfirmed" && !view.tryAgain) || (failed !== null && waiting) ? () => void view.refresh() : undefined}
         onClose={close}
       />
@@ -208,10 +224,6 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   const review = view.review;
   const read = review?.transfer;
   const fundsReady = view.funds !== "checking" && shopEthereumChecks(view.funds).eth.state === "ready";
-  // Why the Estate can't go yet, once: its parcels' read and its fingerprint's can both fail.
-  const estateWhy = !isEstate || fingerprint
-    ? null
-    : (estate.empty ?? (estateRead && "why" in estateRead ? estateRead.why : estate.retry ? "We couldn't read this Estate's parcels." : null));
   const other = chainLabel(otherChain(token.chainId));
   const twoSteps = review?.steps.length === 2;
   return (
