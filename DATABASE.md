@@ -7257,24 +7257,16 @@ A repeated release is a no-op once the table is absent. Normal schema
 migration does not recreate it. Rollback after deletion requires the backup;
 retained data is not a supported application feature.
 
-## MANA top-up recovery workload
+## Credits grant keys and purchase history
 
-An operator can recover a confirmed transfer for its payer when the player's
-claim has no recorded block rate and the current-rate window has elapsed.
-The bearer and console grant handlers share this check. Ordinary grants do
-no payment or price lookup. The recovery reads the canonical grant key in
-`credits.idempotency`, then verifies the payment outside the write transaction.
-The block-rate check and the nearest earlier and later price observations
-use `economy.price_snapshots` in timestamp order through
-`price_snapshots_newest_idx`. Each neighbor must be within 24 hours of the
-block. Equal timestamps use the lower rate. Require at least one observation
-and cap the rate by the current quote. Round the verified value down to
-whole Credits using the claim's conversion.
+Both operator interfaces write an ordinary grant. They use the supplied
+idempotency key after trimming, with no case folding or payment lookup.
+The unique grant key serializes retries. A matching wallet and amount
+return the original result without another balance change, ledger entry
+or audit row. A different wallet or amount conflicts.
 
-The purchase uses the player's claim key. The unique key on scope and
-idempotency key arbitrates concurrent claims and recoveries. One transaction
-records the paid balance increment, ledger movement, grant audit with pricing
-evidence and key. A second attempt cannot add another movement.
+Keep historical purchases, their wallet balances, ledger entries, audit
+links and idempotency records, including records for payments in MANA.
 
 ## Credits wallet flags workload
 
