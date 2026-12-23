@@ -449,6 +449,10 @@ closed (`pulse/transport/webtransport/host.rs`, `STREAM_QUEUE_LIMITS`). A sessio
 either reason loses its queue at once and gets the `graceful` code, after which clients reconnect
 to the current states.
 
+Positions go as datagrams: at most 64 KiB wait for a slow link
+(`pulse/transport/webtransport/quic.rs`, `DATAGRAM_SEND_BUFFER`). The oldest are dropped first, so
+the client asks for a resync instead of showing old positions.
+
 On either transport a peer may ask for 4,096 resyncs at once and 500 a second after that; the rest
 are dropped (`pulse/hardening.rs`, `RESYNC_BURST`). A request for a subject the peer was not sent
 is ignored.

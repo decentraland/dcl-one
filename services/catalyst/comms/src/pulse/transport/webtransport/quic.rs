@@ -46,6 +46,9 @@ const CONNECTION_RECEIVE_WINDOW: u32 = 4 * STREAM_RECEIVE_WINDOW;
 /// Inbound datagrams buffered before the oldest is dropped: about fifty 1200-byte Pulse
 /// datagrams. The maximum datagram frame size it advertises stays at its 65535-byte cap.
 const DATAGRAM_RECEIVE_BUFFER: usize = 64 * 1024;
+/// Outbound datagrams buffered before the oldest is dropped. A link slower than its positions gets
+/// recent ones: at 50 KB/s the oldest queued is about a second old. A dropped one costs a resync.
+const DATAGRAM_SEND_BUFFER: usize = 64 * 1024;
 /// How long a connection may stay silent before it is closed (the QUIC default, stated
 /// explicitly).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -620,6 +623,7 @@ fn transport_config(idle_timeout: Duration) -> Result<quinn::TransportConfig, Ho
         .stream_receive_window(STREAM_RECEIVE_WINDOW.into())
         .receive_window(CONNECTION_RECEIVE_WINDOW.into())
         .datagram_receive_buffer_size(Some(DATAGRAM_RECEIVE_BUFFER))
+        .datagram_send_buffer_size(DATAGRAM_SEND_BUFFER)
         .max_idle_timeout(Some(max_idle))
         .keep_alive_interval(Some(idle_timeout / 3));
     Ok(transport)
@@ -856,6 +860,7 @@ mod tests {
             "stream_receive_window: 65536,",
             "receive_window: 262144,",
             "datagram_receive_buffer_size: Some(65536),",
+            "datagram_send_buffer_size: 65536,",
         ] {
             assert!(config.contains(field), "missing `{field}` in {config}");
         }
