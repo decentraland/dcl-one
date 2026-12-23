@@ -37,7 +37,7 @@ The item takes one function from `@dcl/asset-packs`, `getActionEvents`, because 
 - The item needs an `@dcl/sdk` release that has the multiplayer server, and a scene with `authoritativeMultiplayer`. It cannot ship before that release. That SDK's build must turn the setting on for a scene that uses `@dcl/sdk/network`, as this item does, even where `scene.json` says `false`: the editor writes `false` when it saves a scene that has it off.
 - The first player of an empty scene waits for the server to start, from several seconds to a couple of minutes. The scene is usable meanwhile; the Admin Tools are not.
 - Hiding a smart item hides it for everybody.
-- A player's scene can still delete a listed screen for everybody. The SDK's server passes on the deletion of an entity without asking the scene, so only a change in the SDK can close this. A parent of a screen is not guarded either: moving it moves the screen.
+- A player's scene can't delete a listed screen for everybody, as long as the item runs on an SDK whose server asks the scene's checks before it passes on the deletion of an entity. An older server passes it on. A parent of a screen is not guarded: moving it moves the screen.
 - The server's check covers what the panel asks for. A smart item's own synced components follow that item's rules.
 - The two steps of a [video restart](2026-11-26-toolkit-video-restarts.md) stay on each client; the server sends the command.
 - Scenes must take the new version of the item. A deployed scene keeps the version it was built with.

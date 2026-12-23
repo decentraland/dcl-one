@@ -77,8 +77,8 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
 
   // A player's scene must not change a screen past the messages below: nothing that the explorer
   // draws it from, such as its video, material, position and visibility, nor which entity it is on
-  // the network. The SDK refuses a component that this scene doesn't have. It has no check for a
-  // player's scene that deletes the whole entity.
+  // the network. The SDK refuses a component that this scene doesn't have, and runs these checks
+  // too before a player's scene can delete the whole entity.
   const network = [NetworkEntity.componentId, NetworkParent.componentId];
   const guarded = [...engine.componentsIter()].filter(
     ({ componentId, componentName }) =>
