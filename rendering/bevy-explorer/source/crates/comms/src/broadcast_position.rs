@@ -88,9 +88,20 @@ struct LastAnim {
     sent_motion: ClipMotion,
     jump_count: JumpCount,
     // The player's own vertical speed, as the animation fields read it: a fall held past the
-    // touchdown keeps the speed it had in the air.
+    // touchdown keeps the speed it had in the air, or falls faster.
     vertical_speed: f32,
+    // Whether the previous frame held a fall past the touchdown.
+    fall_held: bool,
+    // The landing that ends a held fall is sent until this time: infinite until it has gone out.
+    landing_until: f64,
+    // The jump count of the last send.
+    sent_jump_count: u32,
 }
+
+/// How long the landing at the end of a held fall is sent, in seconds, when a jump follows at once.
+/// The Pulse server passes on a player's latest state every 50 ms at its fastest
+/// (`PULSE_SIMULATION_STEPS_MS`), so a shorter one could be gone before any player gets it.
+const LANDING_SECONDS: f64 = 0.05;
 
 /// What the local player's client has on one frame, for [`PositionSender::frame`].
 pub struct PlayerFrame<'a> {
@@ -199,13 +210,23 @@ impl PositionSender {
         // the ground, so a stun sent after it would not start the hard landing.
         let touched_down = landed(dynamics.ground_height);
         let fall_held = touched_down && motion.may_land_hard();
-        let grounded = touched_down && !fall_held;
-        if !fall_held {
-            last_anim.vertical_speed = dynamics.velocity.y;
+        last_anim.vertical_speed = if fall_held {
+            last_anim.vertical_speed.min(dynamics.velocity.y)
+        } else {
+            dynamics.velocity.y
+        };
+        // A held fall can end in a jump, with no landing clip and the feet already off the ground.
+        // Receivers start a jump when the count rises, so the landing goes out first, at 0.
+        if last_anim.fall_held && !fall_held && (touched_down || motion.jumps() > 0) {
+            last_anim.landing_until = f64::INFINITY;
         }
+        last_anim.fall_held = fall_held;
+        let landing = time < last_anim.landing_until;
+        let grounded = landing || (touched_down && !fall_held);
         let jump_count = last_anim
             .jump_count
             .update(grounded, motion, dynamics.jump_time > 0.0);
+        let jump_count = if landing { 0 } else { jump_count };
 
         // An anim change (e.g. jump → idle on landing) must go out promptly: when the
         // player comes to rest, velocity/position stop changing, and without this
@@ -218,10 +239,12 @@ impl PositionSender {
             last_anim.sent_clip = None;
         }
         let anim_changed = current_hashes != last_anim.sent_clip;
-        // The end of a held fall and either end of a stun, which a withheld clip does not tell.
+        // The end of a held fall, either end of a stun and a jump: a withheld clip does not tell
+        // them, and a jump sent as a landing first starts when its clip already plays.
         let stunned = |motion| motion == ClipMotion::Stunned;
-        let landing_changed = stunned(motion) != stunned(last_anim.sent_motion)
-            || (grounded && last_anim.sent_motion.may_land_hard());
+        let motion_changed = stunned(motion) != stunned(last_anim.sent_motion)
+            || (grounded && last_anim.sent_motion.may_land_hard())
+            || jump_count > last_anim.sent_jump_count;
         // Toggling either enabled flag, or a yaw/pitch delta past the threshold, breaks the
         // keepalive and goes out at the next regular slot. Sub-threshold drift just rides the
         // 1Hz keepalive.
@@ -274,12 +297,12 @@ impl PositionSender {
             || (!over_pulse && last_anim.announcer.repeat_pending())
             || head_changed
             || point_at_changed;
-        // A new clip, or a velocity change no ordinary acceleration makes (a jump impulse, a
-        // landing, an abrupt start, stop or turn), goes out on the frame it happens; the rest
-        // waits for its slot. The flags a packet carries are computed for the frame that is sent,
-        // so they travel with the edge.
+        // A new clip or motion, or a velocity change no ordinary acceleration makes (a jump
+        // impulse, a landing, an abrupt start, stop or turn), goes out on the frame it happens;
+        // the rest waits for its slot. The flags a packet carries are computed for the frame that
+        // is sent, so they travel with the edge.
         let change =
-            Change::since_last_send(anim_changed || landing_changed, velocity_change, moved);
+            Change::since_last_send(anim_changed || motion_changed, velocity_change, moved);
         if !self.pacer.should_send(time, change) {
             return None;
         }
@@ -323,6 +346,10 @@ impl PositionSender {
 
         last_anim.sent_playback = playback;
         last_anim.sent_motion = motion;
+        last_anim.sent_jump_count = jump_count;
+        if landing {
+            last_anim.landing_until = last_anim.landing_until.min(time + LANDING_SECONDS);
+        }
         let rider = rfc4::SceneDrivenAnimation {
             scene_hash,
             content_hash,
@@ -649,20 +676,18 @@ pub(crate) mod tests {
         }
     }
 
-    /// What a player sends that falls in `fall`, touches the ground and then lands in `landing`,
-    /// at 60 frames a second. The scene plays the landing two frames after the engine's
-    /// touchdown. `scene_hash` is the scene's: a local dev server's clips are withheld. Each send
-    /// with its frame, the touchdown's being 0.
-    fn sent_over_a_touchdown(
-        fall: &str,
-        landing: &str,
+    /// What a player sends whose frames, `fps` a second, are `frame`: the height above the ground,
+    /// the vertical speed and the movement scene's clip. `scene_hash` is the scene's: a local dev
+    /// server's clips are withheld. Each send with its frame.
+    fn sent_over(
+        fps: i32,
         scene_hash: &str,
+        frame: impl Fn(i32) -> (f32, f32, &'static str),
     ) -> Vec<(i32, rfc4::Movement)> {
-        const DT: f32 = 1.0 / 60.0;
         let mut sender = PositionSender::default();
         (-40..20)
-            .filter_map(|frame| {
-                let clip = if frame < 2 { fall } else { landing };
+            .filter_map(|k| {
+                let (ground_height, speed, clip) = frame(k);
                 let request = SceneDrivenAnimationRequest {
                     src: format!("assets/animations/{clip}.glb"),
                     scene_hash: scene_hash.to_owned(),
@@ -670,17 +695,17 @@ pub(crate) mod tests {
                     movement_scene: true,
                     ..Default::default()
                 };
-                let speed = if frame < 0 { -12.0 } else { 0.0 };
-                let height = (12.0 * DT * -frame as f32).max(0.0);
                 let dynamics = AvatarDynamicState {
                     velocity: Vec3::Y * speed,
-                    ground_height: height,
+                    ground_height,
+                    // the fall began with a jump
+                    jump_time: 1.0,
                     ..Default::default()
                 };
                 let sent = sender.frame(
                     PlayerFrame {
-                        time: 1.0 + f64::from((frame + 40) as f32 * DT),
-                        translation: Vec3::Y * height,
+                        time: 1.0 + f64::from(k + 40) / f64::from(fps),
+                        translation: Vec3::Y * ground_height,
                         rotation: Quat::IDENTITY,
                         dynamics: &dynamics,
                         scene_anim: Some(&request),
@@ -693,9 +718,70 @@ pub(crate) mod tests {
                     },
                     || None,
                 )?;
-                Some((frame, sent.movement))
+                Some((k, sent.movement))
             })
             .collect()
+    }
+
+    /// What a player sends that falls in `fall`, touches the ground on frame 0 and then lands in
+    /// `landing`, which the scene plays two frames after the engine's touchdown.
+    fn sent_over_a_touchdown(
+        fall: &'static str,
+        landing: &'static str,
+        scene_hash: &str,
+    ) -> Vec<(i32, rfc4::Movement)> {
+        sent_over(60, scene_hash, |frame| {
+            let height = (12.0 / 60.0 * -frame as f32).max(0.0);
+            let speed = if frame < 0 { -12.0 } else { 0.0 };
+            (height, speed, if frame < 2 { fall } else { landing })
+        })
+    }
+
+    /// A press just before the landing jumps on it, with no landing clip in between. Receivers
+    /// start a jump when the count rises, and the server passes on one state in 50 ms: the
+    /// landing goes out before the jump, for that long.
+    #[test]
+    fn a_jump_out_of_a_held_fall_goes_out_after_its_landing() {
+        for scene_hash in ["bafyscene", "b64-scene"] {
+            // at 30 the jump's first frame is off the ground
+            for fps in [60, 30] {
+                let sent = sent_over(fps, scene_hash, |frame| {
+                    let dt = 1.0 / fps as f32;
+                    match frame {
+                        ..0 => (-12.0 * dt * frame as f32, -12.0, "Long_Fall_Loop"),
+                        0 | 1 => (0.0, 0.0, "Long_Fall_Loop"),
+                        _ => (8.9 * dt * (frame - 1) as f32, 8.9, "Jump_Start"),
+                    }
+                });
+                let case = format!("{scene_hash} at {fps}");
+                assert!(sent.iter().any(|(k, sent)| *k < 0 && sent.jump_count == 1));
+                let landing = sent.iter().position(|(_, sent)| sent.is_grounded);
+                let landing = landing.expect("the landing goes out");
+                assert_eq!(sent[landing].0, 2, "{case}");
+                assert_eq!(sent[landing].1.jump_count, 0, "{case}");
+                let (jump, jumping) = sent[landing..]
+                    .iter()
+                    .find(|(_, sent)| sent.jump_count > 0)
+                    .expect("the jump goes out");
+                assert!(jumping.is_jumping && !jumping.is_grounded, "{case}");
+                let after = f64::from(jump - 2) / f64::from(fps);
+                assert!((0.0499..0.09).contains(&after), "{case}: {after}");
+            }
+        }
+    }
+
+    /// The ground under a face just too steep to stand on is near enough for the engine to call
+    /// the player landed all the way down it.
+    #[test]
+    fn a_fall_held_down_a_steep_face_is_sent_at_its_speed() {
+        let sent = sent_over(60, "bafyscene", |frame| {
+            (0.17, -5.0 - 0.1 * (frame + 40) as f32, "Long_Fall_Loop")
+        });
+        for (frame, falling) in &sent {
+            assert!(!falling.is_grounded, "{frame}");
+            assert_eq!(falling.is_long_fall, falling.velocity_y < -8.0, "{frame}");
+        }
+        assert!(sent.last().unwrap().1.is_long_fall);
     }
 
     /// A receiver ends the fall at the first state on the ground, and then no stun starts the hard

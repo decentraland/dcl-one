@@ -100,7 +100,7 @@ impl Plugin for AvatarMovementPlugin {
                     )
                     .before(avatar::animate::animate)
                     .before(avatar::animate::play_scene_driven_sounds),
-                find_movement_scene_clips.before(avatar::animate::animate),
+                find_movement_scene_clips,
                 start_movement_periods,
             )
                 .in_set(SceneSets::PostLoop),

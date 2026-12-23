@@ -2083,7 +2083,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - A touchdown out of a long fall, a slide or an opening glider is sent when the movement scene
     leaves that clip, a tick or two after the engine's own touchdown, and the player is sent still
     falling until then. Both clients end a fall at the first state on the ground, so a stun sent
-    after it would not start the hard landing.
+    after it would not start the hard landing. A jump pressed just before the landing leaves that
+    clip without a landing clip. The landing then goes out first, with a jump count of 0, for one
+    50 ms tick of the Pulse server, since both clients start a jump when the count rises. The jump
+    shows that much late, and players the server updates less often than every tick can still miss
+    the landing between.
+  - The clips come from the startup portable that has all four, whichever scene moves the player,
+    so that remote players keep them where a scene moves the player with its own clips. Only one
+    startup portable may carry them.
   - The clip of getting up after a hard landing is not played for a player without scene clips:
     the stun ends in the gait. Nor are the movement scene's fall, slide and hard landing sounds.
 - **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
