@@ -271,7 +271,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(screen.queryByTestId("shop-accept-replaces")).toBeNull();
     s.views.acceptOffer = view({ review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: [], replaces: true } });
     page.again();
-    expect(screen.getByTestId("shop-accept-replaces")).toHaveTextContent("the earlier one can still go through instead");
+    expect(screen.getByTestId("shop-accept-replaces")).toHaveTextContent("An earlier sale or transfer of this item hasn't shown up on the network. Accepting this offer replaces it, but the earlier one could still go through instead.");
   });
 
   it("should ask for nothing while a transfer of the token may still go through", async () => {

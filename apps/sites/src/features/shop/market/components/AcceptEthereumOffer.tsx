@@ -231,7 +231,7 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
         <TokenAsset token={token} price={token.isOnSale ? listingLabel(token) : null} />
         <OfferReview token={token} bid={bid} price={price} collectionName={collectionName} contract={{ name: "Decentraland Marketplace", address: reviewed.purchase.action.args.marketplace }} managed />
         {fee}
-        {view.review?.replaces ? <DialogHint testId="shop-accept-replaces">We can&apos;t find an earlier transaction for this item on the network. This one takes its place, but the earlier one can still go through instead.</DialogHint> : null}
+        {view.review?.replaces ? <DialogHint testId="shop-accept-replaces">An earlier sale or transfer of this item hasn&apos;t shown up on the network. Accepting this offer replaces it, but the earlier one could still go through instead.</DialogHint> : null}
         <InputWebCreatorTools
           label="Enter the offer amount to confirm"
           inputMode="decimal"
