@@ -51,7 +51,9 @@ use initialize_scene::{PortableScenes, TestingData};
 use ipfs::SceneIpfsLocation;
 use primary_entities::PrimaryEntities;
 use ui_core::ui_actions::{Click, On};
-use update_world::{lights::LightsPlugin, mesh_collider::parcel_answer_distance};
+use update_world::{
+    billboard::rotations_equal, lights::LightsPlugin, mesh_collider::parcel_answer_distance,
+};
 use util::SceneUtilPlugin;
 mod debug_panel;
 
@@ -1907,10 +1909,10 @@ mod dispatch_dt_tests {
 
 /// Whether a player or camera at `to` is sent again to a scene that last had it at `from`. The
 /// tolerance, 0.1 mm, is over the few micrometres the push-out from the ground moves a player
-/// standing on a slope. `angle_between` is no use here: it can give 0.0007 for equal rotations.
+/// standing on a slope. `angle_between` is no use here: it can give 0.001 for equal rotations.
 fn has_moved(from: &Transform, to: &Transform) -> bool {
     !from.translation.abs_diff_eq(to.translation, 1e-4)
-        || !from.rotation.abs_diff_eq(to.rotation, 5e-5)
+        || !rotations_equal(from.rotation, to.rotation)
 }
 
 #[cfg(test)]
