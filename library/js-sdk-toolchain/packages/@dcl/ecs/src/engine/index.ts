@@ -36,6 +36,7 @@ function preEngine(options?: IEngineOptions, builtWith?: BuiltWith): PreEngine {
   const entityContainer = options?.entityContainer ?? createEntityContainer()
   const componentsDefinition = new Map<number, ComponentDefinition<unknown>>()
   const systems = SystemContainer()
+  const entityRemovalHandlers = new Set<(entity: Entity) => boolean>()
 
   let sealed = false
   let nativeCore: NativeCore | undefined
@@ -62,6 +63,10 @@ function preEngine(options?: IEngineOptions, builtWith?: BuiltWith): PreEngine {
     return entity
   }
   function removeEntity(entity: Entity) {
+    for (const handler of entityRemovalHandlers) {
+      if (handler(entity)) return false
+    }
+
     // The renderer streams the avatar range and drops the scene's deletes there, so purging
     // locally is permanent: a one-shot component like PlayerIdentityData is never re-sent, and
     // the entity is left as a moving Transform with no identity. The three named static
@@ -98,6 +103,13 @@ function preEngine(options?: IEngineOptions, builtWith?: BuiltWith): PreEngine {
       { removeEntity, defineComponentFromSchema, getEntitiesWith, defineComponent },
       entity
     )
+  }
+
+  function addEntityRemovalHandler(handler: (entity: Entity) => boolean): () => void {
+    entityRemovalHandlers.add(handler)
+    return () => {
+      entityRemovalHandlers.delete(handler)
+    }
   }
 
   function registerComponentDefinition(
@@ -320,6 +332,7 @@ function preEngine(options?: IEngineOptions, builtWith?: BuiltWith): PreEngine {
 
   return {
     addEntity,
+    addEntityRemovalHandler,
     removeEntity,
     removeEntityWithChildren,
     addSystem,
@@ -387,6 +400,7 @@ export function Engine(options?: IEngineOptions, builtWith?: BuiltWith): IEngine
   const engineInstance: IEngine = {
     _id: Date.now(),
     addEntity: partialEngine.addEntity,
+    addEntityRemovalHandler: partialEngine.addEntityRemovalHandler,
     removeEntity: partialEngine.removeEntity,
     removeEntityWithChildren: partialEngine.removeEntityWithChildren,
     addSystem: partialEngine.addSystem,

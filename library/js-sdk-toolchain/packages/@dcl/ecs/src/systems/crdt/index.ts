@@ -158,7 +158,12 @@ export function crdtSceneSystem(
 
     if (hasNetworkId) {
       for (const [entityId, network] of engine.getEntitiesWith(NetworkEntity)) {
-        if (network.networkId === msg.networkId && network.entityId === msg.entityId) {
+        if (
+          network.networkId === msg.networkId &&
+          network.entityId === msg.entityId &&
+          // A removed entity keeps its NetworkEntity, and its network id may be of another one by now
+          engine.entityContainer.getEntityState(entityId) !== EntityState.Removed
+        ) {
           return { entityId, network }
         }
       }
