@@ -1678,7 +1678,7 @@ fn a_clip_offset_one_frame_off_holds() {
 
 /// The networks the rig's cells run under, each with the name of its case in the shared spec
 /// (`local-harness/replication/cases.json`).
-const NETWORKS: [(&str, Net); 17] = [
+static NETWORKS: [(&str, Net); 17] = [
     ("clean", Net::CLEAN),
     ("n0", Net::N0),
     ("n1", Net::N1),
@@ -1705,7 +1705,7 @@ const NETWORKS: [(&str, Net); 17] = [
 /// `clean` over.
 #[test]
 fn every_network_of_the_cells_is_its_case_in_the_spec() {
-    for (case, net) in NETWORKS {
+    for &(case, net) in &NETWORKS {
         let spec = crate::link_cases::find(case)
             .unwrap_or_else(|| panic!("no case `{case}` in the spec"))
             .net_cell()
