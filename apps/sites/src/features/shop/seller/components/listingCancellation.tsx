@@ -13,7 +13,7 @@ import { onChainTrade } from "../../market/lib/trades";
 import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS } from "../../market/lib/tx";
 import { fetchOwnTrade, orderGone, type ListingRef } from "../../market/purchase/ownListing";
 import {
-  canRetryCancellation, type CancellationAttempt, CancellationBusy, CancellationUnavailable, settleCancellation, useCancellationAttempt, withCancellation,
+  canRetryCancellation, type CancellationAttempt, CancellationBusy, CancellationUnavailable, onCancellationUnlock, settleCancellation, useCancellationAttempt, withCancellation,
 } from "../../market/store/cancellationAttempts";
 
 type Token = { owner: string; chainId: number; contractAddress: string; tokenId: string };
@@ -51,17 +51,42 @@ export function removeOnce(target: Target, send: (onSubmitted: (hash: string) =>
   }, target.lock, retry);
 }
 
+export class RemovalCheckFailed extends Error {}
+
 const cancelled = parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"]);
 
 async function ended(token: Token, { listing, market }: Target) {
-  if (listing.kind === "order") return !!market && orderGone(market, listing.id, token);
+  if (listing.kind === "order") {
+    if (!market) throw new RemovalCheckFailed();
+    return orderGone(market, listing.id, token);
+  }
   const trade = await fetchOwnTrade(listing.id, token.owner, token);
-  if (!trade) return false;
+  if (!trade) throw new RemovalCheckFailed();
   const keys = tradeSignatureKeys(onChainTrade(trade, token.owner) as unknown as OnChainTrade, trade.contract, token.chainId);
   const reads = await Promise.allSettled(keys.map((key) => readContract({
     chainId: token.chainId as ChainId, address: trade.contract, abi: cancelled, functionName: "cancelledSignatures", args: [key],
   })));
-  return reads.some((read) => read.status === "fulfilled" && read.value === true);
+  if (reads.some((read) => read.status === "fulfilled" && read.value === true)) return true;
+  // Polling can wait for another read. A retry needs a definite negative for every key.
+  if (!reads.length || reads.some((read) => read.status === "rejected" || read.value !== false)) {
+    throw new RemovalCheckFailed();
+  }
+  return false;
+}
+
+/** Recheck the exact attempt both when polling and before a manual retry. A missing order
+ * proves only that the listing ended, not that the seller's transaction removed it. */
+export async function checkRemoval(token: Token, target: Target, attempt: CancellationAttempt) {
+  const receipt = attempt.hash ? await lookAtReceipt(token.chainId as ChainId, attempt.hash).catch(() => "waiting" as const) : "waiting";
+  let outcome: "confirmed" | "inactive" | "reverted";
+  if (receipt === "confirmed" || receipt === "reverted") outcome = receipt;
+  else {
+    if (!await bounded(ended(token, target), READ_TIMEOUT_MS)) return "waiting";
+    outcome = target.listing.kind === "order" ? "inactive" : "confirmed";
+  }
+  // Even if recording the result fails, a known end must never fall through to a send.
+  if (!await settleCancellation(target.key, attempt, outcome, target.lock)) throw new CancellationBusy();
+  return outcome === "inactive" ? "confirmed" : outcome;
 }
 
 /** A read can end a hold. It never advances a sale or asks the wallet for a signature. */
@@ -80,18 +105,20 @@ export function useRemovalBlock(token: Token, target: Target | null, manage?: ()
       if (active) setAvailable(free ? id : undefined);
     });
     check();
+    const unsubscribe = onCancellationUnlock((key) => { if (key === lock) check(); });
     const timer = setInterval(check, 2000);
-    return () => { active = false; clearInterval(timer); };
+    return () => { active = false; unsubscribe(); clearInterval(timer); };
   }, [lock, id]);
   const chainId = token.chainId as ChainId;
   useTxWatch(watching && target ? target.key + attempt.attempt + attempt.status : null, async () => {
     if (!target || !watching) return "waiting";
-    const receipt = attempt.hash ? await lookAtReceipt(chainId, attempt.hash).catch(() => "waiting" as const) : "waiting";
-    const outcome = receipt !== "waiting" ? receipt : await bounded(ended(token, target), READ_TIMEOUT_MS) ? "confirmed" : "waiting";
-    if (outcome !== "confirmed" && outcome !== "reverted") return "waiting";
-    return await settleCancellation(target.key, attempt, outcome, target.lock) ? outcome : "waiting";
+    return checkRemoval(token, target, attempt);
   }, () => { /* The storage notification updates every open dialog. */ });
   if (!target) return null;
+  if (attempt?.status === "inactive") return {
+    removed: true,
+    text: manage ? "The old listing is no longer active. Check My items to see if you still have the item." : "This listing is no longer active. Check My items to see if you still have the item.",
+  };
   if (attempt?.status === "confirmed") return {
     removed: true,
     text: manage ? "The old listing was removed. Check My items to see if this item is listed at a new price." : "This listing was removed. Check My items for any other listings.",

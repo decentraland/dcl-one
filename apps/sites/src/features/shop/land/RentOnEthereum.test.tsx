@@ -85,7 +85,7 @@ beforeEach(() => {
   confirm.mockClear();
   sign.mockReset();
   sign.mockImplementation(async (typed) => key.signTypedData(typed as never));
-  const view = { funds: { mana: { needed: 0n, balance: 0n }, eth: ETH }, review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: ["allow-rentals"] }, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, refresh: vi.fn(async () => false), confirm, confirmFee: vi.fn() };
+  const view = { funds: { mana: { needed: 0n, balance: 0n }, eth: ETH }, review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: ["allow-rentals"] }, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, refresh: vi.fn(async () => false), confirm, confirmWith: confirm, confirmFee: confirm, confirmFeeWith: confirm };
   Object.assign(s, { view, seen: [], held: { lessor: null, until: 0n, index: 4n, time: NOW }, nonces: ["0", "1", "4"], allowed: true, unread: false, owner: OWNER });
   posted = [];
   answer = () => ({ status: 201, body: { ok: true, data: rentalListing({ status: "open" }) } });
@@ -143,6 +143,26 @@ describe("when an email account puts its LAND up for rent", () => {
     fireEvent.click(allow.getByRole("button", { name: "Allow" }));
     expect(await screen.findByText(text)).toBeInTheDocument();
     expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => void, number, RegExp | null]>([
+    ["never of a LAND that left the account since", () => (s.owner = TENANT), 0, /isn't in your account anymore\. Nothing was listed\./],
+    ["never once the listing's own date passed", () => { const later = Date.now() + 40 * 86_400_000; vi.spyOn(Date, "now").mockReturnValue(later); }, 0, /date[^.]*\. Nothing was listed\./],
+    ["never once it was given", () => (s.allowed = true), 0, /It can be rented for 7 days or 30 days/],
+    ["only when the LAND is still there to rent", () => {}, 1, null],
+  ])("should pay a higher fee for the permission %s", async (_, change, paid, text) => {
+    s.allowed = false;
+    manage();
+    await fill();
+    await screen.findByTestId("shop-allow-confirm");
+    s.view = { ...s.view, review: null, send: { kind: "fee-moved", steps: [{ step: "allow-rentals", state: "waiting" }], confirmedMax: ETH.maxFee, fee: { likely: ETH.maxFee, max: 2n * ETH.maxFee }, ethBalance: ETH.balance } };
+    act(() => primeRemoteFlags({ ...ON, extra: true } as never));
+    const again = await screen.findByRole("button", { name: "Confirm the new fee" });
+    change();
+    fireEvent.click(again);
+    if (text) expect(await screen.findByText(text)).toBeInTheDocument();
+    else await waitFor(() => expect(confirm).toHaveBeenCalled());
+    expect(confirm).toHaveBeenCalledTimes(paid);
   });
 
   it("should keep a permission on its way on screen when the switch goes off, and ask for none after it", async () => {

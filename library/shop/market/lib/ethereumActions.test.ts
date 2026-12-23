@@ -219,6 +219,13 @@ describe.each(Object.keys(ETHEREUM_ACTIONS) as EthereumActionName[])("an intent 
     expect(check(intent(), tx(over))).toBe(why);
   });
 
+  it("should be confirmed up to its own tip and no higher", () => {
+    // Only what takes a token out of the account may outbid an earlier send of it.
+    const most = name === "acceptOffer" ? 6_000_000_000n : 3_000_000_000n;
+    const tipped = (tip: bigint) => reason(() => checkEthereumPurchaseIntent(intent({ fee: { ...intent().fee, maxPriorityFeePerGas: tip } }), CHAIN_ID, 1_800_000_000_000));
+    expect([tipped(most), tipped(most + 1n)]).toEqual(["passed", "fee"]);
+  });
+
   it.each<[string, Partial<EthereumPurchaseIntent>, MismatchReason]>([
     ["an approval of MANA", { approve: { token: MANA, spender: to, amount: 0n, reset: false } }, "approve"],
     ["more gas than its ceiling", { fee: { ...intent().fee, gas: { approve: null, buy: ceiling + 1n } } }, "fee"],

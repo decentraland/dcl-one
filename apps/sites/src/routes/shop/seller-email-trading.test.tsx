@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { emptyBooks } from "./listing-test-setup";
+import { emptyBooks, signedMarket } from "./listing-test-setup";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, toFunctionSelector, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -106,7 +106,7 @@ beforeEach(() => {
     reverted: { has: () => network === "reverts" } as unknown as Set<string>,
     contracts: {
       ...emptyBooks,
-      [MARKET]: { abi: MARKETPLACE_ABI, answer: (fn) => (fn === "getNonce" && onNonce(), 0n) },
+      [MARKET]: { abi: signedMarket, answer: (fn) => fn === "cancelledSignatures" ? false : (fn === "getNonce" && onNonce(), 0n) },
       [OLDER.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
       [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },

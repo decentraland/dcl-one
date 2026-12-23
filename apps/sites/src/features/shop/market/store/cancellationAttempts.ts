@@ -1,12 +1,12 @@
 // One cancellation per subject in this browser. The lock covers the open wallet prompt, but it
 // dies with the tab. Persist uncertainty before asking the wallet so a reload cannot send again.
-import { newAttemptId, pageLocks, webLock } from "@web-core/web-lock";
+import { newAttemptId, pageLocks } from "@web-core/web-lock";
 import { useMemo, useSyncExternalStore } from "react";
 
 export type CancellationAttempt = { attempt: string; nonce?: string; repeated?: true } & (
   | { status: "unknown"; hash?: never }
   | { status: "pending"; hash: string }
-  | { status: "confirmed"; hash?: string }
+  | { status: "confirmed" | "inactive"; hash?: string }
 );
 type Snapshot = CancellationAttempt | { status: "unavailable"; attempt?: never } | null;
 const prefix = "dcl-shop-cancellation:v1:";
@@ -32,7 +32,7 @@ function decode(text: ReturnType<typeof raw>): Snapshot {
       if (typeof attempt === "string" && attempt.length > 0) {
         if (status === "unknown" && hash === undefined) return { ...record, status };
         if (status === "pending" && isHash(hash)) return { ...record, status, hash };
-        if (status === "confirmed" && (hash === undefined || isHash(hash))) return { ...record, status, hash };
+        if ((status === "confirmed" || status === "inactive") && (hash === undefined || isHash(hash))) return { ...record, status, hash };
       }
     } catch {
       // An unreadable attempt might have sent a transaction.
@@ -76,18 +76,37 @@ export function useCancellationAttempt(key?: string): Snapshot {
   return useMemo(() => decode(text), [text]);
 }
 
+export function endedCancellation(key: string): boolean {
+  const status = cancellationAttempt(key)?.status;
+  return status === "confirmed" || status === "inactive";
+}
+
 export class CancellationBusy extends Error {}
 export class CancellationUnavailable extends Error {}
+
+const lockListeners = new Set<(lock: string) => void>();
+
+export function onCancellationUnlock(listener: (lock: string) => void) {
+  lockListeners.add(listener);
+  return () => lockListeners.delete(listener);
+}
 
 async function exclusive<T>(key: string, run: () => Promise<T>): Promise<T> {
   const locks = pageLocks();
   if (!locks) throw new CancellationUnavailable();
-  const release = await webLock(locks, prefix + key);
-  if (!release) throw new CancellationBusy();
+  let acquired = false;
   try {
-    return await run();
+    return await locks.request(prefix + key, { ifAvailable: true }, async (lock) => {
+      if (!lock) throw new CancellationBusy();
+      acquired = true;
+      return run();
+    });
+  } catch (error) {
+    if (!acquired && !(error instanceof CancellationBusy)) throw new CancellationUnavailable();
+    throw error;
   } finally {
-    release();
+    // Restoring an uncertain attempt notifies subscribers while the lock is still held.
+    if (acquired) for (const listener of lockListeners) listener(key);
   }
 }
 
@@ -102,7 +121,7 @@ export async function canRetryCancellation(lock: string): Promise<boolean> {
   if (!locks) return false;
   try {
     if (locks.query) return !(await locks.query()).held?.some((entry) => entry.name === prefix + lock);
-    return await exclusive(lock, async () => true);
+    return await locks.request(prefix + lock, { ifAvailable: true }, (held) => !!held);
   } catch {
     return false;
   }
@@ -115,7 +134,9 @@ export function withCancellation(key: string, send: (reservation: Reservation) =
   return exclusive(lock, async () => {
     const prior = cancellationAttempt(key);
     if (prior?.status === "unavailable") throw new CancellationUnavailable();
-    if (retry ? retry.status === "confirmed" || !matchesCancellation(prior, retry) : prior !== null) throw new CancellationBusy();
+    if (retry) {
+      if ((retry.status !== "pending" && retry.status !== "unknown") || !matchesCancellation(prior, retry)) throw new CancellationBusy();
+    } else if (prior !== null) throw new CancellationBusy();
     const record = { attempt: newAttemptId(), nonce: retry?.nonce, repeated: retry ? true as const : undefined };
     if (!save(key, { ...record, status: "unknown" })) throw new CancellationUnavailable();
     let held = true;
@@ -143,10 +164,10 @@ export function withCancellation(key: string, send: (reservation: Reservation) =
 }
 
 /** Apply a later receipt or a definitive chain read only to the exact attempt that triggered it. */
-export function settleCancellation(key: string, seen: CancellationAttempt, outcome: "confirmed" | "reverted", lock = key): Promise<boolean> {
+export function settleCancellation(key: string, seen: CancellationAttempt, outcome: "confirmed" | "inactive" | "reverted", lock = key): Promise<boolean> {
   return exclusive(lock, async () => {
     if (!matchesCancellation(cancellationAttempt(key), seen)) return false;
-    if (outcome === "confirmed") return save(key, { ...seen, status: "confirmed" });
+    if (outcome !== "reverted") return save(key, { ...seen, status: outcome });
     if (seen.status !== "pending") return false;
     // The replacement reverting says nothing about the previous transaction.
     return save(key, seen.repeated ? { ...seen, status: "unknown", hash: undefined } : null);

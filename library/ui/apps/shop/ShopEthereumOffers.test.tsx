@@ -203,6 +203,16 @@ describe('ShopEthereumSend for a transfer', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent(/can still go through/)
   })
 
+  it('should say, as the fee of an acceptance moves, that the earlier send it replaces can still go through', () => {
+    const moved = { kind: 'fee-moved' as const, steps: [{ step: 'accept' as const, state: 'waiting' as const }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n }
+    const { container, rerender } = render(<ShopEthereumSend purpose="accept" state={{ ...moved, replaces: true }} onConfirmFee={noop} onClose={noop} />)
+    expect(container.ownerDocument.body).toHaveTextContent(
+      "This try wasn't sent. An earlier sale or transfer of this item hasn't shown up on the network. Confirming this fee replaces it, but the earlier one could still go through instead."
+    )
+    rerender(<ShopEthereumSend purpose="accept" state={moved} onConfirmFee={noop} onClose={noop} />)
+    expect(container.ownerDocument.body).toHaveTextContent('Nothing was sent and nothing was charged.')
+  })
+
   it("should say that the address is one of Decentraland's contracts, with no new try at it", () => {
     failed({ cause: 'decentraland-contract' })
     expect(screen.getByRole('status')).toHaveTextContent(

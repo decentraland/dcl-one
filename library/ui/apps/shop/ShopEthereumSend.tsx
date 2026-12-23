@@ -80,6 +80,8 @@ export type ShopEthereumSendState =
       confirmedMax: bigint
       fee: { likely: bigint; max: bigint }
       ethBalance: bigint
+      /** Confirming it takes the place of an earlier send of the item, which the network lost and which can still go through. */
+      replaces?: true
     }
   /**
    * `reverted`: a step reached Ethereum and was turned down; its fee is spent, the MANA isn't. `dropped`: another
@@ -397,6 +399,9 @@ function failedLead(
   return left ? `${whyFailed(state, charged, purpose)} ${OFFERS_LEFT}` : whyFailed(state, charged, purpose)
 }
 
+const REPLACES =
+  "An earlier sale or transfer of this item hasn't shown up on the network. Confirming this fee replaces it, but the earlier one could still go through instead."
+
 /** What an earlier try that the network lost leaves open. */
 const canStillGo = (stillOut: readonly string[]) => `What you sent before to ${stillOut.join(' and to ')} can still go through.`
 
@@ -491,7 +496,7 @@ function Body({
         <Status>
           {sentSome
             ? `Ethereum got busier before we sent the rest${purpose === 'purchase' ? ' of your purchase' : ''}, and its fee rose past what you confirmed. Nothing else was sent.${half && purpose !== 'purchase' ? ` ${OFFERS_LEFT}` : ''}`
-            : `Ethereum got busier before we sent ${thing}, and the fee rose past what you confirmed. ${stillOut.length > 0 ? `This try wasn't sent. ${canStillGo(stillOut)}` : 'Nothing was sent and nothing was charged.'}`}
+            : `Ethereum got busier before we sent ${thing}, and the fee rose past what you confirmed. ${stillOut.length > 0 ? `This try wasn't sent. ${canStillGo(stillOut)}` : state.replaces ? `This try wasn't sent. ${REPLACES}` : 'Nothing was sent and nothing was charged.'}`}
         </Status>
         {sentSome ? <Steps steps={state.steps} /> : null}
         <dl className={dialog.box}>

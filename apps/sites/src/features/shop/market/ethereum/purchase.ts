@@ -33,7 +33,7 @@ import { isContractCode } from "@shop/model/address";
 import { isContractOnOtherChain } from "../purchase/recipient";
 import { SendLockUnavailableError, TurnTakenError, type SendLock, type Turn } from "./lock";
 import { dismissRecords, feeFloor, minedFloor, notePrice, onChain, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
-import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, rivalOf, standingOf } from "./resolve";
+import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, rivalIn, standingOf } from "./resolve";
 import { actionAgain, actionDone, type ActionDone } from "./actions";
 import { ethereumWalletNow, holdWallet, type EthereumWallet } from "./capability";
 import { SendRefusedError } from "./sender";
@@ -475,11 +475,27 @@ export class EthereumPurchaseStore {
 
   /** The account's records, with what the chain says of the unresolved ones read again and kept. A failed read keeps them. */
   private async resolved(): Promise<readonly SendRecord[]> {
+    const kept = this.deps.records.show(this.deps.account);
+    return this.settled().catch(() => kept);
+  }
+
+  /** `resolved`, throwing when the read fails. */
+  private async settled(): Promise<readonly SendRecord[]> {
     const { account, chainId, now, records } = this.deps;
     const kept = records.show(account);
-    const all = await resolveRecords(chainId, account, kept, now()).catch(() => kept);
+    const all = await resolveRecords(chainId, account, kept, now());
     if (all !== kept) await this.keep(all.filter((r, i) => r !== kept[i]));
     return all;
+  }
+
+  /**
+   * Another send of the same token that goes before this one (`rivalIn`). What the chain says of the records is kept, so the
+   * fee to outbid is of the same ones. A read that fails is made once more, and then throws.
+   */
+  private async rival(): Promise<{ hash: Hex; earlierTransfer: boolean } | null> {
+    if (this.othersLost().length === 0) return null;
+    const { account, chainId, now } = this.deps;
+    return rivalIn(chainId, account, await this.settled().catch(() => this.settled()), this.key, now());
   }
 
   /** The step of another purchase that goes before this one's, or that may be reaching the network; null when none does. */
@@ -516,6 +532,16 @@ export class EthereumPurchaseStore {
   /** The account's other sends of this token still unresolved, transfers and acceptances: what is sent now would take their place. */
   private othersLost(): SendRecord[] {
     return this.deps.records.show(this.deps.account).filter((r) => unresolved(r) && rivals(r.purchase, this.key));
+  }
+
+  /**
+   * Whether an offer's acceptance takes the place of another send of the token. A transfer says who those are for
+   * (`stillOut`). `at`: only if that fee is enough to; one lost since it was read asks for a new fee first.
+   */
+  private replacesAnother(at?: FeeTerms): boolean {
+    if (this.purchase.kind !== "action" || this.othersLost().length === 0) return false;
+    const floor = feeFloor(this.othersLost());
+    return !at || floor === null || (at.maxPriorityFeePerGas >= floor.maxPriorityFeePerGas && at.maxFeePerGas >= floor.maxFeePerGas);
   }
 
   /** Today's fee, or more where this takes the place of another lost send of the token (`feeFloor`). */
@@ -574,7 +600,7 @@ export class EthereumPurchaseStore {
   /** Reads what `purchase` needs: the one object given, as the page may pass a newer one meanwhile. */
   private async makePlan(purchase: EthereumPurchase): Promise<Planned> {
     const { chainId, account } = this.deps;
-    const another = waitsForNobody(this.key) ? await rivalOf(chainId, account, this.deps.records.show(account), this.key, this.deps.now()) : await this.behindAnother();
+    const another = waitsForNobody(this.key) ? await this.rival() : await this.behindAnother();
     if (another !== null) return { kind: "behind", another: another.hash, earlierTransfer: another.earlierTransfer, funds: UNKNOWN_FUNDS };
     const asked = venueOf(purchase, account, chainId);
     const unknown = (needed: bigint) => ({ kind: "unknown" as const, funds: { mana: { needed, balance: null }, eth: null } });
@@ -654,7 +680,7 @@ export class EthereumPurchaseStore {
     const shared = venue.kind === "trade" && venue.marketplace === latestOffChainMarketplace(chainId).address.toLowerCase();
     const allowanceLeft = !shared ? null : approve || isUsdPegged(venue) ? 0n : allowance - needed;
     const transfer = venue.kind === "transfer" ? { transfer: { to: venue.to, contract: isContractCode(code), onPolygon: code === "0x" ? onPolygon : false, earlier: [...new Set(transfersOf(this.othersLost(), chainId, venue.contract, venue.tokenId.toString()).filter(({ record }) => record.step === "buy").reverse().map((lost) => lost.to))] } } : {};
-    const review: Review = { spender: spenderLabel(purchase), price, approve: approve ? approve.amount : null, fee: { likely, max }, steps, allowanceLeft, ...transfer, ...(venue.kind === "action" && this.othersLost().length > 0 ? { replaces: true as const } : {}) };
+    const review: Review = { spender: spenderLabel(purchase), price, approve: approve ? approve.amount : null, fee: { likely, max }, steps, allowanceLeft, ...transfer, ...(this.replacesAnother() ? { replaces: true as const } : {}) };
     return {
       kind: "plan",
       plan: { venue, approve, gas, terms, review, ethBalance, clock: state.time === undefined ? null : { chain: state.time, device } },
@@ -924,7 +950,7 @@ export class EthereumPurchaseStore {
     this.pendingFee = next;
     const steps = this.screenSteps(false).map((s) => ({ ...s, state: s.state === "confirmed" ? ("confirmed" as const) : ("waiting" as const) }));
     this.set({
-      send: { kind: "fee-moved", steps, confirmedMax, fee: { likely, max }, ethBalance: next.ethBalance ?? 0n },
+      send: { kind: "fee-moved", steps, confirmedMax, fee: { likely, max }, ethBalance: next.ethBalance ?? 0n, ...(this.replacesAnother(next.terms) ? { replaces: true as const } : {}) },
       stillOut: this.stillOut(),
       mustStayOpen: false,
       busy: false,

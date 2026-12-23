@@ -25,6 +25,7 @@ vi.mock("../market/ethereum/venue", async (original) => ({
 
 import type { RentalListing } from "@shop/land/rentalTerms";
 import { estateResult, NET, OWNER, parcelResult, rentalListing, saleOrder, sampleTiles, TENANT } from "./fixtures";
+import EthereumRentalAction from "./EthereumRentalAction";
 import ManageAsset from "./ManageAsset";
 import { stubClient, type Answer } from "./testkit";
 import { ShopHarness, type SessionKind } from "./testkit-react";
@@ -142,6 +143,26 @@ describe("when an email account manages a LAND it rents out", () => {
     again();
     expect(await screen.findByTestId(testId)).toHaveTextContent(text);
     expect(screen.queryAllByTestId(/^shop-remove-rental-(done|rented)$/)).toHaveLength(1);
+  });
+
+  it("should stop checking for a rental, and say so, once there is no account to ask for", async () => {
+    const { nft } = parcelResult();
+    const dialog = (session: SessionKind) => (
+      <QueryClientProvider client={queries}>
+        <ShopHarness session={session} account={OWNER}>
+          <EthereumRentalAction kind="remove" asset={{ chainId: 1, contractAddress: nft.contractAddress, tokenId: nft.tokenId, name: nft.name, image: "", category: "parcel" }} rental={open()} onEnded={() => {}} onClose={() => {}} />
+        </ShopHarness>
+      </QueryClientProvider>
+    );
+    const queries = new QueryClient();
+    const { rerender } = render(dialog("web2"));
+    await screen.findByTestId("shop-remove-rental-confirm");
+    // The contract still answers as before the removal, so it keeps looking.
+    show({ review: null, done: { kind: "unlisted", steps: [] } });
+    rerender(dialog("web2"));
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("Checking the rental…"));
+    rerender(dialog("signedOut"));
+    expect(await screen.findByTestId("shop-remove-rental-done")).toHaveTextContent("We couldn't check whether someone rented it right before");
   });
 
   it("should keep what it sends on screen when the page can't read the LAND again", async () => {

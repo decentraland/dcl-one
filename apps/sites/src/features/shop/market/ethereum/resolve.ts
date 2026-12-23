@@ -73,16 +73,21 @@ export async function standingOf(chainId: EthereumChainId, record: SendRecord, n
   return now - record.sentAt < LOST_AFTER_MS ? "reaching" : "lost";
 }
 
+/** `rivalIn` the account's records, once the chain is asked what became of them. */
+export async function rivalOf(chainId: EthereumChainId, account: string, records: readonly SendRecord[], purchase: string, now: number): Promise<{ hash: Hex; earlierTransfer: boolean } | null> {
+  if (!records.some((r) => isRival(r, chainId, purchase))) return null;
+  return rivalIn(chainId, account, await resolveRecords(chainId, account, records, now), purchase, now);
+}
+
+const isRival = (r: SendRecord, chainId: EthereumChainId, purchase: string) => onChain(r, chainId) && unresolved(r) && rivals(r.purchase, purchase);
+
 /**
  * Another send of `purchase`'s token out of the account that may still be mined, whatever this one pays (`nonceFor` has the
  * rule, and holds it again as this one is sent). Null when there is none, or when this one would take the very nonce of the
- * only one, which the network lost.
+ * only one, which the network lost. `all`: the account's records, as the chain has just settled them.
  */
-export async function rivalOf(chainId: EthereumChainId, account: string, records: readonly SendRecord[], purchase: string, now: number): Promise<{ hash: Hex; earlierTransfer: boolean } | null> {
-  const isRival = (r: SendRecord) => onChain(r, chainId) && unresolved(r) && rivals(r.purchase, purchase);
-  if (!records.some(isRival)) return null;
-  const all = await resolveRecords(chainId, account, records, now);
-  const open = all.filter(isRival);
+export async function rivalIn(chainId: EthereumChainId, account: string, all: readonly SendRecord[], purchase: string, now: number): Promise<{ hash: Hex; earlierTransfer: boolean } | null> {
+  const open = all.filter((r) => isRival(r, chainId, purchase));
   if (open.length === 0) return null;
   const found = await nonceFor(chainId, account, all, purchase, now);
   if (found.kind === "free") return null;
