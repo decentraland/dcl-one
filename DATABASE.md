@@ -16040,10 +16040,11 @@ Invariants:
   look kept); a look that finds it alive clears it. Only a second dead look
   at least 600 s after the first returns the row to `pending`, clearing
   `tx_hash`, `signed_tx`, `sent_at` and `dead_seen_at`, and the next pass
-  signs a new transaction. A send recorded more than 7 days ago is never
-  released (nodes may prune their transaction index); each dead look at it
-  spends an attempt, so it leaves the sweep at the attempt limit and keeps
-  `sent` with a `last_error` for manual reconciliation.
+  signs a new transaction, or closes the row once its credit expired. A send
+  recorded more than 7 days ago is never released (nodes may prune their
+  transaction index); each dead look at it spends an attempt, so it leaves the
+  sweep at the attempt limit and keeps `sent` with a `last_error` for manual
+  reconciliation.
 - A failed send of recorded bytes, re-sends, finality waits and dead looks at
   a recent send spend no attempt, so a recorded row stays in the sweep until
   its receipt settles it; a failed send after the record still notes
@@ -16054,6 +16055,7 @@ Invariants:
   receipt only. If its transaction was dropped it stays `sent`: once a block
   explorer shows no transaction at that hash and the relayer's finalized
   nonce has passed it, reset the row by hand so the next pass signs again
+  while the credit is live
   (`revokeCredits` of an already revoked hash is a no-op on chain):
 
   ```sql

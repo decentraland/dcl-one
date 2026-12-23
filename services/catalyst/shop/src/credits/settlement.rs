@@ -1655,7 +1655,7 @@ impl Revoker {
 async fn close_expired(pool: &sqlx::PgPool, chain: i64) -> sqlx::Result<usize> {
     let res = sqlx::query(
         "UPDATE credits.revocations r SET status = 'failed', updated_at = timezone('UTC', now()), \
-             last_error = concat_ws(': ', 'the credit expired before its revocation was sent', r.last_error) \
+             last_error = concat_ws(': ', 'the credit expired before it was revoked', r.last_error) \
          FROM credits.authorizations a \
          WHERE r.status = 'pending' AND r.chain_id = $1 AND a.id = r.authorization_id \
            AND a.expires_at <= timezone('UTC', now())",

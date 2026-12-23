@@ -324,6 +324,44 @@ async fn a_configured_sender_reports_its_error_without_stopping_the_report() {
     db.drop().await;
 }
 
+/// A pass in which every revocation failed is the job's error, so it is retried sooner.
+#[tokio::test]
+async fn a_sender_whose_revocations_all_failed_reports_an_error() {
+    use super::settlement::JOB_NAME;
+
+    let Some(db) = OwnDatabase::create("revoke_all_failed").await else {
+        return;
+    };
+    enqueue(&db.pool, &credit_hash(0xf3)).await;
+    let sender = Arc::new(revoker(&db.pool, "http://127.0.0.1:1", &random_key()));
+    let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
+    let state = writer(&db.pool, true, Some(sender));
+    crate::spawn_transaction_reconciliation(&jobs, &economy(&db.pool, false), &state);
+    let report = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let reports = jobs.group_reports();
+            if let Some(job) = reports
+                .into_iter()
+                .find(|job| job.name == JOB_NAME && job.passes > 0)
+            {
+                break job;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        report
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("all 1 revocations failed")),
+        "{report:?}"
+    );
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    db.drop().await;
+}
+
 fn credit_hash(n: u64) -> String {
     format!("0x{n:064x}")
 }
@@ -680,7 +718,7 @@ async fn an_unsent_revocation_is_retried_until_its_credit_expires() {
     assert_eq!(state(&db.pool, &expired).await.0, "failed");
     assert_eq!(
         notes(&db.pool, &expired).await.0.as_deref(),
-        Some("the credit expired before its revocation was sent: rpc down")
+        Some("the credit expired before it was revoked: rpc down")
     );
 
     let (url, _chain) = fake_chain().await;
