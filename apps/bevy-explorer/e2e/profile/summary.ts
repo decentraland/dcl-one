@@ -53,7 +53,7 @@ export function summary(record: RunRecord): string[] {
   const sum = (key: string): number => phases.reduce((total, { readings }) => total + (readings?.[key]?.value ?? 0), 0)
   lines.push('')
   if (sum('sceneFiles') > 0) lines.push(`${sum('sceneFilesConverted')} of ${sum('sceneFiles')} scene files came converted.`)
-  if (!phases.some(({ readings }) => readings?.frameP50Ms?.value != null)) lines.push('No frame times: they need a hold of 30 s or more with the window in front.')
+  if (!phases.some(({ readings }) => readings?.frameP50Ms?.value != null)) lines.push('No frame times: they need a hold of 30 s or more.')
   for (const note of notes) lines.push(`Not read: ${note}.`)
   lines.push(`Drawn at ${settings.view.width}x${settings.view.height}, pixel ratio ${settings.view.pixelRatio}${settings.headless ? ', without a window' : ''}, by ${settings.gpu}.`)
   if (load.before !== null) lines.push(`System load for each core: ${load.before} at the start, ${load.after} at the end.`)
