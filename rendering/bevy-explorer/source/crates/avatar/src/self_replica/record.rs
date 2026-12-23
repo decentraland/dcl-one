@@ -19,6 +19,23 @@
 //!   and `sent` (whether the teleport went to the server model: false off the Pulse grid).
 //! - `footer`, last, on stop: `frames`, `dropped` (lines dropped undrained, oldest first; never the
 //!   header) and `links` (what each hop of the loopback did with its sends).
+//!
+//! `/live_record` writes the same format for two live clients: `player` is this client's own
+//! player and `ghost` a remote player as this client draws it. What differs there:
+//!
+//! - `header`: `live` (true), `wallet` (this client's), `peer` (the remote player recorded, null
+//!   while there is none yet) and `offsetEast` (0); no `tickMs`, `seed`, `tuning` or `net`.
+//! - `frame`: `wz`, the wall clock at `t` = 0 as this frame reads it, unix seconds; in `ghost`,
+//!   `wallet` (whose avatar it is), and in its `play` `tSrc` (the playhead on this client's clock:
+//!   when the fastest delta of late would have brought the state it plays, so the uplink, the
+//!   server and the fastest downlink after its player sent it) and `tSent` (null: when the other
+//!   client sent is not known here). `io` counts the `movements`, `teleports` and `anims` that
+//!   reached the ghost; `sent` and `sentAnims` stay 0. Clips go by their urns on both sides, as a
+//!   client does not learn the files of the clips another player's scene plays.
+//! - `teleport`: `sent` is null, as the connection decides what to send of it.
+//! - `footer`: `wallAtZero`, the wall clock at `t` = 0: the lowest `wz` of the first two seconds
+//!   (null without a frame), and `clipNames`, the files of the scene clips this client's player
+//!   was asked to play, by urn; no `links`.
 
 use bevy::prelude::*;
 use common::structs::MoveKind;
@@ -219,14 +236,14 @@ pub(super) fn playback_json(probe: &PlaybackProbe, t_sent: Option<f64>) -> Value
     })
 }
 
-pub(super) fn frame_line(
+pub(super) fn frame_json(
     i: u64,
     t: f64,
     dt: f64,
     player: &Side,
     ghost: Option<(&Side, &PlaybackProbe, Option<f64>)>,
     io: &FrameIo,
-) -> String {
+) -> Value {
     json!({
         "type": "frame",
         "i": i,
@@ -246,7 +263,21 @@ pub(super) fn frame_line(
             "anims": io.anims,
         },
     })
-    .to_string()
+}
+
+/// What a live recording's frame carries beside the self replica's: `wz`, and of the ghost its
+/// `wallet` and its playhead on the recording's clock.
+pub(super) fn live_frame_json(
+    mut frame: Value,
+    wz: f64,
+    ghost: Option<(&str, Option<f64>)>,
+) -> Value {
+    frame["wz"] = round(wz, 6);
+    if let Some((wallet, t_src)) = ghost {
+        frame["ghost"]["wallet"] = json!(wallet);
+        frame["ghost"]["play"]["tSrc"] = json!(t_src.map(|t| round(t, 4)));
+    }
+    frame
 }
 
 fn link_json(stats: &crate::link_sim::LinkStats) -> Value {
@@ -354,15 +385,14 @@ mod tests {
             interval: None,
             newest_server_secs: Some(CLOCK_START_MS / 1000.0 + 2.6),
         };
-        let line: Value = serde_json::from_str(&frame_line(
+        let line = frame_json(
             3,
             2.75,
             0.016,
             &side,
             Some((&side, &probe, Some(2.41))),
             &FrameIo::default(),
-        ))
-        .unwrap();
+        );
         assert_eq!(line["type"], "frame");
         assert_eq!(line["t"], 2.75);
         assert_eq!(line["player"]["pos"], json!([1.0, 0.0, -2.5]));
@@ -373,9 +403,7 @@ mod tests {
         assert_eq!(play["tSrc"], 2.5);
         assert_eq!(play["tSent"], 2.41);
         assert_eq!(play["lead"], 0.1);
-        let without: Value =
-            serde_json::from_str(&frame_line(0, 0.0, 0.0, &side, None, &FrameIo::default()))
-                .unwrap();
+        let without = frame_json(0, 0.0, 0.0, &side, None, &FrameIo::default());
         assert!(without["ghost"].is_null());
     }
 

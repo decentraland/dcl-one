@@ -24,6 +24,7 @@
 //! ghost's trajectory is traced and drawn while asked ([`gizmos`], `PostUpdate`); the player and
 //! the ghost are recorded as drawn ([`record`], `Last`).
 
+pub(crate) mod live;
 pub(crate) mod loopback;
 pub(crate) mod server;
 
@@ -36,8 +37,8 @@ use std::{collections::VecDeque, time::Duration};
 
 use alloy_core::primitives::Address;
 use bevy::{
-    animation::graph::AnimationNodeType, app::Propagate, platform::collections::HashMap,
-    prelude::*, render::view::RenderLayers,
+    animation::graph::AnimationNodeType, app::Propagate, ecs::system::SystemParam,
+    platform::collections::HashMap, prelude::*, render::view::RenderLayers,
 };
 use bevy_console::ConsoleCommand;
 use common::{
@@ -529,6 +530,27 @@ impl Recording {
             .join("\n")
     }
 
+    /// [`Self::drain`] as a command's `--max-lines` asks for it.
+    fn drain_reply(&mut self, max_lines: Option<usize>) -> Result<String, String> {
+        match max_lines.unwrap_or(DEFAULT_DRAIN_LINES) {
+            0 => Err("--max-lines 0 drains nothing: give at least 1".to_owned()),
+            n if n > MAX_DRAIN_LINES => Err(format!(
+                "--max-lines {n} is more than {MAX_DRAIN_LINES}: drain in several replies"
+            )),
+            n => Ok(self.drain(n)),
+        }
+    }
+
+    /// The recording's last line: `footer` with the frames recorded and the lines dropped, the
+    /// one the footer itself drops among them.
+    fn end(&mut self, mut footer: Value) {
+        footer["type"] = json!("footer");
+        footer["frames"] = json!(self.frames);
+        footer["dropped"] =
+            json!(self.dropped + u64::from(self.waiting.len() >= MAX_WAITING_LINES));
+        self.push(footer.to_string());
+    }
+
     /// Lines waiting for `drain`, the header among them.
     fn waiting(&self) -> usize {
         self.waiting.len() + usize::from(self.header.is_some())
@@ -883,13 +905,7 @@ fn stop(
     commands.entity(run.ghost).try_despawn();
     let links = record::links_json(&run.loopback.stats());
     let recording = &mut replica.recording;
-    let footer = json!({
-        "type": "footer",
-        "frames": recording.frames,
-        "dropped": recording.dropped,
-        "links": links,
-    });
-    recording.push(footer.to_string());
+    recording.end(json!({ "links": links }));
     Some(json!({
         "stopped": true,
         "recording": recording.json(),
@@ -1003,12 +1019,9 @@ fn self_replica_command(
             let shift = shift_held(&keys);
             input.reply_ok(status(&replica, &impairment, &playback, &ghosts, shift).to_string())
         }
-        "drain" => match command.max_lines.unwrap_or(DEFAULT_DRAIN_LINES) {
-            0 => input.reply_failed("--max-lines 0 drains nothing: give at least 1"),
-            n if n > MAX_DRAIN_LINES => input.reply_failed(format!(
-                "--max-lines {n} is more than {MAX_DRAIN_LINES}: drain in several replies"
-            )),
-            n => input.reply_ok(replica.recording.drain(n)),
+        "drain" => match replica.recording.drain_reply(command.max_lines) {
+            Ok(lines) => input.reply_ok(lines),
+            Err(e) => input.reply_failed(e),
         },
         action => match tune(&mut replica, action, command.value.as_deref(), &real) {
             Ok(reply) => input.reply_ok(reply.to_string()),
@@ -1518,15 +1531,11 @@ fn send_to_loopback(
     }
     if let Some(position) = teleport {
         let request = teleport_request(position);
-        recording.push(
-            json!({
-                "type": "teleport",
-                "t": now_ms / 1000.0,
-                "pos": position.to_array(),
-                "sent": request.is_some(),
-            })
-            .to_string(),
-        );
+        recording.push(teleport_line(
+            now_ms / 1000.0,
+            position,
+            Some(request.is_some()),
+        ));
         if let Some(request) = request {
             run.loopback.teleport(now_ms, request);
         }
@@ -1599,42 +1608,97 @@ type Animators<'w, 's> = Query<
     ),
 >;
 
-/// The full-body clips an avatar's animation player plays, `None` before it has one.
-fn playing_clips(
-    anim_player: Option<&AvatarAnimPlayer>,
-    animators: &Animators,
-    graphs: &Assets<AnimationGraph>,
-    clips: &Assets<AnimationClip>,
-    names: &HashMap<String, String>,
-) -> Option<Vec<PlayingClip>> {
-    let (animator, named, graph) = animators.get(anim_player?.0).ok()?;
-    let graph = graph.and_then(|graph| graphs.get(graph));
-    Some(
-        animator
-            .playing_animations()
-            .filter_map(|(ix, active)| {
-                let (urn, _) = named.named.iter().find(|(_, (node, _))| node == ix)?;
-                let duration = graph
-                    .and_then(|graph| graph.get(*ix))
-                    .and_then(|node| match &node.node_type {
-                        AnimationNodeType::Clip(clip) => clips.get(clip),
-                        _ => None,
+/// What a recording reads of the avatars' animation players.
+#[derive(SystemParam)]
+struct DrawnClips<'w, 's> {
+    animators: Animators<'w, 's>,
+    graphs: Res<'w, Assets<AnimationGraph>>,
+    clips: Res<'w, Assets<AnimationClip>>,
+}
+
+impl DrawnClips<'_, '_> {
+    /// The full-body clips an avatar's animation player plays, `None` before it has one.
+    fn playing(
+        &self,
+        anim_player: Option<&AvatarAnimPlayer>,
+        names: &HashMap<String, String>,
+    ) -> Option<Vec<PlayingClip>> {
+        let (animator, named, graph) = self.animators.get(anim_player?.0).ok()?;
+        let graph = graph.and_then(|graph| self.graphs.get(graph));
+        Some(
+            animator
+                .playing_animations()
+                .filter_map(|(ix, active)| {
+                    let (urn, _) = named.named.iter().find(|(_, (node, _))| node == ix)?;
+                    let duration = graph
+                        .and_then(|graph| graph.get(*ix))
+                        .and_then(|node| match &node.node_type {
+                            AnimationNodeType::Clip(clip) => self.clips.get(clip),
+                            _ => None,
+                        })
+                        .map_or(0.0, AnimationClip::duration);
+                    Some(PlayingClip {
+                        clip: clip_name(urn, names),
+                        weight: active.weight(),
+                        seek: active.seek_time(),
+                        duration,
+                        speed: if active.is_paused() {
+                            0.0
+                        } else {
+                            active.speed()
+                        },
                     })
-                    .map_or(0.0, AnimationClip::duration);
-                Some(PlayingClip {
-                    clip: clip_name(urn, names),
-                    weight: active.weight(),
-                    seek: active.seek_time(),
-                    duration,
-                    speed: if active.is_paused() {
-                        0.0
-                    } else {
-                        active.speed()
-                    },
                 })
-            })
-            .collect(),
-    )
+                .collect(),
+        )
+    }
+
+    /// An avatar as this frame draws it, `offset` taken off its position.
+    fn side(
+        &self,
+        (transform, dynamics, emote, anim_player): (
+            &GlobalTransform,
+            &AvatarDynamicState,
+            Option<&ActiveEmote>,
+            Option<&AvatarAnimPlayer>,
+        ),
+        offset: Vec3,
+        names: &HashMap<String, String>,
+    ) -> Side {
+        Side {
+            pos: transform.translation() - offset,
+            yaw: transform.rotation().to_euler(EulerRot::YXZ).0.to_degrees(),
+            vel: dynamics.velocity,
+            kind: move_kind_name(dynamics.move_kind),
+            grounded: landed(dynamics.ground_height),
+            jump: dynamics.jump_time > 0.0,
+            selection: emote.and_then(|emote| selection(emote, names)),
+            clips: self.playing(anim_player, names),
+        }
+    }
+}
+
+/// Name the clip the movement scene requests of the player by its file.
+fn name_scene_clip(names: &mut HashMap<String, String>, scene_anim: Option<&SceneDrivenAnim>) {
+    if let Some(request) = scene_anim
+        .and_then(|anim| anim.active.as_ref())
+        .filter(|request| !request.src.is_empty())
+    {
+        if !names.contains_key(&request.urn) {
+            names.insert(request.urn.clone(), record::src_stem(&request.src));
+        }
+    }
+}
+
+/// The line marking that `/remote_playback` changed how remote avatars play, at `t`.
+fn playback_line(t: f64, playback: &RemotePlayback) -> String {
+    json!({ "type": "playback", "t": t, "playback": playback.json() }).to_string()
+}
+
+/// The line marking that the player was moved at once to `position`, at `t`. `sent` is `None` when
+/// it is not known here whether the server was told.
+fn teleport_line(t: f64, position: Vec3, sent: Option<bool>) -> String {
+    json!({ "type": "teleport", "t": t, "pos": position.to_array(), "sent": sent }).to_string()
 }
 
 /// Record the player and the ghost as this frame draws them.
@@ -1663,9 +1727,7 @@ fn record_frame(
         ),
         With<SelfReplicaGhost>,
     >,
-    animators: Animators,
-    graphs: Res<Assets<AnimationGraph>>,
-    clips: Res<Assets<AnimationClip>>,
+    drawn: DrawnClips,
 ) {
     let SelfReplica { run, recording, .. } = &mut *replica;
     let Some(run) = run.as_mut() else {
@@ -1673,55 +1735,24 @@ fn record_frame(
     };
     if *playback != run.playback {
         run.playback = *playback;
-        recording.push(
-            json!({
-                "type": "playback",
-                "t": run.now_ms(&real) / 1000.0,
-                "playback": playback.json(),
-            })
-            .to_string(),
-        );
+        recording.push(playback_line(run.now_ms(&real) / 1000.0, &playback));
     }
     let Ok((transform, dynamics, emote, anim_player, scene_anim)) = player.single() else {
         return;
     };
-    if let Some(request) = scene_anim
-        .and_then(|anim| anim.active.as_ref())
-        .filter(|request| !request.src.is_empty())
-    {
-        if !run.clip_names.contains_key(&request.urn) {
-            run.clip_names
-                .insert(request.urn.clone(), record::src_stem(&request.src));
-        }
-    }
+    name_scene_clip(&mut run.clip_names, scene_anim);
     let names = &run.clip_names;
-    let side = |transform: &GlobalTransform,
-                dynamics: &AvatarDynamicState,
-                emote: Option<&ActiveEmote>,
-                anim_player: Option<&AvatarAnimPlayer>,
-                offset: Vec3| Side {
-        pos: transform.translation() - offset,
-        yaw: transform.rotation().to_euler(EulerRot::YXZ).0.to_degrees(),
-        vel: dynamics.velocity,
-        kind: move_kind_name(dynamics.move_kind),
-        grounded: landed(dynamics.ground_height),
-        jump: dynamics.jump_time > 0.0,
-        selection: emote.and_then(|emote| selection(emote, names)),
-        clips: playing_clips(anim_player, &animators, &graphs, &clips, names),
-    };
-    let player_side = side(transform, dynamics, emote, anim_player, Vec3::ZERO);
+    let player_side = drawn.side((transform, dynamics, emote, anim_player), Vec3::ZERO, names);
     let ghost =
         ghosts
             .get(run.ghost)
             .ok()
             .map(|(transform, dynamics, emote, anim_player, timeline)| {
                 (
-                    side(
-                        transform,
-                        dynamics,
-                        emote,
-                        anim_player,
+                    drawn.side(
+                        (transform, dynamics, emote, anim_player),
                         Vec3::X * run.offset_east,
+                        names,
                     ),
                     timeline.probe(),
                 )
@@ -1734,7 +1765,7 @@ fn record_frame(
             counts.last_t_play = Some(t_play);
         }
     }
-    let line = record::frame_line(
+    let line = record::frame_json(
         recording.frames,
         run.now_ms(&real) / 1000.0,
         real.delta_secs_f64(),
@@ -1744,7 +1775,7 @@ fn record_frame(
             .map(|(side, probe)| (side, probe, t_sent(&run.loopback, probe))),
         &run.io,
     );
-    recording.push(line);
+    recording.push(line.to_string());
     recording.frames += 1;
     run.io = FrameIo::default();
 }

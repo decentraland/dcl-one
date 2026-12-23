@@ -473,8 +473,15 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   and tabulates the recordings; its
   README, "Reproducing the measurements", covers it, the replication rig's table and live
   sessions by hand.
+- What two live clients draw of each other (preview only, on headless clients too):
+  `/live_record start [<wallet>]` records this client's own player and the remote player of that
+  wallet, frame by frame in the self replica's format, with the wall clock at the recording's
+  start to lay two clients' recordings over each other. Without a wallet it takes a remote player
+  already drawn, the lowest wallet of several, or else the first one to come. A second `start`
+  while it runs is refused. `/live_record drain [--max-lines <n>]` replies the lines as
+  `/self_replica drain` does, and `/live_record stop` ends the recording with its footer.
 - The preview-only commands (`/jump`, `/speed`, `/move_player_to`, `/self_replica`,
-  `/net_impair`, the debug dumps) stay preview-only.
+  `/net_impair`, `/live_record`, the debug dumps) stay preview-only.
 
 **The loopback console.** Every native build, the headless client mode included, carries a JSON-RPC
 server on `127.0.0.1` that runs console commands from outside the process, off unless started with

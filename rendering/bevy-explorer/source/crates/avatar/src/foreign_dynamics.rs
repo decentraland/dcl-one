@@ -416,6 +416,8 @@ pub(crate) struct RemoteTimeline {
     newest: Option<Received>,
     /// This frame's playhead, from [`advance_remote_playheads`].
     step: Option<PlayheadStep>,
+    /// Local real time less server time, seconds, as [`Self::step`] was taken by it.
+    theta: Option<f64>,
     /// This frame's pose, from [`sample_remote_poses`].
     pose: Option<RenderedPose>,
     states: StateSampler,
@@ -477,6 +479,7 @@ impl RemoteTimeline {
             cadence: Cadence::default(),
             newest: None,
             step: None,
+            theta: None,
             pose: None,
             states: StateSampler::default(),
             locomotion: None,
@@ -596,6 +599,7 @@ impl RemoteTimeline {
         let theta = clock
             .theta_for(&newest.sample)
             .unwrap_or(newest.sample.received_secs - newest.sample.server_secs);
+        self.theta = Some(theta);
         self.step = Some(
             self.delay
                 .advance_to(now_real, theta, dt_real, &playback.pace),
