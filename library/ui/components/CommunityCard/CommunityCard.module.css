@@ -26,6 +26,11 @@
     color: var(--dcl-neutrals-snow);
   }
 
+  .container[data-wide-cover] .card {
+    --cover-height: calc(100cqw * 9 / 16);
+    --skeleton-cover-height: var(--cover-height);
+  }
+
   .card[data-private-request] {
     --reveal: calc(100cqw * 77 / 280);
     --description-lines: 3;
@@ -242,7 +247,7 @@
   .skeletonCover {
     display: block;
     width: 100%;
-    height: 82.5cqw;
+    height: var(--skeleton-cover-height, 82.5cqw);
     border-radius: var(--dcl-radius-lg);
   }
 

@@ -219,16 +219,18 @@ export function createEthereumSender(deps: SenderDeps) {
         stillAllowed();
         throw new SendRefusedError(e instanceof SignInEndedError ? "capability" : "signer");
       }
-      if (!(await signedExactly(raw, signable, self))) throw new SendRefusedError("signer");
+      const exact = await signedExactly(raw, signable, self);
       // The token can have changed while the wallet signed (an Estate's parcels, a NAME's record, whose it is): read as it is
       // now, at a block no older than the one simulated, and the signature is dropped when it no longer holds.
-      if (intent.venue.kind === "transfer") {
+      if (exact && intent.venue.kind === "transfer") {
         const now = await readable(() => headAtLeast(chainId, block, deps.sleep));
         if (now === null) throw new SendRefusedError("unreadable");
         await transferHolds(intent, step, self, chainId, now, deps.sleep);
       }
-      // From here to the broadcast nothing is waited for.
+      // From here to the broadcast nothing is waited for. A wrong signature is the wallet's only while the attempt still
+      // holds, as in the catch.
       stillAllowed();
+      if (!exact) throw new SendRefusedError("signer");
 
       const hash = keccak256(raw);
       // The same nonce, call and fees can sign to the same bytes: then it is the same transaction, kept as one record.

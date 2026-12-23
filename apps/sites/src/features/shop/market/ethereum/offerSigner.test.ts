@@ -116,6 +116,14 @@ describe("an email account's offer on Ethereum", () => {
     await expect(make(bid())).rejects.toMatchObject({ reason: "capability" });
   });
 
+  it("should say the sign-in ended, not that the wallet failed, when it ended while another key's signature came back", async () => {
+    sign.mockImplementation(async () => {
+      holds = false;
+      return privateKeyToAccount(generatePrivateKey()).signTypedData({ domain: {}, types: { A: [{ name: "a", type: "uint256" }] }, primaryType: "A", message: { a: 1n } });
+    });
+    await expect(make(bid())).rejects.toMatchObject({ reason: "capability" });
+  });
+
   it.each([
     ["the sign-in ended when thirdweb fails after the account's wallet changed", true, "capability"],
     ["the wallet failed when thirdweb fails on the same sign-in", false, "signer"],
@@ -147,9 +155,10 @@ describe("an email account's offer on Ethereum", () => {
     expect(sign).not.toHaveBeenCalled();
   });
 
-  it("should leave a listing on Ethereum to the everyday check, which refuses it", async () => {
+  it("should leave a listing on Ethereum to the everyday check, which refuses it even on the web Shop's word", async () => {
     const signOffer = vi.fn();
-    const provider = managedShopProvider(account, asked, everyday, undefined, signOffer);
+    // A resale step: a wallet no host handed its word refuses it first; one that agrees to every step leaves it to the check.
+    const provider = managedShopProvider(account, asked, everyday, undefined, signOffer, async () => () => true);
     const { createManaListing } = await import("../lib/trades");
     const listing = confirmIntent({ kind: "listing" as const, account, chainId: CHAIN.ETHEREUM, asset: { kind: "token" as const, contract: land, tokenId: 7n }, price: { kind: "mana" as const, wei: PRICE }, beneficiary: account, uses: 1, expiresAtMs });
     const deps = { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) };

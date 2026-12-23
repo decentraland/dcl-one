@@ -402,37 +402,17 @@ const CHANGED_PROBES: i64 = 16;
 /// undiscovered at or below `$2`). Only a factory creation from a healthy
 /// collections cursor puts an undiscovered collection above `$2`.
 ///
-/// Limit changed keys before probing either table. Materialize the heights once
-/// for both aggregates. On overflow skip both lookups and withhold the read.
+/// For a new watch, the timestamp estimate can reach behind the publication.
+/// A factory creation above it proves the same address safe for both the
+/// changed and owed checks. Never override an existing covered bound. The
+/// accounting pass still processes the entire estimated range.
 fn admission_backfill_sql() -> String {
     format!(
-        "SELECT (SELECT block_number FROM shop.sale_publication WHERE network = $1), \
-             (SELECT late_collections FROM shop.sale_backfill_state WHERE network = $1), d.first, d.added, {owed}, \
-             (SELECT count(*) > {probes} OR coalesce(bool_or(NOT coalesce(u.created > $2, false)), false) \
-              FROM (SELECT (SELECT min(e.block_number) FROM shop.collection_event e WHERE e.network = m.network \
-                            AND e.contract_address = m.contract_address AND e.kind = 'proxy_created' \
-                            AND EXISTS (SELECT FROM shop.chain_cursor f WHERE f.indexer = 'collections' \
-                                        AND f.network = m.network AND f.quarantined_at IS NULL \
-                                        AND f.diverged_at IS NULL)) AS created \
-                    FROM shop.nft_watch_missing m WHERE m.network = $1 \
-                      AND m.created_at <= (SELECT n.last_block_time FROM shop.chain_cursor n \
-                                           WHERE n.indexer = 'nft' AND n.network = $1) \
-                    ORDER BY m.created_at LIMIT {probes} + 1) u) \
-         FROM (WITH keys AS MATERIALIZED ( \
-                   SELECT contract_address FROM shop.sale_backfill_change WHERE network = $1 \
-                   ORDER BY contract_address LIMIT {changes} + 1), \
-               overflow AS (SELECT count(*) > {changes} AS exceeded FROM keys), \
-               heights AS MATERIALIZED ( \
-                   SELECT (SELECT k.backfill_from_block FROM shop.nft_contract k \
-                           WHERE k.network = $1 AND k.contract_address = c.contract_address) AS current_from, \
-                          (SELECT s.backfill_from_block FROM shop.sale_covered_collection s \
-                           WHERE s.network = $1 AND s.contract_address = c.contract_address) AS covered_from \
-                   FROM keys c WHERE NOT (SELECT exceeded FROM overflow)) \
-               SELECT CASE WHEN (SELECT exceeded FROM overflow) THEN -1 \
-                           ELSE min(coalesce(least(current_from, covered_from), -1)) END AS first, \
-                      count(current_from) - count(covered_from) AS added FROM heights) d",
+        include_str!("admission_backfill.sql"),
         changes = CHANGED_PROBES,
-        owed = backfill_owed_sql(" AND backfill_from_block <= $2"),
+        owed = backfill_owed_sql(
+            " AND backfill_from_block <= $2 AND NOT EXISTS (SELECT FROM proven p WHERE p.contract_address = nft_contract.contract_address)",
+        ),
         probes = UNDISCOVERED_PROBES,
     )
 }

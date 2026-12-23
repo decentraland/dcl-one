@@ -319,10 +319,12 @@ impl ClusterRuntime {
             })
         };
         let subscriber = self.subscriber.clone();
+        let realms = self.fence.clone();
         jobs.spawn_leased_fallback_when(name, rollout_cohort.clone(), wait, move |ctx| {
             let subscriber = subscriber.clone();
             let term = term.clone();
             let rollout_cohort = rollout_cohort.clone();
+            let realms = realms.clone();
             async move {
                 let Some(lease) = ctx.lease() else {
                     anyhow::bail!("connector requires a fenced lease");
@@ -362,6 +364,13 @@ impl ClusterRuntime {
                     term.close().await;
                 }
                 subscriber.stop().await;
+                // Before the lease goes, so the next holder finds these rows free.
+                if let Some(realms) = &realms
+                    && !lease.lost().is_cancelled()
+                    && let Ok(released) = realms.release_owned(lease.fence()).await
+                {
+                    tracing::info!(released, "realm rows released for the next connector");
+                }
                 // Only a planned drain of an open term should influence the next
                 // election. A lost lease also cancels the job's token.
                 if opened && cancelled

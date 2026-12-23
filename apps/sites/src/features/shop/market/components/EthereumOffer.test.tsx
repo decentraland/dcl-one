@@ -13,6 +13,7 @@ import { landNetwork } from "@shop/land/contracts";
 import { forgetSignIn, recordSignIn } from "@/data/lib/auth/signin-kind";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 import { ethereumWalletNow, holdWallet, walletHeld, type EthereumWallet } from "../ethereum/capability";
+import { SendRefusedError } from "../ethereum/sender";
 import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import type { BidSubject } from "./OfferDialog";
@@ -20,6 +21,8 @@ import type { BidSubject } from "./OfferDialog";
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
 const NOW = Date.UTC(2026, 11, 16, 12);
+/** The dialog's clock: `NOW` unless a test moves it. */
+const clock = { now: NOW };
 const FINGERPRINT = `0x${"ab".repeat(32)}` as const;
 const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], open: 0n, mine: [] as unknown[], intents: [] as unknown[] }));
 vi.mock("../ethereum/useEthereumPurchase", () => ({ useEthereumPurchase: (purchase: unknown) => (s.seen.push(purchase), s.view) }));
@@ -48,6 +51,7 @@ const show = (over: Partial<Record<keyof EthereumPurchaseView, unknown>> = {}) =
 const bid = (over = {}) => ({ id: "bid-1", tradeId: "trade-1", bidder: ACCOUNT, price: (120n * MANA).toString(), expiresAt: NOW + 7 * 86_400_000, chainId: 1, contractAddress: net.land, tokenId: "42", ...over });
 
 beforeEach(() => {
+  clock.now = NOW;
   did = { refresh: vi.fn(async () => true), confirmWith: vi.fn(async () => true), confirmFeeWith: vi.fn(async () => true) };
   show();
   s.seen = [];
@@ -67,13 +71,13 @@ async function mount(over: Partial<BidSubject> = {}, { strict = false, ...props 
   const tree = (
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => NOW} />
+        <EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => clock.now} />
       </MemoryRouter>
     </QueryClientProvider>
   );
   const view = render(strict ? <StrictMode>{tree}</StrictMode> : tree);
   await act(async () => {});
-  return { onClose, unmount: view.unmount, update: () => view.rerender(<QueryClientProvider client={client}><MemoryRouter><EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => NOW} /></MemoryRouter></QueryClientProvider>) };
+  return { onClose, unmount: view.unmount, update: () => view.rerender(<QueryClientProvider client={client}><MemoryRouter><EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => clock.now} /></MemoryRouter></QueryClientProvider>) };
 }
 const type = async (price = "80") => {
   fireEvent.change(await screen.findByLabelText("Price"), { target: { value: price } });
@@ -252,19 +256,54 @@ describe("EthereumOffer", () => {
     expect(await screen.findByTestId("cancel-offer")).toHaveTextContent("120");
   });
 
-  it.each([
-    ["another offer went out", () => api.open.mockResolvedValue(5n * MANA), "Your open offers changed"],
+  // What changed in the account's offers, and what the dialog says then: the same before the approval and after it. An
+  // offer of the account on this token, read by the check, takes the form's place with its own panel.
+  const CHANGES: [string, () => void, string][] = [
+    ["another offer went out", () => api.open.mockResolvedValue(5n * MANA), "Your open offers changed, so the offer wasn't sent. Check the amounts and send it again."],
     ["there is one on this token now", () => api.mine.mockResolvedValue({ results: [bid()], total: 1 }), "You already have an offer on this"],
-    ["they can't be read", () => api.open.mockRejectedValue(new Error("down")), "We couldn't check your other offers"],
-  ])("should pay for nothing and sign nothing when %s since it was shown", async (_what, change, says) => {
+    ["they can't be read", () => api.open.mockRejectedValue(new Error("down")), "We couldn't check your other offers, so the offer wasn't sent. Try again in a moment."],
+    ["its date went by", () => (clock.now = NOW + 365 * 86_400_000), "The expiration date has already passed, so the offer wasn't sent."],
+  ];
+
+  it.each(CHANGES)("should pay for nothing and sign nothing when %s since it was shown", async (_what, change, says) => {
     await mount();
     await type();
     await waitFor(() => expect(sendButton()).toBeEnabled());
     change();
     await act(async () => fireEvent.click(sendButton()));
-    expect(await screen.findByText(new RegExp(says))).toBeInTheDocument();
+    expect(await screen.findByText(says)).toBeInTheDocument();
     expect(did.confirmWith).not.toHaveBeenCalled();
     expect(api.sign).not.toHaveBeenCalled();
+  });
+
+  it.each(CHANGES)("should sign nothing when %s while the approval went through, and say only that the offer wasn't sent", async (_what, change, says) => {
+    // The approval is sent and mined: it was sent, so the form never says that nothing was.
+    did.confirmWith.mockImplementation(async () => {
+      change();
+      return true;
+    });
+    await mount();
+    await type();
+    await send();
+    expect(await screen.findByText(says)).toBeInTheDocument();
+    expect(screen.queryByText(/nothing was sent/i)).not.toBeInTheDocument();
+    expect(did.confirmWith).toHaveBeenCalledOnce();
+    expect(api.sign).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the sign-in or the switch changed", "capability", "The offer wasn't sent. Check that your wallet is still available and try again."],
+    ["the wallet couldn't sign", "signer", "Your wallet couldn't sign the offer, so it wasn't sent. Try again in a moment."],
+    ["the wallet isn't the offer's account", "intent", "Your wallet couldn't sign the offer, so it wasn't sent. Try again in a moment."],
+  ] as const)("should say that the offer wasn't sent, never that nothing was, when %s after the approval went through", async (_what, reason, says) => {
+    api.sign.mockRejectedValue(new SendRefusedError(reason));
+    await mount();
+    await type();
+    await send();
+    expect(await screen.findByText(says)).toBeInTheDocument();
+    expect(screen.queryByText(/nothing was sent/i)).not.toBeInTheDocument();
+    expect(did.confirmWith).toHaveBeenCalledOnce();
+    expect(api.post).not.toHaveBeenCalled();
   });
 
   it("should stop at a fee that rose, and go on from there once it is confirmed", async () => {
@@ -290,7 +329,7 @@ describe("EthereumOffer", () => {
     api.open.mockResolvedValue(5n * MANA);
     did.refresh.mockClear();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm the new fee" })));
-    expect(await screen.findByText(/Your open offers changed/)).toBeInTheDocument();
+    expect(await screen.findByText("Your open offers changed, so the offer wasn't sent. Check the amounts and send it again.")).toBeInTheDocument();
     expect(screen.getByLabelText("Price")).toHaveValue("80");
     expect(did.confirmFeeWith).not.toHaveBeenCalled();
     expect(did.refresh).toHaveBeenCalled();
@@ -478,6 +517,23 @@ describe("EthereumOffer", () => {
       api.mine.mockResolvedValue({ results: [bid()], total: 1 });
       await mount({ target } as Partial<BidSubject>);
       expect(await screen.findByRole("button", { name: "Cancel it" })).toBeInTheDocument();
+    });
+
+    it.each([
+      ["its parcels changed", async () => ({ fingerprint: FINGERPRINT, asShown: false }), "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. The offer wasn't sent."],
+      ["they can't be read", async () => Promise.reject(new Error("down")), "We couldn't read this Estate's parcels. The offer wasn't sent; try again in a moment."],
+    ])("should sign nothing when %s while the approval went through, and say only that the offer wasn't sent", async (_what, read, says) => {
+      did.confirmWith.mockImplementation(async () => {
+        api.estate.mockImplementation(read);
+        return true;
+      });
+      await mount({ target } as Partial<BidSubject>);
+      await type();
+      await send();
+      expect(await screen.findByText(says)).toBeInTheDocument();
+      expect(screen.queryByText(/nothing was sent/i)).not.toBeInTheDocument();
+      expect(did.confirmWith).toHaveBeenCalledOnce();
+      expect(api.sign).not.toHaveBeenCalled();
     });
 
     it("should send nothing when its parcels changed", async () => {
