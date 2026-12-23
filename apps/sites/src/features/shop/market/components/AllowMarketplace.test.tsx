@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, buying: null as unknown }));
@@ -59,6 +59,7 @@ describe("AllowMarketplace", () => {
     it("should confirm the review of the press, and say that the fee was updated until the next press", async () => {
       const frames: FrameRequestCallback[] = [];
       const paints = vi.spyOn(window, "requestAnimationFrame").mockImplementation((frame) => frames.push(frame));
+      onTestFinished(() => paints.mockRestore());
       await pressedOnTheOldOne();
       expect(confirmWith).toHaveBeenCalledOnce();
       expect(confirmWith.mock.calls[0]![1]).toBe(seen);
@@ -68,7 +69,6 @@ describe("AllowMarketplace", () => {
       act(() => {
         while (frames.length > 0) frames.shift()!(0);
       });
-      paints.mockRestore();
       expect(screen.getByTestId(`${SHOWN}-status`)).toHaveTextContent(LINE);
       expect(screen.getByTestId(SHOWN).closest('[aria-hidden="true"]')).not.toBeNull();
       press();
@@ -114,6 +114,30 @@ describe("AllowMarketplace", () => {
       rerender({ busy: false, review: review(4n) });
       expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
       expect(screen.queryByTestId(SHOWN)).toBeNull();
+    });
+
+    it("should not come back after buying ETH took its place", async () => {
+      await pressedOnTheOldOne();
+      expect(screen.getByTestId(SHOWN)).toBeInTheDocument();
+      s.buying = <p>buying ETH</p>;
+      rerender({ busy: true, review: null });
+      expect(screen.getByText("buying ETH")).toBeInTheDocument();
+      s.buying = null;
+      rerender({ busy: false, review: review(4n) });
+      expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+      expect(screen.queryByTestId(SHOWN)).toBeNull();
+    });
+
+    it("should wait for buying ETH to end when it opened before the line was seen", async () => {
+      press();
+      s.buying = <p>buying ETH</p>;
+      rerender({ review: review(4n) });
+      await act(async () => checked(true));
+      expect(confirmWith).toHaveBeenCalledOnce();
+      expect(screen.getByText("buying ETH")).toBeInTheDocument();
+      s.buying = null;
+      rerender();
+      expect(screen.getByTestId(SHOWN)).toHaveTextContent(LINE);
     });
 
     it("should count Enter held down since the press once, and a new one again", async () => {

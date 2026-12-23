@@ -48,7 +48,7 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
   const rents = reviewed.purchase.action.name === "allowRentals";
   const [checking, setChecking] = useState(false);
   const { view, done, close, screen, buying, fee, ready } = useEthereumAction({ reviewed, account, purpose: rents ? "allow-rentals" : "allow", done: "allowed", feeTestId: "shop-allow-fee", onClose, env, onConfirmFee: () => void allow("confirmFeeWith"), checking });
-  const updated = useFeeUpdated({ ready: ready && !blocked, busy: view.busy && !blocked });
+  const updated = useFeeUpdated({ ready: ready && !blocked, busy: view.busy && !blocked, buying });
   // Given on an earlier opening, it may have been taken back since: it is read again, and only what that finds counts.
   const earlier = useRef(done);
   useEffect(() => {

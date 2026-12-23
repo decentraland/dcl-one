@@ -24,7 +24,11 @@ const NOW = Date.UTC(2026, 11, 16, 12);
 /** The dialog's clock: `NOW` unless a test moves it. */
 const clock = { now: NOW };
 const FINGERPRINT = `0x${"ab".repeat(32)}` as const;
-const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], open: 0n, mine: [] as unknown[], intents: [] as unknown[] }));
+const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], open: 0n, mine: [] as unknown[], intents: [] as unknown[], buying: null as unknown }));
+vi.mock("../../mana/useEthereumFunding", async (original) => {
+  const { useEthereumFunding } = await original<typeof import("../../mana/useEthereumFunding")>();
+  return { useEthereumFunding: (asked: Parameters<typeof useEthereumFunding>[0]) => ({ ...useEthereumFunding(asked), ...(asked.free && s.buying ? { dialog: s.buying } : {}) }) };
+});
 vi.mock("../ethereum/useEthereumPurchase", () => ({ useEthereumPurchase: (purchase: unknown) => (s.seen.push(purchase), s.view) }));
 vi.mock("../ethereum/lock", async (original) => ({ ...(await original<object>()), oneAtATime: (_a: string, _c: number, run: () => Promise<unknown>) => run() }));
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: ACCOUNT, session: { kind: "web2", account: ACCOUNT }, host: { provider: () => ({ request: vi.fn() }) } }) }));
@@ -56,6 +60,7 @@ beforeEach(() => {
   show();
   s.seen = [];
   s.intents = [];
+  s.buying = null;
   for (const read of Object.values(api)) read.mockReset();
   api.open.mockResolvedValue(0n);
   api.mine.mockResolvedValue({ results: [], total: 0 });
@@ -171,6 +176,41 @@ describe("the wallet an offer is held to", () => {
     expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
     expect(api.sign).not.toHaveBeenCalled();
   });
+  it("should give the field an offer was sent from its focus back with the line, and count Enter held there once", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => (onUpdated(), false));
+    await mount();
+    await type();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    const price = screen.getByLabelText<HTMLInputElement>("Price");
+    price.focus();
+    await act(async () => {
+      fireEvent.submit(price.form!);
+      // A browser takes the focus from a field that goes off.
+      price.blur();
+    });
+    expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
+    expect(price).toHaveFocus();
+    expect(fireEvent.keyDown(price, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(price, { key: "Enter" })).toBe(true);
+  });
+
+  it("should not say again that the fee was updated after buying ETH took the form's place", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => (onUpdated(), false));
+    const { update } = await mount();
+    await type();
+    await send();
+    expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
+    s.buying = <p>buying ETH</p>;
+    await act(async () => update());
+    expect(screen.getByText("buying ETH")).toBeInTheDocument();
+    s.buying = null;
+    await act(async () => update());
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
+  });
+
 
   it.each([
     ["signs in again while the offer is checked", true],
