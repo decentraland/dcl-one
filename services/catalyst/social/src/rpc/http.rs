@@ -14,6 +14,7 @@
 //! (403, 404, 409, 429; [`Refusal`]). Responses carry addresses only, never
 //! profiles, as upstream's `WithoutProfiles` variants.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::communities::http::DeferredBody;
@@ -431,9 +432,10 @@ fn input_keys(bytes: &[u8]) -> Vec<String> {
             mut map: A,
         ) -> Result<Self::Value, A::Error> {
             let mut keys = Vec::new();
+            let mut seen = HashSet::new();
             while let Some(key) = map.next_key::<String>()? {
                 map.next_value::<serde::de::IgnoredAny>()?;
-                if !keys.contains(&key) {
+                if seen.insert(key.clone()) {
                     keys.push(key);
                 }
             }
@@ -1395,6 +1397,15 @@ async fn remove_speak_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_body_keeps_its_first_unknown_field() {
+        let fields: Vec<String> = (0..100_000).map(|n| format!("\"f{n}\":1")).collect();
+        let body = format!("{{\"address\":\"0x\",{},\"f0\":2}}", fields.join(","));
+        let keys = input_keys(body.as_bytes());
+        assert_eq!(keys.len(), 100_001);
+        assert_eq!(keys[..3], ["address", "f0", "f1"]);
+    }
 
     #[test]
     fn metrics_handler_catalog_matches_actual_pinned_source_router() {
