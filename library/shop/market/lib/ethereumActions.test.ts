@@ -24,12 +24,12 @@ const listing = (over: Partial<OnChainTrade> = {}): OnChainTrade => ({
   received: [{ assetType: 1n, contractAddress: MANA, value: 5n * 10n ** 18n, beneficiary: ACCOUNT, extra: "0x" }],
   ...over,
 });
-const removal = (over: Partial<EthereumActionArgs["removeListing"]> = {}): EthereumAction => ({ name: "removeListing", args: { marketplace: MARKETS[0]!, token: { contract: LAND, tokenId: 7n }, trade: listing(), ...over } });
+const removal = (over: Partial<EthereumActionArgs["unlist"]> = {}): EthereumAction => ({ name: "unlist", args: { marketplace: MARKETS[0]!, token: { contract: LAND, tokenId: 7n }, trade: listing(), ...over } });
 const removing = (trade: Partial<OnChainTrade>) => removal({ trade: listing(trade) });
 
 /** One row set per action: this doesn't compile while an entry of the table has none. */
 const ROWS: { [N in EthereumActionName]: { good: EthereumAction; call: Hex; elsewhere: EthereumAction; refused: readonly (readonly [string, EthereumAction, MismatchReason])[] } } = {
-  removeListing: {
+  unlist: {
     good: removal(),
     call: encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[listing()]] } as never),
     elsewhere: removal({ marketplace: OTHER }),

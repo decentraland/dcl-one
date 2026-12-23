@@ -33,7 +33,7 @@ type ActionEntry<Args> = {
 };
 
 const ACTIONS: { readonly [N in EthereumActionName]: ActionEntry<EthereumActionArgs[N]> } = {
-  removeListing: {
+  unlist: {
     key: ({ marketplace, trade }) => `${marketplace.toLowerCase()}:${keccak256(trade.signature)}`,
     async state({ marketplace, trade }, reads) {
       const state = await reads.signed(marketplace, trade);
@@ -71,7 +71,7 @@ export function listingRemoval(trade: Trade, token: { contractAddress: string; t
     const market = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
     if (!market) return null;
     const signed = onChainTrade(trade, account) as unknown as OnChainTrade;
-    return { name: "removeListing", args: { marketplace: market.address.toLowerCase(), token: { contract: token.contractAddress.toLowerCase(), tokenId: BigInt(token.tokenId) }, trade: signed } };
+    return { name: "unlist", args: { marketplace: market.address.toLowerCase(), token: { contract: token.contractAddress.toLowerCase(), tokenId: BigInt(token.tokenId) }, trade: signed } };
   } catch {
     return null;
   }

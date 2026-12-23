@@ -14,7 +14,7 @@ import type { EthereumChainId, OnChainTrade } from "./sendIntent";
 /** What each action is given. */
 export type EthereumActionArgs = {
   /** A listing of the account's own `token`, taken down on the marketplace it was signed for. `trade`: as reviewed. */
-  removeListing: { marketplace: string; token: { contract: string; tokenId: bigint }; trade: OnChainTrade };
+  unlist: { marketplace: string; token: { contract: string; tokenId: bigint }; trade: OnChainTrade };
 };
 
 export type EthereumActionName = keyof EthereumActionArgs;
@@ -47,7 +47,7 @@ const same = (value: unknown, expected: string): boolean => typeof value === "st
  * Takes a listing down. Only one of the account's own that gives exactly the reviewed token for one MANA price: an offer,
  * which gives MANA, is cancelled by its own venue. One that ran out may still be taken down: it does no harm.
  */
-const removeListing: EthereumActionEntry<EthereumActionArgs["removeListing"]> = {
+const unlist: EthereumActionEntry<EthereumActionArgs["unlist"]> = {
   contracts: (chainId) => deployedOffChainMarketplaces(chainId).map(({ address }) => address.toLowerCase()),
   contract: ({ marketplace }) => marketplace.toLowerCase(),
   selector: toFunctionSelector(MARKETPLACE_ABI.find((item) => item.type === "function" && item.name === "cancelSignature") as never),
@@ -67,7 +67,7 @@ const removeListing: EthereumActionEntry<EthereumActionArgs["removeListing"]> = 
 };
 
 /** Every action, by name. */
-export const ETHEREUM_ACTIONS: { readonly [N in EthereumActionName]: EthereumActionEntry<EthereumActionArgs[N]> } = Object.freeze({ removeListing });
+export const ETHEREUM_ACTIONS: { readonly [N in EthereumActionName]: EthereumActionEntry<EthereumActionArgs[N]> } = Object.freeze({ unlist });
 
 function entryOf(action: EthereumAction): EthereumActionEntry<EthereumActionArgs[EthereumActionName]> {
   if (!Object.hasOwn(ETHEREUM_ACTIONS, action.name)) mismatch("venue");

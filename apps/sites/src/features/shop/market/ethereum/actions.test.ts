@@ -175,7 +175,7 @@ describe("an account's listing taken down on Ethereum", () => {
   });
 
   it("should review nothing that takes more gas than its ceiling, and never ask for more than it", async () => {
-    const ceiling = actionGasCeiling({ name: "removeListing" } as never);
+    const ceiling = actionGasCeiling({ name: "unlist" } as never);
     chain.estimate = () => ceiling + 1n;
     const over = store(removal());
     await over.refresh();
