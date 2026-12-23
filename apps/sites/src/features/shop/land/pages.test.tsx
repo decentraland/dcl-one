@@ -1104,7 +1104,17 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     const rental = endedRental();
     const result = parcelResult({ owner: NET.rentals, rental });
     const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi] });
-    renderManage("web3", result, { "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: { ...rental, status: "claimed" } } } }, wallet);
+    // The rental shows as claimed one read before the LAND shows back in its account.
+    let claimed = 0;
+    renderManage(
+      "web3",
+      result,
+      {
+        "GET /shop-api/v1/nfts": () => ({ body: { data: [!claimed ? result : parcelResult({ owner: claimed++ > 1 ? OWNER : NET.rentals })], total: 1 } }),
+        "PATCH /shop-api/v1/rentals-listings/rental-1": () => ((claimed = 1), { body: { ok: true, data: { ...rental, status: "claimed" } } }),
+      },
+      wallet,
+    );
     expect(await screen.findByText(/Rented period over!/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Transfer" })).toBeDisabled();
     fireEvent.click(await enabledButton("Claim Parcel"));
@@ -1112,7 +1122,42 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
     expect(await screen.findByText("Parcel 12,-4 is back in your wallet.")).toBeInTheDocument();
     expect(wallet.sent[0]).toMatchObject({ fn: "claim" });
+    expect(await screen.findByRole("link", { name: "Transfer" })).toBeInTheDocument();
+    expect(screen.queryByText(/You are not the owner|still in the Rentals contract/)).toBeNull();
     expect(reportShopFailure).not.toHaveBeenCalledWith(expect.objectContaining({ flow: "claim_land" }));
+  });
+
+  it("says a LAND is still in the Rentals contract, not whose it isn't, until the node shows it back", async () => {
+    let owner: string = NET.rentals;
+    renderManage("web3", parcelResult(), { "GET /shop-api/v1/nfts": () => ({ body: { data: [parcelResult({ owner })], total: 1 } }) }, fakeWallet({ account: OWNER, chainId: 1 }));
+    expect(await screen.findByText(/is still in the Rentals contract\. If you just claimed it back/)).toBeInTheDocument();
+    expect(screen.queryByText(/You are not the owner/)).toBeNull();
+    owner = OWNER;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(await screen.findByRole("button", { name: "List for rent" })).toBeInTheDocument();
+  });
+
+  it("says the page may be old when it can't be read again, and reads it on a press", async () => {
+    let fails = false;
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => true }] });
+    renderManage("web3", parcelResult(), { "GET /shop-api/v1/nfts": () => (fails ? { status: 500, body: {} } : { body: { data: [parcelResult()], total: 1 } }) }, wallet);
+    const list = await enabledButton("List for rent");
+    expect(screen.queryByRole("alert")).toBeNull();
+    fails = true;
+    fireEvent.click(list);
+    fireEvent.click(await within(await screen.findByRole("dialog")).findByRole("button", { name: "Cancel" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("We couldn't update this page, so it may show old details.");
+    expect(screen.getByRole("button", { name: "List for rent" })).toBeInTheDocument();
+    fails = false;
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("offers to edit or remove no listing an earlier owner signed", async () => {
+    renderManage("web3", parcelResult({ rental: rentalListing({ lessor: TENANT }) }), {}, fakeWallet({ account: OWNER, chainId: 1 }));
+    expect(await screen.findByText(/An earlier owner listed it for rent\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Edit listing|Remove listing|List for rent/ })).toBeNull();
   });
 
   it("reports nothing for a claim that confirmed while the rentals index hadn't caught up", async () => {
@@ -1280,6 +1325,12 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
   it("says when the LAND is not listed for rent", async () => {
     renderRent("web3", parcelResult(), { wallet: fakeWallet({ account: TENANT, chainId: 1 }) });
     expect(await screen.findByText(/not listed for rent right now/)).toBeInTheDocument();
+  });
+
+  it("doesn't call a LAND whose rental is over rented", async () => {
+    renderRent("web3", parcelResult({ owner: NET.rentals, rental: endedRental() }), { wallet: fakeWallet({ account: TENANT, chainId: 1 }) });
+    expect(await screen.findByText(/This LAND is not listed for rent right now/)).toBeInTheDocument();
+    expect(screen.queryByText(/Rented until/)).toBeNull();
   });
 
   it("recognizes the owner", async () => {

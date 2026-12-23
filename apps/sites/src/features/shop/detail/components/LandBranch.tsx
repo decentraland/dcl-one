@@ -934,6 +934,8 @@ function estateContract(chainId: number): string {
 
 function DetailsBox({ result, land, rental, order }: { result: NftResult; land: LandNftData; rental: RentalListing | null; order: NftResult["order"] }) {
   const { nft } = result;
+  // A LAND somebody rented: when that rental ends, not when the listing it came from would have.
+  const rentalEnds = !rental ? null : isRentalExecuted(rental) ? (rentalEndDate(rental)?.getTime() ?? null) : epochMs(rental.expiration);
   const activeRental = !!rental && (rental.status === "open" || rental.status === "executed");
   // the lessor of a rental under way, else whoever the page's owner row names: a parcel inside an estate names the
   // estate's owner, never the Estate registry, and a LAND or estate the Rentals contract holds names nobody
@@ -956,7 +958,7 @@ function DetailsBox({ result, land, rental, order }: { result: NftResult; land: 
         </Info>
         <Info title="Network">{nft.network}</Info>
         {order ? <Info title="Order expiration">{relativeTime(epochMs(order.expiresAt))}</Info> : null}
-        {rental ? <Info title="Rental expiration">{relativeTime(epochMs(rental.expiration))}</Info> : null}
+        {rentalEnds ? <Info title="Rental expiration">{relativeTime(rentalEnds)}</Info> : null}
         {owner ? (
           <Info title="Owner">
             <Link className="shop-landtoken__inline-profile" to={`${SHOP_BASE}/accounts/${owner}`} title={owner}>

@@ -43,13 +43,13 @@ const ended = (over: Partial<RentalListing> = {}) => rentalListing({ status: "ex
 const open = (over: Partial<RentalListing> = {}) => rentalListing({ status: "open", nonces: ["0", "0", "4"], ...over });
 const inContract = (rental: RentalListing) => parcelResult({ owner: NET.rentals, rental });
 
-function manage(result: ReturnType<typeof parcelResult>, { session = "web2" as SessionKind, answers = {} as Record<string, Answer> } = {}) {
+function manage(result: ReturnType<typeof parcelResult>, { session = "web2" as SessionKind, answers = {} as Record<string, Answer>, retries = 1 } = {}) {
   const client = stubClient({ "GET /shop-api/v1/nfts": { body: { data: [result], total: 1 } }, ...answers });
   const queries = new QueryClient();
   const page = () => (
     <QueryClientProvider client={queries}>
     <ShopHarness session={session} account={OWNER} path={`/shop/token/${result.nft.contractAddress}/${result.nft.tokenId}/manage`} route="/shop/token/:contractAddress/:tokenId/manage">
-      <ManageAsset client={client} loadTiles={async () => ({ tiles: sampleTiles(), lastModified: null })} timing={{ poll: { retries: 1, delayMs: 0 } }} />
+      <ManageAsset client={client} loadTiles={async () => ({ tiles: sampleTiles(), lastModified: null })} timing={{ poll: { retries, delayMs: 0 } }} />
     </ShopHarness>
     </QueryClientProvider>
   );
@@ -112,6 +112,35 @@ describe("when an email account manages a LAND it rents out", () => {
     await press(button);
     expect(await screen.findByTestId(/-blocked$/)).toHaveTextContent(why);
     expect(handed()).toBeUndefined();
+  });
+
+  it("should pay for no removal of a listing an earlier owner signed, whose index can be the same", async () => {
+    manage(parcelResult({ rental: open({ lessor: TENANT }) }));
+    expect(await screen.findByText(/An earlier owner listed it for rent\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove listing" })).toBeNull();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ShopHarness session="web2" account={OWNER}>
+          <EthereumRentalAction kind="remove" asset={{ chainId: 1, contractAddress: NET.land, tokenId: "1", name: "Parcel 12,-4", image: "", category: "parcel" }} rental={open({ lessor: TENANT })} onEnded={() => {}} onClose={() => {}} />
+        </ShopHarness>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId("shop-remove-rental-blocked")).toHaveTextContent("isn't open anymore");
+    expect(handed()).toBeUndefined();
+  });
+
+  it("should stop asking about a listing somebody rented right before its removal", async () => {
+    const asked = vi.fn(() => ({ body: { ok: true, data: ended() } }));
+    const read = vi.fn(() => ({ body: { data: [asked.mock.calls.length ? inContract(ended({ startedAt: Date.now() })) : parcelResult({ rental: open() })], total: 1 } }));
+    const { again } = manage(parcelResult({ rental: open() }), { retries: 60, answers: { "GET /shop-api/v1/nfts": read as never, "PATCH /shop-api/v1/rentals-listings/rental-1": asked as never } });
+    await press("Remove listing");
+    await screen.findByTestId("shop-remove-rental-confirm");
+    s.held = { ...(s.held as object), until: NOW + 7n * 86_400n, index: 5n };
+    show({ review: null, done: { kind: "unlisted", steps: [] } });
+    again();
+    await screen.findByTestId("shop-remove-rental-rented");
+    expect(await screen.findByText(/^Rented until/)).toBeInTheDocument();
+    expect(asked).toHaveBeenCalledOnce();
   });
 
   it("should pay for nothing once the listing ended by itself", async () => {
@@ -204,7 +233,10 @@ describe("when an email account manages a LAND it rents out", () => {
 
   it("should show what is sent, then that it is back, and ask the node to read the rental again", async () => {
     const refreshed = vi.fn(() => ({ body: { ok: true, data: ended({ status: "claimed" as never }) } }));
-    const { again } = manage(inContract(ended()), { answers: { "PATCH /shop-api/v1/rentals-listings/rental-1": refreshed as never } });
+    // The node shows the rental claimed first, and the LAND back only once it is let to.
+    let back = false;
+    const lands = () => ({ body: { data: [refreshed.mock.calls.length ? parcelResult({ owner: back ? OWNER : NET.rentals }) : inContract(ended())], total: 1 } });
+    const { again } = manage(inContract(ended()), { retries: 10_000, answers: { "GET /shop-api/v1/nfts": lands as never, "PATCH /shop-api/v1/rentals-listings/rental-1": refreshed as never } });
     await press("Claim Parcel");
     await screen.findByTestId("shop-claim-confirm");
     show({ review: null, busy: true, mustStayOpen: true, send: { kind: "sending", steps: [{ step: "take-back", state: "waiting" }] } });
@@ -217,6 +249,11 @@ describe("when an email account manages a LAND it rents out", () => {
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByTestId("shop-claim-done")).toBeNull();
     expect(await screen.findByText("Parcel 12,-4 is back in your account.")).toBeInTheDocument();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(screen.queryByText(/You are not the owner|still in the Rentals contract/)).toBeNull();
+    back = true;
+    expect(await screen.findByRole("link", { name: "Transfer" })).toBeInTheDocument();
+    expect(screen.getByText("Parcel 12,-4 is back in your account.")).toBeInTheDocument();
   });
 
   it("should ask for ETH, and confirm nothing, without enough for the fee", async () => {

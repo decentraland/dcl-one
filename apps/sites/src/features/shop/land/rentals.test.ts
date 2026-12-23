@@ -966,10 +966,35 @@ describe("CLAIM_ASSET and REMOVE_RENTAL", () => {
 
   it("claims the LAND back and waits for the listing to show claimed", async () => {
     const wallet = fakeWallet({ account: LESSOR, chainId: 1, writes: [rentalsAbi] });
-    const client = stubClient({ "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: listing({ status: "claimed" }) } } });
+    const client = stubClient({
+      "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: listing({ status: "claimed" }) } },
+      "GET /shop-api/v1/nfts": { body: { data: [parcelResult({ owner: LESSOR })], total: 1 } },
+    });
     const out = await claimAsset({ review: reviewAttempt(), provider: wallet, account: LESSOR, asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" }, rental: listing({ status: "executed" }), client, poll, wait });
     expect(out.rental.status).toBe("claimed");
     expect(wallet.sent[0]).toMatchObject({ fn: "claim", args: [[MAINNET.land], [42n]] });
+  });
+
+  it.each<[string, string[], string[]]>([
+    ["the rental shows claimed first", ["claimed"], [MAINNET.rentals, LESSOR]],
+    ["the LAND shows back first", ["executed", "claimed"], [LESSOR]],
+  ])("waits for both the rental and the LAND when %s", async (_, statuses, owners) => {
+    const wallet = fakeWallet({ account: LESSOR, chainId: 1, writes: [rentalsAbi] });
+    const client = stubClient({
+      "PATCH /shop-api/v1/rentals-listings/rental-1": () => ({ body: { ok: true, data: listing({ status: statuses.shift() as never }) } }),
+      "GET /shop-api/v1/nfts": () => ({ body: { data: [parcelResult({ owner: owners.shift()! })], total: 1 } }),
+    });
+    const out = await claimAsset({ review: reviewAttempt(), provider: wallet, account: LESSOR, asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" }, rental: listing({ status: "executed" }), client, poll, wait });
+    expect(out.rental.status).toBe("claimed");
+    expect([statuses, owners]).toEqual([[], []]);
+  });
+
+  it("stops, and says so, when somebody rented the LAND right before its listing was removed", async () => {
+    const wallet = fakeWallet({ account: LESSOR, chainId: 1, writes: [rentalsAbi] });
+    const client = stubClient({ "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: listing({ status: "executed" }) } } });
+    const error = await removeRental({ review: reviewAttempt(), provider: wallet, account: LESSOR, asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" }, client, poll, wait }).catch((e: unknown) => e);
+    expect(txOutcome(error)).toEqual({ kind: "indexing", text: "Someone rented this LAND right before its listing was removed. You can claim it back once that rental ends." });
+    expect(client.requests).toHaveLength(1);
   });
 
   it("waits for a LAND listed again before its claim to leave the Rentals contract", async () => {

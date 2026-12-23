@@ -245,37 +245,51 @@ type TxInput = {
   wait?: Parameters<typeof waitForReceipt>[2];
 };
 
-/** Polls the listing until it reaches `status` (bounded, as upstream's MAX_REFRESH_SIGNATURES_RETRIES). */
-export async function waitUntilRentalChangesStatus(
-  rentalId: string,
-  status: RentalStatus,
-  opts: { client?: ShopClient; retries?: number; delayMs?: number } = {},
-): Promise<RentalListing> {
-  const retries = opts.retries ?? 60;
-  for (let i = 0; i < retries; i++) {
+type PollOptions = { client?: ShopClient; retries?: number; delayMs?: number };
+
+/** Looks until there is an answer (bounded, as upstream's MAX_REFRESH_SIGNATURES_RETRIES), and says it never showed as `status` past that. */
+async function poll(status: RentalStatus, opts: PollOptions, look: () => Promise<RentalListing | null>): Promise<RentalListing> {
+  for (let i = 0; i < (opts.retries ?? 60); i++) {
     await new Promise((resolve) => setTimeout(resolve, opts.delayMs ?? 5000));
-    try {
-      const listing = await refreshRentalListing(rentalId, { client: opts.client });
-      if (listing.status === status) return listing;
-    } catch {
-      // The server may not have seen the block yet: keep polling within the bound.
-    }
+    // The server may not have seen the block yet: keep polling within the bound.
+    const found = await look().catch(() => null);
+    if (found) return found;
   }
   throw new RentalIndexLagError(status);
 }
 
+/** Polls the listing until it reaches `status`. */
+export async function waitUntilRentalChangesStatus(rentalId: string, status: RentalStatus, opts: PollOptions = {}): Promise<RentalListing> {
+  return poll(status, opts, async () => {
+    const listing = await refreshRentalListing(rentalId, { client: opts.client });
+    return listing.status === status ? listing : null;
+  });
+}
+
+/** Polls a listing taken down until it isn't open: `cancelled`, or `executed` when somebody rented it right before. */
+export async function waitUntilRentalCloses(rentalId: string, opts: PollOptions = {}): Promise<RentalListing> {
+  return poll("cancelled", opts, async () => {
+    const listing = await refreshRentalListing(rentalId, { client: opts.client });
+    return listing.status === "open" ? null : listing;
+  });
+}
+
 /**
- * Polls until a LAND claimed back shows so, bounded the same: its ended rental becomes `claimed`. One listed again before
- * it was claimed keeps that listing open, so there the LAND is seen leaving the Rentals contract instead.
+ * Polls until a LAND claimed back shows so: it left the Rentals contract and its ended rental is `claimed`. The node reads
+ * the two apart, so either can come first. One listed again before it was claimed keeps that listing open, so there only
+ * the LAND is looked at.
  */
-export async function waitUntilClaimed(rental: RentalListing, asset: RentalAssetRef, opts: Parameters<typeof waitUntilRentalChangesStatus>[2] = {}): Promise<RentalListing> {
-  if (rental.status === "executed") return waitUntilRentalChangesStatus(rental.id, "claimed", opts);
-  for (let i = 0; i < (opts.retries ?? 60); i++) {
-    await new Promise((resolve) => setTimeout(resolve, opts.delayMs ?? 5000));
-    const now = await fetchNftResult(asset.contractAddress, asset.tokenId, { client: opts.client ?? shopClient() }).catch(() => null);
-    if (now && !isHeldByRentals(now.nft)) return now.rental ?? rental;
-  }
-  throw new RentalIndexLagError("claimed");
+export async function waitUntilClaimed(rental: RentalListing, asset: RentalAssetRef, opts: PollOptions = {}): Promise<RentalListing> {
+  let claimed: RentalListing | null = null;
+  return poll("claimed", opts, async () => {
+    if (rental.status === "executed" && !claimed) {
+      const listing = await refreshRentalListing(rental.id, { client: opts.client });
+      if (listing.status !== "claimed") return null;
+      claimed = listing;
+    }
+    const now = await fetchNftResult(asset.contractAddress, asset.tokenId, { client: opts.client ?? shopClient() });
+    return now && !isHeldByRentals(now.nft) ? (claimed ?? now.rental ?? rental) : null;
+  });
 }
 
 /** The transaction confirmed but the rentals index has not caught up within the wait. */
@@ -283,6 +297,14 @@ export class RentalIndexLagError extends Error {
   override name = "RentalIndexLagError";
   constructor(readonly status: RentalStatus) {
     super(`The rental did not show as ${status} in time. The transaction confirmed; the listing will update shortly.`);
+  }
+}
+
+/** The removal confirmed, but somebody had rented the LAND right before it. */
+export class RentedFirstError extends Error {
+  override name = "RentedFirstError";
+  constructor() {
+    super("Someone rented this LAND right before its listing was removed. You can claim it back once that rental ends.");
   }
 }
 
@@ -313,7 +335,8 @@ export async function removeRental(input: TxInput): Promise<{ txHash: string; re
   if (!asset.openRentalId) throw new Error("The provided NFT does not have an open rental");
   const hash = await send(input, encodeCall(rentalsAbi, "bumpAssetIndex", [asset.contractAddress, BigInt(asset.tokenId)]));
   input.onStage?.("indexing", hash);
-  const rental = await waitUntilRentalChangesStatus(asset.openRentalId, "cancelled", { client: input.client, ...input.poll });
+  const rental = await waitUntilRentalCloses(asset.openRentalId, { client: input.client, ...input.poll });
+  if (rental.status === "executed") throw new RentedFirstError();
   return { txHash: hash, rental };
 }
 

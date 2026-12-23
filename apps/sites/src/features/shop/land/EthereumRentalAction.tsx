@@ -8,6 +8,7 @@ import { useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 
 import type { RentalListing } from "@shop/land/rentalTerms";
+import { sameAddress } from "@shop/model/address";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, ProcessingBody } from "../checkout/components/CheckoutDialog";
 import { useSendsOnEthereum } from "../detail/lib/useEthereumPay";
 import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, type Block } from "../market/components/tokenDialog";
@@ -54,7 +55,7 @@ function RentalAction({ kind, asset, rental, onEnded, onClose, env }: EthereumRe
   const signedIndex = rental.nonces[2];
   const expiresAt = BigInt(Math.floor(rental.expiration / 1000));
   // What stops it, by what the contract said: the store asks again before anything is sent.
-  const ended = !held ? null : claim ? (!own ? "back" : held.until >= held.time ? "rented" : null) : signedIndex === undefined || held.index !== BigInt(signedIndex) ? "gone" : held.time > expiresAt ? "expired" : null;
+  const ended = !held ? null : claim ? (!own ? "back" : held.until >= held.time ? "rented" : null) : !sameAddress(rental.lessor, account) || signedIndex === undefined || held.index !== BigInt(signedIndex) ? "gone" : held.time > expiresAt ? "expired" : null;
   const reviewed = useMemo(() => {
     if (!held || ended || !account || !isEthereumChain(chainId)) return null;
     const args = { lessor: account.toLowerCase(), contract: contract.toLowerCase(), tokenId: BigInt(tokenId), until: held.until };
