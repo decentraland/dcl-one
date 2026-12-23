@@ -657,7 +657,7 @@ export default function ItemDetail() {
   const [activityTab, setActivityTab] = useState<ActivityTab>("listings");
   // Each purchase dialog keeps what it opened on (`reviewed`, the page's `reviewKey` then): see `reviewKey`.
   // An email account sells, re-prices and takes down its own Polygon wearable or emote here while the web Shop lets it
-  // (`dapps-shop-email-trading`); the links of the token's other Marketplace pages stay a web3 wallet's.
+  // (`dapps-shop-email-trading`), and accepts offers on it; the links of the token's other Marketplace pages stay a web3 wallet's.
   const emailTrades = useEmailTrading(isTokenRoute ? { chainId: current.chainId, category: current.category } : null) === "on";
   const [buyingOrder, setBuyingOrder] = useState<{ order: LegacyOrderRef; quoted: ManaWei | null; reviewed: string | null } | null>(null);
   // An order that went out (confirmed, or still confirming) has the page read again once its dialog closes, or the page
@@ -1113,10 +1113,10 @@ export default function ItemDetail() {
                   ) : (
                     <p>{t("itemDetail.ownToken")}</p>
                   )}
-                  {marketplaceWeb3 ? (
+                  {marketplaceWeb3 || emailTrades ? (
                     <div className="shop-detail__manage-more">
                       <Link to={shopPath("tokenBids", params2)}>{t("itemDetail.bids")}</Link>
-                      <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link>
+                      {marketplaceWeb3 ? <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link> : null}
                     </div>
                   ) : null}
                 </section>

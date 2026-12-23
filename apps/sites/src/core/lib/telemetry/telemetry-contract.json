@@ -3791,6 +3791,7 @@
             "ethereumPurchase",
             "listing",
             "name",
+            "offerAccept",
             "operatorGrant",
             "purchase",
             "tradeCancel",

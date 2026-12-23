@@ -118,6 +118,12 @@ describe("when the in-app signer classifies an email account's confirmed intent"
     });
   });
 
+  it("should be a resale's acceptance step for an offer on one token, and refuse any other shape", () => {
+    const acceptOf = (t: OnChainTrade): SigningIntent => ({ kind: "offerAccept", account: ACCOUNT, chainId: CHAIN_ID, venue: MARKET.address, trade: t });
+    expect(intentClass(acceptOf(trade([mana()], [token(42n)])))).toEqual({ kind: "resale", step: "accept", chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n });
+    for (const received of [[], [item()], [token(1n), token(2n)]]) expect(() => intentClass(acceptOf(trade([mana()], received)))).toThrow(IntentMismatchError);
+  });
+
   it("should leave every other kind to its existing path", () => {
     const bid: SigningIntent = { kind: "bid", account: ACCOUNT, chainId: CHAIN_ID, asset: { kind: "token", contract: COLLECTION, tokenId: 42n }, priceWei: PRICE, expiresAtMs: 1 };
     const transfer: SigningIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n, to: OTHER, call: "safeTransferFrom" };

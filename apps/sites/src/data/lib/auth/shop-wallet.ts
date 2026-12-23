@@ -89,7 +89,7 @@ const noOffer: EthereumOfferSign = async () => {
 
 /**
  * The web Shop's word on a step of an email account's resale (`resaleIntent.ts`: a marketplace's permission, the old
- * listing's cancellation, the new listing), which the in-app signer asks before it signs one
+ * listing's cancellation, the new listing, an offer's acceptance), which the in-app signer asks before it signs one
  * (`features/shop/seller/lib/resaleAuthority.ts`): it refuses with a 4100 `WalletError` unless the step belongs to the
  * operation the account's screen reviewed, and answers what must still hold until the signature is handed back.
  */
@@ -101,7 +101,7 @@ export type ResaleAuthority = (
 ) => Promise<() => boolean>;
 
 // Unless the host hands it one, the in-app wallet signs no resale step: only the web Shop's host does (routes/shop/host.tsx),
-// so the in-world Shop, /play and the creators' pages never sell, re-price or take down a resale, whatever the switch says.
+// so the in-world Shop, /play and the creators' pages never sell, re-price or take down a resale, or accept an offer, whatever the switch says.
 const noResale: ResaleAuthority = async () => {
   throw new WalletError("The in-app wallet does not sell or take down listings here.", 4100);
 };
@@ -140,7 +140,7 @@ const managedCheck: ManagedTypedDataCheck = async (typedData) => {
  * purchase on Ethereum paid from the account's own ETH and MANA is sent only through the screen's confirmed intent, by
  * `send`, a step at a time, which the host hands it (none: it sends nothing). And an offer on a token there is signed only
  * by `signOffer`, with a check of its own: `check` takes nothing on Ethereum, so nothing else is ever signed there.
- * A step of a resale (a marketplace's permission, a resale listing or its cancellation) is signed only as `resale`
+ * A step of a resale (a marketplace's permission, a resale listing or its cancellation, an offer's acceptance) is signed only as `resale`
  * allows, which the web Shop's host alone hands it (none: never), for as long as it holds.
  */
 export function managedShopProvider(
