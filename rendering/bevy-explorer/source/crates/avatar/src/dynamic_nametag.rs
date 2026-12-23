@@ -40,7 +40,8 @@ impl Plugin for DynamicNametagPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            dynamic_nametag_position.in_set(PostUpdateSets::Nametag),
+            // before `AttachSync`: a scene entity can be attached to the anchor this moves
+            dynamic_nametag_position.in_set(PostUpdateSets::InverseKinematics),
         );
 
         app.insert_resource(NametagsVisible(true))

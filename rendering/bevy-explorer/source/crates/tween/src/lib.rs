@@ -603,7 +603,7 @@ fn add_system_tween(app: &mut App) {
         PostUpdate,
         update_system_tween
             .after(PostUpdateSets::CameraUpdate)
-            .before(PostUpdateSets::InverseKinematics)
+            .before(PostUpdateSets::SpringBones)
             .before(TransformSystem::TransformPropagate),
     );
 }

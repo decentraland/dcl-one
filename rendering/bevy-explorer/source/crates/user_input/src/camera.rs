@@ -554,6 +554,24 @@ pub fn update_cursor_lock(
 mod tests {
     use std::f32::consts::FRAC_PI_2;
 
+    use bevy::ecs::system::SystemState;
+    use common::{sets::PostUpdateSets, structs::CinematicSettings};
+    use comms::global_crdt::CrdtContexts;
+    use dcl_component::SceneEntityId;
+    use dcl_types::SceneId;
+    use scene_runner::{
+        initialize_scene::{LiveScenes, PortableScenes, ScenePointers},
+        primary_entities::PrimaryEntities,
+        renderer_context::RendererSceneContext,
+        update_world::{
+            transform_and_parent::{
+                AvatarAttachStage, ParentPositionSync, PlayerProxyStage, TransformAndParentPlugin,
+            },
+            CrdtExtractors,
+        },
+        SceneLoopSchedule,
+    };
+
     use super::*;
 
     fn head_angles_at(level: CameraZoomLevel, yaw: f32, pitch: f32) -> (f32, f32) {
@@ -604,5 +622,194 @@ mod tests {
         assert_eq!(time(f32::INFINITY), 0.0);
         assert_eq!(time(1e-3), MAX_SCENE_TRANSITION_TIME);
         assert_eq!(time(f32::MIN_POSITIVE), MAX_SCENE_TRANSITION_TIME);
+    }
+
+    /// What the frame moves before the camera is placed, and the scene entities that follow it.
+    #[derive(Resource)]
+    struct Cast {
+        player: Entity,
+        /// a bone of the player's, posed by animation and IK
+        bone: Entity,
+        other_player: Entity,
+    }
+
+    /// Moves and turns `entity`, by its own amount so that no two of the cast share a pose.
+    fn nudge(transforms: &mut Query<&mut Transform>, entity: Entity, amount: f32) {
+        let mut transform = transforms.get_mut(entity).unwrap();
+        transform.translation += Vec3::new(0.5, 0.1, -0.3) * amount;
+        transform.rotate_y(0.7 * amount);
+    }
+
+    /// Spawns a scene, away from the origin, and in it its own entities for the local player,
+    /// another player and the camera, and an entity attached to the player's bone. The other
+    /// player's is given the sync `follow_foreign_players` gives it.
+    fn spawn_scene(app: &mut App) -> [Entity; 4] {
+        let root = app.world_mut().spawn_empty().id();
+        let context = RendererSceneContext::new(
+            SceneId(root),
+            "scene".to_owned(),
+            String::new(),
+            false,
+            0,
+            String::new(),
+            IVec2::ZERO,
+            default(),
+            Vec::new(),
+            default(),
+            Vec::new(),
+            root,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        app.world_mut()
+            .entity_mut(root)
+            .insert((Transform::from_xyz(16.0, 0.0, -32.0), context));
+
+        let mut state = SystemState::<(
+            Commands,
+            PrimaryEntities,
+            Single<&mut RendererSceneContext>,
+            Res<Cast>,
+        )>::new(app.world_mut());
+        let (mut commands, primaries, mut context, cast) = state.get_mut(app.world_mut());
+        let [player, other_player, camera, attached] = [
+            SceneEntityId::PLAYER,
+            SceneEntityId::new(512, 0),
+            SceneEntityId::CAMERA,
+            SceneEntityId::new(513, 0),
+        ]
+        .map(|id| context.spawn_bevy_entity(&mut commands, root, id, &primaries));
+        commands
+            .entity(other_player)
+            .insert(ParentPositionSync::<PlayerProxyStage>::new(
+                cast.other_player,
+            ));
+        commands
+            .entity(attached)
+            .insert(ParentPositionSync::<AvatarAttachStage>::new(cast.bone));
+        state.apply(app.world_mut());
+        [player, other_player, attached, camera]
+    }
+
+    /// A scene's virtual camera parented to the player, to another player or to an entity
+    /// attached to a bone shows the pose that one has in the frame, and the scene's own camera
+    /// entity has the pose the camera ends the frame with.
+    #[test]
+    fn a_scene_camera_keeps_up_with_what_it_is_parented_to() {
+        for (parent, looks_at_parent) in (0..3).flat_map(|p| [(p, false), (p, true)]) {
+            let mut app = App::new();
+            app.add_plugins(TransformPlugin)
+                .init_resource::<Time>()
+                .init_resource::<CursorLocks>()
+                .init_resource::<CameraCollision>()
+                .init_resource::<LiveScenes>()
+                .init_resource::<PortableScenes>()
+                .init_resource::<ScenePointers>()
+                .init_resource::<CrdtContexts>()
+                .init_resource::<CrdtExtractors>()
+                .init_resource::<SceneLoopSchedule>()
+                .add_plugins(TransformAndParentPlugin)
+                .add_systems(
+                    Update,
+                    |cast: Res<Cast>, mut transforms: Query<&mut Transform>| {
+                        nudge(&mut transforms, cast.other_player, 1.3);
+                    },
+                )
+                .add_systems(
+                    PostUpdate,
+                    (
+                        (|cast: Res<Cast>, mut transforms: Query<&mut Transform>| {
+                            nudge(&mut transforms, cast.player, 1.0);
+                        })
+                        .in_set(PostUpdateSets::PlayerUpdate),
+                        // pointing turns the player's body as well as posing the bones
+                        (|cast: Res<Cast>, mut transforms: Query<&mut Transform>| {
+                            nudge(&mut transforms, cast.bone, 0.4);
+                            nudge(&mut transforms, cast.player, 0.2);
+                        })
+                        .in_set(PostUpdateSets::InverseKinematics),
+                        update_camera_position.in_set(PostUpdateSets::CameraUpdate),
+                        tween::update_system_tween
+                            .after(PostUpdateSets::CameraUpdate)
+                            .before(PostUpdateSets::SpringBones),
+                    ),
+                );
+            crate::require_camera_state(&mut app);
+
+            let world = app.world_mut();
+            let player = world
+                .spawn((
+                    PrimaryUser::default(),
+                    Transform::from_xyz(20.0, 1.0, -40.0),
+                    AvatarDynamicState::default(),
+                    HeadSync::default(),
+                ))
+                .id();
+            let bone = world
+                .spawn((Transform::from_xyz(0.3, 1.2, 0.1), ChildOf(player)))
+                .id();
+            let other_player = world.spawn(Transform::from_xyz(5.0, 2.0, -9.0)).id();
+            let camera = world
+                .spawn((
+                    PrimaryCamera::default(),
+                    Transform::default(),
+                    Projection::default(),
+                ))
+                .id();
+            world.insert_resource(Cast {
+                player,
+                bone,
+                other_player,
+            });
+            let [proxies @ .., camera_proxy] = spawn_scene(&mut app);
+            let (followed, proxy) = [player, other_player, bone]
+                .into_iter()
+                .zip(proxies)
+                .nth(parent)
+                .unwrap();
+
+            let arm = Transform::from_xyz(1.0, 3.0, 9.5).looking_at(Vec3::Y, Vec3::Y);
+            let origin = app.world_mut().spawn((arm, ChildOf(proxy))).id();
+            app.world_mut()
+                .get_mut::<PrimaryCamera>(camera)
+                .unwrap()
+                .scene_override = Some(CameraOverride::Cinematic(CinematicSettings {
+                origin,
+                allow_manual_rotation: false,
+                yaw_range: Some(0.0),
+                pitch_range: Some(0.0),
+                roll_range: Some(0.0),
+                look_at_entity: looks_at_parent.then_some(proxy),
+                transition: Some(default()),
+                fov: PLAYER_CAMERA_FOV,
+            }));
+
+            for frame in 0..4 {
+                app.update();
+
+                // the frame's final poses, as they are drawn
+                let global = |entity| *app.world().get::<GlobalTransform>(entity).unwrap();
+                let followed = global(followed);
+                let mut expected = followed.mul_transform(arm).compute_transform();
+                if looks_at_parent {
+                    expected.look_at(followed.translation(), Vec3::Y);
+                }
+                for (name, placed) in [
+                    ("camera", global(camera)),
+                    ("the scene's camera entity", global(camera_proxy)),
+                ] {
+                    assert!(
+                        placed.translation().abs_diff_eq(expected.translation, 1e-3)
+                            && placed.rotation().angle_between(expected.rotation) < 1e-2,
+                        "parent {parent}, looks at it: {looks_at_parent}, frame {frame}: {name} \
+                         at {:?}, wanted {expected:?}",
+                        placed.compute_transform(),
+                    );
+                }
+            }
+        }
     }
 }

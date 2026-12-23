@@ -752,7 +752,7 @@ pub(crate) fn add_player_floor(app: &mut App) {
                 .before(PostUpdateSets::PlayerUpdate),
             floor_player
                 .after(PostUpdateSets::PlayerHold)
-                .before(PostUpdateSets::CameraUpdate),
+                .before(PostUpdateSets::InverseKinematics),
         ),
     );
 }

@@ -47,19 +47,22 @@ pub enum PostUpdateSets {
     /// A run held to its parcels (`--bounds`) puts a player that something took off the set back
     /// on it: after the frame's movement, before anything reads the player's position.
     PlayerHold,
-    CameraUpdate,
-    /// IK chain: foot-IK (pelvis drop / leg rotations) and head-IK (head
-    /// bone gaze) plus a transform-propagate for the avatar subtree. Producers
-    /// run `.in_set(InverseKinematics)`; consumers that need post-IK bone
-    /// globals (e.g. nametag) run `.after(InverseKinematics)`.
+    /// Foot, point-at and head IK, and the nametag anchors: the avatars' poses for the frame.
+    /// Pointing also turns the local player's body. It runs before `CameraUpdate` so that a
+    /// scene camera can follow a bone, so the local player's gaze, which follows the camera, is
+    /// aimed from where the camera was in the frame before.
     InverseKinematics,
+    /// Scene entities that follow a player or an avatar's bone take its pose: before
+    /// `CameraUpdate`, since a scene camera can be a child of one.
+    AttachSync,
+    CameraUpdate,
     /// Spring bones: swings the extra bones of wearables off the post-IK body bones they hang
     /// from, and writes their local rotations before the final propagate.
     SpringBones,
-    /// Per-frame nametag positioning. Reads post-IK head/position globals,
-    /// so it sits after `InverseKinematics` in the chain.
+    /// What is placed from a player's nametag anchor or on the screen from this frame's camera.
     Nametag,
-    AttachSync,
+    /// Each scene's entity for the camera takes the pose the camera ends the frame with.
+    CameraProxySync,
     Billboard,
     /// Geometry fitted to a camera's final projection: after bevy's `CameraUpdateSystem`, which
     /// resets a projection's aspect ratio when its target is resized.

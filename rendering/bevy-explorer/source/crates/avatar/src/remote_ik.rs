@@ -1,7 +1,8 @@
 //! One selection for remote foot placement and gaze.
 use bevy::prelude::*;
 
-/// Camera after scene tweens. Spring bones use this pose for NPCs too.
+/// The camera as the last frame left it: the IK runs before this frame's camera is placed.
+/// Spring bones use this pose for NPCs too.
 #[derive(Resource, Default)]
 pub(super) struct AvatarCamera(pub Option<GlobalTransform>);
 

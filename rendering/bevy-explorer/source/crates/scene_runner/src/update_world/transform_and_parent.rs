@@ -47,11 +47,12 @@ impl Plugin for TransformAndParentPlugin {
                 PostUpdateSets::ColliderUpdate,
                 PostUpdateSets::PlayerUpdate,
                 PostUpdateSets::PlayerHold,
-                PostUpdateSets::CameraUpdate,
                 PostUpdateSets::InverseKinematics,
+                PostUpdateSets::AttachSync,
+                PostUpdateSets::CameraUpdate,
                 PostUpdateSets::SpringBones,
                 PostUpdateSets::Nametag,
-                PostUpdateSets::AttachSync,
+                PostUpdateSets::CameraProxySync,
                 PostUpdateSets::Billboard,
                 PostUpdateSets::CameraFit,
                 PostUpdateSets::PostProcessing,
@@ -83,14 +84,17 @@ impl Plugin for TransformAndParentPlugin {
         app.add_systems(
             PostUpdate,
             (
-                parent_position_sync::<AvatarAttachStage>,
                 (
-                    follow_foreign_players,
-                    parent_position_sync::<SceneProxyStage>,
+                    parent_position_sync::<AvatarAttachStage>,
+                    (
+                        follow_foreign_players,
+                        parent_position_sync::<PlayerProxyStage>,
+                    )
+                        .chain(),
                 )
-                    .chain(),
-            )
-                .in_set(PostUpdateSets::AttachSync),
+                    .in_set(PostUpdateSets::AttachSync),
+                parent_position_sync::<CameraProxyStage>.in_set(PostUpdateSets::CameraProxySync),
+            ),
         );
 
         // the same propagation systems as bevy's `TransformPropagate`, so each of the two runs
@@ -333,8 +337,13 @@ pub trait ParentPositionSyncStage: 'static {}
 pub struct AvatarAttachStage;
 impl ParentPositionSyncStage for AvatarAttachStage {}
 
-pub struct SceneProxyStage;
-impl ParentPositionSyncStage for SceneProxyStage {}
+/// The scenes' proxies of the local player and of other players.
+pub struct PlayerProxyStage;
+impl ParentPositionSyncStage for PlayerProxyStage {}
+
+/// The scenes' proxies of the camera.
+pub struct CameraProxyStage;
+impl ParentPositionSyncStage for CameraProxyStage {}
 
 /// A scene entity standing for another player: its id is in
 /// [`SceneEntityId::FOREIGN_PLAYER_RANGE`]. [`follow_foreign_players`] syncs it to that player.
@@ -351,7 +360,7 @@ pub(crate) fn follow_foreign_players(
         (Entity, &SceneEntity),
         (
             With<ForeignPlayerProxy>,
-            Without<ParentPositionSync<SceneProxyStage>>,
+            Without<ParentPositionSync<PlayerProxyStage>>,
         ),
     >,
     arrived: Query<(), Added<ForeignPlayer>>,
@@ -383,7 +392,7 @@ pub(crate) fn follow_foreign_players(
             continue;
         };
         commands.entity(proxy).try_insert((
-            ParentPositionSync::<SceneProxyStage>::new(target),
+            ParentPositionSync::<PlayerProxyStage>::new(target),
             DisableCollisions,
         ));
     }

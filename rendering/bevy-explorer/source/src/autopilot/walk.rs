@@ -33,7 +33,7 @@ impl Plugin for AutopilotWalkPlugin {
             PostUpdate,
             walk.run_if(resource_exists::<AutopilotWalk>)
                 .after(PostUpdateSets::PlayerUpdate)
-                .before(PostUpdateSets::CameraUpdate),
+                .before(PostUpdateSets::InverseKinematics),
         );
     }
 }
