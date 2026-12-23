@@ -863,8 +863,8 @@ const U150_UP: Net = Net {
     ..Net::CLEAN
 };
 
-/// N1 with the observer's hop out for 2 s in the middle of a jog, from 1.5 s: what it holds
-/// leaves together at the end.
+/// N1 with the observer's hop out for 2 s in the middle of a jog, from 1.5 s
+/// ([`LinkSpec::stall`]).
 const GAP_2S: Net = Net {
     name: "N1 with the observer's hop out 2 s",
     observer_stall: Some(Stall::once(1500.0, 3500.0)),

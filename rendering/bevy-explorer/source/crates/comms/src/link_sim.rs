@@ -716,8 +716,12 @@ impl<T> Link<T> {
         }
         let every = stall.every_ms.unwrap_or_default();
         while let Some(&(start, _)) = self.stalls.last().filter(|(start, _)| *start <= at_ms) {
-            let gap = (every + (self.stall_draws.draw() * 2.0 - 1.0) * stall.spread_ms)
-                .max(stall.ms + STALL_MIN_GAP_MS);
+            let gap = if stall.spread_ms > 0.0 {
+                (every + (self.stall_draws.draw() * 2.0 - 1.0) * stall.spread_ms)
+                    .max(stall.ms + STALL_MIN_GAP_MS)
+            } else {
+                every
+            };
             self.stalls.push((start + gap, start + gap + stall.ms));
         }
     }
@@ -1038,7 +1042,7 @@ impl Net {
     /// of four on average (15 to 25 % over a few seconds).
     pub const N8: Net = Net::both("N8 congested Wi-Fi, 20% loss in bursts", CONGESTED_WIFI);
     /// N9, a mobile handover: N1's good link with the observer's hop out for 2 s every 10 s, from
-    /// 2 s in; what it holds leaves together at the end of each outage.
+    /// 2 s in, each a [`LinkSpec::stall`].
     pub const N9: Net = Net {
         observer_stall: Some(Stall::every(2000.0, 4000.0, 10_000.0)),
         ..Net::both(
@@ -1972,6 +1976,24 @@ mod tests {
         }
         let later = stalls_of(tight.shifted(10_000.0), 1, 130_000.0);
         assert!((later[0].0 - stalls[0].0 - 10_000.0).abs() < 1.0);
+    }
+
+    /// without a spread the repeats keep their period from the drawn start, however short the
+    /// time between them
+    #[test]
+    fn a_drawn_start_leaves_the_period_as_asked() {
+        let steady = Stall {
+            ms: 500.0,
+            every_ms: Some(550.0),
+            start_spread_ms: 550.0,
+            spread_ms: 0.0,
+            ..WIFI_SPIKE
+        };
+        let stalls = stalls_of(steady, 1, 60_000.0);
+        assert!(stalls.len() > 100, "{}", stalls.len());
+        for pair in stalls.windows(2) {
+            assert!((pair[1].0 - pair[0].0 - 550.0).abs() <= 1.0, "{pair:?}");
+        }
     }
 
     /// The percentile of `values` as the rig takes it: the value at `n · p / 100` in order.

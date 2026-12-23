@@ -492,7 +492,9 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   keep the rig's uniform jitter, whose independent draws reorder sends and so lose the ones the
   sequenced Pulse channel then finds stale: use them to compare with the rig's cells, and the
   `-nr` twins (the same spread, no reordering but N2's own reorder share) to watch the playback
-  under delay and jitter alone. Without arguments it replies the current conditions. The
+  under delay and jitter alone. New conditions start with an empty queue, an order of
+  their own and no loss burst. With a `--burst` above 1, a `--loss` above `burst / (1 + burst)`,
+  which such bursts cannot reach, is refused. Without arguments it replies the current conditions. The
   recording's fields are documented in `crates/avatar/src/self_replica/record.rs`.
   `/net_impair` is preview only too, and so is the debug panel's "Self replica" section.
   `local-harness/replication/self-replica.mjs` plays scripted movements under these conditions
