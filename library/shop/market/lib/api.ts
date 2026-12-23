@@ -18,7 +18,7 @@ import type { Order } from "@catalyst-api/market/Order";
 import type { Owner } from "@catalyst-api/market/Owner";
 import type { Sale } from "@catalyst-api/market/Sale";
 import { isShopApiError } from "../../api/client";
-import { readPages } from "../../api/pages";
+import { readPages, type PagesOptions } from "../../api/pages";
 import { catalogCategoryParams } from "../../discovery/lib/categories";
 import { CATALOG_IDS_PER_READ, catalogRowsByIds } from "../../discovery/lib/catalogRows";
 import { type ShopClient } from "../../api/shop";
@@ -388,8 +388,8 @@ export async function fetchLegacyOrders(client: ShopClient, filters: { contractA
 }
 
 /** An open order of `owner` by its id (an old link naming only `?order=`), or null when it is not open any more. */
-export async function fetchOpenOrderById(client: ShopClient, owner: string, id: string): Promise<Order | null> {
-  const { rows } = await readPages((page) => client.market.orders({ owner: owner.toLowerCase(), status: "open", ...page }), 1000);
+export async function fetchOpenOrderById(client: ShopClient, owner: string, id: string, pages: PagesOptions = {}): Promise<Order | null> {
+  const { rows } = await readPages((page) => client.market.orders({ owner: owner.toLowerCase(), status: "open", ...page }, { signal: pages.signal }), 1000, pages);
   return rows.find((o) => o.id === id && !!o.tokenId) ?? null;
 }
 

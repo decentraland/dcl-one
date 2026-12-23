@@ -125,6 +125,7 @@ function settings(opts: Partial<DemoScenario> & { granted?: string[]; onChain?: 
     await check(typed);
   });
   const methods: string[] = [];
+  const signer = { gone: false };
   const asked = { request: (r: Parameters<typeof provider.request>[0]) => (methods.push(r.method), provider.request(r)) };
   const relay = demo.services.fetchImpl!;
   // The relay's transaction takes effect: the permission is off once it is mined.
@@ -134,12 +135,12 @@ function settings(opts: Partial<DemoScenario> & { granted?: string[]; onChain?: 
     return res;
   }) as typeof fetch;
   const page = (
-    <DemoShell demo={{ ...demo, host: { ...demo.host, provider: () => asked } }} path="/shop/settings">
+    <DemoShell demo={{ ...demo, host: { ...demo.host, provider: () => (signer.gone ? null : asked) } }} path="/shop/settings">
       <SettingsPage />
     </DemoShell>
   );
   const view = render(page);
-  return { ...demo, methods, view };
+  return { ...demo, methods, signer, view };
 }
 
 /** The permission each relayed call sets. */
@@ -351,8 +352,8 @@ describe("the settings page of an email account", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Too many fee-free requests. Try again later. It's still on.");
   });
 
-  it.each(["down", "reverted", "unconfirmed", "limited"] as const)("doesn't claim either way when the relay may have sent it (%s)", async (how) => {
-    const demo = settings({ relay: how === "down" ? "down" : how === "limited" ? "refuse" : "ok", confirm: how === "reverted" ? "reverted" : how === "unconfirmed" ? "none" : "success" });
+  it.each(["down", "unconfirmed", "limited"] as const)("doesn't claim either way when the relay may have sent it (%s)", async (how) => {
+    const demo = settings({ relay: how === "down" ? "down" : how === "limited" ? "refuse" : "ok", confirm: how === "unconfirmed" ? "none" : "success" });
     if (how === "limited") Object.assign(demo.relay.state, { refuseEvidence: false, refuseStatus: 429, refuseBody: { code: "rate_limited" } });
     await press();
     await waitFor(() => expect(demo.relay.posts).toHaveLength(1));
@@ -364,13 +365,26 @@ describe("the settings page of an email account", () => {
     expect(demo.methods).not.toContain("eth_sendTransaction");
   });
 
-  it("doesn't say it is still on when an earlier press may yet turn it off", async () => {
+  it("says it is still on when the network rejected it, on that press and on a later one", async () => {
+    const demo = settings({ confirm: "reverted" });
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't turn this off right now. Try again later. It's still on.");
+    expect(demo.relay.posts).toHaveLength(1);
+    demo.signer.gone = true;
+    await press();
+    expect(await screen.findByText("Sign in again to turn this off. It's still on.")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["the sign-in ended", () => setThirdwebSession(null)],
+    ["the page has no in-app wallet", (demo: ReturnType<typeof settings>) => void (demo.signer.gone = true)],
+  ])("doesn't say it is still on when an earlier press may yet turn it off and then %s", async (_case, end) => {
     const demo = settings({ relay: "down" });
     await press();
     const unknown = "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.";
     expect(await screen.findByRole("alert")).toHaveTextContent(unknown);
     // The next press stops before anything is signed.
-    setThirdwebSession(null);
+    end(demo);
     await press();
     await waitFor(() => expect(screen.getByRole("switch", { name: new RegExp(`^${HELD.slice(0, 6)}`, "i") })).toBeEnabled());
     expect(await screen.findByRole("alert")).toHaveTextContent(unknown);
