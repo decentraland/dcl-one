@@ -4,9 +4,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 const TEXT = "We just updated the network fee, so nothing was sent. Check it and try again.";
 
-/** A key held down since the press would confirm the new fee before it is read: it counts once, until it is let go. */
-const onceHeld = (event: Event) => {
-  if ((event as KeyboardEvent).repeat) event.preventDefault();
+/** Enter held down since the press would confirm the new fee before it is read: it counts once, until it is let go. */
+const onceHeld = (event: KeyboardEvent) => {
+  if (event.repeat && event.key === "Enter") event.preventDefault();
 };
 
 /**
@@ -24,7 +24,8 @@ export function useFeeUpdated({ ready, busy }: { ready: boolean; busy: boolean }
     line: updated && ready ? <FeeUpdated pressed={pressed.current} /> : null,
     press: () => {
       pressed.current = document.activeElement;
-      if (pressed.current instanceof HTMLButtonElement) pressed.current.addEventListener("keydown", onceHeld);
+      // On the whole dialog: a form is sent from its fields too. Adding it again changes nothing.
+      pressed.current?.closest("dialog")?.addEventListener("keydown", onceHeld);
       setUpdated(false);
     },
     onUpdated: () => setUpdated(true),

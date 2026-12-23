@@ -100,19 +100,23 @@ describe("AllowMarketplace", () => {
       expect(screen.queryByTestId(SHOWN)).toBeNull();
     });
 
-    it("should not come back after another screen took the place of the action", async () => {
+    it.each([
+      ["", {}],
+      [" while the fee was being read", { busy: true, review: null }],
+    ])("should not come back after another screen took the place of the action%s", async (_, over) => {
       await pressedOnTheOldOne();
       expect(screen.getByTestId(SHOWN)).toBeInTheDocument();
       blocked = <p>blocked</p>;
-      rerender();
+      rerender(over);
       expect(screen.getByText("blocked")).toBeInTheDocument();
       blocked = null;
       rerender();
+      rerender({ busy: false, review: review(4n) });
       expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
       expect(screen.queryByTestId(SHOWN)).toBeNull();
     });
 
-    it("should count a key held down since the press once, and a new one again", async () => {
+    it("should count Enter held down since the press once, and a new one again", async () => {
       const button = screen.getByRole("button", { name: "Allow" });
       button.focus();
       await pressedOnTheOldOne();
@@ -120,6 +124,8 @@ describe("AllowMarketplace", () => {
       // What a browser presses the button for, unless it is prevented: false when it is.
       expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
       expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+      // Another key held there still does what it does.
+      expect(fireEvent.keyDown(button, { key: "Tab", shiftKey: true, repeat: true })).toBe(true);
     });
 
     it("should give the button back the focus it lost while it was off, and leave it where it is otherwise", async () => {
