@@ -2808,10 +2808,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   LiveKit stamps each packet with the identity of its sender's token, so a player, whose identity
   is a wallet address, cannot send as the bot.
 - **In a scene with a server, a client sends binary scene messages to the server alone and strings
-  to every player.** The SDK syncs entities and sends `room.send` messages as binary, and only the
-  server may answer them. Strings (`CommunicationsController.send`) carry the SDK's deprecated
-  `MessageBus` and the Admin Toolkit, whose listeners are the other players. unity-explorer routes
-  both the same way, so players on either client reach each other.
+  to everyone in the room, the server included.** The SDK syncs entities and sends `room.send`
+  messages as binary, and only the server may answer them. Strings
+  (`CommunicationsController.send`) carry the SDK's deprecated `MessageBus` and the Admin Toolkit,
+  whose listeners are the other players. unity-explorer routes both the same way, so players on
+  either client reach each other.
 - **Native HUD preferences are persisted by the engine** (`hud-prefs.json`), because CEF's
   `localStorage` does not survive.
 - **Web is Chrome only.**

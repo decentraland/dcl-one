@@ -2038,10 +2038,10 @@ fn message_bus_recipient(
     authoritative: bool,
     server: bool,
 ) -> NetworkMessageRecipient {
-    // A client routes authoritative-scene traffic to the auth server. WE are the
-    // auth server, so keep the scene's intended recipient (targeted peer or broadcast)
-    // — otherwise the server would address messages to itself and clients never receive them.
-    // Strings go from player to player in every scene: only binary messages are the server's.
+    // A client routes an authoritative scene's binary messages to the auth server; its strings
+    // go to everyone in the room. WE are the auth server, so keep the scene's intended recipient
+    // (targeted peer or broadcast) — otherwise the server would address messages to itself and
+    // clients never receive them.
     if authoritative && !server && !is_string_frame(data) {
         NetworkMessageRecipient::AuthServer
     } else {
@@ -3272,15 +3272,30 @@ mod scene_message_tests {
     }
 
     fn send(app: &mut App, scene: Entity, hash: &str, messages: impl IntoIterator<Item = Vec<u8>>) {
-        for data in messages {
-            let call = if data.first() == Some(&(CommsMessageType::String as u8)) {
-                RpcCall::SendMessageBus {
-                    data,
-                    recipient: None,
-                }
+        let calls = messages.into_iter().map(|data| {
+            if is_string_frame(&data) {
+                bus_send(data)
             } else {
                 RpcCall::PublishSceneTopic { data }
-            };
+            }
+        });
+        send_calls(app, scene, hash, calls);
+    }
+
+    fn bus_send(data: Vec<u8>) -> RpcCall {
+        RpcCall::SendMessageBus {
+            data,
+            recipient: None,
+        }
+    }
+
+    fn send_calls(
+        app: &mut App,
+        scene: Entity,
+        hash: &str,
+        calls: impl IntoIterator<Item = RpcCall>,
+    ) {
+        for call in calls {
             app.world_mut().send_event(RpcCallEvent {
                 origin: RpcOrigin::Scene {
                     entity: scene,
@@ -3326,19 +3341,8 @@ mod scene_message_tests {
         ] {
             local_only.extend(word.to_le_bytes());
         }
-        for data in [at_limit, oversized, local_only, vec![2, 1, 0]] {
-            app.world_mut().send_event(RpcCallEvent {
-                origin: RpcOrigin::Scene {
-                    entity: scene,
-                    hash: "bafyscene".into(),
-                },
-                call: RpcCall::SendMessageBus {
-                    data,
-                    recipient: None,
-                },
-            });
-        }
-        app.update();
+        let frames = [at_limit, oversized, local_only, vec![2, 1, 0]];
+        send_calls(&mut app, scene, "bafyscene", frames.map(bus_send));
         assert_eq!(sent(&mut room_rx).len(), 2);
     }
 
@@ -3464,19 +3468,8 @@ mod scene_message_tests {
         let scene = spawn_scene(&mut app, "bafyscene", true);
         send(&mut app, scene, "bafyscene", both());
         // a binary message that is not CRDT, which the engine passes on as it is
-        for data in [vec![CommsMessageType::Binary as u8, 2, 0], vec![9, 9]] {
-            app.world_mut().send_event(RpcCallEvent {
-                origin: RpcOrigin::Scene {
-                    entity: scene,
-                    hash: "bafyscene".into(),
-                },
-                call: RpcCall::SendMessageBus {
-                    data,
-                    recipient: None,
-                },
-            });
-        }
-        app.update();
+        let frames = [vec![CommsMessageType::Binary as u8, 2, 0], vec![9, 9]];
+        send_calls(&mut app, scene, "bafyscene", frames.map(bus_send));
         // a topic message, a string, a binary message and a frame of no known kind
         assert!(matches!(
             sent(&mut room_rx)[..],
