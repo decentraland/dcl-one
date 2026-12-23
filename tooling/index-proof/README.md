@@ -557,6 +557,42 @@ generation stay the same, so the model has no separate step for it. If that
 unlock fails, the shared session is invalidated like an interrupted change.
 Index leases never take part in a handoff.
 
+### Scheduling and generation changes
+
+`Scheduling.lean` models the interval between collecting a task and dispatching
+follow-up work. Task IDs must be unique while outstanding and each assigned slot
+must be recorded exactly once. For a returned result (including a panic), every
+assigned slot leaves that task. Disjoint task settlements commute. Loss removes
+the lease and prevents an invitation from bypassing acquisition. Shutdown models
+the state after draining and releasing. These claims assume collection and
+release complete. They give no time bound on a blocked worker.
+
+The fallback model carries the charged budget into the solo remainder and then
+requires another solo attempt before rejoining. The strict bound assumes charges
+match the admitted estimates. A fresh first paid window may exceed its budget.
+Each completed step renews the idle deadline only before expiry. The new
+deadline is capped at the original five-interval limit even for retry helpers
+that inspect the stored deadline directly. An
+already-ready verdict wins the tie. The bound concerns the next poll, assuming
+representable durations and cooperative scheduling.
+
+`staged.py` translates the generation predicate and checks its SQL bindings and
+ordered scheduler fragments. The proof assumes distinct fresh UUIDs on conflict
+updates. The source checks and chain job tests complement the abstraction. They
+do not provide a semantics for Rust futures or the PostgreSQL executor.
+
+### Adaptive scan widths
+
+`Adaptive.lean` models the per-pass estimate in `runtime/range.rs`. The first
+short window cannot narrow it. A matching explicit limit can shrink it
+after confirmation. Other confirmed reductions retain at least half the
+requested width, rounded up. A fourth full window probes a wider range.
+The model proves positivity and the maximum bound for the update, first
+short retention, the probe rule and adjacency to a representable durable
+cursor. Width estimates carry no evidence of coverage. Ordered source checks
+cover committed receipts, portal bypass and resetting on group membership
+changes. Production mutation tests exercise the reduction and rounding rules.
+
 ### Collections pages and concurrent verified reads
 
 `VerifiedReads.lean` treats the eligible heights as distinct and sorted,
@@ -579,7 +615,54 @@ may finish first, and the closing header must follow both. Sequence checks in
 assumptions. The model does not establish that an RPC server tells the truth.
 
 The selector compares the clap declarations and runtime assignments for
-adaptive windows and shared timestamps, so unrelated settings edits alone
-do not trigger a proof run. Each file must declare each switch exactly once
+idle backoff, adaptive windows and shared timestamps, so unrelated settings
+edits alone do not trigger a proof run. Each file must declare each switch exactly once
 in the supported form, outside comments. CI exercises the default-off test and the
 Collections test suite in addition to the chain-index tests.
+
+### Progress, observations and rolling upgrades
+
+`Progress.converge` quantifies over reachable states of one projection after
+the chain stabilizes. From every point behind the tip, some later successful
+pass must extend the prefix. At the tip a fold and acknowledgement must
+eventually complete there. The remaining block count decreases between such
+passes, even with unbounded retries. The result is eventual equality with
+clean replay. It supplies neither a wall-clock bound nor a guarantee that an
+unavailable provider or an unfair scheduler will recover.
+
+Committee idle delay returns to base on shared completion, a solo hint,
+ineligibility or a new head. The repeat counter saturates at 255. The bound
+uses the larger of the base and the configured cap, with a maximum factor of
+four. Durations are modeled in integer ticks within the representable range.
+
+For a fixed input stream including RPC failures, timeouts and budget decisions,
+erasing observer events preserves the application result. The queue may drop
+events. The theorem abstracts sequence numbers as naturals and does not
+predict the effect of logging overhead on the timing of RPC responses.
+
+The rolling upgrade checks assume all writer versions use the installed
+triggers. They cover a required marker missing before first publication,
+a same-height renewal, an unchanged cursor, and arbitrary writes and
+acknowledgements while the legacy rebuild gate is active. The SQL replay
+installs production trigger bodies on production cursor and marker tables
+with minimal order and rebuild fixtures. It checks network isolation and
+release at cleanup. Acknowledgement relies on the writer completing its
+fold and readers using a consistent snapshot, as in `Reader.safeRead`.
+
+### Idle Collections checkpoints
+
+`Idle.lean` compares the optimized write to the logical result of an
+unconditional checkpoint upsert after a matching token. The skip predicate
+is translated from `apply_revalidation`. An absent row still needs its first
+insert. A change of pivot alone preserves the token. Undoing one or more
+rows increments the epoch once and invalidates an existing owner's token.
+A stale token leaves the checkpoint unchanged. The model assumes the
+under-lock state, an accurate undo count and representable epoch arithmetic.
+It does not use the pivot as a generation fence.
+
+`pages.py` also runs the extracted upsert with a RETURNING count against the
+production walk table. It compares 36 cases to the Lean reference result
+and skip decision. The Collections Rust suite separately checks the physical
+row and the advisory lock path. RPC observations preserve the shortening
+cause as part of the application result. The compatibility wrapper drops only
+that field.

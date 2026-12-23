@@ -23,6 +23,47 @@ def schema():
         yield ddl
 
 
+def rolling(url):
+    """Run production triggers with just the referenced order/rebuild columns."""
+    source = (ROOT / "schemas/30_shop.sql").read_text()
+    functions = ["note_projection_write", "acknowledge_projection_writes",
+                 "keep_legacy_order_pending", "record_nft_order_publication"]
+    triggers = ["nft_order_written_insert", "legacy_order_written_insert",
+                "chain_cursor_publication", "legacy_order_publication_gate",
+                "chain_cursor_nft_order_publication"]
+    ddl = """
+        CREATE TABLE shop.nft_order(network text);
+        CREATE TABLE shop.legacy_order(network text);
+        CREATE TABLE shop.legacy_order_rebuild(network text, applying boolean, phase text);
+        INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,full_history,chain_id)
+        VALUES ('nft','matic',1,9,true,137),('nft','ethereum',1,9,true,1);
+    """
+    for name in functions:
+        body, = re.findall(r"CREATE FUNCTION shop\." + name + r"\(\).*?\n\$\$;", source, re.S)
+        ddl += "\n" + body
+    for name in triggers:
+        body, = re.findall(r"CREATE TRIGGER " + name + r"\s+[^;]+;", source)
+        ddl += "\n" + body
+    execute(url, ddl)
+    read = """SELECT network,projection,pending,written_through FROM shop.projection_write
+              ORDER BY network,projection;"""
+    publish = """UPDATE shop.chain_cursor SET folded_block=8, folded_at='2026-01-01'
+                 WHERE network='matic';"""
+    execute(url, read)
+    execute(url, publish + read, "matic|nft_order|f|8")
+    execute(url, """
+        INSERT INTO shop.legacy_order_rebuild VALUES ('matic',true,'applying');
+        INSERT INTO shop.legacy_order VALUES ('matic');
+        INSERT INTO shop.nft_order VALUES ('matic'),('ethereum');
+    """ + publish + read, "ethereum|nft_order|t|9\nmatic|legacy_order|t|9\nmatic|nft_order|t|9")
+    # Older publisher renews at the same height. Only the rebuild stays pending.
+    renew = publish.replace('01-01', '01-02')
+    execute(url, renew + read, "ethereum|nft_order|t|9\nmatic|legacy_order|t|9\nmatic|nft_order|f|9")
+    execute(url, "UPDATE shop.legacy_order_rebuild SET phase='cleanup';" +
+            publish.replace('01-01', '01-03') + read,
+            "ethereum|nft_order|t|9\nmatic|legacy_order|f|9\nmatic|nft_order|f|9")
+
+
 def progress(url):
     h = "0x" + "ab" * 32
     other = "0x" + "cd" * 32
@@ -147,6 +188,10 @@ def cascade(url):
 
 
 if __name__ == "__main__":
+    with database() as url:
+        execute(url, "\n".join(schema()))
+        rolling(url)
+        print("Rolling publication triggers passed")
     with database() as url:
         execute(url, "\n".join(schema()))
         progress(url)

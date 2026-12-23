@@ -1,4 +1,5 @@
 """Run with GATEWAY_TEST_NGINX=nginx (or its path) and optionally GATEWAY_TEST_MIME."""
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection, HTTPResponse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -33,16 +34,29 @@ if (folder / "pods").exists():
     original = socket.getaddrinfo
     def addresses(host, port, *args, **kwargs):
         if host == "api-peers":
-            return [item for ip in (folder / "pods").read_text().split()
-                    for item in original(ip, port, *args, **kwargs)]
+            pods = (folder / "pods").read_text()
+            if pods == "unresolvable":
+                raise socket.gaierror(socket.EAI_AGAIN, "resolver unavailable")
+            return [item for ip in pods.split() for item in original(ip, port, *args, **kwargs)]
         return original(host, port, *args, **kwargs)
     socket.getaddrinfo = addresses
 render = gateway.render
 def isolated(*args, **kwargs):
-    return (render(*args, **kwargs)
-            .replace("listen 8080", "listen 127.0.0.1:" + port)
+    if (folder / "broken").exists():
+        return "broken;"
+    text = render(*args, **kwargs)
+    # The scene storage port is the public one in that mode.
+    if "listen 8081" in text:
+        text = text.replace("listen 8080", f"listen unix:{folder}/health.sock").replace("listen 8081", "listen 8080")
+    return (text.replace("listen 8080", "listen 127.0.0.1:" + port)
             .replace("worker_processes auto", "worker_processes 2"))
 gateway.render = isolated
+if hasattr(gateway, "render_files"):
+    render_files = gateway.render_files
+    gateway.render_files = lambda *args, **kwargs: (
+        render_files(*args, **kwargs).replace("worker_processes auto", "worker_processes 2"))
+    gateway.render = lambda *args, **kwargs: (
+        isolated(*args, **kwargs).replace("proxy_read_timeout 30s", "proxy_read_timeout 2s"))
 sys.exit(gateway.main(folder=folder))
 """
 
@@ -63,12 +77,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         peer = self.server
-        if self.path == "/health/ready":
+        if self.path.startswith("/world-storage/") and peer.drops_reads:
+            peer.reads += 1
+            self.close_connection = True
+        elif self.path == "/health/ready":
             self.reply(200 if peer.ready else 503)
         elif self.path == "/health/connector":
             self.reply(200 if peer.connector else 503)
         elif self.path == "/health":
-            report = {"apiProcesses": 2, "details": {"postgres": {"status": peer.postgres, "required": False}}}
+            postgres = peer.postgres
+            if peer.failed_reports:
+                peer.failed_reports -= 1
+                postgres = "fail"
+            report = {"apiProcesses": 2, "details": {"postgres": {"status": postgres, "required": False}}}
             self.reply(200 if peer.ready else 503, json.dumps(report).encode())
         elif self.path.startswith("/contents/"):
             self.send_response(200)
@@ -77,6 +98,10 @@ class Handler(BaseHTTPRequestHandler):
             negotiated = self.headers.get("X-Storage-Cache-Handoff") == "1" and not filename.startswith("legacy-")
             cache = "X-Storage-Cache-Control" if negotiated else "Cache-Control"
             self.send_header(cache, "public, max-age=31536000, immutable")
+            for name, value in {"Content-Type": "image/png", "ETag": '"tag"', "Content-Length": "0",
+                                "Content-Security-Policy": "sandbox",
+                                "Access-Control-Expose-Headers": "ETag"}.items():
+                self.send_header(name, value)
             self.end_headers()
         elif self.path == "/ws" and self.headers.get("Upgrade") == "websocket":
             self.protocol_version = "HTTP/1.1"
@@ -125,6 +150,7 @@ class Handler(BaseHTTPRequestHandler):
 @unittest.skipUnless(os.getenv("GATEWAY_TEST_NGINX"), "set GATEWAY_TEST_NGINX to run real nginx")
 class GatewayFixture(unittest.TestCase):
     headless = False
+    settings = {}
 
     def replica(self, name, address=(LOOPBACK, 0)):
         peer = ThreadingHTTPServer(address, Handler)
@@ -134,6 +160,9 @@ class GatewayFixture(unittest.TestCase):
         peer.ready = True
         peer.connector = name == b"A"
         peer.postgres = "pass"
+        peer.failed_reports = 0
+        peer.drops_reads = False
+        peer.reads = 0
         peer.writes = []
         peer.paths = []
         threading.Thread(target=peer.serve_forever, args=(0.05,), daemon=True).start()
@@ -149,6 +178,9 @@ class GatewayFixture(unittest.TestCase):
         content = folder / "content"
         content.mkdir()
         (content / "available").write_bytes(b"blob")
+        self.blob = content / "large"
+        with self.blob.open("wb") as blob:
+            blob.truncate(64 * 1024 * 1024)
         table = folder / "routes.json"
         table.write_text(json.dumps(TABLE))
         mime = folder / "mime.types"
@@ -172,18 +204,24 @@ class GatewayFixture(unittest.TestCase):
                    GATEWAY_APIS_UPSTREAMS=peers, GATEWAY_CONNECTOR_UPSTREAMS=peers,
                    GATEWAY_PRIMARY_UPSTREAMS=primary, GATEWAY_SITES_UPSTREAMS=primary,
                    GATEWAY_CONTENT_DIR=str(content))
+        env.update(self.settings)
+        self.folder = folder
         with socket.socket() as listener:
             listener.bind((LOOPBACK, 0))
             self.address = listener.getsockname()
         self.log = folder / "gateway.log"
         self.access = folder / "access.log"
-        with self.log.open("wb") as log, self.access.open("wb") as access:
-            self.gateway = subprocess.Popen(
-                [sys.executable, "-B", "-c", START_GATEWAY, folder, str(self.address[1]),
-                 "--table", table, "--nginx", Path(nginx).resolve(),
-                 "--mime", Path(os.getenv("GATEWAY_TEST_MIME", mime)).resolve()],
-                cwd=GATEWAY, env=env, start_new_session=True, stdout=access, stderr=log)
+        self.command = [sys.executable, "-B", "-c", START_GATEWAY, folder, str(self.address[1]),
+                        "--table", table, "--nginx", Path(nginx).resolve(),
+                        "--mime", Path(os.getenv("GATEWAY_TEST_MIME", mime)).resolve()]
+        self.env = env
+        self.start_gateway()
         self.addCleanup(self.stop_gateway)
+
+    def start_gateway(self):
+        with self.log.open("ab") as log, self.access.open("ab") as access:
+            self.gateway = subprocess.Popen(self.command, cwd=GATEWAY, env=self.env, start_new_session=True,
+                                            stdout=access, stderr=log)
 
     def stop_gateway(self):
         self.gateway.terminate()
@@ -195,10 +233,11 @@ class GatewayFixture(unittest.TestCase):
             except ProcessLookupError:
                 pass
 
-    def request(self, path, body=None, method=None, host="localhost"):
-        conn = HTTPConnection(*self.address, timeout=2)
+    def request(self, path, body=None, method=None, host="localhost", client=None, timeout=2):
+        conn = HTTPConnection(*self.address, timeout=timeout)
+        headers = {"Host": host, **({"X-Forwarded-For": client} if client else {})}
         try:
-            conn.request(method or ("GET" if body is None else "POST"), path, body, {"Host": host})
+            conn.request(method or ("GET" if body is None else "POST"), path, body, headers)
             response = conn.getresponse()
             self.headers = response.headers
             return response.status, response.read()
@@ -224,6 +263,19 @@ class GatewayFixture(unittest.TestCase):
             matched = observed == expected
             time.sleep(0.1)
         self.fail(f"{path} expected {expected}, got {observed}\n{self.log.read_text()[-3000:]}")
+
+    def stall(self, peer):
+        """Leave new connections to this peer unanswered, as a node that vanished does."""
+        peer.shutdown()
+        for _ in range(64):
+            conn = socket.socket()
+            self.addCleanup(conn.close)
+            conn.settimeout(0.3)
+            try:
+                conn.connect(peer.server_address)
+            except TimeoutError:
+                return
+        self.fail("the listener still accepts connections")
 
     def open_socket(self):
         sock = socket.create_connection(self.address, timeout=3)
@@ -280,6 +332,36 @@ class RollingDeploymentTest(GatewayFixture):
         if commit:
             self.assertEqual(json.loads(body), {"replicas": replicas, "commitHash": commit})
 
+    def test_a_failed_report_updates_the_release_check_without_a_reload(self):
+        self.expect_rollout(2, "a" * 40)
+        self.expect_pool("/ping", b"A", b"B")
+        reloads = self.log.read_text().count("gateway revision ")
+        self.a.failed_reports = 1
+        deadline = time.monotonic() + 5
+        while self.request("/_gateway/rollout")[0] == 200:
+            self.assertLess(time.monotonic(), deadline, "the failed report left the release complete")
+            time.sleep(0.02)
+        self.expect_rollout(2, "a" * 40)
+        self.assertEqual(self.log.read_text().count("gateway revision "), reloads, self.log.read_text())
+
+    def test_only_a_gateway_that_reaches_a_process_is_ready(self):
+        ready = b"200\n"
+        self.expect_pool("/_gateway/ready", ready)
+        self.a.core_only = self.b.core_only = True
+        self.a.ready = self.b.ready = False
+        self.expect_pool("/ping")
+        self.expect_pool("/_gateway/ready", ready)
+        pods = self.pods.read_text()
+        # A name without addresses withdraws every process at once.
+        self.pods.write_text("")
+        self.expect_pool("/_gateway/ready")
+        self.assertEqual(self.request("/_gateway/healthz")[0], 200)
+        self.pods.write_text(pods)
+        self.expect_pool("/_gateway/ready", ready)
+        self.stall(self.a)
+        self.stall(self.b)
+        self.expect_pool("/_gateway/ready")
+
     def test_surge_and_replacement_keep_http_available_during_connector_handoff(self):
         self.expect_pool("/ping", b"A", b"B")
         self.expect_pool("/ws", b"A")
@@ -321,7 +403,113 @@ class RollingDeploymentTest(GatewayFixture):
         self.expect_rollout(2, "b" * 40)
 
 
+@unittest.skipUnless(sys.platform == "linux", "requires the Linux loopback subnet")
+class ClientAffinityTest(GatewayFixture):
+    headless = True
+    settings = {"GATEWAY_TRUSTED_PROXY_CIDRS": f"{LOOPBACK}/32"}
+
+    def test_only_the_clients_of_a_joining_or_leaving_peer_move(self):
+        def owners():
+            return {client: self.request("/social-rpc", client=client)[1]
+                    for client in (f"198.51.100.{host}" for host in range(1, 201))}
+
+        self.expect_pool("/ping", b"A", b"B")
+        two = owners()
+        self.assertEqual(set(two.values()), {b"A", b"B"})
+        self.pods.write_text("127.0.0.1 127.0.0.2 127.0.0.3")
+        self.expect_pool("/ping", b"A", b"B", b"C")
+        three = owners()
+        self.assertEqual({three[client] for client in two if three[client] != two[client]}, {b"C"})
+        self.pods.write_text("127.0.0.2 127.0.0.3")
+        self.expect_pool("/ping", b"B", b"C")
+        rolled = owners()
+        self.assertEqual({three[client] for client in three if rolled[client] != three[client]}, {b"A"})
+
+
+@unittest.skipUnless(sys.platform == "linux", "requires the Linux loopback subnet")
+class SceneStorageTest(GatewayFixture):
+    settings = {"GATEWAY_MODE": "scene-storage", "GATEWAY_ACTIVE_READINESS": "false",
+                "GATEWAY_CONNECTOR_UPSTREAMS": ""}
+
+    def test_a_broken_connection_never_repeats_a_write(self):
+        self.expect_pool("/values/k", b"A", b"B")
+        for peer in (self.a, self.b):
+            peer.dispatched = peer.release = threading.Event()
+            peer.release.set()
+        self.assertEqual(self.request("/values/disconnect", b"once", "PUT")[0], 502)
+        self.assertEqual(self.a.writes + self.b.writes, [b"once"])
+        self.assertEqual(self.a.paths + self.b.paths, ["/world-storage/values/disconnect"])
+
+    def test_a_broken_connection_repeats_a_read(self):
+        self.expect_pool("/values/k", b"A", b"B")
+        self.a.drops_reads = True
+        for _ in range(4):
+            self.assertEqual(self.request("/values/k"), (200, b"B"))
+        self.assertGreater(self.a.reads, 0)
+
+
 class ReadyNginxTest(GatewayFixture):
+    @unittest.skipUnless(sys.platform == "linux", "a full Linux accept queue drops connection attempts")
+    def test_unanswered_connections_fail_within_the_connect_timeout(self):
+        self.b.ready = False
+        self.expect_pool("/ping", b"A")
+        self.stall(self.a)
+
+        def fail(path, body=None):
+            started = time.monotonic()
+            status, _ = self.request(path, body, timeout=8)
+            return status, time.monotonic() - started
+
+        # An API read, a buffered write and a Sites page, before readiness withdraws the peer.
+        with ThreadPoolExecutor() as clients:
+            replies = [clients.submit(fail, *args) for args in (("/ping",), ("/write", b"body"), ("/",))]
+            for reply in replies:
+                status, seconds = reply.result()
+                self.assertEqual(status, 504)
+                self.assertLess(seconds, 4)
+
+    def test_a_refused_configuration_keeps_serving_and_is_tried_twice(self):
+        self.expect_pool("/ping", b"A", b"B")
+        broken = self.folder / "broken"
+        broken.touch()
+        self.b.ready = False
+
+        def wait_for(condition, seconds):
+            deadline = time.monotonic() + seconds
+            while not condition():
+                self.assertLess(time.monotonic(), deadline, self.log.read_text()[-2000:])
+                self.assertEqual(self.request("/ping")[0], 200)
+                time.sleep(0.2)
+
+        wait_for(lambda: 'unknown directive "broken"' in self.log.read_text(), 8)
+        broken.unlink()
+        wait_for(lambda: "retrying once" in self.log.read_text(), 16)
+        self.expect_pool("/ping", b"A")
+        broken.touch()
+        self.b.ready = True
+        self.assertNotEqual(self.gateway.wait(timeout=45), 0)
+        self.assertIn("did not activate", self.log.read_text().splitlines()[-1])
+
+    def test_a_configuration_that_cannot_be_written_is_tried_until_it_can(self):
+        self.expect_pool("/ping", b"A", b"B")
+        # Stands in for a full disk.
+        blocker = self.folder / "nginx.next"
+        blocker.mkdir()
+        self.b.ready = False
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            self.assertEqual(self.request("/ping")[0], 200)
+            time.sleep(0.2)
+        self.assertEqual(self.log.read_text().count("can't write the new configuration"), 1)
+        blocker.rmdir()
+        self.expect_pool("/ping", b"A")
+        blocker.mkdir()
+        self.gateway.send_signal(signal.SIGQUIT)
+        time.sleep(2)
+        self.assertEqual(self.request("/ping"), (200, b"A"))
+        blocker.rmdir()
+        self.assertEqual(self.gateway.wait(timeout=15), 0)
+
     def test_idle_handoff_reloads_directly_to_the_new_connector(self):
         self.expect_pool("/ws", b"A")
         # Let the startup reload cooldown elapse so an empty pool would
@@ -459,20 +647,26 @@ class ReadyNginxTest(GatewayFixture):
         self.a.core_only = self.b.core_only = True
         self.a.ready = self.b.ready = False
         self.expect_pool("/ping")
-        self.assertEqual(self.request("/_gateway/ready")[0], 503)
+        self.assertEqual(self.request("/_gateway/ready")[0], 200)
         for path in ["/places/api/places?limit=1", "/content/deployments?limit=1", "/content/status",
-                     "/auth-api/socket.io", "/ws"]:
+                     "/comms-gatekeeper/v1/scene-rooms?occupied=true",
+                     "/comms-gatekeeper/v1/scene-rooms/name.dcl.eth/bafkreiscene", "/auth-api/socket.io", "/ws"]:
             self.assertEqual(self.request(path)[0], 200, path)
-        for path in ["/auth-api/requests", "/auth-api/v2/requests/123-456/resume"]:
-            self.assertEqual(self.request(path, b"auth")[0], 200, path)
-        self.assertEqual((self.a.writes + self.b.writes).count(b"auth"), 2)
+        for path in ["/auth-api/requests", "/auth-api/v2/requests/123-456/resume",
+                     "/comms-gatekeeper/livekit-webhook", "/comms-gatekeeper/get-server-scene-adapter"]:
+            self.assertEqual(self.request(path, b"allowed")[0], 200, path)
+        self.assertEqual((self.a.writes + self.b.writes).count(b"allowed"), 4)
         for path in ["/camera-reel-service/api/images", "/content/entities", "/gc",
-                     "/places/api/places/asset", "/private", "/content/status"]:
+                     "/places/api/places/asset", "/private", "/content/status",
+                     "/comms-gatekeeper/get-scene-adapter", "/comms-gatekeeper/v1/scene-rooms"]:
             self.assertEqual(self.request(path, b"blocked")[0], 503, path)
+        for path in ["/comms-gatekeeper/report-user/id", "/comms-gatekeeper/v1/scene-rooms/realm"]:
+            self.assertEqual(self.request(path)[0], 503, path)
         self.assertNotIn(b"blocked", self.a.writes + self.b.writes)
         self.assertEqual(self.request("/contents/file")[0], 503)
         self.a.core_only = self.b.core_only = False
         self.expect_pool("/content/status")
+        self.assertEqual(self.request("/_gateway/ready")[0], 503)
         self.a.ready = True
         self.expect_pool("/ping", b"A")
         self.assertEqual(self.request("/write", b"restored"), (200, b"A"))
@@ -533,3 +727,120 @@ class ReadyNginxTest(GatewayFixture):
         b.ready = True
         self.expect_pool("/ping", b"B")
         self.assertEqual(self.request("/_gateway/ready")[0], 200)
+
+
+class FileServerTest(GatewayFixture):
+    def file_readers(self):
+        """The processes that have the large blob open."""
+        readers = set()
+        for link in Path("/proc").glob("[0-9]*/fd/*"):
+            try:
+                if link.readlink() == self.blob:
+                    readers.add(int(link.parts[2]))
+            except OSError:
+                pass
+        return readers
+
+    def hang_file_reads(self):
+        """Stop each process a download makes read the blob, as a hung mount does."""
+        for _ in range(4):
+            conn = HTTPConnection(*self.address, timeout=1)
+            self.addCleanup(conn.close)
+            conn.request("GET", "/contents/large", headers={"Host": "localhost"})
+            try:
+                conn.getresponse()
+            except TimeoutError:
+                return
+            for pid in self.file_readers():
+                os.kill(pid, signal.SIGSTOP)
+                self.addCleanup(self.resume, pid)
+        self.fail("downloads still reach a process that can read the blob")
+
+    @staticmethod
+    def resume(pid):
+        try:
+            os.kill(pid, signal.SIGCONT)
+        except ProcessLookupError:
+            pass
+
+    @unittest.skipUnless(sys.platform == "linux", "requires procfs")
+    def test_a_hung_content_mount_fails_only_file_downloads(self):
+        self.expect_pool("/ping", b"A", b"B")
+        self.hang_file_reads()
+        for path in ("/_gateway/healthz", "/", "/ping", "/_gateway/ready"):
+            for _ in range(4):
+                self.assertEqual(self.request(path)[0], 200, path)
+        self.assertEqual(self.request("/write", b"body")[0], 200)
+        conn = HTTPConnection(*self.address, timeout=6)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/contents/available", headers={"Host": "localhost"})
+        with conn.getresponse() as response:
+            self.assertEqual(response.status, 503)
+            self.assertEqual(response.headers["Retry-After"], "5")
+            self.assertEqual(response.headers.get_all("Cache-Control"), ["no-store"])
+        # A pool change and a planned stop must not wait for the mount.
+        self.b.ready = False
+        self.expect_pool("/ping", b"A")
+        self.gateway.send_signal(signal.SIGTERM)
+        self.assertEqual(self.gateway.wait(timeout=4), 0)
+        self.assertEqual(self.file_readers(), set())
+
+    @unittest.skipUnless(sys.platform == "linux", "requires procfs")
+    def test_file_downloads_return_after_the_file_server_dies(self):
+        self.expect_pool("/contents/available", b"blob")
+        self.hang_file_reads()
+        os.kill(int((self.log.parent / "files.pid").read_text()), signal.SIGKILL)
+        self.expect_pool("/contents/available", b"blob")
+        self.assertIn("file server exited; restarting it", self.log.read_text())
+        self.assertEqual(self.request("/ping")[0], 200)
+
+    @unittest.skipUnless(sys.platform == "linux", "needs a second loopback address")
+    def test_one_address_cannot_take_every_download(self):
+        self.expect_pool("/ping", b"A", b"B")
+
+        def download(path, address=LOOPBACK):
+            conn = HTTPConnection(*self.address, timeout=4, source_address=(address, 0))
+            self.addCleanup(conn.close)
+            conn.request("GET", path, headers={"Host": "localhost"})
+            return conn.getresponse()
+
+        slow = [download("/contents/large") for _ in range(128)]
+        self.assertEqual({response.status for response in slow}, {200})
+        refused = download("/contents/available")
+        self.assertEqual((refused.status, refused.headers["Retry-After"], refused.headers.get_all("Cache-Control")),
+                         (503, "5", ["no-store"]))
+        self.assertEqual(self.request("/ping")[0], 200)
+        self.assertEqual(download("/contents/available", "127.0.0.9").status, 200)
+
+    def test_a_killed_gateway_starts_again_in_the_same_directory(self):
+        self.expect_pool("/contents/available", b"blob")
+        groups = {self.gateway.pid}
+        if (self.log.parent / "files.pid").exists():
+            groups.add(int((self.log.parent / "files.pid").read_text()))
+        for group in groups:
+            os.killpg(group, signal.SIGKILL)
+        self.gateway.wait()
+        self.assertTrue((self.log.parent / "status.sock").exists())
+        self.start_gateway()
+        self.expect_pool("/contents/available", b"blob")
+        self.assertEqual(self.request("/write", b"body")[0], 200)
+
+    def test_a_handoff_keeps_the_apis_headers(self):
+        self.expect_pool("/ping", b"A", b"B")
+        self.assertEqual(self.request("/contents/available"), (200, b"blob"))
+        for name, value in {"Content-Type": "image/png", "ETag": '"tag"', "Content-Security-Policy": "sandbox",
+                            "Access-Control-Expose-Headers": "ETag", "Content-Length": "4"}.items():
+            self.assertEqual(self.headers.get_all(name), [value], name)
+        modified = self.headers["Last-Modified"]
+        for headers, expected in (({"Range": "bytes=0-1"}, (200, b"blob")),
+                                  ({"If-Modified-Since": modified}, (304, b"")),
+                                  # The API answers 304 to its own tag. The pointer moved to a file of the same second.
+                                  ({"If-Modified-Since": modified, "If-None-Match": '"old"'}, (200, b"blob")),
+                                  ({"If-None-Match": '"old"'}, (200, b"blob")),
+                                  ({"X-Accel-Redirect": "/__protected_storage/large"}, (200, b"blob"))):
+            conn = HTTPConnection(*self.address, timeout=4)
+            self.addCleanup(conn.close)
+            conn.request("GET", "/contents/available", headers={"Host": "localhost", **headers})
+            with conn.getresponse() as response:
+                self.assertEqual((response.status, response.read()), expected, headers)
+        self.assertEqual(self.request("/__protected_storage/available")[0], 404)

@@ -20,7 +20,7 @@ vi.mock("@magic-ext/oauth2", () => ({ OAuthExtension: class {} }));
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { markMagicSession } from "@/data/lib/auth/magic-session";
 import { managedTypedDataCheck } from "@/data/lib/auth/managed-typed-data";
-import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
+import { managedShopProvider, type ResaleAuthority } from "@/data/lib/auth/shop-wallet";
 import { recordSignIn } from "@/data/lib/auth/signin-kind";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { signedInAs } from "@/data/lib/auth/typed-data";
@@ -121,13 +121,19 @@ function signedInWithMagic() {
 const grant = (operator: string = MARKET.address): OperatorGrantIntent => ({ kind: "operatorGrant", account: ACCOUNT, chainId: CHAIN.POLYGON, registry: COLLECTION, operator });
 
 /**
+ * The web Shop's word on a resale step, which a permission is (resaleAuthority.ts has its own test): here it agrees to
+ * every one, so what decides is the wallet's own checks.
+ */
+const webShopWord: ResaleAuthority = async () => () => true;
+
+/**
  * TokenSell's permission step: the confirmation held to the sign-in it was given with, the confirmed intent bound to the
  * original wallet, then guardStep and ensureApproval.
  */
 function givePermission(
   opts: { during?: () => void; operator?: string; intent?: ReturnType<typeof confirmIntent<OperatorGrantIntent>>; review?: ReturnType<typeof reviewAttempt>; signerAlone?: boolean } = {},
 ) {
-  const provider = managedShopProvider(ACCOUNT, undefined, managedTypedDataCheck(factories(opts.during)));
+  const provider = managedShopProvider(ACCOUNT, undefined, managedTypedDataCheck(factories(opts.during)), undefined, undefined, webShopWord);
   // `signerAlone`: a confirmation not held to the sign-in, so the wallet's own hold is what stops it.
   const attempt = opts.review ?? reviewAttempt();
   const review = opts.signerAlone ? attempt : liveWhile(attempt, signedInAs(ACCOUNT));
@@ -156,7 +162,7 @@ describe.each([
 
   it("gives it on no plain request, to no older marketplace, and for no confirmation of other terms", async () => {
     signIn();
-    const provider = managedShopProvider(ACCOUNT, undefined, managedTypedDataCheck(factories()));
+    const provider = managedShopProvider(ACCOUNT, undefined, managedTypedDataCheck(factories()), undefined, undefined, webShopWord);
     await expect(
       guardStep(provider, (to) => ensureApproval({ ...to, review: reviewAttempt(), contractAddress: COLLECTION, chainId: CHAIN.POLYGON, wait: noWait, account: ACCOUNT })),
     ).rejects.toMatchObject({ code: 4100 });
@@ -223,7 +229,7 @@ describe("the in-app wallet's signer", () => {
 
   it("signs an exact revocation on a plain request, as before", async () => {
     signedInWithThirdweb();
-    const provider = managedShopProvider(ACCOUNT, undefined, managedTypedDataCheck(factories()));
+    const provider = managedShopProvider(ACCOUNT, undefined, managedTypedDataCheck(factories()), undefined, undefined, webShopWord);
     const revoke = `${GRANT_SELECTOR}${MARKET.address.slice(2).padStart(64, "0")}${"0".repeat(64)}` as Hex;
     const typed = {
       types: {

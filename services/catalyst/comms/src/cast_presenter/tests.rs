@@ -1780,6 +1780,66 @@ async fn a_token_stays_taken_until_its_stopped_bot_shut_down() {
     assert!(presenter.reserve(&GOOD).await.is_ok());
 }
 
+async fn assert_active(presenter: &Arc<Presenter>, active: bool) {
+    let (status, headers, body) = fetch(presenter.clone(), "/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers, "application/json; no-store");
+    // The whole body: the route is public.
+    assert_eq!(
+        String::from_utf8(body).unwrap(),
+        format!(r#"{{"active":{active}}}"#)
+    );
+}
+
+#[tokio::test]
+async fn the_status_is_active_from_the_reservation_until_the_bot_has_shut_down() {
+    let launcher = FakeLauncher::new(json!({}));
+    let presenter = Presenter::new(launcher.clone(), target(), 3, None);
+    assert_active(&presenter, false).await;
+
+    let slot = presenter.reserve(&GOOD).await.ok().unwrap();
+    assert_active(&presenter, true).await;
+    drop(slot);
+    assert_active(&presenter, false).await;
+
+    let info = presenter
+        .create(test_pdf(1), &GOOD, "a.pdf", None)
+        .await
+        .unwrap();
+    assert_active(&presenter, true).await;
+
+    // The stop announces, holding the session's locks, then shuts the bot down.
+    let (bot, _room) = launcher.last();
+    let (publish, shutdown) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    *bot.publish_gate.lock() = Some(publish.clone());
+    *bot.shutdown_gate.lock() = Some(shutdown.clone());
+    let stopping = tokio::spawn({
+        let presenter = presenter.clone();
+        async move { presenter.stop(&info.id).await }
+    });
+    settle_until(|| bot.publish_waiting.load(Ordering::SeqCst)).await;
+    assert_eq!(presenter.active_sessions(), 0);
+    assert_active(&presenter, true).await;
+    let sent = data_messages(&bot).len();
+    publish.notify_one();
+    settle_until(|| data_messages(&bot).len() > sent).await;
+    assert_active(&presenter, true).await;
+    shutdown.notify_one();
+    stopping.await.unwrap();
+    assert_active(&presenter, false).await;
+}
+
+#[tokio::test]
+async fn the_status_without_a_bot_is_inactive() {
+    let (status, headers, body) = fetch(None, "/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers, "application/json; no-store");
+    assert_eq!(body, br#"{"active":false}"#);
+}
+
 #[tokio::test]
 async fn the_concurrency_limit_answers_before_connecting() {
     let launcher = FakeLauncher::new(json!({}));

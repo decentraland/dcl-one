@@ -8,6 +8,7 @@
 //! only while the catalogue holds none of them, and otherwise lists only
 //! them until a pass completes ([`OwnRowsOnly`]).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
@@ -480,7 +481,7 @@ async fn freshness(
     state: &SharedState,
     mirrors: &[&'static str],
     object: Option<&Object<'_>>,
-) -> Result<Found, sqlx::Error> {
+) -> Result<Found, Arc<sqlx::Error>> {
     let mut freshness = Freshness::Live;
     let mut missing = None;
     let mut stale_at: Option<NaiveDateTime> = None;
@@ -489,13 +490,13 @@ async fn freshness(
         let pool = state.pool.clone();
         let mut this = state
             .pass_markers
-            .get_or_fetch(mirror, || async move {
+            .get_or_fetch_shared(mirror, || async move {
                 // A stopped importer may have written only its first page.
                 let row = sqlx::query_as::<_, (bool, Option<NaiveDateTime>)>(
                     "SELECT adopted_at IS NULL, last_complete_pass_at FROM explore.mirror_state WHERE mirror = $1"
                 ).bind(mirror).fetch_optional(&pool).await?;
                 let (imported, last) = row.unwrap_or_default();
-                Ok::<_, sqlx::Error>(Freshness::of(imported, last))
+                Ok::<_, Arc<sqlx::Error>>(Freshness::of(imported, last))
             })
             .await?;
         let (on, var, interval) = configured(&state.settings, mirror);
@@ -515,7 +516,9 @@ async fn freshness(
             let pool = state.pool.clone();
             let local = state
                 .local_rows
-                .get_or_fetch(mirror, || async move { origin::any(&pool, mirror).await })
+                .get_or_fetch_shared(mirror, || async move {
+                    origin::any(&pool, mirror).await.map_err(Arc::new)
+                })
                 .await?;
             if local {
                 this = Freshness::Live;
@@ -568,6 +571,34 @@ async fn freshness(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_failed_pass_marker_is_shared_only_by_its_waiters() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let state = Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            Settings::for_tests(),
+            None,
+        ));
+        sqlx::query("ALTER TABLE explore.mirror_state RENAME TO mirror_state_away")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mirrors = [PLACES_MIRROR];
+        let read = || freshness(&state, &mirrors, None);
+        let (first, second) = tokio::join!(read(), read());
+        let (Err(first), Err(second)) = (first, second) else {
+            panic!("both readers should see the unavailable marker");
+        };
+        assert!(Arc::ptr_eq(&first, &second));
+        sqlx::query("ALTER TABLE explore.mirror_state_away RENAME TO mirror_state")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(read().await.is_ok());
+    }
 
     #[test]
     fn reads_of_the_mirrored_catalogues_and_nothing_else() {

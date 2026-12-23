@@ -24,7 +24,7 @@ pub(super) fn recorder() -> (PrometheusHandle, impl Drop) {
     (handle, guard)
 }
 
-async fn enet_transports(capacity: u32) -> Transports {
+pub(super) async fn enet_transports(capacity: u32) -> Transports {
     let host = Host::bind(HostConfig {
         bind: "127.0.0.1:0".parse().unwrap(),
         max_peers: 4,
@@ -688,7 +688,7 @@ async fn input_from_a_never_admitted_webtransport_peer_counts_under_webtransport
     let (handle, _guard) = recorder();
     let mut transports = enet_transports(4).await;
     let mut server = PulseServer::new();
-    // A WebTransport session refused in `on_connect` never enters `connection_transports`, but
+    // A WebTransport session refused in `on_connect` never enters `connections`, but
     // frames already in flight from it still arrive: its slot id starts at the ENet capacity.
     let peer = crate::pulse::server::ENET_CAPACITY_U32;
     let input = client_msg(client_message::Message::Input(PlayerStateInput {

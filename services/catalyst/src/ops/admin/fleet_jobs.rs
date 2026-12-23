@@ -73,6 +73,7 @@ pub struct FleetReport {
     pub sync_intent: crate::content::operator_control::SyncIntent,
     pub snapshot_intent: crate::content::operator_control::SnapshotIntent,
     pub cache_epoch: i64,
+    pub operator_switches: crate::content::operator_control::Switches,
     /// The place catalogue rebuild requests: requested and completed
     /// generations (`/admin/api/places/rebuild`).
     pub place_rebuild_intent: crate::explore::places::derive_control::RebuildIntent,
@@ -161,7 +162,7 @@ impl Publisher {
         reports.extend(jobs.delivery_reports());
         reports.extend(jobs.cache_reports());
         reports.extend(jobs.group_reports());
-        let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
+        let mut held = jobs.lease_observations();
         held.sort_unstable_by_key(|l| l.acquisition);
         let full =
             self.details_due.is_none_or(|due| now >= due) || self.material_change(&reports, &held);
@@ -397,10 +398,11 @@ pub async fn read(pool: &PgPool) -> sqlx::Result<FleetReport> {
         let sync_intent = crate::content::operator_control::read_sync(pool).await?;
         let snapshot_intent = crate::content::operator_control::read_snapshot(pool).await?;
         let cache_epoch = crate::content::operator_control::read_cache_epoch(pool).await?;
+        let operator_switches = crate::content::operator_control::read_switches(pool).await?;
         let place_rebuild_intent = crate::explore::places::derive_control::read(pool).await?;
         let worlds_cleanup = sqlx::query_scalar("SELECT to_jsonb(c) FROM worlds.partial_upload_cleanup c WHERE singleton")
             .fetch_optional(pool).await?;
-        Ok(FleetReport { jobs, truncated, observed_at, sync_intent, snapshot_intent, cache_epoch, place_rebuild_intent, worlds_cleanup })
+        Ok(FleetReport { jobs, truncated, observed_at, sync_intent, snapshot_intent, cache_epoch, operator_switches, place_rebuild_intent, worlds_cleanup })
     }).await.unwrap_or(Err(sqlx::Error::PoolTimedOut))
 }
 

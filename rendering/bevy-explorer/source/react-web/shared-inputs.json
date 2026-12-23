@@ -7114,6 +7114,18 @@
           "kind": "regular"
         },
         {
+          "name": "ShopActiveListings.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopActiveListings.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopActiveListings.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopApproveOffers.tsx",
           "kind": "regular"
         },
@@ -9657,6 +9669,14 @@
       "path": "library/ui/apps/sites/help",
       "entries": [
         {
+          "name": "DiscordInvitePage.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "DiscordInvitePage.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "HelpAccordion.module.css",
           "kind": "regular"
         },
@@ -10106,6 +10126,10 @@
         },
         {
           "name": "ProfileReferrals.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "collectibles.layout.test.ts",
           "kind": "regular"
         },
         {
@@ -20069,6 +20093,14 @@
       "sha256": "c42346e3618ebca30bd7604afe95730cb0de46aa7f8eb4aad39425c0d872ff94"
     },
     {
+      "path": "library/ui/apps/shop/ShopActiveListings.module.css",
+      "sha256": "c8f35a894ba34128f046fabdb3d905ba6d3a5388618eeb7037d3d2af8e60b3cd"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopActiveListings.tsx",
+      "sha256": "77efc9b2d1288a2004d29304acd9258923709e39ee15aceaa42db1574e3b34a5"
+    },
+    {
       "path": "library/ui/apps/shop/ShopApproveOffers.tsx",
       "sha256": "e3b8f31e318a48e986a120099402efe75786f08b263ebabb6fad2a6a4bd58ded"
     },
@@ -20710,7 +20742,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "e0f793d4e8b74eac823a866ac90d5188f7998cf3175cd526e02b206dd02d1b67"
+      "sha256": "a901d9f13db1a8c74a1bcc449b206f9ef87c9657dc02f52669f8968508bd1569"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -21466,11 +21498,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesFooter.module.css",
-      "sha256": "c71184c43af71db3d23132f0457cb8e9fc151553dfca1cb5f154736849e5ddd5"
+      "sha256": "b48aed624ad5be0722c951abda2ef71d385a2bbeba87129f8c207dae73bd6711"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesFooter.tsx",
-      "sha256": "c6304d2375d6d84ca68b7950ad8ecee6da74c835835faefd45fc9d92350f6705"
+      "sha256": "467bc8cd7a0dc0e85e3976c80c9339a21352ad8b62647306b4bd0bbb6ea89075"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
@@ -21558,11 +21590,11 @@
     },
     {
       "path": "library/ui/apps/sites/download/DownloadActions.module.css",
-      "sha256": "047195305f3ec0d5aaabb3511db05c44358ef6b156c264e49479de759ea91eec"
+      "sha256": "ed64ec38ce76a783c07ad784dbdc95965594255c7f53ac6ea69bb5105ca38fcd"
     },
     {
       "path": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "sha256": "6285827fa6d8742e59f5806be89f2a05e006b687ed4843040d43b183dfd1b51a"
+      "sha256": "ada1e216902b803fcc7b9bfd33179814f42bc410bae66d86b23e95bb6e0bebd5"
     },
     {
       "path": "library/ui/apps/sites/download/DownloadPage.module.css",
@@ -21765,6 +21797,14 @@
       "sha256": "3faf8dd97ba1a5a5a7238c39ba817655c914588c2f62b8ce7e647faea9798e9b"
     },
     {
+      "path": "library/ui/apps/sites/help/DiscordInvitePage.module.css",
+      "sha256": "07a2942c57d62eef615e819c45108f9289a43533657a109c4381b0b3292aad89"
+    },
+    {
+      "path": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "sha256": "fc1224ac15a4ab34ca405506381c14c8f512f450a5a032dfa102d25a56322725"
+    },
+    {
       "path": "library/ui/apps/sites/help/HelpAccordion.module.css",
       "sha256": "1b9fe95933e4e83b47397f4322849e3547cd9d6f398893965b1ab312e66b40c2"
     },
@@ -21822,11 +21862,11 @@
     },
     {
       "path": "library/ui/apps/sites/home/ComeHangOut.module.css",
-      "sha256": "25533c5334cb4dbc6c1cbdec347791ac5e842390a728125a767ce8a602650d04"
+      "sha256": "dc964b825246090562aaaf4a4b29f4884d83eaf55171b68240268249dd7ea056"
     },
     {
       "path": "library/ui/apps/sites/home/ComeHangOut.tsx",
-      "sha256": "29480d1d1371746d66b752670607ec5163323e6f8bc3e7a4db100d28bde5c819"
+      "sha256": "c51129a1af805c755b0e20644145ee367fc16f01d8bbd3d3f99303e85b5a1f06"
     },
     {
       "path": "library/ui/apps/sites/home/Hero.module.css",
@@ -21834,7 +21874,7 @@
     },
     {
       "path": "library/ui/apps/sites/home/Hero.tsx",
-      "sha256": "fe85c971430469d24e0f4f1c342a0641ee8de2ac69d0b801ff2c07ddc36320de"
+      "sha256": "252c9f2fcaad2c5d2c5645a69c6305b8d1193bebc3bc6ff41074163ad22122d1"
     },
     {
       "path": "library/ui/apps/sites/home/WeeklyRituals.module.css",
@@ -21854,7 +21894,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "910ea58504dec3453d9ddb8fe32cd8b11fa81265c47299cafe5c320942836ac2"
+      "sha256": "277ce14e28bd8c447b0de6f20ddec2a61088506efc7c9e6d6e26319cd2f2fc24"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -21926,7 +21966,7 @@
     },
     {
       "path": "library/ui/apps/sites/places/JumpInModal.tsx",
-      "sha256": "825bac19f8a0a65ba957575485e48eb65cbfba0fec34c25b146d4fb66353eed2"
+      "sha256": "d158e508b088ba6cb1d2ba88d548d035415d535840bd9125132ee3bdbd067001"
     },
     {
       "path": "library/ui/apps/sites/places/LiveNow.module.css",
@@ -21942,7 +21982,7 @@
     },
     {
       "path": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "sha256": "14c93419209bd91a483eb3f07a6fa706de8269dedfc4cc667b5f35f971fd5a76"
+      "sha256": "caddaefa3e26f1dde786335f5c53e9d39aaa3f03158a792623de3fd182913e11"
     },
     {
       "path": "library/ui/apps/sites/places/PlaceGrid.module.css",
@@ -22018,11 +22058,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileCommunities.module.css",
-      "sha256": "709e5c9d3b3f0964a4a2e3ea23be42445b9970c8639d19de586671e00f63d817"
+      "sha256": "06c946f09e2fd3cda1784cf847e2d35eb74444316a90d24d512a046cf79a5fe8"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileCommunities.tsx",
-      "sha256": "7e7cfa59aae5807966016376846692bf4d0c9794053798e4ff9dcb7c672e8bc1"
+      "sha256": "60deedbcae95b01dd711ae553c0ecd9368c6029a0e30679f763da5c8dd46a5e5"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileError.tsx",
@@ -22090,15 +22130,15 @@
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.module.css",
-      "sha256": "13ade8dd1f8ff122dc7e6ab2a902e8c6e1fe5a27643b6e63979a04cc4018bad0"
+      "sha256": "7e473ad63d720390aacb10d3b39ae388057e2ea70e83e426fa971a52016329c7"
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
-      "sha256": "5084434c22b0e7e77e37d0de1f2760f10da529d0f0c3dfa59295f9da1b6632ee"
+      "sha256": "058ac4b6b9f4a152c4977f71d2e518670bbb84fb6013614a4844928dfd33da03"
     },
     {
       "path": "library/ui/apps/sites/profile/profile-copy.ts",
-      "sha256": "ab70c25f7c5e138c5916170b575a1c7ec8ddf17b046114db43c37fce0d94f307"
+      "sha256": "2b3e6dc54c4ccbadc365f64c74e13dc7b75116fa81687528059dfee32ff4f1b6"
     },
     {
       "path": "library/ui/apps/sites/profile/profileGradient.ts",
@@ -22498,11 +22538,11 @@
     },
     {
       "path": "library/ui/components/CommunityCard/CommunityCard.module.css",
-      "sha256": "1b152a6fcf1871f839a19ab2853ce14c0d6078020bff8d92059c75144078adfc"
+      "sha256": "8b11b1a2dd8579f933d66939d51ace7b142703b1953319b3d99e083d87d0461e"
     },
     {
       "path": "library/ui/components/CommunityCard/CommunityCard.tsx",
-      "sha256": "c5eb20137055ea4f08cf75e828414b03b764e24cf569b27ee77edae20ac4b33f"
+      "sha256": "9a154aae6ec6624329c038f6041abd5ad9937a7fb2f58d9872e55dbd167708e9"
     },
     {
       "path": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
@@ -22694,7 +22734,7 @@
     },
     {
       "path": "library/ui/components/Footer/Footer.module.css",
-      "sha256": "0ec1be869e828bb6f90a11a7fb4dad17a4384ed8718a405bbd3c7df7875e066d"
+      "sha256": "ccecb29e1889eef939627993f0a84dcbe184599ea8ab77d4dee84d284c514191"
     },
     {
       "path": "library/ui/components/Footer/Footer.tsx",
@@ -22830,7 +22870,7 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "6aec74c578f4994416056844ed82d2b331c7f71aab387ac80e9bf0eaa52cd72c"
+      "sha256": "53a47c1b74d5e680e209917d34dcfdd0a83237c7d44105b1d8615abd4770bcdc"
     },
     {
       "path": "library/ui/components/Modal/useMobileDialogMotion.ts",
@@ -22854,7 +22894,7 @@
     },
     {
       "path": "library/ui/components/NavBar/NavBar.module.css",
-      "sha256": "15116b8b761014b0c848acb372e8fda03fb877effebd2ef211320bee3dc9db21"
+      "sha256": "a16981b8bdefe3544bb2b0361e4b732f6d6ab53958ed10281d34ba3cd029cf94"
     },
     {
       "path": "library/ui/components/NavBar/NavBar.navigation.ts",
@@ -23270,7 +23310,7 @@
     },
     {
       "path": "library/ui/components/Tabs/Tabs.module.css",
-      "sha256": "d1267d0c368b14a00d6c8b3a8dfa0716553e2af87c2edc771f705e429eb3338d"
+      "sha256": "ba3354705176d9655ba98e164a9a7fda59ef29763dbf6e56a9d6a7e8373c68ee"
     },
     {
       "path": "library/ui/components/Tabs/Tabs.module.css.d.ts",
@@ -23306,7 +23346,7 @@
     },
     {
       "path": "library/ui/components/TextArrow/TextArrow.tsx",
-      "sha256": "23eec928189cd763aff595582050a4fff5bf2a086e1a7dd945a4f53a2bbd48a9"
+      "sha256": "552e0f51fa9959991e26f0fd33c442dc3499863fe2323d2a67790031dfb3a426"
     },
     {
       "path": "library/ui/components/TitleBar/TitleBar.module.css",
@@ -69456,6 +69496,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopActiveListings.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopActiveListings.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopActiveListings.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopActiveListings.tsx",
+      "to": "library/ui/apps/shop/ShopActiveListings.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopActiveListings.tsx",
+      "to": "library/ui/apps/shop/ShopActiveListings.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopActiveListings.tsx",
+      "to": "library/ui/apps/shop/ShopActiveListings.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopActiveListings.tsx",
+      "to": "library/ui/components/Radio/Radio.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopActiveListings.tsx",
+      "to": "library/ui/components/Radio/Radio.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopActiveListings.tsx",
+      "to": "library/ui/components/Radio/Radio.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopApproveOffers.tsx",
       "to": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
       "kind": "native:runtime"
@@ -75187,6 +75272,21 @@
     },
     {
       "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopActiveListings.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopActiveListings.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopActiveListings.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopApproveOffers.tsx",
       "kind": "native:runtime"
     },
@@ -78711,6 +78811,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
       "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
       "to": "library/ui/apps/sites/assets/dcl_name.svg",
       "kind": "native:runtime"
@@ -81501,6 +81616,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/chrome/sites-locale.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/chrome/sites-locale.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/chrome/sites-locale.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/sites/help/HelpAccordion.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -83448,6 +83608,21 @@
     {
       "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
       "kind": "test:runtime"
     },
     {
@@ -90618,6 +90793,21 @@
     {
       "from": "library/ui/components/Modal/Modal.tsx",
       "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "test:runtime"
     },
     {
@@ -101277,6 +101467,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopActiveListings.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopApproveOffers.tsx",
       "kind": "type"
     },
@@ -102023,6 +102218,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
       "kind": "type"
     },
     {

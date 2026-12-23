@@ -95,6 +95,10 @@ describe("ProfileCreationsScreen", () => {
       hat = card("Hat 0");
     });
 
+    it("should use the Creations layout", () => {
+      expect(link.closest("[data-creations]")).not.toBeNull();
+    });
+
     it("should link each card to its Shop item", () => {
       expect(link.getAttribute("href")).toBe("/shop/item/0xabc/0");
     });

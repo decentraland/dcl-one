@@ -18,6 +18,16 @@ use super::ssrf::{self, DownloadError};
 /// The router state: no presenter when no bot binary is configured.
 pub type PresenterState = Option<Arc<Presenter>>;
 
+/// `GET /status`: whether a presentation runs, starts or closes here. The
+/// route is public, so it says nothing more.
+pub async fn status(State(presenter): State<PresenterState>) -> impl IntoResponse {
+    let active = presenter.is_some_and(|presenter| presenter.occupied());
+    (
+        [(CACHE_CONTROL, "no-store")],
+        Json(json!({ "active": active })),
+    )
+}
+
 fn error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
 }

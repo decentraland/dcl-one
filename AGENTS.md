@@ -12,6 +12,7 @@
 - Tracked documentation must stand alone without local plans or private ledger exports.
 - For tracked documentation, ADRs, agent instructions, comments and PR prose, apply the [public-prose rule](rendering/bevy-explorer/docs/guidelines/contributing.md#public-prose), including its pre-publication search.
 - Make focused edits; preserve other agents' work.
+- Before sending a behaviour change for review, and again before pushing a fix for a review finding, open and follow [change-ready](.claude/skills/change-ready/SKILL.md).
 - When a change alters what a page, component or scene looks like, capture it yourself before you ask a question or finish: one pair of your branch and `main` at the same size for each view, look or window shape it changes, checked to show your change, attached to any question and included in the PR description. Build any mock data, fixtures or scripts needed only for those captures in a scratch worktree under `$TMPDIR`, and never commit them. If asked to remove capture-only files already added, remove them from the change and use scratch copies for the screenshots; complete that cleanup before unrelated investigation or scope questions. A preview link counts only when it serves your branch. If you cannot render it, say so and what you need; never promise captures later or leave them to someone else, and never ask someone to choose between visual options they cannot see.
 - Top-level tool versions (toolchains and system tools) are pinned in `tooling/versions.toml`, per the [Windows tool versions ADR](docs/adr/2026-12-01-windows-tool-versions.md); library dependencies stay in each workspace's own manifest and lockfile. Consumers still repeat some of these versions; a version change updates those copies in the same change.
 - When a build, test or tool fails because a tool is missing or at the wrong version: on Windows, run `make windoctor`, show the user the install commands it prints, and after the user approves them run `make windoctor-install DEPS=<tool> YES=1`; `YES=1` also runs the commands the wrapper prints for the Visual Studio C++ Build Tools, rustup and rust-script when one is missing; on Linux and macOS, use the Nix development shell (`nix develop`, [development](docs/development.md)).
@@ -175,8 +176,12 @@ Code that serves none of these deliverables is removed, not kept for reference:
   `dapps-shop-ethereum-by-email`, the page of a token on Ethereum sells it to an email account that can send the
   transactions from its own address, and takes its offers on it
   ([ADR](docs/adr/2026-12-16-email-accounts-pay-on-ethereum.md)). Such an account also sees the copies on sale of an
-  item on Ethereum. Used NAMEs stay out: their ENS record needs a reclaim that the Shop doesn't send yet. `everyone`
-  pages take signed-out visitors too; the Shop's Marketplace tabs and the site's LAND link show only once signed in.
+  item on Ethereum. Used NAMEs stay out: their ENS record needs a reclaim that the Shop doesn't send yet. Behind
+  `dapps-shop-email-trading`, an email account sells a Polygon wearable or emote it holds, changes its listing's price,
+  takes it down and accepts an offer on it, on the web Shop's pages only; the node can't tell its writes from a wallet's, so that switch holds
+  in the page's in-app signer, an exception to the eligibility rule below
+  ([ADR](docs/adr/2026-12-22-email-accounts-sell-on-polygon.md)). `everyone` pages take signed-out visitors too; the
+  Shop's Marketplace tabs and the site's LAND link show only once signed in.
   Apart from that page, a web2 account signs only relayed writes, with its in-app signer. Web3 means a web3 sign-in
   sites recorded (`apps/sites/src/data/lib/auth/signin-kind.ts`) with a wallet here to sign, never an installed extension
   alone. One exception: the in-world HUD outside the web shell (desktop, native) cannot buy or tell the wallet, so a signed-in
@@ -192,7 +197,8 @@ Code that serves none of these deliverables is removed, not kept for reference:
   or on Polygon outside the relay (a legacy order, a rental), it is asked for a web3 wallet, except for a token on
   sale on Ethereum, on its own page behind `dapps-shop-ethereum-by-email`, as above. The cart and the in-world Shop
   always ask for one.
-- Enforce eligibility in backend and settlement, including legacy routes; hiding a button is insufficient.
+- Enforce eligibility in backend and settlement, including legacy routes; hiding a button is insufficient. An
+  exception: `dapps-shop-email-trading`, above, holds in the page's in-app signer.
 
 ## Self-contained, public tree
 

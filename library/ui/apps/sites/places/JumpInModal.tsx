@@ -51,6 +51,7 @@ type JumpInModalProps = {
   onClose: () => void
   pageContent?: boolean
   mobileBackLabel?: string
+  showMobileBackLabel?: boolean
   viewerActions?: PlaceRatingProps
   rating?: ReactNode
   onCreator?: () => void
@@ -84,7 +85,8 @@ function JumpInModal({
   retryTravel,
   children,
   pageContent,
-  mobileBackLabel = 'Back to Places'
+  mobileBackLabel = 'Back to Places',
+  showMobileBackLabel
 }: JumpInModalProps) {
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -123,6 +125,7 @@ function JumpInModal({
       className={styles.dialog}
       closeLabel={labels.close}
       mobileBackLabel={mobileBackLabel}
+      showMobileBackLabel={showMobileBackLabel}
       onClose={onClose}
       image={
         <PlaceDetailPanel
