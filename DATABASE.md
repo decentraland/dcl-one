@@ -14678,10 +14678,11 @@ row carries their size, the three counts and two timestamps
     The marker's report keeps when the hour began (`heldSince`, database
     time), and the first pass of the next lease holder goes on with it when
     the marker's last pass completed without an error at most 5 minutes
-    earlier. A pass that waits for content (the bullet above) starts the
-    hour again, and so does a pass that fails, the accepting write's failure
-    included. The job logs an error when the guard first holds and a warning
-    when it accepts.
+    earlier and the hour began after the served manifest was published. A
+    pass cut short by a stop leaves the marker as it was. A pass that waits
+    for content (the bullet above) starts the hour again, and so does a pass
+    that fails, the accepting write's failure included. The job logs an error
+    when the guard first holds and a warning when it accepts.
   - A document with no occupied parcel is never written. A held row is
     deleted after the same hold, guarded on its `blob_cid` and the lease.
 - A committed change wakes **readers** with `explorer-manifest-reload`.

@@ -1897,6 +1897,15 @@ async fn the_next_lease_holder_goes_on_with_the_world_manifest_shrink_hold() {
         deploy_scene(&db.pool, &format!("bafy-{i}"), &[&format!("20,{}", 20 + i)]).await;
     }
     Watcher::default().tick(&node, &ctx, now).await.unwrap();
+    let published = |by: Duration| {
+        sqlx::query(
+            "UPDATE explore.world_manifest
+             SET fetched_at = timezone('UTC', now()) - make_interval(secs => $1)",
+        )
+        .bind(by.as_secs_f64())
+        .execute(&db.pool)
+    };
+    published(hold * 2).await.unwrap();
     for i in 0..6 {
         unpublish_scene(&db.pool, &format!("bafy-{i}")).await;
     }
@@ -1942,6 +1951,25 @@ async fn the_next_lease_holder_goes_on_with_the_world_manifest_shrink_hold() {
         assert!(report.held_since.unwrap() > began, "{broken}");
     }
 
+    // A pass that a stop cut short leaves the hold to the next holder.
+    earlier(hold / 2).await.unwrap();
+    let (stopped, stopping) = job_ctx().await;
+    stopping.cancel.cancel();
+    Watcher::default()
+        .tick(&node, &stopping, now)
+        .await
+        .unwrap_err();
+    stopped.shutdown(Duration::from_secs(1)).await;
+    assert!(next().await.held_since.unwrap() < began);
+
+    // A hold begun before the served manifest was published guarded an earlier one.
+    earlier(hold).await.unwrap();
+    published(Duration::ZERO).await.unwrap();
+    let report = next().await;
+    assert_eq!(report.state, Outcome::ShrinkHeld);
+    assert!(report.held_since.unwrap() > began);
+
+    published(hold * 2).await.unwrap();
     earlier(hold).await.unwrap();
     assert_eq!(next().await.state, Outcome::Published);
     assert_eq!(served_manifest(&app).await.1.len(), 4);

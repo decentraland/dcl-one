@@ -423,6 +423,8 @@ impl Watcher {
                 self.record(state, ctx, &report, now).await;
                 Ok(report)
             }
+            // A pass that a stop cut short is not a failure: the next holder goes on with its hold.
+            Err(error) if ctx.is_cancelled() => Err(error),
             Err(error) => {
                 self.failed_pass(state, ctx, &error).await;
                 Err(error)
@@ -560,7 +562,7 @@ impl Watcher {
         if let Some(row) = row.as_ref().filter(|_| shrunk) {
             let hold = state.settings.world_manifest_shrink_hold;
             if self.shrink_since.is_none() && !self.started {
-                self.shrink_since = stored_hold(&state.pool, clock, now).await?;
+                self.shrink_since = stored_hold(&state.pool, row, clock, now).await?;
             }
             let (since, began) = *self.shrink_since.get_or_insert_with(|| {
                 tracing::error!(
@@ -763,9 +765,11 @@ impl Watcher {
 }
 
 /// The shrink hold of the marker's last pass, when that pass completed and is
-/// recent enough that no holder of the lease stopped computing meanwhile.
+/// recent enough that no holder of the lease stopped computing meanwhile. One
+/// begun before `held` was published guarded an earlier manifest.
 async fn stored_hold(
     pool: &PgPool,
+    held: &HeldRow,
     clock: NaiveDateTime,
     now: Instant,
 ) -> anyhow::Result<Option<(Instant, NaiveDateTime)>> {
@@ -782,10 +786,12 @@ async fn stored_hold(
     let report = recorded_report(cursor.as_deref());
     let began: Option<NaiveDateTime> =
         serde_json::from_value(report["heldSince"].clone()).unwrap_or_default();
-    Ok(began.and_then(|began| {
-        let held = (clock - began).to_std().ok()?;
-        Some((now.checked_sub(held)?, began))
-    }))
+    Ok(began
+        .filter(|began| *began >= held.fetched_at)
+        .and_then(|began| {
+            let age = (clock - began).to_std().ok()?;
+            Some((now.checked_sub(age)?, began))
+        }))
 }
 
 /// A failed pass on the marker: started and not complete, with its error.
