@@ -142,6 +142,13 @@
   font-size: var(--type-16);
   color: var(--lobby-silver);
 }
+.create {
+  background: var(--brand);
+}
+.create:hover,
+.create:active {
+  background: var(--brand-hover);
+}
 .pillLabel {
   margin-left: 8px;
   font-size: var(--type-16);

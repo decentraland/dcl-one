@@ -118,6 +118,8 @@ export interface EditorHostDeps {
   setMode: (mode: EditorHudMode) => void
   showCreatePage: (open: boolean) => void
   travel: (realm: string, parcel?: { x: number; y: number }) => Promise<void>
+  /** Back to the startup lobby, when the scenes were opened from it: no world to travel back to. False otherwise. */
+  returnToLobby: () => boolean
   scene: (action: 'spawn' | 'kill', source: string, hash: string) => Promise<void>
 }
 
@@ -384,7 +386,7 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
     deps.setMode('off')
     const back = home
     home = null
-    if (back == null) return
+    if (back == null || deps.returnToLobby()) return
     returning = back
     const parcel = PARCEL.exec(back.position ?? '')
     deps

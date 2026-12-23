@@ -547,7 +547,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       {(session.phase === 'login' || session.phase === 'welcome') && <StartupFlow flow={session.login} music={loginMusic} />}
       {session.phase === 'picking' && <PlacesPicker account={discoveryAccount} onPick={session.pickDestination} />}
       {session.phase === 'lobby' && (
-        <>
+        <EditorOffered.Provider value={EDITOR}>
           <LobbyHome onPick={session.pickDestination} setEngineViewport={session.setEngineViewport} />
           <SurfaceBoundary name="Notifications" open={session.notifications.open} onCrash={session.closeAllPanels}>
             <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} map={session.map} closeAllPanels={session.closeAllPanels} selfAddress={session.profile.data?.address} anchor="lobby" />
@@ -557,7 +557,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
           </SurfaceBoundary>
           {discoveryPages}
           {shopPage(true)}
-        </>
+        </EditorOffered.Provider>
       )}
       {loadingShown && (
         <SceneLoadingOverlay scene={session.sceneLoading} progress={session.loadingProgress} travellingTo={session.travellingTo} tips={session.loadingTips} />

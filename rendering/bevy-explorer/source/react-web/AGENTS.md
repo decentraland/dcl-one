@@ -113,6 +113,10 @@ source and host contract in `library/explorer-core/features/editorHost`. Use its
   `editor-features=experimental`; `advanced` reaches the editor as `features.advanced`
   (`editorFeatures` in `editorHost/config.ts`). Loopback always offers it. A link can set them:
   they hide the editor, they are not a boundary.
+- Where it is offered, Create opens over the startup lobby with the world still held: from the
+  lobby's button, for `?editor`, and for a new account whose link has `editor-features=experimental`.
+  A scene opened there is the first realm entered (`session.editor.travel`), and leaving it shows the
+  lobby again without a travel (`returnToLobby`); the scene's realm stays loaded behind the lobby.
 - The contract is `window.__dclEditorHost` (`editorHost/host/host.ts`). The editor never holds a
   key: the host signs. Inside the web shell's app frame `localStorage` throws, so identity and
   signing go through `lib/shell`.

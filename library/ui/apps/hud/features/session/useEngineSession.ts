@@ -71,8 +71,7 @@ import { mentionName, mentionsName } from '@explorer-core/engine/mention'
 import { PREF, getPref, setPref } from '@explorer-core/lib/prefs'
 import { chosenStagePreset, knownStagePresets } from '@explorer-core/engine/lobbyStage'
 import { PARCEL_METERS, isGenesisRealm } from '@explorer-core/features/map/atlas'
-import { EDITOR_BUILD } from '@explorer-core/features/editorHost/config'
-import { editorEntry } from '@explorer-core/features/editorHost/source'
+import { EDITOR_BUILD, editorFeatures, editorOffered } from '@explorer-core/features/editorHost/config'
 import { hudActsOn, type EditorHudMode } from '@explorer-core/features/editorHost/hudMode'
 import { streamHere } from '../voiceChat/streamHere'
 import { receiveMapReply, setMapTransport } from '@explorer-core/features/map/mapApi'
@@ -1414,6 +1413,12 @@ export interface EditorHostState {
   /** 'edit' takes the HUD chrome and its hotkeys away, 'play' leaves a player's minimum. */
   mode: EditorHudMode
   setMode: (mode: EditorHudMode) => void
+  /** Runs the editor's own travel to a scene. Over the startup lobby it is the lobby's pick: a
+   *  failed one returns there, and one asked before the sign-in ends is refused. */
+  travel: (run: () => Promise<void>) => Promise<void>
+  /** Shows the startup lobby again when the editor's scenes were opened from it, without a travel;
+   *  false when they were not. */
+  returnToLobby: () => boolean
 }
 
 /** Private calls and community streams: the engine's state, the live streams, and the commands. */
@@ -3382,9 +3387,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (welcomeRef.current?.newProfile) {
             screenViewed('AUTH_DEPLOY_SUCCESS')
             track('profile_finalized')
-            // A new account made here goes straight in, to its home (Genesis Plaza), not to the lobby. A
-            // link's destination was released above; a /hud_login picks its own from the lobby.
-            if (heldDest.current === undefined && welcomeLink.current == null && hudLoginPending.current == null) pickDestinationRef.current(null)
+            // A new account made here goes straight in, to its home (Genesis Plaza), not to the lobby, or
+            // to Create, over the lobby, when its link offers the scene editor. A link's destination was
+            // released above; a /hud_login picks its own from the lobby.
+            if (heldDest.current === undefined && welcomeLink.current == null && hudLoginPending.current == null) {
+              if (createFirst.current) showCreateRef.current(true)
+              else pickDestinationRef.current(null)
+            }
           }
           welcomeRef.current = null
           break
@@ -4312,7 +4321,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     } else if (source != null) trackShop('shop_section_opened', { source })
   }, [shopOpen])
   const toggleCreate = useCallback(() => exclusive(setCreateOpen), [exclusive])
-  const showCreate = useCallback((open: boolean) => showOnly(open ? setCreateOpen : null), [showOnly])
+  const showCreate = useCallback(
+    (open: boolean) => {
+      // a scene opened from Create takes the screen: the in-world lobby must not be left over it
+      if (open) setLobbyOpen(false)
+      showOnly(open ? setCreateOpen : null)
+    },
+    [showOnly]
+  )
   const runDebugCommand = useCallback((line: string) =>
     driverRef.current?.command?.(line) ?? Promise.reject(new Error('Engine console unavailable')), [])
 
@@ -4930,6 +4946,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   }, [launchEngine, runPendingLogin, travelFromLobby, travelInPlace, settleHudLogin, restoreHudSignIn])
   const pickDestinationRef = useRef<(dest: Destination) => boolean>(() => false)
   pickDestinationRef.current = pickDestination
+  // a new account's first page is Create; read from the entry url, which the engine's url sync rewrites
+  const createFirst = useRef(EDITOR_BUILD && editorOffered(location.hostname, location.search) && editorFeatures(location.search).experimental)
+  const showCreateRef = useRef(showCreate)
+  showCreateRef.current = showCreate
   // Boot-mode flags (?hud=0 / ?guest=1 / ?systemScene= — see lib/bootMode.ts), captured once
   // per session mount so tests can vary location.search between mounts.
   const boot = useRef(bootMode())
@@ -4967,8 +4987,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       // Likewise for an unattended run: nobody picks a destination, so it goes where the run goes
       const run = boot.current.autoLogin === 'unattended' ? unattendedRun() : null
       if (run != null) return run.destination
-      // An editor link (?editor[=<projectId>]) opens the editor once in-world: land rather than wait in the lobby.
-      if (editorEntry(location.search).open) return { kind: 'parcel', x: 0, y: 0 }
       return null
     })()
   )
@@ -5570,6 +5588,28 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (mode !== 'off') panelSetters.forEach((set) => set(false))
     setEditorModeState(mode)
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const editorFromLobby = useRef(false)
+  const editorTravel = useCallback(async (run: () => Promise<void>): Promise<void> => {
+    if (!lobbyRef.current) return run()
+    if (busyRef.current) throw new Error(SIGNING_IN_PICK)
+    setDestinationPicked(true)
+    setAvatarLoaded(true)
+    try {
+      await run()
+      setLobby(false)
+      editorFromLobby.current = true
+    } catch (e) {
+      setDestinationPicked(false)
+      throw e
+    }
+  }, [])
+  const editorReturnToLobby = useCallback((): boolean => {
+    if (!editorFromLobby.current) return false
+    editorFromLobby.current = false
+    setLobby(true)
+    setDestinationPicked(false)
+    return true
   }, [])
 
   // Back to the first screen, signed out of the engine. `forget` drops the stored sign-in too (Sign
@@ -6810,7 +6850,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     },
     worldPassword: { pending: worldPassword, resolve: resolveWorldPassword },
     portables: { list: portables, stop: stopPortable, restart: restartSmartWearable },
-    editor: { mode: editorMode, setMode: setEditorMode },
+    editor: { mode: editorMode, setMode: setEditorMode, travel: editorTravel, returnToLobby: editorReturnToLobby },
     mic: { enabled: mic.enabled, available: mic.available, sceneBlocked: mic.sceneBlocked, refusals: mic.refusals, keyHeld: mic.keyHeld, toggle: toggleMic },
     nearbyMutes: { muted: nearbyMuted, set: setNearbyMute },
     voiceChat: { state: voiceChatState, active: activeVoiceChats, activeLoaded: activeVoiceChatsLoaded, scene: sceneVoiceChat, guest: profile?.isGuest === true, act: voiceChatAct },

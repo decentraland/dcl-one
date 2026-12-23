@@ -300,6 +300,14 @@ describe('editor host', () => {
     host().openCreatePage()
     await vi.waitFor(() => expect(travel).toHaveBeenLastCalledWith('boedo.dcl.eth', { x: 3, y: 4 }))
 
+    // scenes opened from the startup lobby: back there, with no travel
+    await host().openPreview('my-scene', '4,-2')
+    const travelled = travel.mock.calls.length
+    vi.mocked(session.editor.returnToLobby).mockReturnValueOnce(true)
+    host().openCreatePage()
+    await act(async () => {})
+    expect(travel).toHaveBeenCalledTimes(travelled)
+
     host().exit()
     bridge.close()
     expect(session.create.show).toHaveBeenLastCalledWith(false)
@@ -363,6 +371,15 @@ describe('editor host', () => {
     delete w.__bevyStartServer
     delete w.__bevyBootConfig
     vi.unstubAllGlobals()
+  })
+
+  it('opens Create over the startup lobby for an `?editor` link, once the sign-in has ended', async () => {
+    const lobby = (busy: boolean): EngineSession => ({ ...session, phase: 'lobby', login: { ...session.login, busy } })
+    vi.mocked(session.create.show).mockClear()
+    const { rerender } = renderHook(({ s }) => useEditorHost('?editor', s), { initialProps: { s: lobby(true) } })
+    expect(session.create.show).not.toHaveBeenCalled()
+    rerender({ s: lobby(false) })
+    expect(session.create.show).toHaveBeenCalledExactlyOnceWith(true)
   })
 
   it('keeps the Create page over the travel back to scenes', async () => {
