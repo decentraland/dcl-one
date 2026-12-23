@@ -78,8 +78,6 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   const [price, setPrice] = useState("");
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
   const [stage, setStage] = useState<Stage>({ kind: "form" });
-  // A listing found as it was read again, which the page didn't know of.
-  const [found, setFound] = useState<ListingRef | null>(null);
   const moved = useKeptScreen(keep, stage.kind !== "form");
   const attempts = useReviewAttempts(moved || !owner);
   const busy = stage.kind === "working";
@@ -108,6 +106,26 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   );
 
   const dead = (tradeId: string) => !liveTradeId(qc, tradeId);
+  /** The listing the token has now, by itself or in the account's own. */
+  const listingNow = (live: TokenRecord, orders: Parameters<typeof liveOrders>[0]): ListingRef | null => {
+    const [order] = liveOrders(orders, dead);
+    return listingOf(live, dead) ?? (order ? orderRef(order) : null);
+  };
+  // A listing found as it was read again, which the page didn't know of. Back from another tab, where it may have been
+  // removed, it is looked for again.
+  const foundKey = ["listing-found", chainId, collection, token.tokenId, seller?.toLowerCase()];
+  const found = useQuery<ListingRef | null>({
+    queryKey: foundKey,
+    queryFn: async () => {
+      const [live, orders] = await Promise.all([fetchToken(shopClient(), token.contractAddress, token.tokenId), fetchOwnListings(shopClient(), seller!, token)]);
+      return live ? listingNow(live, orders) : null;
+    },
+    enabled: (query) => !!query.state.data,
+    staleTime: Infinity,
+    gcTime: 0,
+    refetchOnWindowFocus: "always",
+    retry: false,
+  }).data;
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
   const dateOpen = () => Number.isFinite(expiresAtMs) && dateAhead(expiresAtMs, now());
@@ -117,7 +135,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   const ready = amount !== null && !overCeiling && !invalidDate && estate.ready && approval.data !== undefined;
   const editing = stage.kind === "form" || stage.kind === "allow" || stage.kind === "review";
   // Its page read it on sale only once this one is listed: a listing under way, or done, isn't blocked by it.
-  const listed = editing ? (listingOf(token, dead) ?? found) : null;
+  const listed = editing ? (listingOf(token, dead) ?? found ?? null) : null;
   const block: Block | null =
     moved || !seller
       ? { text: <>This account isn&apos;t the one that was selling {named}. Open it again.</> }
@@ -144,10 +162,9 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   async function standing(self: string): Promise<boolean> {
     const [live, orders, mayMove] = await Promise.all([fetchToken(shopClient(), token.contractAddress, token.tokenId), fetchOwnListings(shopClient(), self, token), allowed()]);
     if (!live || !sameToken(live, token) || !sameAddress(live.owner, self)) throw new ListingStoppedError("This isn't in your account anymore.");
-    const [order] = liveOrders(orders, dead);
-    const other = listingOf(live, dead) ?? (order ? orderRef(order) : null);
+    const other = listingNow(live, orders);
     if (other) {
-      setFound(other);
+      qc.setQueryData(foundKey, other);
       throw new ListingStoppedError("This item is already on sale.");
     }
     return mayMove;
@@ -269,7 +286,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
       {stage.kind === "form" ? (
         <DialogBody>
           <p className={styles.lead}>Set a price for your item and choose an expiration date.</p>
-          <TokenAsset token={token} />
+          <TokenAsset token={token} detail={estate.detail} />
           {estate.retry ? (
             <Alert tone="error" control={<Button size="sm" variant="secondary" onClick={estate.retry}>Try again</Button>}>
               We couldn&apos;t read this Estate&apos;s parcels, so it can&apos;t be listed yet.
@@ -324,7 +341,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
 
       {stage.kind === "review" && amount !== null ? (
         <DialogBody testId="shop-sell-confirm">
-          <TokenAsset token={token} />
+          <TokenAsset token={token} detail={estate.detail} />
           <dl className={styles.terms}>
             <div>
               <dt className={styles.label}>Price</dt>

@@ -39,8 +39,12 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, befor
   const { account } = useShopWallet();
   const [checking, setChecking] = useState(false);
   const { view, done, close, screen, fee, ready } = useEthereumAction({ reviewed, account, purpose: "allow", done: "allowed", feeTestId: "shop-allow-fee", onClose, env, onConfirmFee: () => void allow("confirmFeeWith"), checking });
+  // Given on an earlier opening, it may have been taken back since: it is read again, and only what that finds counts.
+  const earlier = useRef(done);
   useEffect(() => {
-    if (done) onAllowed();
+    if (!done) earlier.current = false;
+    else if (earlier.current) void view.refresh();
+    else onAllowed();
     // Once, as it ends.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [done]);
