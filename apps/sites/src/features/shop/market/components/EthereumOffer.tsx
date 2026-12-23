@@ -139,13 +139,13 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const enoughEth = funds !== "checking" && funds.eth !== null && funds.eth.balance !== null && funds.eth.balance >= funds.eth.maxFee;
   const ready = settled && enoughMana && (covered || (pays && enoughEth)) && !invalidDate && estate.ready;
   const busy = stage.kind === "busy";
-  const updated = useFeeUpdated({ ready: ready && !covered, busy: view.busy });
   // Over the form, or where the network fee moved past the ETH there is: never over something being sent.
   const funding = useEthereumFunding({
     account: isOwner || existing ? null : account,
     free: view.send ? view.send.kind === "fee-moved" : stage.kind === "form",
     refresh: () => void latest.current.refresh(),
   });
+  const updated = useFeeUpdated({ ready: ready && !covered, busy: view.busy, buying: funding.dialog !== null });
 
   /** What the offer rests on, read again: no other offer of the account on it, the same open ones, its date and its Estate. */
   const check = async (): Promise<`0x${string}` | undefined> => {

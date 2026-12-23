@@ -67,7 +67,7 @@ function manage(result = parcelResult({ owner: OWNER }), answers: Record<string,
 }
 async function fill(price = "5", button = "List for rent") {
   fireEvent.click(await screen.findByRole("button", { name: button }));
-  fireEvent.change(await screen.findByLabelText("Price per day"), { target: { value: price } });
+  fireEvent.change(await screen.findByLabelText("Price per day in MANA"), { target: { value: price } });
   // Out of order: they are signed from the shortest.
   fireEvent.click(screen.getByRole("checkbox", { name: "30 days" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
@@ -262,12 +262,12 @@ describe("when an email account puts its LAND up for rent", () => {
     s.allowed = false;
     manage();
     fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
-    fireEvent.change(await screen.findByLabelText("Price per day"), { target: { value: "2739726" } });
+    fireEvent.change(await screen.findByLabelText("Price per day in MANA"), { target: { value: "2739726" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
     fireEvent.click(screen.getByRole("checkbox", { name: "365 days" }));
     expect(screen.queryByText(/MANA or less/)).toBeNull();
-    fireEvent.change(screen.getByLabelText("Price per day"), { target: { value: "2739727" } });
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "2739727" } });
     expect(await screen.findByText("Enter 2,739,726 MANA or less to offer 365 days.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
   });

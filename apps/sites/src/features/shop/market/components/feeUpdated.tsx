@@ -12,14 +12,19 @@ const onceHeld = (event: KeyboardEvent) => {
 /**
  * `line` shows from `onUpdated` (what `confirmWith` calls then) to the next `press`. `ready`: the new review can be pressed;
  * `busy`: it is being read. Once something else stops it, that says so instead, and the line doesn't come back after it.
+ * `buying`: what it is short of is being bought over it. That ends a line already there; one that comes meanwhile waits for
+ * it to close, since nothing else says that nothing was sent.
  */
-export function useFeeUpdated({ ready, busy }: { ready: boolean; busy: boolean }): { line: ReactNode; press(): void; onUpdated(): void } {
+export function useFeeUpdated({ ready, busy, buying }: { ready: boolean; busy: boolean; buying: boolean }): { line: ReactNode; press(): void; onUpdated(): void } {
   const [updated, setUpdated] = useState(false);
   const pressed = useRef<Element | null>(null);
   const stopped = !ready && !busy;
   useEffect(() => {
     if (stopped) setUpdated(false);
   }, [stopped, updated]);
+  useEffect(() => {
+    if (buying) setUpdated(false);
+  }, [buying]);
   return {
     line: updated && ready ? <FeeUpdated pressed={pressed.current} /> : null,
     press: () => {
@@ -44,9 +49,10 @@ function FeeUpdated({ pressed }: { pressed: Element | null }): ReactNode {
   }, []);
   useEffect(() => {
     line.current?.scrollIntoView?.({ block: "nearest" });
-    // The button lost the focus while it was off, and the line has just moved it down: it gets it back, and into view.
+    // What was pressed lost the focus while it was off, and gets it back: the button into view, since the line has just
+    // moved it down; a field, sent from with Enter, without leaving the line out of it.
     const now = document.activeElement;
-    if (pressed instanceof HTMLButtonElement && (now === null || now.contains(pressed))) pressed.focus();
+    if (pressed instanceof HTMLElement && (now === null || now.contains(pressed))) pressed.focus({ preventScroll: !(pressed instanceof HTMLButtonElement) });
     // Once, as it appears.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
