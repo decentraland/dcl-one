@@ -407,12 +407,6 @@ across workers:
 
 ## Visibility and small changes
 
-- Sounds decode with kira 0.9.6 plus the series in `rendering/bevy-explorer/patches/kira`: a
-  static sound is trimmed of the encoder delay and padding in an MP3's LAME tag and of the padding
-  at the end of an Ogg stream, so its loop has no gap. An MP3 without the tag and an Ogg stream
-  with one audio page are not trimmed. Kira >= 0.12.2 trims by default. Before dropping the series
-  for it, check that it does not cut an MP3 without a header at its estimated length, or the start
-  of an Ogg stream with one audio page (the tests in `crates/av/src/audio_loader.rs`).
 - **Throwaway** (upstream [#21599](https://github.com/bevyengine/bevy/pull/21599), `8e05017d59`).
   Drop this backport when upgrading to Bevy 0.17.3 or later.
   Removing `NotShadowCaster` invalidates specialization only for entities that still hold

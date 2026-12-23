@@ -42,8 +42,10 @@
 //! the web audio host plays anyway (it averages left and right), so on web the engine decodes
 //! half the samples; native plays both channels and reads the original. The audio loaders probe
 //! the container from the bytes, so the Ogg variant decodes at the original's path. A `.wav` or
-//! `.flac` clip reads its original: abgen makes no variant of one. A clip read by content
-//! hash (`$scene_content`) has no content path and reads the original.
+//! `.flac` clip reads its original: abgen makes no variant of one, since a variant short
+//! enough to fit in one Ogg page keeps the encoder's padding at its end, which would put a gap in
+//! a seamless loop. A clip read by content hash (`$scene_content`) has no content path and reads
+//! the original.
 //!
 //! Preview mode, local scenes (`b64-` ids) and entities served from a loopback or file content
 //! server never ask for a manifest; in preview mode that includes the wearables and emotes, so a
@@ -120,8 +122,9 @@ const SCHEMA_FORMATS: [&str; 4] = ["ktx2-bc", "glb-br", "glb", "ogg-mono"];
 /// Model paths a model variant stands in for: only a binary glTF, which is what it holds.
 const MODEL_EXTENSIONS: [&str; 1] = ["glb"];
 /// Audio paths an audio variant stands in for: the lossy containers, whose loaders probe the
-/// format from the bytes, so an Ogg variant decodes at either. Not `wav` or `flac`: abgen makes no
-/// variant of a lossless clip.
+/// format from the bytes, so an Ogg variant decodes at either. Not `wav` or `flac`: such a clip
+/// decodes to exactly its own frames, and an Ogg copy short enough to fit in one page keeps the
+/// encoder's padding at its end, so a seamless loop would gain a gap.
 #[cfg(any(test, target_arch = "wasm32"))]
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "ogg"];
 const RECENT_FALLBACKS: usize = 20;

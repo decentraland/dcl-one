@@ -122,7 +122,8 @@ Classes:
 - `a`, an audio clip: Ogg Vorbis with one channel, the average of the original's
   channels, at the original's sample rate. abgen keeps a variant only for a
   multichannel `.mp3` or `.ogg` when the encoded copy is smaller than the
-  original, and makes none for a `.wav` or `.flac`. It has no Brotli copy.
+  original, and makes none for a `.wav` or `.flac` (see the Explorer rules). It has no
+  Brotli copy.
 
 Excluded from variants: source maps, video and scene code.
 
@@ -182,8 +183,9 @@ Excluded from variants: source maps, video and scene code.
   loader trims the encoder delay and padding that a file records, in an MP3's
   LAME tag or an Ogg stream's end position, except from an Ogg stream with one
   audio page, whose padding is reported as a delay at its start. `.wav` and `.flac` files are not in
-  the row: abgen makes no variant of them, and such a clip loads its original
-  whatever the manifest lists. Only a content
+  the row: such a clip decodes to exactly its own frames, and a variant that
+  fits in one Ogg page would put a gap in a seamless loop, so it loads its
+  original whatever the manifest lists. Only a content
   file path resolves to a manifest entry: a clip requested by content hash
   (`$scene_content` paths, used for avatar movement sounds a scene has not
   preloaded) reads the original.
