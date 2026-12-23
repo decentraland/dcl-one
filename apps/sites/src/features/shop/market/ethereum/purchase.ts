@@ -705,6 +705,12 @@ export class EthereumPurchaseStore {
     this.fail("rejected", halfway.stillHeld === false ? "moved" : cause);
   }
 
+  /** Another purchase's step goes before this one's, or may be reaching the network: nothing more is sent until it is settled. */
+  private behind({ hash, earlierTransfer }: { hash: Hex; earlierTransfer: boolean }): Promise<void> {
+    this.set({ waitsForAnother: { hash, earlierTransfer } });
+    return this.refused(null);
+  }
+
   /**
    * A NAME whose record the account gave and whose own step didn't go through: whether the account still has it, and whether
    * the recipient still controls its record, each null when it can't be read. Both null for anything else. The record went in
@@ -734,6 +740,7 @@ export class EthereumPurchaseStore {
       const current = this.steps.find((s) => s.step === step)!;
       if (current.state === "confirmed") continue;
       const tx = await this.stepTransaction(intent, plan, step);
+      if (tx.kind === "behind") return this.behind(tx);
       if (tx.kind === "moved") return this.moved(intent, tx.plan);
       if (tx.kind === "failed") return this.refused(tx.cause);
       let hash: Hex;
@@ -745,6 +752,7 @@ export class EthereumPurchaseStore {
         if (e instanceof SendRefusedError && e.reason === "fee") {
           // Read again, this step's gas too: what was refused may be what it takes now, or the tip it has to offer.
           const again = await this.stepTransaction(intent, plan, step, true);
+          if (again.kind === "behind") return this.behind(again);
           if (again.kind === "failed") return this.refused(again.cause);
           return this.moved(intent, again.kind === "moved" ? again.plan : null);
         }
@@ -820,8 +828,19 @@ export class EthereumPurchaseStore {
     plan: Plan,
     step: SendStep,
     again = false,
-  ): Promise<{ kind: "send"; request: Parameters<typeof sendRequestParams>[0] } | { kind: "moved"; plan: Plan } | { kind: "failed"; cause: ShopEthereumRefusal | null }> {
+  ): Promise<
+    | { kind: "send"; request: Parameters<typeof sendRequestParams>[0] }
+    | { kind: "moved"; plan: Plan }
+    | { kind: "failed"; cause: ShopEthereumRefusal | null }
+    | { kind: "behind"; hash: Hex; earlierTransfer: boolean }
+  > {
     const { chainId, account } = this.deps;
+    // An earlier transfer of this token to somebody else that may still go through is waited for, not outbid: only one the
+    // network lost at the nonce this would take can be (`nonceFor`), and the sender refuses the rest whatever the fee.
+    if (this.othersLost().length > 0) {
+      const another = await this.behindAnother().catch(() => null);
+      if (another !== null) return { kind: "behind", ...another };
+    }
     let terms: FeeTerms;
     let gas: bigint;
     const { to, data } = stepCall(intent, step)!;

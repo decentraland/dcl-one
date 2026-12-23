@@ -578,6 +578,24 @@ describe("a transfer on Ethereum", () => {
       expect(parseTransaction(raws.at(-1)!)).toMatchObject({ nonce: 4, ...signed });
     });
 
+    it.each([
+      ["a new fee", GWEI],
+      ["too many lost tries", 5_500_000_000n],
+    ])("should wait for a transfer to somebody else still on its way since the review, not say %s", async (_, tip) => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      // From another tab, after the review: the node has it at 4, and 5 is next.
+      lostElsewhere(tip);
+      const [elsewhere] = records.read(account);
+      records.write(account, [{ ...elsewhere!, sentAt: clock }]);
+      chain.known.add(elsewhere!.hash);
+      chain.pendingNonce = 5;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: elsewhere!.hash, earlierTransfer: true }, send: { kind: "failed", reason: "rejected" } });
+      expect(s.snapshot().send).not.toHaveProperty("cause", "too-many-tries");
+      expect(signer.signed).toEqual([]);
+    });
+
     it("should say that there are too many lost tries when a NAME's record step is next", async () => {
       const name = (to: string) => transfer(to, { contractAddress: REGISTRAR, tokenId: "9", item: { name: "pepin.dcl.eth", kind: "NAME" } });
       const s = store(name(ANA));
