@@ -24,7 +24,7 @@ const PAGE: i64 = 16;
 const IDENTITIES: usize = 64;
 const QUANTUM: Duration = Duration::from_secs(20);
 /// How long one claim starts reading rooms, well inside [`QUANTUM`].
-const DISCOVERY: Duration = Duration::from_secs(6);
+const DISCOVERY: Duration = Duration::from_secs(2);
 const CLAIM_SECONDS: i64 = 60;
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -463,7 +463,21 @@ async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
             let (room, sid, identity) = (&row.cursor_room, &row.cursor_sid, &row.cursor_identity);
             return progress(&state.pool, &row, room, sid, identity).await;
         }
-        match read_room(state, &row, &room).await {
+        let mut page = row.clone();
+        let read = loop {
+            match read_room(state, &page, &room).await {
+                // Moving the cursor back to an earlier room would read the later ones again.
+                Ok(Roster::More { sid, identity })
+                    if room < row.cursor_room && started.elapsed() < DISCOVERY =>
+                {
+                    page.cursor_room.clone_from(&room);
+                    page.cursor_sid = sid;
+                    page.cursor_identity = identity;
+                }
+                read => break read,
+            }
+        };
+        match read {
             Ok(Roster::ClaimLost) => return Ok(()),
             Ok(Roster::More { sid, identity }) if !held => {
                 return progress(&state.pool, &row, &room, &sid, &identity).await;
@@ -1211,6 +1225,37 @@ mod tests {
         }
         assert_eq!(fixture.lock().removed.len(), 4);
         assert!(!current_root(&pool, &root_key).await);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_earlier_unread_room_is_paged_without_moving_the_cursor_back() {
+        let Some(pool) = crate::db::scratch::pool(8).await else {
+            return;
+        };
+        let (state, fixture, server) = sfu_fixture(pool.clone()).await;
+        let actor = wallet();
+        let root_key = key(&["block", actor.as_str()]);
+        block(&pool, &actor).await;
+        {
+            let mut f = fixture.lock();
+            f.rooms = serde_json::json!({"rooms":[{"name":"a","sid":"A"},{"name":"b","sid":"B"}]});
+            f.rosters
+                .insert("a".into(), serde_json::json!({"participants":"unknown"}));
+        }
+        assert_eq!(step(&state, &root_key).await, 1);
+        let participants: Vec<_> = (0..=IDENTITIES)
+            .map(|i| serde_json::json!({"identity":format!("{}-tab-{i:03}", actor.as_str())}))
+            .collect();
+        fixture
+            .lock()
+            .rosters
+            .insert("a".into(), serde_json::json!({"participants":participants}));
+        force_due(&pool, &root_key).await;
+        assert_eq!(step(&state, &root_key).await, 0);
+        let left: (i64, i64) = sqlx::query_as("SELECT count(*) FILTER (WHERE target_key=''),count(*) FILTER (WHERE room_name='a') FROM social.livekit_removal_intents WHERE root_key=$1")
+            .bind(&root_key).fetch_one(&pool).await.unwrap();
+        assert_eq!(left, (0, 65), "one claim reads the whole room");
         server.abort();
     }
 
