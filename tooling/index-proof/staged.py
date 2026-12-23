@@ -99,7 +99,11 @@ def generation(fold):
 def scheduling():
     sequence(rust(RUNTIME / 'schedule.rs'), 'pub fn lose_lease(', 'self.forget_checkpoint();',
              'self.next = Next::Shareable;', 'self.acquisition.take()', 'pub fn can_join(',
-             'self.phase == Phase::Idle && (self.due <= now || self.invitable) && self.shared_checkpoint() == Some(at) && self.acquisition.as_ref().is_some_and(healthy)',
+             'self.apart(at, now, healthy).is_none()', 'pub fn apart(',
+             'if self.must_walk_alone() || !self.acquisition.as_ref().is_some_and(healthy) { Some(Apart::Unavailable) }',
+             'else if self.checkpoint.as_ref() != Some(at) { Some(Apart::Elsewhere) }',
+             'else if self.phase != Phase::Idle { Some(Apart::Busy) }',
+             'else if self.due > now && !self.invitable { Some(Apart::NotDue) } else { None }',
              'Next::SpendingRemainder) { Next::Fallback(budget) => budget,',
              'if alone || matches!(self.next, Next::SpendingRemainder) { Next::Solo',
              'self.next = Next::Fallback(budget);')

@@ -539,6 +539,17 @@ fn defer_for_rpc(network_config: &NetworkConfig, i: usize, slot: &mut Slot) -> b
     true
 }
 
+/// Whether a projection holds its lease and is out of backoff.
+fn healthy(a: &Acquisition) -> bool {
+    !a.lost.is_cancelled() && a.failures == 0
+}
+
+/// The other projections reading slot `i`'s endpoint.
+fn neighbours(network_config: &NetworkConfig, i: usize) -> impl Iterator<Item = usize> {
+    let projections = &network_config.projections;
+    (0..projections.len()).filter(move |&j| j != i && projections[j].url == projections[i].url)
+}
+
 /// The projections that walk with slot `i`, due now: idle ones holding their
 /// lease, out of backoff, reading the same endpoint and standing at the same
 /// checkpoint, and either due as well or ahead of their turn after an attempt
@@ -552,13 +563,8 @@ fn companions(
     let Some(at) = slots[i].shared_checkpoint() else {
         return Vec::new();
     };
-    let url = &network_config.projections[i].url;
-    (0..slots.len())
-        .filter(|&j| j != i)
-        .filter(|&j| {
-            slots[j].can_join(at, now, |a| !a.lost.is_cancelled() && a.failures == 0)
-                && network_config.projections[j].url == *url
-        })
+    neighbours(network_config, i)
+        .filter(|&j| slots[j].can_join(at, now, healthy))
         .collect()
 }
 
@@ -576,10 +582,8 @@ fn alone_because(
     let Some(at) = slots[i].shared_checkpoint() else {
         return "unplaced";
     };
-    let url = &network_config.projections[i].url;
-    (0..slots.len())
-        .filter(|&j| j != i && network_config.projections[j].url == *url)
-        .filter_map(|j| slots[j].apart(at, now, |a| !a.lost.is_cancelled() && a.failures == 0))
+    neighbours(network_config, i)
+        .filter_map(|j| slots[j].apart(at, now, healthy))
         .min()
         .map_or("no_peer", |apart| match apart {
             Apart::NotDue => "not_due",

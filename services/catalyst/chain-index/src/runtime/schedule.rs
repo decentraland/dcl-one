@@ -60,7 +60,8 @@ pub enum Apart {
     NotDue,
     /// At the walk's position, but still walking or closing.
     Busy,
-    /// At another position, or at none.
+    /// At another position, or at none. A running slot keeps its old one
+    /// until it settles.
     Elsewhere,
     /// Without a healthy lease, or walking alone next.
     Unavailable,
@@ -126,13 +127,10 @@ impl<A, C, B> Slot<A, C, B> {
     where
         C: PartialEq,
     {
-        self.phase == Phase::Idle
-            && (self.due <= now || self.invitable)
-            && self.shared_checkpoint() == Some(at)
-            && self.acquisition.as_ref().is_some_and(healthy)
+        self.apart(at, now, healthy).is_none()
     }
 
-    /// The reason [`Self::can_join`] refuses, `None` when it accepts.
+    /// The reason a slot cannot join a walk, `None` when it can.
     pub fn apart(&self, at: &C, now: Instant, healthy: impl FnOnce(&A) -> bool) -> Option<Apart>
     where
         C: PartialEq,
@@ -254,13 +252,16 @@ mod tests {
             slot.due = [now, now + Duration::from_secs(1)][pick(2)];
             slot.invitable = pick(2) == 1;
             slot.acquisition = [None, Some(false), Some(true)][pick(3)];
-            slot.after_alone(pick(2) == 1);
+            let alone = pick(2) == 1;
+            slot.after_alone(alone);
+            let joins = matches!(slot.phase, Phase::Idle)
+                && (slot.due == now || slot.invitable)
+                && slot.checkpoint == Some(1)
+                && slot.acquisition == Some(true)
+                && !alone;
             let apart = slot.apart(&1, now, |healthy| *healthy);
-            assert_eq!(
-                apart.is_none(),
-                slot.can_join(&1, now, |healthy| *healthy),
-                "{case}"
-            );
+            assert_eq!(apart.is_none(), joins, "{case}");
+            assert_eq!(slot.can_join(&1, now, |healthy| *healthy), joins, "{case}");
             if matches!(apart, Some(Apart::NotDue | Apart::Busy)) {
                 assert_eq!(slot.checkpoint, Some(1), "{case}");
             }
