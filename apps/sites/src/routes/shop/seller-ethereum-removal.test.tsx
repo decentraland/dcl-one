@@ -18,7 +18,8 @@ import { createManaListing, resetPendingPermissionsForTests, type Trade } from "
 import { fakeChain, fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
 import * as manageCache from "@/features/shop/seller/lib/manage-cache";
 import { clearPendingManaOrder, writePendingManaOrder } from "@/features/shop/mana/pendingManaOrder";
-import { mountShop } from "./market-test-harness";
+import { createFakeLocks } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { mountShop, testIdentity } from "./market-test-harness";
 
 // The store is tested over a chain in market/ethereum/actions.test.ts. Here: what the page hands it, and what it shows of it.
 const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[] }));
@@ -63,6 +64,7 @@ afterEach(() => {
   restoreChain?.();
   primeRemoteFlags(null);
   setThirdwebSession(null);
+  Reflect.deleteProperty(navigator, "locks");
   localStorage.clear();
 });
 
@@ -219,6 +221,25 @@ describe("when an email account takes its listing on Ethereum down from its own 
     did.refresh.mockClear();
     act(() => clearPendingManaOrder(wallet.address, "e-1", "ETH"));
     expect(did.refresh).toHaveBeenCalledTimes(removed ? 0 : 1);
+  });
+
+  it("should not take the place of a wallet's removal under way when the account changes to this one", async () => {
+    Object.defineProperty(navigator, "locks", { value: createFakeLocks(), configurable: true });
+    const plain = fakeWallet({ chainId: 1, key: `0x${"7".repeat(64)}` });
+    const trade = await signedListing(plain);
+    let asked = false;
+    const ask = plain.request.bind(plain);
+    plain.request = async (request: { method: string; params?: unknown }) => {
+      if (request.method === "eth_sendTransaction") await new Promise<void>(() => (asked = true));
+      return ask(request as never);
+    };
+    const view = mountShop({ path: PAGE, who: "web3", wallet: plain, routes: [nfts(parcel(plain)), book(rowOf(plain)), reads(trade)] });
+    fireEvent.click((await confirm()).getByRole("button", { name: "Remove listing" }));
+    await waitFor(() => expect(asked).toBe(true));
+    const { address } = account();
+    view.setHost({ identity: testIdentity(address, 365 * 86_400_000), walletKind: "managed" });
+    expect(screen.getByRole("progressbar")).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-remove-blocked")).toBeNull();
   });
 
   it("should not call the token off sale while another listing of it is live", async () => {

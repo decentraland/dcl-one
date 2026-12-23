@@ -531,6 +531,20 @@ describe("an account's token sold to an offer on Ethereum", () => {
       expect(sent.maxFeePerGas).toBeGreaterThanOrEqual(23_625_000_000n);
     });
 
+    it("should not say that a moved fee replaces another it isn't enough for: it asks for a new one", async () => {
+      const s = store(acceptance());
+      await s.refresh();
+      chain.baseFee *= 3n;
+      // Lost once the new fee was read, as what is left to pay it with is.
+      chain.ethBalanceAt = () => (lost(other(), 5n * GWEI, 500n * GWEI), chain.ethBalance);
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      expect(s.snapshot().send).not.toHaveProperty("replaces");
+      expect(await s.confirmFee()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", replaces: true });
+      expect(signer.signed).toEqual([]);
+    });
+
     it("should not say that a moved fee replaces another when it only follows the network", async () => {
       const s = store(acceptance());
       await s.refresh();
