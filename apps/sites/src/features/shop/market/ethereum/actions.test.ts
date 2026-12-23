@@ -8,6 +8,7 @@ import { landNetwork } from "@shop/land/contracts";
 import { deployedOffChainMarketplaces, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { EthereumPurchaseStore } from "./purchase";
+import { LOST_AFTER_MS } from "./resolve";
 import { createEthereumSender } from "./sender";
 import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import { listingRemoval } from "./actions";
@@ -197,7 +198,7 @@ describe("an account's listing taken down on Ethereum", () => {
   });
 
   it("should tell a second listing of the token from the first", () => {
-    expect(purchaseKey(removal({ signature: `0x${"22".repeat(65)}` }), TEST_CHAIN)).not.toBe(purchaseKey(removal(), TEST_CHAIN));
+    expect(purchaseKey(removal({ signature: `0x${"22".repeat(64)}1b` }), TEST_CHAIN)).not.toBe(purchaseKey(removal(), TEST_CHAIN));
   });
 
   it.each<[string, () => EthereumPurchase]>([
@@ -265,7 +266,7 @@ describe("an account's token sold to an offer on Ethereum", () => {
   let now: { owner: string; allowed: boolean; balance: bigint; allowance: bigint; uses: bigint; cancelled: boolean; parcels: boolean; paused: boolean };
   let mined: string[];
   const permission = (): EthereumPurchase => ({ kind: "action", chainId: TEST_CHAIN, action: { name: "allowSales", args: { owner: account, collection: LAND, marketplace: MARKET } }, item: ITEM });
-  const acceptance = (checks: object = {}, contract = LAND, signature: Hex = `0x${"11".repeat(65)}`): EthereumPurchase => ({
+  const acceptance = (checks: object = {}, contract = LAND, signature: Hex = `0x${"11".repeat(64)}1b`): EthereumPurchase => ({
     kind: "action",
     chainId: TEST_CHAIN,
     action: {
@@ -470,7 +471,7 @@ describe("an account's token sold to an offer on Ethereum", () => {
   });
 
   describe("when another send of the token is on its way", () => {
-    const second = () => acceptance({}, LAND, `0x${"22".repeat(65)}`);
+    const second = () => acceptance({}, LAND, `0x${"22".repeat(64)}1b`);
     /** The network has what is sent, and mines nothing. */
     const pending = () => {
       chain.broadcast = (raw) => {
@@ -491,6 +492,53 @@ describe("an account's token sold to an offer on Ethereum", () => {
       expect(await two.confirm()).toBe(false);
       expect(two.snapshot()).toMatchObject({ waitsForAnother: { hash, earlierTransfer: false }, send: { kind: "failed", reason: "rejected" } });
       expect(chain.sent).toHaveLength(1);
+    });
+
+    const GWEI = 1_000_000_000n;
+    /** A send the network lost, at the nonce the next one takes. */
+    const lost = (purchase: string, tip: bigint, fee = 21n * GWEI) =>
+      records.write(account, [{ purchase, step: "buy", attempt: "a0", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock - LOST_AFTER_MS, feePerGas: fee.toString(), tipPerGas: tip.toString() }]);
+    const other = () => purchaseKey(second(), TEST_CHAIN);
+    const given = () => `${TEST_CHAIN}:transfer:${LAND}:7:${SELLER.toLowerCase()}`;
+
+    it.each([
+      ["another offer's acceptance", other],
+      ["a transfer", given],
+    ])("should offer more than %s it takes the place of, and say so in the review", async (_, purchase) => {
+      lost(purchase(), 2n * GWEI);
+      const s = store(acceptance());
+      await s.refresh();
+      expect(s.snapshot().review).toMatchObject({ replaces: true });
+      expect(await s.confirm()).toBe(true);
+      expect(signer.signed.at(-1)).toMatchObject({ nonce: 4, maxPriorityFeePerGas: 2_250_000_000n });
+      expect(signer.signed.at(-1)!.maxFeePerGas).toBeGreaterThanOrEqual(23_625_000_000n);
+    });
+
+    it("should ask for the new fee when the other was lost since the review", async () => {
+      const s = store(acceptance());
+      await s.refresh();
+      expect(s.snapshot().review).not.toHaveProperty("replaces");
+      lost(other(), 2n * GWEI);
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      expect(signer.signed).toEqual([]);
+      expect(await s.confirmFee()).toBe(true);
+      expect(signer.signed.at(-1)).toMatchObject({ nonce: 4, maxPriorityFeePerGas: 2_250_000_000n });
+    });
+
+    it("should offer up to what a transfer may, and stop past it", async () => {
+      lost(other(), 5n * GWEI);
+      const s = store(acceptance());
+      await s.refresh();
+      expect(await s.confirm()).toBe(true);
+      expect(signer.signed.at(-1)).toMatchObject({ maxPriorityFeePerGas: 5_625_000_000n });
+      now = { ...now, owner: account, uses: 0n };
+      chain.pendingNonce = 4;
+      chain.minedNonce = 4n;
+      lost(other(), 5_500_000_000n);
+      const late = store(acceptance({}, LAND, `0x${"33".repeat(64)}1b`));
+      await late.refresh();
+      expect(late.snapshot()).toMatchObject({ review: null, send: { kind: "failed", reason: "rejected", cause: "too-many-tries" } });
     });
 
     it("should review nothing while a transfer of it may go through, and review it once that failed", async () => {
@@ -534,7 +582,7 @@ describe("an account's token sold to an offer on Ethereum", () => {
   });
 
   it("should be the same send for one permission or offer, and another for the next", () => {
-    expect(purchaseKey(acceptance({}, LAND, `0x${"22".repeat(65)}`), TEST_CHAIN)).not.toBe(purchaseKey(acceptance(), TEST_CHAIN));
+    expect(purchaseKey(acceptance({}, LAND, `0x${"22".repeat(64)}1b`), TEST_CHAIN)).not.toBe(purchaseKey(acceptance(), TEST_CHAIN));
     for (const p of [permission(), acceptance()]) expect(waitsForNobody(purchaseKey(p, TEST_CHAIN))).toBe(true);
   });
 });

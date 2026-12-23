@@ -133,6 +133,14 @@ describe('ShopEthereumNotice for offers', () => {
   })
 })
 
+it('should say of an acceptance that met too many lost tries that they were for the item, with no new try', () => {
+  render(<ShopEthereumSend purpose="accept" state={{ kind: 'failed', reason: 'rejected', cause: 'too-many-tries', steps: [] }} onTryAgain={noop} onClose={noop} />)
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'You already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing was sent. Nothing was charged. If none of them does, you can accept this offer once another transaction from your account goes through.'
+  )
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+})
+
 describe('ShopOffersUnauthorized', () => {
   it('should offer to authorize them, or to see where that stands once sent', () => {
     const onOpen = vi.fn()

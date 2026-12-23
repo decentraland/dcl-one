@@ -1,6 +1,6 @@
 // A token an email account gives away on Ethereum, over a chain whose owner changes only when a transaction is mined.
 import { decodeFunctionData, encodeFunctionResult, keccak256, parseAbi, parseTransaction, toFunctionSelector, type Hex } from "viem";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
 import { ERC721_ABI, manaToken } from "@shop/market/lib/contracts";
@@ -592,6 +592,16 @@ describe("a transfer on Ethereum", () => {
       expect(parseTransaction(raws.at(-1)!)).toMatchObject({ nonce: 4, maxPriorityFeePerGas: 2_250_000_000n, maxFeePerGas: 23_625_000_000n });
     });
 
+    it("should offer more than an offer's acceptance lost at its nonce", async () => {
+      records.write(account, [{ purchase: `${TEST_CHAIN}:action:acceptOffer:0x${"d1".repeat(20)}:${LAND.toLowerCase()}:7:0x${"ab".repeat(32)}`, step: "buy", attempt: "a0", hash: `0x${"cd".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock - LOST_AFTER_MS, feePerGas: (21n * GWEI).toString(), tipPerGas: (2n * GWEI).toString() }]);
+      const s = store(transfer(ANA));
+      await s.refresh();
+      // It names who earlier transfers were for: an acceptance was for nobody it could name.
+      expect(s.snapshot().review).toMatchObject({ transfer: { earlier: [] } });
+      expect(await s.confirm()).toBe(true);
+      expect(parseTransaction(raws.at(-1)!)).toMatchObject({ nonce: 4, maxPriorityFeePerGas: 2_250_000_000n });
+    });
+
     it("should say that there are too many lost tries to outbid, at the review or once they are there", async () => {
       lostElsewhere(5_500_000_000n);
       const early = store(transfer(ANA));
@@ -644,14 +654,22 @@ describe("a transfer on Ethereum", () => {
     it("should say it went through, waiting for nothing, when the sender holds it behind an acceptance and the token is with its recipient", async () => {
       const s = store(transfer(ANA));
       await s.refresh();
-      // Since the review: an acceptance of an offer on the token, which the node has. It is no transfer, so the sender is the
-      // one that holds this behind it; the token reaches ANA while the sender reads the step.
+      // An acceptance of an offer on the token, from another tab, which the node has. It turns up as the page reads the fee,
+      // past its own look, so the sender is the one that holds this behind it; the token reaches ANA while it reads the step.
       const accepting = { purchase: `${TEST_CHAIN}:action:acceptOffer:0x${"7a".repeat(20)}:${LAND}:7:0x${"01".repeat(32)}`, step: "buy" as const, attempt: "accept", hash: `0x${"ac".repeat(32)}` as Hex, nonce: 4, maxFee: "1", sentAt: clock };
-      records.write(account, [accepting]);
-      chain.known.add(accepting.hash);
-      chain.pendingNonce = 5;
-      chain.estimate = () => ((owner = ANA), 130_000n);
+      const { baseFee } = chain;
+      Object.defineProperty(chain, "baseFee", {
+        get: () => {
+          records.write(account, [accepting]);
+          chain.known.add(accepting.hash);
+          chain.pendingNonce = 5;
+          return baseFee;
+        },
+      });
+      const estimate = vi.fn(() => ((owner = ANA), 130_000n));
+      chain.estimate = estimate;
       await s.confirm();
+      expect(estimate).toHaveBeenCalled();
       expect(s.snapshot()).toMatchObject({ done: { kind: "transferred" }, send: null, waitsForAnother: null });
       expect(signer.signed).toEqual([]);
     });
