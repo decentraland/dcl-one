@@ -184,6 +184,22 @@ describe("an email account's Ethereum purchase", () => {
       expect(records.read(signer.address)).toHaveLength(current ? 2 : 0);
     });
 
+    it("should not confirm a review read since the press, and leave it there to be pressed itself", async () => {
+      const s = store(NAME, undefined, walletHeld);
+      await s.refresh();
+      const seen = s.snapshot().review;
+      chain.baseFee *= 2n;
+      await s.refresh();
+      const now = s.snapshot().review;
+      expect(now!.fee.max).toBeGreaterThan(seen!.fee.max);
+      expect(await s.confirmWith(ethereumWalletNow(signer.address), seen)).toBe(false);
+      expect(s.snapshot()).toMatchObject({ send: null, review: now, busy: false });
+      expect([signer.signed.length, chain.sent.length]).toEqual([0, 0]);
+      await s.confirmWith(ethereumWalletNow(signer.address), now);
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
+    });
+
     it("should send nothing it confirmed with no wallet", async () => {
       const s = store(NAME, undefined, walletHeld);
       await s.refresh();
