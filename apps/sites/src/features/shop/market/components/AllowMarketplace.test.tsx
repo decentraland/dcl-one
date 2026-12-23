@@ -73,6 +73,23 @@ describe("AllowMarketplace", () => {
       expect(screen.queryByText(LINE)).toBeNull();
     });
 
+    it("should give the button back the focus it lost while it was off, and leave it where it is otherwise", async () => {
+      const button = screen.getByRole("button", { name: "Allow" });
+      const lose = async (to: () => void) => {
+        button.focus();
+        press();
+        to();
+        rerender({ review: review(4n) });
+        await act(async () => checked(true));
+      };
+      await lose(() => button.blur());
+      expect(button).toHaveFocus();
+      const cancel = screen.getByRole("button", { name: "Cancel" });
+      await lose(() => cancel.focus());
+      expect(screen.getByText(LINE)).toBeInTheDocument();
+      expect(cancel).toHaveFocus();
+    });
+
     it("should say nothing when the review is the one pressed", async () => {
       press();
       await act(async () => checked(true));
