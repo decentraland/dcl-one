@@ -47,6 +47,17 @@ impl Machine {
     }
 }
 
+/// The client flows a Pulse link saw begin in one part of a load. Each part has a connection of
+/// its own, and a client that connects again within it opens another flow.
+#[derive(Debug, Clone, Serialize)]
+pub struct Flows {
+    /// The case, or the start of the load.
+    pub during: String,
+    pub seen: u64,
+    /// Whether the case stopped the traffic for so long that the client may have connected again.
+    pub may_reconnect: bool,
+}
+
 /// What one client's recording and link say of the load.
 #[derive(Debug, Clone, Serialize)]
 pub struct Client {
@@ -57,10 +68,7 @@ pub struct Client {
     pub fps: f64,
     /// Lines the recorder dropped because nobody drained them; absent, it wrote no footer.
     pub dropped: Option<u64>,
-    /// Client flows its Pulse link saw. A client that connects again opens another.
-    pub flows: u64,
-    /// Whether a case stopped the traffic for so long that the client may have connected again.
-    pub may_reconnect: bool,
+    pub flows: Vec<Flows>,
     /// Its Pulse traffic in each case.
     pub wire: Vec<(String, WireBandwidth)>,
 }
@@ -80,11 +88,17 @@ impl Client {
             Some(lines) => refusals.push(format!("the {name}'s recorder dropped {lines} lines")),
             None => refusals.push(format!("the {name}'s recording has no footer")),
         }
-        if self.flows == 0 || (self.flows > 1 && !self.may_reconnect) {
-            refusals.push(format!(
-                "the {name}'s Pulse link saw {} client flows, not one",
-                self.flows
-            ));
+        for Flows {
+            during,
+            seen,
+            may_reconnect,
+        } in &self.flows
+        {
+            if *seen == 0 || (*seen > 1 && !may_reconnect) {
+                refusals.push(format!(
+                    "the {name}'s Pulse link saw {seen} client flows in {during}, not one"
+                ));
+            }
         }
         for (case, wire) in &self.wire {
             for (direction, packets) in [
@@ -141,14 +155,21 @@ mod tests {
         }
     }
 
+    fn flows(during: &str, seen: u64, may_reconnect: bool) -> Flows {
+        Flows {
+            during: during.to_owned(),
+            seen,
+            may_reconnect,
+        }
+    }
+
     fn good() -> Client {
         Client {
             name: "observer",
             frames: 600,
             fps: 59.9,
             dropped: Some(0),
-            flows: 1,
-            may_reconnect: false,
+            flows: vec![flows("the start", 1, false), flows("clean", 1, false)],
             wire: vec![("clean".into(), wire(1, 1))],
         }
     }
@@ -182,8 +203,12 @@ mod tests {
             })
             .contains("no footer")
         );
-        for flows in [0, 2] {
-            assert!(reason(Client { flows, ..good() }).contains(&format!("{flows} client flows")));
+        for seen in [0, 2] {
+            let client = Client {
+                flows: vec![flows("n3", seen, false)],
+                ..good()
+            };
+            assert!(reason(client).contains(&format!("{seen} client flows in n3")));
         }
         for (up, down, direction) in [(0, 1, "uplink"), (1, 0, "downlink")] {
             let silent = Client {
@@ -195,14 +220,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reconnect_is_accepted_where_a_case_stops_the_traffic() {
-        let twice = Client {
-            flows: 2,
-            may_reconnect: true,
-            ..good()
-        };
-        assert!(twice.refusals().is_empty());
-        let never = Client { flows: 0, ..twice };
-        assert_eq!(never.refusals().len(), 1);
+    fn a_reconnect_is_accepted_only_in_a_case_that_stops_the_traffic() {
+        let with = |flows| Client { flows, ..good() }.refusals().len();
+        assert_eq!(with(vec![flows("pause", 2, true)]), 0);
+        assert_eq!(with(vec![flows("pause", 0, true)]), 1);
+        assert_eq!(
+            with(vec![flows("pause", 2, true), flows("clean", 2, false)]),
+            1
+        );
     }
 }

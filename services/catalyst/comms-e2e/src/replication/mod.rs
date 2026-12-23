@@ -301,7 +301,7 @@ pub async fn run(options: Options) -> Result<()> {
     )?;
     let labels: Vec<String> = played.iter().map(|one| one.label.clone()).collect();
     let arms: Vec<String> = options.arms.iter().map(|arm| arm.name.clone()).collect();
-    let loads = plan::loads(&arms, &labels, options.repeats);
+    let loads = plan::loads(&arms, &labels, options.repeats, !web);
 
     let timer = machine::precise_timer();
     let stand = Stand::start().await?;
@@ -514,7 +514,7 @@ mod tests {
             base_domain: String::new(),
         };
         let store = plan::Store::open(&root, &setup).unwrap();
-        let loads = plan::loads(&["A".into(), "B".into()], &["clean".into()], 1);
+        let loads = plan::loads(&["A".into(), "B".into()], &["clean".into()], 1, false);
         let measured = parking_lot::Mutex::new(Vec::new());
         // `bad` attempts at load 1 do not count; load 2 never does while `second` is false
         let run = async |bad: usize, second: bool| {

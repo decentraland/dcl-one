@@ -41,7 +41,15 @@ comms-e2e replication \
 
 A load is one start of both clients and plays every case once, a case with a hold three times,
 each recorded on past its script for the case file's `after_hold_ms`. Each
-repeat starts at another case. The number of the load is the seed of its networks. Run again with
+repeat starts at another case.
+
+Every case, and every time of a case with a hold, begins cold, as in the simulated layers. The
+server keeps the fastest path a session has had, and the observer the delay it measured for the
+player it draws, so both clients leave Pulse, the observer leaves its LiveKit rooms too until it has
+let go of the sender, and both connect again on the case's own delay and jitter, three seconds or
+more before the case's mark. The pages stay open. A headless client has no command to connect again: there each case is a load of its own.
+
+The number of the load is the seed of its networks. Run again with
 the same `--out`, the command goes on after the last valid load; it refuses a directory measured
 with other builds, cases or conditions.
 
@@ -52,7 +60,8 @@ Before a load the processor is at most 35 % and the graphics card at most 20 % b
 
 - both clients drew at least 58 frames a second, except the sender in a case that slows it down;
 - the recorders dropped nothing;
-- each link saw one client flow, or more where a case stops the traffic for a second or longer;
+- each link saw one client flow at the start and one in each case, or more in a case that stops the
+  traffic for a second or longer;
 - packets went both ways on each link in every case;
 - in a script of timed moves at one speed, the sender moved within 10 % of it, and at least half of
   the expected frames show it moving.
@@ -67,7 +76,7 @@ A load that fails is kept in `attempts/` and repeated, three times unless `--att
   `b.jsonl` is what the observer saw of the sender.
 - `meta.json`: the revisions of both clients and the server, the seed, every mark with its wall
   clock time, and for each case its networks, distance, how late the keys arrived (`keys`), the
-  traffic on each link (`wire`) and `/pulse_state` at its end (`pulse`; `resyncs` counts the last
+  traffic on each link (`wire`), the connections made for it (`flows`) and `/pulse_state` at its end (`pulse`; `resyncs` counts the last
   60 s). A case runs from the mark `k=<case>` to `k=<case>:done`, repeats of a hold are
   `k=<case>#0` to `#2`, and `done` ends a whole load.
 - `clients-0/`: the logs of the clients.

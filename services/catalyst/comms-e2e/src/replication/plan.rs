@@ -1,6 +1,7 @@
 //! Which loads a comparison takes, in what order, and which of them are done.
 //!
-//! A load is one start of both clients: one arm, every case once. Repeats alternate the order of
+//! A load is one start of both clients: one arm, every case once, or a single case where the
+//! clients cannot connect again between two. Repeats alternate the order of
 //! the arms (A B, B A, …), so a machine that warms up or slows down during the run favours no
 //! arm, and each repeat starts at another case, so no case always comes first.
 
@@ -26,23 +27,27 @@ impl Load {
     }
 }
 
-/// Every load of `repeats` repeats, in order.
-pub fn loads(arms: &[String], cases: &[String], repeats: u32) -> Vec<Load> {
+/// Every load of `repeats` repeats, in order. `apart`, each case is a load of its own, the arms
+/// next to each other in it.
+pub fn loads(arms: &[String], cases: &[String], repeats: u32, apart: bool) -> Vec<Load> {
     let mut loads = Vec::new();
     for repeat in 0..repeats {
         let mut order: Vec<&String> = arms.iter().collect();
         if repeat % 2 == 1 {
             order.reverse();
         }
-        for arm in order {
-            let mut cases = cases.to_vec();
-            let first = usize::try_from(repeat).unwrap_or_default() % cases.len().max(1);
-            cases.rotate_left(first);
-            loads.push(Load {
-                number: crate::casts::index_u32(loads.len() + 1),
-                arm: arm.clone(),
-                cases,
-            });
+        let mut cases = cases.to_vec();
+        let first = usize::try_from(repeat).unwrap_or_default() % cases.len().max(1);
+        cases.rotate_left(first);
+        let together = if apart { 1 } else { cases.len().max(1) };
+        for cases in cases.chunks(together) {
+            for arm in &order {
+                loads.push(Load {
+                    number: crate::casts::index_u32(loads.len() + 1),
+                    arm: (*arm).clone(),
+                    cases: cases.to_vec(),
+                });
+            }
         }
     }
     loads
@@ -152,7 +157,7 @@ mod tests {
 
     #[test]
     fn repeats_alternate_the_arms_and_rotate_the_cases() {
-        let plan = loads(&names(&["A", "B"]), &names(&["x", "y", "z"]), 4);
+        let plan = loads(&names(&["A", "B"]), &names(&["x", "y", "z"]), 4, false);
         let order: Vec<_> = plan
             .iter()
             .map(|load| format!("{}{} {}", load.number, load.arm, load.cases.concat()))
@@ -166,8 +171,23 @@ mod tests {
     }
 
     #[test]
+    fn cases_apart_are_loads_of_their_own() {
+        let plan = loads(&names(&["A", "B"]), &names(&["x", "y"]), 2, true);
+        let order: Vec<_> = plan
+            .iter()
+            .map(|load| format!("{}{} {}", load.number, load.arm, load.cases.concat()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "1A x", "2B x", "3A y", "4B y", "5B y", "6A y", "7B x", "8A x"
+            ]
+        );
+    }
+
+    #[test]
     fn one_arm_is_a_plan_too() {
-        let plan = loads(&names(&["A"]), &names(&["x"]), 2);
+        let plan = loads(&names(&["A"]), &names(&["x"]), 2, false);
         assert_eq!(plan.len(), 2);
         assert!(
             plan.iter()
@@ -203,7 +223,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("replication-plan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let store = Store::open(&root, &setup()).unwrap();
-        let plan = loads(&names(&["A"]), &names(&["clean"]), 2);
+        let plan = loads(&names(&["A"]), &names(&["clean"]), 2, false);
 
         let first = store.attempt(&plan[0]).unwrap();
         write_marks(&first, &["k=clean", "k=clean:done"]);

@@ -73,7 +73,7 @@ impl Client {
 }
 
 /// Something of the sender (`a`) and of the observer (`b`), as the recordings are named.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize)]
 struct Pair<T> {
     a: T,
     b: T,
@@ -93,6 +93,8 @@ struct CaseRecord {
     distance_m: f64,
     keys: Lateness,
     wire: Pair<WireBandwidth>,
+    /// Client flows each link saw begin from the connection made for this case to its end.
+    flows: Pair<u64>,
     /// `/pulse_state` as the script ended; its `resyncs` are those of the last 60 s.
     pulse: Pair<Value>,
 }
@@ -118,6 +120,9 @@ struct Meta {
     replies: Value,
     /// The links' counters over the whole load.
     links: Pair<Option<Counters>>,
+    /// Client flows each link had seen as both clients were ready; those of a headless client
+    /// belong to its one case.
+    start_flows: Option<Pair<u64>>,
     drawn: Vec<gates::Client>,
     warnings: Vec<String>,
     /// Why the load does not count.
@@ -228,6 +233,11 @@ impl Rig {
             a: FaultLink::udp(&ctx, "sender", listen, server).await?,
             b: FaultLink::udp(&ctx, "observer", listen, server).await?,
         };
+        if !self.reconnects() {
+            // the only connection these clients make must not know a faster path than the case's
+            let first = self.played(load).next().context("no case")?;
+            set_steady(&links, &first.case);
+        }
         // one after the other: two engines compiling at once take longer than in turn
         let a = self.start(&ctx, sender, &links.a, "sender", 0).await?;
         let b = match self.start(&ctx, observer, &links.b, "observer", 1).await {
@@ -250,6 +260,18 @@ impl Rig {
             }
         }
         played
+    }
+
+    /// Whether a client can be told to connect to Pulse again: a headless one has no command for
+    /// it, and plays one case a load instead ([`super::plan::loads`]).
+    fn reconnects(&self) -> bool {
+        self.options.transport == Transport::WebTransport
+    }
+
+    fn played<'a>(&'a self, load: &'a Load) -> impl Iterator<Item = &'a Played> {
+        load.cases
+            .iter()
+            .filter_map(|label| self.played.iter().find(|one| one.label == *label))
     }
 
     async fn start(
@@ -390,16 +412,16 @@ impl Rig {
         }
 
         let mut placed = Placed::default();
-        let played: Vec<&Played> = load
-            .cases
-            .iter()
-            .filter_map(|label| self.played.iter().find(|one| one.label == *label))
-            .collect();
+        let played: Vec<&Played> = self.played(load).collect();
         let first = played.first().context("no case")?;
         Track::of(&first.case, self.parcel).place_sender(a).await?;
         placed.observer(b, first, self.parcel).await?;
         sees(b, &a_wallet).await?;
         tokio::time::sleep(SETTLE).await;
+        let reconnects = self.reconnects();
+        if reconnects {
+            meta.lock().start_flows = Some(flows(links));
+        }
 
         let recorders = Pair {
             a: Recorder::start(a, directory.join("a.jsonl"), &b_wallet).await?,
@@ -413,7 +435,8 @@ impl Rig {
         };
         let cases = async {
             for one in &played {
-                let times = if one.case.hold.is_some() {
+                // each time needs a connection of its own
+                let times = if one.case.hold.is_some() && reconnects {
                     HOLD_TIMES
                 } else {
                     1
@@ -425,7 +448,8 @@ impl Rig {
                         one.label.clone()
                     };
                     placed.observer(b, one, self.parcel).await?;
-                    let record = play_case(one, &label, self.parcel, links, clients, &mark)
+                    let sender = reconnects.then_some(a_wallet.as_str());
+                    let record = play_case(one, &label, self.parcel, links, clients, sender, &mark)
                         .await
                         .with_context(|| label.clone())?;
                     meta.lock().cases.push(record);
@@ -451,19 +475,12 @@ impl Rig {
             a: a_recording.context("the sender's recording")?,
             b: b_recording.context("the observer's recording")?,
         };
-        self.judge(&mut meta.lock(), &played, links, &recordings);
+        self.judge(&mut meta.lock(), &played, &recordings);
         Ok(())
     }
 
     /// Notes what the recordings and links say of the load, and why it does not count.
-    fn judge(
-        &self,
-        meta: &mut Meta,
-        played: &[&Played],
-        links: &Pair<FaultLink>,
-        recordings: &Pair<Recording>,
-    ) {
-        let may_reconnect = |hop: fn(&Played) -> bool| played.iter().any(|one| hop(one));
+    fn judge(&self, meta: &mut Meta, played: &[&Played], recordings: &Pair<Recording>) {
         let slowed: Vec<(f64, f64)> = meta
             .cases
             .iter()
@@ -485,16 +502,35 @@ impl Rig {
                 .map(|record| (record.label.clone(), of(&record.wire)))
                 .collect::<Vec<_>>()
         };
+        let flows = |of: fn(&Pair<u64>) -> u64, direction: Direction| {
+            let start = meta.start_flows.iter().map(|seen| gates::Flows {
+                during: "the start".to_owned(),
+                seen: of(seen),
+                may_reconnect: false,
+            });
+            let cases = meta.cases.iter().map(|record| gates::Flows {
+                during: record.label.clone(),
+                seen: of(&record.flows),
+                may_reconnect: played
+                    .iter()
+                    .find(|one| one.case.name == record.case && one.script == record.script)
+                    .is_some_and(|one| {
+                        let profile = match direction {
+                            Direction::Uplink => &one.case.up,
+                            _ => &one.case.down,
+                        };
+                        stops(profile, one.case.hold, direction)
+                    }),
+            });
+            start.chain(cases).collect::<Vec<_>>()
+        };
         let drawn = vec![
             gates::Client {
                 name: "sender",
                 frames: recordings.a.frames.len() as u64,
                 fps: recordings.a.fps(in_none),
                 dropped: recordings.a.dropped,
-                flows: links.a.counters().flows,
-                may_reconnect: may_reconnect(|one| {
-                    stops(&one.case.up, one.case.hold, Direction::Uplink)
-                }),
+                flows: flows(|pair| pair.a, Direction::Uplink),
                 wire: wire(|pair| pair.a),
             },
             gates::Client {
@@ -502,10 +538,7 @@ impl Rig {
                 frames: recordings.b.frames.len() as u64,
                 fps: recordings.b.fps(|_| true),
                 dropped: recordings.b.dropped,
-                flows: links.b.counters().flows,
-                may_reconnect: may_reconnect(|one| {
-                    stops(&one.case.down, one.case.hold, Direction::Downlink)
-                }),
+                flows: flows(|pair| pair.b, Direction::Downlink),
                 wire: wire(|pair| pair.b),
             },
         ];
@@ -618,7 +651,7 @@ impl Track {
         }
     }
 
-    async fn place_sender(&self, client: &Client) -> Result<()> {
+    async fn place_sender(&self, client: &impl Console) -> Result<()> {
         client.run(&place(self.start, self.look_at), MOVE).await?;
         Ok(())
     }
@@ -686,13 +719,84 @@ impl Placed {
     }
 }
 
-/// Plays one case on the networks it names, and puts the clean ones back.
+/// Puts the delay and jitter of `case` on its two hops, without what it times or draws besides.
+fn set_steady(links: &Pair<FaultLink>, case: &Case) {
+    let (up, down) = (steady(&case.up), steady(&case.down));
+    links.a.set(Direction::Uplink, Fault::Path(up));
+    links.b.set(Direction::Downlink, Fault::Path(down));
+}
+
+fn flows(links: &Pair<FaultLink>) -> Pair<u64> {
+    Pair {
+        a: links.a.counters().flows,
+        b: links.b.counters().flows,
+    }
+}
+
+/// Ends both clients' Pulse sessions and begins new ones on the steady path of `case`.
+///
+/// The server keeps the fastest path a session has had and stamps the sender's states by it, and
+/// the observer keeps the delay it measured for a player it draws. In one session, a case would
+/// be played on what the case before it left there. The observer draws the sender for as long as
+/// they share a LiveKit room too, so it leaves its rooms until it has let go of the sender.
+async fn connect_afresh(
+    links: &Pair<FaultLink>,
+    clients: &Pair<impl Console>,
+    case: &Case,
+    sender: &str,
+) -> Result<()> {
+    let Pair { a, b } = clients;
+    let both = async |line: &str| tokio::try_join!(a.run(line, COMMAND), b.run(line, COMMAND));
+    let rooms = connected_rooms(b).await?;
+    both("/pulse_connection disconnect").await?;
+    for room in &rooms {
+        b.run(&format!("/room_connection {room} disconnect"), COMMAND)
+            .await?;
+    }
+    lost(b, sender).await?;
+    for room in &rooms {
+        b.run(&format!("/room_connection {room} connect"), COMMAND)
+            .await?;
+    }
+    // between the sessions: neither may begin on another path
+    set_steady(links, case);
+    both("/pulse_connection connect").await?;
+    tokio::try_join!(authenticated(a), authenticated(b))?;
+    // joining a room is work the case's recording should not have
+    wait("the observer's rooms", async || {
+        let joined = connected_rooms(b).await?;
+        ensure!(
+            rooms.iter().all(|room| joined.contains(room)),
+            "it is in {joined:?} of {rooms:?}"
+        );
+        Ok(())
+    })
+    .await?;
+    sees(b, sender).await
+}
+
+/// The LiveKit rooms the client is in, as `/room_connection` names them.
+async fn connected_rooms(client: &impl Console) -> Result<Vec<&'static str>> {
+    let mut rooms = Vec::new();
+    for room in ["island", "scene"] {
+        let state = query(client, &format!("/room_diagnostics {room}")).await?;
+        if state["room"]["state"] == "connected" {
+            rooms.push(room);
+        }
+    }
+    Ok(rooms)
+}
+
+/// Plays one case on the networks it names, and puts the clean ones back. With the wallet of the
+/// `sender` both clients connect to Pulse again for it; without, their session must be new and
+/// begun on the case's steady path.
 async fn play_case(
     one: &Played,
     label: &str,
     parcel: (i32, i32),
     links: &Pair<FaultLink>,
-    clients: &Pair<Client>,
+    clients: &Pair<impl Console>,
+    sender: Option<&str>,
     mark: &(dyn Fn(&str) + Sync),
 ) -> Result<CaseRecord> {
     let Pair { a, b } = clients;
@@ -704,14 +808,16 @@ async fn play_case(
     }
     let track = Track::of(case, parcel);
     track.place_sender(a).await?;
+    let flows_before = match sender {
+        Some(sender) => {
+            let before = flows(links);
+            connect_afresh(links, clients, case, sender).await?;
+            before
+        }
+        None => Pair::default(),
+    };
     // the observer's playback adapts to the path's delay before the script starts; what the case
     // times or draws from there on starts with it
-    links
-        .a
-        .set(Direction::Uplink, Fault::Path(steady(&case.up)));
-    links
-        .b
-        .set(Direction::Downlink, Fault::Path(steady(&case.down)));
     tokio::time::sleep(Duration::from_secs(3)).await;
     let (start, observer) = tokio::try_join!(position(a), position(b))?;
     let off = (start[0] - track.start[0]).hypot(start[2] - track.start[2]);
@@ -744,6 +850,7 @@ async fn play_case(
     tokio::time::sleep(one.after).await;
     mark(&format!("k={label}:done"));
     let after = snapshots(links)?;
+    let flows_after = flows(links);
     links.a.set(Direction::Uplink, Fault::Pass);
     links.b.set(Direction::Downlink, Fault::Pass);
     if case.sender_fps.is_some() {
@@ -764,6 +871,10 @@ async fn play_case(
             a: after.a.bandwidth_since(before.a)?,
             b: after.b.bandwidth_since(before.b)?,
         },
+        flows: Pair {
+            a: flows_after.a - flows_before.a,
+            b: flows_after.b - flows_before.b,
+        },
         pulse: Pair {
             a: pulse_a,
             b: pulse_b,
@@ -779,7 +890,7 @@ fn snapshots(links: &Pair<FaultLink>) -> Result<Pair<WireSnapshot>> {
 }
 
 /// Waits until the client's Pulse session is up.
-async fn authenticated(client: &Client) -> Result<()> {
+async fn authenticated(client: &impl Console) -> Result<()> {
     wait("the Pulse session", async || {
         let state = query(client, "/pulse_state").await?;
         ensure!(
@@ -793,19 +904,39 @@ async fn authenticated(client: &Client) -> Result<()> {
 }
 
 /// Waits until the observer draws the player of `wallet`.
-async fn sees(observer: &Client, wallet: &str) -> Result<()> {
+async fn sees(observer: &impl Console, wallet: &str) -> Result<()> {
     wait("the observer to see the sender", async || {
-        observer
-            .run(&format!("/movement_profile {wallet}"), COMMAND)
-            .await?;
-        let seen = query(observer, "/foreign_movement").await?;
-        let same = seen["wallet"]
-            .as_str()
-            .is_some_and(|seen| seen.eq_ignore_ascii_case(wallet));
-        ensure!(same && seen["position"].is_array(), "it reports {seen}");
+        let seen = foreign_movement(observer, wallet).await?;
+        ensure!(
+            names(&seen, wallet) && seen["position"].is_array(),
+            "it reports {seen}"
+        );
         Ok(())
     })
     .await
+}
+
+/// Waits until the observer has let go of the player of `wallet`, with all it measured of it.
+async fn lost(observer: &impl Console, wallet: &str) -> Result<()> {
+    wait("the observer to let go of the sender", async || {
+        let seen = foreign_movement(observer, wallet).await?;
+        ensure!(!names(&seen, wallet), "it reports {seen}");
+        Ok(())
+    })
+    .await
+}
+
+async fn foreign_movement(observer: &impl Console, wallet: &str) -> Result<Value> {
+    observer
+        .run(&format!("/movement_profile {wallet}"), COMMAND)
+        .await?;
+    query(observer, "/foreign_movement").await
+}
+
+fn names(seen: &Value, wallet: &str) -> bool {
+    seen["wallet"]
+        .as_str()
+        .is_some_and(|seen| seen.eq_ignore_ascii_case(wallet))
 }
 
 async fn wait(what: &str, holds: impl AsyncFn() -> Result<()>) -> Result<()> {
@@ -853,6 +984,170 @@ mod tests {
             x < 456.0 && z > 668.0,
             "to the right of the way west: {x} {z}"
         );
+    }
+
+    const SENDER: &str = "0xaa";
+
+    /// A client that opens a flow through its link each time it connects to Pulse, and draws the
+    /// sender while it is connected or in the scene's room.
+    struct Fake {
+        link: std::net::SocketAddr,
+        /// One for each connection, the last one open while `connected`.
+        sockets: Mutex<Vec<std::net::UdpSocket>>,
+        connected: std::sync::atomic::AtomicBool,
+        in_room: std::sync::atomic::AtomicBool,
+        /// How often it was asked for the sender and had let go of it.
+        let_go: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Fake {
+        fn new(link: &FaultLink) -> Self {
+            let fake = Self {
+                link: link.address(),
+                sockets: Mutex::default(),
+                connected: false.into(),
+                in_room: true.into(),
+                let_go: 0.into(),
+            };
+            fake.connect(true);
+            fake
+        }
+
+        fn connect(&self, connected: bool) {
+            if connected {
+                let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+                socket.send_to(b"hello", self.link).unwrap();
+                self.sockets.lock().push(socket);
+            }
+            self.connected
+                .store(connected, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn connections(&self) -> usize {
+            self.sockets.lock().len()
+        }
+    }
+
+    impl Console for Fake {
+        async fn run(&self, line: &str, _deadline: Duration) -> Result<String> {
+            let order = std::sync::atomic::Ordering::SeqCst;
+            let connected = self.connected.load(order);
+            let in_room = self.in_room.load(order);
+            Ok(match line {
+                "/pulse_connection disconnect" => {
+                    self.connect(false);
+                    String::new()
+                }
+                "/pulse_connection connect" => {
+                    self.connect(true);
+                    String::new()
+                }
+                "/pulse_state" if connected => r#"{"state":"authenticated"}"#.to_owned(),
+                "/pulse_state" => r#"{"state":"paused"}"#.to_owned(),
+                "/room_connection scene disconnect" => {
+                    self.in_room.store(false, order);
+                    String::new()
+                }
+                "/room_connection scene connect" => {
+                    self.in_room.store(true, order);
+                    String::new()
+                }
+                "/room_diagnostics scene" if in_room => {
+                    r#"{"room":{"state":"connected"}}"#.to_owned()
+                }
+                line if line.starts_with("/room_diagnostics") => r#"{"room":null}"#.to_owned(),
+                "/foreign_movement" if connected || in_room => {
+                    json!({ "wallet": SENDER, "position": [0, 0, 0] }).to_string()
+                }
+                "/foreign_movement" => {
+                    self.let_go.fetch_add(1, order);
+                    r#"{"count":0}"#.to_owned()
+                }
+                "/world_state" => r#"{"position":[360,0,680]}"#.to_owned(),
+                _ => String::new(),
+            })
+        }
+    }
+
+    /// What the server and the observer keep of a path lasts as long as a session.
+    #[tokio::test]
+    async fn every_case_begins_on_new_connections_made_on_its_own_path() {
+        let upstream = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let ctx = Ctx::new(
+            Arc::new(crate::stack::Stack::pulse_only(
+                upstream.local_addr().unwrap(),
+            )),
+            "unit",
+            "fresh-case",
+            0,
+            1,
+            std::env::temp_dir().join("comms-e2e-unit"),
+        );
+        let link = async |name| {
+            let listen = "127.0.0.1:0".parse().unwrap();
+            FaultLink::udp(&ctx, name, listen, upstream.local_addr().unwrap())
+                .await
+                .unwrap()
+        };
+        let links = Pair {
+            a: link("sender").await,
+            b: link("observer").await,
+        };
+        let clients = Pair {
+            a: Fake::new(&links.a),
+            b: Fake::new(&links.b),
+        };
+        wait("the first flows", async || {
+            let seen = flows(&links);
+            ensure!((seen.a, seen.b) == (1, 1), "{seen:?}");
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let delayed = links.a.counters().delayed;
+
+        let connections = Mutex::new(Vec::new());
+        let mark = |name: &str| {
+            if !name.contains("done") {
+                let made = (clients.a.connections(), clients.b.connections());
+                connections.lock().push((name.to_owned(), made));
+            }
+        };
+        for (name, delay) in [("fast", 1), ("slow", 60)] {
+            let case = serde_json::from_str(&format!(
+                r#"{{"name":"{name}","about":"","layers":[],"up":{{"delay_ms":{delay}}},"down":{{}},
+                    "tier":"near","script":"x"}}"#
+            ))
+            .unwrap();
+            let played = Played {
+                label: name.to_owned(),
+                case,
+                script: "x".to_owned(),
+                steps: serde_json::from_str(r#"[{"ms":1}]"#).unwrap(),
+                after: Duration::ZERO,
+            };
+            let record = play_case(
+                &played,
+                name,
+                (20, 40),
+                &links,
+                &clients,
+                Some(SENDER),
+                &mark,
+            )
+            .await
+            .unwrap();
+            assert_eq!((record.flows.a, record.flows.b), (1, 1), "{name}");
+        }
+        assert_eq!(
+            *connections.lock(),
+            [("k=fast".to_owned(), (2, 2)), ("k=slow".to_owned(), (3, 3))]
+        );
+        let order = std::sync::atomic::Ordering::SeqCst;
+        assert_eq!(clients.b.let_go.load(order), 2, "once before each case");
+        assert!(clients.b.in_room.load(order), "back in its room");
+        // a connection begun before its case's path was in force would have passed at once
+        assert_eq!(links.a.counters().delayed - delayed, 2);
     }
 
     #[test]
