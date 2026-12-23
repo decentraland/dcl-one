@@ -347,7 +347,7 @@ describe("an email account's transfer on Ethereum", () => {
       expect(await screen.findByRole("dialog", { name: "An earlier transfer of pepin.dcl.eth may still go through" })).toBeInTheDocument();
     });
 
-    it("should not say that nothing was sent once this try's record went: what that leaves is said instead", async () => {
+    it("should not say that nothing was sent once this try's record went: what that leaves is said instead, with no new try while it waits", async () => {
       show({
         review: null,
         waitsForAnother: { txUrl: null, earlierTransfer: false },
@@ -358,8 +358,8 @@ describe("an email account's transfer on Ethereum", () => {
       open();
       await toAddress();
       const status = await screen.findByRole("status");
-      expect(status).toHaveTextContent("The NAME is still yours, but the other account already decides where it points. Trying again takes one step.");
-      expect(status).not.toHaveTextContent(/Nothing was sent/);
+      expect(status).toHaveTextContent(/The NAME is still yours, but the other account already decides where it points\.$/);
+      expect(status).not.toHaveTextContent(/Nothing was sent|Trying again/);
     });
   });
 

@@ -398,6 +398,25 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
     })
 
+    it.each([
+      ['its record still theirs', { steps: [given, { step: 'transfer', state: 'waiting' }] }, true, 'The NAME is still yours, but the other account already decides where it points.'],
+      ['control moved', { cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, false, 'The NAME is still yours.']
+    ] as const)('should offer no new try while the store waits for another send, %s', (_, state, stillGiven, left) => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld
+          stillGiven={stillGiven}
+          halfway
+          waits
+          state={{ kind: 'failed', reason: 'rejected', ...state } as ShopEthereumSendState}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(new RegExp(`${left.replace(/[.]/g, '\\.')}$`))
+      expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
+    })
+
     it('should still say that a new try hands control over again when who controls it couldn\'t be read since', () => {
       halfway({ cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, true, null)
       expect(screen.getByRole('status')).toHaveTextContent(

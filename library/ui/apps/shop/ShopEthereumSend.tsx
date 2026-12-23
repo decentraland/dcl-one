@@ -117,6 +117,8 @@ export type ShopEthereumSendProps = {
   stillGiven?: boolean | null
   /** Whether it is such a transfer: said even when neither of the two above could be read. */
   halfway?: boolean
+  /** The store holds this behind another send of the account: a new try would wait for it too, so none is offered. */
+  waits?: boolean
   /** `fee-moved` only: confirm the new fee. */
   onConfirmFee?: () => void
   /**
@@ -366,15 +368,19 @@ function halfwayLeft(
   state: Extract<ShopEthereumSendState, { kind: 'failed' }>,
   stillHeld: boolean | null,
   stillGiven: boolean | null,
-  halfway: boolean
+  halfway: boolean,
+  waits: boolean
 ): string | null {
   const refused = state.reason === 'rejected' ? state.cause : undefined
   if (refused === 'moved') return null
+  // Not while the store waits for another send (`waits`), which a new try would meet too, nor where a new try can't go.
+  const retry = !waits && !(refused !== undefined && NO_NEW_TRY.has(refused))
   // The record went, and isn't the recipient's anymore: a new try hands it over again. Unless it was read back with them
   // since: what a new try takes is what was read last, and the refusal's reading is the last one only when that read failed.
-  if (refused === 'record-moved' && stillGiven !== true) return `${stillHeld ? 'The NAME is still yours. ' : ''}Trying again hands over control first.`
+  if (refused === 'record-moved' && stillGiven !== true)
+    return `${stillHeld ? 'The NAME is still yours.' : ''}${retry ? ' Trying again hands over control first.' : ''}`.trim() || null
   if (!leftHalfway(state.steps, stillHeld, stillGiven, halfway)) return null
-  return recordLeft(stillHeld, stillGiven, state.steps.some(isRecordGiven), !(refused !== undefined && NO_NEW_TRY.has(refused)))
+  return recordLeft(stillHeld, stillGiven, state.steps.some(isRecordGiven), retry)
 }
 
 /** Why it stopped, and what that leaves a NAME (`left`, from `halfwayLeft`), or the account's other offers, with. */
@@ -442,6 +448,7 @@ function Body({
   stillHeld = null,
   stillGiven = null,
   halfway = false,
+  waits = false,
   purpose = 'purchase',
   onClose
 }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
@@ -541,7 +548,7 @@ function Body({
   if (state.kind === 'failed') {
     const charged = state.steps.some((step) => step.state === 'confirmed' || step.state === 'failed' || isHalfDone(step))
     const turnedDown = state.steps.some((step) => step.state === 'failed')
-    const left = halfwayLeft(state, stillHeld, stillGiven, halfway)
+    const left = halfwayLeft(state, stillHeld, stillGiven, halfway, waits)
     const approved = state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
     const note = [turnedDown ? 'On Ethereum the fee is paid even when a step fails.' : null, approved ? 'The approval stays: a new try skips it.' : null]
       .filter(Boolean)
