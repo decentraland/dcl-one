@@ -119,8 +119,8 @@ fn str_array(v: Option<&Value>) -> Vec<String> {
 
 /// The longest title and description, in characters, a listing keeps.
 /// [`UPSERT_LOCAL_WORLDS`] cuts at the same lengths.
-const MAX_TITLE_CHARS: usize = 512;
-const MAX_DESCRIPTION_CHARS: usize = 4096;
+pub(super) const MAX_TITLE_CHARS: usize = 512;
+pub(super) const MAX_DESCRIPTION_CHARS: usize = 4096;
 
 fn cut(text: String, max: usize) -> String {
     text.chars().take(max).collect()
