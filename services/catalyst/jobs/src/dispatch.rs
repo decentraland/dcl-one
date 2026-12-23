@@ -3,7 +3,7 @@
 //! Queues keep their own lease names for upgrades and unequal replica capabilities.
 //! A periodic group runs locally or takes separate fleet leases for its operations.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures::stream::FuturesUnordered;
@@ -72,7 +72,10 @@ struct Route {
     operations: Option<Arc<[Handler]>>,
     fleet_wide: bool,
     trace: Arc<parking_lot::Mutex<super::Trace>>,
-    name: String,
+    name: Arc<str>,
+    // Resolve handles on the first real pass, after recorder setup and
+    // only on a replica that actually owns this operation.
+    metrics: OnceLock<PeriodicJob>,
     cfg: PeriodicCfg,
     body: JobBody<Duration>,
     wake: Option<Arc<Notify>>,
@@ -217,6 +220,21 @@ impl Jobs {
     {
         let pass = fixed_periodic_body(cfg.interval, body);
         self.register_route(&self.media, Scope::Fleet, name.into(), cfg, pass);
+    }
+
+    /// A workflow whose previous owner released its lease on a failed batch.
+    /// Preserve that handoff and retry window while sharing media scheduling.
+    pub fn register_media_with_handoff<F, Fut>(
+        &self,
+        name: &'static str,
+        mut cfg: PeriodicCfg,
+        body: F,
+    ) where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        cfg.handoff_after = Some(1);
+        self.register_media(name, cfg, body);
     }
 
     pub fn start_media_dispatcher(&self) {
@@ -383,7 +401,8 @@ impl Jobs {
                 },
             earliest_wake: None,
             failures: 0,
-            name,
+            name: name.into(),
+            metrics: OnceLock::new(),
             cfg,
             body,
         });
@@ -577,7 +596,7 @@ impl Route {
         matches!(
             error.downcast_ref::<super::FenceError>(),
             Some(super::FenceError::Fenced { name, held, .. })
-                if name == &self.name && *held == guard.fence().generation()
+                if name == self.name.as_ref() && *held == guard.fence().generation()
         )
     }
 
@@ -611,10 +630,12 @@ impl Route {
     async fn run(mut self, ctx: JobContext, leases: Option<Arc<Leases>>) -> Self {
         self.earliest_wake = None;
         if self.fleet_wide
-            && let Some(leases) = leases
+            && let Some(leases) = &leases
             && self.guard.is_none()
         {
-            match leases.try_acquire(&self.name).await {
+            // The SQL future is much larger than a normal pass. Only a
+            // contender pays for it, once per attempt including standby retries.
+            match Box::pin(leases.try_acquire(&self.name)).await {
                 Ok(guard) => {
                     self.trace.lock().lease_error = None;
                     self.guard = guard;
@@ -631,9 +652,10 @@ impl Route {
             }
             self.trace.lock().state = None;
             self.refresh_parent_error(&ctx);
-            // Apply startup jitter on every acquisition, including takeover.
+            // Apply startup jitter on every acquisition, including takeover. A route that
+            // failed has already waited out its retry delay.
             let delay = self.cfg.first_delay(&self.name);
-            if !delay.is_zero() {
+            if self.failures == 0 && !delay.is_zero() {
                 self.due = Instant::now() + delay;
                 return self;
             }
@@ -645,9 +667,9 @@ impl Route {
         pass.cancel = ctx.cancel.child_token();
         pass.trace = self.trace.clone();
         let version = pass.trace.lock().progress_version;
-        pass.name = Arc::from(self.name.as_str());
+        pass.name = self.name.clone();
         pass.lease = self.guard.as_ref().map(LeaseGuard::control);
-        let metrics = PeriodicJob::new(&self.name);
+        let metrics = self.metrics.get_or_init(|| PeriodicJob::new(&self.name));
         let measure = metrics.begin();
         let started = Instant::now();
         let cancel = pass.cancel.clone();
@@ -693,7 +715,7 @@ impl Route {
             if let Some(guard) = self.guard.take()
                 && !guard.lost().is_cancelled()
             {
-                guard.release().await;
+                Box::pin(guard.release()).await;
             }
             return self;
         }
@@ -712,7 +734,22 @@ impl Route {
         measure.finish(outcome, started.elapsed());
         if let Some(error) = error {
             self.failures = self.failures.saturating_add(1);
-            self.due = now + self.cfg.wait_after_failure(self.failures);
+            if let Some(after) = self.cfg.handoff_after
+                && self.failures >= after
+                && let Some(leases) = &leases
+                && let Some(guard) = self.guard.take()
+            {
+                Box::pin(guard.release()).await;
+                let mut wait = leases.settings.handoff_wait(self.failures);
+                // Work that waits out failures at home must not retry sooner for having yielded.
+                if after > 1 {
+                    wait = wait.max(self.cfg.wait_after_failure(self.failures));
+                }
+                self.due = Instant::now() + wait;
+                self.trace.lock().state = Some(super::JobState::Standby);
+            } else {
+                self.due = now + self.cfg.wait_after_failure(self.failures);
+            }
             tracing::warn!(route = %self.name, %error, "handler failed");
             self.trace.lock().last_error = Some(error);
         }
@@ -760,6 +797,47 @@ mod tests {
     use tokio::sync::mpsc::unbounded_channel;
 
     #[tokio::test(start_paused = true)]
+    async fn repeated_passes_share_one_name_allocation() {
+        let recorder = dcl_metrics::Registry::new(&[crate::instrumentation::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        let jobs = Jobs::new();
+        let (tx, mut passes) = unbounded_channel();
+        jobs.spawn_local_group("dispatch", |group| {
+            group.register(
+                "probe",
+                PeriodicCfg::every(Duration::from_secs(1)),
+                move |ctx| {
+                    tx.send((ctx.name, ctx.cancel)).unwrap();
+                    async { Ok(()) }
+                },
+            );
+        });
+        let (name, cancel) = passes.recv().await.unwrap();
+        let (again, _) = passes.recv().await.unwrap();
+        assert!(Arc::ptr_eq(&name, &again));
+        let metrics = recorder.handle().render();
+        assert!(
+            metrics
+                .lines()
+                .any(|line| line == r#"dcl_job_runs_total{worker="probe",outcome="success"} 2"#),
+            "{metrics}"
+        );
+        assert!(
+            metrics
+                .lines()
+                .any(|line| line == r#"dcl_job_in_progress{worker="probe"} 0"#),
+            "{metrics}"
+        );
+        assert!(cancel.is_cancelled());
+        assert!(!jobs.root_token().is_cancelled());
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn media_routes_keep_separate_budgets_and_skip_ineligible_nodes() {
         let disabled = Jobs::new().with_fleet_jobs(false);
         disabled.register_media(
@@ -796,6 +874,49 @@ mod tests {
                 .unwrap();
         }
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_media_batch_hands_off_without_releasing_other_owners() {
+        let Some(pool) = catalyst_db::scratch::pool(5).await else {
+            return;
+        };
+        let settings = LeaseSettings {
+            namespace: format!("handoff-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_secs(10),
+            ..Default::default()
+        };
+        let holder = Jobs::with_leases(pool.clone(), settings.clone());
+        let peer = Jobs::with_leases(pool, settings);
+        let cfg = PeriodicCfg::every(Duration::from_secs(300));
+        holder.register_media_with_handoff("release", cfg.clone(), |_| async {
+            anyhow::bail!("provider unavailable")
+        });
+        holder.register_media("retain", cfg.clone(), |_| async { Ok(()) });
+        holder.start_media_dispatcher();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !holder.media_reports().iter().all(|r| r.passes == 1) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let reports = holder.media_reports();
+            assert_eq!(reports[0].state, crate::JobState::Standby);
+            assert_eq!(
+                reports[0].last_error.as_deref(),
+                Some("provider unavailable")
+            );
+            let leases = peer.leases().unwrap();
+            assert!(leases.try_acquire("retain").await.unwrap().is_none());
+            let claim = leases
+                .try_acquire("release")
+                .await
+                .unwrap()
+                .expect("handed off");
+            claim.release().await;
+        })
+        .await
+        .unwrap();
+        assert!(holder.shutdown(Duration::from_secs(2)).await.is_empty());
+        assert!(peer.shutdown(Duration::from_secs(2)).await.is_empty());
     }
 
     #[tokio::test]

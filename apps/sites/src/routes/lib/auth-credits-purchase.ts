@@ -10,7 +10,7 @@
 // here (auth-credits-review.ts).
 import { hashTypedData, toFunctionSelector, type AbiFunction } from "viem";
 
-import { ContractName, getContract, MARKETPLACES, replacedCreditsManager } from "@/data/lib/creators/chain/contracts";
+import { ContractName, getContract, MARKETPLACES, replacedCreditsManagers } from "@/data/lib/creators/chain/contracts";
 
 import { CREDITS_MANAGER_ABI, MARKETPLACE_ACCEPT_ABI, STORE_BUY_ABI } from "./auth-credits-abis";
 import { AMOY, decodeCanonicalCall, manaContract, POLYGON, type DecodedCall } from "./auth-relay-contracts";
@@ -162,7 +162,7 @@ export function checkCreditsMetaTransaction(
   // it is refused below, never left to the generic review.
   const target = toAddress(typedData.domain.verifyingContract);
   const managers = [POLYGON, AMOY]
-    .flatMap((id) => [creditsManager(id)?.address, replacedCreditsManager(id)])
+    .flatMap((id) => [creditsManager(id)?.address, ...replacedCreditsManagers(id)])
     .filter(Boolean);
   if (!target || !managers.includes(target)) return null;
   if (typedData.primaryType !== "MetaTransaction") {
@@ -174,7 +174,7 @@ export function checkCreditsMetaTransaction(
 
   const malformed = (reason: string) =>
     new RefusedDecentralandCall("malformed_signature", `The "${method}" request parameters are malformed: ${reason}`);
-  if (replacedCreditsManager(chainId) === target) {
+  if (replacedCreditsManagers(chainId).includes(target)) {
     throw new RefusedDecentralandCall(
       "unrelayed_call",
       `The "${method}" request is for a Decentraland Credits contract this site does not purchase through`,

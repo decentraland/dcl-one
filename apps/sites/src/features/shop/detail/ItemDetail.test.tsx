@@ -19,6 +19,8 @@ import { ItemDetailRoute } from "./ItemDetail";
 import { serverOffer } from "@shop/payment/fixtures";
 import { tokenAsset } from "@shop/model/asset";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
+import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { bindBuyNowTopUp, stashBuyNowTopUp, takeBuyNowReturn } from "../credits/returns";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Route, Routes, useNavigate } from "react-router";
@@ -70,7 +72,7 @@ function itemPage(opts: { session?: SessionKind; scenario?: CatalogScenario; ove
   );
 }
 
-function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown; overrides?: CatalogAnswers } = {}) {
+function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown; overrides?: CatalogAnswers; remoteFlags?: Record<string, boolean> } = {}) {
   return render(
     <ShopHarness
       path="/shop/token/:contractAddress/:tokenId"
@@ -80,6 +82,7 @@ function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?:
       host={opts.host}
       client={opts.client}
       overrides={opts.overrides}
+      remoteFlags={opts.remoteFlags}
     >
       <ItemDetailRoute />
     </ShopHarness>,
@@ -94,7 +97,7 @@ vi.mock("./components/EthereumPay", () => ({
     return props.open ? <div data-testid="ethereum-pay" /> : <span data-testid="ethereum-following" />;
   },
 }));
-vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
+vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, holdWallet: () => {}, ethereumWalletNow: () => null }));
 
 describe("the item route (a collection item, sold by its creator)", () => {
   it("loading: the preview and the info column hold skeletons", async () => {
@@ -1197,6 +1200,45 @@ describe("the token route (one existing copy)", () => {
       await waitFor(() => expect(within(manage).queryByTestId("owner-transfer")).toBeNull());
       expect(within(manage).queryByTestId("owner-resell")).toBeNull();
       expect(manage.textContent).toContain("You own this");
+    });
+
+    describe("while the web Shop lets email accounts trade their resales (dapps-shop-email-trading)", () => {
+      const trading = { "dapps-shop-email-trading": true };
+      beforeEach(() => {
+        setThirdwebSession({ token: "example-session-1", address: RESELLER });
+        return () => {
+          primeRemoteFlags(null);
+          setThirdwebSession(null);
+        };
+      });
+
+      it("resells a Polygon wearable it signed in with here, while its bids and manage pages stay a web3 wallet's", async () => {
+        tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false), remoteFlags: trading });
+        const manage = await screen.findByTestId("manage-actions");
+        expect(await within(manage).findByTestId("owner-resell")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/sell`);
+        expect(within(manage).getByTestId("owner-transfer")).toBeInTheDocument();
+        expect(within(manage).queryByText("Bids")).toBeNull();
+      });
+
+      it("edits a listed copy's price or takes it off sale", async () => {
+        tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(true), remoteFlags: trading });
+        const manage = await screen.findByTestId("manage-actions");
+        expect(await within(manage).findByTestId("owner-edit-price")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/sell`);
+        expect(within(manage).getByTestId("owner-remove")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/cancel`);
+      });
+
+      it("offers neither without the account's in-app sign-in on this page, nor for an Ethereum copy", async () => {
+        setThirdwebSession(null);
+        const view = tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(true), remoteFlags: trading });
+        await screen.findByTestId("owner-price");
+        expect(screen.queryByTestId("owner-edit-price")).toBeNull();
+        view.unmount();
+        setThirdwebSession({ token: "example-session-1", address: RESELLER });
+        tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false, { chainId: 1, network: "ETHEREUM" }), remoteFlags: trading });
+        const manage = await screen.findByTestId("manage-actions");
+        await waitFor(() => expect(manage.textContent).toContain("You own this"));
+        expect(within(manage).queryByTestId("owner-resell")).toBeNull();
+      });
     });
   });
 });

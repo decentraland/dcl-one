@@ -1,5 +1,8 @@
 //! Settings shared by the HTTP server and the indexing worker.
-use crate::{config::Config, config::StorageConfig, jobs, land_authz, shop, storage};
+use crate::{
+    config::{Config, FleetTopology, StorageConfig},
+    jobs, land_authz, shop, storage,
+};
 use anyhow::Context;
 use shop::types::{ChainId, EvmAddress};
 use std::path::Path;
@@ -22,15 +25,14 @@ pub fn storage_layout(settings: &StorageConfig) -> anyhow::Result<storage::Stora
                 .storage_report_evidence_dir
                 .clone()
                 .map(storage::TreeBinding::any),
-        );
-    let mut dirs = vec![
-        ("content", layout.content().dir.as_path()),
-        ("item-files", layout.item_files().dir.as_path()),
-        ("scratch", layout.scratch()),
-    ];
-    if let Some(evidence) = layout.report_evidence() {
-        dirs.push(("report-evidence", evidence.dir.as_path()));
-    }
+        )
+        .with_read_view_min_bytes_per_second(settings.storage_read_view_min_bytes_per_second)
+        .with_read_views(
+            settings.storage_content_read_views.clone(),
+            settings.storage_item_files_read_views.clone(),
+            settings.storage_report_evidence_read_views.clone(),
+        )?;
+    let dirs = layout.directories();
     for (i, (a, dir_a)) in dirs.iter().enumerate() {
         for (b, dir_b) in &dirs[i + 1..] {
             anyhow::ensure!(
@@ -77,19 +79,33 @@ pub fn refuse_tree_overlap(
 
 /// Opens the blob store the storage settings name ([`storage_layout`]): `serve` and every
 /// operator command that reads or collects blobs, so none opens another tree.
-pub async fn open_storage(settings: &StorageConfig) -> anyhow::Result<storage::Storage> {
-    storage::Storage::from_layout(storage_layout(settings)?)
-        .await
-        .with_context(|| format!("opening the blob store ({})", settings.describe()))
+pub async fn open_storage(
+    settings: &StorageConfig,
+    fleet: FleetTopology,
+) -> anyhow::Result<storage::Storage> {
+    let required = settings.requires_availability(fleet);
+    if fleet.is_multi_instance() && !required {
+        tracing::warn!(
+            "STORAGE_REQUIRE_AVAILABLE=false disables blob tree checks in a declared fleet"
+        );
+    }
+    storage::Storage::open_with_probe_timeout(
+        storage_layout(settings)?,
+        required,
+        std::time::Duration::from_millis(settings.storage_probe_timeout_ms),
+    )
+    .await
+    .with_context(|| format!("opening the blob store ({})", settings.describe()))
 }
 
 /// The blob store as `serve` holds it ([`open_storage`]), its denylist reading `pool` for byte
 /// authority.
 pub async fn open_node_storage(
     settings: &StorageConfig,
+    fleet: FleetTopology,
     pool: &sqlx::PgPool,
 ) -> anyhow::Result<storage::Storage> {
-    let storage = open_storage(settings).await?;
+    let storage = open_storage(settings, fleet).await?;
     storage.denylist().bind_authority(pool.clone());
     Ok(storage)
 }
@@ -118,6 +134,7 @@ pub(crate) fn profile_images_raw(
         godot_extra_args: config.social.profile_images_godot_extra_args.clone(),
         render_timeout_seconds: config.social.profile_images_render_timeout_seconds,
         render_batch: config.social.profile_images_render_batch,
+        render_jobs_per_process: config.social.profile_images_render_jobs_per_process,
         render_workdir: config.social.profile_images_render_workdir.clone(),
         content_public_url,
     }
@@ -125,16 +142,18 @@ pub(crate) fn profile_images_raw(
 
 /// Logs when the node's API processes can ask PostgreSQL for more connections
 /// than it admits. A failed read of the limit says nothing: startup goes on.
-pub(crate) async fn warn_over_pg_budget(config: &Config, pool: &sqlx::PgPool, own: u32) {
+pub(crate) async fn warn_over_pg_budget(config: &Config, pool: &sqlx::PgPool) {
     match crate::db::connection_limit(pool).await {
         Ok(admitted) => {
             tracing::info!(
-                own,
+                own = config.node.serve_pg_connections(),
                 admitted,
-                fleet_api_processes = config.node.fleet_api_processes,
+                fleet_api_processes = config.node.fleet.api_processes,
+                peak_api_processes = config.node.peak_api_processes(),
+                peak_serve_connections = config.node.peak_serve_pg_connections(),
                 "PostgreSQL connections this process can open, and what the server admits"
             );
-            if let Some(warning) = config.node.pg_budget_warning(own, admitted) {
+            if let Some(warning) = config.node.pg_budget_warning(admitted) {
                 tracing::warn!("{warning}");
             }
         }
@@ -160,7 +179,7 @@ pub(crate) fn jobs_from_config(
         jobs::Jobs::new().with_wake_pool(pool.clone())
     };
     // Only fleet handlers subscribe to the deployment and client-event channels.
-    use crate::shared::notifications::wake::{DEPLOYMENT, PROFILE};
+    use crate::shared::notifications::wake::{DEPLOYMENT, PROFILE, SCENE};
     use crate::social::segment_webhooks::store::CLIENT_EVENTS_CHANNEL;
     let jobs = if !fleet_jobs {
         jobs
@@ -168,10 +187,14 @@ pub(crate) fn jobs_from_config(
         jobs.with_wake_channels(&[
             (DEPLOYMENT, "", DEPLOYMENT),
             (DEPLOYMENT, "profile:", PROFILE),
+            (DEPLOYMENT, "scene:", SCENE),
             (CLIENT_EVENTS_CHANNEL, "", CLIENT_EVENTS_CHANNEL),
         ])
     } else {
-        jobs.with_wake_channels(&[(DEPLOYMENT, "profile:", PROFILE)])
+        jobs.with_wake_channels(&[
+            (DEPLOYMENT, "profile:", PROFILE),
+            (DEPLOYMENT, "scene:", SCENE),
+        ])
     };
     Ok(jobs
         .with_fleet_jobs(fleet_jobs)
@@ -291,6 +314,8 @@ pub(crate) fn market_settings(
             sales_enabled: config.marketplace.marketplace_sales_index_enabled,
             committee_enabled: config.marketplace.marketplace_committee_index_enabled,
             idle_backoff: config.marketplace.marketplace_index_idle_backoff,
+            adaptive_windows: config.marketplace.marketplace_index_adaptive_windows,
+            share_timestamps: config.marketplace.marketplace_index_share_timestamps,
             third_party_registry_enabled: config
                 .marketplace
                 .marketplace_third_party_registry_index_enabled,
@@ -536,6 +561,8 @@ mod tests {
             "/srv/node",
             "--storage-report-evidence-dir",
             "/shared/report-evidence",
+            "--storage-report-evidence-read-views",
+            "/peer/evidence",
         ]))
         .unwrap();
         for dir in [
@@ -544,6 +571,8 @@ mod tests {
             "/srv/node/item-files/art",
             "/shared",
             "/shared/report-evidence/x",
+            "/peer",
+            "/peer/evidence/x",
         ] {
             assert!(
                 refuse_tree_overlap(&layout, "BADGES_ASSETS_DIR", Path::new(dir)).is_err(),
@@ -599,7 +628,20 @@ mod tests {
             "--storage-content-dir",
             content.to_str().unwrap(),
         ]);
-        let store = open_storage(&settings).await.unwrap();
+        let single = FleetTopology {
+            api_processes: 1,
+            api_surge: 0,
+            jobs_processes: None,
+            sync_processes: None,
+            jobs_standby: false,
+        };
+        let fleet = FleetTopology {
+            api_processes: 2,
+            ..single
+        };
+        assert!(open_storage(&settings, fleet).await.is_err());
+        assert!(!content.exists());
+        let store = open_storage(&settings, single).await.unwrap();
         assert_eq!(store.root(), content);
         assert!(content.is_dir());
         assert!(!root.join("contents").exists());

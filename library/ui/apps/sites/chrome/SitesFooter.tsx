@@ -4,6 +4,7 @@ import { Footer } from '../../../components/Footer/Footer'
 import { InputWebCreatorTools } from '../../../components/InputWebCreatorTools/InputWebCreatorTools'
 import { LanguageDropdown } from '../../../components/LanguageDropdown/LanguageDropdown'
 import {
+  SocialMail,
   GeneralDecentraland,
   GeneralDownload,
   GeneralGraphics,
@@ -149,8 +150,8 @@ export default function SitesFooter({
           className={styles.wordmark}
           src={wordmark}
           alt="Decentraland"
-          width={384}
-          height={48}
+          width={162.5}
+          height={20}
         />
       }
       newsletter={
@@ -160,6 +161,7 @@ export default function SitesFooter({
             <InputWebCreatorTools
               type="email"
               label={copy.newsletter.emailLabel}
+              leadingIcon={<SocialMail className={styles.mail} size={20} />}
               labelHidden
               placeholder={copy.newsletter.placeholder}
               value={email}
@@ -169,7 +171,12 @@ export default function SitesFooter({
               }}
               disabled={news.phase === 'sending'}
               action={
-                <Button type="submit" size="lg" disabled={news.phase === 'sending'}>
+                <Button
+                  className={styles.subscribe}
+                  type="submit"
+                  size="lg"
+                  disabled={news.phase === 'sending'}
+                >
                   {news.phase === 'sending' ? copy.newsletter.sending : copy.newsletter.cta}
                 </Button>
               }

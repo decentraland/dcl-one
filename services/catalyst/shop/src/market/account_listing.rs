@@ -1122,15 +1122,67 @@ pub async fn install(pool: &PgPool) -> Result<(usize, usize)> {
 /// writers' identities. Returns the build's epoch. Interrupted, the next
 /// build starts over; this one's pages and finalizer are then refused.
 pub async fn build(pool: &PgPool) -> Result<i64> {
-    // Detach the lock-owning connection so a cancelled build drops its
-    // session lock before another can start.
+    let Some(epoch) = with_build_lock(pool, || build_locked(pool)).await? else {
+        bail!("another Account listing build is already running");
+    };
+    Ok(epoch)
+}
+
+/// How long freeing the build lock may take once its work has ended. Past it,
+/// its connection is dropped, which frees the lock once the server sees the
+/// close.
+const BUILD_LOCK_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `work`, run while this process holds the build lock, which it then frees;
+/// `None`, running nothing, while another holds it. The lock's connection is
+/// detached, so a cancelled run drops it, and the server frees the lock once
+/// it sees the close. Once `work` ends, failed or not, the lock is freed
+/// explicitly, so the next build or reshape doesn't race that close. If the
+/// unlock fails, the close still frees it; if freeing takes longer than
+/// `BUILD_LOCK_RELEASE_TIMEOUT`, the connection is dropped instead.
+async fn with_build_lock<T, F: std::future::Future<Output = Result<T>>>(
+    pool: &PgPool,
+    work: impl FnOnce() -> F,
+) -> Result<Option<T>> {
     let mut lock = pool.acquire().await?.detach();
     let locked: bool = sqlx::query_scalar(
         "SELECT pg_try_advisory_lock(hashtextextended('shop.account_listing_build', 0))",
     )
     .fetch_one(&mut lock)
     .await?;
-    ensure!(locked, "another Account listing build is already running");
+    if !locked {
+        return Ok(None);
+    }
+    let done = work().await;
+    let release = async move {
+        let unlocked: sqlx::Result<bool> = sqlx::query_scalar(
+            "SELECT pg_advisory_unlock(hashtextextended('shop.account_listing_build', 0))",
+        )
+        .fetch_one(&mut lock)
+        .await;
+        let _ = sqlx::Connection::close(lock).await;
+        unlocked
+    };
+    match tokio::time::timeout(BUILD_LOCK_RELEASE_TIMEOUT, release).await {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
+            tracing::warn!(
+                "Account listings: the build lock was no longer held when its work ended"
+            );
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "Account listings: freeing the build lock failed; its connection was closed");
+        }
+        Err(_) => tracing::warn!(
+            timeout = ?BUILD_LOCK_RELEASE_TIMEOUT,
+            "Account listings: freeing the build lock timed out; its connection was dropped"
+        ),
+    }
+    done.map(Some)
+}
+
+/// `build`'s work, while it holds the build lock.
+async fn build_locked(pool: &PgPool) -> Result<i64> {
     // Capture must not start while a source lacks its trigger.
     let mut missing = usize::MAX;
     for round in 0..INSTALL_ROUNDS {
@@ -1612,20 +1664,18 @@ async fn reshape(pool: &PgPool, epoch: i64) -> Result<Option<u64>> {
     if shape.is_some_and(|shape| shape >= ROWS_VERSION) {
         return Ok(None);
     }
-    // Detached, as in `build`: a cancelled reshape drops its session lock.
-    let mut lock = pool.acquire().await?.detach();
-    let locked: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_lock(hashtextextended('shop.account_listing_build', 0))",
-    )
-    .fetch_one(&mut lock)
-    .await?;
-    if !locked {
+    let Some(reshaped) = with_build_lock(pool, || reshape_locked(pool, epoch, shape)).await? else {
         tracing::info!(
             epoch,
             "Account listings: reshape skipped, a build is running"
         );
         return Ok(None);
-    }
+    };
+    Ok(reshaped)
+}
+
+/// `reshape`'s work, while it holds the build lock.
+async fn reshape_locked(pool: &PgPool, epoch: i64, shape: Option<i32>) -> Result<Option<u64>> {
     settle(pool, "reshape").await?;
     let keys: i64 = sqlx::query_scalar("SELECT shop.account_listing_reshape_enumerate($1)")
         .bind(epoch)
@@ -1810,9 +1860,9 @@ async fn seller_parity(
 /// The index role's jobs on a mainnet catalogue (the Account page reads the
 /// rows there only): [`ensure`] every [`BUILD_INTERVAL`], and [`recompute`]
 /// every [`RECOMPUTE_INTERVAL`].
-pub(super) fn spawn_build(
+pub(super) fn register_build(
     state: &std::sync::Arc<super::MarketplaceState>,
-    jobs: &crate::jobs::Jobs,
+    group: &mut crate::jobs::PeriodicGroup<'_>,
 ) {
     if state.settings.catalogue() != super::nft_index::Catalogue::Mainnet {
         return;
@@ -1820,7 +1870,7 @@ pub(super) fn spawn_build(
     let switch = state.settings.market.indexes.account_listings;
     let pool = state.pool.clone();
     let state = state.clone();
-    jobs.spawn_periodic_leased(
+    group.register(
         "account-listings-build",
         crate::jobs::PeriodicCfg::every(BUILD_INTERVAL)
             .with_jitter(Duration::from_secs(60))
@@ -1830,7 +1880,7 @@ pub(super) fn spawn_build(
             async move { ensure(&state, switch).await }
         },
     );
-    jobs.spawn_periodic_leased(
+    group.register(
         "account-listings-recompute",
         crate::jobs::PeriodicCfg::every(RECOMPUTE_INTERVAL)
             .with_error_backoff(Duration::from_secs(60)),

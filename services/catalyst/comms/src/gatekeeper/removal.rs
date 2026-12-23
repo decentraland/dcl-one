@@ -615,26 +615,39 @@ async fn run_batch(state: &CommsState) -> Result<()> {
 }
 
 pub(super) fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
+    if !state.livekit.configured {
+        return;
+    }
     let state = state.clone();
-    jobs.spawn_leased(super::BAN_REMOVAL_JOB,move |ctx| {
-        let state=state.clone();
-        async move {
-            let mut passes=0u64;
-            loop {
-                tokio::select! { _=ctx.cancel.cancelled()=>return Ok(()), result=run_batch(&state)=>result? }
-                passes=passes.wrapping_add(1);
-                if passes%60==1 {
-                    let (count,oldest,attempts):(i64,Option<NaiveDateTime>,Option<i32>)=sqlx::query_as("SELECT count(*),min(created_at),max(attempts) FROM social.livekit_removal_intents").fetch_one(&state.pool).await?;
+    let mut acquisition = None;
+    let mut passes = 0u64;
+    jobs.register_media_with_handoff(
+        super::BAN_REMOVAL_JOB,
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(1)),
+        move |ctx| {
+            let current = ctx.lease().map_or(0, crate::jobs::LeaseControl::acquisition);
+            if acquisition != Some(current) {
+                acquisition = Some(current);
+                passes = 0;
+            }
+            let sample = passes.is_multiple_of(60);
+            passes = passes.wrapping_add(1);
+            let state = state.clone();
+            async move {
+                ctx.interruptible(run_batch(&state)).await??;
+                if sample {
+                    let (count,oldest,attempts):(i64,Option<NaiveDateTime>,Option<i32>)=ctx.interruptible(
+                        sqlx::query_as("SELECT count(*),min(created_at),max(attempts) FROM social.livekit_removal_intents").fetch_one(&state.pool)
+                    ).await??;
                     declarations::LIVEKIT_REMOVAL_PENDING.handle([]).set(crate::casts::i64_f64(count));
                     declarations::LIVEKIT_REMOVAL_OLDEST_SECONDS.handle([]).set(crate::casts::i64_f64(oldest.map(|at|(now_utc()-at).num_seconds().max(0)).unwrap_or(0)));
-                    declarations::LIVEKIT_REMOVAL_MAX_ATTEMPTS.handle([]).set(attempts.unwrap_or(0) as f64);
+                    declarations::LIVEKIT_REMOVAL_MAX_ATTEMPTS.handle([]).set(f64::from(attempts.unwrap_or(0)));
                     ctx.progress(format!("{count} pending removal intents"));
                 }
-                ctx.pass_done();
-                tokio::select! { _=ctx.cancel.cancelled()=>return Ok(()), _=tokio::time::sleep(Duration::from_secs(1))=>{} }
+                Ok(())
             }
-        }
-    });
+        },
+    );
 }
 
 #[cfg(test)]
@@ -646,6 +659,30 @@ pub(super) fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
 )]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn primary_without_livekit_cannot_hold_the_removal_lease() {
+        use crate::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
+        let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
+        let mut settings = crate::gatekeeper::Settings::for_tests();
+        settings.livekit.configured = false;
+        let state = Arc::new(CommsState::new(
+            pool,
+            crate::http::Outbound::for_tests(),
+            settings,
+            None,
+            None,
+            Arc::new(StubPolicy::default()),
+            Arc::new(StubScenes::default()),
+            Arc::new(crate::presence::Presence::new()),
+            Arc::new(StubDirectory::default()),
+        ));
+        let jobs = Jobs::new();
+        spawn_jobs(&state, &jobs);
+        jobs.start_media_dispatcher();
+        assert!(jobs.media_reports().is_empty());
+        assert!(jobs.report().is_empty());
+    }
 
     #[test]
     fn retry_ceiling_doubles_caps_and_never_overflows() {
@@ -1371,6 +1408,53 @@ mod tests {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn durable_island_removal_refused_by_a_stopped_livekit_is_sent_once_it_is_back() {
+        let configured =
+            std::env::var("CATALYST_TEST_DATABASE_URL").is_ok_and(|value| !value.trim().is_empty());
+        if !configured {
+            assert_ne!(
+                std::env::var("GITHUB_ACTIONS").as_deref(),
+                Ok("true"),
+                "durable island regressions require CATALYST_TEST_DATABASE_URL in CI"
+            );
+            return;
+        }
+        let pool = crate::db::scratch::pool(4).await.expect("PostgreSQL");
+        let (mut state, fixture, server) = sfu_fixture(pool.clone()).await;
+        state.cluster.self_hosted_token_quarantine = false;
+        state.policy = Arc::new(crate::interfaces::test_support::StubPolicy::default());
+        let actor = wallet();
+        let room = format!("island-{}", Uuid::new_v4());
+        let (_, row) = platform_island_target(&state, &actor, &room).await;
+        fixture.lock().rooms = serde_json::json!({"rooms":[{"name":room,"sid":"ISLAND-SID"}]});
+        let running = state.livekit.api_url.clone();
+        let stopped = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        state.livekit.api_url = format!("http://{}", stopped.local_addr().unwrap());
+        drop(stopped);
+        assert!(
+            remove_island(&state, &row, &actor, &room, actor.as_str())
+                .await
+                .is_err()
+        );
+        assert!(state.island_safety.snapshot(actor.as_str()).await.is_ok());
+
+        state.livekit.api_url = running;
+        remove_island(&state, &row, &actor, &room, actor.as_str())
+            .await
+            .unwrap();
+        assert_eq!(fixture.lock().removed, vec![actor.to_string()]);
+        let states: Vec<String> = sqlx::query_scalar(
+            "SELECT state FROM social.island_cleanup_dispatches WHERE wallet=$1 ORDER BY fence_generation",
+        )
+        .bind(&actor)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(states, ["rejected", "confirmed"]);
+        server.abort();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn durable_late_positive_settlement_survives_lift_and_expired_scheduling_claim() {
         if std::env::var("CATALYST_TEST_DATABASE_URL")
@@ -2006,10 +2090,11 @@ mod tests {
         let state = Arc::new(state);
         let jobs = Jobs::new();
         spawn_jobs(&state, &jobs);
+        jobs.start_media_dispatcher();
         // Waits on the job's own state; the bound only ends a hang.
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
-                let report = jobs.report();
+                let report = jobs.media_reports();
                 let job = report
                     .iter()
                     .find(|r| r.name == "comms-livekit-ban-removal")
@@ -2202,7 +2287,7 @@ async fn drive_island_dispatch(
         QuarantinePolicy, RemovalOutcome, Settlement, classify_removal,
     };
     let mut dispatch = dispatch.clone();
-    let service = state.room_service();
+    let service = state.island_removals();
     for repair in 0..2 {
         let call = service.remove_participant_with_cutoff(
             room,
@@ -2220,9 +2305,11 @@ async fn drive_island_dispatch(
         };
         let classified = match outcome {
             Ok(_) => RemovalOutcome::Positive,
-            Err(RoomServiceError::RemovalRejected | RoomServiceError::RemovalRoomMissing) => {
-                RemovalOutcome::Rejected
-            }
+            Err(
+                RoomServiceError::RemovalRejected
+                | RoomServiceError::RemovalRoomMissing
+                | RoomServiceError::RemovalNotSent,
+            ) => RemovalOutcome::Rejected,
             Err(_) => RemovalOutcome::Unknown,
         };
         let quarantine = if state.cluster.self_hosted_token_quarantine {

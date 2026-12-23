@@ -24,6 +24,10 @@
 //! - every request a window sends counts, as it goes out: those that narrow
 //!   its range and an address-count refusal after them included.
 
+mod timestamps;
+pub(crate) use timestamps::Outcome as TimestampOutcome;
+pub use timestamps::TimestampFlights;
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -56,6 +60,8 @@ pub struct Window {
     pub charge: usize,
     /// The portal requests the window sent, discarded attempts included.
     pub portal_sends: usize,
+    /// Cause of the tightest RPC prefix across all filters.
+    pub shortening: crate::runtime::Shortening,
 }
 
 /// A value and the requests reading it took, as the module documentation
@@ -179,6 +185,10 @@ impl<'a> RpcSource<'a> {
 
 #[async_trait::async_trait]
 impl LogSource for RpcSource<'_> {
+    fn accepted(&self, read: &crate::portal::compare::AcceptedView<'_>) {
+        crate::observe::accepted(&self.rpc, read);
+    }
+
     async fn chain_id(&self) -> Result<Read<u64>, RpcError> {
         let v = self.rpc.call("eth_chainId", json!([])).await?;
         let chain = v
@@ -315,10 +325,10 @@ pub(crate) async fn fetch_window(
                 limit => limit - spent,
             };
             match rpc
-                .get_logs_bounded(from, out.reached, &address, &group.topics, remaining)
+                .get_logs_with_cause(from, out.reached, &address, &group.topics, remaining)
                 .await
             {
-                Ok((logs, upper, _)) => {
+                Ok((logs, upper, _, cause)) => {
                     // In the window, `upper <= to` fits i64.
                     let in_window = upper >= from && upper <= out.reached;
                     let upper_i = i64::try_from(upper).ok().filter(|_| in_window);
@@ -328,17 +338,17 @@ pub(crate) async fn fetch_window(
                         ));
                     };
                     if logs.iter().any(|l| {
-                        let (block, index) = log_position(l);
-                        block < from_i
-                            || block > upper_i
-                            || index < 0
-                            || index > i64::from(i32::MAX)
+                        // The sort fallback i64::MAX is itself a valid height.
+                        !hex_to_i64(&l.block_number)
+                            .is_some_and(|b| (from_i..=upper_i).contains(&b))
+                            || !hex_to_i64(&l.log_index).is_some_and(|i| i <= i64::from(i32::MAX))
                     }) {
                         return Err(RpcError::Rpc(
                             "invalid log window bounds or position".into(),
                         ));
                     }
                     if upper < out.reached {
+                        out.shortening = cause;
                         out.reached = upper;
                         reached_i = upper_i;
                         out.logs.retain(|l| log_position(l).0 <= upper_i);
@@ -419,18 +429,18 @@ fn merge_repeat(kept: &mut RpcLog, incoming: &mut RpcLog) -> bool {
 /// Overlapping requests may return the same log with different optional
 /// metadata. Compare each repeat with the accumulated evidence at its position.
 fn normalize_logs(logs: &mut Vec<RpcLog>) -> Result<(), RpcError> {
+    use crate::normalization::{REJECT, REPEAT, advance};
     logs.sort_by_key(log_position);
     let mut conflict = None;
     logs.dedup_by(|next, previous| {
         let at = log_position(next);
-        if at != log_position(previous) {
-            return false;
+        let same = at == log_position(previous);
+        let compatible = same && merge_repeat(previous, next);
+        let state = advance(conflict.is_some(), same, compatible);
+        if state == REJECT {
+            conflict.get_or_insert(at);
         }
-        if merge_repeat(previous, next) {
-            return true;
-        }
-        conflict.get_or_insert(at);
-        false
+        state == REPEAT
     });
     if let Some((block, index)) = conflict {
         return Err(crate::rpc::log_conflict(block, index));
@@ -448,7 +458,8 @@ pub(crate) async fn block_times(
     let mut times: HashMap<i64, i64> = HashMap::new();
     let mut missing: BTreeSet<i64> = BTreeSet::new();
     for log in logs {
-        let block = log_position(log).0;
+        let block = hex_to_i64(&log.block_number)
+            .ok_or_else(|| RpcError::Rpc(format!("invalid log block {}", log.block_number)))?;
         match log.block_timestamp.as_deref().and_then(hex_to_i64) {
             Some(t) => {
                 times.insert(block, t);
@@ -466,11 +477,30 @@ pub(crate) async fn block_times(
     if wanted.is_empty() {
         return Ok((times, 0));
     }
-    let (headers, requests) = rpc.block_headers(&wanted).await?;
-    for (number, header) in headers {
-        let number = i64::try_from(number)
-            .map_err(|_| RpcError::Rpc(format!("block header {number} is past i64")))?;
-        times.insert(number, header.timestamp);
+    let pins = timestamps::Pins::collect(logs, &wanted)?;
+    let mut requests = 0;
+    for batch in wanted.chunks(crate::rpc::HEADER_BATCH) {
+        let read = rpc.block_headers(batch);
+        let (headers, sends) = match rpc.timestamp_flights() {
+            Some(flights) => {
+                flights
+                    .read(
+                        rpc.url(),
+                        batch,
+                        &pins,
+                        |outcome| rpc.timestamp_outcome(outcome),
+                        read,
+                    )
+                    .await?
+            }
+            None => pins.checked(batch, read.await?)?,
+        };
+        requests += sends;
+        for (number, header) in headers {
+            let number = i64::try_from(number)
+                .map_err(|_| RpcError::Rpc(format!("block header {number} is past i64")))?;
+            times.insert(number, header.timestamp);
+        }
     }
     Ok((times, requests))
 }
@@ -479,7 +509,47 @@ pub(crate) async fn block_times(
 mod tests {
     use super::*;
 
-    fn observed_log() -> RpcLog {
+    #[test]
+    fn normalization_matches_a_position_map_for_short_histories() {
+        use std::collections::BTreeMap;
+        // One repeated position with two conflicting payloads, a later log
+        // in the same block and a log in the following block.
+        let events =
+            [(1, 0, "a"), (1, 0, "b"), (1, 1, "c"), (2, 0, "d")].map(|(block, index, data)| {
+                RpcLog {
+                    address: String::new(),
+                    topics: vec![],
+                    data: data.into(),
+                    block_number: format!("0x{block:x}"),
+                    log_index: format!("0x{index:x}"),
+                    block_timestamp: None,
+                    block_hash: None,
+                    transaction_hash: None,
+                }
+            });
+        for len in 0..=6 {
+            for mut code in 0..4usize.pow(len) {
+                let mut logs = Vec::new();
+                let mut seen = BTreeMap::new();
+                let mut conflict = false;
+                for _ in 0..len {
+                    let event = &events[code % 4];
+                    code /= 4;
+                    if let Some(old) = seen.insert(log_position(event), event) {
+                        conflict |= old != event;
+                    }
+                    logs.push(event.clone());
+                }
+                let result = normalize_logs(&mut logs);
+                assert_eq!(result.is_err(), conflict);
+                if !conflict {
+                    assert!(logs.iter().eq(seen.into_values()));
+                }
+            }
+        }
+    }
+
+    pub(super) fn observed_log() -> RpcLog {
         RpcLog {
             address: "0xaa".into(),
             topics: vec!["0xbb".into(), "0xcc".into()],
@@ -587,7 +657,7 @@ mod tests {
             transaction_hash: None,
         };
         let err = block_times(&rpc, &[log]).await.unwrap_err();
-        assert!(err.to_string().contains("negative log block -5"), "{err}");
+        assert!(err.to_string().contains("invalid log block 0x-5"), "{err}");
     }
 
     #[test]

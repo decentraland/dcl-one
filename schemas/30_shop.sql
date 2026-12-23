@@ -1378,6 +1378,11 @@ CREATE INDEX legacy_order_open_price_idx ON shop.legacy_order (price) WHERE stat
 CREATE INDEX legacy_order_open_price_expiry_idx ON shop.legacy_order (price, expires_at) WHERE status = 'open';
 -- The next expiry in the catalogue's memo key, read on its publication snapshot.
 CREATE INDEX legacy_order_open_expiry_idx ON shop.legacy_order (network, expires_at) WHERE status = 'open';
+-- V2 sale eligibility probes one Polygon item at a time. Match the NFT
+-- fold's high 40 bits and skip expired orders even if status is still open.
+CREATE INDEX legacy_order_polygon_item_expiry_idx ON shop.legacy_order
+    (contract_address, div(token_id, 105312291668557186697918027683670432318895095400549111254310977536::numeric), expires_at)
+    WHERE network = 'matic' AND status = 'open';
 -- Unscoped token ID sorts walk this index in either direction.
 -- PostgreSQL sorts the equal-token ties by order ID.
 CREATE INDEX legacy_order_issued_idx ON shop.legacy_order (token_id);
@@ -17847,11 +17852,11 @@ CREATE UNIQUE INDEX item_notify_outbox_pending_once ON shop.item_notify_outbox (
 -- The worker's due set: WHERE status = 'pending' AND next_attempt_at <= now ORDER BY next_attempt_at, id LIMIT 100 FOR UPDATE SKIP LOCKED.
 CREATE INDEX item_notify_outbox_due_idx ON shop.item_notify_outbox (next_attempt_at, id) WHERE status = 'pending';
 
--- What the availability watcher last saw of an item somebody waits for:
--- `on_sale` is `shop.items` (available > 0 and a store minter and an
--- approved collection) at `observed_at`; NULL until first observed, so the
--- first observation is the baseline and only a later false -> true
--- transition notifies (upstream keyed on the ITEM_PUBLISHED event).
+-- `on_sale` requires stock, a store minter and an approved collection in
+-- `shop.items`. It is NULL until the first observation sets the baseline.
+-- `observed_at` records that baseline or the latest persisted change.
+-- Unchanged polls leave the timestamp alone. Only the false-to-true
+-- transition notifies waitlisted users (the upstream ITEM_PUBLISHED event).
 CREATE TABLE shop.item_availability_watch (
     contract_address varchar(42) NOT NULL,
     item_id text NOT NULL,
@@ -19880,7 +19885,7 @@ CREATE TABLE shop.collection_hint (
 -- One finalized address per list index: the refresh counts them and finds
 -- the indexes still to read.
 CREATE UNIQUE INDEX collection_hint_final_idx ON shop.collection_hint (network, factory, idx) WHERE finalized;
--- Keep the raw-height index available to already-running walks during upgrade.
+-- Older RPC fallback readers seek by raw height.
 CREATE INDEX collection_hint_pending_idx ON shop.collection_hint (network, read_block)
     WHERE finalized AND NOT verified;
 

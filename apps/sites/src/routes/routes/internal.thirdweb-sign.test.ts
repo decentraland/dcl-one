@@ -55,7 +55,7 @@ describe("/internal/thirdweb-sign", () => {
       body: { signature: "0xsig" },
     });
     expect(await answer(await post(typed, {}))).toEqual({ status: 200, body: { signature: "0xtyped" } });
-    expect(api.requireWalletForToken).toHaveBeenCalledWith("token-a", expect.anything());
+    expect(api.requireWalletForToken).toHaveBeenCalledWith("token-a", expect.anything(), "sk-example123");
     expect((await answer(await post({ ...message, chainId: 137 }))).status).toBe(200);
     expect(api.signMessageEnclave).toHaveBeenLastCalledWith("token-a", WALLET, "hello", 137, expect.anything(), "sk-example123");
   });

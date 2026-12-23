@@ -79,7 +79,7 @@ export async function action({ request }: Route.ActionArgs) {
     // sign only for the wallet the token itself belongs to.
     let owner: string | null;
     try {
-      owner = await requireWalletForToken(body.token, request.signal);
+      owner = await requireWalletForToken(body.token, request.signal, secretKey);
     } catch (err) {
       if (err instanceof ThirdwebError && (err.status === 401 || err.status === 403)) owner = null;
       else throw err;

@@ -1,8 +1,11 @@
 import { useCallback, type ReactNode, type Ref, type RefObject } from 'react'
 
 import { Button } from '../../../components/Button/Button'
+import { CopyFeedback } from '../../../components/CopyFeedback/CopyFeedback'
 import { KebabMenu, type MenuTriggerProps } from '../../../components/ContextMenu/KebabMenu'
 import { GeneralMenu, MenusShare } from '../../../foundations/icons'
+import { GeneralShareOutline } from '../../../foundations/icon-additions'
+import { useProfileCopy } from './profile-copy'
 
 export type MoreAction = {
   label: string
@@ -27,9 +30,10 @@ export function ProfileMoreActions({
   label?: string
   triggerRef?: RefObject<HTMLButtonElement | null>
 }) {
+  const copy = useProfileCopy()
   return (
     <KebabMenu
-      label={label ?? 'More actions'}
+      label={label ?? copy.moreActions}
       items={(close) =>
         actions.map((action) => ({
           label: action.label,
@@ -44,6 +48,51 @@ export function ProfileMoreActions({
       }
       trigger={(props) => <Trigger {...props} label={label} extraRef={triggerRef} />}
     />
+  )
+}
+
+/**
+ * A profile header's three-dot menu, led by Share profile, which copies the profile's link; another member's menu
+ * adds its own actions after it (Figma's order: Share profile, then the destructive Block user).
+ */
+export function ProfileShareMenu({
+  href,
+  more = [],
+  onShare,
+  triggerRef
+}: {
+  href: string
+  more?: readonly MoreAction[]
+  /** Runs before the copy, as the member menu dismisses its last notice. */
+  onShare?: () => void
+  triggerRef?: RefObject<HTMLButtonElement | null>
+}) {
+  const text = useProfileCopy()
+  return (
+    <CopyFeedback
+      as="div"
+      value={href}
+      copiedLabel={text.placeDetail.copied}
+      successAnnouncement={text.profileLinkCopied}
+      errorAnnouncement={text.linkCopyFailed}
+    >
+      {(copy) => (
+        <ProfileMoreActions
+          triggerRef={triggerRef}
+          actions={[
+            {
+              label: text.shareProfile,
+              icon: <GeneralShareOutline size={18} aria-hidden="true" />,
+              onSelect: () => {
+                onShare?.()
+                copy()
+              }
+            },
+            ...more
+          ]}
+        />
+      )}
+    </CopyFeedback>
   )
 }
 

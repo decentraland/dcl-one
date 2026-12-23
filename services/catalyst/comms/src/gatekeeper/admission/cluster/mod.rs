@@ -32,7 +32,7 @@ pub mod safety;
 pub mod sockets;
 pub mod subscriber;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use sqlx::PgPool;
 
@@ -62,6 +62,8 @@ pub struct ClusterConfig {
     pub self_hosted_token_quarantine: bool,
     /// `CLUSTER_DRAIN_TIMEOUT_MS`: graceful shutdown budget; 0 cancels immediately.
     pub drain_timeout_ms: u64,
+    /// `CLUSTER_BROKER_GRACE_MS`: tolerated readiness loss before a connector handoff.
+    pub broker_grace_ms: u64,
     pub peer_state_max: usize,
     pub peer_state_ttl_ms: u64,
     /// `ARCHIPELAGO_CONTROL_V4_AUDIENCE`: the realm-lane fence's audience (the old
@@ -79,6 +81,7 @@ impl Default for ClusterConfig {
             island_token_ttl_seconds: DEFAULT_ISLAND_TOKEN_TTL_SECONDS,
             self_hosted_token_quarantine: true,
             drain_timeout_ms: DEFAULT_DRAIN_TIMEOUT_MS,
+            broker_grace_ms: 10_000,
             peer_state_max: peer_state::DEFAULT_PEER_STATE_MAX,
             peer_state_ttl_ms: peer_state::DEFAULT_PEER_STATE_TTL_MS,
             control_v4_audience: None,
@@ -153,11 +156,76 @@ pub fn fence_for(
 /// it closes when it loses it.
 #[async_trait::async_trait]
 pub trait ConnectorTerm: Send + Sync + 'static {
-    /// Admit sockets. Resolves once the previous term's sockets are gone; dropped before that,
-    /// it admits none.
-    async fn open(self: Arc<Self>, fence: crate::jobs::Fence);
+    /// The local HTTP listener has bound and has not begun draining.
+    fn listener_ready(&self) -> bool;
+
+    /// Wait for the previous term's sockets. Return true only if this term
+    /// opened. Cancellation before admission leaves the fence unpublished.
+    async fn open(
+        self: Arc<Self>,
+        fence: crate::jobs::Fence,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> bool;
     /// Refuse upgrades and close this term's sockets.
     async fn close(self: Arc<Self>);
+}
+
+#[derive(Clone, Copy)]
+struct BrokerTiming {
+    grace: Duration,
+    stable: Duration,
+    sample: Duration,
+}
+
+impl BrokerTiming {
+    fn new(grace_ms: u64) -> Self {
+        // Registering the island feed invalidates readiness. Allow a full
+        // broker round trip plus one sample before considering a handoff.
+        let grace = Duration::from_millis(grace_ms.clamp(3_000, 300_000));
+        let stable = grace / 2;
+        Self {
+            grace,
+            stable,
+            sample: (stable / 4).min(Duration::from_millis(500)),
+        }
+    }
+
+    // A ready sample pauses a handoff. Only stable recovery clears the
+    // original outage, so brief reconnects cannot hold the lease forever.
+    async fn sustained_loss(self, ready: impl Fn() -> bool) {
+        let mut loss = None;
+        let mut recovery = None;
+        loop {
+            let now = tokio::time::Instant::now();
+            if ready() {
+                if recovery.get_or_insert(now).elapsed() >= self.stable {
+                    loss = None;
+                }
+            } else {
+                recovery = None;
+                if loss.get_or_insert(now).elapsed() >= self.grace {
+                    return;
+                }
+            }
+            tokio::time::sleep(self.sample).await;
+        }
+    }
+
+    async fn wait_for_recovery(self, ready: impl Fn() -> bool) {
+        let mut since = None;
+        loop {
+            if !ready() {
+                since = None;
+            } else if since
+                .get_or_insert_with(tokio::time::Instant::now)
+                .elapsed()
+                >= self.stable
+            {
+                return;
+            }
+            tokio::time::sleep(self.sample).await;
+        }
+    }
 }
 
 /// The subscriber's upkeep until `cancel`.
@@ -217,37 +285,170 @@ impl ClusterRuntime {
     }
 
     /// Runs the subscriber and the connector's `term` while this process holds the lease
-    /// `name`. Each acquisition opens a term and starts the subscriber; losing the lease, or
-    /// shutdown, closes the term's sockets and then stops the subscriber. The process then
-    /// stands by for the lease again.
+    /// `name`. Stand by without claiming a generation while the local broker is unavailable.
+    /// On sustained loss, close sockets and stop the subscriber before yielding the lease.
     pub fn start_leased(
         &self,
         jobs: &crate::jobs::Jobs,
         name: &'static str,
+        rollout_cohort: Option<String>,
         term: Arc<dyn ConnectorTerm>,
-    ) {
+    ) -> tokio_util::sync::CancellationToken {
+        let candidate = self.subscriber.clone();
+        let (requires_broker, timing) = candidate.connect_candidate();
+        let requires_listener = rollout_cohort.is_some();
+        let listener = term.clone();
+        let wait = move |yielded: bool| {
+            let mut recover = requires_broker && (yielded || !candidate.is_ready());
+            if !recover && (!requires_listener || listener.listener_ready()) {
+                return None;
+            }
+            let candidate = candidate.clone();
+            let listener = listener.clone();
+            Some(async move {
+                loop {
+                    if recover {
+                        timing.wait_for_recovery(|| candidate.is_ready()).await;
+                    }
+                    if !requires_listener || listener.listener_ready() {
+                        return;
+                    }
+                    tokio::time::sleep(timing.sample / 10).await;
+                    recover = requires_broker && !candidate.is_ready();
+                }
+            })
+        };
         let subscriber = self.subscriber.clone();
-        jobs.spawn_leased(name, move |ctx| {
+        let realms = self.fence.clone();
+        jobs.spawn_leased_fallback_when(name, rollout_cohort.clone(), wait, move |ctx| {
             let subscriber = subscriber.clone();
             let term = term.clone();
+            let rollout_cohort = rollout_cohort.clone();
+            let realms = realms.clone();
             async move {
-                let Some(fence) = ctx.fence().cloned() else {
+                let Some(lease) = ctx.lease() else {
                     anyhow::bail!("connector requires a fenced lease");
                 };
-                tokio::select! {
-                    _ = ctx.cancel.cancelled() => return Ok(()),
-                    _ = term.clone().open(fence) => {},
+                // Either dependency could have gone away during the SQL attempt.
+                if ctx.cancel.is_cancelled()
+                    || (requires_broker && !subscriber.is_ready())
+                    || (requires_listener && !term.listener_ready())
+                {
+                    return Ok(());
                 }
                 subscriber.start();
-                tracing::info!("connector role held: admitting sockets");
-                upkeep(&subscriber, &ctx.cancel).await;
-                ctx.cancel.cancelled().await;
-                term.close().await;
+                let mut opened = false;
+                let cancelled = tokio::select! {
+                    biased;
+                    _ = ctx.cancel.cancelled() => true,
+                    _ = timing.sustained_loss(|| subscriber.is_ready()), if requires_broker => {
+                        tracing::warn!("yielding connector lease after sustained NATS readiness loss");
+                        false
+                    }
+                    _ = async {
+                        // Registering the island feed invalidates the previous broker
+                        // round trip. Wait for the new subscription before admission.
+                        while requires_broker && !subscriber.is_ready() {
+                            tokio::time::sleep(timing.sample / 10).await;
+                        }
+                        opened = term.clone().open(lease.fence().clone(), &ctx.cancel).await;
+                        if !opened {
+                            return;
+                        }
+                        tracing::info!("connector role held: admitting sockets");
+                        upkeep(&subscriber, &ctx.cancel).await;
+                        ctx.cancel.cancelled().await;
+                    } => ctx.cancel.is_cancelled(),
+                };
+                if opened {
+                    term.close().await;
+                }
                 subscriber.stop().await;
+                // Before the lease goes, so the next holder finds these rows free.
+                if let Some(realms) = &realms
+                    && !lease.lost().is_cancelled()
+                    && let Ok(released) = realms.release_owned(lease.fence()).await
+                {
+                    tracing::info!(released, "realm rows released for the next connector");
+                }
+                // Only a planned drain of an open term should influence the next
+                // election. A lost lease also cancels the job's token.
+                if opened && cancelled
+                    && let Some(cohort) = rollout_cohort.as_deref()
+                    && !lease.lost().is_cancelled()
+                {
+                    lease.announce_handoff(cohort).await;
+                }
                 tracing::info!("connector role released: sockets closed");
                 Ok(())
             }
-        });
+        })
+    }
+}
+
+#[cfg(test)]
+mod broker_handoff_tests {
+    use super::*;
+    use std::cell::Cell;
+    use tokio::time::timeout;
+
+    #[test]
+    fn minimum_grace_covers_the_subscription_deadline_and_a_sample() {
+        let timing = BrokerTiming::new(0);
+        assert_eq!(timing.grace, Duration::from_secs(3));
+        assert!(timing.grace > crate::protocol::bus::REQUEST_DEADLINE + timing.sample);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stable_recovery_resets_the_outage() {
+        let timing = BrokerTiming::new(3_000);
+        let ready = Cell::new(false);
+        let lost = timing.sustained_loss(|| ready.get());
+        tokio::pin!(lost);
+        assert!(timeout(timing.grace / 2, &mut lost).await.is_err());
+        ready.set(true);
+        assert!(timeout(timing.grace, &mut lost).await.is_err());
+        ready.set(false);
+        assert!(timeout(timing.grace / 2, &mut lost).await.is_err());
+        timeout(timing.grace, lost).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_brief_reconnect_cannot_keep_the_lease_through_a_flapping_link() {
+        for (grace_ms, down_ms, up_ms) in [
+            (10_000, 9_000, 1_000),
+            (10_000, 8_000, 2_500),
+            (60_000, 50_000, 3_000),
+        ] {
+            let timing = BrokerTiming::new(grace_ms);
+            assert_eq!(timing.stable, timing.grace / 2);
+            assert_eq!(timing.sample, Duration::from_millis(500));
+            let ready = Cell::new(false);
+            let lost = timing.sustained_loss(|| ready.get());
+            tokio::pin!(lost);
+            let down = Duration::from_millis(down_ms);
+            let up = Duration::from_millis(up_ms);
+            assert!(timeout(down, &mut lost).await.is_err());
+            ready.set(true);
+            assert!(timeout(up, &mut lost).await.is_err());
+            ready.set(false);
+            let remaining = timing.grace.saturating_sub(down + up);
+            timeout(remaining + 2 * timing.sample, lost).await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_yielder_needs_consecutive_ready_samples_to_contend_again() {
+        let timing = BrokerTiming::new(10_000);
+        let ready = Cell::new(true);
+        let recovered = timing.wait_for_recovery(|| ready.get());
+        tokio::pin!(recovered);
+        assert!(timeout(timing.stable / 2, &mut recovered).await.is_err());
+        ready.set(false);
+        assert!(timeout(timing.stable, &mut recovered).await.is_err());
+        ready.set(true);
+        assert!(timeout(timing.stable / 2, &mut recovered).await.is_err());
+        timeout(timing.stable, recovered).await.unwrap();
     }
 }
 

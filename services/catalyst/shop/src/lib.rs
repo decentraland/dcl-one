@@ -90,6 +90,19 @@ pub use types::{
     TokenRef, UsdCents,
 };
 
+/// Schedule NAME receipt recovery and credit revocations independently.
+/// Each operation keeps its own signer requirement, lease and retry delay.
+pub fn spawn_transaction_reconciliation(
+    jobs: &jobs::Jobs,
+    economy: &evm::SharedState,
+    credits: &credits::State,
+) {
+    jobs.spawn_leased_group("transaction-reconciliation", |group| {
+        checkout::register_broker(group, economy);
+        credits::settlement::register_revocations(group, credits);
+    });
+}
+
 /// The market routes the slice-5 modules add to `market::market_router`
 /// (so they answer under `/shop-api` and its `/marketplace-api` alias
 /// alike, behind the same layers and the same write gate): the listing

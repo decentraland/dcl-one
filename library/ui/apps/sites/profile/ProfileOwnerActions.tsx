@@ -16,7 +16,6 @@ import {
   GeneralVerified,
   MenusShare
 } from '../../../foundations/icons'
-import { GeneralShareOutline } from '../../../foundations/icon-additions'
 import { palette } from '../../../foundations/colors/colors'
 import { mixColors, mixWithWhite, readableOnDark } from '../../../components/ProfilePic/nameColor'
 
@@ -30,8 +29,8 @@ import {
   type ReactNode,
   type RefObject
 } from 'react'
-import { ProfileMoreActions } from './ProfileMoreActions'
 import styles from './ProfileOwnerActions.module.css'
+import { useProfileCopy } from './profile-copy'
 
 // The titled modal's lower glow peaks at its bottom edge, 12% from the centre of a 30% radius.
 const glow = mixColors(palette.brand.purpleDark, palette.rarities.mythic, 0.42 * (1 - 12 / 30))
@@ -164,6 +163,7 @@ export function ProfileFriendsDialog({
   }, [showingProfile])
   const listRef = useRef<HTMLUListElement>(null)
   const endRef = useRef<HTMLLIElement>(null)
+  const { friends: copy, tryAgain, verified, placeDetail } = useProfileCopy()
   const needle = search.trim().toLowerCase()
   const visible = friends?.filter(
     ({ name, key, addressLabel }) =>
@@ -173,10 +173,8 @@ export function ProfileFriendsDialog({
   )
   const matches = visible?.length ?? 0
   const noMatch = Boolean(needle && friends?.length && matches === 0)
-  const noMatchMessage = showMore
-    ? 'No matches in the loaded friends.'
-    : 'No friends match your search.'
-  const title = `${mutual ? 'Mutual friends' : 'Friends'} (${total})`
+  const noMatchMessage = showMore ? copy.noMatchLoaded : copy.noMatch
+  const title = copy.dialogTitle(mutual, total)
   // A search filters the loaded rows only, so it does not page in more while it runs.
   const autoLoad = useLoadOnScroll(
     listRef,
@@ -191,6 +189,7 @@ export function ProfileFriendsDialog({
     <Modal
       layout={profileView ? 'gallery' : 'titled'}
       closeButton={!profileView}
+      closeLabel={placeDetail.close}
       className={profileView ? styles.profileDialog : styles.friendsDialog}
       title={profileView?.title ?? title}
       returnFocusRef={returnFocusRef}
@@ -205,10 +204,10 @@ export function ProfileFriendsDialog({
               direction="left"
               appearance="none"
               viewport="responsive"
-              aria-label={mutual ? 'Back to mutual friends' : 'Back to friends'}
+              aria-label={copy.back(mutual)}
               onClick={profileView.onBack}
             />
-            <CloseButton variant="thick" onClick={close} />
+            <CloseButton aria-label={placeDetail.close} variant="thick" onClick={close} />
           </div>
           <div className={styles.profileScroll}>{profileView.content}</div>
         </>
@@ -216,37 +215,26 @@ export function ProfileFriendsDialog({
       <div className={styles.friendsBody} hidden={showingProfile}>
         <SearchBar
           appearance="semiTransparent"
-          label="Search friends"
-          placeholder="Search friends"
+          label={copy.search}
+          clearLabel={copy.clearSearch}
+          placeholder={copy.search}
           value={search}
           onValueChange={setSearch}
           onClear={() => setSearch('')}
           leading={<GeneralSearch size={22} />}
         />
-        {pending ? <Spinner label={mutual ? 'Loading mutual friends' : 'Loading friends'} /> : null}
+        {pending ? <Spinner label={copy.loading(mutual)} /> : null}
         {failed ? (
           <div role="status">
-            <p>
-              {mutual
-                ? 'Mutual friends are unavailable right now.'
-                : 'Friends are unavailable right now.'}
-            </p>
+            <p>{copy.unavailable(mutual)}</p>
             <Button variant="outline" size="sm" onClick={onRetry}>
-              Try again
+              {tryAgain}
             </Button>
           </div>
         ) : null}
-        {friends?.length === 0 ? (
-          <p className={styles.empty}>
-            {mutual ? 'You have no mutual friends.' : "You don't have any friends yet."}
-          </p>
-        ) : null}
+        {friends?.length === 0 ? <p className={styles.empty}>{copy.none(mutual)}</p> : null}
         <p className={noMatch ? styles.empty : styles.srOnly} role="status">
-          {noMatch
-            ? noMatchMessage
-            : needle && matches > 0
-              ? `${matches} ${matches === 1 ? 'friend matches' : 'friends match'} your search.`
-              : null}
+          {noMatch ? noMatchMessage : needle && matches > 0 ? copy.matches(matches) : null}
         </p>
         {visible?.length ? (
           <div className={styles.listArea} data-more-below={moreBelow || undefined}>
@@ -273,7 +261,7 @@ export function ProfileFriendsDialog({
                     }}
                     cta={
                       <Button variant="secondaryLight" size="sm" viewport="desktop">
-                        View profile
+                        {copy.viewProfile}
                       </Button>
                     }
                     avatar={
@@ -301,8 +289,8 @@ export function ProfileFriendsDialog({
                           <span
                             className={styles.verified}
                             role="img"
-                            aria-label="Verified"
-                            title="Verified"
+                            aria-label={verified}
+                            title={verified}
                           >
                             <GeneralVerified size={12} aria-hidden="true" />
                           </span>
@@ -317,7 +305,7 @@ export function ProfileFriendsDialog({
               ))}
               {showMore && !needle ? (
                 <li ref={endRef} className={styles.listEnd}>
-                  {loadingMore ? <Spinner label="Loading more friends" /> : null}
+                  {loadingMore ? <Spinner label={copy.loadingMore} /> : null}
                 </li>
               ) : null}
             </ul>
@@ -326,9 +314,9 @@ export function ProfileFriendsDialog({
         ) : null}
         {showMore && (moreFailed || !autoLoad || needle) ? (
           <div className={styles.more}>
-            {moreFailed ? <p role="status">More friends could not be loaded.</p> : null}
+            {moreFailed ? <p role="status">{copy.moreFailed}</p> : null}
             <Button variant="outline" size="sm" loading={loadingMore} onClick={onMore}>
-              {moreFailed ? 'Try again' : 'Load more'}
+              {moreFailed ? tryAgain : copy.loadMore}
             </Button>
           </div>
         ) : null}
@@ -348,14 +336,15 @@ export function ProfileFriendsButton({
   onOpen: () => void
   triggerRef?: RefObject<HTMLButtonElement | null>
 }) {
-  const label = mutual ? `${count} Mutual` : `${count} ${count === 1 ? 'Friend' : 'Friends'}`
+  const copy = useProfileCopy().friends
+  const label = copy.button(count, mutual)
   return (
     <Button
       ref={triggerRef}
       variant={mutual ? 'text' : 'outline'}
       size="md"
       aria-haspopup="dialog"
-      aria-label={mutual ? `${label} ${count === 1 ? 'friend' : 'friends'}` : undefined}
+      aria-label={mutual ? copy.mutualButtonName(count) : undefined}
       leadingIcon={<GeneralPlayers size={18} aria-hidden="true" />}
       onClick={onOpen}
     >
@@ -363,36 +352,13 @@ export function ProfileFriendsButton({
     </Button>
   )
 }
-/** The owner's three-dot button: Share profile copies the profile's own link, as another member's menu does. */
-export function ProfileShareMenu({ href }: { href: string }) {
-  return (
-    <CopyFeedback
-      as="div"
-      value={href}
-      successAnnouncement="Profile link copied"
-      errorAnnouncement="Couldn't copy the link"
-    >
-      {(copy) => (
-        <ProfileMoreActions
-          actions={[
-            {
-              label: 'Share profile',
-              icon: <GeneralShareOutline size={18} aria-hidden="true" />,
-              onSelect: copy
-            }
-          ]}
-        />
-      )}
-    </CopyFeedback>
-  )
-}
-
 export function ProfileInviteButton({ href }: { href: string }) {
+  const text = useProfileCopy().friends
   return (
     <CopyFeedback
       value={href}
-      successAnnouncement="Invite link copied."
-      errorAnnouncement="Couldn't copy the invite link."
+      successAnnouncement={text.inviteCopied}
+      errorAnnouncement={text.inviteCopyFailed}
       showTooltip={false}
     >
       {(copy, state) => (
@@ -403,10 +369,10 @@ export function ProfileInviteButton({ href }: { href: string }) {
           onClick={copy}
         >
           {state === 'copied'
-            ? 'Invite Copied'
+            ? text.inviteCopiedButton
             : state === 'failed'
-              ? 'Copy failed'
-              : 'Invite Friends'}
+              ? text.copyFailedButton
+              : text.inviteFriends}
         </Button>
       )}
     </CopyFeedback>

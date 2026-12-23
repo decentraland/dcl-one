@@ -33,11 +33,11 @@ use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 
 pub use crate::chain_index::runtime::Budget;
-pub(super) use crate::chain_index::runtime::ScanRange;
+pub(super) use crate::chain_index::runtime::{ScanRange, ScanWidth};
 
 use super::casts;
 use crate::chain_index::rpc::{BlockHeader, RpcLog};
-use crate::chain_index::runtime::walker::{VerifiedWindow, read_window};
+use crate::chain_index::runtime::walker::{VerifiedWindow, check_coverage, read_window};
 
 /// One positional UNNEST parameter per field. Text and JSON borrow the
 /// event payload until SQLx encodes the column. Keep NULLs in their slots.
@@ -190,24 +190,31 @@ impl ChainNet {
         }
     }
 
+    // The bounds require whole blocks per second and whole seconds per block.
+    const fn block_intervals(self) -> (u64, u64) {
+        const fn checked(min: u64, max: u64) -> (u64, u64) {
+            assert!(min > 0 && 1000_u64.is_multiple_of(min));
+            assert!(max >= min && max.is_multiple_of(1000));
+            (min, max)
+        }
+        match self {
+            Self::Ethereum => const { checked(1_000, 30_000) },
+            Self::Matic => const { checked(500, 6_000) },
+        }
+    }
+
     /// The fewest milliseconds two blocks are apart on average over a span:
     /// `block_at_or_before` never lands after a timestamp when it divides
     /// by this.
-    pub fn min_block_ms(self) -> u64 {
-        match self {
-            ChainNet::Ethereum => 1_000,
-            ChainNet::Matic => 500,
-        }
+    pub const fn min_block_ms(self) -> u64 {
+        self.block_intervals().0
     }
 
     /// The most milliseconds two blocks are apart on average over a span:
     /// `time_at_most` never lands before the real block time with it (a
     /// longer halt is caught by the late-contract check with exact times).
-    pub fn max_block_ms(self) -> u64 {
-        match self {
-            ChainNet::Ethereum => 30_000,
-            ChainNet::Matic => 6_000,
-        }
+    pub const fn max_block_ms(self) -> u64 {
+        self.block_intervals().1
     }
 }
 
@@ -224,8 +231,10 @@ pub struct IndexSettings {
     pub sales_enabled: bool,
     /// `MARKETPLACE_COMMITTEE_INDEX_ENABLED`: the Polygon curation committee.
     pub committee_enabled: bool,
-    /// Enable bounded backoff for projections with an idle delay cap.
-    pub idle_backoff: bool,
+    /// Learn a narrower scan width from committed RPC prefixes within one pass.
+    pub adaptive_windows: bool,
+    /// Share concurrent hash-pinned timestamp batches within a network supervisor.
+    pub share_timestamps: bool,
     /// `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED`: Polygon providers and slots.
     pub third_party_registry_enabled: bool,
     /// `MARKETPLACE_COLLECTIONS_INDEX_ENABLED`: the Polygon collection factories and collections,
@@ -236,6 +245,8 @@ pub struct IndexSettings {
     pub collections_owned: Vec<ChainNet>,
     /// `MARKETPLACE_INDEX_INTERVAL_SECS` (5; 30 under the mirror posture): pause between passes.
     pub interval: Duration,
+    /// `MARKETPLACE_INDEX_IDLE_BACKOFF` enables bounded backoff for eligible idle projections.
+    pub idle_backoff: bool,
     /// `MARKETPLACE_INDEX_REQUESTS_PER_PASS` (100): `eth_getLogs` calls one
     /// network's pass may make before it yields with its cursor durable.
     pub requests_per_pass: usize,
@@ -263,7 +274,7 @@ pub struct IndexSettings {
     pub chain_id_ethereum: i64,
     pub chain_id_matic: i64,
     /// `ACCOUNT_LISTINGS` (serve): what the index role does with the Account
-    /// on-sale rows (`account_listing::spawn_build`).
+    /// on-sale rows (`account_listing::register_build`).
     pub account_listings: super::account_listing::Switch,
 }
 
@@ -275,11 +286,13 @@ impl Default for IndexSettings {
             trade_events_enabled: false,
             sales_enabled: false,
             committee_enabled: false,
-            idle_backoff: false,
+            adaptive_windows: false,
+            share_timestamps: false,
             third_party_registry_enabled: false,
             collections_enabled: false,
             collections_owned: Vec::new(),
             interval: Duration::from_secs(5),
+            idle_backoff: false,
             requests_per_pass: 100,
             window_blocks: 10_000,
             address_chunk: 1_000,
@@ -770,7 +783,7 @@ impl<'a> Backfill<'a> {
         let window = self.source.window(from, to, groups, self.chunk).await?;
         self.spent.window(&window);
         self.source.lane_read();
-        ScanRange { from, to }.check_prefix(window.reached)?;
+        check_coverage(from, to, window.reached, &window.logs)?;
         let times = self.source.block_times(&window.logs).await?;
         self.spent.read(times.requests);
         if let Some((cursor, before)) = bracket {
@@ -1385,6 +1398,26 @@ async fn wake_publication(pool: &PgPool, owner: &Owner) {
     }
 }
 
+// The grid reads Ethereum only. Other consumers still need the ordinary
+// publication signals on empty ranges. Rewinds and rebuilds commit and
+// end a pass before publication, so signal those separately too.
+fn map_changed(indexer: &str, net: ChainNet, out: &PassOutcome) -> bool {
+    net == ChainNet::Ethereum
+        && matches!(
+            indexer,
+            INDEXER_NFT | INDEXER_TRADE_EVENTS | crate::rentals::index::INDEXER_RENTALS
+        )
+        && (out.rebuilt
+            || out.reorg_rewound_to.is_some()
+            || (out.published && out.rows_written > 0))
+}
+
+fn hint_map_change(pool: &PgPool, owner: &Owner, out: &PassOutcome) {
+    if map_changed(owner.indexer, owner.net, out) {
+        crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
+    }
+}
+
 fn publication_topic(indexer: &str, net: ChainNet) -> Option<&'static str> {
     use crate::shared::notifications::wake;
     match (indexer, net) {
@@ -1426,12 +1459,13 @@ pub fn is_ready_on(c: &Cursor, chain_id: i64, now: DateTime<Utc>) -> bool {
 pub(crate) fn fresh_fold_on(c: &Cursor, chain_id: i64, now: DateTime<Utc>) -> Option<i64> {
     let age = now.naive_utc().signed_duration_since(c.folded_at?);
     c.folded_block.filter(|folded| {
-        c.full_history
-            && *folded <= c.last_block
-            && c.chain_id == Some(chain_id)
-            && c.quarantined_at.is_none()
-            && age >= -MAX_CLOCK_SKEW
-            && age <= READY_WINDOW
+        super::publication::eligible(
+            c.full_history,
+            *folded <= c.last_block,
+            c.chain_id == Some(chain_id),
+            c.quarantined_at.is_some(),
+            age >= -MAX_CLOCK_SKEW && age <= READY_WINDOW,
+        )
     })
 }
 
@@ -1649,8 +1683,9 @@ pub fn block_at_or_before(net: ChainNet, anchor: (u64, i64), t: i64) -> u64 {
     }
     // `t < time`, so the gap is positive.
     let gap = u128::from(time.abs_diff(t));
-    let blocks =
-        u64::try_from((gap * 1000).div_ceil(u128::from(net.min_block_ms()))).unwrap_or(u64::MAX);
+    // Both configured minimum intervals divide one second exactly.
+    let rate = 1000 / net.min_block_ms();
+    let blocks = u64::try_from(gap * u128::from(rate)).unwrap_or(u64::MAX);
     block.saturating_sub(blocks)
 }
 
@@ -1661,7 +1696,8 @@ pub fn time_at_most(net: ChainNet, anchor: (u64, i64), block: u64) -> i64 {
     // The entire u64 height range times either network bound fits in i128.
     // Saturate only after conversion to seconds and addition of the anchor.
     let blocks = i128::from(block.saturating_sub(at));
-    let seconds = blocks * i128::from(net.max_block_ms()) / 1000;
+    // Both maximum intervals are whole seconds.
+    let seconds = blocks * i128::from(net.max_block_ms() / 1000);
     i64::try_from(i128::from(time) + seconds).unwrap_or(i64::MAX)
 }
 
@@ -2550,6 +2586,7 @@ pub(crate) async fn open(
         match rebuild(pool, source, ix, settings, owner, &cur, &mut out).await? {
             None => {
                 out.rebuilt = true;
+                hint_map_change(pool, owner, &out);
                 out.indexed_to = cur.start_block - 1;
             }
             Some(why) => out.quarantined = Some(why),
@@ -2675,7 +2712,15 @@ pub(crate) async fn recover(
             .await
             .with_context(|| format!("the header at recovery point {block}"))?;
         out.requests += header.requests;
-        if header.value.hash.eq_ignore_ascii_case(&hash) {
+        anyhow::ensure!(
+            header.value.number == casts::to_u64(block)?,
+            "recovery header height mismatch"
+        );
+        if super::checkpoint::matches(
+            block >= cur.start_block,
+            block < cur.last_block,
+            header.value.hash.eq_ignore_ascii_case(&hash),
+        ) {
             found = Some((block, hash, time));
             break;
         }
@@ -2744,6 +2789,7 @@ pub(crate) async fn recover(
         "marketplace index: recovered from a reorg past the confirmation depth"
     );
     out.reorg_rewound_to = Some(to);
+    hint_map_change(pool, owner, out);
     Ok(())
 }
 
@@ -2933,6 +2979,7 @@ async fn walk(
             (h.value.number, h.value.timestamp)
         }
     };
+    let mut width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);
     let mut chunk = settings.address_chunk.max(1);
     // The lanes read below the cursor, each window bracketed against the
     // cursor block's stored hash; one on another branch is a divergence.
@@ -2967,9 +3014,7 @@ async fn walk(
             out.paused = true;
             break;
         }
-        let Some(ScanRange { from: next, to }) =
-            ScanRange::after(expected.0, target, settings.window_blocks)
-        else {
+        let Some(range @ ScanRange { from: next, to }) = width.after(expected.0, target) else {
             break;
         };
         let groups = ix.groups(pool, next, to, anchor).await?;
@@ -2983,6 +3028,7 @@ async fn walk(
             header,
             requests,
             diverged: mismatch,
+            ..
         } = read_window(
             source,
             next,
@@ -3025,6 +3071,9 @@ async fn walk(
         #[cfg(test)]
         ix.window_committed().await;
         receipt.record(&mut out);
+        if window.portal_sends == 0 {
+            width.observe(range, window.reached, window.shortening);
+        }
         expected = (out.indexed_to, Some(header.hash));
         progress(format!(
             "{} {}: indexed to {} of {} ({} requests this pass)",
@@ -3297,6 +3346,7 @@ pub(crate) async fn close(
                     .handle([ix.indexer(), net.db_name()])
                     .record(f64::from(lag));
             }
+            hint_map_change(pool, owner, out);
             ix.published(pool, out.indexed_to).await;
         }
     } else {
@@ -3389,6 +3439,35 @@ pub(crate) async fn test_owner(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn map_publication_wakes_require_changed_ethereum_inputs() {
+        use super::{
+            ChainNet::{Ethereum, Matic},
+            INDEXER_NFT, INDEXER_SALES, INDEXER_TRADE_EVENTS, PassOutcome, map_changed,
+        };
+        use crate::rentals::index::INDEXER_RENTALS;
+        for index in [INDEXER_NFT, INDEXER_TRADE_EVENTS, INDEXER_RENTALS] {
+            let mut out = PassOutcome {
+                published: true,
+                ..Default::default()
+            };
+            assert!(!map_changed(index, Ethereum, &out), "head renewal");
+            out.rows_written = 1;
+            assert!(map_changed(index, Ethereum, &out));
+            assert!(!map_changed(index, Matic, &out));
+            assert!(!map_changed(INDEXER_SALES, Ethereum, &out));
+            out.published = false;
+            assert!(!map_changed(index, Ethereum, &out));
+            out.rows_written = 0;
+            out.reorg_rewound_to = Some(0);
+            assert!(map_changed(index, Ethereum, &out));
+            assert!(!map_changed(index, Matic, &out));
+            out.reorg_rewound_to = None;
+            out.rebuilt = true;
+            assert!(map_changed(index, Ethereum, &out));
+        }
+    }
+
     #[test]
     fn publication_wakes_only_consumers_of_that_chain() {
         use super::{
@@ -3743,6 +3822,32 @@ mod tests {
     }
 
     #[test]
+    fn window_coverage_rejects_invalid_bounds_and_positions() {
+        assert!(check_coverage(0, u64::MAX, u64::MAX, &[]).is_err());
+        assert!(check_coverage(9, 12, 8, &[]).is_err());
+        assert!(check_coverage(9, 12, 13, &[]).is_err());
+        assert!(check_coverage(9, 12, 10, &[]).is_ok());
+        let log = |block: &str, index: &str| RpcLog {
+            address: String::new(),
+            topics: vec![],
+            data: String::new(),
+            block_number: block.into(),
+            log_index: index.into(),
+            block_timestamp: None,
+            block_hash: None,
+            transaction_hash: None,
+        };
+        assert!(check_coverage(9, 12, 10, &[log("0x9", "0x80000000")]).is_err());
+        let a = log("0x9", "0x0");
+        let b = log("0x9", "0x1");
+        assert!(check_coverage(9, 12, 10, &[a.clone(), b.clone()]).is_ok());
+        assert!(check_coverage(9, 12, 10, &[a.clone(), a.clone()]).is_err());
+        assert!(check_coverage(9, 12, 10, &[b, a]).is_err());
+        assert!(check_coverage(9, 12, 10, &[log("0xb", "0x0")]).is_err());
+        assert!(check_coverage(9, 12, 10, &[log("0x9", "bad-index")]).is_err());
+    }
+
+    #[test]
     fn the_target_keeps_the_confirmation_depth_and_the_stop_block() {
         assert_eq!(target_block(1_000, None), 1_000);
         assert_eq!(target_block(1_000, Some(500)), 500);
@@ -3754,17 +3859,66 @@ mod tests {
     #[test]
     fn the_ready_sql_is_the_rust_rule() {
         let sql = ready_sql("c", "$9");
-        assert!(
-            sql.contains("c.full_history")
-                && sql.contains("c.folded_block = c.last_block")
-                && sql.contains("interval '30 minutes'"),
-            "{sql}"
+        for condition in [
+            "c.full_history",
+            "c.folded_block = c.last_block",
+            "c.chain_id = CASE c.network",
+            "c.quarantined_at IS NULL",
+            "c.folded_at <= $9 + interval '600 seconds'",
+            "c.folded_at >= $9 - interval '30 minutes'",
+        ] {
+            assert!(sql.contains(condition), "{sql}");
+        }
+        assert_eq!(READY_WINDOW, ChronoDuration::minutes(30));
+        assert_eq!(MAX_CLOCK_SKEW, ChronoDuration::seconds(600));
+    }
+
+    #[tokio::test]
+    async fn publication_rule_agrees_with_postgres() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        // Use the cursor's canonical network names. NULL, like false, cannot
+        // select a row in a reader's WHERE clause.
+        let now = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let sql = format!(
+            "SELECT network, chain_id, folded_block, folded_at, full_history, quarantined_at,
+                    ({}) IS TRUE
+             FROM (SELECT *, 100::bigint AS last_block
+                   FROM unnest(ARRAY['matic','ethereum']) n(network)
+                   CROSS JOIN unnest(ARRAY[1,137,80002,NULL]::bigint[]) i(chain_id)
+                   CROSS JOIN unnest(ARRAY[99,100,101,NULL]::bigint[]) h(folded_block)
+                   CROSS JOIN unnest($2::timestamp[]) t(folded_at)
+                   CROSS JOIN unnest(ARRAY[true,false]) f(full_history)
+                   CROSS JOIN unnest(ARRAY[NULL,$1::timestamp]) q(quarantined_at)) c",
+            ready_sql("c", "$1")
         );
-        assert_eq!(
-            READY_WINDOW,
-            ChronoDuration::minutes(30),
-            "ready_sql spells the window out"
-        );
+        let tick = ChronoDuration::microseconds(1);
+        let times = [
+            None,
+            Some(now - READY_WINDOW - tick),
+            Some(now - READY_WINDOW),
+            Some(now),
+            Some(now + MAX_CLOCK_SKEW),
+            Some(now + MAX_CLOCK_SKEW + tick),
+        ]
+        .map(|t| t.map(|x| x.naive_utc()));
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(now.naive_utc())
+            .bind(times.to_vec())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 768);
+        for row in rows {
+            use sqlx::Row;
+            let mut cursor = cursor_row(100, row.get(2), None, row.get(4));
+            cursor.network = row.get(0);
+            cursor.chain_id = row.get(1);
+            cursor.folded_at = row.get(3);
+            cursor.quarantined_at = row.get(5);
+            assert_eq!(is_ready(&cursor, now), row.get::<bool, _>(6), "{cursor:?}");
+        }
     }
 
     #[test]

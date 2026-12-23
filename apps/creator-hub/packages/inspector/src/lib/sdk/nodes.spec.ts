@@ -10,6 +10,7 @@ import {
   getAncestors,
   isAncestor,
   mapNodes,
+  withRootNode,
 } from './nodes';
 
 describe('Node Operations', () => {
@@ -93,6 +94,46 @@ describe('Node Operations', () => {
       const result = pushChild(engine, parent, child);
 
       expect(result).toEqual(value);
+    });
+  });
+
+  describe('when the nodes lack an entry for the root', () => {
+    it('should make one holding the entities no node lists, in their order', () => {
+      const terrain = 512 as any;
+      const chunk = 513 as any;
+      const tree = 520 as any;
+      const nodes = [
+        { entity: engine.PlayerEntity, children: [] },
+        { entity: engine.CameraEntity, children: [] },
+        { entity: terrain, children: [chunk] },
+        { entity: chunk, children: [] },
+        { entity: tree, children: [] },
+      ];
+      expect(withRootNode(nodes)[0]).toEqual({
+        entity: engine.RootEntity,
+        open: true,
+        children: [terrain, tree],
+      });
+      expect(withRootNode(nodes).slice(1)).toEqual(nodes);
+    });
+
+    it('should leave nodes that have it alone', () => {
+      const nodes = [{ entity: engine.RootEntity, children: [] }];
+      expect(withRootNode(nodes)).toBe(nodes);
+    });
+
+    it('should attach a new child of the root to the tree', () => {
+      const old = 600 as any;
+      const child = engine.addEntity();
+      Nodes.create(engine.RootEntity, {
+        value: [
+          { entity: engine.PlayerEntity, children: [] },
+          { entity: old, children: [] },
+        ],
+      });
+      const value = pushChild(engine, engine.RootEntity, child);
+      expect(value.find($ => $.entity === engine.RootEntity)?.children).toEqual([old, child]);
+      expect(value.filter($ => $.entity === child)).toHaveLength(1);
     });
   });
 

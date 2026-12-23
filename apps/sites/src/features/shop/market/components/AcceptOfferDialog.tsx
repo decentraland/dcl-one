@@ -2,7 +2,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 // Accepting an offer, in the purchase modal over the token's offers: the price and who gets the token, the wallet and the
 // network, and how it ended. The wallet may be asked twice: to let the offer's marketplace move the collection's tokens, and
-// to accept. An acceptance that went out, or may have, is never sent again from here.
+// to accept. An acceptance that went out, or may have, is never sent again from this page, for any offer on that token.
 
 import { Alert, cardRarity, InputWebCreatorTools, ShopCollectionBadge, ShopContractLink, ShopManaMark } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
@@ -21,14 +21,15 @@ import { useCollectionName } from "../../discovery/components/filterNames";
 import type { Bid } from "@shop/market/lib/api";
 import { LEGACY_BID, marketplaceForTrade, marketplaceVersion } from "@shop/market/lib/contracts";
 import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
-import { formatMana, parseTypedMana, typedManaProblem } from "@shop/model/money";
+import { formatMana, parseRetypedMana, retypedManaProblem } from "@shop/model/money";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { MetaTransactionError } from "../lib/metaTx";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
-import { acceptablePrice, acceptBid, isBidTrade, OfferClosedError, OfferMismatchError, type AcceptStep } from "../purchase/bids";
+import { acceptablePrice, acceptBid, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, type AcceptStep } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
+import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
 import { listingLabel } from "./AssetTile";
 import { ManaAmount, manaNetworkOf, useShopProvider } from "./kit";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
@@ -40,7 +41,7 @@ type Phase =
   | { kind: "working"; step: AcceptStep | null; sent: boolean }
   | { kind: "pending"; step: AcceptStep; txHash: string }
   /** The wallet or the relay was asked and its answer was lost. */
-  | { kind: "unknown"; step: AcceptStep }
+  | { kind: "unknown"; wait?: string; step: AcceptStep }
   /** `retry`: the same offer can be accepted again. */
   | { kind: "error"; message: ReactNode; retry: boolean }
   /** The offer isn't the one shown any more, or not open: nothing was asked of the wallet. */
@@ -50,10 +51,19 @@ type Phase =
 /** How accepting it ended when it threw at `step`. */
 function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenRecord): Phase {
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown", step };
-  if (error instanceof OfferClosedError) return { kind: "gone", title: "Offer no longer available", message: "It expired or was withdrawn before you confirmed. No wallet request was sent." };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step };
+  if (error instanceof OfferClosedError)
+    return {
+      kind: "gone",
+      title: "Offer no longer available",
+      // Only an offer that ran out once the wallet had answered for the permission ends after the wallet was asked.
+      message: error.permissionAnswered ? "The offer expired before it could be accepted." : "It expired or was withdrawn before you confirmed. No wallet request was sent.",
+    };
+  if (error instanceof OfferConditionsError) return { kind: "gone", title: "Offer can't be accepted", message: "It has conditions the Shop can't meet. No wallet request was sent." };
   if (error instanceof OfferMismatchError) return { kind: "gone", title: "This offer changed", message: error.message };
   const failed = (message: ReactNode): Phase => ({ kind: "error", retry: true, message });
+  // It starts in a moment: a later try may find it in effect.
+  if (error instanceof OfferNotYetEffectiveError) return failed("We couldn't check this offer, so nothing was sent. Try again in a moment.");
   if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "The Marketplace's permission with no network fee isn't available right now.");
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(bid.chainId as ChainId)} for the network fee.`);
@@ -118,10 +128,12 @@ function useAcceptBlock(token: TokenRecord, bid: Bid, moved: boolean): Block | n
 }
 
 /**
- * The last look at `bid` and what follows. `onSent`: the acceptance went out, or may have (the network confirmed it, is
- * still confirming it, or the answer was lost), so nothing on the page may send one again for this token.
+ * The last look at `bid` and what follows. Confirming it locks its token in the offers store before the wallet is asked, even
+ * once this dialog closes, so nothing on the page sends a second acceptance while this one may still go out. The lock stays
+ * for the page's life when it went out, or may have (the network confirmed it, is still confirming it, or the answer was
+ * lost), and ends when nothing was sent.
  */
-export function AcceptOfferDialog({ token, bid, onSent, onClose, wait }: { token: TokenRecord; bid: Bid; onSent: () => void; onClose: () => void; wait?: WaitOptions }) {
+export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenRecord; bid: Bid; onClose: () => void; wait?: WaitOptions }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { account } = useShopWallet();
@@ -160,20 +172,27 @@ export function AcceptOfferDialog({ token, bid, onSent, onClose, wait }: { token
   if (!shown) return null;
 
   // The amount is typed again, and only that exact amount accepts it.
-  const confirmed = parseTypedMana(typed) === price;
+  // The amount as the review shows it, such as `1,234.5`, may be typed back so.
+  const confirmed = parseRetypedMana(typed) === price;
 
   async function accept() {
-    if (!provider || block || busy || !confirmed) return;
-    const review = attempts.begin();
+    if (!provider || block || busy || !confirmed || !openedAs) return;
+    // Another acceptance on this token is on its way from this page, or may have gone out: this one is never sent.
+    const hold = reserveOfferAccept(tokenKey(token));
+    if (!hold) {
+      setPhase({ kind: "unknown", step: "accept" });
+      return;
+    }
     let step: AcceptStep = "accept";
     setPhase({ kind: "working", step: null, sent: false });
     try {
+      const review = attempts.begin();
       const txHash = await acceptBid({
         provider,
         review,
         bid,
         token,
-        account: openedAs ?? "",
+        account: openedAs,
         approvalShown: notice !== null,
         wait,
         onStep: (next) => {
@@ -182,10 +201,15 @@ export function AcceptOfferDialog({ token, bid, onSent, onClose, wait }: { token
         },
         onSubmitted: () => setPhase({ kind: "working", step: "accept", sent: true }),
       });
-      // The account that sold it, which the wallet may have left during a long wait for the network.
-      patchManageCaches(qc, { address: openedAs ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
+      // Confirmed: held for the page's life before anything else, which can't undo that.
+      hold.sent();
       setPhase({ kind: "done", txHash });
-      onSent();
+      try {
+        // The account that sold it, which the wallet may have left during a long wait for the network.
+        patchManageCaches(qc, { address: openedAs, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
+      } catch {
+        // The sale is confirmed: a list of this page that can't be updated says nothing about it, and the reads below still go.
+      }
       void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       // The offer's MANA reaches the seller's wallet: the header's balances read it again.
@@ -195,6 +219,7 @@ export function AcceptOfferDialog({ token, bid, onSent, onClose, wait }: { token
     } catch (error) {
       // What the permission covers is said before it is asked for.
       if (error instanceof ApprovalNotShownError) {
+        hold.release();
         qc.setQueryData(approvalKey, false);
         setNeeded(true);
         setPhase({ kind: "review" });
@@ -207,8 +232,9 @@ export function AcceptOfferDialog({ token, bid, onSent, onClose, wait }: { token
       if (error instanceof OfferMismatchError || error instanceof OfferClosedError || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       if (isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       const ended = acceptFailure(error, step, bid, token);
-      // An acceptance that went out, or may have, is never sent again from here, even once this dialog is closed.
-      if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") onSent();
+      // An acceptance that went out, or may have, is never sent again from this page. A permission alone sends no acceptance.
+      if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") hold.sent();
+      else hold.release();
       setPhase(ended);
     }
   }
@@ -253,7 +279,7 @@ export function AcceptOfferDialog({ token, bid, onSent, onClose, wait }: { token
   return createPortal(
     <DialogShell
       title={title[phase.kind]}
-      web
+      titled
       subject={name}
       testId="shop-accept"
       busy={busy}
@@ -300,7 +326,7 @@ export function AcceptOfferDialog({ token, bid, onSent, onClose, wait }: { token
             autoComplete="off"
             value={typed}
             leadingIcon={<ShopManaMark network={manaNetworkOf(bid.chainId)} size={20} tip={false} />}
-            error={typedManaProblem(typed)}
+            error={retypedManaProblem(typed)}
             onChange={(event) => setTyped(event.target.value)}
           />
           <DialogCtas stack>
@@ -340,6 +366,7 @@ export function AcceptOfferDialog({ token, bid, onSent, onClose, wait }: { token
 
       {phase.kind === "unknown" ? (
         <PendingBody
+          wait={phase.wait}
           testId="shop-accept-unknown"
           text={
             phase.step === "accept" ? (

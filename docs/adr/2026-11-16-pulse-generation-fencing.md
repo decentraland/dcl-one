@@ -54,3 +54,20 @@ contract requires coordinated client/server upgrade; protobuf and native packets
 are unchanged. The HTTP client takes an immutable root capability and refuses late
 responses or cached admission after local loss. Its production activation is not
 provided by this change; the mounted authority endpoint enforces the binding.
+
+## Amendment on 2026-12-22
+
+A Pulse keeps its unfinished takeovers in memory, so the Pulse that replaces it never asks for
+them. Their stored receipts then kept those wallets out of nearby chat and voice for good.
+
+The connector's island subscriber now finishes them from the receipt. It does so only when the
+audience has a registered generation and no registration names the receipt's source. Every Pulse
+commits a fresh UUID before it starts and none is reused, so that source cannot return. Every
+attempt starts with that check, under the generation share lock. The transaction that records a
+final removal does not repeat it, because a replaced source stays replaced.
+
+Nothing is discarded on that evidence. The predecessor is still removed from its own room. With a
+self-hosted LiveKit the full token quarantine always applies to a removal the replaced Pulse
+left unconfirmed, because a receipt does not name its successor's room. One already confirmed is
+retired without it. Only a confirmed receipt is retired. A removal with an unknown outcome is still
+never repeated.

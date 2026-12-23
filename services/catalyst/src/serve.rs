@@ -252,11 +252,14 @@ mod metrics_tests {
 // Install the wallet observer before a job can start the shared listener.
 fn serve_jobs(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<jobs::Jobs>> {
     let jobs = crate::settings::jobs_from_config(config, pool, config.node.runs_fleet_jobs())?
+        .with_hint_channels(comms::gatekeeper::streaming::AUTHORITY_CHANNELS)
         .with_standby_jobs(comms::gatekeeper::standby_cleanup_jobs(
             config.node.comms_cleanup_standby,
         ));
     let jobs = if config.node.connector_primary() {
+        // Losing this lease closes every `/ws`, so the other jobs' session must not carry it.
         jobs.with_standby_jobs(&[comms::gatekeeper::CONNECTOR_ROLE_JOB])
+            .with_own_lease_session(comms::gatekeeper::CONNECTOR_ROLE_JOB)
     } else {
         jobs
     };
@@ -269,6 +272,64 @@ fn serve_jobs(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<jobs::
         jobs
     };
     Ok(Arc::new(jobs))
+}
+
+#[cfg(test)]
+mod connector_lease_tests {
+    use super::*;
+    use comms::gatekeeper::CONNECTOR_ROLE_JOB;
+
+    #[tokio::test]
+    async fn a_stalled_lease_session_leaves_the_connector_lease_and_the_reverse() {
+        for stalled in ["housekeeping", CONNECTOR_ROLE_JOB] {
+            let Some(pool) = db::scratch::isolated_pool(4).await else {
+                return;
+            };
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres://unused@127.0.0.1:1/postgres"),
+                ("FLEET_JOBS_ENABLED", "true"),
+                ("JOB_LEASE_KEEPALIVE_MS", "3000"),
+                ("JOB_LEASE_POLL_MS", "3000"),
+            ])
+            .unwrap();
+            let jobs = serve_jobs(&config, &pool).unwrap();
+            let (taken, mut leases) = tokio::sync::mpsc::unbounded_channel();
+            for name in ["housekeeping", CONNECTOR_ROLE_JOB] {
+                let taken = taken.clone();
+                jobs.spawn_leased_fallback(name, move |ctx| {
+                    let taken = taken.clone();
+                    async move {
+                        let _ = taken.send((name, ctx.lease().unwrap().clone()));
+                        ctx.cancel.cancelled().await;
+                        Ok(())
+                    }
+                });
+            }
+            let mut held = std::collections::HashMap::new();
+            while held.len() < 2 {
+                let (name, lease) = tokio::time::timeout(Duration::from_secs(10), leases.recv())
+                    .await
+                    .expect("both leases are free")
+                    .unwrap();
+                held.insert(name, lease);
+            }
+            let slow = held.remove(stalled).unwrap();
+            let (name, other) = held.into_iter().next().unwrap();
+            // Holds that lease session past its keepalive.
+            slow.with_connection(|_| Box::pin(std::future::pending::<sqlx::Result<()>>()))
+                .await
+                .unwrap_err();
+            assert!(slow.lost().is_cancelled(), "{stalled} is fenced at once");
+            assert!(!other.lost().is_cancelled(), "{name} went with {stalled}");
+            other
+                .with_connection(|session| {
+                    Box::pin(async move { sqlx::query("SELECT 1").execute(session).await })
+                })
+                .await
+                .unwrap_or_else(|error| panic!("{name} lost its session: {error}"));
+            assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -354,6 +415,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let samples = install_metrics(&config.node.serve_metrics_bind, sync_status.clone())?;
     shop::market::lambdas_metrics::record_build_info(&config.commit_hash().unwrap_or_default());
     tracing::info!("{}", catalyst_config::posture::startup_line(&config));
+    if !config.marketplace.chain_rpc_observe_scope.is_empty()
+        || !config.marketplace.chain_rpc_observe_replica.is_empty()
+    {
+        tracing::warn!("CHAIN_RPC_OBSERVE settings apply only to the index process");
+    }
     if let Some(line) = catalyst_config::posture::subgraph_fallbacks_line(&config) {
         tracing::info!("{line}");
     }
@@ -377,14 +443,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     .await
     .context("connecting to DATABASE_URL")?;
     check_database(&pool).await?;
-    crate::settings::warn_over_pg_budget(&config, &pool, config.node.serve_pg_connections()).await;
+    crate::settings::warn_over_pg_budget(&config, &pool).await;
     let self_hosts = content::own_hosts(&config);
     let market_settings = crate::settings::market_settings(&config, &self_hosts)?;
     if config.writes.social_writes_enabled {
         comms::gatekeeper::streaming::backfill_admin_place_keys(&pool).await?;
     }
 
-    let storage = Arc::new(crate::settings::open_node_storage(&config.node.storage, &pool).await?);
+    let storage = Arc::new(
+        crate::settings::open_node_storage(&config.node.storage, config.node.fleet, &pool).await?,
+    );
     if let Some(badges) = crate::config::Config::non_empty(&config.social.badges_assets_dir) {
         crate::settings::refuse_tree_overlap(
             storage.layout(),
@@ -427,10 +495,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
 
     // Before any limiter that reads the process-wide count is built. The
     // content and worlds settings read the count from `config` instead.
-    crate::shared::fleet_share::set_api_processes(config.node.fleet_api_processes);
-    if config.node.fleet_api_processes > 1 {
+    crate::shared::fleet_share::set_api_processes(config.node.fleet.api_processes);
+    if config.node.fleet.api_processes > 1 {
         tracing::info!(
-            processes = config.node.fleet_api_processes,
+            processes = config.node.fleet.api_processes,
             "FLEET_API_PROCESSES: per-identity limits kept in process memory are divided by it"
         );
     }
@@ -440,7 +508,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if !config.node.job_leases_enabled {
         tracing::info!("JOB_LEASES_ENABLED=false: fleet jobs run unconditionally in this process");
     }
-    if config.node.fleet_jobs_standby {
+    if config.node.fleet.jobs_standby {
         tracing::info!(
             comms_cleanup_standby = config.node.comms_cleanup_standby,
             "FLEET_JOBS_STANDBY=true: this API replica contends for every fleet job lease and runs the jobs it holds"
@@ -453,6 +521,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     let jobs = serve_jobs(&config, &pool)?;
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
+    // Before the routes serve; the refresh below keeps trying.
+    if let Err(error) = content.load_switches().await {
+        tracing::warn!(%error, "the console's switches could not be read; READ_ONLY applies until they are");
+    }
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());
     // The snapshot generator: the time-windowed files /snapshots lists, so
     // another catalyst can name this node in its SYNC_SOURCE. With the sync
@@ -468,11 +540,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             settings,
         )
     });
-    match &snapshot_gen {
-        Some(generator) => generator.spawn_job(&jobs),
-        None => tracing::info!(
+    if snapshot_gen.is_none() {
+        tracing::info!(
             "SNAPSHOT_GENERATION_INTERVAL_HOURS=0: no snapshot generation; /snapshots serves what content.snapshots holds"
-        ),
+        );
     }
 
     // The explore, explorer-boot, worlds and marketplace domains: every one
@@ -598,9 +669,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if let Ok(Some(warning)) = catalyst_config::posture::unscored_votes(&config) {
         tracing::warn!("{warning}");
     }
-    if let Some(warning) = catalyst_config::posture::unmirrored_world_manifest(&config) {
-        tracing::warn!("{warning}");
-    }
     let explore_settings = explore::Settings {
         content_public_url: content.settings.content_public_url.clone(),
         asset_rewrite_base: explore::Settings::asset_rewrite_base_for(
@@ -684,12 +752,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     api_settings.map_external_base_url = Config::non_empty(&config.ab_cdn.map_external_base_url)
         .map(|u| u.trim_end_matches('/').to_string());
-    api_settings.satellite_upstream =
-        Config::non_empty(&config.explore.satellite_mirror_upstream_url)
-            .map(|u| u.trim_end_matches('/').to_string());
-    api_settings.satellite_interval =
-        Duration::from_secs(config.explore.satellite_mirror_interval_secs.max(60));
-    api_settings.satellite_allow_private = config.explore.satellite_mirror_allow_private_upstream;
     api_settings.satellite_source_budget_bytes =
         config.explore.satellite_source_budget_mb.max(1) << 20;
     api_settings.satellite_output_entries = config.explore.satellite_output_entries.max(1);
@@ -829,16 +891,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     .with_land_authz(Some(land.clone()))
     .with_denylist(content.denylist.clone());
     content.attach_writes(config.writes.content_writes(), Arc::new(deployer));
-    // Locally published entities are handed to the asset-bundle function
-    // (`abgen-conversion` job, src/abgen.rs) while ABGEN_LAMBDA_FUNCTION is set.
-    crate::abgen::start(
-        &config,
-        &pool,
-        &jobs,
-        worlds.names.clone(),
-        content.denylist.clone(),
-        explorer_api.ab_cdn.published.clone(),
-    )?;
     // Spool directories of POST /entities requests a crashed process left;
     // older than any live request, so a running replica's are never touched.
     {
@@ -895,7 +947,13 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "remote denylists loaded"
         );
     }
-    content.spawn_remote_denylist(&jobs, http_client.clone(), denylist_urls);
+    content.spawn_maintenance(
+        &jobs,
+        snapshot_gen.as_ref(),
+        http_client.clone(),
+        denylist_urls,
+        content::history_prune::PruneOptions::from_config(&config),
+    );
     let gateway_cap = content::create_entity::gateway_cap_warning(&content.settings);
     for warning in config
         .content
@@ -905,6 +963,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     {
         tracing::warn!("{warning}");
     }
+    // The conversion job can claim previously queued work on its first tick.
+    // Install the operator and remote lists before it checks those entities.
+    crate::abgen::start(
+        &config,
+        &pool,
+        &jobs,
+        worlds.names.clone(),
+        content.denylist.clone(),
+        explorer_api.ab_cdn.published.clone(),
+    )?;
     if config.writes.content_writes() {
         tracing::warn!(
             denylisted,
@@ -921,14 +989,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "CONTENT_WRITES_ENABLED=false: POST /entities and DELETE /scenes/{{coord}} answer 503"
         );
     }
-    // The content history prune (src/content/history_prune.rs): behind
-    // CONTENT_HISTORY_PRUNE_ENABLED; it logs once why it is not running.
-    content::history_prune::spawn(
-        &jobs,
-        pool.clone(),
-        storage.clone(),
-        content::history_prune::PruneOptions::from_config(&config),
-    );
 
     if config.shop.credits_trial_mode {
         shop::credits::trial::refuse_a_shared_key(
@@ -1020,7 +1080,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .with_flags(market.dapps_flags()),
     );
     shop::evm::spawn_jobs(&economy_state, &jobs);
-    shop::checkout::spawn_jobs(&economy_state, &jobs);
 
     let price = Arc::new(price::State::new(
         pool.clone(),
@@ -1157,7 +1216,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .await
         .context("loading camera_reel.withheld_blobs")?;
     camera_reel.watch_withheld(&jobs);
-    camera_reel.register_ranking_repair(&jobs);
+    camera_reel.register_ranking_repair(&jobs, config.create.camera_reel_legacy_ranking_writers);
     builder.spawn_jobs(&jobs);
     camera_reel::events::spawn_retention_job(&camera_reel, &jobs);
     tracing::info!(
@@ -1630,12 +1689,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     presence.spawn_jobs(&jobs);
     social.notifications.spawn_jobs(&jobs);
     comms_stage.gatekeeper.spawn_jobs(&jobs);
-    authority::spawn(
-        &jobs,
-        &pool,
-        &comms_stage.gatekeeper,
-        stage5.scene_host.clone(),
-    );
+    authority::observe(&jobs, &comms_stage.gatekeeper, stage5.scene_host.clone());
     social.media.spawn_jobs(&jobs);
     social.profile_images.spawn_jobs(&jobs);
     samples
@@ -1873,6 +1927,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         Duration::from_millis(config.node.serve_drain_delay_ms),
         app,
         connector_lifecycle,
+        comms_stage.connector_job,
         &jobs,
         social.badges.clone(),
     );
@@ -1938,10 +1993,12 @@ fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
 fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
     jobs.register_file_sweep_with_delay(
         storage::STAGING_SWEEP_JOB,
-        jobs::PeriodicCfg::every(storage::STAGING_SWEEP_INTERVAL),
+        // A walk picks its own next time; this one is for failed passes.
+        jobs::PeriodicCfg::every(Duration::from_secs(5))
+            .with_error_backoff(Duration::from_secs(5 * 60)),
         move |ctx| {
             let storage = storage.clone();
-            async move { Ok(storage.sweep_due_staging(ctx.cancel).await) }
+            async move { Ok(storage.sweep_due_staging(ctx.cancel).await?) }
         },
     );
 }

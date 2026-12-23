@@ -400,9 +400,14 @@ async fn a_reclaim_on_a_slow_disk_settles_in_short_holds_and_a_pin_gets_in() {
             while !rest.is_empty() {
                 let scan = scan_scenes(&pool, &rest).await.unwrap();
                 let mut lock = lock_store_exclusive(&pool).await.unwrap();
-                let unlinked = unlink_orphans_on(&mut lock, Pins::new(&storage, &[]), &rest, &scan)
-                    .await
-                    .unwrap();
+                let unlinked = unlink_orphans_on(
+                    &mut lock,
+                    Pins::new(&storage, &[]).admit_unlink().await.unwrap(),
+                    &rest,
+                    &scan,
+                )
+                .await
+                .unwrap();
                 lock.commit().await.unwrap();
                 assert!(unlinked.failed.is_empty(), "{unlinked:?}");
                 assert!(

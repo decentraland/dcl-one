@@ -73,6 +73,7 @@ pub struct FleetReport {
     pub sync_intent: crate::content::operator_control::SyncIntent,
     pub snapshot_intent: crate::content::operator_control::SnapshotIntent,
     pub cache_epoch: i64,
+    pub operator_switches: crate::content::operator_control::Switches,
     /// The place catalogue rebuild requests: requested and completed
     /// generations (`/admin/api/places/rebuild`).
     pub place_rebuild_intent: crate::explore::places::derive_control::RebuildIntent,
@@ -161,38 +162,60 @@ impl Publisher {
         reports.extend(jobs.delivery_reports());
         reports.extend(jobs.cache_reports());
         reports.extend(jobs.group_reports());
-        let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
+        let mut held = jobs.lease_observations();
         held.sort_unstable_by_key(|l| l.acquisition);
         let full =
             self.details_due.is_none_or(|due| now >= due) || self.material_change(&reports, &held);
         let prune = self.cleanup_due.is_none_or(|due| now >= due);
+        let heartbeat = || async {
+            sqlx::query("UPDATE ops.process_jobs SET sampled_at=timezone('UTC', clock_timestamp()) WHERE process_id=$1")
+                .bind(process_id).execute(pool).await
+        };
         let wrote_details = tokio::time::timeout(TIMEOUT, async {
-            // On a normal tick, avoid serializing the job list and issue just
-            // one autocommit statement. Restore a missing row on this same tick.
-            let heartbeat = sqlx::query("UPDATE ops.process_jobs SET sampled_at=timezone('UTC', clock_timestamp()) WHERE process_id=$1")
-                .bind(process_id).execute(pool).await?;
-            let write_details = full || heartbeat.rows_affected() == 0;
+            // A full upsert also publishes the heartbeat. On ordinary ticks
+            // one update suffices unless a row has to be restored.
+            let write_details = full || heartbeat().await?.rows_affected() == 0;
             if !write_details && !prune {
                 return Ok(false);
             }
-            let mut tx = pool.begin().await?;
-            if write_details {
-                let sampled_at: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC', clock_timestamp())")
-                    .fetch_one(&mut *tx).await?;
-                let (samples, truncated) = samples(jobs, &reports, &held, sampled_at);
-                sqlx::query("INSERT INTO ops.process_jobs (process_id, process_label, sampled_at, jobs, truncated)
-                    VALUES ($1, $2, $3, $4, $5) ON CONFLICT (process_id) DO UPDATE
-                    SET process_label=EXCLUDED.process_label, sampled_at=EXCLUDED.sampled_at,
-                        jobs=EXCLUDED.jobs, truncated=EXCLUDED.truncated")
-                    .bind(process_id).bind(bounded_text(label, 256)).bind(sampled_at)
-                    .bind(sqlx::types::Json(samples)).bind(truncated).execute(&mut *tx).await?;
+            // Reserve the last second of a full tick for the heartbeat if
+            // acquiring a connection, writing details or pruning stalls.
+            let budget = if full { TIMEOUT - Duration::from_secs(1) } else { TIMEOUT };
+            let published: sqlx::Result<()> = tokio::time::timeout(budget, async {
+                let mut tx = pool.begin().await?;
+                if write_details {
+                    // Cancel slow statements on the server too, so a stalled
+                    // upsert cannot keep the row locked during the fallback.
+                    // Keep any tighter operator limit and avoid another trip.
+                    let sampled_at: NaiveDateTime = sqlx::query_scalar(
+                        "SELECT timezone('UTC', clock_timestamp()),
+                            CASE WHEN current_setting('statement_timeout')::interval = interval '0'
+                                   OR current_setting('statement_timeout')::interval > interval '1500 ms'
+                            THEN set_config('statement_timeout', '1500ms', true) END",
+                    ).fetch_one(&mut *tx).await?;
+                    let (samples, truncated) = samples(jobs, &reports, &held, sampled_at);
+                    sqlx::query("INSERT INTO ops.process_jobs (process_id, process_label, sampled_at, jobs, truncated)
+                        VALUES ($1, $2, $3, $4, $5) ON CONFLICT (process_id) DO UPDATE
+                        SET process_label=EXCLUDED.process_label, sampled_at=EXCLUDED.sampled_at,
+                            jobs=EXCLUDED.jobs, truncated=EXCLUDED.truncated")
+                        .bind(process_id).bind(bounded_text(label, 256)).bind(sampled_at)
+                        .bind(sqlx::types::Json(samples)).bind(truncated).execute(&mut *tx).await?;
+                }
+                if prune {
+                    sqlx::query("DELETE FROM ops.process_jobs WHERE process_id IN
+                        (SELECT process_id FROM ops.process_jobs WHERE sampled_at < timezone('UTC', clock_timestamp()) - interval '24 hours'
+                         ORDER BY sampled_at LIMIT 128 FOR UPDATE SKIP LOCKED)").execute(&mut *tx).await?;
+                }
+                tx.commit().await
+            }).await.unwrap_or(Err(sqlx::Error::PoolTimedOut));
+            if let Err(error) = published {
+                // A refused detail sample must not make a live process
+                // appear dead. Keep the last good details and retry next tick.
+                if full {
+                    let _ = heartbeat().await;
+                }
+                return Err(error);
             }
-            if prune {
-                sqlx::query("DELETE FROM ops.process_jobs WHERE process_id IN
-                    (SELECT process_id FROM ops.process_jobs WHERE sampled_at < timezone('UTC', clock_timestamp()) - interval '24 hours'
-                     ORDER BY sampled_at LIMIT 128 FOR UPDATE SKIP LOCKED)").execute(&mut *tx).await?;
-            }
-            tx.commit().await?;
             Ok::<_, sqlx::Error>(write_details)
         }).await.map_err(|_| sqlx::Error::PoolTimedOut)??;
         if wrote_details {
@@ -375,10 +398,11 @@ pub async fn read(pool: &PgPool) -> sqlx::Result<FleetReport> {
         let sync_intent = crate::content::operator_control::read_sync(pool).await?;
         let snapshot_intent = crate::content::operator_control::read_snapshot(pool).await?;
         let cache_epoch = crate::content::operator_control::read_cache_epoch(pool).await?;
+        let operator_switches = crate::content::operator_control::read_switches(pool).await?;
         let place_rebuild_intent = crate::explore::places::derive_control::read(pool).await?;
         let worlds_cleanup = sqlx::query_scalar("SELECT to_jsonb(c) FROM worlds.partial_upload_cleanup c WHERE singleton")
             .fetch_optional(pool).await?;
-        Ok(FleetReport { jobs, truncated, observed_at, sync_intent, snapshot_intent, cache_epoch, place_rebuild_intent, worlds_cleanup })
+        Ok(FleetReport { jobs, truncated, observed_at, sync_intent, snapshot_intent, cache_epoch, operator_switches, place_rebuild_intent, worlds_cleanup })
     }).await.unwrap_or(Err(sqlx::Error::PoolTimedOut))
 }
 
@@ -447,6 +471,17 @@ mod tests {
             .publish(&pool, &jobs, id, "replica", start)
             .await
             .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE ops.heartbeat_count(n int);
+            CREATE FUNCTION ops.count_heartbeat() RETURNS trigger AS $$
+            BEGIN INSERT INTO ops.heartbeat_count VALUES (1); RETURN NEW; END;
+            $$ LANGUAGE plpgsql;
+            CREATE TRIGGER count_heartbeat AFTER UPDATE ON ops.process_jobs
+            FOR EACH ROW EXECUTE FUNCTION ops.count_heartbeat()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let first = read(&pool).await.unwrap().jobs.remove(0);
         assert_eq!(first.detail_sampled_at, first.heartbeat_at);
         ctx.progress("progress since the full sample");
@@ -466,12 +501,44 @@ mod tests {
         let refresh = read(&pool).await.unwrap().jobs.remove(0);
         assert_eq!(refresh.job.passes, 1);
         assert_eq!(refresh.detail_sampled_at, refresh.heartbeat_at);
+        let writes: i64 = sqlx::query_scalar("SELECT count(*) FROM ops.heartbeat_count")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(writes, 2, "one heartbeat tick and one full tick");
+
+        // A slow detail statement must also leave time for a plain heartbeat.
+        sqlx::raw_sql(
+            "UPDATE ops.process_jobs SET sampled_at=sampled_at - interval '2 minutes';
+             CREATE FUNCTION ops.stall_details() RETURNS trigger AS $$
+             BEGIN PERFORM pg_sleep(6); RETURN NEW; END;
+             $$ LANGUAGE plpgsql;
+             CREATE TRIGGER stall_details BEFORE INSERT ON ops.process_jobs
+             FOR EACH ROW EXECUTE FUNCTION ops.stall_details()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        ctx.error("upstream refused");
+        let next = start + FULL_INTERVAL + Duration::from_secs(5);
+        assert!(
+            publisher
+                .publish(&pool, &jobs, id, "replica", next)
+                .await
+                .is_err()
+        );
+        let stalled = read(&pool).await.unwrap().jobs.remove(0);
+        assert!(!stalled.stale);
+        assert!(stalled.heartbeat_at > refresh.heartbeat_at);
+        assert_eq!(stalled.detail_sampled_at, refresh.detail_sampled_at);
+        sqlx::query("DROP TRIGGER stall_details ON ops.process_jobs")
+            .execute(&pool)
+            .await
+            .unwrap();
 
         // Only a JSON write carrying the new error violates this constraint.
         sqlx::query("ALTER TABLE ops.process_jobs ADD CONSTRAINT test_refuse_error CHECK (jobs->0->>'lastError' IS NULL)")
             .execute(&pool).await.unwrap();
-        ctx.error("upstream refused");
-        let next = start + FULL_INTERVAL + Duration::from_secs(5);
         assert!(
             publisher
                 .publish(&pool, &jobs, id, "replica", next)

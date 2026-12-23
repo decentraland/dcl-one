@@ -79,6 +79,27 @@ export function relayedTransfer(token: { chainId: number; category: string }): b
   return isPolygon(token.chainId) && (token.category === "wearable" || token.category === "emote");
 }
 
+/** What an email account may do with a resale of its own behind `dapps-shop-email-trading`: list a token it holds, change
+ * the price of its listing, or take the listing down. Accepting an offer, and anything on Ethereum, stays a web3 wallet's. */
+export type EmailTradeOp = "sell" | "editPrice" | "removeListing";
+
+/**
+ * Whether an email account may do an `EmailTradeOp` on the web Shop: `marketplace` is its access as `marketplaceAccess`
+ * answers it for the `everyone` audience (so the Marketplace's own switch, the host's resales and the wallet's readiness
+ * still hold: only the audience is relaxed), `flag` the email trading switch (null while unread, which grants nothing), and
+ * `managedSigner` whether this page holds the account's in-app signer, established, not guessed. The token is the page's
+ * to check (`emailTradingToken`).
+ */
+export function emailTradingAccess(marketplace: MarketplaceAccess, flag: boolean | null, session: Session, managedSigner: boolean): MarketplaceAccess {
+  if (marketplace === "off" || flag === false || session.kind !== "web2" || !managedSigner) return "off";
+  return marketplace === "pending" || flag === null ? "pending" : "on";
+}
+
+/** The tokens an email account sells, re-prices and takes down: a Polygon collection's wearable or emote, as it transfers them. */
+export function emailTradingToken(token: { chainId: number; category: string }): boolean {
+  return relayedTransfer(token);
+}
+
 /** Whether a bid on this asset is relayed, so a web2 account's in-app signer may place or cancel it: a Polygon bid, an
  * off-chain trade whose MANA approval is a meta-transaction. An Ethereum bid isn't: a web3 wallet pays its gas, and so does
  * an email account that can send there, on the token's own page (`sendsOnEthereum`). */
