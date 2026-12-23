@@ -19,10 +19,10 @@ import { createOfferSign, createWalletSigner } from "./wallets";
 
 const buildChainId = () => landChainId() as EthereumChainId;
 
-/** Whether the switch a sale needs beside the wallet's own is on, as this page last read it; anything else needs none. */
+/** Whether the switch a sale or a rental listing needs beside the wallet's own is on, as this page last read it; anything else needs none. */
 export function tradingAllowed(confirmed: object): boolean {
   const { kind, venue } = confirmed as { kind?: SigningIntent["kind"] | EthereumPurchaseIntent["kind"]; venue?: EthereumPurchaseIntent["venue"] };
-  const sells = kind === "listing" || (venue?.kind === "action" && actionTrades(venue.action));
+  const sells = kind === "listing" || kind === "rentalListing" || (venue?.kind === "action" && actionTrades(venue.action));
   return !sells || remoteFlag(REMOTE_FLAG.emailTrading);
 }
 

@@ -270,6 +270,9 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   [`${SHOP}/market/components/EthereumOffer.tsx`]: { binds: `${SHOP}/market/components/EthereumOffer.tsx` },
   // An email account's listing on Ethereum: the token, the MANA and the date of the review it was pressed on.
   [`${SHOP}/seller/components/SellOnEthereum.tsx`]: { binds: `${SHOP}/seller/components/SellOnEthereum.tsx` },
+  // An email account's LAND for rent: the price a day, the periods and the date of the review it was pressed on, and the
+  // indexes read on that press.
+  [`${SHOP}/land/RentOnEthereum.tsx`]: { binds: `${SHOP}/land/RentOnEthereum.tsx` },
   [`${SHOP}/market/components/TransferDialog.tsx`]: { binds: `${SHOP}/market/components/TransferDialog.tsx` },
   // Accepting a signed offer: the marketplace's permission over its collection, for the marketplace the confirmed offer
   // names, once the trade read on the confirming press matches it (TokenSell confirms a listing's own permission).
@@ -294,6 +297,7 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
 const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[] = [
   { name: "tradeTypedData", definedIn: `${SHOP}/market/lib/trades.ts`, users: [] },
   { name: "createManaListing", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/seller/components/SellOnEthereum.tsx`, `${SHOP}/seller/pages/TokenSell.tsx`] },
+  { name: "signRental", definedIn: `${SHOP}/land/rentals.ts`, users: [`${SHOP}/land/RentOnEthereum.tsx`] },
   { name: "createUsdPeggedListing", definedIn: `${SHOP}/market/lib/trades.ts`, users: [] },
   {
     name: "createPrimaryUsdPeggedListing",

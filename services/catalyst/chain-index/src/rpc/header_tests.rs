@@ -75,6 +75,30 @@ async fn duplicate_batch_ids_cannot_choose_a_fork_by_response_order() {
 }
 
 #[tokio::test]
+async fn an_exact_repeat_in_a_batch_changes_nothing() {
+    let url = serve(|body| {
+        let answer = if body.is_array() {
+            // Height 11 is missing twice, and 12 fails twice.
+            let (missing, mut failed) = (reply(1, 9), reply(2, 12));
+            failed["error"] = json!({"code": -1});
+            let first = [reply(0, 10), missing, failed];
+            Value::Array(first.iter().chain(&first).cloned().collect())
+        } else {
+            let n = quantity_digits(body["params"][0].as_str().unwrap()).unwrap();
+            reply(1, u64::from_str_radix(n, 16).unwrap())
+        };
+        (StatusCode::OK, answer)
+    })
+    .await;
+    let http = crate::http::Outbound::for_tests();
+    let rpc = Rpc::at(&http, &url);
+    let headers = rpc.block_header_batch(&[10, 11, 12]).await.unwrap();
+    assert_eq!(headers.iter().map(|h| h.number).collect::<Vec<_>>(), [10]);
+    let (headers, calls) = rpc.block_headers(&[10, 11, 12]).await.unwrap();
+    assert_eq!((headers.len(), calls), (3, 3));
+}
+
+#[tokio::test]
 async fn a_non_success_status_cannot_prove_a_header_even_with_a_valid_array() {
     let url = serve(|_| (StatusCode::SERVICE_UNAVAILABLE, json!([reply(0, 10)]))).await;
     let http = crate::http::Outbound::for_tests();

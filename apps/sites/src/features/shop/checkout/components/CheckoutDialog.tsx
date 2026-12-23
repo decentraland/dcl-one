@@ -22,6 +22,7 @@ import {
   type ButtonHTMLAttributes,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 
 import { useBalance, useCreditPacks } from "../../credits/hooks";
@@ -151,6 +152,8 @@ export function DialogShell(props: {
    * dialogs that announce through it.
    */
   status?: string;
+  /** Where the focus goes as it closes, when that isn't what had it as it opened. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
   children: ReactNode;
 }) {
   // The status region stays empty through the dialog's first paint, then holds the current status: a region inserted with
@@ -211,6 +214,7 @@ export function DialogShell(props: {
       dismissible={!props.busy}
       closeButton={!props.busy}
       initialFocusRef={dialogRef}
+      returnFocusRef={props.returnFocusRef}
       onClose={props.onClose}
       onKeyDown={(e) => trapTab(e.currentTarget, e)}
       tabIndex={-1}
@@ -597,9 +601,9 @@ export function PendingBody({ text, wait, testId, checking = false, children }: 
 
 /**
  * Figma `shop-purchase-modal` processing: the 48px logo, then what is happening in heading/4 over the progress bar 8px
- * under it, indeterminate since a purchase's duration is unknown, and named by that text.
+ * under it, indeterminate since a purchase's duration is unknown, and named by that text. `children`: what can be done meanwhile.
  */
-export function ProcessingBody({ text }: { text: string }) {
+export function ProcessingBody({ text, children }: { text: string; children?: ReactNode }) {
   const textId = useId();
   return (
     <DialogBody processing>
@@ -610,6 +614,7 @@ export function ProcessingBody({ text }: { text: string }) {
         </div>
         <ProgressBar aria-labelledby={textId} indeterminate className={styles.progress} />
       </div>
+      {children}
     </DialogBody>
   );
 }

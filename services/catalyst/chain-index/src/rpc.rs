@@ -666,8 +666,9 @@ impl<'a> Rpc<'a> {
     }
 
     /// Read one bounded batch without retrying missing entries. Check each
-    /// reply against its own request before it can leave this batch. A duplicate
-    /// ID makes the response ambiguous, regardless of which reply came first.
+    /// reply against its own request before it can leave this batch. Two
+    /// different replies to one ID make the response ambiguous, regardless of
+    /// which came first. An exact repeat adds nothing.
     pub async fn block_header_batch(&self, chunk: &[u64]) -> Result<Vec<BlockHeader>, RpcError> {
         if chunk.is_empty() {
             return Ok(Vec::new());
@@ -691,9 +692,9 @@ impl<'a> Rpc<'a> {
             .batch(&body)
             .await
             .map_err(|e| RpcError::Transport(format!("eth_getBlockByNumber batch: {e}")))?;
-        let mut seen = [false; HEADER_BATCH];
+        let mut seen: [Option<&Value>; HEADER_BATCH] = [None; HEADER_BATCH];
         let mut headers = Vec::with_capacity(chunk.len());
-        for item in items {
+        for item in &items {
             let Some(id) = item["id"]
                 .as_u64()
                 .and_then(|id| usize::try_from(id).ok())
@@ -701,9 +702,12 @@ impl<'a> Rpc<'a> {
             else {
                 continue;
             };
-            if std::mem::replace(&mut seen[id], true) {
+            if let Some(first) = seen[id].replace(item) {
+                if first == item {
+                    continue;
+                }
                 return Err(RpcError::Malformed(format!(
-                    "duplicate block header id {id}"
+                    "conflicting replies to block header id {id}"
                 )));
             }
             if item["jsonrpc"] == "2.0"

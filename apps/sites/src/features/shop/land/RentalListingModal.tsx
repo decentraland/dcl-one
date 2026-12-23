@@ -11,12 +11,13 @@ import { typedManaProblem } from "@shop/model/money";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useEffect, useMemo, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 
-import { Button, CheckboxLabel, InputWebCreatorTools, Modal } from "@dcl/one-ui";
+import { Alert, Button, CheckboxLabel, InputWebCreatorTools, ShopManaMark } from "@dcl/one-ui";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ShopClient } from "@shop/api/shop";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
-import { addressHref, ensureOperatorApproval, erc721Abi, readContract, walletReader, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { addressHref, ensureOperatorApproval, erc721Abi, readContract, TxRevertedError, txHref, walletReader, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { Mana } from "./format";
 import {
   daysByPeriod,
@@ -31,11 +32,15 @@ import {
 } from "@shop/land/rentalTerms";
 import { listingPeriods, removeRental, upsertRental } from "./rentals";
 import { txOutcome } from "./txText";
-import { useShopAccountKind } from "../market/components/kit";
+import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, LoadingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
+import { formatDate, manaNetworkOf, useShopAccountKind } from "../market/components/kit";
+import { DialogHint, SummaryRows, TokenAsset } from "../market/components/tokenDialog";
 import { reportShopFailure } from "../market/lib/failureReport";
+import styles from "../seller/pages/TokenSell.module.css";
+import rentStyles from "./RentOnEthereum.module.css";
 import "./land.css";
 
-export type RentalListingAsset = { chainId: number; contractAddress: string; tokenId: string; openRentalId: string | null; name: string };
+export type RentalListingAsset = { chainId: number; contractAddress: string; tokenId: string; openRentalId: string | null; name: string; image: string };
 
 export type RentalListingModalProps = {
   asset: RentalListingAsset;
@@ -51,6 +56,8 @@ export type RentalListingModalProps = {
   onDone(rental: RentalListing): void;
   /** Remove the open listing instead (the separate remove flow). */
   onRemove?(): void;
+  /** The removal's transaction, as it is sent; null once the network reverted it, and it may be sent again. */
+  onSent?(txHash: string | null): void;
   returnFocusRef?: RefObject<HTMLElement | null>;
   /** Poll and receipt tuning, for tests. */
   timing?: { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number } };
@@ -76,7 +83,11 @@ function weiToMana(wei: string): string {
   return frac ? `${whole}.${frac}` : whole.toString();
 }
 
-export default function RentalListingModal({
+export default function RentalListingModal(props: RentalListingModalProps) {
+  return createPortal(<RentalListingDialog {...props} />, document.body);
+}
+
+function RentalListingDialog({
   asset,
   rental,
   listForRentAgain = false,
@@ -87,6 +98,7 @@ export default function RentalListingModal({
   onClose,
   onDone,
   onRemove,
+  onSent,
   returnFocusRef,
   timing,
 }: RentalListingModalProps) {
@@ -95,8 +107,11 @@ export default function RentalListingModal({
   const assetWord = category === "estate" ? "Estate" : "parcel";
   const [step, setStep] = useState<Step>("checking");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  useLeaveHold(busy);
+  const [problem, setProblem] = useState<{ text: string; tone: "error" | "warning" } | null>(null);
   const [stepOneDone, setStepOneDone] = useState(false);
+  /** The removal, once it was sent: it is offered again only if the network reverted it. */
+  const [removalHash, setRemovalHash] = useState<string | null>(null);
 
   const oldPrice = rental ? weiToMana(maxPriceOfPeriods(rental)) : "";
   const oldPeriods = useMemo(() => (rental ? rental.periods.map((p) => periodsByDays[p.maxDays]).filter((p): p is PeriodOption => !!p) : []), [rental]);
@@ -140,18 +155,24 @@ export default function RentalListingModal({
   /** `flow`: what a failure is reported as. Taking the earlier listing down is a removal, as from the removal dialog. */
   const run = async (fn: (review: ReviewToken) => Promise<void>, flow: "list_land_rental" | "remove_land_rental" = "list_land_rental") => {
     setBusy(true);
-    setError(null);
+    setProblem(null);
     try {
       await fn(attempts.begin());
     } catch (e) {
       const out = txOutcome(e);
       // A listing that went through while the index lags is not a failure, and nothing here watches one still confirming,
       // which may yet go through.
-      if (out.kind !== "indexing" && out.kind !== "pending") void reportShopFailure({ flow, error: e, chainId: asset.chainId, account: accountKind });
-      setError(out.text);
+      const failed = out.kind !== "indexing" && out.kind !== "pending";
+      if (failed) void reportShopFailure({ flow, error: e, chainId: asset.chainId, account: accountKind });
+      setProblem({ text: out.text, tone: failed ? "error" : "warning" });
     } finally {
       setBusy(false);
     }
+  };
+
+  const back = () => {
+    setProblem(null);
+    setStep("form");
   };
 
   const authorize = () =>
@@ -186,109 +207,136 @@ export default function RentalListingModal({
 
   const removeOld = () =>
     run(async (review) => {
+      const sent = (hash: string | null) => {
+        setRemovalHash(hash);
+        onSent?.(hash);
+      };
       await removeRental({
         provider,
         review,
         account,
         asset: { chainId: asset.chainId, contractAddress: asset.contractAddress, tokenId: asset.tokenId, openRentalId: asset.openRentalId },
         client,
+        onSubmitted: sent,
         poll: timing?.poll,
         wait: timing?.wait,
+      }).catch((e: unknown) => {
+        if (e instanceof TxRevertedError) sent(null);
+        throw e;
       });
       setStepOneDone(true);
     }, "remove_land_rental");
 
   const title =
+    step === "confirm" ? "Confirm listing" : step === "editConfirm" ? "Edit listing" : listForRentAgain ? "List for rent again" : editing ? "Edit listing" : "List for rent";
+  // Between the removal and the signature the LAND isn't listed: it can be left so only once the signature didn't go through.
+  const closable = !busy && !(step === "editConfirm" && stepOneDone && !problem);
+  const working =
     step === "authorize"
-      ? "List for Rent"
-      : step === "again"
-        ? "List for Rent Again"
-        : step === "confirm"
-          ? "Confirm Listing"
-          : step === "editConfirm"
-            ? "Edit Listing"
-            : listForRentAgain
-              ? "List for Rent Again"
-              : editing
-                ? "Edit listing"
-                : "List for Rent";
-  const closable = !busy && !(step === "editConfirm" && stepOneDone);
+      ? "Confirm in your wallet…"
+      : step === "editConfirm" && !stepOneDone
+        ? removalHash
+          ? "Waiting for the network to confirm the transaction…"
+          : "Confirm in your wallet…"
+        : "Sign in your wallet…";
+  // Sent, and not known to have taken the listing down: nothing is left to do here.
+  const stopped = step === "editConfirm" && removalHash !== null && !stepOneDone;
+  const item = <TokenAsset token={{ name: asset.name, category, image: asset.image }} />;
+  const alert = problem ? (
+    <Alert tone={problem.tone} role={problem.tone === "error" ? "alert" : "status"}>
+      {problem.text}
+    </Alert>
+  ) : null;
+  const cancel = (
+    <DialogButton variant="secondary" onClick={onClose}>
+      Cancel
+    </DialogButton>
+  );
 
   return (
-    <Modal
+    <DialogShell
       title={title}
+      subject={asset.name}
+      testId="shop-land-rental"
+      busy={!closable}
       onClose={onClose}
-      dismissible={closable}
-      closeButton={closable}
+      tall={busy || step === "checking"}
+      phase={busy ? "working" : step}
+      status={busy ? working : step === "checking" ? "Checking your wallet's approvals…" : ""}
       returnFocusRef={returnFocusRef}
-      className="shop-land-dialog shop-land-dialog--listing"
     >
-      <div className="shop-land-modal">
-        {step === "checking" ? <p role="status">Checking your wallet's approvals…</p> : null}
-
-        {step === "authorize" ? (
-          <>
-            <p>
-              Before listing your {assetWord} for rent you need to approve the{" "}
-              <a href={addressHref(asset.chainId, landNetwork(asset.chainId).rentals)} target="_blank" rel="noreferrer">
-                Rentals
-              </a>{" "}
-              contract so it can operate your {assetWord}, exactly like when selling it.
-            </p>
-            <p>When the renting period is over you will have two options:</p>
-            <ul>
-              <li>
-                <b>Claim your LAND back so you can use it</b>: you will need to send a new transaction and cover its cost.
-              </li>
-              <li>
-                <b>List your LAND for rent again</b>: this is free of charge.
-              </li>
-            </ul>
-            <div className="shop-land-actions">
-              <Button size="md" onClick={authorize} disabled={busy}>
-                {busy ? "Confirm in your wallet…" : "Proceed"}
-              </Button>
-              <Button size="md" variant="secondary" onClick={onClose} disabled={busy}>
-                Cancel
-              </Button>
-            </div>
-          </>
-        ) : null}
-
-        {step === "again" ? (
-          <>
-            <p>List this {assetWord} for rent again at no cost.</p>
-            <p>The current tenant will hold operator permissions until it is rented again.</p>
-            <p>To retake operator permissions, claim it back (network fees involved).</p>
-            <div className="shop-land-actions">
-              <Button size="md" onClick={() => setStep("form")}>List for Rent Again</Button>
-              <Button size="md" variant="secondary" onClick={onClose}>
-                Cancel
-              </Button>
-            </div>
-          </>
-        ) : null}
-
-        {step === "form" ? (
+      {busy ? (
+        <ProcessingBody text={working}>
+          {removalHash && !stepOneDone ? (
+            <DialogLinkButton variant="secondary" href={txHref(asset.chainId, removalHash)} target="_blank" rel="noreferrer">
+              View transaction
+            </DialogLinkButton>
+          ) : null}
+        </ProcessingBody>
+      ) : step === "checking" ? (
+        <LoadingBody />
+      ) : step === "authorize" ? (
+        <DialogBody>
+          {item}
+          <DialogNote>
+            First allow the{" "}
+            <Button variant="inline" href={addressHref(asset.chainId, landNetwork(asset.chainId).rentals)} target="_blank" rel="noreferrer">
+              Rentals
+            </Button>{" "}
+            contract to move your {assetWord}. It has a network fee, and it&apos;s needed only once.
+          </DialogNote>
+          <DialogHint>When a rental ends, you can claim your {assetWord} back, with a network fee, or list it for rent again for free.</DialogHint>
+          {alert}
+          <DialogCtas>
+            {cancel}
+            <DialogButton variant="primary" onClick={() => void authorize()}>
+              Allow
+            </DialogButton>
+          </DialogCtas>
+        </DialogBody>
+      ) : step === "again" ? (
+        <DialogBody>
+          {item}
+          <DialogNote>List this {assetWord} for rent again, for free.</DialogNote>
+          <DialogHint>The last tenant keeps deciding what is on it until it is rented again. To stop that, claim it back, with a network fee.</DialogHint>
+          {alert}
+          <DialogCtas>
+            {cancel}
+            <DialogButton variant="primary" onClick={() => setStep("form")}>
+              Continue
+            </DialogButton>
+          </DialogCtas>
+        </DialogBody>
+      ) : step === "form" ? (
+        <DialogBody>
+          {item}
           <form
-            className="shop-land-form"
+            className={styles.form}
             onSubmit={(e) => {
               e.preventDefault();
               if (!invalid && changed) setStep(editing ? "editConfirm" : "confirm");
             }}
           >
-            {editing ? <p>Editing the listing requires a new transaction, and you will need to pay its network fee.</p> : null}
-            <InputWebCreatorTools
-              label="Price per day (MANA)"
-              inputMode="decimal"
-              placeholder="1000"
-              value={price}
-              error={price !== "" && priceError ? priceError : undefined}
-              hint={`2.5% of the price goes to the DAO. The minimum is ${RENTAL_MIN_PRICE_MANA} MANA per day.`}
-              onChange={(e) => setPrice(e.target.value)}
-            />
+            <div className={styles.fields}>
+              <InputWebCreatorTools
+                label={<>Price per day<span className="u-sr-only"> in MANA</span></>}
+                inputMode="decimal"
+                placeholder={String(RENTAL_MIN_PRICE_MANA)}
+                value={price}
+                leadingIcon={<ShopManaMark network={manaNetworkOf(asset.chainId)} size={16} tip={false} />}
+                error={price !== "" && priceError ? priceError : undefined}
+                onChange={(e) => setPrice(e.target.value)}
+              />
+              <InputWebCreatorTools
+                label="Expiration date"
+                type="date"
+                value={expiry}
+                error={expiryInvalid ? "Choose a date after today." : undefined}
+                onChange={(e) => setExpiry(e.target.value || dateInput(Date.now() + 30 * DAY_MS))}
+              />
+            </div>
             <fieldset className="shop-land-periods">
-              <legend>Rent periods (the days you are willing to rent your LAND for)</legend>
+              <legend className={rentStyles.legend}>How long can it be rented for? Choose one or more.</legend>
               {PERIOD_OPTIONS.map((p) => (
                 <CheckboxLabel
                   key={p}
@@ -300,101 +348,91 @@ export default function RentalListingModal({
                 />
               ))}
             </fieldset>
-            <InputWebCreatorTools
-              label="Listing expiration date"
-              type="date"
-              value={expiry}
-              error={expiryInvalid ? "Invalid date" : undefined}
-              hint="If no one rents your LAND, the listing is removed on this date."
-              onChange={(e) => setExpiry(e.target.value || dateInput(Date.now() + 30 * DAY_MS))}
-            />
-            <div className="shop-land-actions">
-              <Button size="md" type="submit" disabled={invalid || !changed}>
-                {listForRentAgain ? "List for Rent Again" : editing ? "Update listing" : "List for rent"}
-              </Button>
+            <DialogHint>
+              2.5% of the price goes to the DAO. {editing ? "Editing the listing removes the previous one first, with a network fee." : "Listing is free. Editing or removing the listing later has a network fee."}
+            </DialogHint>
+            {alert}
+            <DialogCtas stack={editing}>
               {editing && onRemove ? (
-                <Button size="md" variant="outline" tone="danger" onClick={onRemove}>
+                <DialogButton variant="secondary" onClick={onRemove}>
                   Remove listing
-                </Button>
+                </DialogButton>
               ) : (
-                <Button size="md" variant="secondary" onClick={onClose}>
-                  Cancel
-                </Button>
+                cancel
               )}
-            </div>
+              <DialogButton variant="primary" type="submit" disabled={invalid || !changed}>
+                {editing ? "Update listing" : "Continue"}
+              </DialogButton>
+            </DialogCtas>
           </form>
-        ) : null}
-
-        {step === "confirm" && periodsForListing ? (
-          <>
-            <p>
-              Review and confirm the price and rent periods you selected.{" "}
-              <b>Listing is free of charge, but editing or cancelling a listing requires sending a transaction, and you will need to cover its cost.</b>
-            </p>
-            <dl className="shop-land-dl">
-              <div>
-                <dt>Price per day</dt>
-                <dd>
-                  <Mana wei={periodsForListing[0]!.pricePerDay} suffix="/day" />
-                </dd>
-              </div>
-              <div>
-                <dt>Periods</dt>
-                <dd>{periodsForListing.map((p) => p.maxDays).join(" / ")} days</dd>
-              </div>
-              <div>
-                <dt>Listing expiration date</dt>
-                <dd>{new Date(expiryMs).toLocaleDateString("en-US")}</dd>
-              </div>
-            </dl>
-            <div className="shop-land-actions">
-              <Button size="md" onClick={sign} disabled={busy}>
-                {busy ? "Sign in your wallet…" : "Confirm"}
-              </Button>
-              <Button size="md" variant="secondary" onClick={() => setStep("form")} disabled={busy}>
-                Back
-              </Button>
-            </div>
-          </>
-        ) : null}
-
-        {step === "editConfirm" ? (
-          <>
-            <p>To update the listing, complete these actions:</p>
-            <ol className="shop-land-steps">
-              <li aria-current={!stepOneDone ? "step" : undefined} data-done={stepOneDone}>
-                1. Remove the previous listing (for security reasons).{" "}
-                {stepOneDone ? (
-                  <span>Done</span>
-                ) : (
-                  <Button size="sm" onClick={removeOld} disabled={busy}>
-                    {busy ? "Confirming…" : "Confirm transaction"}
-                  </Button>
-                )}
-              </li>
-              <li aria-current={stepOneDone ? "step" : undefined}>
-                2. Sign the new listing.{" "}
-                <Button size="sm" onClick={sign} disabled={!stepOneDone || busy}>
-                  {busy && stepOneDone ? "Sign in your wallet…" : "Sign message"}
-                </Button>
-              </li>
-            </ol>
+        </DialogBody>
+      ) : step === "confirm" && periodsForListing ? (
+        <DialogBody>
+          {item}
+          <SummaryRows
+            rows={[
+              { label: "Price per day", value: <Mana wei={periodsForListing[0]!.pricePerDay} /> },
+              { label: "Periods", value: periods.map((p) => PERIOD_LABEL[p]).join(", ") },
+              { label: "Listed until", value: formatDate(expiryMs) },
+            ]}
+          />
+          <DialogHint>Listing is free. Editing or removing the listing later has a network fee.</DialogHint>
+          {alert}
+          <DialogCtas>
+            <DialogButton variant="secondary" onClick={() => back()}>
+              Back
+            </DialogButton>
+            <DialogButton variant="primary" onClick={() => void sign()}>
+              Confirm
+            </DialogButton>
+          </DialogCtas>
+        </DialogBody>
+      ) : stopped ? (
+        <DialogBody>
+          {item}
+          {alert}
+          <DialogCtas stack>
+            <DialogLinkButton variant="secondary" href={txHref(asset.chainId, removalHash)} target="_blank" rel="noreferrer">
+              View transaction
+            </DialogLinkButton>
+            <DialogButton variant="primary" onClick={onClose}>
+              Close
+            </DialogButton>
+          </DialogCtas>
+        </DialogBody>
+      ) : step === "editConfirm" ? (
+        <DialogBody>
+          {item}
+          <DialogNote>{stepOneDone ? "The previous listing is removed. Sign the new one to finish." : "To change it, you first remove the previous listing and then sign the new one."}</DialogNote>
+          <SummaryRows
+            rows={[
+              { label: "1. Remove", value: stepOneDone ? "Done" : "Network fee" },
+              { label: "2. Sign", value: "Free" },
+            ]}
+          />
+          {alert}
+          <DialogCtas stack>
             {!stepOneDone ? (
-              <div className="shop-land-actions">
-                <Button size="md" variant="secondary" onClick={() => setStep("form")} disabled={busy}>
-                  Back
-                </Button>
-              </div>
+              <DialogButton variant="secondary" onClick={() => back()}>
+                Back
+              </DialogButton>
+            ) : closable ? (
+              <DialogButton variant="secondary" onClick={onClose}>
+                Close
+              </DialogButton>
             ) : null}
-          </>
-        ) : null}
-
-        {error ? (
-          <div className="shop-land-note shop-land-note--error" role="alert">
-            <p>{error}</p>
-          </div>
-        ) : null}
-      </div>
-    </Modal>
+            {stepOneDone ? (
+              <DialogButton variant="primary" onClick={() => void sign()}>
+                Sign message
+              </DialogButton>
+            ) : (
+              <DialogButton variant="primary" onClick={() => void removeOld()}>
+                Confirm transaction
+              </DialogButton>
+            )}
+          </DialogCtas>
+        </DialogBody>
+      ) : null}
+    </DialogShell>
   );
 }

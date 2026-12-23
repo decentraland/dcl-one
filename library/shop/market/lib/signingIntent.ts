@@ -46,10 +46,12 @@ import {
   type IntentAsset,
 } from "./intentParts";
 import { checkName, checkPurchase, isCreditedPublication, PURCHASE_SELECTORS, type NameIntent, type PurchaseIntent } from "./purchaseIntent";
+import { checkRental, type RentalIntent } from "./rentalIntent";
 import type { OnChainTrade } from "./sendIntent";
 
 export { IntentMismatchError, type IntentAsset, type MismatchReason } from "./intentParts";
 export type { NameIntent, PurchaseIntent, PurchaseUnit } from "./purchaseIntent";
+export type { RentalIntent } from "./rentalIntent";
 
 /** What the trade receives: MANA, MANA priced in USD (wei of USD), or nothing (a free item). */
 export type IntentPrice = { kind: "mana"; wei: bigint } | { kind: "usdPegged"; wei: bigint } | { kind: "free" };
@@ -132,7 +134,7 @@ export type OfferAcceptIntent = {
   trade: OnChainTrade;
 };
 
-export type SigningIntent = ListingIntent | BidIntent | TransferIntent | OperatorGrantIntent | TradeCancelIntent | OfferAcceptIntent | PurchaseIntent | NameIntent;
+export type SigningIntent = ListingIntent | BidIntent | TransferIntent | OperatorGrantIntent | TradeCancelIntent | OfferAcceptIntent | PurchaseIntent | NameIntent | RentalIntent;
 
 const TRADE_TYPES = {
   Trade: [
@@ -198,12 +200,12 @@ const CANCEL_SELECTOR = "0x6f773280";
  * Typed data signed only against an intent. `legacy`: an older venue's order, bid or purchase, which no intent signs.
  * `purchase`: a call that buys (`purchaseIntent.ts`), by its selector, whichever contract the domain names. `grant`: a call
  * that lets an operator move every token of a collection. `cancel`: a call that cancels signed trades, by its selector,
- * whichever contract the domain names.
+ * whichever contract the domain names. `rental`: a LAND offered for rent.
  */
-export type BoundKind = "trade" | "transfer" | "legacy" | "purchase" | "grant" | "cancel";
+export type BoundKind = "trade" | "transfer" | "legacy" | "purchase" | "grant" | "cancel" | "rental";
 
 /**
- * The typed data must be signed only against an intent: a `Trade`, a meta-transaction whose call moves an NFT, one that
+ * The typed data must be signed only against an intent: a `Trade`, a rental's `Listing`, a meta-transaction whose call moves an NFT, one that
  * places an order, a bid or a purchase on an older venue (`legacy`, which no intent matches), one that buys, one that
  * grants an operator a collection, or one that cancels signed trades. A creator's publication paid with a credit buys
  * nothing and has no intent yet (`isCreditedPublication`).
@@ -211,6 +213,7 @@ export type BoundKind = "trade" | "transfer" | "legacy" | "purchase" | "grant" |
 export function boundKind(typedData: unknown): BoundKind | null {
   if (!isRecord(typedData)) return null;
   if (typedData.primaryType === "Trade") return "trade";
+  if (typedData.primaryType === "Listing") return "rental";
   if (typedData.primaryType === "MetaTransaction" && isRecord(typedData.message)) {
     for (const field of ["functionData", "functionSignature"]) {
       const call = typedData.message[field];
@@ -424,6 +427,10 @@ export function checkSigningIntent(intent: SigningIntent, typedData: unknown, sp
       // An `accept` is a purchase by its selector, whichever side of the trade the account is on.
       if (kind !== "purchase") mismatch("kind");
       checkOfferAccept(intent, typedData);
+      return [];
+    case "rentalListing":
+      if (kind !== "rental") mismatch("kind");
+      checkRental(intent, typedData);
       return [];
     default:
       if (kind !== "trade") mismatch("kind");

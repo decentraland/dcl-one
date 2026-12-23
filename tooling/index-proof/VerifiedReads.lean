@@ -105,7 +105,8 @@ def reused (taken : List (Key × List Pin)) (reply : Key → Option Headers) : H
 def merge (taken : List (Key × List Pin)) (reply : Key → Option Headers) (fresh : Headers) : Headers :=
   fun n => (reused taken reply n).or (fresh n)
 
--- Any mix of peer replies and the caller's own request satisfies all pins.
+-- Fresh headers join the caller's read of what is left with its retry of pins
+-- whose peer failed. Any mix of them and the peer replies satisfies all pins.
 theorem merged (e : String) (peers : List Key) (pins : List Pin)
     (reply : Key → Option Headers) (fresh : Headers)
     (distinct : ∀ p ∈ pins, ∀ q ∈ pins, p.1 = q.1 → p = q)

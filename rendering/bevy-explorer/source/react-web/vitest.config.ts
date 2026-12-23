@@ -9,16 +9,19 @@ const TESTS = ['src/**/*.test.{ts,tsx}', '../../../../library/ui/apps/hud/**/*.t
 // CommonJS, or the classes of Node's own objects (in a context, an error from `fetch` is not `instanceof TypeError`
 // and parsed JSON does not pass `toStrictEqual`). Each runs in a process of its own; a file under library/ is listed
 // by its path from here.
-const NODE_REALM = ['src/test/bridgeHashing.test.ts', 'src/test/editorScene.test.ts', 'src/test/serviceWorkerContentCache.test.ts']
+const NODE_REALM = ['src/test/bridgeHashing.test.ts', 'src/test/editorScene.test.ts', 'src/test/engineDownloadReports.test.ts', 'src/test/serviceWorkerContentCache.test.ts']
 
 // Deterministic integration tests (tier 1): render the real session/components with a
 // fake bridge driver, assert every domain's wire API calls + response handling. No engine.
 // The real-engine e2e (tier 2) lives under e2e/ and runs via Playwright, not Vitest.
 export default defineConfig({
   plugins: [react(), {
-    name: 'scene-system-modules',
-    // The scene runtime supplies the `~system/*` virtual modules. Tests provide their methods with vi.mock.
-    resolveId(id) { return id.startsWith('~system/') ? id : null }
+    name: 'runtime-supplied-modules',
+    // before vite's own resolver, which finds the glue where the wasm is built
+    enforce: 'pre',
+    // The scene runtime supplies the `~system/*` virtual modules, and the wasm build the engine's glue
+    // that engine.js imports. Tests provide their methods with vi.mock.
+    resolveId(id) { return id.startsWith('~system/') || id === './pkg/webgpu_build.js' ? id : null }
   }],
   resolve: { alias: SHARED_ALIASES, dedupe: SHARED_DEDUPE },
   // The shared sources live outside this app (vite.shared.ts), like in vite.config.ts.

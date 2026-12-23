@@ -1877,6 +1877,107 @@ async fn a_pass_that_waits_or_fails_starts_the_world_manifest_shrink_hold_again(
     db.teardown().await;
 }
 
+/// The marker carries the hold to the next holder of the lease, unless the
+/// passes before it failed or stopped.
+#[tokio::test]
+async fn the_next_lease_holder_goes_on_with_the_world_manifest_shrink_hold() {
+    use world_manifest::native::{Outcome, RETRY_MAX, Watcher};
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let dir = tmp_dir();
+    let hold = Duration::from_secs(600);
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.world_manifest_shrink_hold = hold;
+    let node = node_at(settings, db.pool.clone(), &dir.0).await;
+    let app = router(node.clone());
+    let (jobs, ctx) = job_ctx().await;
+    let now = std::time::Instant::now();
+    for i in 0..10 {
+        deploy_scene(&db.pool, &format!("bafy-{i}"), &[&format!("20,{}", 20 + i)]).await;
+    }
+    Watcher::default().tick(&node, &ctx, now).await.unwrap();
+    let published = |by: Duration| {
+        sqlx::query(
+            "UPDATE explore.world_manifest
+             SET fetched_at = timezone('UTC', now()) - make_interval(secs => $1)",
+        )
+        .bind(by.as_secs_f64())
+        .execute(&db.pool)
+    };
+    published(hold * 2).await.unwrap();
+    for i in 0..6 {
+        unpublish_scene(&db.pool, &format!("bafy-{i}")).await;
+    }
+    let first = Watcher::default().tick(&node, &ctx, now).await.unwrap();
+    assert_eq!(first.state, Outcome::ShrinkHeld);
+    let began = first.held_since.unwrap();
+    // Each tick below is the first of a new holder.
+    let next = || async {
+        let mut watcher = Watcher::default();
+        watcher.tick(&node, &ctx, now).await.unwrap()
+    };
+    assert_eq!(next().await.held_since, Some(began));
+    let earlier = |by: Duration| {
+        sqlx::query(
+            "UPDATE explore_api.mirror_passes SET last_error = NULL,
+                 cursor = jsonb_set(cursor::jsonb, '{heldSince}',
+                     to_jsonb(timezone('UTC', now()) - make_interval(secs => $1)))::text
+             WHERE mirror = 'world-manifest-native'",
+        )
+        .bind(by.as_secs_f64())
+        .execute(&db.pool)
+    };
+    earlier(hold / 2).await.unwrap();
+    let report = next().await;
+    assert_eq!(report.state, Outcome::ShrinkHeld);
+    assert!(report.held_since.unwrap() < began);
+
+    for broken in [
+        "last_error = 'failed'",
+        "completed_at = completed_at - make_interval(secs => $1)",
+    ] {
+        earlier(hold).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE explore_api.mirror_passes SET {broken}
+             WHERE mirror = 'world-manifest-native' AND $1::float8 > 0"
+        )))
+        .bind(RETRY_MAX.as_secs_f64() + 1.0)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let report = next().await;
+        assert_eq!(report.state, Outcome::ShrinkHeld, "{broken}");
+        assert!(report.held_since.unwrap() > began, "{broken}");
+    }
+
+    // A pass that a stop cut short leaves the hold to the next holder.
+    earlier(hold / 2).await.unwrap();
+    let (stopped, stopping) = job_ctx().await;
+    stopping.cancel.cancel();
+    Watcher::default()
+        .tick(&node, &stopping, now)
+        .await
+        .unwrap_err();
+    stopped.shutdown(Duration::from_secs(1)).await;
+    assert!(next().await.held_since.unwrap() < began);
+
+    // A hold begun before the served manifest was published guarded an earlier one.
+    earlier(hold).await.unwrap();
+    published(Duration::ZERO).await.unwrap();
+    let report = next().await;
+    assert_eq!(report.state, Outcome::ShrinkHeld);
+    assert!(report.held_since.unwrap() > began);
+
+    published(hold * 2).await.unwrap();
+    earlier(hold).await.unwrap();
+    assert_eq!(next().await.state, Outcome::Published);
+    assert_eq!(served_manifest(&app).await.1.len(), 4);
+
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}
+
 #[tokio::test]
 async fn a_node_whose_last_genesis_scene_is_unpublished_withdraws_its_world_manifest() {
     use world_manifest::native::{Outcome, Watcher};

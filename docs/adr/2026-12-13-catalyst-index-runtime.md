@@ -465,10 +465,11 @@ With `MARKETPLACE_INDEX_SHARE_TIMESTAMPS=true` a Shop supervisor can
 share overlapping timestamp reads between walks on the same endpoint.
 Every block in a batch of up to 100 must have a log hash to participate.
 A follower subscribes to matching heights and hashes with one 250 ms
-deadline across all leaders. It requests the remaining heights in one
-batch, including any missing replies. Two simultaneous requests for
-blocks [9, 10] and [10, 11] can therefore send three RPC methods in two
-HTTP requests. Full overlap can save an HTTP request too. Direct reads
+deadline across all leaders. It requests the heights no leader owns
+during that wait and answers their followers at once. Replies its own
+leaders fail to send take one more batch afterwards. Two simultaneous
+requests for blocks [9, 10] and [10, 11] can therefore send three RPC
+methods in two HTTP requests. Full overlap can save an HTTP request too. Direct reads
 and fallback retries also check every height and available log hash.
 Cancellation or an error also releases waiters. No completed result is
 cached. Each walk reads its own opening, checkpoint and closing evidence.

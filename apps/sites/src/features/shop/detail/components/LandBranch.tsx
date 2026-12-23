@@ -730,8 +730,9 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const buyChanged = buying && buyingFor !== orderReviewKey;
   // An email account buys it here too, and makes offers on it, from its own address, where it can send on Ethereum.
   const offersHere = useSendsOnEthereum(nft);
-  // And it puts its own up for sale, once it may sell.
+  // What it can manage from there: a rental listing to remove, a LAND to claim back, and its LAND to put up for sale or for rent.
   const tradesHere = useTradesOnEthereum(nft);
+  const manages = tradesHere || (offersHere && !!rental && !!account && (rentalOpen || canBeClaimed(account, rental, asset)));
   const onEthereum = useEthereumPay({
     token: web3 ? null : { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId },
     listing:
@@ -863,19 +864,15 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
             ) : null}
           </>
         )}
-        {isOwner && web3 ? (
+        {isOwner && (web3 || manages) ? (
           <LinkButton to={shopPath("tokenManage", params)} testId="land-manage" variant="secondary">
             Manage
           </LinkButton>
-        ) : isOwner && offersHere && order?.tradeId ? (
-          // An email account takes down what it signed, from its own address; the rest of the manage page is a web3 wallet's.
+        ) : null}
+        {isOwner && !web3 && offersHere && order?.tradeId ? (
+          // An email account takes down what it signed, from its own address. The item page's own button is hidden on a LAND.
           <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="secondary">
             Remove listing
-          </LinkButton>
-        ) : isOwner && tradesHere && !order && !offersLocked ? (
-          // Not one the Rentals contract holds, a parcel inside an Estate or an Estate with no LAND: what can't take offers can't be sold.
-          <LinkButton to={shopPath("tokenSell", params)} testId="land-sell" variant="secondary">
-            List for sale
           </LinkButton>
         ) : null}
       </div>
@@ -937,6 +934,8 @@ function estateContract(chainId: number): string {
 
 function DetailsBox({ result, land, rental, order }: { result: NftResult; land: LandNftData; rental: RentalListing | null; order: NftResult["order"] }) {
   const { nft } = result;
+  // A LAND somebody rented: when that rental ends, not when the listing it came from would have.
+  const rentalEnds = !rental ? null : isRentalExecuted(rental) ? (rentalEndDate(rental)?.getTime() ?? null) : epochMs(rental.expiration);
   const activeRental = !!rental && (rental.status === "open" || rental.status === "executed");
   // the lessor of a rental under way, else whoever the page's owner row names: a parcel inside an estate names the
   // estate's owner, never the Estate registry, and a LAND or estate the Rentals contract holds names nobody
@@ -959,7 +958,7 @@ function DetailsBox({ result, land, rental, order }: { result: NftResult; land: 
         </Info>
         <Info title="Network">{nft.network}</Info>
         {order ? <Info title="Order expiration">{relativeTime(epochMs(order.expiresAt))}</Info> : null}
-        {rental ? <Info title="Rental expiration">{relativeTime(epochMs(rental.expiration))}</Info> : null}
+        {rentalEnds ? <Info title="Rental expiration">{relativeTime(rentalEnds)}</Info> : null}
         {owner ? (
           <Info title="Owner">
             <Link className="shop-landtoken__inline-profile" to={`${SHOP_BASE}/accounts/${owner}`} title={owner}>

@@ -128,6 +128,17 @@ impl Drop for Leader<'_> {
     }
 }
 
+impl Leader<'_> {
+    /// Stop accepting subscribers before sending the only reply.
+    fn publish(self, headers: &Headers) {
+        let sender = self.sender.clone();
+        drop(self);
+        if sender.receiver_count() > 0 {
+            let _ = sender.send(Arc::new(headers.clone()));
+        }
+    }
+}
+
 struct Follower {
     heights: Vec<u64>,
     receiver: broadcast::Receiver<Arc<Headers>>,
@@ -177,23 +188,36 @@ impl TimestampFlights {
         )
     }
 
-    pub(super) async fn read(
+    pub(super) async fn read<F: Future<Output = Reply>>(
         &self,
         url: &str,
         heights: &[u64],
         pins: &Pins<'_>,
         observe: impl FnOnce(Outcome),
-        request: impl AsyncFnOnce(&[u64]) -> Reply,
+        request: impl Fn(Vec<u64>) -> F,
     ) -> Reply {
         let Some(key) = pins.key(url, heights) else {
             observe(Outcome::Bypass);
-            return pins.checked(heights, request(heights).await?);
+            return pins.checked(heights, request(heights.to_vec()).await?);
         };
         let (leader, followers) = self.claim(key);
-        let (headers, sends) = if followers.is_empty() {
-            observe(Outcome::Leader);
-            pins.checked(heights, request(heights).await?)?
-        } else {
+        let mut outcome = match (&leader, followers.is_empty()) {
+            (Some(_), true) => Outcome::Leader,
+            (Some(_), false) => Outcome::Partial,
+            (None, _) => Outcome::Shared,
+        };
+        // Read and publish the pins no peer owns while waiting for the rest,
+        // so a batch that waits for them does not also wait for this one's peers.
+        let own = async {
+            let Some(leader) = leader else {
+                return Ok((Headers::new(), 0));
+            };
+            let claimed: Vec<_> = leader.key.1.iter().map(|(n, _)| *n).collect();
+            let reply = pins.checked(&claimed, request(claimed.clone()).await?)?;
+            leader.publish(&reply.0);
+            Ok::<_, RpcError>(reply)
+        };
+        let peers = async {
             // Wait concurrently against one deadline. Keep successful replies
             // even when another owner stalls, fails or loses its lease.
             let deadline = Instant::now() + FOLLOWER_WAIT;
@@ -204,11 +228,6 @@ impl TimestampFlights {
                 }))
                 .await;
             let mut headers = Headers::new();
-            let mut outcome = if leader.is_some() {
-                Outcome::Partial
-            } else {
-                Outcome::Shared
-            };
             for (matched, received) in replies {
                 match received {
                     Ok(Ok(batch)) => {
@@ -222,30 +241,23 @@ impl TimestampFlights {
                 }
             }
             observe(outcome);
-            // Own pins and any failed subscriptions fit in one original batch.
-            let missing: Vec<_> = heights
-                .iter()
-                .copied()
-                .filter(|n| !headers.contains_key(n))
-                .collect();
-            let sends = if missing.is_empty() {
-                0
-            } else {
-                let (fresh, sends) = pins.checked(&missing, request(&missing).await?)?;
-                headers.extend(fresh);
-                sends
-            };
-            pins.checked(heights, (headers, sends))?
+            headers
         };
-        if let Some(leader) = leader {
-            let sender = leader.sender.clone();
-            // Stop accepting subscribers before sending the only reply.
-            drop(leader);
-            if sender.receiver_count() > 0 {
-                let _ = sender.send(Arc::new(headers.clone()));
-            }
+        let (own, shared) = tokio::join!(biased; own, peers);
+        let (mut headers, mut sends) = own?;
+        headers.extend(shared);
+        // Failed subscriptions fit in one more batch.
+        let missing: Vec<_> = heights
+            .iter()
+            .copied()
+            .filter(|n| !headers.contains_key(n))
+            .collect();
+        if !missing.is_empty() {
+            let (fresh, more) = pins.checked(&missing, request(missing.clone()).await?)?;
+            headers.extend(fresh);
+            sends += more;
         }
-        Ok((headers, sends))
+        pins.checked(heights, (headers, sends))
     }
 }
 
@@ -347,13 +359,14 @@ mod tests {
         };
         let (first, second, third) = tokio::join!(biased;
             table.read("a", &[9, 10], &pins, |o| assert_eq!(o.label(), "leader"), async |missing| {
-                assert_eq!(missing, &[9, 10]);
+                assert_eq!(missing, [9, 10]);
                 tokio::task::yield_now().await;
-                Ok(batch(missing, &pins))
+                Ok(batch(&missing, &pins))
             }),
             table.read("a", &[10, 11], &pins, |o| assert_eq!(o.label(), "partial"), async |missing| {
-                assert_eq!(missing, &[11]);
-                Ok(batch(missing, &pins))
+                assert_eq!(missing, [11]);
+                tokio::task::yield_now().await;
+                Ok(batch(&missing, &pins))
             }),
             table.read("a", &[9, 11], &pins, |o| assert_eq!(o.label(), "shared"), async |_| {
                 panic!("both owners supplied their pins")
@@ -378,14 +391,14 @@ mod tests {
             let (first, second) = tokio::join!(biased;
                 table.read("a", &[9, 10], &pins, |_| {}, async |missing| {
                     tokio::task::yield_now().await;
-                    Ok(batch(missing, &pins))
+                    Ok(batch(&missing, &pins))
                 }),
                 table.read("a", &[9, 10], &fork, |_| {}, async |missing| {
-                    assert_eq!(missing, &[10]);
+                    assert_eq!(missing, [10]);
                     if extra {
                         Ok(batch(&[9, 10], &fork))
                     } else {
-                        Ok(batch(missing, &pins))
+                        Ok(batch(&missing, &pins))
                     }
                 })
             );
@@ -396,7 +409,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn stalled_owners_share_one_deadline_and_one_fallback_with_new_pins() {
+    async fn stalled_owners_share_one_deadline_and_one_fallback() {
         let table = TimestampFlights::default();
         let pins = Pins {
             hashes: HashMap::from([(9, A), (10, B), (11, C), (12, A)]),
@@ -418,22 +431,80 @@ mod tests {
         assert!(futures::poll!(&mut slow).is_pending());
         assert!(futures::poll!(&mut slower).is_pending());
         let start = Instant::now();
+        let asked = Mutex::new(Vec::new());
         let (fast, follower) = tokio::join!(biased;
             table.read("a", &[10], &pins, |_| {}, async |missing| {
                 tokio::task::yield_now().await;
-                Ok(batch(missing, &pins))
+                Ok(batch(&missing, &pins))
             }),
             table.read("a", &[9, 10, 11, 12], &pins, |o| assert_eq!(o.label(), "timeout"), async |missing| {
-                assert_eq!(missing, &[9, 11, 12]);
-                Ok(batch(missing, &pins))
+                asked.lock().unwrap().push((missing.clone(), start.elapsed() < FOLLOWER_WAIT));
+                Ok(batch(&missing, &pins))
             })
         );
         assert!(
             (FOLLOWER_WAIT..=FOLLOWER_WAIT + Duration::from_millis(2)).contains(&start.elapsed())
         );
         assert_eq!(fast.unwrap(), batch(&[10], &pins));
-        assert_eq!(follower.unwrap(), batch(&[9, 10, 11, 12], &pins));
+        assert_eq!(
+            follower.unwrap(),
+            (batch(&[9, 10, 11, 12], &pins).0, 2),
+            "its own height, then the two its peers never sent"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [(vec![12], true), (vec![9, 11], false)]
+        );
         drop((slow, slower));
+        assert!(table.active.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_batch_reads_and_publishes_its_own_pins_at_once() {
+        let table = TimestampFlights::default();
+        let pins = Pins {
+            hashes: HashMap::from([(9, A), (10, B), (11, C)]),
+        };
+        let mut stalled = Box::pin(table.read(
+            "a",
+            &[9, 10],
+            &pins,
+            |_| {},
+            async |_| std::future::pending().await,
+        ));
+        assert!(futures::poll!(&mut stalled).is_pending());
+        let start = Instant::now();
+        let (waiting, (third, elapsed)) = tokio::join!(biased;
+            table.read("a", &[10, 11], &pins, |o| assert_eq!(o.label(), "timeout"), async |missing| {
+                tokio::task::yield_now().await;
+                Ok(batch(&missing, &pins))
+            }),
+            async {
+                let third = table.read("a", &[11], &pins, |o| assert_eq!(o.label(), "shared"), async |_| {
+                    panic!("the second batch supplied its own pin")
+                }).await;
+                (third, start.elapsed())
+            }
+        );
+        assert_eq!(third.unwrap(), (batch(&[11], &pins).0, 0));
+        assert!(elapsed < FOLLOWER_WAIT, "{elapsed:?}");
+        assert_eq!(waiting.unwrap(), (batch(&[10, 11], &pins).0, 2));
+
+        // A failed read of its own pins fails the batch and frees them.
+        let failed = table
+            .read(
+                "a",
+                &[10, 11],
+                &pins,
+                |_| {},
+                async |missing| {
+                    assert_eq!(missing, [11]);
+                    Err(RpcError::Rpc("unavailable".into()))
+                },
+            )
+            .await;
+        assert!(failed.is_err());
+        drop(stalled);
         assert!(table.active.lock().unwrap().is_empty());
     }
 

@@ -6,7 +6,7 @@
 // Product in the purchase modal, over the token's page, and then the price to check once more. A resale is priced and paid in
 // MANA. An email account's token on Ethereum is SellOnEthereum's. The wallet may be asked up to three times: to take the current listing down, to let the Marketplace move the collection's items, and to sign the listing.
 
-import { CancellationBusy, endedCancellation } from "../../market/store/cancellationAttempts";
+import { cancellationAttempt, CancellationBusy, endedCancellation } from "../../market/store/cancellationAttempts";
 import { cancellationFailure, cancellationTarget, removeOnce, useRemovalBlock } from "../components/listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopContractLink, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
@@ -324,11 +324,16 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     text: "Remove the extra listings before changing the price.",
     action: <DialogButton variant="primary" onClick={manage}>Manage listings</DialogButton>,
   } : null;
-  const prior = replaces && sameAddress(account, token.owner) ? cancellationTarget(token, current, active.find((order) => sameListing(orderRef(order), current))?.marketplaceAddress) : null;
+  // Once sent, the order's marketplace stays part of the lookup key even if a refresh drops the row.
+  const [submittedMarket, setSubmittedMarket] = useState<string>();
+  const prior = replaces && sameAddress(account, token.owner)
+    ? cancellationTarget(token, current, submittedMarket ?? active.find((order) => sameListing(orderRef(order), current))?.marketplaceAddress)
+    : null;
   const held = useRemovalBlock(token, prior, manage);
   if ((phase.kind === "pending" || phase.kind === "unknown") && phase.step === "cancel" && prior) {
     if (held?.removed) setPhase({ kind: "form" });
     else if (phase.kind === "pending" && !held) {
+      setSubmittedMarket(undefined);
       setPhase({ kind: "error", headline: "We couldn't change its price.", retry: true, message: <CancelRejectedText token={token} /> });
     }
   }
@@ -369,6 +374,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     let down = removed;
     /** This attempt read the token with the listing on screen: only then is that listing said to be on. */
     let seen = false;
+    let orderMarket: string | undefined;
     let cancelledOrder = removal === "trade" ? undefined : removal;
     const go = (next: Step) => {
       step = next;
@@ -476,6 +482,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           markListingCancelled(qc, trade.id);
         } else {
           const order = old.order;
+          orderMarket = order.marketplaceAddress;
           await removeOnce(target, (onSubmitted) => guardStep(provider, (to) => cancelLegacyOrder({ onSubmitted, provider: to.provider, review, order, wait })));
           down = true;
           cancelledOrder = { id: order.id, marketplaceAddress: order.marketplaceAddress };
@@ -539,8 +546,10 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const stillUp = current !== null && !down;
       // The listing being replaced may reach its own date meanwhile: it is off sale then, with nothing taken down.
       const open = !row?.expiresAt || dateAhead(row.expiresAt, now());
-      if (error instanceof CancellationBusy && prior && endedCancellation(prior.key)) return setPhase({ kind: "form" });
-      setPhase(sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, stillUp, stillUp && seen && open));
+      if (error instanceof CancellationBusy && prior && endedCancellation(cancellationAttempt(prior.key))) return setPhase({ kind: "form" });
+      const failure = sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, stillUp, stillUp && seen && open);
+      if (orderMarket && !down && (failure.kind === "pending" || failure.kind === "unknown")) setSubmittedMarket(orderMarket);
+      setPhase(failure);
     }
   }
 
