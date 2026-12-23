@@ -437,3 +437,9 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* A plain link in a notice or a dialog, in its text's color: the browser's blue can't be read on their dark fill. */
+.shop-land-note a:not([class]),
+.shop-land-modal a:not([class]) {
+  color: inherit;
+}
