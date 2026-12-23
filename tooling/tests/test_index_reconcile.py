@@ -1,9 +1,10 @@
-"""Controls for the Polygon MANA reconciliation command."""
+"""Controls for the index reconciliation command."""
 
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -37,10 +38,42 @@ def row(**changes):
                 recipient=RECIPIENT, amount=AMOUNT, timestamp=89) | changes
 
 
-def response(request, events):
+def pad(value):
+    return "0x" + (value[2:] if isinstance(value, str) else f"{value:x}").rjust(64, "0")
+
+
+# One log of each LAND kind with the row the index stores for it.
+LAND_KINDS = [
+    ("update_operator", check.LAND, [7, RECIPIENT], "0x", dict(token_id="7", operator=RECIPIENT)),
+    ("update_manager", check.ESTATE, [SENDER, RECIPIENT, SENDER], pad(1),
+     dict(account=SENDER, operator=RECIPIENT, approved=True)),
+    ("approved_for_all", check.LAND, [SENDER, RECIPIENT], pad(0),
+     dict(account=SENDER, operator=RECIPIENT, approved=False)),
+    ("approval", check.LAND, [SENDER, RECIPIENT, 2**256 - 1], "0x",
+     dict(account=SENDER, operator=RECIPIENT, token_id=AMOUNT)),
+    *[("transfer", check.LAND, [SENDER, RECIPIENT, 7], "0x1234",
+       dict(from_address=SENDER, account=RECIPIENT, token_id="7", tx_hash=TX))] * 3,
+    ("add_land", check.ESTATE, [5, 7], "0x", dict(estate_id="5", token_id="7")),
+    ("remove_land", check.ESTATE, [5, 7, SENDER], "0x", dict(estate_id="5", token_id="7", account=SENDER)),
+]
+
+
+def land_samples():
+    logs, rows = [], []
+    for i, (topic0, (kind, address, args, data, stored)) in enumerate(zip(check.LAND_EVENTS, LAND_KINDS)):
+        assert check.LAND_EVENTS[topic0][0] == kind
+        logs.append(log(address=address.upper().replace("X", "x"), logIndex=hex(i), data=data,
+                        topics=[topic0, *map(pad, args)]))
+        rows.append(dict(block_number=9, log_index=i, kind=kind, token_address=address)
+                    | dict.fromkeys(("token_id", "estate_id", "account", "operator", "approved",
+                                     "from_address", "tx_hash")) | stored | dict(block_time=89))
+    return logs, rows
+
+
+def response(request, events, chain=137):
     method, params = request["method"], request["params"]
     if method == "eth_chainId":
-        value = "0x89"
+        value = hex(chain)
     elif method == "eth_getBlockByNumber":
         n = 12 if params[0] == "finalized" else int(params[0], 16)
         value = dict(number=hex(n), hash={9: PRIOR, 10: HASH}.get(n, "0x" + "56" * 32),
@@ -52,22 +85,24 @@ def response(request, events):
 
 
 class Reconcile(unittest.TestCase):
-    def sample(self, *, rows=None, logs=None, cursor=None, env=None, modify=None, db_error=None):
-        data = dict(cursor=dict(chain_id=137, last_block=10, hi=10, last_block_hash=HASH,
-                                last_block_time=90, ready=True) | (cursor or {}),
+    def sample(self, *, rows=None, logs=None, cursor=None, env=None, modify=None, db_error=None,
+               index="mana", blocks=2):
+        index = check.INDEXES[index]
+        data = dict(cursor=dict(chain_id=index.chain, last_block=10, hi=10, anchor_block=10,
+                                anchor_hash=HASH, anchor_time=90, ready=True) | (cursor or {}),
                     rows=[row()] if rows is None else rows)
         self.calls = []
 
         def post(url, request):
             self.calls.append((request["method"], request["params"]))
-            reply = response(request, [log()] if logs is None else logs)
+            reply = response(request, [log()] if logs is None else logs, index.chain)
             return modify(reply) if modify else reply
 
         with (patch.dict(os.environ, ENV if env is None else env, clear=True),
               patch.object(check, "post", side_effect=post),
               patch.object(subprocess, "run", side_effect=db_error) as db):
             db.return_value.stdout = json.dumps(data).encode()
-            result = check.run(2, None)
+            result = check.run(index, blocks, None)
             self.db = db
         self.assertNotIn("private", json.dumps(result))
         if result["outcome"] in ("refused", "incomplete"):
@@ -89,9 +124,9 @@ class Reconcile(unittest.TestCase):
         self.assertEqual(self.calls, [
             ("eth_chainId", []), (header, ["finalized", False]), (header, ["0xa", False]),
             ("eth_getLogs", [dict(fromBlock="0x9", toBlock="0xa",
-                                  address=check.MANA, topics=[check.TRANSFER])]),
+                                  address=[check.MANA], topics=[[check.TRANSFER]])]),
             (header, ["0x9", False]), (header, ["0xa", False])])
-        self.assertEqual(self.sample(rows=[], logs=[])["provider_transfers"], 0)
+        self.assertEqual(self.sample(rows=[], logs=[])["provider_events"], 0)
 
     def test_missing_extra_and_same_position_changed_are_distinct(self):
         result = self.sample(rows=[row(log_index=1), row(log_index=2, amount="0")],
@@ -136,7 +171,7 @@ class Reconcile(unittest.TestCase):
         self.assertEqual(self.sample(db_error=OSError("private"))["reason"], "database_error")
         self.assertEqual(self.calls, [])
         for cursor in (dict(chain_id=80002), dict(chain_id=None), dict(ready=False),
-                       dict(last_block_time=None), dict(last_block_hash=None), dict(hi=11)):
+                       dict(anchor_hash=None), dict(hi=11)):
             with self.subTest(cursor=cursor):
                 self.assertIn(self.sample(cursor=cursor)["outcome"], ("refused", "incomplete"))
                 self.assertEqual(self.calls, [])
@@ -171,6 +206,58 @@ class Reconcile(unittest.TestCase):
         self.assertEqual(self.sample(logs=[log(), log()])["reason"], "duplicate_rpc_position")
         self.assertEqual(self.sample(logs=[log()] * 1025)["reason"], "rpc_row_limit")
 
+    def test_land_events_follow_the_writer(self):
+        src = ROOT / "services/catalyst/land-authz/src"
+        topics = dict(re.findall(r'pub const TOPIC_(\w+): &str =\s*"(0x[0-9a-f]{64})"', (src / "events.rs").read_text()))
+        # Estate documents carry names, which the rights history leaves out.
+        documents = {topics.pop("CREATE_ESTATE"), topics.pop("UPDATE")}
+        self.assertEqual(set(check.LAND_EVENTS), set(topics.values()))
+        self.assertTrue(documents.isdisjoint(check.LAND_EVENTS))
+        registries = (ROOT / "services/catalyst/chain-index/src/registries.rs").read_text()
+        for name in ("LAND", "ESTATE"):
+            self.assertRegex(registries, rf'pub const {name}_REGISTRY_MAINNET: &str =\s*"{getattr(check, name)}"')
+
+    def test_land_compares_every_kind_and_field(self):
+        logs, rows = land_samples()
+        report = self.sample(index="land", rows=rows, logs=logs)
+        self.assertEqual((report["outcome"], report["provider_events"], report["chain_id"]), ("equal", 9, 1))
+        self.assertEqual(self.calls[3][1][0]["address"], [check.LAND, check.ESTATE])
+        for i, stored in enumerate(rows):
+            for field in list(stored)[2:]:
+                if stored["kind"] == "transfer" and field in ("from_address", "tx_hash"):
+                    changed = PRIOR
+                else:
+                    changed = "changed" if stored[field] is None else None
+                with self.subTest(kind=stored["kind"], field=field):
+                    altered = [r | ({field: changed} if j == i else {}) for j, r in enumerate(rows)]
+                    self.assertEqual(self.sample(index="land", rows=altered, logs=logs)["mismatch"], 1)
+
+    def test_land_checks_the_checkpoint_while_its_cursor_is_past_finality(self):
+        logs, rows = land_samples()
+        cursor = dict(last_block=200, anchor_time=None)
+        report = self.sample(index="land", rows=rows[1:], logs=logs, cursor=cursor)
+        self.assertEqual((report["missing"], report["to_block"], report["indexed_through"], report["finalized"]),
+                         (1, 10, 200, 12))
+        report = self.sample(index="land", cursor=cursor | dict(anchor_hash=PRIOR), rows=[], logs=[])
+        self.assertEqual(report["reason"], "branch_mismatch")
+
+    def test_land_history_awaiting_repair_or_too_dense_is_incomplete(self):
+        logs, rows = land_samples()
+        for field in ("from_address", "tx_hash"):
+            old = [r | ({field: None} if r["log_index"] == 4 else {}) for r in rows]
+            self.assertEqual(self.sample(index="land", rows=old, logs=logs)["reason"], "unrepaired_transfers")
+            self.assertEqual(self.calls, [])
+        tip = check.MAX_HEADERS + 20
+        dense = [logs[0] | dict(blockNumber=hex(n), blockHash="0x" + "56" * 32) for n in range(11, tip)]
+
+        def finalized(reply):
+            if reply["id"] in (2, 3):
+                reply["result"].update(number=hex(tip), hash=HASH, timestamp="0x5a")
+            return reply
+        report = self.sample(index="land", rows=[], logs=dense, blocks=tip, modify=finalized,
+                             cursor=dict(last_block=500, hi=tip, anchor_block=tip, anchor_time=None))
+        self.assertEqual((report["reason"], report["rpc_requests"]), ("rpc_header_limit", 68))
+
     def test_transport_bounds_and_redaction(self):
         for status, length, body, reason in [
             (302, 0, b"", "rpc_http"),
@@ -190,6 +277,7 @@ class Reconcile(unittest.TestCase):
 
     def test_cli_rejects_unbounded_samples(self):
         for args in (["--blocks", "0"], ["--blocks", "65"], ["--to", "-1"], ["--to", str(2**63)],
+                     ["--index", "land", "--blocks", "7201"], ["--index", "nft"],
                      ["--url", ENV["INDEX_RECONCILE_RPC_URL"]]):
             with self.subTest(args=args):
                 p = subprocess.run([sys.executable, TOOL, *args], capture_output=True, env={})
@@ -200,10 +288,9 @@ class Reconcile(unittest.TestCase):
 @unittest.skipUnless(all(shutil.which(b) for b in ("initdb", "pg_ctl", "psql")),
                      "requires PostgreSQL server tools")
 class LocalReconcile(unittest.TestCase):
-    def test_published_history_over_psql_and_loopback_rpc(self):
+    def serve(self, events, chain):
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from threading import Thread
-        from tooling.tests.migration_harness import migrate, private_postgres_cluster
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -211,7 +298,7 @@ class LocalReconcile(unittest.TestCase):
 
             def do_POST(self):
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                body = json.dumps(response(request, [log()])).encode()
+                body = json.dumps(response(request, events, chain)).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -222,38 +309,74 @@ class LocalReconcile(unittest.TestCase):
         thread.start()
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
-        base = self.enterContext(private_postgres_cluster())
-        database = base + "/postgres"
-        schema = (ROOT / "schemas/30_shop.sql").read_text()
-        ddl = ["CREATE SCHEMA shop;"]
-        for name in ("chain_cursor", "mana_transfer"):
-            start = schema.index(f"CREATE TABLE shop.{name} (")
-            ddl.append(schema[start:schema.index("\n);", start) + 3])
+        return f"http://127.0.0.1:{server.server_port}"
+
+    def reader(self, schema, tables, setup, url, *command):
+        """A database holding `tables`, and the command over it as a role that can only read them."""
+        from tooling.tests.migration_harness import migrate, private_postgres_cluster
+
+        database = self.enterContext(private_postgres_cluster()) + "/postgres"
+        text = (ROOT / "schemas" / schema).read_text()
+        area = tables[0].split(".")[0]
+        ddl = [f"CREATE SCHEMA {area};"]
+        for name in tables:
+            start = text.index(f"CREATE TABLE {name} (")
+            ddl.append(text[start:text.index("\n);", start) + 3])
         migrate.psql(database, "\n".join(ddl) + f"""
             CREATE ROLE reader LOGIN;
-            GRANT USAGE ON SCHEMA shop TO reader;
-            GRANT SELECT ON shop.chain_cursor, shop.mana_transfer TO reader;
-            INSERT INTO shop.chain_cursor
-              (indexer, network, chain_id, start_block, last_block, last_block_hash, last_block_time,
-               full_history, folded_block, folded_at)
-            VALUES ('mana_transfers', 'matic', 137, 0, 10, '{HASH}', 90, true, 10, timezone('UTC', now()));
-        """)
+            GRANT USAGE ON SCHEMA {area} TO reader;
+            GRANT SELECT ON {", ".join(tables)} TO reader;
+        """ + setup)
         env = migrate.connection_env(database, read_only=True)
-        env.update(PGUSER="reader", INDEX_RECONCILE_RPC_URL=f"http://127.0.0.1:{server.server_port}")
-        for name in ("TRADE_RPC_URLS", "RPC_ENDPOINT_POLYGON"):
+        env.update(PGUSER="reader", INDEX_RECONCILE_RPC_URL=url)
+        for name in ("TRADE_RPC_URLS", "RPC_ENDPOINT_POLYGON", "ETH_RPC_URL"):
             env.pop(name, None)
 
         def invoke(expected, *args):
-            p = subprocess.run([sys.executable, TOOL, "--blocks", "2", *args], env=env,
+            p = subprocess.run([sys.executable, TOOL, *command, "--blocks", "2", *args], env=env,
                                capture_output=True, timeout=15)
             self.assertEqual(p.stderr, b"")
             self.assertEqual(p.returncode, expected, p.stdout)
             return json.loads(p.stdout)
+        return invoke, lambda sql: migrate.psql(database, sql)
 
+    def test_published_history_over_psql_and_loopback_rpc(self):
+        invoke, psql = self.reader("30_shop.sql", ("shop.chain_cursor", "shop.mana_transfer"), f"""
+            INSERT INTO shop.chain_cursor
+              (indexer, network, chain_id, start_block, last_block, last_block_hash, last_block_time,
+               full_history, folded_block, folded_at)
+            VALUES ('mana_transfers', 'matic', 137, 0, 10, '{HASH}', 90, true, 10, timezone('UTC', now()));
+        """, self.serve([log()], 137))
         self.assertEqual(invoke(1)["missing"], 1)
-        migrate.psql(database, f"""
+        psql(f"""
             INSERT INTO shop.mana_transfer VALUES ('matic', 9, 3, '{TX}', '{SENDER}', '{RECIPIENT}', {AMOUNT}, 89);
         """)
         self.assertEqual(invoke(0, "--to", "9")["from_block"], 8)
-        migrate.psql(database, "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '31 min';")
-        self.assertEqual(invoke(3)["reason"], "unpublished_history")
+        for change in ("last_block_time = NULL", "last_block_time = 90, folded_at = timezone('UTC', now()) - interval '31 min'"):
+            psql(f"UPDATE shop.chain_cursor SET {change};")
+            self.assertEqual(invoke(3)["reason"], "unpublished_history")
+
+    def test_published_land_history_over_psql_and_loopback_rpc(self):
+        logs, rows = land_samples()
+        invoke, psql = self.reader("33_land_authz.sql", ("land_authz.index_cursor", "land_authz.authz_event"), f"""
+            INSERT INTO land_authz.index_cursor
+              (network, land_registry, estate_registry, last_block, folded_block, folded_at,
+               full_replay_started, history_timestamps_ready, checkpoint_block, checkpoint_hash)
+            VALUES ('ethereum-mainnet', '{check.LAND}', '{check.ESTATE}', 200, 200, timezone('UTC', now()),
+                    true, true, 10, '{HASH}');
+        """, self.serve(logs, 1), "--index", "land")
+        self.assertEqual(invoke(1)["missing"], len(logs))
+        psql("INSERT INTO land_authz.authz_event SELECT * FROM json_populate_recordset("
+             f"NULL::land_authz.authz_event, '{json.dumps(rows)}');")
+        report = invoke(0)
+        self.assertEqual((report["indexed_events"], report["indexed_through"], report["to_block"]), (9, 200, 10))
+        self.assertEqual(invoke(3, "--to", "11")["reason"], "outside_history")
+        for change, code, reason in [
+            ("folded_block = 199", 3, "unpublished_history"),
+            ("folded_block = 200, history_timestamps_ready = false", 3, "unpublished_history"),
+            ("history_timestamps_ready = true, checkpoint_block = NULL, checkpoint_hash = NULL", 3, "unpublished_history"),
+            (f"estate_registry = '{SENDER}'", 4, "database_chain"),
+        ]:
+            psql(f"UPDATE land_authz.index_cursor SET {change};")
+            with self.subTest(change=change):
+                self.assertEqual(invoke(code)["reason"], reason)

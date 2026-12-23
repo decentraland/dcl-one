@@ -521,10 +521,11 @@ rows and consumer answers. LAND keeps its periodic job and authorization
 evidence. It uses `Budget` and `ScanRange` independently of the network
 supervisor.
 
-## Checking persisted transfers
+## Checking persisted events
 
 The [read-only reconciliation tool](../../services/catalyst/docs/index-reconcile.md)
-compares a bounded range of published Polygon MANA transfers with an
-independent finalized RPC view. The operator selects the endpoint and
+compares a bounded range of published Polygon MANA transfers, or of LAND and
+Estate rights events, with an independent finalized RPC view. LAND publishes
+ahead of Ethereum finality, so its check ends at the index's checkpoint. The operator selects the endpoint and
 schedule. A mismatch is evidence to investigate. The tool never writes
 a cursor or triggers a replay. A matching sample covers only that range.

@@ -1,10 +1,15 @@
-# Checking the published Polygon MANA history
+# Checking a published index against another provider
 
-Run [index-reconcile.py](../../../tooling/index-reconcile.py) to detect transfers
-missing from the published Shop index even when its cursor is current. One run
-compares a bounded sample of `shop.mana_transfer` with a separate Polygon
-mainnet JSON-RPC provider. It creates no database objects, takes no index lease
-and makes no repairs. It runs only when an operator invokes or schedules it.
+Run [index-reconcile.py](../../../tooling/index-reconcile.py) to detect events
+missing from a published index even when its cursor is current. One run
+compares a bounded sample with a separate JSON-RPC provider. It creates no
+database objects, takes no index lease and makes no repairs. It runs only
+when an operator invokes or schedules it.
+
+| `--index` | History | Chain | Sample: default, maximum |
+| --- | --- | --- | --- |
+| `mana` (default) | Polygon MANA transfers, `shop.mana_transfer` | 137 | 32, 64 blocks |
+| `land` | LAND and Estate ownership, operators, approvals and Estate membership, `land_authz.authz_event` | 1 | 7,200 blocks, about a day |
 
 ## Configure one check
 
@@ -14,27 +19,30 @@ Supply the following through your scheduler's environment and secret store.
 | Setting | Value |
 | --- | --- |
 | `PGHOST`, `PGDATABASE` | A single host or Unix socket directory and a database name. Remote connections use `verify-full` with `PGSSLROOTCERT` or the system trust store. |
-| `PGUSER`, `PGPASSFILE` | A role with `USAGE` on `shop` and `SELECT` on `shop.chain_cursor` and `shop.mana_transfer`, and its libpq password file if needed. Set `PGPORT` for a custom port. |
-| `INDEX_RECONCILE_RPC_URL` | An independent HTTPS endpoint serving chain 137 with `eth_chainId`, `eth_getBlockByNumber` including the `finalized` tag, and complete `eth_getLogs` coverage for the sample. Plain HTTP is limited to loopback for local tests. Redirects are refused. |
+| `PGUSER`, `PGPASSFILE` | A role that can only read, and its libpq password file if needed. `mana` needs `USAGE` on `shop` and `SELECT` on `shop.chain_cursor` and `shop.mana_transfer`. `land` needs `USAGE` on `land_authz` and `SELECT` on `land_authz.index_cursor` and `land_authz.authz_event`. Set `PGPORT` for a custom port. |
+| `INDEX_RECONCILE_RPC_URL` | An independent HTTPS endpoint serving the index's chain with `eth_chainId`, `eth_getBlockByNumber` including the `finalized` tag, and complete `eth_getLogs` coverage for the sample. Plain HTTP is limited to loopback for local tests. Redirects are refused. |
 
 Use a provider with a separate data source from the walk and any portal it
 uses. The tool rejects a host shared with a directly supplied
-`TRADE_RPC_URLS` entry for chain 137 or `RPC_ENDPOINT_POLYGON`. It cannot
+`TRADE_RPC_URLS` entry for the chain, `RPC_ENDPOINT_POLYGON` for `mana` or
+`ETH_RPC_URL` for `land`. It cannot
 infer independence across host aliases, file-based settings, proxies or
 shared upstreams. It never falls back to the walk's endpoint.
 
 From the repository root run
 
 ```sh
-python3 tooling/index-reconcile.py --blocks 32
+python3 tooling/index-reconcile.py --index mana --blocks 32
+python3 tooling/index-reconcile.py --index land
 ```
 
 ## Schedule and replay
 
-For example, schedule one invocation every minute with `--blocks 64`, prevent
-overlap and retain the JSON output with the time of each run. The default
-sample is 32 blocks. Each run ends at the current published height unless
-given an inclusive `--to`. To replay blocks 70000001 through 70000032, run
+For example, schedule `mana` every minute with `--blocks 64` and `land` every
+hour with `--blocks 600`, prevent overlap and retain the JSON output with the
+time of each run. A `mana` run ends at the published height and a `land` run at
+the stored checkpoint, unless given an inclusive `--to`. To replay Polygon
+blocks 70000001 through 70000032, run
 
 ```sh
 python3 tooling/index-reconcile.py --to 70000032 --blocks 32
@@ -44,7 +52,7 @@ Monitor `from_block`, `to_block`, `indexed_through`, `finalized` and the age of
 the last complete comparison. Alert on any discrepancy, repeated incomplete
 checks, missing runs or a publication that stops advancing while finality
 moves ahead. When a sample starts past the preceding complete sample's end
-plus one, replay the gap in slices of at most 64 blocks. Sampling can miss
+plus one, replay the gap in slices within the maximum sample. Sampling can miss
 omissions outside the checked ranges. A provider returning a plausible but
 incomplete result can also hide a shared omission or make a stored row look
 extra. Agreement alone cannot establish consensus finality or prove history
@@ -54,11 +62,11 @@ complete.
 
 | Exit | Outcome | Operator action |
 | --- | --- | --- |
-| 0 | `equal` | The complete sample agrees. Inspect `provider_transfers` and `indexed_transfers` to distinguish a sample with no events. |
-| 1 | `different` | Investigate the listed block and log positions against another provider before acting. `missing` counts events absent from Shop, `extra` counts events only in Shop and `mismatch` counts changed values at matching positions. |
+| 0 | `equal` | The complete sample agrees. Inspect `provider_events` and `indexed_events` to distinguish a sample with no events. |
+| 1 | `different` | Investigate the listed block and log positions against another provider before acting. `missing` counts events absent from the index, `extra` counts events only in the index and `mismatch` counts changed values at matching positions. |
 | 2 | Usage error | Fix the command arguments. No report is produced. |
-| 3 | `incomplete` | Coverage is unknown. Check `reason`, [publication health](indexer-release-checks.md#diagnosing-a-stalled-publication) and provider access. Retry the same range, reducing its width on a size limit. |
-| 4 | `refused` | Check configuration, provider separation and both chain IDs. |
+| 3 | `incomplete` | Coverage is unknown. Check `reason`, [publication health](indexer-release-checks.md#diagnosing-a-stalled-publication) and provider access. Retry the same range, reducing its width on a size limit or a provider timeout. `unrepaired_transfers` ends once the LAND index has reread its older transfers. |
+| 4 | `refused` | Check configuration, provider separation, both chain IDs and, for `land`, that the index follows the mainnet registries. |
 
 Only a complete comparison reports `checked_blocks` equal to
 `requested_blocks`. A missing report also leaves coverage unknown. Keep
@@ -66,7 +74,7 @@ the report for an investigation. It includes up to ten discrepancy
 positions and the number of RPC attempts. It omits wallet addresses,
 transaction hashes, amounts, connection strings and upstream error text.
 
-## What the check reads
+## What the MANA check reads
 
 One read-only repeatable-read snapshot reads the `mana_transfers` cursor and
 sample rows for `matic`. It requires full history from block zero, a published
@@ -81,11 +89,32 @@ cursor before and after reading the sample. It requests the Polygon MANA
 and verifies the returned positions, emitting contract, topics, ABI data,
 `removed: false`, block hashes and header times. For each block and log
 index it compares transaction hash, sender, recipient, exact integer amount
-and timestamp. This check covers only Polygon mainnet MANA transfers.
+and timestamp.
+
+## What the LAND check reads
+
+The snapshot reads the `ethereum-mainnet` cursor and sample rows. It requires a
+completed replay with every block time known, a published fold through the
+cursor within the same age bounds, and the mainnet LAND and Estate registries.
+
+The LAND index follows Ethereum 12 blocks behind the head, ahead of finality.
+The check therefore uses the index's checkpoint, an indexed block 128 or more
+blocks below its cursor. The checkpoint ends the default sample and bounds
+`--to`, and the reference must have finalized it with the stored hash. An event
+is checked once the checkpoint passes it.
+
+The filter is the [writer's](../land-authz/src/events.rs) nine rights events,
+including the LAND registry's two older transfer forms. For each block and log
+index the tool compares kind, registry, token, Estate, account, operator, grant
+and timestamp, and a transfer's sender and transaction hash. It does not check
+Estate names and descriptions, nor the rights folded from the events.
+
+## Limits
 
 Each run uses one database connection and at most 69 sequential RPC attempts,
-including one header per distinct block with logs other than the cursor.
-It accepts 1 to 64 blocks, at most 1,024 transfers per side and 2 MiB per
-RPC response. A run has a 45-second deadline, a 12-second limit for
-`psql`, a five-second SQL statement timeout, a one-second lock timeout and
-a five-second socket timeout. Exceeding a limit leaves the sample incomplete.
+including up to 64 headers for distinct blocks with logs. It accepts at most
+1,024 events per side and 2 MiB per RPC response. A run has a 45-second
+deadline, a 12-second limit for `psql`, a five-second SQL statement timeout, a
+one-second lock timeout and a 15-second socket timeout. Exceeding a limit
+leaves the sample incomplete. Many providers also cap the block range of a
+log request, so choose a `land` sample the reference accepts.
