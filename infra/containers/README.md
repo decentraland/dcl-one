@@ -502,7 +502,8 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
   not raise it: Social's key-package claims, message blob budget, direct messages,
   community federation calls and community post content uploads; Shop's trade posts,
   studio grants, federation calls, tip forwards and Wert signing requests;
-  Explore's place reports and poster uploads; the player report evidence budgets per
+  Explore's place reports and poster uploads; Builder's newsletter subscriptions per email
+  and for the node; the player report evidence budgets per
   client address; content deployments per pointer, for an entity of at most 1,000
   pointers. `DATABASE.md`, "Shared rate limit buckets", lists each scope with its
   value. A spend waits at most 250 ms for the database; past that the process applies its
@@ -536,7 +537,7 @@ holds at once:
 | `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 6; it never holds the `sync` lease, so it opens no sync pool |
 | `catalyst serve`, fleet-jobs standby (`FLEET_JOBS_STANDBY=true`, same `FLEET_JOBS_REQUIRE` as primary) | As the primary: it can hold the `sync` lease |
 | `catalyst index` | `PG_POOL_SIZE` + 4 |
-| `catalyst pulse` with a deployment audience | 2 |
+| `catalyst pulse` with a deployment audience | 3: a pool of 2 and the session that holds its lease |
 | `catalyst-message-router`, each replica | `MESSAGE_ROUTER_DB_MAX_CONNECTIONS` (4) |
 
 The budget beside the pools covers the job lease session, the credits balance listener

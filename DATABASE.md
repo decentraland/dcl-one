@@ -966,6 +966,8 @@ Limits that spend here, by scope (the key in parentheses):
 | `explore.place_reports_wallet` (reporter) | 20 an hour | each place report, by either route, once its place is found |
 | `explore.place_reports_network` (client network, IPv6 by its /64) | 60 an hour | the same report, after the wallet's spend, when its network is known; a refusal refunds the wallet |
 | `explore.poster_uploads` (signer) | 30 an hour | each event poster upload |
+| `builder.newsletter_email` (keccak-256 of the email) | 3 a day | each valid newsletter subscription, before it is forwarded |
+| `builder.newsletter_node` (node) | 1,000 an hour | the same subscription, after its email's spend |
 | `comms.report_evidence_slots` (client address) | 100 a day | a player report presign, one token per evidence slot |
 | `comms.report_evidence_kib` (client address) | 500 MiB a day, in KiB | each evidence `PUT` of the declared size and type except retries of the claimed hash. Refunded on local store failure |
 | `comms.report_evidence_rechecks` (report ID and content hash for uploads, separate key per report for filing) | three checks per 15 seconds | each retry of claimed evidence or filing with read views, before reading any files |
@@ -4915,9 +4917,10 @@ Invariants:
 
 `POST /v1/newsletter` forwards each accepted subscription to the
 newsletter service and stores nothing: no statement reads or writes
-`builder.newsletter_subscriptions`, which stays in the schema. Its budgets,
-in process memory, bound the forwards: 10 an hour per source address, 3 a
-day per email, 1,000 an hour per node.
+`builder.newsletter_subscriptions`, which stays in the schema. Its budgets
+bound the forwards: 10 an hour per source address in each process's memory, and
+for all processes together 3 a day per email and 1,000 an hour ("Shared rate
+limit buckets").
 
 ## Builder small reads workload
 
