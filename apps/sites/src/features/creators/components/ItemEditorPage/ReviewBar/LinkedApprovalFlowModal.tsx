@@ -174,6 +174,7 @@ export function LinkedApprovalFlowModal({ session, collection, thirdParty, revie
       closeDisabled={busy}
       size="large"
       testId="approval-flow-modal"
+      stepKey={step}
       steps={
         single ? undefined : (
           <StepIndicator current={steps.indexOf(step) + 1} total={steps.length} testId="approval-steps" />

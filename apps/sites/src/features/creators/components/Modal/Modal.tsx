@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { OverlayLayer, useMobileDialogMotion, useOverlayLayer } from '@dcl/one-ui'
 import { portalRoot } from '../../portalRoot'
@@ -70,6 +70,8 @@ type Props = {
   steps?: ReactNode
   /** The flat surface with a ruled title bar, for editor dialogs that draw their own panes (add items). */
   flat?: boolean
+  /** The wizard's current step: the body scrolls back to the top when it changes. */
+  stepKey?: string | number
   testId?: string
 }
 
@@ -86,9 +88,11 @@ export function Modal({
   flush = false,
   steps,
   flat = false,
+  stepKey,
   testId = 'modal'
 }: Props) {
   const dialogRef = useRef<HTMLDivElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
   const leave = useMobileDialogMotion(dialogRef, true, closeDisabled)
   const dismiss = () => leave(onClose)
   const depth = useContext(ModalDepthContext)
@@ -155,6 +159,11 @@ export function Modal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // The body outlives each step, so a step would otherwise open at the previous one's scroll offset.
+  useLayoutEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0
+  }, [stepKey])
+
   const { t } = useTranslation()
 
   const closeButton = (
@@ -201,7 +210,7 @@ export function Modal({
           )}
           {hideTitle && showClose && <div className={styles.floatingClose}>{closeButton}</div>}
           {steps != null && <div className={styles.steps}>{steps}</div>}
-          <div className={styles.body} data-titleless={hideTitle || undefined}>
+          <div className={styles.body} ref={bodyRef} data-titleless={hideTitle || undefined}>
             <ModalDepthContext.Provider value={depth + 1}>{children}</ModalDepthContext.Provider>
           </div>
         </div>

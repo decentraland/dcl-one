@@ -186,6 +186,7 @@ export function ApprovalFlowModal({ session, collection, curation, mode, items, 
       closeDisabled={busy}
       size="large"
       testId="approval-flow-modal"
+      stepKey={step}
       steps={
         single ? undefined : (
           <StepIndicator current={plan.steps.indexOf(step) + 1} total={plan.steps.length} testId="approval-steps" />

@@ -168,4 +168,22 @@ describe('Modal', () => {
     renderModal()
     expect(screen.getByRole('dialog', { name: 'Test Modal' })).not.toHaveAttribute('data-steps')
   })
+
+  it('scrolls the body back to the top when the step changes', () => {
+    const { view } = renderModal({ steps: <span />, stepKey: 1 })
+    const body = screen.getByText('Body').parentElement!
+    body.scrollTop = 200
+    view.rerender(
+      <Modal title="Test Modal" onClose={vi.fn()} steps={<span />} stepKey={1}>
+        <p>Body</p>
+      </Modal>
+    )
+    expect(body.scrollTop).toBe(200)
+    view.rerender(
+      <Modal title="Test Modal" onClose={vi.fn()} steps={<span />} stepKey={2}>
+        <p>Body</p>
+      </Modal>
+    )
+    expect(body.scrollTop).toBe(0)
+  })
 })
