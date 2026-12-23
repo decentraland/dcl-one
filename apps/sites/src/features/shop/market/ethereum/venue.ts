@@ -89,6 +89,12 @@ const recipientOf = (key: string): string | null => /^\d+:transfer:0x[0-9a-f]{40
 /** The token a transfer's key is for, whoever it goes to (`<chain>:transfer:<contract>:<id>:`); null for any other key. */
 export const transferredToken = (key: string): string | null => /^(\d+:transfer:0x[0-9a-f]{40}:\d+:)0x[0-9a-f]{40}$/.exec(key)?.[1] ?? null;
 
+/** The token a key's send takes out of the account, given or sold to an offer (`<chain>:<contract>:<id>`); null for any other key. */
+export function leavingToken(key: string): string | null {
+  const found = /^(\d+):(?:transfer|action:acceptOffer:0x[0-9a-f]{40}):(0x[0-9a-f]{40}:\d+):0x[0-9a-f]+$/.exec(key);
+  return found && `${found[1]}:${found[2]}`;
+}
+
 /** The account's transfers of one token in its records, each with who it was for. */
 export function transfersOf(records: readonly SendRecord[], chainId: number, contract: string, tokenId: string): { record: SendRecord; to: string }[] {
   const all = `${chainId}:transfer:${tokenOf(contract, tokenId)}:`;

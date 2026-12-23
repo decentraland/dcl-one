@@ -33,7 +33,7 @@ import { isContractCode } from "@shop/model/address";
 import { isContractOnOtherChain } from "../purchase/recipient";
 import { SendLockUnavailableError, TurnTakenError, type SendLock, type Turn } from "./lock";
 import { dismissRecords, feeFloor, minedFloor, notePrice, onChain, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
-import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, standingOf } from "./resolve";
+import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, rivalOf, standingOf } from "./resolve";
 import { actionAgain, actionDone, type ActionDone } from "./actions";
 import { ethereumWalletNow, holdWallet, type EthereumWallet } from "./capability";
 import { SendRefusedError } from "./sender";
@@ -572,7 +572,7 @@ export class EthereumPurchaseStore {
   /** Reads what `purchase` needs: the one object given, as the page may pass a newer one meanwhile. */
   private async makePlan(purchase: EthereumPurchase): Promise<Planned> {
     const { chainId, account } = this.deps;
-    const another = waitsForNobody(this.key) ? null : await this.behindAnother();
+    const another = waitsForNobody(this.key) ? await rivalOf(chainId, account, this.deps.records.show(account), this.key, this.deps.now()) : await this.behindAnother();
     if (another !== null) return { kind: "behind", another: another.hash, earlierTransfer: another.earlierTransfer, funds: UNKNOWN_FUNDS };
     const asked = venueOf(purchase, account, chainId);
     const unknown = (needed: bigint) => ({ kind: "unknown" as const, funds: { mana: { needed, balance: null }, eth: null } });
@@ -783,9 +783,11 @@ export class EthereumPurchaseStore {
     this.set({ send: { kind: "unconfirmed" }, review: null, replaceable: false, mustStayOpen: false, busy: false });
   }
 
-  /** No record tells what became of what was sent: an approval or a transfer shows on the chain, so that is read; anything else is `unsure`. */
+  /** No record tells what became of what was sent: an approval, a permission or a transfer shows on the chain, so that is read; anything else is `unsure`. */
   private lostSight(): void | Promise<void> {
-    return this.purchase.kind === "offer" || this.purchase.kind === "transfer" ? this.readAfter([]) : this.unsure();
+    const { purchase } = this;
+    const shows = purchase.kind === "offer" || purchase.kind === "transfer" || (purchase.kind === "action" && actionAgain(purchase.action));
+    return shows ? this.readAfter([]) : this.unsure();
   }
 
   /** Once an approval ended: what the chain allows now is what counts, whatever was sent. */

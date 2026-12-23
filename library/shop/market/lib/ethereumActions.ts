@@ -40,8 +40,6 @@ export type EthereumActionEntry<Args> = {
   value: 0n;
   /** The most gas the call may take. */
   gasCeiling: bigint;
-  /** What its dates are held against: `none` when it has none to hold. */
-  clock: "block" | "none";
   /** Throws `IntentMismatchError` for anything its screen couldn't have shown. */
   check: (args: Args, chainId: EthereumChainId, account: string) => void;
   /** The one call it makes. */
@@ -61,7 +59,6 @@ const unlist: EthereumActionEntry<EthereumActionArgs["unlist"]> = {
   value: 0n,
   // One takes 59,207 on a fork of mainnet for a parcel's listing (`actions.fork.test.ts`).
   gasCeiling: 150_000n,
-  clock: "none",
   check({ token, trade }, chainId, account) {
     if (!same(trade.signer, account)) mismatch("from");
     if (!HEX.test(trade.signature) || trade.signature.length < 4) mismatch("message");
@@ -83,7 +80,6 @@ const allowSales: EthereumActionEntry<EthereumActionArgs["allowSales"]> = {
   value: 0n,
   // At most 54,294 over the 43 collections there.
   gasCeiling: 120_000n,
-  clock: "none",
   check({ owner, marketplace }, chainId, account) {
     if (!same(owner, account)) mismatch("from");
     // Only the newest: the older ones are paused, and no offer on them reaches this.
@@ -104,12 +100,12 @@ const acceptOffer: EthereumActionEntry<EthereumActionArgs["acceptOffer"]> = {
   // On a fork of mainnet it takes 270,281 for a parcel, 255,878 for a wearable and 538,190 for an Estate of 100 parcels, whose
   // parcels the marketplace checks one by one (`accept.fork.test.ts`): room for the largest ones.
   gasCeiling: 6_000_000n,
-  clock: "block",
   check({ token, price, trade }, chainId, account) {
     if (!ADDRESS.test(trade.signer) || same(trade.signer, account)) mismatch("from");
     if (!HEX.test(trade.signature) || trade.signature.length < 4) mismatch("message");
     if (trade.checks.externalChecks.length > 0) mismatch("externalChecks");
-    if (BigInt(trade.checks.allowedRoot) !== 0n) mismatch("allowedRoot");
+    if (BigInt(trade.checks.allowedRoot) !== 0n || trade.checks.allowedProof.length > 0) mismatch("allowedRoot");
+    if (trade.checks.uses !== 1n) mismatch("uses");
     if (!soldCollections(chainId).includes(token.contract.toLowerCase())) mismatch("contract");
     const [pays, ...more] = trade.sent;
     if (!pays || more.length > 0 || pays.assetType !== ASSET_TYPE.ERC20 || !same(pays.contractAddress, manaToken(chainId).address) || pays.value <= 0n || pays.value !== price || !same(pays.beneficiary, account)) mismatch("sent");

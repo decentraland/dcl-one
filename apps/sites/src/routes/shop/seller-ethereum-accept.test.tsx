@@ -3,7 +3,7 @@
 // is tested beside it (AcceptEthereumOffer.test.tsx, CancelEthereumOffer).
 import "@/features/shop/test-setup";
 import { fireEvent, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { landNetwork } from "@shop/land/contracts";
@@ -12,6 +12,7 @@ import { CHAIN } from "@shop/model/chain";
 
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { MANA, nftRow, RECEIVED_BIDS } from "@/features/shop/market/fixtures";
+import { reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "@/features/shop/market/store/cancelledOffers";
 import { fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
 
@@ -68,6 +69,24 @@ describe("when an email account opens the offers of a token on Ethereum", () => 
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
     expect(screen.getByText("cancelling b-1")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+  });
+
+  it.each([PAGE, `${PAGE}?bid=b-1`])("should offer to cancel its own offer on its own token, never to accept it (%s)", async (path) => {
+    mount((wallet) => wallet.address, (wallet) => wallet.address, path);
+    expect(await screen.findByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(screen.queryByText("accepting b-1")).toBeNull();
+  });
+
+  it.each([
+    ["keep the offer being accepted within reach", "t-1", 1],
+    ["offer no other one meanwhile", "t-2", 0],
+  ])("should %s", async (_, offer, buttons) => {
+    reserveOfferAccept(tokenKey({ chainId: 1, contractAddress: LAND, tokenId: ID }), offer);
+    onTestFinished(resetCancelledOffersForTests);
+    mount((wallet) => wallet.address, () => OTHER);
+    await screen.findByTestId("shop-token-bid");
+    expect(screen.queryAllByRole("button", { name: "Accept" })).toHaveLength(buttons);
   });
 
   it("should not open with the email trading switch off", async () => {

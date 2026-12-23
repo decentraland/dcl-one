@@ -85,6 +85,8 @@ const ROWS: { [N in EthereumActionName]: { good: EthereumAction; call: Hex; else
       ["one with no signature", accepting({ signature: "0x" }), "message"],
       ["one with a condition of its own", accepting({ checks: { ...offer().checks, externalChecks: [{ contractAddress: OTHER, selector: "0x00000000", value: "0x", required: true }] } }), "externalChecks"],
       ["one for named accounts", accepting({ checks: { ...offer().checks, allowedRoot: `0x${"01".repeat(32)}` } }), "allowedRoot"],
+      ["one with a proof", accepting({ checks: { ...offer().checks, allowedProof: [`0x${"02".repeat(32)}`] } }), "allowedRoot"],
+      ["one that can be taken twice", accepting({ checks: { ...offer().checks, uses: 2n } }), "uses"],
       ["a NAME", acceptance({ token: { contract: NET.nameRegistrar, tokenId: 7n }, trade: offer({ received: [{ ...takes, contractAddress: NET.nameRegistrar as Hex }] }) }), "contract"],
       ["another price than the reviewed one", accepting({ sent: [{ ...pays, value: 4n * 10n ** 18n }] }), "sent"],
       ["one that pays nothing", acceptance({ price: 0n, trade: offer({ sent: [{ ...pays, value: 0n }] }) }), "sent"],

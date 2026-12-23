@@ -2,7 +2,7 @@
 // collection, when it is missing (AllowMarketplace), then the acceptance (market/ethereum/actions.ts `acceptOffer`), each
 // with its own fee and its own confirmation. The offer is read, matched to its row and held against the chain before either
 // is asked for, so an offer that can't be accepted never costs the permission.
-import { GeneralVerified, InputWebCreatorTools, ShopManaMark } from "@dcl/one-ui";
+import { GeneralVerified, InputWebCreatorTools, ShopEthereumNotice, ShopManaMark } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
 import type { ShopEthereumRefusal } from "@dcl/one-ui";
+import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import type { Bid } from "@shop/market/lib/api";
 import type { EthereumAction } from "@shop/market/lib/ethereumActions";
@@ -19,15 +20,14 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Pr
 import { useCollectionName } from "../../discovery/components/filterNames";
 import { useResource } from "../../land/useResource";
 import { useTradesOnEthereum } from "../emailTrading";
-import { acceptancesOf } from "../ethereum/actions";
 import { headBlock } from "../ethereum/chain";
 import { persistedEthereumSend } from "../ethereum/persisted";
 import { pageRecords } from "../ethereum/records";
-import { mayStillLand } from "../ethereum/resolve";
+import { rivalOf } from "../ethereum/resolve";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
-import { venueState } from "../ethereum/venue";
+import { purchaseKey, venueState } from "../ethereum/venue";
 import { acceptablePrice, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, prepareAcceptance } from "../purchase/bids";
-import { reserveOfferAccept, tokenKey, type OfferReservation } from "../store/cancelledOffers";
+import { heldOfferAccept, offerKey, reserveOfferAccept, tokenKey, type OfferReservation } from "../store/cancelledOffers";
 import { AllowMarketplace } from "./AllowMarketplace";
 import { listingLabel } from "./AssetTile";
 import { manaNetworkOf } from "./kit";
@@ -37,7 +37,7 @@ import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenKi
 import { useEthereumAction } from "./useEthereumAction";
 
 type Send<N extends EthereumAction["name"]> = { purchase: { kind: "action"; chainId: number; action: Extract<EthereumAction, { name: N }>; item: { name: string; kind: string; image?: string } } };
-type Read = { accept: Send<"acceptOffer">; allow: Send<"allowSales">; allowed: boolean; ended: { cause: ShopEthereumRefusal | null } | null };
+type Read = { accept: Send<"acceptOffer">; allow: Send<"allowSales">; allowed: boolean; ended: { cause: ShopEthereumRefusal | null } | null; /** A transfer of the token that may still go through: this waits for it. */ behind?: { txUrl: string | null } };
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -53,9 +53,10 @@ async function readOffer(bid: Bid, token: TokenRecord, account: string, env?: Et
   // One this browser sent already is followed to its end, whatever the chain says of the offer since.
   const sent = persistedEthereumSend(account, read.accept.purchase, chainId, env?.records);
   if (sent?.some((record) => record.outcome === undefined || record.outcome === "success")) return { ...read, allowed: true, ended: null };
-  // Another offer's acceptance may still take the token: this one would revert then, its fee paid.
-  const others = acceptancesOf((env?.records ?? pageRecords).show(account), chainId, accept.args.token);
-  if (await mayStillLand(chainId, account, others, Date.now())) throw new TokenTakenError();
+  // Another offer's acceptance, or a transfer, may still take the token: this one would revert then, its fee paid.
+  const rival = await rivalOf(chainId, account, (env?.records ?? pageRecords).show(account), purchaseKey(read.accept.purchase, chainId), Date.now());
+  if (rival?.earlierTransfer) return { ...read, allowed: false, ended: null, behind: { txUrl: explorerTxUrl(chainId, rival.hash) } };
+  if (rival) throw new TokenTakenError();
   const offer = await venueState({ kind: "action", action: accept }, account, chainId, await headBlock(chainId), pause);
   if (offer.kind === "ended") return { ...read, allowed: false, ended: { cause: offer.cause } };
   if (offer.kind === "live") return { ...read, allowed: true, ended: null };
@@ -86,6 +87,7 @@ function Offer({ token, bid, onClose, env }: Props) {
     </DialogButton>
   );
   if (offer && !offer.ended && (offer.allowed || allowed)) return <Accept token={token} bid={bid} reviewed={offer.accept} moved={account !== openedAs} capable={capable} onClose={onClose} env={env} />;
+  if (offer?.behind) return <ShopEthereumNotice forOffers reason="waits" txUrl={offer.behind.txUrl} onRetry={read.reload} onClose={onClose} />;
   const block: Block | null =
     account !== openedAs || !owner
       ? { text: <>This account isn&apos;t the one that was accepting the offer for {named}. Open the offer again.</> }
@@ -145,9 +147,14 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   };
   const failed = view.send?.kind === "failed";
   useEffect(() => {
+    // Opened again while its acceptance may still go through: this dialog ends the lock the earlier one left.
+    hold.current ??= heldOfferAccept(tokenKey(token), offerKey(bid));
+    return () => void (latest.current || letGo());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
     if (failed) letGo();
   }, [failed]);
-  useEffect(() => () => void (latest.current || letGo()), []);
   useEffect(() => {
     if (!done) return;
     (hold.current ?? reserveOfferAccept(tokenKey(token)))?.sent();
@@ -196,7 +203,7 @@ function Accept({ token, bid, reviewed, moved, capable, onClose, env }: Props & 
   // The amount as the review shows it, such as `1,234.5`, may be typed back so.
   const confirmed = parseRetypedMana(typed) === price;
   const confirm = () => {
-    hold.current ??= reserveOfferAccept(tokenKey(token));
+    hold.current ??= reserveOfferAccept(tokenKey(token), offerKey(bid));
     if (!hold.current) return setTaken(true);
     void view.confirm().finally(() => {
       // Nothing went: the review is there again.

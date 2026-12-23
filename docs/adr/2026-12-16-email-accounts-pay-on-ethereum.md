@@ -144,8 +144,8 @@ token's offers page.
 - The offer is read first and matched to its row: the token, the price, the
   date and the bidder's own signature. The chain then says whether it is still
   open, whether the bidder can pay and whether the account holds the token. An
-  offer that can't be accepted is refused there, before any permission is
-  asked for.
+  offer that can't be accepted, the account's own included, is refused there,
+  before any permission is asked for.
 - The permission is a transaction of its own, with its own review and fee. It
   covers every token the account has in that collection until it is taken back,
   and the review says so. It is asked for only when the chain says that it is
@@ -154,8 +154,11 @@ token's offers page.
 - The acceptance has a second review, where the seller types the amount. It
   sends that signed offer and no other. Only its own receipt says that the
   token was sold.
-- While an accepted offer may still go through, no other offer on that token is
-  accepted from this browser, after a reload too.
+- A token leaves the account once: while an accepted offer or a transfer of it
+  may still go through, this browser accepts no other offer on it and sends it
+  to nobody else, after a reload and from another tab too. The sender reads it
+  again under the account's lock, right before it signs. The offer on its way
+  can be opened again to see how it ends.
 - An offer with conditions of its own, one signed by a contract wallet and one
   of the older kind still need a web3 wallet.
 

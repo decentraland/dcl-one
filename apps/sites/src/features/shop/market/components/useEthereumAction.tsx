@@ -53,11 +53,13 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
     if (!view.mustStayOpen) onClose();
   };
 
+  const nothingSent = view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"));
   /** The screen that takes the dialog's place, or null while the dialog shows its own. */
   let screen: ReactNode = null;
   if (done) screen = null;
-  else if (action && view.historyBlocked && (view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"))))
-    screen = <ShopEthereumNotice forOffers reason="history" onRetry={() => void view.refresh()} onClose={onClose} />;
+  else if (action && nothingSent && view.historyBlocked) screen = <ShopEthereumNotice forOffers reason="history" onRetry={() => void view.refresh()} onClose={onClose} />;
+  // Another send of the same token goes first (`nonceFor`).
+  else if (action && nothingSent && view.waitsForAnother) screen = <ShopEthereumNotice forOffers reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={() => void view.refresh()} onClose={onClose} />;
   else if (funding.dialog) screen = funding.dialog;
   else if (view.send)
     screen = (

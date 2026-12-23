@@ -7,7 +7,6 @@ import type { EthereumAction, EthereumActionArgs, EthereumActionName, SalesPermi
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { onChainTrade, type Trade } from "../lib/trades";
-import type { SendRecord } from "./records";
 import type { VenueState } from "./venue";
 
 /** What an action may read, all at one block. */
@@ -35,7 +34,7 @@ type ActionEntry<Args> = {
   /** Its step on the screens. */
   step: ShopEthereumStep;
   done: ActionDone;
-  /** It takes no MANA and nothing the account sent before changes it: it waits for nothing, and nothing waits for it. */
+  /** It takes no MANA, so no purchase changes it: it waits for none, and none waits for it. One that takes a token out still waits for another send of it (`nonceFor`). */
   waitsForNobody: boolean;
   /** The same one can be needed again after it went through, so a settled record of it says nothing: the chain does. */
   again?: true;
@@ -67,7 +66,7 @@ const ACTIONS: { readonly [N in EthereumActionName]: ActionEntry<EthereumActionA
     trades: true,
   },
   acceptOffer: {
-    // With its token, so that another offer's on the same one is found (`acceptancesOf`).
+    // With its token, so that another send of it is found (`leavingToken`).
     key: ({ marketplace, token, trade }) => `${marketplace.toLowerCase()}:${assetKey(token)}:${keccak256(trade.signature)}`,
     // Never `over`: that the offer was taken doesn't say this account took it. Its own receipt does.
     async state(args, reads) {
@@ -109,10 +108,6 @@ export const actionDone = (action: EthereumAction): ActionDone => entryOf(action
 export const actionAgain = (action: EthereumAction): boolean => entryOf(action).again === true;
 
 export const actionTrades = (action: EthereumAction): boolean => entryOf(action).trades === true;
-
-/** The records of the acceptances of any offer on a token. */
-export const acceptancesOf = (records: readonly SendRecord[], chainId: number, token: { contract: string; tokenId: bigint }): SendRecord[] =>
-  records.filter(({ purchase }) => purchase.startsWith(`${chainId}:action:acceptOffer:`) && purchase.includes(`:${assetKey(token)}:`));
 
 /** Whether `key` is of an action that waits for nobody. */
 export function isActionAlone(key: string): boolean {

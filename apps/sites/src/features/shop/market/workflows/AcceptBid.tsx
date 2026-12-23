@@ -28,7 +28,7 @@ import { acceptablePrice, bidPrice, isBidExpired, isBidTrade, relayedAccept } fr
 import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, useRelaysOnly, useShopProvider } from "../components/kit";
 import { useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
 import { distanceToNow, TokenActionRoot } from "../pages/tokenActionUi";
-import { offerKey, tokenKey, useCancelledOffers, useCancelLockedOffers, useOfferAcceptLocked } from "../store/cancelledOffers";
+import { offerKey, tokenKey, useCancelledOffers, useAcceptingOffer, useCancelLockedOffers, useOfferAcceptLocked } from "../store/cancelledOffers";
 import emptyBids from "./empty-bids.png";
 import "./acceptbid.css";
 
@@ -64,7 +64,8 @@ function BidOffer({ bid, canAccept, takes, isMine, pays, onAccept, onCancel }: {
   const gone = useCancelledOffers().has(offerKey(bid));
   const cancelSent = useCancelLockedOffers().has(offerKey(bid));
   const price = bidPrice(bid);
-  const offered = canAccept && !isBidExpired(bid);
+  // An email account's own offer pays itself: its acceptance would be refused.
+  const offered = canAccept && !(relaysOnly && isMine) && !isBidExpired(bid);
   const unreadable = offered && acceptablePrice(bid) === null;
   const older = offered && !unreadable && !takes;
   const reasonId = useId();
@@ -117,12 +118,15 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   // And it cancels its own offer from there, in a dialog that says what it costs.
   const sendsHere = useSendsOnEthereum(token);
   const pays = (bid: Bid) => sendsHere && isBidTrade(bid);
+  const isMine = (bid: Bid) => sameAddress(bid.bidder, account);
   const [cancelling, setCancelling] = useState<Bid | null>(null);
   /**
    * An acceptance of an offer on its token is on its way, or the token went to a bidder, or may have: the lists say so a little
    * later, and no other offer is accepted from this page meanwhile.
    */
   const accepted = useOfferAcceptLocked(tokenKey(token));
+  // The one on its way opens again, to see how it ends.
+  const accepting = useAcceptingOffer(tokenKey(token));
   const [sortBy, setSortBy] = useState<SortBy>("most_expensive");
   const bids = useInfiniteQuery({
     queryKey: ["bids-by-asset", token.contractAddress, token.tokenId, sortBy],
@@ -153,7 +157,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
     // A bid the list doesn't show yet may come with the read on its way.
     if (!bid && isFetching) return;
     opened.current = true;
-    if (bid && !isBidExpired(bid) && acceptablePrice(bid) !== null && takes(bid)) setReviewing(bid);
+    if (bid && !isBidExpired(bid) && acceptablePrice(bid) !== null && takes(bid) && !(relaysOnly && isMine(bid))) setReviewing(bid);
   }, [accepts, relaysOnly, sends, accepted, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
   // A bid picked by hand settles the link too: its bid, found later, never takes the place of this one or opens after it.
   const review = (bid: Bid) => {
@@ -166,7 +170,6 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   const openOffer = useLinkClickHandler<HTMLAnchorElement>(offerTo);
   const sortId = useId();
   const mobile = useMediaQuery("(max-width: 767px)");
-  const isMine = (bid: Bid) => sameAddress(bid.bidder, account);
   const columns: TableColumn<Bid>[] = [
     {
       id: "from",
@@ -185,7 +188,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
           { id: "published", header: "Published date", cell: (bid: Bid) => dateAndMonth(bid.createdAt) },
           { id: "expires", header: "Expiration date", cell: (bid: Bid) => (isBidExpired(bid) ? "Expired" : distanceToNow(bid.expiresAt, { addSuffix: true })) },
         ]),
-    { id: "offer", header: "Offer", cell: (bid) => <BidOffer bid={bid} canAccept={accepts && !accepted} takes={takes(bid)} isMine={isMine(bid)} pays={pays(bid)} onAccept={() => review(bid)} onCancel={() => setCancelling(bid)} /> },
+    { id: "offer", header: "Offer", cell: (bid) => <BidOffer bid={bid} canAccept={accepts && (!accepted || accepting === offerKey(bid))} takes={takes(bid)} isMine={isMine(bid)} pays={pays(bid)} onAccept={() => review(bid)} onCancel={() => setCancelling(bid)} /> },
   ];
 
   return (

@@ -469,6 +469,70 @@ describe("an account's token sold to an offer on Ethereum", () => {
     expect(chain.sent).toEqual([]);
   });
 
+  describe("when another send of the token is on its way", () => {
+    const second = () => acceptance({}, LAND, `0x${"22".repeat(65)}`);
+    /** The network has what is sent, and mines nothing. */
+    const pending = () => {
+      chain.broadcast = (raw) => {
+        chain.known.add(keccak256(raw));
+        chain.pendingNonce += 1;
+        return keccak256(raw);
+      };
+    };
+
+    it("should send one of two offers reviewed in two tabs", async () => {
+      const [one, two] = [store(acceptance()), store(second())];
+      await one.refresh();
+      await two.refresh();
+      expect(two.snapshot().review).not.toBeNull();
+      pending();
+      await one.confirm();
+      const { hash } = records.read(account)[0]!;
+      expect(await two.confirm()).toBe(false);
+      expect(two.snapshot()).toMatchObject({ waitsForAnother: { hash, earlierTransfer: false }, send: { kind: "failed", reason: "rejected" } });
+      expect(chain.sent).toHaveLength(1);
+    });
+
+    it("should review nothing while a transfer of it may go through, and review it once that failed", async () => {
+      const hash = `0x${"ab".repeat(32)}` as Hex;
+      records.write(account, [{ purchase: `${TEST_CHAIN}:transfer:${LAND}:7:${SELLER.toLowerCase()}`, step: "buy", attempt: "a0", hash, nonce: 4, maxFee: "1", sentAt: clock }]);
+      chain.known.add(hash);
+      chain.pendingNonce = 5;
+      const s = store(acceptance());
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, waitsForAnother: { hash, earlierTransfer: true } });
+      chain.receipts.set(hash, { status: 0, gasUsed: 1n, price: 1n, block: chain.block });
+      chain.minedNonce = 5n;
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, review: { steps: ["accept"] } });
+    });
+  });
+
+  it.each([
+    ["given", 1 as const, true, { send: null, done: { kind: "allowed" } }],
+    ["refused by the network", 0 as const, false, { send: null, done: null, review: { steps: ["allow"] } }],
+  ])("should say what the chain says of a permission found on its way after a reload, once %s", async (_, ends, allowed, shown) => {
+    const hash = `0x${"ab".repeat(32)}` as Hex;
+    records.write(account, [{ purchase: purchaseKey(permission(), TEST_CHAIN), step: "buy", attempt: "a0", hash, nonce: 4, maxFee: "1", sentAt: clock }]);
+    chain.known.add(hash);
+    chain.pendingNonce = 5;
+    now.allowed = false;
+    const s = store(permission());
+    let polled = 0;
+    const receipt = { status: ends, gasUsed: 1n, price: 1n, block: chain.block };
+    s.subscribe(() => {
+      if (s.snapshot().send?.kind !== "sending" || polled++ > 0) return;
+      now.allowed = allowed;
+      chain.minedNonce = 5n;
+      chain.receipts.set(hash, receipt);
+    });
+    s.start();
+    for (let i = 0; i < 300 && !(polled > 0 && s.snapshot().send === null && (s.snapshot().done || s.snapshot().review)); i++) await new Promise((r) => setTimeout(r, 0));
+    expect(polled).toBeGreaterThan(0);
+    expect(s.snapshot()).toMatchObject(shown);
+    expect(chain.sent).toEqual([]);
+  });
+
   it("should be the same send for one permission or offer, and another for the next", () => {
     expect(purchaseKey(acceptance({}, LAND, `0x${"22".repeat(65)}`), TEST_CHAIN)).not.toBe(purchaseKey(acceptance(), TEST_CHAIN));
     for (const p of [permission(), acceptance()]) expect(waitsForNobody(purchaseKey(p, TEST_CHAIN))).toBe(true);
