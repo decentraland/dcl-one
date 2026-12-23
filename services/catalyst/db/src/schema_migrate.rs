@@ -1707,6 +1707,33 @@ async fn table_holders(
         .collect())
 }
 
+/// The sessions waiting for a lock on `table` that conflicts with `lock`: a
+/// later request queues behind them, though none of them holds it. For the
+/// report alone: [`probe_wanted`] decides from the holders.
+async fn table_waiters(
+    conn: &mut sqlx::PgConnection,
+    table: &str,
+    lock: TableLock,
+) -> sqlx::Result<String> {
+    let modes: Vec<&str> = lock.conflicting_modes().to_vec();
+    let mut read = sqlx::Connection::begin(&mut *conn).await?;
+    let waiters: Vec<String> = sqlx::query_scalar(
+        "SELECT concat_ws(' ', l.pid, coalesce(nullif(a.application_name, ''), '-'), l.mode, \
+                coalesce((now() - a.xact_start)::text, '-')) \
+         FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid \
+         WHERE l.locktype = 'relation' AND l.relation = to_regclass($1) AND NOT l.granted \
+           AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()) \
+           AND l.mode = ANY ($2) AND l.pid <> pg_backend_pid() \
+         ORDER BY l.waitstart",
+    )
+    .bind(table)
+    .bind(&modes)
+    .fetch_all(&mut *read)
+    .await?;
+    read.commit().await?;
+    Ok(waiters.join("; "))
+}
+
 fn holders_text(holders: &sqlx::Result<Vec<Holder>>) -> String {
     match holders {
         Ok(rows) => rows
@@ -2272,7 +2299,7 @@ pub enum MigrateError {
         attempts: u32,
     },
     #[error(
-        "view {view}: the locks to compare and replace it were not granted in {attempts} attempts (a session read it, or altered a table it reads, each time; the log names the sessions that read it). Nothing was applied; the next run tries again."
+        "view {view}: the locks to compare and replace it were not granted in {attempts} attempts (a session read it, or altered a table it reads, each time; the log names the sessions). Nothing was applied; the next run tries again."
     )]
     ViewLock { view: String, attempts: u32 },
     #[error(
@@ -2592,6 +2619,8 @@ async fn view_unchanged(
         .execute(&mut *conn)
         .await?;
     if !run_bounded(conn, &probe, &tables, TableLock::AccessShare, &create).await? {
+        tracing::warn!(%view, tables = %tables.join(", "),
+            "schema migrate: only the tables of the stored definition were looked at; a session may hold one that only the new definition reads");
         return Ok(None);
     }
     let same: bool = sqlx::query_scalar(
@@ -2612,8 +2641,8 @@ async fn view_unchanged(
 /// Runs `sql`, which takes `lock` on `relations` for `object`, in bounded
 /// attempts; whether one succeeded. Each waits at most
 /// [`TRIGGER_LOCK_TIMEOUT`]; one that times out is rolled back to its
-/// savepoint, the sessions holding a conflicting lock on `relations` are
-/// logged, the others go on for [`TRIGGER_LOCK_PAUSE`], and the next attempt
+/// savepoint, the sessions holding a conflicting lock on `relations`, and
+/// those waiting for one, are logged, the others go on for [`TRIGGER_LOCK_PAUSE`], and the next attempt
 /// starts. The statements after it wait with the session's own `lock_timeout`
 /// again, as after [`run_exclusive`].
 async fn run_bounded(
@@ -2656,16 +2685,22 @@ async fn run_bounded(
                 sqlx::raw_sql("ROLLBACK TO SAVEPOINT bounded_lock")
                     .execute(&mut *conn)
                     .await?;
-                let mut holders = Vec::new();
+                let (mut holders, mut waiting) = (Vec::new(), Vec::new());
                 for relation in relations {
                     let text = holders_text(&table_holders(conn, relation, lock).await);
                     if !text.is_empty() {
                         holders.push(text);
                     }
+                    let text = table_waiters(conn, relation, lock)
+                        .await
+                        .unwrap_or_else(|e| format!("(not read: {e})"));
+                    if !text.is_empty() {
+                        waiting.push(text);
+                    }
                 }
                 tracing::warn!(%object, relation = %relations.join(", "), attempt,
                     attempts = TRIGGER_LOCK_ATTEMPTS, timeout = TRIGGER_LOCK_TIMEOUT,
-                    holders = %holders.join("; "),
+                    holders = %holders.join("; "), waiting = %waiting.join("; "),
                     "schema migrate: a lock wait timed out; retrying after the other sessions go on");
                 if attempt < TRIGGER_LOCK_ATTEMPTS {
                     tokio::time::sleep(TRIGGER_LOCK_PAUSE).await;
@@ -6521,6 +6556,51 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
         );
         ddl.rollback().await.unwrap();
         blocked.await.unwrap().unwrap();
+
+        // A reader holds the table and DDL waits behind it: the run waits
+        // behind the DDL, which holds nothing.
+        let mut reader = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "SET LOCAL idle_in_transaction_session_timeout = 0; SELECT count(*) FROM cx.t",
+        )
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+        let mut altering = pool.acquire().await.unwrap();
+        let waiter: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *altering)
+            .await
+            .unwrap();
+        let queued = tokio::spawn(async move {
+            sqlx::raw_sql("ALTER TABLE cx.t ALTER COLUMN v DROP DEFAULT")
+                .execute(&mut *altering)
+                .await
+        });
+        lock_waiter(&pool, "ALTER TABLE cx.t ALTER%").await;
+        let (logs, capture) = crate::test_logs::capture();
+        let failed = run().await.unwrap_err();
+        drop(capture);
+        assert!(
+            matches!(failed, MigrateError::ViewLock { .. }),
+            "{failed:?}"
+        );
+        let text = logs.text();
+        let line = text
+            .lines()
+            .find(|line| line.contains("a lock wait timed out"))
+            .unwrap();
+        assert!(
+            line.contains("holders= waiting=")
+                && line.contains(&format!("waiting={waiter} "))
+                && line.contains("AccessExclusiveLock"),
+            "{line}"
+        );
+        assert!(
+            text.contains("only the tables of the stored definition were looked at"),
+            "{text}"
+        );
+        reader.rollback().await.unwrap();
+        queued.await.unwrap().unwrap();
 
         let done = run().await.unwrap();
         let replaced = ["cx.wider", "cx.over"].map(|view| Object::Relation(view.into()));
