@@ -22,6 +22,7 @@ import {
   type ButtonHTMLAttributes,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 
 import { useBalance, useCreditPacks } from "../../credits/hooks";
@@ -151,6 +152,8 @@ export function DialogShell(props: {
    * dialogs that announce through it.
    */
   status?: string;
+  /** Where the focus goes as it closes, when that isn't what had it as it opened. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
   children: ReactNode;
 }) {
   // The status region stays empty through the dialog's first paint, then holds the current status: a region inserted with
@@ -211,6 +214,7 @@ export function DialogShell(props: {
       dismissible={!props.busy}
       closeButton={!props.busy}
       initialFocusRef={dialogRef}
+      returnFocusRef={props.returnFocusRef}
       onClose={props.onClose}
       onKeyDown={(e) => trapTab(e.currentTarget, e)}
       tabIndex={-1}

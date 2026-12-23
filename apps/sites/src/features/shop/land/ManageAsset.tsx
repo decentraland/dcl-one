@@ -371,7 +371,7 @@ export default function ManageAsset(props: ManageAssetProps) {
       {dialog && wallet.provider && wallet.signer ? (
         dialog.kind === "list" ? (
           <RentalListingModal
-            asset={{ chainId, contractAddress, tokenId, openRentalId: result.nft.openRentalId, name: result.nft.name }}
+            asset={{ chainId, contractAddress, tokenId, openRentalId: result.nft.openRentalId, name: result.nft.name, image: result.nft.image }}
             rental={isRentalOpen(rental) || dialog.again ? rental : null}
             listForRentAgain={dialog.again}
             account={wallet.signer}
@@ -386,7 +386,7 @@ export default function ManageAsset(props: ManageAssetProps) {
         ) : rental ? (
           <RentalTxModal
             kind={dialog.kind}
-            asset={{ chainId, contractAddress, tokenId, openRentalId: result.nft.openRentalId, category: d.kind === "estate" ? "estate" : "parcel" }}
+            asset={{ chainId, contractAddress, tokenId, openRentalId: result.nft.openRentalId, category: d.kind === "estate" ? "estate" : "parcel", name: result.nft.name, image: result.nft.image }}
             rental={rental}
             account={wallet.signer}
             provider={wallet.provider}
