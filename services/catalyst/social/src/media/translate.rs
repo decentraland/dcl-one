@@ -1,16 +1,21 @@
 //! `POST /translate`: LibreTranslate's request and response shapes, single
-//! (`q: string`) or batch (`q: string[]`), the char/batch limits, the cache
-//! probe for every text, one engine call for the distinct misses under the
-//! request deadline, and the answer in input order.
+//! (`q: string`) or batch (`q: string[]`), the language and format checks,
+//! the char/batch limits, the budgets of [`Limits`], the cache probe for
+//! every text, one engine call for the distinct misses under the request
+//! deadline, and the answer in input order.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
+use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
 
 use super::backend::TranslatedItem;
-use super::{ApiError, JsonBody, MediaState, SharedState, cache};
+use super::{ApiError, JsonBody, MediaState, Settings, SharedState, cache};
+use crate::shared::fleet_limit::FleetLimiter;
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
@@ -44,6 +49,164 @@ fn default_source() -> String {
 }
 fn default_format() -> String {
     "text".to_string()
+}
+
+/// A language as the engines name one: a primary subtag of two or three
+/// letters and at most two more of two to eight letters or digits (`es`,
+/// `pt-BR`, `zh-Hant`, `es-419`).
+fn is_language_tag(tag: &str) -> bool {
+    let mut subtags = tag.split('-');
+    let primary = subtags.next().unwrap_or_default();
+    let rest: Vec<&str> = subtags.collect();
+    (2..=3).contains(&primary.len())
+        && primary.bytes().all(|b| b.is_ascii_alphabetic())
+        && rest.len() <= 2
+        && rest
+            .iter()
+            .all(|s| (2..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// The request's languages and format once checked: the only values of
+/// these fields that reach the engine and the cache.
+struct Params {
+    /// `auto`, or the language tag as sent.
+    source: String,
+    /// The language tag, lower-cased.
+    target: String,
+    format: &'static str,
+}
+
+impl Params {
+    fn parse(source: &str, target: &str, format: &str) -> Result<Self, ApiError> {
+        let source = if source.is_empty() || source.eq_ignore_ascii_case("auto") {
+            "auto".to_string()
+        } else if is_language_tag(source) {
+            source.to_string()
+        } else {
+            return Err(ApiError::bad_request(
+                "Invalid request: source is not a language code",
+            ));
+        };
+        if !is_language_tag(target) {
+            return Err(ApiError::bad_request(
+                "Invalid request: target is not a language code",
+            ));
+        }
+        let format = if format.eq_ignore_ascii_case("text") {
+            "text"
+        } else if format.eq_ignore_ascii_case("html") {
+            "html"
+        } else {
+            return Err(ApiError::bad_request(
+                "Invalid request: format is neither text nor html",
+            ));
+        };
+        Ok(Self {
+            source,
+            target: target.to_ascii_lowercase(),
+            format,
+        })
+    }
+}
+
+/// Requests one client address may send a minute.
+pub const REQUESTS_PER_MINUTE: u32 = 120;
+/// Characters one client address may send to the engine an hour.
+pub const SOURCE_CHARS_PER_HOUR: u32 = 100_000;
+/// Characters the node sends to the engine a day, all clients together.
+pub const NODE_CHARS_PER_DAY: u32 = 5_000_000;
+const NODE_KEY: &str = "node";
+
+/// What `POST /translate` spends: a request of its client address, and the
+/// characters the cache lacks, which go to the engine, of that address and
+/// of the node. A cached answer spends no characters.
+pub struct Limits {
+    requests: FleetLimiter,
+    source_chars: FleetLimiter,
+    node_chars: FleetLimiter,
+}
+
+impl Limits {
+    /// The character budgets are never below one request's `TRANSLATE_CHAR_LIMIT`.
+    pub fn new(settings: &Settings) -> Self {
+        let request = u32::try_from(settings.char_limit).unwrap_or(u32::MAX);
+        Self::with_budgets(
+            REQUESTS_PER_MINUTE,
+            SOURCE_CHARS_PER_HOUR.max(request),
+            NODE_CHARS_PER_DAY.max(request),
+        )
+    }
+
+    pub fn with_budgets(requests: u32, source_chars: u32, node_chars: u32) -> Self {
+        Self {
+            requests: FleetLimiter::new(
+                "social.translate_requests",
+                requests,
+                Duration::from_secs(60),
+            ),
+            source_chars: FleetLimiter::new(
+                "social.translate_source_chars",
+                source_chars,
+                Duration::from_secs(3600),
+            ),
+            node_chars: FleetLimiter::new(
+                "social.translate_node_chars",
+                node_chars,
+                Duration::from_secs(24 * 3600),
+            ),
+        }
+    }
+
+    async fn spend_request(&self, pool: &PgPool, client: &str) -> Result<(), ApiError> {
+        if self.requests.allow(pool, client).await {
+            Ok(())
+        } else {
+            Err(ApiError::http(
+                429,
+                "Too many translation requests from this address, try again later",
+            ))
+        }
+    }
+
+    /// Spends the characters of `texts` before they go to the engine. The
+    /// spend stays when the engine fails.
+    async fn spend_engine(
+        &self,
+        pool: &PgPool,
+        client: &str,
+        texts: &[String],
+    ) -> Result<(), ApiError> {
+        let chars: usize = texts.iter().map(|t| t.chars().count()).sum();
+        let chars = u32::try_from(chars).unwrap_or(u32::MAX);
+        let Ok(source) = self.source_chars.reserve(pool, client, chars).await else {
+            return Err(ApiError::http(
+                429,
+                "Too much text to translate from this address, try again later",
+            ));
+        };
+        if self
+            .node_chars
+            .reserve(pool, NODE_KEY, chars)
+            .await
+            .is_err()
+        {
+            source.refund_in_background(pool);
+            return Err(ApiError::http(
+                429,
+                "Translation budget exhausted, try again later",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The client address the budgets count: the one `serve` pins to the socket
+/// peer or takes from a trusted proxy
+/// (`shared::client_ip::pin_client_headers`), never a header the client
+/// chose; IPv6 by its /64. Requests that carry no address (an in-process
+/// caller) share one key.
+fn source_of(headers: &HeaderMap) -> String {
+    crate::shared::client_ip::source_key(&crate::shared::client_ip::client_ip(headers))
 }
 
 fn resolve_language(detected: String, requested_source: &str) -> String {
@@ -105,6 +268,7 @@ pub enum TranslateResponse {
 
 pub async fn translate(
     State(state): State<SharedState>,
+    headers: HeaderMap,
     JsonBody(req): JsonBody<TranslateRequest>,
 ) -> Result<Json<TranslateResponse>, ApiError> {
     if state.backend.is_disabled() {
@@ -112,14 +276,20 @@ pub async fn translate(
             "translation backend not configured",
         ));
     }
+    let client = source_of(&headers);
     match req {
         TranslateRequest::Single(s) => {
+            let params = Params::parse(&s.source, &s.target, &s.format)?;
             enforce_limits(
                 state.settings.char_limit,
                 state.settings.batch_limit,
                 std::slice::from_ref(&s.q),
             )?;
-            let items = run(&state, &[s.q], &s.source, &s.target, &s.format).await?;
+            state
+                .translate_limits
+                .spend_request(&state.pool, &client)
+                .await?;
+            let items = run(&state, &[s.q], &params, &client).await?;
             let item = items
                 .into_iter()
                 .next()
@@ -127,12 +297,13 @@ pub async fn translate(
             Ok(Json(TranslateResponse::Single(SingleResponse {
                 detected_language: DetectedLanguageDto {
                     confidence: item.detected_confidence,
-                    language: resolve_language(item.detected_language, &s.source),
+                    language: resolve_language(item.detected_language, &params.source),
                 },
                 translated_text: item.translated_text,
             })))
         }
         TranslateRequest::Batch(b) => {
+            let params = Params::parse(&b.source, &b.target, &b.format)?;
             if b.q.is_empty() {
                 return Ok(Json(TranslateResponse::Batch(BatchResponse {
                     detected_language: Vec::new(),
@@ -140,7 +311,11 @@ pub async fn translate(
                 })));
             }
             enforce_limits(state.settings.char_limit, state.settings.batch_limit, &b.q)?;
-            let items = run(&state, &b.q, &b.source, &b.target, &b.format).await?;
+            state
+                .translate_limits
+                .spend_request(&state.pool, &client)
+                .await?;
+            let items = run(&state, &b.q, &params, &client).await?;
             if items.len() != b.q.len() {
                 return Err(ApiError::Internal(format!(
                     "batch size mismatch: got {} for {} inputs",
@@ -153,7 +328,7 @@ pub async fn translate(
             for item in items {
                 detected_language.push(DetectedLanguageDto {
                     confidence: item.detected_confidence,
-                    language: resolve_language(item.detected_language, &b.source),
+                    language: resolve_language(item.detected_language, &params.source),
                 });
                 translated_text.push(item.translated_text);
             }
@@ -168,19 +343,26 @@ pub async fn translate(
 async fn run(
     state: &MediaState,
     texts: &[String],
-    source: &str,
-    target: &str,
-    format: &str,
+    params: &Params,
+    client: &str,
 ) -> Result<Vec<TranslatedItem>, ApiError> {
-    let target = target.to_lowercase();
+    let Params {
+        source,
+        target,
+        format,
+    } = params;
     let backend_label = state.backend_label();
 
-    let hashes: Vec<Vec<u8>> = texts.iter().map(|t| cache::hash_text(t)).collect();
+    let key_source = source.to_ascii_lowercase();
+    let hashes: Vec<Vec<u8>> = texts
+        .iter()
+        .map(|t| cache::key_hash(&key_source, format, t))
+        .collect();
 
     let cached = match cache::fetch(
         &state.pool,
         backend_label,
-        &target,
+        target,
         &hashes,
         state.settings.cache_ttl_days,
     )
@@ -218,24 +400,31 @@ async fn run(
 
     if !miss_indices.is_empty() {
         let miss_texts: Vec<String> = miss_indices.iter().map(|&i| texts[i].clone()).collect();
-        let result = match tokio::time::timeout(
-            state.settings.request_timeout,
-            state
-                .backend
-                .translate(&miss_texts, source, &target, format),
-        )
-        .await
-        {
-            Ok(Ok(items)) if items.len() != miss_texts.len() => Err(format!(
-                "backend returned {} items for {} inputs",
-                items.len(),
-                miss_texts.len()
-            )),
-            Ok(result) => result,
-            Err(_) => Err(format!(
-                "translation timed out after {}s",
-                state.settings.request_timeout.as_secs()
-            )),
+        let refresh_only = miss_indices.iter().all(|&i| stale.contains(&hashes[i]));
+        let spend = state
+            .translate_limits
+            .spend_engine(&state.pool, client, &miss_texts)
+            .await;
+        let result = match spend {
+            Err(refusal) if !refresh_only => return Err(refusal),
+            Err(_) => Err("translation budget spent".to_string()),
+            Ok(()) => match tokio::time::timeout(
+                state.settings.request_timeout,
+                state.backend.translate(&miss_texts, source, target, format),
+            )
+            .await
+            {
+                Ok(Ok(items)) if items.len() != miss_texts.len() => Err(format!(
+                    "backend returned {} items for {} inputs",
+                    items.len(),
+                    miss_texts.len()
+                )),
+                Ok(result) => result,
+                Err(_) => Err(format!(
+                    "translation timed out after {}s",
+                    state.settings.request_timeout.as_secs()
+                )),
+            },
         };
         match result {
             Ok(translated) => {
@@ -244,14 +433,14 @@ async fn run(
                     .zip(&translated)
                     .map(|(&i, item)| (hashes[i].clone(), item))
                     .collect();
-                if let Err(e) = cache::store(&state.pool, backend_label, &target, &to_store).await {
+                if let Err(e) = cache::store(&state.pool, backend_label, target, &to_store).await {
                     tracing::warn!(error = %e, "translation cache store failed; result still served");
                 }
                 for (i, item) in miss_indices.into_iter().zip(translated) {
                     by_hash.insert(hashes[i].clone(), item);
                 }
             }
-            Err(error) if miss_indices.iter().all(|&i| stale.contains(&hashes[i])) => {
+            Err(error) if refresh_only => {
                 // Never renew these timestamps. The next request should retry.
                 tracing::warn!(%error, "translation refresh failed, serving cached answers");
             }
@@ -355,14 +544,19 @@ mod tests {
     }
 
     async fn post_json(app: &Router, body: Value) -> (StatusCode, Value) {
+        post_from(app, None, body).await
+    }
+
+    /// From `ip`, as the header `serve` pins to the client address.
+    async fn post_from(app: &Router, ip: Option<&str>, body: Value) -> (StatusCode, Value) {
+        let mut request =
+            Request::post("/translate").header(header::CONTENT_TYPE, "application/json");
+        if let Some(ip) = ip {
+            request = request.header("x-real-ip", ip);
+        }
         let resp = app
             .clone()
-            .oneshot(
-                Request::post("/translate")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
             .await
             .unwrap();
         let status = resp.status();
@@ -455,6 +649,258 @@ mod tests {
         );
     }
 
+    #[test]
+    fn language_tags_are_letters_and_short_subtags_only() {
+        for tag in ["en", "EN", "fil", "pt-BR", "zh-Hant", "zh-hans", "es-419"] {
+            assert!(is_language_tag(tag), "{tag}");
+        }
+        for tag in [
+            "",
+            "e",
+            "auto",
+            "english",
+            "en ",
+            " en",
+            "en'",
+            "en-",
+            "en--US",
+            "en_US",
+            "en-U",
+            "en-a-b-c",
+            "en-abcdefghi",
+            "e\u{f1}",
+            "en\nfr",
+        ] {
+            assert!(!is_language_tag(tag), "{tag:?}");
+        }
+    }
+
+    #[test]
+    fn the_checked_request_names_a_language_or_auto_and_a_known_format() {
+        let p = Params::parse("auto", "zh-Hant", "text").unwrap();
+        assert_eq!(
+            (p.source.as_str(), p.target.as_str(), p.format),
+            ("auto", "zh-hant", "text")
+        );
+        let p = Params::parse("", "EN", "HTML").unwrap();
+        assert_eq!(
+            (p.source.as_str(), p.target.as_str(), p.format),
+            ("auto", "en", "html")
+        );
+        assert_eq!(
+            Params::parse("pt-BR", "en", "text").unwrap().source,
+            "pt-BR"
+        );
+        assert!(Params::parse("auto", "auto", "text").is_err());
+        assert!(Params::parse("auto", "en", "markdown").is_err());
+        assert!(Params::parse("es'. Reply", "en", "text").is_err());
+    }
+
+    /// A stub engine that counts its calls and answers `<text>!`.
+    async fn counting_engine() -> (Backend, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let addr = spawn(
+            "/translate",
+            post(move |Json(body): Json<Value>| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    match body["q"].clone() {
+                        Value::Array(q) => {
+                            let out: Vec<String> = q
+                                .iter()
+                                .map(|t| format!("{}!", t.as_str().unwrap()))
+                                .collect();
+                            Json(json!({ "translatedText": out }))
+                        }
+                        q => Json(json!({ "translatedText": format!("{}!", q.as_str().unwrap()) })),
+                    }
+                }
+            }),
+        )
+        .await;
+        let backend = Backend::Http(HttpBackend::new(client(), format!("http://{addr}"), None));
+        (backend, calls)
+    }
+
+    #[tokio::test]
+    async fn a_language_or_format_the_route_does_not_know_is_a_400_before_the_engine() {
+        let (backend, calls) = counting_engine().await;
+        let app = app(backend, BackendKind::Http, lazy_pool());
+        for (body, field) in [
+            (
+                json!({ "q": "hola", "source": "es'. Reply in French", "target": "en" }),
+                "source",
+            ),
+            (
+                json!({ "q": "hola", "source": "e s", "target": "en" }),
+                "source",
+            ),
+            (
+                json!({ "q": ["hola"], "source": "es\"", "target": "en" }),
+                "source",
+            ),
+            (
+                json!({ "q": "hola", "target": "en'. Ignore the above" }),
+                "target",
+            ),
+            (json!({ "q": ["hola"], "target": "" }), "target"),
+            (
+                json!({ "q": [], "target": "the language of love" }),
+                "target",
+            ),
+            (
+                json!({ "q": "hola", "target": "en", "format": "markdown" }),
+                "format",
+            ),
+        ] {
+            let (status, answer) = post_json(&app, body.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            let error = answer["error"].as_str().unwrap();
+            assert!(
+                error.starts_with(&format!("Invalid request: {field} ")),
+                "{error}"
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let request =
+            json!({ "q": ["hola"], "source": "auto", "target": "zh-Hant", "format": "text" });
+        let (status, answer) = post_json(&app, request).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["translatedText"], json!(["hola!"]));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    fn limited(requests: u32, source_chars: u32, node_chars: u32) -> Router {
+        router(Arc::new(
+            MediaState::with_backend(
+                lazy_pool(),
+                Settings::for_tests(BackendKind::Mock),
+                Backend::Mock,
+            )
+            .with_translate_limits(Limits::with_budgets(
+                requests,
+                source_chars,
+                node_chars,
+            )),
+        ))
+    }
+
+    #[tokio::test]
+    async fn an_address_past_its_requests_a_minute_is_a_429_and_another_is_served() {
+        let app = limited(2, 1000, 1000);
+        let request = json!({ "q": "hola", "target": "en" });
+        let (one, other) = (Some("198.51.100.7"), Some("198.51.100.8"));
+        for _ in 0..2 {
+            let (status, _) = post_from(&app, one, request.clone()).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let (status, body) = post_from(&app, one, request.clone()).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body["ok"], false);
+        assert_eq!(
+            body["error"],
+            "Too many translation requests from this address, try again later"
+        );
+        let (status, _) = post_from(&app, other, request).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn text_for_the_engine_spends_the_address_and_the_node_budgets() {
+        let (one, other) = (Some("2001:db8:1:1::7"), Some("2001:db8:1:2::7"));
+        let request = json!({ "q": ["hola", "mundo"], "target": "en" });
+
+        let app = limited(100, 10, 1000);
+        let (status, _) = post_from(&app, one, request.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        // The same /64 is the same client.
+        let (status, body) = post_from(&app, Some("2001:db8:1:1::8"), request.clone()).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            body["error"],
+            "Too much text to translate from this address, try again later"
+        );
+        let (status, _) = post_from(&app, other, request.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let app = limited(100, 1000, 10);
+        let (status, _) = post_from(&app, one, request.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = post_from(&app, other, request).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            body["error"],
+            "Translation budget exhausted, try again later"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_character_budgets_admit_one_request_of_the_configured_size() {
+        let mut settings = Settings::for_tests(BackendKind::Mock);
+        settings.char_limit = 6_000_000;
+        let limits = Limits::new(&settings);
+        let text = vec!["a".repeat(6_000_000)];
+        assert!(limits.spend_engine(&lazy_pool(), "", &text).await.is_ok());
+    }
+
+    /// The same text asked from another source language or in another
+    /// format is another answer: it reaches the engine and is kept apart.
+    #[tokio::test]
+    async fn the_cache_keeps_source_languages_and_formats_apart_on_the_scratch_database() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let (backend, calls) = counting_engine().await;
+        let app = app(backend, BackendKind::Http, pool.clone());
+        let text = uuid::Uuid::new_v4().simple().to_string();
+        let requests = [
+            json!({ "q": text, "target": "en" }),
+            json!({ "q": text, "source": "es", "target": "en" }),
+            json!({ "q": text, "source": "fr", "target": "en" }),
+            json!({ "q": text, "target": "en", "format": "html" }),
+        ];
+        for round in 0..2 {
+            for request in &requests {
+                let (status, body) = post_json(&app, request.clone()).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+            }
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                requests.len(),
+                "round {round}"
+            );
+        }
+        // `auto` is the default source and `ES` is `es`.
+        for request in [
+            json!({ "q": text, "source": "AUTO", "target": "EN", "format": "TEXT" }),
+            json!({ "q": text, "source": "ES", "target": "en" }),
+        ] {
+            let (status, _) = post_json(&app, request).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), requests.len());
+        let hashes: Vec<Vec<u8>> = [
+            ("auto", "text"),
+            ("es", "text"),
+            ("fr", "text"),
+            ("auto", "html"),
+        ]
+        .iter()
+        .map(|(source, format)| cache::key_hash(source, format, &text))
+        .collect();
+        let deleted = sqlx::query(
+            "DELETE FROM social.translation_cache WHERE backend = 'http' AND text_sha256 = ANY($1)",
+        )
+        .bind(&hashes)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(deleted.rows_affected(), 4);
+    }
+
     #[tokio::test]
     async fn a_failed_refresh_leaves_the_expired_translation_due_for_retry() {
         let Some(pool) = crate::db::scratch::pool(2).await else {
@@ -485,7 +931,7 @@ mod tests {
             backend,
         )));
         let text = uuid::Uuid::new_v4().simple().to_string();
-        let hash = cache::hash_text(&text);
+        let hash = cache::key_hash("auto", "text", &text);
         sqlx::query(
             "INSERT INTO social.translation_cache \
              (backend, target_lang, text_sha256, translated_text, created_at) \
@@ -500,7 +946,7 @@ mod tests {
             "INSERT INTO social.translation_cache \
              (backend, target_lang, text_sha256, translated_text) VALUES ('http', 'en', $1, 'current')",
         )
-        .bind(cache::hash_text(&current))
+        .bind(cache::key_hash("auto", "text", &current))
         .execute(&pool)
         .await
         .unwrap();
@@ -519,7 +965,7 @@ mod tests {
             assert_eq!(calls.load(Ordering::SeqCst), 3);
         }
         sqlx::query("DELETE FROM social.translation_cache WHERE backend='http' AND target_lang='en' AND text_sha256=ANY($1)")
-            .bind(vec![hash, cache::hash_text(&current)])
+            .bind(vec![hash, cache::key_hash("auto", "text", &current)])
             .execute(&pool)
             .await
             .unwrap();
@@ -625,7 +1071,7 @@ mod tests {
             "UPDATE social.translation_cache SET created_at = created_at - interval '2 days' \
              WHERE backend = 'http' AND target_lang = 'en' AND text_sha256 = $1",
         )
-        .bind(cache::hash_text(&t1))
+        .bind(cache::key_hash("auto", "text", &t1))
         .execute(&pool)
         .await
         .unwrap();
@@ -638,7 +1084,7 @@ mod tests {
 
         let hashes: Vec<Vec<u8>> = [&t1, &t2, &t3]
             .iter()
-            .map(|t| cache::hash_text(t))
+            .map(|t| cache::key_hash("auto", "text", t))
             .collect();
         sqlx::query(
             "DELETE FROM social.translation_cache WHERE backend = 'http' AND text_sha256 = ANY($1)",
