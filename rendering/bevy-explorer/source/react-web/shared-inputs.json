@@ -21362,7 +21362,7 @@
     },
     {
       "path": "library/ui/apps/sites/auth/DesktopLogin.tsx",
-      "sha256": "58228a9817335818f51f9cfa281511852450d4876fb19039a3115bd4b7ff90aa"
+      "sha256": "d8ac8d41c357218212ce2ae4e2198ddf615a3281b2130e827b6e67b24df93be2"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.module.css",

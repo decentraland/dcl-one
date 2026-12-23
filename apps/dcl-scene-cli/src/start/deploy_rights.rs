@@ -204,7 +204,12 @@ pub(super) fn relay_reader(secret: &str) -> String {
 
 /// The six digits the authorize page asks for before it signs. They depend
 /// on the whole request, so they approve this process's request only.
-pub(super) fn confirmation_code(id: &str, ephemeral: &str, expiration: &str, reader: &str) -> String {
+pub(super) fn confirmation_code(
+    id: &str,
+    ephemeral: &str,
+    expiration: &str,
+    reader: &str,
+) -> String {
     let digest = sha256_hex(&format!(
         "Decentraland native sign-in code\n{id}\n{}\n{expiration}\n{reader}",
         ephemeral.to_lowercase()

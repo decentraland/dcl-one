@@ -40,7 +40,7 @@ export function DesktopLogin({
     setStatus('waiting')
     void request.code
       .catch(() => null)
-      .then(digits => {
+      .then((digits) => {
         if (current.current === request) setCode(digits)
       })
 
@@ -57,7 +57,8 @@ export function DesktopLogin({
         <p role="status">Approve the sign-in request in your browser, then return here.</p>
         {code && (
           <p>
-            Your browser asks for this code: <strong>{`${code.slice(0, 3)} ${code.slice(3)}`}</strong>
+            Your browser asks for this code:{' '}
+            <strong>{`${code.slice(0, 3)} ${code.slice(3)}`}</strong>
           </p>
         )}
         <Button
