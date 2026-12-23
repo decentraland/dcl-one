@@ -12,7 +12,7 @@ use crate::link_sim::{HostPath, Jitter, LinkSpec, Net, Stall, Tail, TRUNCATION_S
 /// and its independent draws reorder sends, which the sequenced Pulse channel then drops as stale:
 /// a loss the conditions do not name. [`NON_REORDERING`] gives each rig condition with jitter a
 /// twin without it.
-const PROFILES: [(&str, Net); 15] = [
+static PROFILES: [(&str, Net); 15] = [
     ("clean", Net::CLEAN),
     ("n0", Net::N0),
     ("n1", Net::N1),
