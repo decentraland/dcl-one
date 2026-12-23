@@ -11,6 +11,7 @@ import { safeName } from '../driver/report.ts'
 import { message, type Phase, type RunResult } from '../driver/run-scenario.ts'
 import { freshSlot, type Slot, slotsDir, takeSlot } from '../driver/slot.ts'
 import { closeOnSignal } from '../scripts/drive.ts'
+import { checkNames, readEngineNames } from './engine-names.ts'
 import { explain, type Explained } from './explain.ts'
 import type { TraceMeasure } from './explain-run.ts'
 import { engineDigest, loadPerCore, machine, makeRecord, type RunRecord } from './record.ts'
@@ -26,6 +27,8 @@ export interface ClientOptions {
   fresh: boolean
   headless: boolean
   windowSize?: [number, number]
+  /** The names of the engine's functions, for one that doesn't carry them. */
+  names?: string
 }
 
 /** Keep everything a run leaves, without credentials; gives its record without them too. */
@@ -76,6 +79,7 @@ export async function withClient<T>(
   try {
     const client = await opened
     try {
+      if (options.names) checkNames(await readEngineNames(options.names, { only: 'revision' }), client.facts.version)
       const used = await use(client, ending, (signal) => open(AbortSignal.any([giveUp.signal, signal])))
       return ending.ended ? undefined : used
     } finally {
@@ -113,9 +117,9 @@ export function privateFolder(): string {
 }
 
 /** What filled the slow frames of `phases`, which are all that `tracing` recorded. */
-export async function explainRun(tracing: TraceMeasure, file: string, phases: readonly Phase[]): Promise<Explained> {
+export async function explainRun(tracing: TraceMeasure, file: string, phases: readonly Phase[], names?: string): Promise<Explained> {
   if (tracing.lost === undefined) throw new Error(`there is no trace: ${tracing.problem === undefined ? 'the run ended before its first phase' : message(tracing.problem)}`)
-  const explained = explain(await readTrace(file), phases)
+  const explained = explain(await readTrace(file, names ? (await readEngineNames(names)).names : undefined), phases)
   if (tracing.lost) explained.missing.push('events that Chrome dropped')
   return explained
 }

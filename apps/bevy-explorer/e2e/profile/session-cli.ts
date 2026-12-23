@@ -10,7 +10,7 @@ import { PACKAGE_ROOT } from '../driver/paths.ts'
 import { message } from '../driver/run-scenario.ts'
 import { slotsDir } from '../driver/slot.ts'
 import { SIGNAL_EXIT } from '../scripts/drive.ts'
-import { NAMED_BUILD, namesFunctions } from './explain-run.ts'
+import { unexplainable } from './explain-run.ts'
 import { type ClientOptions, resultsFolder, say, UsageError } from './launch.ts'
 import type { HostOptions, HostWord } from './session-host.ts'
 import type { Reply, Request } from './session.ts'
@@ -46,7 +46,7 @@ export interface SessionValues {
 
 /** The options each command takes. */
 export const SESSION_TAKES = {
-  open: ['app', 'fresh', 'headless', 'window', 'session', 'idle', 'out'],
+  open: ['app', 'names', 'fresh', 'headless', 'window', 'session', 'idle', 'out'],
   go: ['session', 'json'],
   do: ['session', 'json', 'timeout'],
   look: ['session', 'json'],
@@ -113,20 +113,15 @@ export function parseSession(command: SessionCommand, rest: string[], values: Se
   }
 }
 
-/** Why slow frames can't be explained on a build, when they can't. */
-async function untraceable(app: string | undefined): Promise<string | undefined> {
-  if (!app) return `they can't be explained: the live page's engine doesn't name its functions. Open ${NAMED_BUILD} with --app`
-  return (await namesFunctions(app)) ? undefined : `they can't be explained: the engine in ${app} doesn't name its functions. Open ${NAMED_BUILD}`
-}
-
-export async function openSession({ session, idleMinutes, out: given, app: folder, ...client }: OpenCommand): Promise<number> {
+export async function openSession({ session, idleMinutes, out: given, app: folder, names: file, ...client }: OpenCommand): Promise<number> {
   const dir = sessionsDir(slotsDir())
   if (await isOpen(dir, session)) throw new Error(`a session is open already: use it, end it with perf close, or give this one another name with --session`)
   const app = folder && path.resolve(folder)
   if (app) await readBuild(app)
+  const names = file && path.resolve(file)
   const out = path.resolve(given ?? resultsFolder('session'))
   await mkdir(out, { recursive: true })
-  const options: HostOptions = { ...client, app, name: session, out, idleMinutes, untraceable: await untraceable(app) }
+  const options: HostOptions = { ...client, app, names, name: session, out, idleMinutes, untraceable: await unexplainable({ app, names }) }
   say(`opening ${app ?? 'https://dcl.dev/play'}`)
   const log = openSync(path.join(out, 'session.log'), 'a', 0o600)
   // apart from this shell: what ends the command, or the terminal, leaves the client open
@@ -135,7 +130,7 @@ export async function openSession({ session, idleMinutes, out: given, app: folde
   const word = await lastWord(child)
   if ('failed' in word) throw new Error(word.failed)
   const other = session === 'default' ? '' : ` --session ${session}`
-  say(`${word.open}\n  next: pnpm run perf go genesis${other}\n  slow frames: ${options.untraceable ?? 'can be explained'}\n  it closes after ${idleMinutes} min without a command; results in ${out}`)
+  say(`${word.open}\n  next: pnpm run perf go genesis${other}\n  it closes after ${idleMinutes} min without a command; results in ${out}`)
   return 0
 }
 

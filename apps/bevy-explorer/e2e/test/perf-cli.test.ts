@@ -58,7 +58,6 @@ describe('when a command line is read', () => {
     ['no file to check', ['check'], /takes one scenario/],
     ['two files', ['check', 'a.ts', 'b.ts'], /takes one scenario/],
     ['a hold in a check', ['check', 'a.ts', '--hold', '5'], /check takes no --hold/],
-    ['to explain the live page', ['explain', 'stand'], /explain needs --app <folder>/],
     ['to keep the trace of a run that records none', ['run', '--keep-trace'], /run takes no --keep-trace/],
     ['to compare one build', ['compare', '--base', 'a', '--metric', 'engineGrowth'], /compare takes two build folders/],
     ['to compare without saying what decides', ['compare', '--base', 'a', '--change', 'b'], /--metric engineGrowth or --metric engineLeft/],
@@ -178,7 +177,7 @@ describe('when a build is explained that cannot be', () => {
   it('should fail before a browser opens when its functions have no names, and say which builds have them', () => {
     const { status, output } = node(PERF, 'explain', '--app', folder)
     assert.equal(status, 1)
-    assert.match(output, /doesn't name its functions\. Give explain the CI build of a pull request that changes the engine/)
+    assert.match(output, /doesn't name its functions\. Give their names with --names, or use --app with the CI build of a pull request that changes the engine/)
     assert.doesNotMatch(output, /opening/)
   })
 })

@@ -65,12 +65,20 @@ interface TraceEvent {
 
 const READ = /"name":"(?:thread_name|clock_sync|FireAnimationFrame|Profile|ProfileChunk|wasm\.[^"]*)"|"cat":"gpu\b/
 
-export async function readTrace(file: string): Promise<Trace> {
+/** `names` are those of the engine's functions, for one that doesn't carry them. */
+export async function readTrace(file: string, names?: readonly string[]): Promise<Trace> {
   const lines = createInterface({ input: createReadStream(file).pipe(createGunzip()), crlfDelay: Infinity })
-  return parseTrace(lines)
+  return parseTrace(lines, names)
 }
 
-export async function parseTrace(lines: AsyncIterable<string> | Iterable<string>): Promise<Trace> {
+/** The engine's own file: a scene's runtime has functions of the same numbers. */
+const ENGINE = /\/engine\/pkg\/webgpu_build_bg\.wasm/
+
+export async function parseTrace(lines: AsyncIterable<string> | Iterable<string>, engineNames: readonly string[] = []): Promise<Trace> {
+  const nameOf = (name: string, url: string): string => {
+    const [, index] = /^wasm-function\[(\d+)\]$/.exec(name) ?? []
+    return (index !== undefined && ENGINE.test(url) && engineNames[Number(index)]) || name
+  }
   const marks = new Map<string, number>()
   const frames = new Map<string, number[]>()
   const names = new Map<string, string>()
@@ -95,7 +103,8 @@ export async function parseTrace(lines: AsyncIterable<string> | Iterable<string>
       const profile = profiles.get(`${event.pid}:${event.id}`)
       if (!profile) continue
       for (const { id, parent, callFrame } of data?.cpuProfile?.nodes ?? []) {
-        profile.thread.nodes.set(id, { name: callFrame.functionName, url: callFrame.url ?? '', parent })
+        const url = callFrame.url ?? ''
+        profile.thread.nodes.set(id, { name: nameOf(callFrame.functionName, url), url, parent })
       }
       const samples = data?.cpuProfile?.samples ?? []
       samples.forEach((node, index) => {

@@ -7,6 +7,7 @@ import { message, runScenario } from '../driver/run-scenario.ts'
 import { slotsDir } from '../driver/slot.ts'
 import { BootError, consoleLine } from '../driver/web.ts'
 import { TraceMeasure } from './explain-run.ts'
+import { namesCommand } from './engine-names.ts'
 import { gpuObjectsProbe } from './gpu-objects.ts'
 import { type ClientOptions, explainRun, keep, privateFolder, recorder, say, withClient } from './launch.ts'
 import { PhaseMeasure } from './measure.ts'
@@ -84,11 +85,13 @@ async function host(options: HostOptions): Promise<number> {
       const notes = new Set<string>()
       const note = (problem: string): void => void notes.add(problem)
       const traces = options.untraceable === undefined ? privateFolder() : ''
+      const command = namesCommand(facts.version)
+      const untraceable = options.untraceable && `they can't be explained: ${options.untraceable}${command ? `.\n  An optimized engine's names: ${command}` : ''}`
       const files = new Map<TraceMeasure, string>()
       const one = new Session({
         client,
         out,
-        untraceable: options.untraceable,
+        untraceable,
         readings: (gpuObjects) => new PhaseMeasure([...memoryProbes(client, note), ...(gpuObjects ? [gpuObjectsProbe(client, note)] : [])]),
         trace() {
           const file = path.join(traces, `${files.size}.json.gz`)
@@ -103,7 +106,7 @@ async function host(options: HostOptions): Promise<number> {
             return { text: summary(record).join('\n'), value: { folder, ...record } }
           }
           const file = files.get(trace)!
-          const explained = await explainRun(trace, file, record.phases).finally(() => rm(file, { force: true }))
+          const explained = await explainRun(trace, file, record.phases, options.names).finally(() => rm(file, { force: true }))
           const text = explainedLines(explained, record).join('\n')
           await keep(folder, client, record, { 'explain.json': `${JSON.stringify(explained, null, 2)}\n`, 'summary.txt': `${text}\n` })
           return { text, value: { folder, ...explained } }
@@ -112,7 +115,7 @@ async function host(options: HostOptions): Promise<number> {
       session = one
       wire.opened()
       opened.resolve(one)
-      tell({ open: client.redact(`${facts.version}, ${facts.browser}, ${facts.guest} guest, in the lobby after ${((Date.now() - startedAt.getTime()) / 1000).toFixed(1)} s`) })
+      tell({ open: client.redact(`${facts.version}, ${facts.browser}, ${facts.guest} guest, in the lobby after ${((Date.now() - startedAt.getTime()) / 1000).toFixed(1)} s\n  slow frames: ${untraceable ?? 'can be explained'}`) })
       const result = await runScenario(one.scenario, client, { mayDoNothing: true, measure: one.measure, onPhase: one.onPhase, open: (_, signal) => open(signal) })
       if (ending.ended) return undefined
       if (result.error !== undefined) one.ended(message(result.error))

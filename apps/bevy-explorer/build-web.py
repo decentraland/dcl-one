@@ -2,6 +2,7 @@
 """Build the Explorer web engine, HUD, bridge scene and movement scene."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import gzip
 import importlib.util
 import json
 import os
@@ -19,6 +20,8 @@ APP = Path(__file__).resolve().parent
 ROOT = APP.parents[1]
 SOURCE = ROOT / 'rendering/bevy-explorer/source'
 PREVIEW = ROOT / 'rendering/avatar-preview'
+# Beside the build, never in it: every file of dist/web is served.
+NAMES = APP / 'dist/engine-names.txt.gz'
 # The largest gzip -9 size an optimized avatar preview module may have: every Shop and creator page
 # that shows an avatar downloads one (the WebGPU module or the WebGL2 one).
 PREVIEW_MAX_WASM_GZIP = 10_000_000
@@ -79,8 +82,24 @@ def compile_wasm(no_opt, features, env):
         if not no_opt:
             wasm = output / f'{name}_bg.wasm'
             optimized = wasm.with_suffix('.opt.wasm')
-            run('wasm-opt', str(wasm), '-O', '-o', str(optimized), env=env)
+            symbols = wasm.with_suffix('.symbols')
+            keep = [f'--symbolmap={symbols}'] if name == 'webgpu_build' else []
+            run('wasm-opt', str(wasm), '-O', *keep, '-o', str(optimized), env=env)
             optimized.replace(wasm)
+            if keep:
+                keep_names(symbols)
+
+
+def keep_names(symbols):
+    """The optimized engine doesn't name its functions. Their names stay out of the build, for whoever
+    explains its slow frames (`--names` in e2e/profile)."""
+    # As the engine's own version (build.rs), which tells whose names they are.
+    revision = subprocess.run(('git', 'rev-parse', 'HEAD'), cwd=SOURCE, capture_output=True, text=True, check=True).stdout.strip()
+    NAMES.parent.mkdir(exist_ok=True)
+    with symbols.open('rb') as source, gzip.open(NAMES, 'wb', compresslevel=6) as names:
+        names.write(f'engine {revision}\n'.encode())
+        shutil.copyfileobj(source, names, 1 << 20)
+    symbols.unlink()
 
 
 def prepare_engine(no_opt, engine_cache, shared_build, features, env):
@@ -89,6 +108,7 @@ def prepare_engine(no_opt, engine_cache, shared_build, features, env):
     if mode := os.environ.get('WASM_PACK_MODE'):
         flags += ['--mode', mode]
     revision = os.environ.get('GITHUB_SHA', 'local')
+    NAMES.unlink(missing_ok=True)
     if engine_cache and engine_cache.exists():
         engine = artifact.restore_engine(engine_cache, ROOT, allow_unoptimized=no_opt)
         print(f"Reusing compiled WASM from {engine['revision']}", flush=True)

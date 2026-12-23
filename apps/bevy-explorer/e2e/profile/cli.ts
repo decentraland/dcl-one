@@ -17,7 +17,7 @@ import { parseWindowSize } from '../driver/target.ts'
 import { BootError, findChrome } from '../driver/web.ts'
 import { comparedLines, comparePairs, type Launched, METRICS, pairLine, type Side } from './compare.ts'
 import { clientFindings, contentFinding, type Finding, findingLine, freeGiB, lobby, machineFindings } from './doctor.ts'
-import { NAMED_BUILD, namesFunctions, TraceMeasure } from './explain-run.ts'
+import { TraceMeasure, unexplainable } from './explain-run.ts'
 import { gpuObjectsProbe } from './gpu-objects.ts'
 import { type ClientOptions, explainRun, keep, privateFolder, recorder, resultsFolder, say, type Slots, UsageError, withClient } from './launch.ts'
 import { PhaseMeasure } from './measure.ts'
@@ -30,7 +30,8 @@ import { explainedLines, phaseLine, summary } from './summary.ts'
 const USAGE = `usage: pnpm run perf doctor [options]               can this computer measure?
        pnpm run perf check <scenario> [options]     does it pass?
        pnpm run perf run [scenario] [options]       measure its memory and frames
-       pnpm run perf explain [scenario] --app <folder>   what filled its slow frames?
+       pnpm run perf explain [scenario] --app <folder> | --names <file>
+                                                    what filled its slow frames?
        pnpm run perf compare [scenario] --base <folder> --change <folder> --metric <name>
                                                     does a build keep more memory than another?
        pnpm run perf report <results>... [--out f]  put measured runs on one page
@@ -52,6 +53,8 @@ const USAGE = `usage: pnpm run perf doctor [options]               can this comp
   Results are the folders that runs left.
 
   --app <folder>        a web build to serve and open; the live dcl.dev page by default
+  --names <file>        explain, open: the names of the engine's functions, for an engine that doesn't
+                        carry them, such as the live page's
   --metric <name>       compare: engineGrowth, the engine's memory gained a visit, or engineLeft, what
                         the first trip away and back left
   --pairs <number>      compare: launch each build this often, 6 by default; fewer give no verdict
@@ -95,7 +98,7 @@ const TAKES: Record<Exclude<Command['command'], 'ask'> | SessionCommand, readonl
   doctor: ['app', 'fresh', 'headless', 'window'],
   check: ['app', 'param', 'fresh', 'headless', 'window', 'out'],
   run: ['app', 'gpu-objects', 'hold', 'param', 'fresh', 'headless', 'window', 'out'],
-  explain: ['app', 'hold', 'param', 'fresh', 'headless', 'window', 'out', 'keep-trace'],
+  explain: ['app', 'names', 'hold', 'param', 'fresh', 'headless', 'window', 'out', 'keep-trace'],
   compare: ['base', 'change', 'metric', 'pairs', 'hold', 'param', 'headless', 'window', 'out'],
   report: ['out'],
   ...SESSION_TAKES
@@ -110,6 +113,7 @@ export function parseCommand(argv: string[]): Command {
       allowPositionals: true,
       options: {
         app: { type: 'string' },
+        names: { type: 'string' },
         base: { type: 'string' },
         change: { type: 'string' },
         metric: { type: 'string' },
@@ -146,6 +150,7 @@ export function parseCommand(argv: string[]): Command {
   if (values.window !== undefined && !/^\d+x\d+$/.test(values.window)) throw new UsageError(`--window takes <width>x<height>, not "${values.window}"`)
   const client: ClientOptions = {
     app: values.app,
+    names: values.names,
     fresh: values.fresh ?? false,
     headless: values.headless ?? false,
     windowSize: values.window === undefined ? undefined : parseWindowSize(values.window)
@@ -158,7 +163,6 @@ export function parseCommand(argv: string[]): Command {
   if (command !== 'check' && command !== 'run' && command !== 'explain' && command !== 'compare') throw new UsageError(`there is no command "${command}"`)
   const file = rest[0] ?? { check: undefined, run: 'stand', explain: 'stand', compare: 'tour' }[command]
   if (!file || rest.length > 1) throw new UsageError(`${command} takes one scenario`)
-  if (command === 'explain' && !values.app) throw new UsageError(`explain needs --app <folder>: the live page's engine doesn't name its functions. Give it ${NAMED_BUILD}`)
   const holdSeconds = values.hold === undefined ? undefined : Number(values.hold)
   if (holdSeconds !== undefined && !(holdSeconds >= 0 && holdSeconds <= 3600)) throw new UsageError(`--hold takes seconds, not "${values.hold}"`)
   const params: Record<string, string> = {}
@@ -208,8 +212,9 @@ async function ready({ file, params }: Pick<ScenarioCommand, 'file' | 'params'>)
 async function start(options: ScenarioCommand): Promise<number> {
   const { scenario, params } = await ready(options)
   if (options.command === 'explain') {
-    await readBuild(options.app!)
-    if (!(await namesFunctions(options.app!))) throw new Error(`the engine in ${options.app} doesn't name its functions. Give explain ${NAMED_BUILD}`)
+    if (options.app) await readBuild(options.app)
+    const why = await unexplainable(options)
+    if (why) throw new Error(why)
   }
   const launched = await launch(options, scenario, params, options.out ?? resultsFolder(scenario.name))
   return launched && launched.error === undefined ? 0 : 1
@@ -262,7 +267,7 @@ async function launch(options: ScenarioCommand & { slots?: Slots }, scenario: Sc
     let error = result.error
     if (tracing) {
       try {
-        const explained = await explainRun(tracing, traceFile!, record.phases)
+        const explained = await explainRun(tracing, traceFile!, record.phases, options.names)
         record.invalid.push(...explained.missing.map((part) => `the trace misses ${part}`))
         const text = `${explainedLines(explained, record).join('\n')}\n`
         Object.assign(result.files, { 'explain.json': `${JSON.stringify(explained, null, 2)}\n`, 'summary.txt': text })

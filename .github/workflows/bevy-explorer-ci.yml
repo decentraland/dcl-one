@@ -1530,6 +1530,16 @@ jobs:
           if-no-files-found: error
           # Sites reuses matching tested main builds without recompiling the engine.
           retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 7 }}
+      - name: Upload the names of the optimized engine's functions
+        # By the revision that compiled the engine: later builds reuse it and compile none.
+        if: steps.engine-cache.outputs.cache-matched-key == '' && env.BEVY_WEB_OPT == 'optimized'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bevy-explorer-names-${{ github.sha }}
+          path: apps/bevy-explorer/dist/engine-names.txt.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 7 }}
       - name: Publish the build manifest for a Bevy benchmark
         # The label condition is the one BEVY_WEB_OPT has: the manifest says this build is optimized.
         if: >-

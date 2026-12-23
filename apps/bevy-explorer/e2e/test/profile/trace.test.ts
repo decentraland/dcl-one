@@ -55,6 +55,14 @@ describe('when a trace is read', () => {
     assert.deepEqual(trace.threads[0]!.nodes.get(2), { name: 'run', url: 'a.js', parent: 1 })
   })
 
+  it("should name the engine's functions by their numbers, and those of no other file", async () => {
+    const functions = ['http://localhost/engine/pkg/webgpu_build_bg.wasm', 'http://localhost/engine/pkg-scene/dcl_scene_wasm_bg.wasm'].flatMap((url, file) =>
+      ['wasm-function[1]', 'wasm-function[7]', 'run'].map((functionName, index) => ({ id: file * 3 + index, callFrame: { functionName, url } }))
+    )
+    const { threads } = await parseTrace(lines([event('Profile', 90, { ph: 'P', id: '0x1' }), chunk([1], [1], functions)]), ['a', 'b::run'])
+    assert.deepEqual([...threads[0]!.nodes.values()].map(({ name }) => name), ['b::run', 'wasm-function[7]', 'run', 'wasm-function[1]', 'wasm-function[7]', 'run'])
+  })
+
   it('should tell the innermost event at a moment, on the thread it was on', () => {
     assert.deepEqual([199, 200, 225, 230, 299, 300].map((at) => whatAt(trace.threads[0]!.compiling, at)), [undefined, 'wasm.Outer', 'wasm.Inner', 'wasm.Outer', 'wasm.Outer', undefined])
     assert.deepEqual([299, 320, 350].map((at) => whatAt(trace.gpu, at)), [undefined, 'Submit', undefined])

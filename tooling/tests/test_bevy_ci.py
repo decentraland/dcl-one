@@ -1,6 +1,7 @@
 """Engine selection uses committed inputs; publication requires explicit producers."""
 import importlib.util
 import fnmatch
+import gzip
 import shlex
 import re
 import json
@@ -634,6 +635,29 @@ class WorkflowTest(unittest.TestCase):
                       "${{ env.BEVY_WEB_OPT == 'unoptimized' && '--no-opt' || '' }} --shared-build\n", job)
         self.assertIn('          path: .cache/bevy-engine\n'
                       '          key: ${{ steps.engine-cache.outputs.cache-primary-key }}\n', job)
+
+    def test_the_names_of_an_optimized_engine_are_kept_by_the_run_that_compiles_it(self):
+        workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
+        job = workflow.split('\n  build-deploy-web:\n', 1)[1].split('\n  package-web:\n', 1)[0]
+        step = job.split("      - name: Upload the names of the optimized engine's functions\n", 1)[1].split('\n      - name:', 1)[0]
+        self.assertIn("if: steps.engine-cache.outputs.cache-matched-key == '' && env.BEVY_WEB_OPT == 'optimized'\n", step)
+        self.assertIn('name: bevy-explorer-names-${{ github.sha }}\n', step)
+        self.assertIn('path: apps/bevy-explorer/dist/engine-names.txt.gz\n', step)
+        self.assertIn("bevy-explorer-names-${revision}", (ci.ROOT / 'apps/bevy-explorer/e2e/profile/engine-names.ts').read_text(encoding='utf-8'))
+
+    def test_the_names_file_says_whose_they_are_and_stays_out_of_the_build(self):
+        spec = importlib.util.spec_from_file_location('build_web', ci.ROOT / 'apps/bevy-explorer/build-web.py')
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        self.assertNotIn('web', build.NAMES.relative_to(build.APP / 'dist').parts)
+        with tempfile.TemporaryDirectory() as folder:
+            build.NAMES = Path(folder) / 'dist/engine-names.txt.gz'
+            symbols = Path(folder) / 'engine.symbols'
+            symbols.write_text('0:a\n1:b\n')
+            build.keep_names(symbols)
+            self.assertFalse(symbols.exists())
+            head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ci.ROOT, capture_output=True, text=True, check=True).stdout
+            self.assertEqual(gzip.decompress(build.NAMES.read_bytes()).decode(), f'engine {head}0:a\n1:b\n')
 
     def test_the_avatar_preview_is_compiled_once_per_input_and_only_main_saves_its_target(self):
         workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')

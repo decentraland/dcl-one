@@ -7,6 +7,7 @@ import { withinBudget } from '../driver/evidence.ts'
 import type { Measure, Reading, ScenarioClient } from '../driver/run-scenario.ts'
 import type { TraceRecording } from '../driver/web.ts'
 import { phaseMarks } from './explain.ts'
+import { readEngineNames } from './engine-names.ts'
 import { TRACE_CATEGORIES } from './trace.ts'
 
 /** What the page needs after a trace starts, which holds all its threads still for about a second. */
@@ -85,7 +86,17 @@ export class TraceMeasure implements Measure {
 
 /** `main`'s build is optimized, which drops the names, and a pull request that leaves the engine as
  *  it is takes `main`'s. */
-export const NAMED_BUILD = "the CI build of a pull request that changes the engine, or yours from `make web-dev`"
+const NAMED_BUILD = '--app with the CI build of a pull request that changes the engine, or yours from `make web-dev`'
+
+/** Why the slow frames of a client can't be explained: nothing names its engine's functions. */
+export async function unexplainable({ app, names }: { app?: string; names?: string }): Promise<string | undefined> {
+  if (names) {
+    await readEngineNames(names, { only: 'revision' })
+    return undefined
+  }
+  if (app && (await namesFunctions(app))) return undefined
+  return `${app ? `the engine in ${app}` : "the live page's engine"} doesn't name its functions. Give their names with --names, or use ${NAMED_BUILD}`
+}
 
 /** Whether the engine in a build's folder names its functions: `wasm-opt` drops the names unless it
  *  is asked to keep them. It reads only the headers of the file's sections. */
