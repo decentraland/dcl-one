@@ -1,3 +1,5 @@
+use crate::pulse::reconnect::random_jitter;
+
 /// Page-owned connection attempts may finish after their engine requester was dropped.
 #[derive(Default)]
 pub struct PendingConnections(std::collections::HashMap<u32, bool>);
@@ -30,7 +32,13 @@ pub struct RetryState {
 }
 
 impl RetryState {
+    /// Waits longer after each failure, scaled at random: the clients of a server that ends would
+    /// otherwise all come back at once. `retry_after`, the server's own time, is the least it waits.
     pub fn failed(&mut self, now: f64, retry_after: Option<f64>) {
+        self.failed_scaled(now, retry_after, random_jitter());
+    }
+
+    fn failed_scaled(&mut self, now: f64, retry_after: Option<f64>, scale: f64) {
         self.connected_since = None;
         let delay = (1u32 << self.attempts.min(3)).min(5) as f64;
         self.attempts = self.attempts.saturating_add(1);
@@ -38,12 +46,7 @@ impl RetryState {
             + retry_after
                 .filter(|v| v.is_finite())
                 .unwrap_or_default()
-                .max(delay);
-    }
-
-    /// Multiplies the wait that `failed` just set.
-    pub(crate) fn scale_wait(&mut self, now: f64, factor: f64) {
-        self.due = now + (self.due - now) * factor;
+                .max(delay * scale);
     }
 
     pub fn ready(&self, now: f64) -> bool {
@@ -76,7 +79,7 @@ mod tests {
             retry.observe_connection(true, now);
             now += 10.0;
             retry.observe_connection(true, now);
-            retry.failed(now, None);
+            retry.failed_scaled(now, None, 1.0);
             assert_eq!(retry.due, now + delay);
             now = retry.due;
         }
@@ -85,8 +88,30 @@ mod tests {
         assert_eq!(retry.attempts, 4);
         retry.observe_connection(true, now + 30.0);
         assert_eq!(retry.attempts, 0);
-        retry.failed(now + 30.0, None);
+        retry.failed_scaled(now + 30.0, None, 1.0);
         assert_eq!(retry.due, now + 31.0);
+    }
+
+    #[test]
+    fn clients_of_a_server_that_ended_return_at_times_of_their_own() {
+        let waits = |retry_after| {
+            [(); 20].map(|()| {
+                let mut retry = RetryState {
+                    attempts: 4,
+                    ..Default::default()
+                };
+                retry.failed(10.0, retry_after);
+                retry.due - 10.0
+            })
+        };
+        let spread = waits(None);
+        assert!(spread.iter().all(|wait| (4.0..=6.0).contains(wait)));
+        assert!(spread.iter().any(|wait| wait != &spread[0]), "{spread:?}");
+        assert_eq!(
+            waits(Some(30.0)),
+            [30.0; 20],
+            "a time the server gave is kept"
+        );
     }
 
     #[test]
@@ -125,7 +150,7 @@ mod tests {
         let mut retry = RetryState::default();
         let mut now = 0.0;
         for delay in [1.0, 2.0, 4.0, 5.0, 5.0, 5.0] {
-            retry.failed(now, None);
+            retry.failed_scaled(now, None, 1.0);
             assert!(!retry.ready(now + delay - 0.01));
             now += delay;
             assert!(retry.ready(now));
@@ -135,7 +160,7 @@ mod tests {
         assert!(!retry.ready(now + 29.0));
         assert!(retry.ready(now + 30.0));
         retry.reset();
-        retry.failed(now, None);
+        retry.failed_scaled(now, None, 1.0);
         assert!(retry.ready(now + 1.0));
     }
 }

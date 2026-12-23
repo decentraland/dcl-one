@@ -1,13 +1,14 @@
 //! The archipelago socket when its server stops answering without closing it.
 
 use std::{
+    future::Future,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     sync::mpsc,
+    time::Duration,
 };
 
 use tungstenite::{
-    handshake::server::{Request, Response},
     protocol::frame::{
         coding::{Data, OpCode},
         Frame, FrameSocket,
@@ -16,37 +17,10 @@ use tungstenite::{
 };
 
 use super::*;
-use dcl_component::proto_components::kernel::comms::v3::{IslandChangedMessage, WelcomeMessage};
-
-const FAST: Liveness = Liveness {
-    handshake: Duration::from_secs(2),
-    ping_interval: Duration::from_millis(100),
-    answer: Duration::from_secs(1),
+use crate::liveness::test_server::{
+    answer_pings, assert_gave_up, ended, positions, server, upgrade, wallet, A_WHILE, FAST, PLENTY,
 };
-/// Several times `FAST.answer`.
-const A_WHILE: Duration = Duration::from_secs(3);
-/// For what must happen: far more than it takes.
-const PLENTY: Duration = Duration::from_secs(20);
-
-/// A server that hands its one client to `serve`. The socket closes when `serve` returns.
-fn server(serve: impl FnOnce(TcpStream) + Send + 'static) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("ws://{}", listener.local_addr().unwrap());
-    std::thread::spawn(move || serve(listener.accept().unwrap().0));
-    address
-}
-
-#[allow(clippy::result_large_err)] // tungstenite's callback fixes the error type
-fn upgrade(stream: TcpStream) -> WebSocket<TcpStream> {
-    tungstenite::accept_hdr(stream, |_: &Request, mut response: Response| {
-        response.headers_mut().insert(
-            "Sec-WebSocket-Protocol",
-            HeaderValue::from_static("archipelago"),
-        );
-        Ok(response)
-    })
-    .unwrap()
-}
+use dcl_component::proto_components::kernel::comms::v3::{IslandChangedMessage, WelcomeMessage};
 
 fn send(socket: &mut WebSocket<TcpStream>, message: server_packet::Message) {
     let packet = ServerPacket {
@@ -57,7 +31,7 @@ fn send(socket: &mut WebSocket<TcpStream>, message: server_packet::Message) {
 }
 
 fn admit(stream: TcpStream) -> WebSocket<TcpStream> {
-    let mut socket = upgrade(stream);
+    let mut socket = upgrade(stream, "archipelago");
     socket.read().unwrap();
     send(
         &mut socket,
@@ -76,15 +50,6 @@ fn admit(stream: TcpStream) -> WebSocket<TcpStream> {
     socket
 }
 
-fn wallet() -> Wallet {
-    let root = wallet::local_guest::new_root_key();
-    let now = chrono::Utc::now().timestamp_millis();
-    let (ephemeral, delegates) = wallet::local_guest::sign_identity(&root, now).unwrap();
-    let mut wallet = Wallet::default();
-    wallet.finalize(root.address(), ephemeral, delegates, false);
-    wallet
-}
-
 /// Runs the client, sending its position all along: why it ended, if it did within `limit`, and
 /// the island it was given.
 fn connect(address: String, limit: Duration) -> (Option<anyhow::Error>, Option<StartIsland>) {
@@ -97,26 +62,13 @@ fn connect_beside(
     limit: Duration,
     beside: impl Future<Output = ()>,
 ) -> (Option<anyhow::Error>, Option<StartIsland>) {
-    let (positions, receiver) = tokio::sync::mpsc::channel(1);
-    std::thread::spawn(move || {
-        let position = rfc4::Packet {
-            message: Some(rfc4::packet::Message::Position(rfc4::Position::default())),
-            protocol_version: 100,
-        };
-        while positions
-            .blocking_send(NetworkMessage::unreliable(&position))
-            .is_ok()
-        {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    });
     let (islands, mut assigned) = tokio::sync::mpsc::channel(10);
     let client = archipelago_handler(
         Entity::PLACEHOLDER,
         0,
         address,
         wallet(),
-        receiver,
+        positions(),
         islands,
         ConnectionHealth::default(),
         FAST,
@@ -128,26 +80,14 @@ fn connect_beside(
             futures_util::future::Either::Right((_, client)) => client.await,
         }
     };
-    let ended = bevy::tasks::block_on(platform::http::within(limit, client));
-    (ended.map(|(_, error)| error), assigned.try_recv().ok())
-}
-
-/// The client gave up on a silent server, and may come back.
-fn assert_gave_up(error: Option<anyhow::Error>) {
-    let error = error.expect("the client keeps a dead socket");
-    let error = error.downcast_ref::<AdmissionError>().unwrap();
-    assert_eq!(error.kind, FailureKind::Transient);
+    (ended(client, limit), assigned.try_recv().ok())
 }
 
 #[test]
 fn a_server_that_vanishes_is_given_up() {
     let address = server(|stream| {
         let mut socket = admit(stream);
-        let mut pings = 0;
-        while pings < 2 {
-            pings += u32::from(socket.read().unwrap().is_ping());
-            socket.flush().unwrap();
-        }
+        answer_pings(&mut socket, 2);
         std::thread::sleep(PLENTY * 2);
     });
     assert_gave_up(connect(address, PLENTY).0);
@@ -308,7 +248,7 @@ fn a_server_silent_in_the_handshake_is_given_up() {
     for upgraded in [false, true] {
         let address = server(move |stream| {
             let _socket = if upgraded {
-                Ok(upgrade(stream))
+                Ok(upgrade(stream, "archipelago"))
             } else {
                 Err(stream)
             };
@@ -321,7 +261,7 @@ fn a_server_silent_in_the_handshake_is_given_up() {
 #[test]
 fn a_server_that_only_pings_in_the_handshake_is_given_up() {
     let address = server(|stream| {
-        let mut socket = upgrade(stream);
+        let mut socket = upgrade(stream, "archipelago");
         while socket.send(tungstenite::Message::Ping(Vec::new())).is_ok() {
             std::thread::sleep(Duration::from_millis(100));
         }

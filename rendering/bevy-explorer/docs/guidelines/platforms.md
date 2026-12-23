@@ -38,7 +38,8 @@ sees a `cfg`. Backend functionality that only one caller needs lives next to tha
   systems and tasks may not block.
 - **No WebSocket pings.** The browser answers a server's pings without showing them to the page and
   has no way to send one. `WebSocketSplitSink::ping` does nothing there, so the archipelago socket
-  also sends a request that the connector answers with a frame the page can see.
+  also sends a request that the connector answers with a frame the page can see. A websocket room has
+  no such request: on the web, a room whose server vanished ends only when the browser notices.
 - **The startup filter is compiled in.** `RUST_LOG` does nothing at runtime on wasm; replace the
   filter with `/log_filter` instead.
 - **Engine switches are page params, not launch options.** A web-only knob is a `?param=` the

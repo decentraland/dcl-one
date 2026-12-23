@@ -1,5 +1,6 @@
 use anyhow::{anyhow, bail};
 use bevy::{
+    platform::time::Instant,
     prelude::*,
     tasks::{IoTaskPool, Task},
 };
@@ -21,6 +22,7 @@ use wallet::Wallet;
 
 use crate::{
     global_crdt::{NetworkUpdate, PlayerMessage},
+    liveness::{handshake_step, heard_within, Liveness, Outgoing, Watch, LIVENESS},
     profile::CurrentUserProfile,
     room_connection::{
         AdmissionError, ConnectionHealth, CredentialRequest, FailureKind, NeedsAdapter,
@@ -141,6 +143,7 @@ fn connect_websocket(
             receiver,
             sender,
             health.clone(),
+            LIVENESS,
         ));
         commands
             .entity(transport_id)
@@ -189,6 +192,7 @@ async fn websocket_room_handler(
     mut receiver: Receiver<NetworkMessage>,
     sender: UnboundedSender<NetworkUpdate>,
     health: ConnectionHealth,
+    liveness: Liveness,
 ) -> (Receiver<NetworkMessage>, anyhow::Error) {
     let _health_lifetime = health.reset_on_drop();
     let res = websocket_room_handler_inner(
@@ -198,6 +202,7 @@ async fn websocket_room_handler(
         &mut receiver,
         sender,
         &health,
+        &liveness,
     )
     .await;
     (receiver, res.err().unwrap_or(anyhow!("connection closed")))
@@ -210,6 +215,7 @@ async fn websocket_room_handler_inner(
     receiver: &mut Receiver<NetworkMessage>,
     sender: UnboundedSender<NetworkUpdate>,
     health: &ConnectionHealth,
+    liveness: &Liveness,
 ) -> Result<(), anyhow::Error> {
     debug!("connecting websocket room");
 
@@ -226,7 +232,7 @@ async fn websocket_room_handler_inner(
         .headers_mut()
         .append("Sec-WebSocket-Protocol", HeaderValue::from_static("rfc5"));
 
-    let mut stream = platform::websocket(request).await?;
+    let mut stream = heard_within(liveness.handshake, platform::websocket(request)).await??;
     debug!("<< stream connected");
 
     // send peer identification
@@ -245,11 +251,8 @@ async fn websocket_room_handler_inner(
     let from_alias;
     let mut foreign_aliases;
     loop {
-        let Some(response) = stream.next().await else {
-            bail!("stream closed unexpectedly awaiting challenge")
-        };
-        let response = response?;
-        let response = WsPacket::decode(response.into_data().as_slice())?;
+        let response = handshake_step(liveness, &mut stream).await?;
+        let response = WsPacket::decode(response.as_slice())?;
         let Some(message) = response.message else {
             bail!("received empty packet")
         };
@@ -320,10 +323,21 @@ async fn websocket_room_handler_inner(
     }
 
     let (mut write, mut read) = stream.split();
+    let watch = &Watch::new(*liveness);
 
-    // wrap and transmit outbound messages
+    // wrap and transmit outbound messages, and ping between them
     let f_write = async move {
-        while let Some(next) = receiver.recv().await {
+        let mut next_ping = Instant::now();
+        while let Some(next) = watch.outgoing(&mut next_ping, receiver).await {
+            let next = match next {
+                Outgoing::Ping => {
+                    // Nothing on the web, where a server that vanished stays unnoticed: the
+                    // protocol has no request a page could send instead.
+                    write.ping().await?;
+                    continue;
+                }
+                Outgoing::Message(next) => next,
+            };
             let Some(body) = next.message.to_rfc4() else {
                 continue;
             };
@@ -346,9 +360,8 @@ async fn websocket_room_handler_inner(
 
     // unwrap and forward inbound messages
     let f_read = async move {
-        while let Some(next) = read.next().await {
-            let next = next?;
-            let next = WsPacket::decode(next.into_data().as_slice())?;
+        while let Some(next) = watch.incoming(&mut read).await? {
+            let next = WsPacket::decode(next.as_slice())?;
             let Some(message) = next.message else {
                 bail!("received empty packet")
             };
@@ -448,6 +461,9 @@ async fn websocket_room_handler_inner(
 }
 
 #[cfg(test)]
+mod liveness_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -487,7 +503,7 @@ mod tests {
         {
             let mut recovery = app.world_mut().get_mut::<RoomRecovery>(room).unwrap();
             recovery.fail(10.0, AdmissionError::new(FailureKind::Transient));
-            assert_eq!(recovery.retry.due, 12.0);
+            assert_eq!(recovery.retry.attempts, 2);
         }
         app.update();
         app.world_mut()
@@ -496,6 +512,6 @@ mod tests {
         app.update();
         let mut recovery = app.world_mut().get_mut::<RoomRecovery>(room).unwrap();
         recovery.fail(40.0, AdmissionError::new(FailureKind::Transient));
-        assert_eq!(recovery.retry.due, 41.0);
+        assert_eq!(recovery.retry.attempts, 1);
     }
 }

@@ -1,5 +1,3 @@
-use std::{future::Future, sync::Mutex, time::Duration};
-
 use anyhow::{anyhow, bail};
 use bevy::{
     platform::{collections::HashMap, time::Instant},
@@ -16,14 +14,13 @@ use tokio::sync::mpsc::{Receiver, Sender};
 use common::{
     rpc::{RpcCall, RpcCallEvent, RpcEventSender},
     structs::{CurrentRealm, WorldHold},
-    sync::MutexExt,
     util::TaskExt,
 };
 use wallet::Wallet;
 
 use crate::{
     global_crdt::GlobalCrdtState,
-    pulse::reconnect::random_jitter,
+    liveness::{handshake_step, heard_within, Liveness, Outgoing, Watch, LIVENESS},
     room_connection::{
         AdmissionError, ConnectionHealth, CredentialRequest, FailureKind, NeedsAdapter,
         RoomRecovery, RoomSuspended,
@@ -106,40 +103,9 @@ pub struct ArchipelagoTransport {
     generation: u64,
 }
 
-/// When a server that says nothing counts as gone: its machine or the network can vanish without
-/// closing the socket.
-struct Liveness {
-    /// For the upgrade and each step after it. The connector gives this client 10 s to ask for its
-    /// challenge and 60 s to sign it.
-    handshake: Duration,
-    ping_interval: Duration,
-    /// For any frame after a ping. It runs from the ping, not from the last frame: a suspended page
-    /// sends none, and its socket may still work.
-    answer: Duration,
-}
-
-const LIVENESS: Liveness = Liveness {
-    handshake: Duration::from_secs(60),
-    ping_interval: Duration::from_secs(15),
-    answer: Duration::from_secs(25),
-};
-
 /// Names the empty packet sent with each ping. A server that knows it acknowledges it in a frame a
 /// page can see; others ignore it.
 const PING_REQUEST: u64 = 1;
-
-/// A wait that ends this late was slept through, by the page or the computer.
-const SLEPT: Duration = Duration::from_secs(1);
-
-/// `next`, given up on after `limit`.
-async fn heard_within<T>(
-    limit: Duration,
-    next: impl Future<Output = T>,
-) -> Result<T, AdmissionError> {
-    platform::http::within(limit, next)
-        .await
-        .ok_or(AdmissionError::new(FailureKind::Transient))
-}
 
 #[derive(Component)]
 pub struct ArchipelagoConnection {
@@ -566,13 +532,7 @@ fn reconnect_websocket(
                 commands.entity(entity).try_insert(NeedsAdapter);
             }
             warn!(?entity, kind = ?error.kind, "archipelago disconnected");
-            let now = time.elapsed_secs_f64();
-            let told = error.retry_after.is_some();
-            recovery.fail(now, error);
-            if !told {
-                // A server that ends takes every client's socket with it: spread their return.
-                recovery.retry.scale_wait(now, random_jitter());
-            }
+            recovery.fail(time.elapsed_secs_f64(), error);
         }
     }
 }
@@ -670,19 +630,8 @@ async fn archipelago_handler_inner(
 
     // challenge / welcome
     loop {
-        // One limit for the step, whatever pings come meanwhile.
-        let response = heard_within(liveness.handshake, async {
-            loop {
-                match stream.next().await {
-                    Some(Ok(ping)) if ping.is_ping() => {}
-                    response => break response,
-                }
-            }
-        });
-        let Some(response) = response.await? else {
-            bail!("stream closed unexpectedly awaiting challenge")
-        };
-        let response = ServerPacket::decode(response?.into_data().as_slice())?;
+        let response = handshake_step(liveness, &mut stream).await?;
+        let response = ServerPacket::decode(response.as_slice())?;
         let Some(message) = response.message else {
             bail!("received empty packet")
         };
@@ -701,10 +650,7 @@ async fn archipelago_handler_inner(
     }
 
     let (mut write, mut read) = stream.split();
-
-    // when the first ping went out that no frame has followed
-    let unanswered = Mutex::new(None);
-    let unanswered = &unanswered;
+    let watch = &Watch::new(*liveness);
 
     // wrap and transmit outbound heartbeat, and ping between them
     let f_write = async move {
@@ -714,22 +660,14 @@ async fn archipelago_handler_inner(
         };
         let request = request.encode_to_vec();
         let mut next_ping = Instant::now();
-        loop {
-            let until_ping = next_ping.saturating_duration_since(Instant::now());
-            if until_ping.is_zero() {
-                unanswered
-                    .lock_ignore_poison()
-                    .get_or_insert_with(Instant::now);
-                write.ping().await?;
-                write.send(request.clone().into()).await?;
-                next_ping = Instant::now() + liveness.ping_interval;
-                continue;
-            }
-            let Some(next) = platform::http::within(until_ping, receiver.recv()).await else {
-                continue;
-            };
-            let Some(next) = next else {
-                break;
+        while let Some(next) = watch.outgoing(&mut next_ping, receiver).await {
+            let next = match next {
+                Outgoing::Ping => {
+                    write.ping().await?;
+                    write.send(request.clone().into()).await?;
+                    continue;
+                }
+                Outgoing::Message(next) => next,
             };
             let Some(bytes) = next.message.to_rfc4() else {
                 continue;
@@ -766,37 +704,8 @@ async fn archipelago_handler_inner(
 
     // unwrap and forward inbound messages
     let f_read = async move {
-        // Unset until a pong or an acknowledgement comes: a server may answer neither.
-        let mut answers = false;
-        loop {
-            let waited = unanswered.lock_ignore_poison().map(|ping| ping.elapsed());
-            let left = match waited {
-                Some(waited) if answers => liveness.answer.saturating_sub(waited),
-                _ => liveness.ping_interval,
-            };
-            let since = Instant::now();
-            let Some(next) = platform::http::within(left, read.next()).await else {
-                if since.elapsed() > left + SLEPT {
-                    // An answer sent meanwhile may still be on its way.
-                    if let Some(ping) = unanswered.lock_ignore_poison().as_mut() {
-                        *ping = Instant::now();
-                    }
-                } else if left.is_zero() {
-                    return Err(AdmissionError::new(FailureKind::Transient).into());
-                }
-                continue;
-            };
-            let Some(next) = next else {
-                break;
-            };
-            let next = next?;
-            *unanswered.lock_ignore_poison() = None;
-            answers |= next.is_pong();
-            // a ping has been answered by the socket itself
-            if next.is_ping() || next.is_pong() {
-                continue;
-            }
-            let next = ServerPacket::decode(next.into_data().as_slice())?;
+        while let Some(next) = watch.incoming(&mut read).await? {
+            let next = ServerPacket::decode(next.as_slice())?;
             let Some(message) = next.message else {
                 bail!("received empty packet")
             };
@@ -820,7 +729,7 @@ async fn archipelago_handler_inner(
                 server_packet::Message::Kicked(kicked) => {
                     return Err(kick_error(kicked.reason).into());
                 }
-                server_packet::Message::Ack(_) => answers = true,
+                server_packet::Message::Ack(_) => watch.answered(),
                 server_packet::Message::LeftIsland(_) | server_packet::Message::JoinIsland(_) => {}
                 server_packet::Message::Error(error) => {
                     warn!(
@@ -1041,7 +950,7 @@ mod tests {
             .expect("brief success retains backoff")
             .clone();
         retry.failed(3.0, None);
-        assert_eq!(retry.due, 7.0);
+        assert_eq!(retry.attempts, 3);
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(std::time::Duration::from_secs(30));
@@ -1055,56 +964,7 @@ mod tests {
             .is_empty());
         let mut recovery = app.world_mut().get_mut::<RoomRecovery>(room).unwrap();
         recovery.fail(30.0, AdmissionError::new(FailureKind::Transient));
-        assert_eq!(recovery.retry.due, 31.0);
-    }
-
-    #[test]
-    fn clients_of_a_server_that_ended_return_at_times_of_their_own() {
-        /// The waits of twenty clients whose fifth failure in a row is `error`.
-        fn waits(error: AdmissionError) -> Vec<f64> {
-            let mut app = App::new();
-            app.init_resource::<Time>()
-                .add_systems(Update, reconnect_websocket);
-            for _ in 0..20 {
-                let (_, receiver) = tokio::sync::mpsc::channel(1);
-                let ended = (receiver, error.clone().into());
-                let mut recovery = RoomRecovery::default();
-                for _ in 0..4 {
-                    recovery.fail(0.0, AdmissionError::new(FailureKind::Transient));
-                }
-                app.world_mut().spawn((
-                    ArchipelagoTransport {
-                        address: String::new(),
-                        receiver: None,
-                        generation: 0,
-                    },
-                    ArchipelagoConnection {
-                        task: IoTaskPool::get_or_init(Default::default).spawn(async { ended }),
-                        authenticated: false,
-                    },
-                    recovery,
-                ));
-            }
-            let world = app.world_mut();
-            let mut open = world.query_filtered::<(), With<ArchipelagoConnection>>();
-            while open.iter(app.world()).next().is_some() {
-                std::thread::sleep(Duration::from_millis(1));
-                app.update();
-            }
-            let mut recoveries = app.world_mut().query::<&RoomRecovery>();
-            recoveries
-                .iter(app.world())
-                .map(|recovery| recovery.retry.due)
-                .collect()
-        }
-
-        let mut error = AdmissionError::new(FailureKind::Transient);
-        let spread = waits(error.clone());
-        assert!(spread.iter().all(|wait| (4.0..=6.0).contains(wait)));
-        assert!(spread.iter().any(|wait| wait != &spread[0]), "{spread:?}");
-
-        error.retry_after = Some(30.0);
-        assert_eq!(waits(error), [30.0; 20], "a time the server gave is kept");
+        assert_eq!(recovery.retry.attempts, 1);
     }
 
     #[test]
@@ -1135,13 +995,8 @@ mod tests {
             .unwrap()
             .pending
             .unwrap();
-        let mut recovery = app
-            .world_mut()
-            .get_mut::<RoomRecovery>(replacement)
-            .unwrap();
+        let recovery = app.world().get::<RoomRecovery>(replacement).unwrap();
         assert_eq!(recovery.retry.attempts, 2);
-        recovery.fail(3.0, AdmissionError::new(FailureKind::Transient));
-        assert_eq!(recovery.retry.due, 7.0);
     }
 
     #[test]
