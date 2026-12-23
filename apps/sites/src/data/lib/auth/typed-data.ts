@@ -74,7 +74,7 @@ export function managedSignIn(from: string): ManagedSignIn | null {
 }
 
 /** Whether two reads are the same sign-in: a sign-out and a new sign-in of the same account are not. */
-function sameSignIn(a: ManagedSignIn | null, b: ManagedSignIn | null): boolean {
+export function sameSignIn(a: ManagedSignIn | null, b: ManagedSignIn | null): boolean {
   if (a === null || b === null) return a === b;
   if (a.kind === "thirdweb") return b.kind === "thirdweb" && a.token === b.token;
   return b.kind === "magic" && a.key === b.key && a.mark === b.mark;

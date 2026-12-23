@@ -68,7 +68,13 @@ export function movingListings(account: string): readonly MovingListing[] {
   const byId = new Map<string, MovingListing>();
   for (const [, t] of texts) {
     const r = parse(t);
-    if (!r || (byId.has(r.id) && r.downAt === undefined)) continue;
+    if (!r) continue;
+    const before = byId.get(r.id);
+    if (before && r.downAt === undefined) {
+      // Every attempt it may have gone out with has to be told: one that was says nothing of the next.
+      if (before.state === "sent" && !r.told) byId.set(r.id, { ...before, told: false });
+      continue;
+    }
     const { id, name, contractAddress, itemId, downAt, told } = r;
     byId.set(id, { id, name, contractAddress, itemId, state: downAt === undefined ? "sent" : "removed", downAt: downAt ?? 0, told: told === true });
   }
