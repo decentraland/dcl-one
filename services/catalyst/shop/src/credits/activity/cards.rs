@@ -411,6 +411,21 @@ fn details(s: &Settings, e: &Event) -> (String, String, String) {
     }
 }
 
+pub(super) fn remove_thumbnails(body: &mut Value) -> bool {
+    let mut removed = false;
+    if let Some(blocks) = body["blocks"].as_array_mut() {
+        for block in blocks {
+            if block["accessory"]["type"] == "image"
+                && let Some(section) = block.as_object_mut()
+            {
+                section.remove("accessory");
+                removed = true;
+            }
+        }
+    }
+    removed
+}
+
 pub(super) fn render(s: &Settings, rows: &[Event]) -> Value {
     render_at(s, rows, chrono::Utc::now().timestamp())
 }
@@ -440,7 +455,7 @@ pub(super) fn render_at(s: &Settings, rows: &[Event], now: i64) -> Value {
     if head.sale() {
         for e in rows {
             let (text, block) = sale(s, e);
-            if !fallback.is_empty() {
+            if !fallback.is_empty() && !fallback.ends_with('\n') {
                 fallback.push('\n');
             }
             fallback.push_str(&text);

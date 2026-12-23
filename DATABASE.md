@@ -7864,8 +7864,9 @@ The optional profile lookup seeks the active pointer and deployment for
 the event wallet and, on a single-item sale, the asset recipient. Both
 lookups share one statement and a 150 ms deadline. It updates the pending,
 unbatched row only when a name changes and the payer and asset lines still
-match. A missing profile leaves that wallet masked and linked. The payment beneficiary does not
-identify the recipient of the item.
+match. A missing profile leaves that wallet masked and linked. The payment
+beneficiary does not identify the recipient of the item. NAME registration
+lines carry the name without a separate asset recipient.
 
 `credits.shop_activity_input` acknowledges alert IDs separately from the
 dispatch key. Multiple retries or suppressed episodes can collapse into
@@ -7906,7 +7907,11 @@ exclude broker executors from buyer attribution during reconciliation.
 advance. Its due index allows independent receipt retries for up to a day.
 Proof after the dispatch deadline can contribute to the recap only.
 
-A transaction reserves the batch before the HTTP request. A confirmed
+A transaction reserves the batch before the HTTP request. If Slack explicitly
+refuses a sale message with `invalid_blocks` and the message has thumbnails,
+the sender removes all thumbnails and makes one more request in the same
+reservation. Both requests share a ten-second deadline. The second request
+also checks the reservation and sale deadlines before starting. A confirmed
 rate-limit refusal delays the whole sender. Timeouts and lost responses
 remain uncertain. A process lost after reservation may lose a post and will
 never automatically repeat it. Retain the identity rows across rebuilds.

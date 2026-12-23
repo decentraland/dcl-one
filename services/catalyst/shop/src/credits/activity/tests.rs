@@ -3423,6 +3423,95 @@ async fn settled_usage(conn: &mut sqlx::PgConnection, hash: &str, salt: &str, in
         .bind(index).bind(ADDRESS).bind(hash).bind(salt).bind(at).execute(conn).await.unwrap();
 }
 
+#[test]
+fn the_delayed_sale_label_uses_one_line_break() {
+    let mut row = event("name", 300);
+    row.data["network"] = json!("ethereum");
+    let card = cards::render_at(&config(), &[row], 300 + FRESH);
+    let text = card["text"].as_str().unwrap();
+    assert!(text.starts_with("Delayed · "));
+    assert!(!text.contains("\n\n"));
+}
+
+#[tokio::test]
+async fn only_an_explicit_image_refusal_gets_one_text_only_attempt_in_the_same_batch() {
+    let Some(db) = OwnDatabase::create("shop_sale_accessories").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let mut at = Utc::now().timestamp() - 20;
+    let mut live = simulated_live(at - 600);
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = bodies.clone();
+    let app = axum::Router::new().route(
+        "/",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+            let mut messages = seen.lock().unwrap();
+            messages.push(body);
+            axum::Json(match messages.len() {
+                2 => json!({"ok":true,"ts":"123.45"}),
+                3 | 8 => json!({"ok":false,"error":"internal_error"}),
+                _ => json!({"ok":false,"error":"invalid_blocks"}),
+            })
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    Arc::get_mut(&mut live).unwrap().test_endpoint =
+        Some(format!("http://{}/", socket.local_addr().unwrap()));
+    let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    handoff(pool, &live, at - 600).await.unwrap();
+    let http = Outbound::for_tests();
+    for (case, images, count, state, posts) in [
+        ("ok", true, 5, "sent", 2),
+        ("ambiguous", true, 1, "uncertain", 3),
+        ("plain", false, 1, "rejected", 4),
+        ("twice", true, 1, "rejected", 6),
+        ("lost", true, 1, "uncertain", 8),
+    ] {
+        for i in 0..count {
+            let mut e = event(&format!("{case}-{i}"), at - 60);
+            if images {
+                e.data["lines"] =
+                    json!([{"label":"Emote","contract":ADDRESS,"item":"0","name":"Dance"}]);
+            }
+            admit(pool, &live, &e).await.unwrap();
+        }
+        let rows = reserve(pool, &live, at).await.unwrap();
+        assert_eq!(rows.len(), count, "{case}");
+        let batch = rows[0].batch.unwrap();
+        assert_eq!(
+            delivery::deliver_reserved(pool, &live, &http, &rows, at)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(bodies.lock().unwrap().len(), posts, "{case}");
+        let completed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM credits.shop_activity WHERE batch=$1 AND state=$2",
+        )
+        .bind(batch)
+        .bind(state)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(completed, i64::try_from(count).unwrap(), "{case}");
+        // Advance beyond the two-second sender interval after each reservation.
+        at += 3;
+        assert!(reserve(pool, &live, at).await.unwrap().is_empty());
+    }
+    let sent = bodies.lock().unwrap().clone();
+    let mut plain = sent[0].clone();
+    for block in plain["blocks"].as_array_mut().unwrap() {
+        assert_eq!(
+            block.as_object_mut().unwrap().remove("accessory").unwrap()["type"],
+            "image"
+        );
+    }
+    assert_eq!(sent[1], plain);
+    task.abort();
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn commit_delay_settles_unposted_refunds_against_the_original_deadline() {
     let Some(db) = OwnDatabase::create("shop_dispatch_clock").await else {
