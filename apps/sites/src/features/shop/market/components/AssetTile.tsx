@@ -15,8 +15,12 @@ import PriceTag from "../../discovery/components/PriceTag";
 import { ManaAmount, manaNetworkOf } from "./kit";
 import kind from "../../names/NameKind.module.css";
 
-/** A price in dollars, paid in MANA at the rate when it sells, as its seller sees it. */
-export const usdPrice = (usdWei: bigint): string => `$${(Number(usdWei / 10n ** 16n) / 100).toFixed(2)}`;
+/** A price in dollars, paid in MANA at the rate when it sells, as its seller sees it: exact, with two decimals at least. */
+export function usdPrice(usdWei: bigint): string {
+  const one = 10n ** 18n;
+  const rest = (usdWei % one).toString().padStart(18, "0").replace(/0+$/, "");
+  return `$${usdWei / one}.${rest.padEnd(2, "0")}`;
+}
 export const USD_PRICE_TEXT = "This price is set in dollars. The buyer pays that value in MANA.";
 
 export function listingLabel(asset: Pick<MyAsset, "listing" | "chainId">): ReactNode {

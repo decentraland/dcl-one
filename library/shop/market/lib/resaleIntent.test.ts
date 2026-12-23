@@ -79,8 +79,10 @@ describe("when the in-app signer classifies an email account's confirmed intent"
       expect(intentClass(cancelOf(trade([item()], [mana(0n, 1n)])))).toEqual({ kind: "existing" });
     });
 
-    it("should be a resale's cancellation step for one token sent for the chain's MANA, naming that token", () => {
-      expect(intentClass(cancelOf(trade([token(42n)], [mana()])))).toEqual({ kind: "resale", step: "cancel", chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n });
+    it("should be a resale's cancellation step for one token sent for the chain's MANA, or MANA priced in USD, naming that token", () => {
+      for (const price of [mana(), mana(PRICE, 2n)]) {
+        expect(intentClass(cancelOf(trade([token(42n)], [price])))).toEqual({ kind: "resale", step: "cancel", chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n });
+      }
     });
 
     it.each([
@@ -88,7 +90,7 @@ describe("when the in-app signer classifies an email account's confirmed intent"
       ["no leg received", trade([token()], [])],
       ["two tokens sent", trade([token(1n), token(2n)], [mana()])],
       ["a token and MANA received", trade([token()], [mana(), mana()])],
-      ["a token for MANA priced in USD", trade([token()], [mana(PRICE, 2n)])],
+      ["a token for another ERC20 priced in USD", trade([token()], [mana(PRICE, 2n, OTHER)])],
       ["a token for another ERC20", trade([token()], [mana(PRICE, 1n, OTHER)])],
       ["a token for a token", trade([token(1n)], [leg(3n, OTHER, 2n, ACCOUNT)])],
       ["MANA for MANA", trade([leg(1n, MANA, PRICE)], [mana()])],
