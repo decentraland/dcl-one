@@ -259,7 +259,7 @@ export { RailButton } from './components/RailButton/RailButton'
 export type { RailButtonProps } from './components/RailButton/RailButton'
 export { RangeSlider } from './components/RangeSlider/RangeSlider'
 export type { RangeSliderHandle, RangeSliderProps } from './components/RangeSlider/RangeSlider'
-export { ScrollThumb } from './components/ScrollThumb/ScrollThumb'
+export { ScrollThumb, webScrollbarClassName } from './components/ScrollThumb/ScrollThumb'
 export type { ScrollThumbProps } from './components/ScrollThumb/ScrollThumb'
 export { Slider } from './components/Slider/Slider'
 export type { SliderProps } from './components/Slider/Slider'
@@ -336,6 +336,17 @@ export type {
   WearableCardProps,
   WearableCardRarity
 } from './components/WearableCard/WearableCard'
+export { WearableSlot } from './components/WearableSlot/WearableSlot'
+export type { WearableSlotLabels, WearableSlotProps } from './components/WearableSlot/WearableSlot'
+export { EmoteSlot } from './components/EmoteSlot/EmoteSlot'
+export type { EmoteSlotProps } from './components/EmoteSlot/EmoteSlot'
+export { IconButtonSplit } from './components/IconButtonSplit/IconButtonSplit'
+export type {
+  IconButtonSplitPart,
+  IconButtonSplitProps
+} from './components/IconButtonSplit/IconButtonSplit'
+export { OutfitSlot } from './components/OutfitSlot/OutfitSlot'
+export type { OutfitSlotLabels, OutfitSlotProps } from './components/OutfitSlot/OutfitSlot'
 
 export { ProgressBar } from './components/ProgressBar/ProgressBar'
 export type { ProgressBarProps } from './components/ProgressBar/ProgressBar'

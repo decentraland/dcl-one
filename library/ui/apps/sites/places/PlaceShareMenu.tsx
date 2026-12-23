@@ -4,15 +4,19 @@ import { MenusShare, SocialLink, SocialX } from '../../../foundations/icons'
 import { useShareMenu } from '../shared/useShareMenu'
 
 export function PlaceShareMenu({
+  labels,
   title,
   url,
   onCopy
 }: {
+  labels?: { share?: (title: string) => string; shareOnX?: string; copyLink?: string }
   title: string
   url: () => string
   onCopy: () => void
 }) {
-  const { trigger: shareTrigger, menu: shareMenu } = useShareMenu(`Share ${title}`)
+  const { trigger: shareTrigger, menu: shareMenu } = useShareMenu(
+    labels?.share?.(title) ?? `Share ${title}`
+  )
   return (
     <>
       <CardActionButton
@@ -25,7 +29,7 @@ export function PlaceShareMenu({
         {...shareMenu}
         items={[
           {
-            label: 'Share on X',
+            label: labels?.shareOnX ?? 'Share on X',
             icon: <SocialX size={18} aria-hidden="true" />,
             onClick: () =>
               window.open(
@@ -35,7 +39,7 @@ export function PlaceShareMenu({
               )
           },
           {
-            label: 'Copy link',
+            label: labels?.copyLink ?? 'Copy link',
             icon: <SocialLink size={18} aria-hidden="true" />,
             onClick: () => void onCopy()
           }

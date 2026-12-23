@@ -707,6 +707,17 @@ describe('codex buildArgs working dir', () => {
   });
 });
 
+describe('when building the arguments of a Claude turn', () => {
+  it('should ask for the reply while it is written', () => {
+    const { args } = PROVIDERS.claude.buildArgs({
+      text: 'hi',
+      projectDir: PROJECT,
+      attachments: [],
+    });
+    expect(args).toContain('--include-partial-messages');
+  });
+});
+
 describe('buildArgs MCP wiring', () => {
   const MCP = { url: 'http://127.0.0.1:65000/mcp', token: 'secret-token-xyz' };
   const base = { text: 'hi', projectDir: PROJECT, attachments: [] };

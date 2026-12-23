@@ -101,9 +101,9 @@ pub enum StoreThumbnailError {
 }
 
 impl StoreThumbnailError {
-    /// The store lock stayed busy past its wait: the caller answers 503.
+    /// The store could not acknowledge the write yet. The caller answers 503.
     pub fn busy(&self) -> bool {
-        matches!(self, Self::Store(gc::GcError::LockTimeout))
+        matches!(self, Self::Store(error) if error.retryable_write())
     }
 }
 

@@ -579,19 +579,7 @@ fn a_path_too_long_to_be_a_path_is_cut_before_it_is_kept() {
 /// does — through the routing table and the access-log layer, instead of
 /// reaching past both to call one handler.
 async fn serve(st: &Arc<AppState>) -> (SocketAddr, tokio::task::JoinHandle<()>) {
-    let app = build_router(st.clone(), Arc::new(crate::comms::CommsState::default()));
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-        .await
-        .unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move {
-        let _ = axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await;
-    });
-    (addr, handle)
+    testkit::serve(st).await
 }
 
 async fn fetch(addr: SocketAddr, path: &str) -> reqwest::Response {
@@ -602,15 +590,22 @@ async fn fetch(addr: SocketAddr, path: &str) -> reqwest::Response {
         .unwrap()
 }
 
-/// `fetch` as the address bar does it: a top-level navigation, which is
-/// what the token and the form tokens are rendered for.
-async fn navigate(addr: SocketAddr, path: &str) -> reqwest::Response {
+/// The cookie of a browser that opened the edit link of `st`.
+fn signed_in(st: &AppState) -> String {
+    format!("{}={}", st.page_key_cookie(), st.page_key)
+}
+
+/// `fetch` as the address bar of a browser that opened the edit link does
+/// it: a top-level navigation with the page key's cookie, which is what the
+/// token and the form tokens are rendered for.
+async fn navigate(addr: SocketAddr, st: &AppState, path: &str) -> reqwest::Response {
     reqwest::Client::new()
         .get(format!("http://{addr}{path}"))
         .header("accept", "text/html")
         .header("sec-fetch-site", "none")
         .header("sec-fetch-mode", "navigate")
         .header("sec-fetch-dest", "document")
+        .header("cookie", signed_in(st))
         .send()
         .await
         .unwrap()
@@ -773,7 +768,7 @@ async fn publishing_refuses_a_forged_or_stale_post() {
     let (_tmp, _, st) = one_scene("deploypost");
     let (addr, server) = serve(&st).await;
 
-    let page = navigate(addr, "/deploy").await.text().await.unwrap();
+    let page = navigate(addr, &st, "/deploy").await.text().await.unwrap();
     let field = |name: &str| {
         let at = page
             .find(&format!(r#"name="{name}" value=""#))
@@ -1184,6 +1179,7 @@ fn the_ready_event_names_the_links_and_the_run_token() {
             "event": "ready",
             "port": 8123,
             "url": "http://127.0.0.1:8123",
+            "launchUrl": format!("http://127.0.0.1:8123/?edit={}", st.page_key),
             "editorUrl": null,
             "webUrl": block.local_web_url(),
             "deepLink": deep_link,
@@ -1204,7 +1200,10 @@ fn the_ready_event_names_the_data_layer_and_the_opened_clients() {
     let with_ui = state_with_data_layer(PathBuf::from("inspector-public"));
     let event = serde_json::to_value(ready_event(&block, &with_ui, opened)).unwrap();
     assert_eq!(event["dataLayerUrl"], "ws://127.0.0.1:8123/data-layer");
-    assert_eq!(event["editorUrl"], "http://127.0.0.1:8123/inspector/");
+    assert_eq!(
+        event["editorUrl"],
+        format!("http://127.0.0.1:8123/inspector/?edit={}", with_ui.page_key)
+    );
     assert_eq!(event["clientsOpened"], json!(["web"]));
 
     let (tx, host_rx) = tokio::sync::watch::channel(Default::default());
@@ -1814,13 +1813,15 @@ async fn the_landing_page_has_no_editor_link() {
 
 /// The token is server-rendered into the page for a top-level navigation
 /// (`Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`) on a
-/// loopback host. A same-origin fetch of `/` (what a scene in the embedded player can do), a
-/// header-less request (what a scene in the native client sends), a framed
-/// navigation, a cross-origin fetch, a LAN host, a tunnel replay and a
-/// proxied request all get the page without it; a request that already
+/// loopback host by a browser that holds the page key's cookie. The same
+/// navigation without the cookie gets none: whoever reaches the socket
+/// through a port forward writes every header. With the cookie, a
+/// same-origin fetch of `/` (what a scene in the embedded player can do), a
+/// framed navigation, a cross-origin fetch, a LAN host, a tunnel replay and
+/// a proxied request all get the page without it; a request that already
 /// holds the token as the bearer gets it back (a page redrawing itself).
 #[tokio::test]
-async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
+async fn the_token_rides_only_navigations_of_a_browser_that_holds_the_page_key() {
     let (_tmp, _a, st) = one_scene("tokenmeta");
     let (addr, server) = serve(&st).await;
     let client = reqwest::Client::new();
@@ -1841,31 +1842,42 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
             req.send().await.unwrap().text().await.unwrap()
         }
     };
-    let top_level = || {
+    let forged = || {
         vec![
             ("sec-fetch-site", "none".to_string()),
             ("sec-fetch-mode", "navigate".to_string()),
             ("sec-fetch-dest", "document".to_string()),
         ]
     };
+    for path in ["/", "/scene", "/deploy", "/storage"] {
+        let got = page(path, forged()).await;
+        assert!(
+            !got.contains(&st.token) && !got.contains(deploy_page::token(&st)),
+            "{path}: navigation headers and a loopback Host, no page key: {got:.300}"
+        );
+    }
+    let mut wrong_key = forged();
+    wrong_key.push(("cookie", format!("{}=nope", st.page_key_cookie())));
+    assert!(!page("/", wrong_key).await.contains(&st.token));
+    let mut other_run = forged();
+    other_run.push(("cookie", format!("dcl_scene_cli_edit_1={}", st.page_key)));
+    assert!(!page("/", other_run).await.contains(&st.token));
+
+    let cookie = signed_in(&st);
+    let top_level = || {
+        let mut headers = forged();
+        headers.push(("cookie", cookie.clone()));
+        headers
+    };
     let typed = page("/", top_level()).await;
     assert!(typed.contains(&meta), "a typed navigation: {typed:.300}");
     assert!(
+        !typed.contains(&st.page_key),
+        "the page key is never rendered"
+    );
+    assert!(
         page("/scene", top_level()).await.contains(&meta),
         "/scene edits too"
-    );
-    let linked = page(
-        "/",
-        vec![
-            ("sec-fetch-site", "cross-site".into()),
-            ("sec-fetch-mode", "navigate".into()),
-            ("sec-fetch-dest", "document".into()),
-        ],
-    )
-    .await;
-    assert!(
-        linked.contains(&meta),
-        "a link from elsewhere is a top-level navigation the page's own scripts read"
     );
     let mut localhost = top_level();
     localhost.push(("host", format!("localhost:{}", addr.port())));
@@ -1884,10 +1896,10 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
         "a page redrawing itself with the bearer gets it back"
     );
 
-    let plain = page("/", vec![]).await;
+    let plain = page("/", vec![("cookie", cookie.clone())]).await;
     assert!(
         !plain.contains(&st.token),
-        "no Fetch Metadata (a scene in the native client, curl) gets none: {plain:.300}"
+        "no Fetch Metadata gets none: {plain:.300}"
     );
     let scene_fetch = page(
         "/",
@@ -1895,6 +1907,7 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
             ("sec-fetch-site", "same-origin".into()),
             ("sec-fetch-mode", "cors".into()),
             ("sec-fetch-dest", "empty".into()),
+            ("cookie", cookie.clone()),
         ],
     )
     .await;
@@ -1907,6 +1920,7 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
         vec![
             ("sec-fetch-site", "none".into()),
             ("sec-fetch-mode", "navigate".into()),
+            ("cookie", cookie.clone()),
         ],
     )
     .await;
@@ -1920,6 +1934,7 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
             ("sec-fetch-site", "cross-site".into()),
             ("sec-fetch-mode", "navigate".into()),
             ("sec-fetch-dest", "iframe".into()),
+            ("cookie", cookie.clone()),
         ],
     )
     .await;
@@ -1927,20 +1942,18 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
         !framed.contains(&st.token),
         "a cross-site iframe navigates but gets none"
     );
-    let fetched = page("/", vec![("origin", "https://evil.example".into())]).await;
+    let fetched = page(
+        "/",
+        vec![
+            ("origin", "https://evil.example".into()),
+            ("cookie", cookie.clone()),
+        ],
+    )
+    .await;
     assert!(
         !fetched.contains(&st.token),
         "a cross-origin fetch carries Origin and gets none"
     );
-    let fetched = page(
-        "/",
-        vec![
-            ("sec-fetch-site", "cross-site".into()),
-            ("sec-fetch-mode", "cors".into()),
-        ],
-    )
-    .await;
-    assert!(!fetched.contains(&st.token));
     let mut lan = top_level();
     lan.push(("host", format!("192.168.1.20:{}", addr.port())));
     assert!(
@@ -1953,9 +1966,220 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
     let mut tunnel = top_level();
     tunnel.push((crate::tunnel::FORWARDED_HEADER, "1".into()));
     assert!(!page("/", tunnel).await.contains(&st.token));
-    let mut proxied = top_level();
-    proxied.push(("x-forwarded-for", "203.0.113.2".into()));
-    assert!(!page("/", proxied).await.contains(&st.token));
+    for proxy_header in PROXY_HEADERS {
+        let mut proxied = top_level();
+        proxied.push((proxy_header, "203.0.113.2".into()));
+        assert!(
+            !page("/", proxied).await.contains(&st.token),
+            "{proxy_header}: a relayed request gets none, page key or not"
+        );
+    }
+    server.abort();
+}
+
+/// The edit link: a direct request from this machine that shows the page
+/// key is answered with the cookie and the address without the key. Shown
+/// by a relayed request, for another Host or with a wrong key, it buys
+/// nothing; and a cookie is not what makes a relayed request local.
+#[tokio::test]
+async fn the_edit_link_signs_in_a_direct_local_browser_only() {
+    let (_tmp, _a, st) = one_scene("editlink");
+    let (addr, server) = serve(&st).await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let origin = format!("http://{addr}");
+    let link = st.edit_url(&origin, "/storage");
+    assert_eq!(link, format!("{origin}/storage?edit={}", st.page_key));
+    let opened = client
+        .get(format!("{link}&tab=env"))
+        .header("accept", "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(opened.status().as_u16(), 303);
+    assert_eq!(opened.headers()["location"], "/storage?tab=env");
+    let cookie = opened.headers()["set-cookie"].to_str().unwrap().to_string();
+    assert!(cookie.starts_with(&signed_in(&st)), "{cookie}");
+    assert!(
+        cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"),
+        "{cookie}"
+    );
+    let signed = navigate(addr, &st, "/").await.text().await.unwrap();
+    assert!(signed.contains(&st.token));
+
+    for (name, value) in [
+        ("x-forwarded-proto", "https".to_string()),
+        ("x-forwarded-for", "203.0.113.2".to_string()),
+        ("forwarded", "for=203.0.113.2".to_string()),
+        ("via", "1.1 proxy".to_string()),
+        (crate::tunnel::FORWARDED_HEADER, "1".to_string()),
+        ("host", "preview.example.com".to_string()),
+    ] {
+        let relayed = client
+            .get(&link)
+            .header("accept", "text/html")
+            .header(name, value)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            relayed.headers().get("set-cookie").is_none(),
+            "{name}: a relayed request is not signed in by the link"
+        );
+    }
+    let stale = client
+        .get(format!("{origin}/?edit=nope"))
+        .header("accept", "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status().as_u16(), 200);
+    assert!(stale.headers().get("set-cookie").is_none());
+    assert!(!stale.text().await.unwrap().contains(&st.token));
+
+    for write in ["/scene-json", "/values/k"] {
+        let method = match write {
+            "/scene-json" => reqwest::Method::POST,
+            _ => reqwest::Method::PUT,
+        };
+        let relayed = client
+            .request(method, format!("{origin}{write}"))
+            .header("authorization", format!("Bearer {}", st.token))
+            .header("content-type", "application/json")
+            .header("x-forwarded-proto", "https")
+            .body(r#"{"value":1}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            relayed.status().as_u16(),
+            403,
+            "{write}: a relayed request is remote, token or not"
+        );
+    }
+    server.abort();
+}
+
+/// A browser on this machine that has not opened the edit link gets every
+/// page with a read-only mark in the bar, since the forms it draws carry no
+/// token; one that has opened it gets none, and neither does a visitor from
+/// elsewhere, whom each page's own notice addresses. A form posted without
+/// its token is told to open the edit link, which reloading is no help for.
+#[tokio::test]
+async fn a_local_page_without_the_edit_link_says_it_is_read_only() {
+    let (_tmp, _a, st) = one_scene("readonly");
+    let (addr, server) = serve(&st).await;
+    let client = reqwest::Client::new();
+    const MARK: &str = r#"id="read-only""#;
+    for path in ["/", "/scene", "/deploy", "/target", "/storage"] {
+        let plain = client
+            .get(format!("http://{addr}{path}"))
+            .header("accept", "text/html")
+            .header("sec-fetch-site", "none")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document");
+        let relayed = plain
+            .try_clone()
+            .unwrap()
+            .header("x-forwarded-for", "203.0.113.2")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let plain = plain.send().await.unwrap().text().await.unwrap();
+        assert!(plain.contains(MARK), "{path}: {plain:.600}");
+        assert!(plain.contains("Open the Edit link printed in the terminal"));
+        assert!(
+            !relayed.contains(MARK),
+            "{path} for a visitor from elsewhere"
+        );
+        let signed = navigate(addr, &st, path).await.text().await.unwrap();
+        assert!(!signed.contains(MARK), "{path} after the edit link");
+    }
+    let refused = client
+        .post(format!("http://{addr}/target/address"))
+        .header("origin", format!("http://{addr}"))
+        .form(&[
+            ("token", ""),
+            ("address", "0x1111111111111111111111111111111111111111"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status().as_u16(), 403);
+    let why = refused.text().await.unwrap();
+    assert!(why.contains("open the edit link"), "{why}");
+    assert!(!why.contains("reload"), "{why}");
+    server.abort();
+}
+
+/// The links of a signing run. On this machine alone the one link carries
+/// the page key. With remote signing the link another device opens goes
+/// without it, and a listener that also answers `localhost` gets a second
+/// link for a browser on this machine; one bound to a single other address
+/// has no loopback name to offer.
+#[test]
+fn remote_signing_keeps_a_keyed_link_for_this_machine() {
+    let (_tmp, _a, st) = one_scene("signinglinks");
+    let bind = |addr: [u8; 4], remote| crate::linker::SigningBind {
+        addr: IpAddr::from(addr),
+        remote,
+        openable: true,
+    };
+    let keyed = format!("http://localhost:8000/deploy?edit={}#token=t", st.page_key);
+
+    let local = signing_links(
+        &st,
+        "http://localhost:8000",
+        bind([127, 0, 0, 1], false),
+        "#token=t",
+    );
+    assert_eq!(local.url, keyed);
+    assert_eq!(local.local, None);
+
+    let every = signing_links(
+        &st,
+        "http://localhost:8000",
+        bind([0, 0, 0, 0], true),
+        "#token=t",
+    );
+    assert_eq!(every.url, "http://localhost:8000/deploy#token=t");
+    assert_eq!(every.local.as_deref(), Some(keyed.as_str()));
+
+    let one = signing_links(
+        &st,
+        "http://192.0.2.7:8000",
+        bind([192, 0, 2, 7], true),
+        "#token=t",
+    );
+    assert_eq!(one.url, "http://192.0.2.7:8000/deploy#token=t");
+    assert_eq!(one.local, None);
+}
+
+/// The scene host's door opens to a program on this machine and to nobody
+/// a proxy or the tunnel relays, as the editing routes do.
+#[tokio::test]
+async fn the_host_door_is_shut_to_a_relayed_request() {
+    let (_tmp, _a, st) = one_scene("hostdoor");
+    let (addr, server) = serve(&st).await;
+    let door = format!("http://{addr}/mini-comms/room-1/host");
+    let upgrade = || {
+        reqwest::Client::new()
+            .get(&door)
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+    };
+    for name in ["x-forwarded-for", "via", crate::tunnel::FORWARDED_HEADER] {
+        let relayed = upgrade().header(name, "1").send().await.unwrap();
+        assert_eq!(relayed.status().as_u16(), 403, "{name}");
+    }
+    assert_eq!(upgrade().send().await.unwrap().status().as_u16(), 101);
     server.abort();
 }
 
@@ -2021,6 +2245,7 @@ async fn the_form_token_is_rendered_only_where_the_run_token_is() {
             .header("sec-fetch-site", "none")
             .header("sec-fetch-mode", "navigate")
             .header("sec-fetch-dest", "document")
+            .header("cookie", signed_in(&st))
             .send()
             .await
             .unwrap()
@@ -2294,7 +2519,7 @@ async fn open_problems_are_served_and_drawn_by_the_pages() {
     assert_eq!(mine["steps"], json!(["fix the errors above"]));
     assert!(body["revision"].as_u64().unwrap() > 0);
 
-    let page = navigate(addr, "/").await.text().await.unwrap();
+    let page = navigate(addr, &st, "/").await.text().await.unwrap();
     assert!(
         page.contains(
             r#"id="preview-problems" class="problems" data-problems-url="/api/problems""#

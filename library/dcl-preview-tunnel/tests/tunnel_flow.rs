@@ -634,6 +634,60 @@ async fn origin_wide_response_headers_are_dropped() {
 }
 
 #[tokio::test]
+async fn relayed_responses_are_never_content_sniffed() {
+    let addr = spawn_service(anonymous()).await;
+    let (mut trunk, id, _, _) = connect_agent(addr, plain_hello()).await;
+    let client = reqwest::Client::new();
+    for agent_headers in [
+        vec![("content-type".to_string(), "text/plain".to_string())],
+        vec![
+            ("content-type".to_string(), "text/plain".to_string()),
+            ("x-content-type-options".to_string(), "sniff".to_string()),
+            ("X-Content-Type-Options".to_string(), String::new()),
+        ],
+    ] {
+        let (_, response) = proxied_response(
+            &mut trunk,
+            client.get(format!("http://{addr}/t/{id}/notes.txt")),
+            agent_headers,
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+        let values: Vec<_> = response
+            .headers()
+            .get_all("x-content-type-options")
+            .iter()
+            .collect();
+        assert_eq!(values, ["nosniff"]);
+    }
+}
+
+/// A page's own policy headers are its protection and the embedded player's
+/// isolation depends on them, so the relay passes them through untouched.
+#[tokio::test]
+async fn a_page_keeps_its_own_policy_headers() {
+    let addr = spawn_service(anonymous()).await;
+    let (mut trunk, id, _, _) = connect_agent(addr, plain_hello()).await;
+    let kept = [
+        ("content-security-policy", "default-src 'self'"),
+        ("cross-origin-opener-policy", "same-origin"),
+        ("cross-origin-embedder-policy", "credentialless"),
+        ("cross-origin-resource-policy", "same-origin"),
+    ];
+    let mut headers = vec![("content-type".to_string(), "text/html".to_string())];
+    headers.extend(kept.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    let (_, response) = proxied_response(
+        &mut trunk,
+        reqwest::Client::new().get(format!("http://{addr}/t/{id}/play/")),
+        headers,
+    )
+    .await;
+    for (name, value) in kept {
+        assert_eq!(response.headers().get(name).unwrap(), value, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn service_workers_stay_scoped_to_one_tunnel() {
     let addr = spawn_service(anonymous()).await;
     let (mut trunk, id, _, _) = connect_agent(addr, plain_hello()).await;

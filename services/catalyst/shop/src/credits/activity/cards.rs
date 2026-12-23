@@ -57,6 +57,11 @@ fn account(s: &Settings, address: &str, profile: &str) -> String {
 // These labels describe where checkout started. A generic client declaration
 // cannot identify a particular application or the device that funded a wallet.
 fn origin(e: &Event) -> &'static str {
+    if e.sale()
+        && let Some(label) = alerts::shop_checkout_label(e.field("source"))
+    {
+        return label;
+    }
     match e.field("source") {
         "website" | "web" => "  ·  Web",
         "client" => "  ·  Client",

@@ -712,7 +712,7 @@ async fn upload_thumbnail(
     let cid = crate::auth::hash_bytes_v1(&bytes);
     let size = i32::try_from(bytes.len())
         .map_err(|_| ApiError::labelled(StatusCode::PAYLOAD_TOO_LARGE, "too_large"))?;
-    state
+    if let Err(error) = state
         .store
         .put_thumbnail(
             &state.storage,
@@ -726,12 +726,15 @@ async fn upload_thumbnail(
             &author,
         )
         .await
-        .map_err(|e| match e {
-            crate::storage::gc::GcError::LockTimeout => {
-                ApiError::labelled(StatusCode::SERVICE_UNAVAILABLE, "store_busy")
-            }
-            e => ApiError::Internal(format!("blob store: {e}")),
-        })?;
+    {
+        if error.retryable_write() {
+            return Ok(crate::storage::retry_later(ApiError::labelled(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "store_busy",
+            )));
+        }
+        return Err(ApiError::Internal(format!("blob store: {error}")));
+    }
     Ok((StatusCode::CREATED, Json(json!({ "hash": hash }))).into_response())
 }
 

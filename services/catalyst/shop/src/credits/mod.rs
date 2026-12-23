@@ -64,7 +64,8 @@
 //! switch's twin; `POST /prices/quote` stays open, a read). Jobs:
 //! `credits-fulfillment-maintenance` (authorization expiry and captcha
 //! cleanup, every `CHECKOUT_WORKER_INTERVAL_SECS`; `maintenance.rs`),
-//! `credits-settlement` (on the same interval) and `credits-usage-index`
+//! the writer-only settlement report in expiry dispatch, the independent
+//! revocation sender on writers with a configured key, and `credits-usage-index`
 //! (with `CREDITS_USAGE_INDEX_ENABLED`, `RPC_ENDPOINT_POLYGON` and
 //! `CREDITS_MANAGER_CONTRACT`; it debits the ledger it folds, as the old
 //! reconciler did, so it is local authority too: it runs in `serve` and
@@ -162,7 +163,7 @@ use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
 use crate::http::Outbound;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Jobs;
 
 pub use errors::ApiError;
 pub use store::Credits;
@@ -313,6 +314,8 @@ pub struct RawSettings {
     pub trial_mode: bool,
     /// `CREDITS_TRIAL_BUYERS` (or `_FILE`): the trial's buyers.
     pub trial_buyers: Option<String>,
+    /// `CREDITS_TRIAL_ALL_BUYERS` (false): under a trial, every wallet gets new authorizations.
+    pub trial_all_buyers: bool,
     /// `SHOP_BASE_URL`: the grant notification's link (the old `${DECENTRALAND_URL}/shop`).
     pub shop_base_url: String,
     /// The App Store purchases (`iap.rs`): `APPLE_*` and `IAP_*`.
@@ -383,6 +386,7 @@ impl Default for RawSettings {
             name_route_rate_tolerance_bps: name_route::DEFAULT_RATE_TOLERANCE_BPS,
             trial_mode: false,
             trial_buyers: None,
+            trial_all_buyers: false,
             shop_base_url: crate::subscriptions::DEFAULT_SHOP_BASE_URL.to_string(),
             iap: iap::RawSettings::default(),
         }
@@ -719,18 +723,30 @@ impl Settings {
                 Some(_) => {}
             }
             let buyers = trial::TrialBuyers::parse(raw.trial_buyers.as_deref())?;
-            if buyers.is_empty() {
-                tracing::warn!(
-                    "CREDITS_TRIAL_MODE is on and CREDITS_TRIAL_BUYERS names no one: no new credit is authorized"
-                );
-            } else {
+            if raw.trial_all_buyers {
                 tracing::info!(
-                    buyers = buyers.len(),
-                    "CREDITS_TRIAL_MODE: new credit authorizations only for the trial's buyers; MANA top-ups refuse"
+                    "CREDITS_TRIAL_ALL_BUYERS: new credit authorizations for every wallet; MANA top-ups refuse"
+                );
+                Some(buyers.admitting_everyone())
+            } else {
+                if buyers.is_empty() {
+                    tracing::warn!(
+                        "CREDITS_TRIAL_MODE is on and CREDITS_TRIAL_BUYERS names no one: no new credit is authorized"
+                    );
+                } else {
+                    tracing::info!(
+                        buyers = buyers.len(),
+                        "CREDITS_TRIAL_MODE: new credit authorizations only for the trial's buyers; MANA top-ups refuse"
+                    );
+                }
+                Some(buyers)
+            }
+        } else {
+            if raw.trial_all_buyers {
+                tracing::warn!(
+                    "CREDITS_TRIAL_ALL_BUYERS is set but CREDITS_TRIAL_MODE is false: ignored"
                 );
             }
-            Some(buyers)
-        } else {
             if non_empty(raw.trial_buyers).is_some() {
                 tracing::warn!(
                     "CREDITS_TRIAL_BUYERS is set but CREDITS_TRIAL_MODE is false: ignored"
@@ -1173,8 +1189,8 @@ impl State {
         self.credits.attach_revenue_events(events)
     }
 
-    /// Every node runs the maintenance tick (authorization expiry and
-    /// captcha cleanup) and the credits jobs below.
+    /// Register credit maintenance and reporting. The node registers the
+    /// revoker separately in [`crate::spawn_transaction_reconciliation`].
     pub async fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let mut delivery = self.alerts.clone();
         if self.settings.writes_enabled {
@@ -1190,10 +1206,9 @@ impl State {
             jobs,
             self.settings.checkout_worker_interval,
         );
-        settlement::spawn_settlement_job(
+        settlement::register_report(
             jobs,
             self.credits.clone(),
-            self.revoker.clone(),
             self.settings.writes_enabled,
             self.settings.checkout_worker_interval,
         );
@@ -1229,8 +1244,8 @@ impl State {
 
     /// The `credits-usage-index` job, when `CREDITS_USAGE_INDEX_ENABLED`, the
     /// RPC and the contract are set: one pass per interval with a 5 s
-    /// first-fire jitter, a failing pass backing off to ten minutes at most
-    /// (the authorize lane closes once the fold is 10 minutes old). The fold
+    /// first-fire jitter, a failing pass retried within a minute ([`usage::job_cfg`]:
+    /// the authorize lane closes once the fold is 10 minutes old). The fold
     /// debits wallets, so with `OPS_WRITES_ENABLED` off the job indexes the
     /// log (regenerable from the chain) and publishes nothing: the lane stays
     /// closed. Private: only [`Self::spawn_jobs`] starts it.
@@ -1250,13 +1265,10 @@ impl State {
         let gate = Arc::new(crate::shared::writes::PassGate::new(usage::JOB_NAME));
         // The pass's gauges are cleared when the lease they were set under ends.
         let gauges = Arc::new(metrics::LeaseGauges::usage_index());
-        let interval = settings.interval;
         tracing::info!(chain_id = settings.chain_id, contract = ?settings.contract, start_block = settings.start_block, "credits usage index started");
         jobs.spawn_periodic_leased(
             usage::JOB_NAME,
-            PeriodicCfg::every(interval)
-                .with_jitter(Duration::from_secs(5))
-                .with_error_backoff(Duration::from_secs(600).max(interval)),
+            usage::job_cfg(settings.interval),
             move |ctx| {
                 let index = index.clone();
                 let gate = gate.clone();

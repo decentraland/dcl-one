@@ -28,6 +28,8 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+
+use crate::market::tests::support::StallProxy;
 use tower::ServiceExt;
 
 use super::admin_store::{GrantRequest, PackSpec};
@@ -173,6 +175,8 @@ impl Market for FakeMarket {
 
     async fn mana_usd(&self) -> Result<String, ApiError> {
         self.oracle_reads.fetch_add(1, Ordering::SeqCst);
+        // Let another caller join a pending snapshot read.
+        tokio::task::yield_now().await;
         self.mana_usd
             .clone()
             .ok_or_else(|| ApiError::service_unavailable("no MANA price on this node"))
@@ -569,12 +573,12 @@ async fn the_settlement_pass_skips_while_the_switch_is_off() {
     };
     let credits = Credits::new(own.pool.clone());
     let gate = PassGate::new("credits-settlement");
-    let ran = super::settlement::settlement_pass(&credits, None, &gate, false, None)
+    let ran = super::settlement::settlement_pass(&credits, &gate, false, None)
         .await
         .unwrap();
     assert!(!ran);
     assert_eq!(status().await, "pending", "off: order remains pending");
-    let ran = super::settlement::settlement_pass(&credits, None, &gate, true, None)
+    let ran = super::settlement::settlement_pass(&credits, &gate, true, None)
         .await
         .unwrap();
     assert!(ran);
@@ -1809,11 +1813,45 @@ async fn mana_topup_route_verifies_through_the_economy_and_grants_once() {
         .insert(pending.clone(), ManaPaymentVerification::Pending);
     let state = state_with(
         pool.clone(),
-        StateCfg::default(),
+        StateCfg {
+            admin_token: Some("operator-test"),
+            ..StateCfg::default()
+        },
         FakeMarket::default().with_mana_usd("0.25"),
         payments,
     );
-    let app = app(state);
+    let app = app(state.clone()).nest("/shop-api", super::shop_router(state));
+
+    // Both operator routes leave a priceable transfer to the player's own claim.
+    for path in [
+        "/credits/admin/credits/grant",
+        "/shop-api/admin/credits/grant",
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            "Bearer operator-test".parse().unwrap(),
+        );
+        let (status, _, body) = send(
+            &app,
+            "POST",
+            path,
+            headers,
+            Some(json!({
+                "address": wallet.address, "amount": "250",
+                "idempotencyKey": format!("  MANA-TOPUP:{tx_hash}  ")
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {body}");
+        assert!(
+            Credits::new(pool.clone())
+                .find_grant_by_idempotency_key(&format!("mana-topup:{tx_hash}"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 
     let (status, body) = call(
         &app,
@@ -4710,7 +4748,7 @@ async fn an_old_checkout_stays_pending_and_a_late_settlement_still_credits() {
     .await
     .unwrap();
     let gate = crate::shared::writes::PassGate::new("credits-settlement");
-    super::settlement::settlement_pass(&state.credits, None, &gate, true, None)
+    super::settlement::settlement_pass(&state.credits, &gate, true, None)
         .await
         .unwrap();
     for session in [&processing, &unseen, &late] {
@@ -5412,33 +5450,190 @@ async fn a_trade_paying_the_buyer_is_refused() {
     );
 }
 
-/// An operator's recovery of a top-up (any case in the key) is booked as a
-/// purchase under the claim's own key, so the claim replays it.
+#[tokio::test]
+async fn trial_refuses_operator_topup_before_verification() {
+    let Some(pool) = pool().await else { return };
+    let mut state = test_state(
+        pool.clone(),
+        StateCfg {
+            admin_token: Some("operator-test"),
+            ..StateCfg::default()
+        },
+    );
+    Arc::get_mut(&mut state).unwrap().settings.trial = Some(super::trial::TrialBuyers::default());
+    let wallet = scratch_wallet();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        "Bearer operator-test".parse().unwrap(),
+    );
+    let key = format!(
+        "mana-topup:0x{}",
+        uuid::Uuid::new_v4().simple().to_string().repeat(2)
+    );
+    let (status, _, body) = send(
+        &app(state),
+        "POST",
+        "/credits/admin/credits/grant",
+        headers,
+        Some(json!({"address": wallet.address, "amount":"40", "idempotencyKey": key})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        Credits::new(pool.clone())
+            .find_grant_by_idempotency_key(&key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(available(&pool, &wallet.address).await, "0");
+}
+
+/// Only an aged transfer without a block rate can be recovered.
 #[tokio::test]
 async fn a_recovered_top_up_is_a_purchase_the_claim_replays() {
-    let Some(pool) = pool().await else { return };
+    let Some(db) = OwnDatabase::create("topup_recovery").await else {
+        return;
+    };
+    let pool = db.pool.clone();
     let wallet = scratch_wallet();
-    let state = test_state(
+    let hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
+    let at = 1_009_843_200_i64;
+    let mut payments = MockPayments::default();
+    payments.verifications.insert(
+        hash.clone(),
+        ManaPaymentVerification::Confirmed {
+            from: wallet.address.clone(),
+            to: scratch_wallet().address,
+            value_wei: "20250000000000000000".into(),
+            block: super::mana_payments::TransferBlock {
+                number: 1_000,
+                timestamp: at,
+                confirmations: 64,
+            },
+        },
+    );
+    let insert = |offset: i64, rate: &'static str| {
+        sqlx::query(
+            "INSERT INTO economy.price_snapshots (mana_usd, taken_at) VALUES ($1::numeric, $2)",
+        )
+        .bind(rate)
+        .bind(
+            chrono::DateTime::from_timestamp(at + offset, 0)
+                .unwrap()
+                .naive_utc(),
+        )
+        .execute(&pool)
+    };
+    let state = state_with(
         pool.clone(),
         StateCfg {
             admin_token: Some("s3cret"),
             ..StateCfg::default()
         },
+        FakeMarket::default().with_mana_usd("0.30"),
+        payments,
     );
     let app = app(state);
     let mut bearer = HeaderMap::new();
     bearer.insert(header::AUTHORIZATION, "Bearer s3cret".parse().unwrap());
-    let hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
-    let (status, _, v) = send(
+    let (status, _) = call(
+        &app,
+        &wallet,
+        "post",
+        "/credits/topup/mana",
+        &[],
+        Some(json!({"txHash": hash})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let key = format!("mana-topup:{hash}");
+    let stranger = scratch_wallet();
+    let (status, _, body) = send(
         &app,
         "POST",
         "/credits/admin/credits/grant",
         bearer.clone(),
-        Some(json!({ "address": wallet.address, "amount": "40", "idempotencyKey": format!("MANA-TOPUP:{}", hash.to_uppercase().replace("0X", "0x")) })),
+        Some(json!({"address": stranger.address, "amount":"40", "idempotencyKey": key})),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(available(&pool, &stranger.address).await, "0");
+    assert!(
+        Credits::new(pool.clone())
+            .find_grant_by_idempotency_key(&key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let recover = |amount: &str| {
+        send(
+            &app,
+            "POST",
+            "/credits/admin/credits/grant",
+            bearer.clone(),
+            Some(json!({
+                "address": wallet.address, "amount": amount,
+                "idempotencyKey": format!("MANA-TOPUP:{}", hash.to_uppercase().replace("0X", "0x"))
+            })),
+        )
+    };
+    // Both endpoints of the history window count. More distant and
+    // same-time higher rates must not change the selected observation.
+    let day = 86_400;
+    insert(-day - 1, "0.10").await.unwrap();
+    insert(day + 1, "0.10").await.unwrap();
+    let (status, _, body) = recover("60").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body["message"].as_str().unwrap().contains("history"),
+        "{body}"
+    );
+    for (offset, rate, expected, source) in [
+        (day, "0.35", "60", "current"),
+        (day, "0.28", "56", "later"),
+        (-day, "0.25", "50", "earlier"),
+        (-3600, "0.26", "52", "earlier"),
+        (3600, "0.20", "40", "later"),
+    ] {
+        insert(offset, rate).await.unwrap();
+        let (status, _, body) = recover("1").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let msg = body["message"].as_str().unwrap();
+        assert!(
+            msg.contains(&format!("Confirm {expected} Credits")) && msg.contains(source),
+            "{msg}"
+        );
+    }
+    assert_eq!(recover("40.01").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(available(&pool, &wallet.address).await, "0");
+    let (first, second) = tokio::join!(recover("40"), recover("40.00"));
+    let outcomes = [first, second];
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|(status, _, v)| *status == StatusCode::OK && v["replayed"] == false)
+            .count(),
+        1
+    );
+    for (status, _, body) in outcomes {
+        assert!(
+            matches!(status, StatusCode::OK | StatusCode::CONFLICT),
+            "{body}"
+        );
+    }
+    let source: String = sqlx::query_scalar(
+        "SELECT a.detail #>> '{recovery,source}' FROM credits.ledger l
+         JOIN ops.admin_audit a ON a.id = l.admin_audit_id WHERE l.address = $1",
+    )
+    .bind(&wallet.address)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(source, "later");
     let kinds = ledger_kinds(&pool, &wallet.address).await;
+    assert_eq!(kinds.len(), 1);
     assert!(
         kinds.iter().any(|(kind, _, _)| kind == "purchase"),
         "booked as a purchase: {kinds:?}"
@@ -5471,7 +5666,7 @@ async fn a_recovered_top_up_is_a_purchase_the_claim_replays() {
         "the claim replays the recovery"
     );
     assert_eq!(available(&pool, &wallet.address).await, "40");
-    cleanup(&pool, &wallet.address).await;
+    db.drop().await;
 }
 
 async fn quote(app: &Router, body: Value) -> Value {
@@ -6436,6 +6631,22 @@ async fn a_discounted_purchase_offer_authorizes_its_discounted_credits_price() {
 }
 
 #[tokio::test]
+async fn overlapping_spot_reads_share_only_the_current_failure() {
+    crate::mana::feed_rate::with_test_slot(None);
+    let market = Arc::new(FakeMarket::default());
+    let pricing = super::pricing::Pricing::new(market.clone(), 0);
+    let (a, b) = tokio::join!(pricing.fetch_mana_usd(), pricing.fetch_mana_usd());
+    for result in [a, b] {
+        assert!(
+            matches!(result, Err(ApiError::ServiceUnavailable(message)) if message == "no MANA price on this node")
+        );
+    }
+    assert_eq!(market.oracle_reads.load(Ordering::SeqCst), 1);
+    assert!(pricing.fetch_mana_usd().await.is_err());
+    assert_eq!(market.oracle_reads.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn pricing_memoizes_the_spot_but_never_the_marketplace_feed() {
     // The feed is one slot the refresher keeps current; a second memo here would
     // answer a rate the quote and the catalog have since dropped.
@@ -6999,6 +7210,8 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
+    let (recorder, handle) = super::metrics_tests::recorder();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
     // Sequence increments survive rollback, so only the first flag write aborts.
     sqlx::raw_sql(
         "CREATE SEQUENCE credits.flag_test_attempt;
@@ -7036,6 +7249,7 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
                 .unwrap();
         }
     };
+    notify(json!({"action": "malformed"})).await;
     notify(json!({
         "action": "flag",
         "addresses": [addr, other.to_uppercase().replace("0X", "0x")],
@@ -7047,6 +7261,11 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
         flag_count(&pool, &addr).await == 1 && flag_count(&pool, &other).await == 1
     })
     .await;
+    // Malformed input counts once and retrying the valid message adds no extra count.
+    assert_eq!(
+        super::metrics_tests::value(&handle, "credits_wallet_flags_received_total"),
+        2.0
+    );
     let (source, ip, linked): (String, Option<String>, Vec<String>) = sqlx::query_as(
         "SELECT source, ip, linked_addresses FROM credits.wallet_flags WHERE address = $1",
     )
@@ -8838,7 +9057,7 @@ async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() 
 
     // Reporting and settlement leave every uncertain checkout reserved.
     let gate = crate::shared::writes::PassGate::new("credits-settlement");
-    super::settlement::settlement_pass(&state.credits, None, &gate, true, None)
+    super::settlement::settlement_pass(&state.credits, &gate, true, None)
         .await
         .unwrap();
     for session in [&mismatched, &lost, &recent, &unseen] {
@@ -8873,7 +9092,7 @@ async fn the_stale_processing_report_runs_once_and_waits_for_the_switch() {
 
     // The switch off: no pass, and no report yet.
     let report = StaleProcessingReport::default();
-    let ran = settlement_job_pass(&credits, None, &gate, false, None, &report)
+    let ran = settlement_job_pass(&credits, &gate, false, None, &report)
         .await
         .unwrap();
     assert!(!ran);
@@ -8884,7 +9103,7 @@ async fn the_stale_processing_report_runs_once_and_waits_for_the_switch() {
 
     let report = StaleProcessingReport::default();
     assert!(
-        settlement_job_pass(&credits, None, &gate, true, None, &report)
+        settlement_job_pass(&credits, &gate, true, None, &report)
             .await
             .unwrap()
     );
@@ -9056,6 +9275,26 @@ async fn a_trial_authorizes_new_credits_only_for_its_buyers_and_keeps_their_reco
         "no refused request pledged anything"
     );
     assert_eq!(rows_of(&pool, &wallet.address).await, 1);
+
+    // Opened to every wallet (CREDITS_TRIAL_ALL_BUYERS): the same wallet, on no list, gets a new one.
+    let everyone = opid_lane_with(
+        &pool,
+        OPID_MANAGER,
+        market(),
+        Some(super::trial::TrialBuyers::default().admitting_everyone()),
+    )
+    .await;
+    let (status, opened) = call(
+        &everyone,
+        &wallet,
+        "post",
+        path,
+        &[],
+        Some(opid_item(200, "200", Some(fresh))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    assert_eq!(authorized_count(&pool, &wallet.address).await, 2);
 }
 
 /// CREDITS_TRIAL_MODE starts only closed and able to write: OPS_WRITES_ENABLED, no card rail, no
@@ -9206,6 +9445,35 @@ fn a_trial_starts_only_closed() {
     })
     .unwrap();
     assert!(off.trial.is_none(), "outside a trial the list is ignored");
+
+    // CREDITS_TRIAL_ALL_BUYERS: the same closed trial, every wallet a buyer, with or without a list.
+    for trial_buyers in [Some(A.to_string()), None] {
+        let open = Settings::parse(RawSettings {
+            trial_all_buyers: true,
+            trial_buyers,
+            ..trial()
+        })
+        .unwrap();
+        assert!(open.trial.as_ref().is_some_and(|t| t.admits(A)
+            && t.admits("0x00000000000000000000000000000000000000bb")
+            && !t.admits("not an address")));
+    }
+    let ignored = Settings::parse(RawSettings {
+        trial_mode: false,
+        trial_all_buyers: true,
+        ..trial()
+    })
+    .unwrap();
+    assert!(ignored.trial.is_none(), "outside a trial it is ignored");
+    // The rest of the trial still holds: a card rail refuses the start.
+    assert!(
+        Settings::parse(RawSettings {
+            trial_all_buyers: true,
+            stripe_secret_key: Some("sk_test_LEAKED".into()),
+            ..trial()
+        })
+        .is_err()
+    );
 }
 
 /// Under a trial the MANA top-up and its quote refuse before any work: an unsigned POST gets the
@@ -12186,158 +12454,6 @@ async fn an_opening_balance_stream_waits_for_a_read_permit() {
     cleanup(&pool, &address).await;
 }
 
-/// A TCP proxy to `target` that can stall the connections it holds: their
-/// sockets stay open and nothing passes either way, while connections opened
-/// afterwards pass, until [`StallProxy::resume`] lets them pass again or
-/// [`StallProxy::release`] closes them. It can also stall the next connection
-/// for good (until released) as soon as its client sends `LISTEN`, so the
-/// server's acknowledgement never arrives.
-struct StallProxy {
-    port: u16,
-    stall: Arc<tokio::sync::watch::Sender<u64>>,
-    resume: Arc<tokio::sync::watch::Sender<u64>>,
-    release: Arc<tokio::sync::watch::Sender<u64>>,
-    hold_next_listen: Arc<std::sync::atomic::AtomicBool>,
-    accepted: Arc<AtomicUsize>,
-    open: Arc<AtomicUsize>,
-    peak: Arc<AtomicUsize>,
-}
-
-/// One connection the proxy holds, counted while it lives.
-struct Held(Arc<AtomicUsize>);
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-impl StallProxy {
-    async fn start(target: String) -> Self {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let signal = || Arc::new(tokio::sync::watch::channel(0_u64).0);
-        let proxy = Self {
-            port,
-            stall: signal(),
-            resume: signal(),
-            release: signal(),
-            hold_next_listen: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            accepted: Arc::new(AtomicUsize::new(0)),
-            open: Arc::new(AtomicUsize::new(0)),
-            peak: Arc::new(AtomicUsize::new(0)),
-        };
-        let (stall, resume, release) = (
-            proxy.stall.clone(),
-            proxy.resume.clone(),
-            proxy.release.clone(),
-        );
-        let hold_next_listen = proxy.hold_next_listen.clone();
-        let (accepted, open, peak) = (
-            proxy.accepted.clone(),
-            proxy.open.clone(),
-            proxy.peak.clone(),
-        );
-        tokio::spawn(async move {
-            while let Ok((mut client, _)) = listener.accept().await {
-                accepted.fetch_add(1, Ordering::SeqCst);
-                peak.fetch_max(open.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-                let held = Held(open.clone());
-                let mut stalled = stall.subscribe();
-                let mut seen = *stalled.borrow_and_update();
-                let mut resumed = resume.subscribe();
-                resumed.borrow_and_update();
-                let mut released = release.subscribe();
-                released.borrow_and_update();
-                let hold_listen = hold_next_listen.swap(false, Ordering::SeqCst);
-                let target = target.clone();
-                tokio::spawn(async move {
-                    let _held = held;
-                    let Ok(mut server) = tokio::net::TcpStream::connect(target).await else {
-                        return;
-                    };
-                    let (mut from_client, mut to_client) = client.split();
-                    let (mut from_server, mut to_server) = server.split();
-                    let (mut up, mut down) = ([0_u8; 8192], [0_u8; 8192]);
-                    loop {
-                        let stall_now = async {
-                            loop {
-                                if *stalled.borrow_and_update() > seen {
-                                    return;
-                                }
-                                if stalled.changed().await.is_err() {
-                                    std::future::pending::<()>().await;
-                                }
-                            }
-                        };
-                        tokio::select! {
-                            read = from_client.read(&mut up) => {
-                                let n = match read { Ok(0) | Err(_) => return, Ok(n) => n };
-                                if hold_listen && up[..n].windows(6).any(|w| w == b"LISTEN") {
-                                    let _ = released.changed().await;
-                                    return;
-                                }
-                                if to_server.write_all(&up[..n]).await.is_err() {
-                                    return;
-                                }
-                            }
-                            read = from_server.read(&mut down) => {
-                                let n = match read { Ok(0) | Err(_) => return, Ok(n) => n };
-                                if to_client.write_all(&down[..n]).await.is_err() {
-                                    return;
-                                }
-                            }
-                            () = stall_now => {
-                                // Open and silent: a half-open connection.
-                                tokio::select! {
-                                    _ = released.changed() => return,
-                                    _ = resumed.changed() => {}
-                                }
-                                // Stalls sent while it was stalled are over.
-                                seen = *stalled.borrow_and_update();
-                            }
-                        }
-                    }
-                });
-            }
-        });
-        proxy
-    }
-
-    /// Stalls every connection open now.
-    fn stall(&self) {
-        self.stall.send_modify(|generation| *generation += 1);
-    }
-
-    /// Lets every stalled connection pass again.
-    fn resume(&self) {
-        self.resume.send_modify(|generation| *generation += 1);
-    }
-
-    /// Closes every stalled connection.
-    fn release(&self) {
-        self.release.send_modify(|generation| *generation += 1);
-    }
-
-    /// Stalls the next connection when its client sends `LISTEN`.
-    fn hold_next_listen(&self) {
-        self.hold_next_listen.store(true, Ordering::SeqCst);
-    }
-
-    fn accepted(&self) -> usize {
-        self.accepted.load(Ordering::SeqCst)
-    }
-
-    fn open(&self) -> usize {
-        self.open.load(Ordering::SeqCst)
-    }
-
-    fn peak(&self) -> usize {
-        self.peak.load(Ordering::SeqCst)
-    }
-}
-
 /// A state whose balance listener connects through `proxy`, pings after
 /// 300ms and gives up a registration after 2s, and whose streams refresh only
 /// hourly: a change reaches an open
@@ -13209,7 +13325,10 @@ async fn credits_attach_the_maintenance_tick_and_no_fulfilment_or_escrow_job() {
     state.spawn_jobs(&jobs).await;
     let names: Vec<String> = jobs.report().into_iter().map(|j| j.name).collect();
     assert!(
-        names.iter().any(|n| n == super::maintenance::JOB_NAME),
+        jobs.expiry_names()
+            .iter()
+            .any(|n| n == super::maintenance::JOB_NAME)
+            && !names.iter().any(|n| n == super::maintenance::JOB_NAME),
         "{names:?}"
     );
     for retired in ["credits-fulfillment", "credits-escrow-release"] {
@@ -13614,7 +13733,7 @@ mod card_admission_tests {
             sqlx::query("UPDATE credits.purchases SET created_at=timezone('UTC',now())-interval '27 hours' WHERE id=$1")
                 .bind(r.id).execute(&db.pool).await.unwrap();
             let gate = crate::shared::writes::PassGate::new("credits-settlement");
-            super::super::settlement::settlement_pass(&state.credits, None, &gate, true, None)
+            super::super::settlement::settlement_pass(&state.credits, &gate, true, None)
                 .await
                 .unwrap();
             // Completion can be delayed too: age alone never releases the hold.

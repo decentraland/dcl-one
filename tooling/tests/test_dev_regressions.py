@@ -223,32 +223,12 @@ class InventoryTests(unittest.TestCase):
     def test_bot_review_bodies_are_bound_to_their_existing_targets(self):
         bodies = {
             ("catalyst_comms", "lib"): [
-                "archipelago::observations::tests::saturated_heartbeats_cannot_drop_or_overtake_a_waiting_disconnect",
-                "archipelago::observations::tests::disconnect_waiters_retain_admission_credit_across_repeated_churn",
-                "archipelago::observations::tests::disconnect_admission_ignores_link_readiness_but_counts_bus_and_shutdown_loss",
-                "archipelago::observations::tests::refused_observations_count_every_loss_without_logging_on_the_socket_path",
                 "pulse::statistics::tests::draining_changes_releases_bytes_while_the_backlog_stays_nonempty",
-                "stats::tests::indexed_changes_preserve_order_and_rebuild_after_removal_and_recovery",
+                "stats::tests::members::changes_apply_in_order_by_wallet_and_leave_retained_snapshots_alone",
                 "stats::tests::content_tests::thumbnail_only_sql_matches_full_projection_for_metadata_and_selection_variants",
-                "gatekeeper::bus::broker::tests::terminal_submission_waits_for_capacity_without_admission_readiness",
-                "gatekeeper::bus::broker::tests::cancelled_terminal_heads_cannot_publish_after_a_link_rebuild",
-                "gatekeeper::bus::broker::tests::retained_head_is_bounded_and_cancellation_before_sdk_start_prevents_publication",
-                "gatekeeper::bus::broker::tests::retained_capability_rejects_every_non_disconnect_payload",
-                "archipelago::observations::tests::shutdown_deadline_cancels_unsubmitted_disconnect_and_counts_all_forced_loss_once",
-                "gatekeeper::bus::broker::tests::retained_sdk_deadline_and_link_changes_leave_submission_unconfirmed",
-                "archipelago::observations::tests::producer_registration_is_lazy_and_recovers_restart_without_replaying_events",
-                "pulse::statistics::tests::invalid_observations_are_counted_without_changing_population",
-                "pulse::statistics::tests::capacity_refuses_registration_without_forgetting_any_cursor",
-                "pulse::statistics::tests::capacity_metrics_report_retention_and_only_refused_registration_attempts",
-                "pulse::statistics::tests::candidate_confirmation_and_restart_preserve_exact_fences",
-                "pulse::statistics::tests::repeated_handovers_keep_every_outgoing_connectors_events_and_cursors",
-                "pulse::statistics::tests::backlog_recovery_retains_complete_state_across_handovers",
             ],
             ("catalyst_content", "lib"): [
                 "write_path_tests::a_profile_with_nul_metadata_preserves_the_write_error_and_active_profile",
-            ],
-            ("sockets_2", "test"): [
-                "pulse_nats_live::cancelled_terminal_disconnect_is_not_replayed_after_real_broker_reconnect",
             ],
         }
         for target, names in bodies.items():
@@ -396,7 +376,7 @@ class InventoryTests(unittest.TestCase):
              mock.patch.object(guard, "check_executable") as mandatory, \
              mock.patch.object(guard, "run_external") as execute:
             guard.check_external()
-        self.assertEqual([call.args[0] for call in execute.call_args_list], ["unit", "socket", "socket"])
+        self.assertEqual([call.args[0] for call in execute.call_args_list], ["unit", "socket"])
         self.assertEqual([call.args[1] for call in execute.call_args_list], [entry[2] for entry in guard.EXTERNAL])
         self.assertEqual([call.args[0] for call in mandatory.call_args_list], list(required.values()))
         self.assertEqual([call.args[1] for call in mandatory.call_args_list], ["unit", "socket", "config", "auth", "owner", "content", "root", "retry"])
@@ -472,9 +452,9 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(mandatory.call_count, 1)
             self.assertEqual([call.args[0] for call in called.call_args_list[1:]],
                              [[executable, "--list", *ignored, "--format", "terse"]
-                              for executable in ("unit", "socket", "socket") for ignored in ([], ["--ignored"])])
+                              for executable in ("unit", "socket") for ignored in ([], ["--ignored"])])
         called, mandatory, execute, _ = check({"CATALYST_TEST_SHARD": "2/3", guard.EXTERNAL_SHARD: "2"}, listed)
-        self.assertEqual([call.args for call in execute.call_args_list], list(zip(("unit", "socket", "socket"), names)))
+        self.assertEqual([call.args for call in execute.call_args_list], list(zip(("unit", "socket"), names)))
         self.assertEqual(mandatory.call_count, 1)
         # A shard that does not run the tests still fails when one is renamed or no longer ignored.
         with self.assertRaisesRegex(ValueError, "absent/renamed or annotation changed"):

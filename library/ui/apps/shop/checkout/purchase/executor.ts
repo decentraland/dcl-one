@@ -33,7 +33,7 @@ import { AuthorizationKind, getAuthorizationStatus, needsApprovalStep, ensureAut
 import { AllowanceShortError, AllowanceUnreadError, directAllowance, directGrantHold, DirectSaleHeldError, raiseDirectFloorLocked, SaleAllowanceUnreadError } from "../lib/directGrant";
 import { manaAllowance } from "@shop/checkout/lib/allowance";
 import { ASSET_TYPE } from "@shop/checkout/lib/trade";
-import { friendlyError, isRejection, relayLimitText } from "@shop/checkout/lib/errors";
+import { friendlyError, isRejection, relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { canPayGasItself } from "@shop/checkout/lib/wallet-kind";
 import { chainContracts, requireContracts } from "../chain/contracts";
@@ -86,6 +86,7 @@ export type CheckoutDeps = {
   ctx: RailContext;
   /** In-world checkout shares this executor with Sites. */
   creditSurface?: "in_world";
+  shopCheckout?: CreditBatchRequest["shopCheckout"];
   store: CartStore;
   /** A self-custody wallet approves MANA spending explicitly; resolves true once the approval is granted. */
   requestApproval?: (request: ApprovalRequest) => Promise<boolean>;
@@ -158,7 +159,7 @@ export type TopUpNeeded = { requiredCents: number; balanceCents: number };
 
 export type GroupResult =
   | { status: "confirmed"; txHash: string | null }
-  | { status: "pending"; txHash: string | null }
+  | { status: "pending"; txHash: string | null; wait?: string }
   | {
       status: "failed";
       failure: GroupFailure;
@@ -423,14 +424,14 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   }
   const items = split ? [{ ...checkoutLineFor(units[0]!), creditsCents: split.creditsCents }] : units.map(checkoutLineFor);
   const surface = deps.creditSurface ?? (isIapMode() ? "mobile" : "website");
-  const post = (named?: NamedAuthorization) => authorizeUsdCreditGroup(items, surface, ctx.client, ctx.review, split?.session, named);
+  const post = (named?: NamedAuthorization) => authorizeUsdCreditGroup(items, surface, ctx.client, ctx.review, split?.session, named, deps.shopCheckout);
   // Named only with a UUID: an empty or malformed id, or a dispatch hook without one, starts nothing rather than run unnamed.
   if (named(deps) && !OPERATION_ID.test(deps.operationId ?? "")) {
     const failure: GroupFailure = { kind: "refused", message: "This purchase couldn't start. Nothing was charged." };
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
-  const asked = named(deps) ? await authorizeNamed(deps, deps.operationId!, { items, ...creditOrigin(surface) }, split?.session, post) : await authorizeOnce(post);
+  const asked = named(deps) ? await authorizeNamed(deps, deps.operationId!, { items, ...creditOrigin(surface, deps.shopCheckout) }, split?.session, post) : await authorizeOnce(post);
   if (asked.kind === "unknown") return { status: "authUnknown", operationId: deps.operationId! };
   if (asked.kind === "unkept") {
     const failure: GroupFailure = { kind: "refused", message: "This browser couldn't keep a record of this purchase, so it wasn't sent. Nothing was charged." };
@@ -548,7 +549,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
         settled = true;
       } catch (e) {
         // A split never falls back to the wallet: it goes through the relay or not at all.
-        const canFallBack = !split && isGaslessUnavailable(e) && e.reason !== "relayer-unreachable" && canPayGasItself(ctx.walletKind) && txHash === null;
+        const canFallBack = !split && isGaslessUnavailable(e) && e.reason !== "relayer-unreachable" && e.refusal?.error !== "rate_limited" && canPayGasItself(ctx.walletKind) && txHash === null;
         if (!canFallBack) throw e;
         fellBack = true;
         // The relay read the account and found it a contract: that answer stands, it is never read again.
@@ -614,7 +615,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     if (isSettlementPending(e) || isPendingTxError(e) || isMetaTxPending(e)) return { status: "pending", txHash };
     if (isGaslessUnavailable(e) && e.reason === "relayer-unreachable" && handedOff) {
       guard.unobservable(creditId);
-      return { status: "pending", txHash: null };
+      return { status: "pending", txHash: null, wait: relayWaitText(e) };
     }
     if (txHash) return { status: "pending", txHash };
     // A kept group the wallet was handed, answered without a hash and without a refusal that proves nothing was sent: the
@@ -754,7 +755,7 @@ async function runManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
       return { status: "failed", failure, released: [] };
     }
     if (isMetaTxPending(e) || isPendingTxError(e) || txHash) return { status: "pending", txHash };
-    if (isGaslessUnavailable(e) && e.reason === "relayer-unreachable" && handedOff) return { status: "pending", txHash: null };
+    if (isGaslessUnavailable(e) && e.reason === "relayer-unreachable" && handedOff) return { status: "pending", txHash: null, wait: relayWaitText(e) };
     const failure = handedOff ? { ...failureFor(e), kind: "rejected" as const } : failureFor(e);
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };

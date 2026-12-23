@@ -19,7 +19,7 @@ use common::{
 use dcl_component::proto_components::sdk::components::common::camera_transition::TransitionMode;
 use input_manager::{InputManager, InputPriority};
 use scene_runner::{
-    update_world::mesh_collider::{GlobalGroundCollider, SceneColliderData},
+    update_world::mesh_collider::{ColliderLayers, GlobalGroundCollider, SceneColliderData},
     ContainingScene, OutOfWorld,
 };
 use tween::SystemTween;
@@ -395,6 +395,7 @@ pub(crate) fn update_camera_position(
                         .filter_map(|scene| scene_colliders.get(*scene).ok())
                         .chain(ground_colliders.iter())
                         .collect(),
+                    ColliderLayers::camera_around(focus),
                 );
 
                 let offset = camera_collision::shoulder_offset(

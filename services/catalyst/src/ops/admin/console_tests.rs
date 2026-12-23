@@ -148,6 +148,53 @@ async fn every_console_route_is_403_without_a_session_and_502_without_its_module
 }
 
 #[tokio::test]
+async fn console_topup_recovery_requires_payment_verification() {
+    let Some(pool) = crate::db::scratch::pool(4).await else {
+        return;
+    };
+    let state = crate::shop::credits::State::new(
+        pool.clone(),
+        Outbound::for_tests(),
+        crate::shop::credits::Settings {
+            writes_enabled: true,
+            admin_token: Some("credits-tok".into()),
+            ..crate::shop::credits::Settings::for_tests()
+        },
+        crate::shop::credits::Sources {
+            market: None,
+            price: None,
+            economy: None,
+        },
+        None,
+    );
+    let (app, actor, cookie) = console(
+        &pool,
+        true,
+        Domains {
+            credits: Some(Arc::new(state)),
+            ..Default::default()
+        },
+    )
+    .await;
+    let user = random_address();
+    let hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
+    let (status, body) = post(
+        &app,
+        &cookie,
+        "/admin/api/credits/grant",
+        json!({"address": user, "amount": "5", "idempotencyKey": format!("mana-topup:{hash}")}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    let clean: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM credits.idempotency WHERE scope = 'grant' AND idempotency_key = $1)
+            AND NOT EXISTS (SELECT FROM credits.ledger WHERE address = $2)",
+    ).bind(format!("mana-topup:{hash}")).bind(&user).fetch_one(&pool).await.unwrap();
+    assert!(clean);
+    cleanup(&pool, &actor).await;
+}
+
+#[tokio::test]
 async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
     let Some(pool) = crate::db::scratch::pool(4).await else {
         return;
@@ -1210,7 +1257,7 @@ async fn creator_calls_follow_the_create_gate() {
 
 #[tokio::test]
 async fn relay_calls_are_open_while_writes_are_off_and_audit_the_host_only() {
-    let Some(pool) = crate::db::scratch::pool(4).await else {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
     let relay = |token: Option<&str>| {

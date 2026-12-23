@@ -48,6 +48,8 @@ struct Mock {
     bodies: Mutex<Vec<Value>>,
     /// A satellite tile under a `held` version answers once a permit is added here.
     satellite_held: tokio::sync::Semaphore,
+    /// The version of the base chunk set the satellite manifest names; none names no set.
+    satellite_base: Mutex<Option<&'static str>>,
 }
 
 impl Mock {
@@ -107,6 +109,7 @@ fn mock() -> Arc<Mock> {
         hits: Mutex::new(HashMap::new()),
         bodies: Mutex::new(Vec::new()),
         satellite_held: tokio::sync::Semaphore::new(0),
+        satellite_base: Mutex::new(None),
     })
 }
 
@@ -306,12 +309,46 @@ async fn serve_mock(mock: Arc<Mock>) -> SocketAddr {
     /// The satellite map's manifest: each section the tests read, at the version its tiles answer for.
     async fn satellite_manifest(AxState(m): AxState<Arc<Mock>>) -> Json<Value> {
         m.hit("satellite:manifest");
-        Json(json!({"sections": {
+        let mut document = json!({"sections": {
             "3,3": "2026-11-09-143044", "2,2": "missing", "4,4": "broken", "5,5": "held",
-        }}))
+        }});
+        if let Some(base) = *m.satellite_base.lock() {
+            document["base"] = base.into();
+        }
+        Json(document)
+    }
+    /// The base chunks: bytes that make a JPEG for each cell, a 404 for `7,7` and bytes that are none for `6,6`.
+    async fn satellite_base_object(
+        AxState(m): AxState<Arc<Mock>>,
+        axum::extract::Path(path): axum::extract::Path<String>,
+    ) -> Response {
+        m.hit(&format!("satellite:base/{path}"));
+        base_chunk_bytes(&path)
+    }
+    /// The same chunks at the node's own pinned source, counted apart from the tile source's.
+    async fn satellite_pinned_object(
+        AxState(m): AxState<Arc<Mock>>,
+        axum::extract::Path(path): axum::extract::Path<String>,
+    ) -> Response {
+        m.hit(&format!("satellite:pinned/{path}"));
+        base_chunk_bytes(&path)
+    }
+    fn base_chunk_bytes(path: &str) -> Response {
+        if path.ends_with("/7,7.jpg") {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        if path.ends_with("/6,6.jpg") {
+            return (StatusCode::OK, b"not a jpeg".to_vec()).into_response();
+        }
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        jpeg.extend_from_slice(path.as_bytes());
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        (StatusCode::OK, [(header::CONTENT_TYPE, "image/jpeg")], jpeg).into_response()
     }
     let app = Router::new()
         .route("/sections/{*path}", get(satellite_object))
+        .route("/base/{*path}", get(satellite_base_object))
+        .route("/pinned/{*path}", get(satellite_pinned_object))
         .route("/manifest.json", get(satellite_manifest))
         .route("/v49/{*path}", get(ab_object))
         .route("/LOD/{*path}", get(ab_object))
@@ -332,13 +369,15 @@ async fn serve_mock(mock: Arc<Mock>) -> SocketAddr {
     addr
 }
 
-fn sources_at(addr: SocketAddr) -> Sources {
+pub(super) fn sources_at(addr: SocketAddr) -> Sources {
     let base = format!("http://{addr}");
     Sources {
         lists: base.clone(),
         denylist: format!("{base}/denylist.json"),
         feature_flags: format!("{base}/explorer.json"),
         registry: base.clone(),
+        registry_metadata: None,
+        registry_denylist: None,
         ab_cdn: base.clone(),
         satellite_maps: base,
     }
@@ -423,6 +462,7 @@ async fn node_on_pool(mut settings: Settings, pool: PgPool) -> Node {
         eip1654: std::sync::OnceLock::new(),
         contract_checks: Default::default(),
         auth_sockets: Default::default(),
+        receipt_limits: Default::default(),
         land_authz: std::sync::OnceLock::new(),
         land_market: std::sync::OnceLock::new(),
         world_layouts: std::sync::OnceLock::new(),
@@ -603,6 +643,129 @@ async fn every_replica_reloads_the_shared_denylist() {
     .await
     .expect("and its removal");
     jobs.shutdown(std::time::Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn unchanged_wallets_keep_their_version_and_the_first_spelling_wins() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let entry = |wallet: &str| denylist::UserEntry {
+        wallet: wallet.into(),
+    };
+    let version = || {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT wallet_raw, xmin::text FROM explore_api.denylist_users WHERE wallet = '0xabc'",
+        )
+        .fetch_one(&db.pool)
+    };
+    let rows = [entry(" 0xAbC "), entry("0xABC"), entry("0xOld")];
+    denylist::replace(&db.pool, &rows).await.unwrap();
+    let baseline = version().await.unwrap();
+    assert_eq!(baseline.0, "0xAbC");
+    denylist::replace(&db.pool, &rows[..2]).await.unwrap();
+    assert_eq!(version().await.unwrap(), baseline);
+    assert!(
+        !denylist::contains_authoritative(&db.pool, "0xOld")
+            .await
+            .unwrap()
+    );
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    denylist::replace(&db.pool, &rows[..2]).await.unwrap();
+    crate::jobs::assert_no_hint(&db.pool, &mut listener, "explorer-denylist-reload").await;
+    denylist::replace(&db.pool, &[entry("0xABC")])
+        .await
+        .unwrap();
+    assert_eq!(version().await.unwrap().0, "0xABC");
+    let wake = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(wake.payload(), "explorer-denylist-reload");
+    drop(listener);
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn superseded_mirror_cannot_publish_a_late_response_or_replace_the_pass_marker() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let upstream = Router::new().route(
+        "/banned-names",
+        post(move || {
+            let pool = pool.clone();
+            async move {
+                // The successor claims the generation and finishes its pass
+                // while the original owner is awaiting this response.
+                sqlx::query(
+                    "UPDATE ops.job_lease_fence SET generation = generation + 1
+                         WHERE name = 'explorer-lists-mirror'",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+                lists::replace(&pool, "banned-names", &["current".to_string()])
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "UPDATE explore_api.mirror_passes SET passes = 7, last_error = NULL
+                         WHERE mirror = 'lists'",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+                Json(json!({"data": ["stale"]}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let node = node_with_db(Settings::for_tests(sources_at(addr)), db.pool.clone()).await;
+    let jobs = Jobs::with_leases(db.pool.clone(), crate::jobs::LeaseSettings::default());
+    let (done, result) = tokio::sync::oneshot::channel();
+    let mut done = Some(done);
+    jobs.spawn_leased_group("explorer-mirrors", |group| {
+        group.register(
+            "explorer-lists-mirror",
+            PeriodicCfg::every(Duration::from_secs(3600)),
+            move |ctx| {
+                let (state, done) = (node.state.clone(), done.take());
+                async move {
+                    let outcome = lists::run_pass(&state, &ctx).await;
+                    if let Some(tx) = done {
+                        let _ = tx.send(outcome);
+                    }
+                    Ok(())
+                }
+            },
+        );
+    });
+    let failure = tokio::time::timeout(Duration::from_secs(10), result)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(crate::mirror_state::fenced(&failure), "{failure:#}");
+    assert_eq!(
+        lists::values(&db.pool, "banned-names").await.unwrap(),
+        ["current"]
+    );
+    let marker: (i64, Option<String>) = sqlx::query_as(
+        "SELECT passes,last_error FROM explore_api.mirror_passes WHERE mirror = 'lists'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(marker, (7, None));
+    server.abort();
+    jobs.shutdown(Duration::from_secs(3)).await;
     db.teardown().await;
 }
 
@@ -957,7 +1120,7 @@ fn the_loopback_allowance_is_opt_in_and_literal_only() {
 #[test]
 fn sources_from_env_strip_trailing_slashes() {
     let d = Sources::defaults();
-    assert_eq!(d.all().len(), 6);
+    assert_eq!(d.all().len(), 7);
     assert!(d.all().iter().all(|(_, u)| !u.ends_with('/')));
 }
 
@@ -1167,6 +1330,372 @@ async fn satellite_map_limits_pending_tiles_and_clients_per_tile() {
         call(&app, "GET", excess, None).await.0,
         StatusCode::SERVICE_UNAVAILABLE
     );
+}
+
+#[tokio::test]
+async fn satellite_map_base_chunks_are_read_through_at_the_version_the_manifest_names() {
+    let mock = mock();
+    *mock.satellite_base.lock() = Some("base-1");
+    let addr = serve_mock(mock.clone()).await;
+    let node = node_without_db(Settings::for_tests(sources_at(addr))).await;
+    let app = router(node.state.clone());
+    let tiles = &node.state.satellite_maps.supply;
+    let store = tiles.store().unwrap();
+
+    let (status, _, body) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let manifest = serde_json::from_slice::<Value>(&body).unwrap();
+    assert_eq!(manifest["base"], "base-1");
+    assert_eq!(manifest["sections"]["3,3"], "2026-11-09-143044");
+
+    let path = "/satellite-maps/base/base-1/3%2C4.jpg";
+    let (status, headers, body) = call(&app, "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(
+        headers[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(headers["x-satellite-source"], "upstream");
+    assert!(
+        body.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "the upstream's JPEG as it is"
+    );
+    tiles.landed().await;
+    let (status, headers, again) = call(&app, "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-satellite-source"], "store");
+    assert_eq!(again, body);
+    // the comma needs no encoding either
+    let (status, _, plain) = call(&app, "GET", "/satellite-maps/base/base-1/3,4.jpg", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(plain, body);
+    assert_eq!(mock.hits("satellite:base/base-1/3,4.jpg"), 1);
+    assert!(store.path("base/base-1/3_4.jpg").unwrap().exists());
+
+    // a set the manifest does not name never reaches the upstream
+    let (status, headers, _) =
+        call(&app, "GET", "/satellite-maps/base/base-0/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    assert_eq!(mock.hits("satellite:base/base-0/3,4.jpg"), 0);
+
+    // a chunk the upstream lacks is remembered as missing
+    let missing = "/satellite-maps/base/base-1/7%2C7.jpg";
+    for _ in 0..2 {
+        let (status, headers, _) = call(&app, "GET", missing, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    }
+    assert_eq!(mock.hits("satellite:base/base-1/7,7.jpg"), 1);
+
+    // bytes that are no JPEG answer 502 and are not kept
+    let broken = "/satellite-maps/base/base-1/6%2C6.jpg";
+    for _ in 0..2 {
+        let (status, headers, _) = call(&app, "GET", broken, None).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    }
+    assert_eq!(mock.hits("satellite:base/base-1/6,6.jpg"), 2);
+    assert!(!store.path("base/base-1/6_6.jpg").unwrap().exists());
+
+    for outside in [
+        "/satellite-maps/base/base-1/8%2C0.jpg",
+        "/satellite-maps/base/base-1/0%2C8.jpg",
+        "/satellite-maps/base/base-1/3%2C4.png",
+        "/satellite-maps/base/base-1/x.jpg",
+        "/satellite-maps/base/..%2Fx/3%2C4.jpg",
+        "/satellite-maps/base/base-1",
+    ] {
+        assert_eq!(
+            call(&app, "GET", outside, None).await.0,
+            StatusCode::NOT_FOUND,
+            "{outside}"
+        );
+    }
+    assert_eq!(mock.hits("satellite:base/base-1/8,0.jpg"), 0);
+}
+
+#[tokio::test]
+async fn satellite_map_without_a_base_set_in_its_manifest_serves_no_base_chunk() {
+    let mock = mock();
+    let addr = serve_mock(mock.clone()).await;
+    let node = node_without_db(Settings::for_tests(sources_at(addr))).await;
+    let app = router(node.state.clone());
+    let (status, _, body) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let manifest = serde_json::from_slice::<Value>(&body).unwrap();
+    assert!(manifest.get("base").is_none(), "{manifest}");
+    let (status, headers, _) =
+        call(&app, "GET", "/satellite-maps/base/base-1/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    assert_eq!(mock.hits("satellite:base/base-1/3,4.jpg"), 0);
+
+    // a node whose tiles are off serves none either, and says it is off
+    let mut settings = Settings::for_tests(sources_at(addr));
+    settings.ab_cdn_enabled = false;
+    let node = node_without_db(settings).await;
+    let (status, headers, _) = call(
+        &router(node.state.clone()),
+        "GET",
+        "/satellite-maps/base/base-1/3%2C4.jpg",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+}
+
+/// The node's own pinned source of the base chunks, read at the mock's `/pinned` route.
+fn pinned_at(addr: SocketAddr, version: &str) -> satellite_maps::BaseSource {
+    satellite_maps::BaseSource::new(
+        &format!("http://{addr}/pinned/{{version}}/{{col}},{{row}}.jpg"),
+        version,
+    )
+}
+
+#[tokio::test]
+async fn satellite_map_base_chunks_are_read_at_the_pinned_source_while_the_manifest_names_no_set() {
+    let mock = mock();
+    let addr = serve_mock(mock.clone()).await;
+    let mut settings = Settings::for_tests(sources_at(addr));
+    settings.satellite_maps_base = pinned_at(addr, "pin-1");
+    settings.validate().unwrap();
+    let node = node_without_db(settings).await;
+    let app = router(node.state.clone());
+    let tiles = &node.state.satellite_maps.supply;
+    let store = tiles.store().unwrap();
+
+    // the manifest advertises the pin beside the tile source's sections
+    let (status, _, body) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let manifest = serde_json::from_slice::<Value>(&body).unwrap();
+    assert_eq!(manifest["base"], "pin-1");
+    assert_eq!(manifest["sections"]["3,3"], "2026-11-09-143044");
+
+    // a chunk is read once at the pinned source, never at the tile source, then kept
+    let path = "/satellite-maps/base/pin-1/3%2C4.jpg";
+    let (status, headers, body) = call(&app, "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(
+        headers[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+    assert!(body.starts_with(&[0xFF, 0xD8, 0xFF]));
+    tiles.landed().await;
+    let (status, headers, again) = call(&app, "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-satellite-source"], "store");
+    assert_eq!(again, body);
+    assert_eq!(mock.hits("satellite:pinned/pin-1/3,4.jpg"), 1);
+    assert_eq!(mock.hits("satellite:base/pin-1/3,4.jpg"), 0);
+    assert!(store.path("base/pin-1/3_4.jpg").unwrap().exists());
+
+    // any other set is not this node's to read
+    let (status, headers, _) =
+        call(&app, "GET", "/satellite-maps/base/pin-0/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    assert_eq!(mock.hits("satellite:pinned/pin-0/3,4.jpg"), 0);
+    assert_eq!(mock.hits("satellite:base/pin-0/3,4.jpg"), 0);
+
+    // a chunk the source lacks is remembered as missing, bytes that are no JPEG answer 502 and are not kept
+    let missing = "/satellite-maps/base/pin-1/7%2C7.jpg";
+    for _ in 0..2 {
+        assert_eq!(
+            call(&app, "GET", missing, None).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(mock.hits("satellite:pinned/pin-1/7,7.jpg"), 1);
+    let broken = "/satellite-maps/base/pin-1/6%2C6.jpg";
+    for _ in 0..2 {
+        let (status, headers, _) = call(&app, "GET", broken, None).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    }
+    assert!(!store.path("base/pin-1/6_6.jpg").unwrap().exists());
+}
+
+#[tokio::test]
+async fn satellite_map_base_set_the_tile_source_names_takes_over_from_the_pin() {
+    let mock = mock();
+    *mock.satellite_base.lock() = Some("base-2");
+    let addr = serve_mock(mock.clone()).await;
+    let mut settings = Settings::for_tests(sources_at(addr));
+    settings.satellite_maps_base = pinned_at(addr, "pin-1");
+    let node = node_without_db(settings).await;
+    let app = router(node.state.clone());
+
+    let (_, _, body) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    let manifest = serde_json::from_slice::<Value>(&body).unwrap();
+    assert_eq!(manifest["base"], "base-2", "{manifest}");
+
+    let (status, headers, _) =
+        call(&app, "GET", "/satellite-maps/base/base-2/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-satellite-source"], "upstream");
+    assert_eq!(mock.hits("satellite:base/base-2/3,4.jpg"), 1);
+
+    // while the tile source names a set, a chunk of the pin that is not kept is not read at either source (one that
+    // is kept is served from the cache before either is asked: the two sets must not share a version string)
+    let (status, headers, _) =
+        call(&app, "GET", "/satellite-maps/base/pin-1/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    assert_eq!(mock.hits("satellite:pinned/pin-1/3,4.jpg"), 0);
+    assert_eq!(mock.hits("satellite:base/pin-1/3,4.jpg"), 0);
+
+    // a tile source that names its set by the pin's own version is still read at the tile source
+    *mock.satellite_base.lock() = Some("pin-1");
+    let mut settings = Settings::for_tests(sources_at(addr));
+    settings.satellite_maps_base = pinned_at(addr, "pin-1");
+    let node = node_without_db(settings).await;
+    let app = router(node.state.clone());
+    let (status, _, _) = call(&app, "GET", "/satellite-maps/base/pin-1/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mock.hits("satellite:base/pin-1/3,4.jpg"), 1);
+    assert_eq!(mock.hits("satellite:pinned/pin-1/3,4.jpg"), 0);
+}
+
+#[tokio::test]
+async fn satellite_map_pinned_base_chunks_are_read_while_the_tile_source_does_not_answer() {
+    let mock = mock();
+    let addr = serve_mock(mock.clone()).await;
+    // an address nothing listens on
+    let down = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap()
+    };
+    let mut settings = Settings::for_tests(Sources {
+        satellite_maps: format!("http://{down}"),
+        ..sources_at(addr)
+    });
+    settings.satellite_maps_base = pinned_at(addr, "pin-1");
+    let node = node_without_db(settings).await;
+    let app = router(node.state.clone());
+
+    let (status, _, _) = call(&app, "GET", "/satellite-maps/base/pin-1/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mock.hits("satellite:pinned/pin-1/3,4.jpg"), 1);
+
+    // with no section published here the manifest has nothing to answer but the failure, so no client learns the pin
+    // and each keeps the community's chunks
+    let (status, _, _) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn satellite_map_manifest_advertises_the_pin_when_published_sections_stand_without_the_tile_source()
+ {
+    let mock = mock();
+    let addr = serve_mock(mock.clone()).await;
+    let down = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap()
+    };
+    // all 64 sections published here, at a version of the Bevy publisher's namespace
+    let published = TempDir(std::env::temp_dir().join(format!(
+        "catalyst-satellite-published-{}-{}",
+        std::process::id(),
+        addr.port()
+    )));
+    std::fs::create_dir_all(&published.0).unwrap();
+    let version = format!("bevy-{}", "a".repeat(56));
+    let version = version.as_str();
+    let sections: serde_json::Map<String, Value> = (0..8)
+        .flat_map(|sx| (0..8).map(move |sy| (format!("{sx},{sy}"), json!(version))))
+        .collect();
+    std::fs::write(
+        published.0.join("manifest.json"),
+        json!({ "sections": sections }).to_string(),
+    )
+    .unwrap();
+    let mut settings = Settings::for_tests(Sources {
+        satellite_maps: format!("http://{down}"),
+        ..sources_at(addr)
+    });
+    settings.satellite_maps_base = pinned_at(addr, "pin-1");
+    settings.satellite_maps_published_dir = Some(published.0.clone());
+    let node = node_without_db(settings).await;
+    let app = router(node.state.clone());
+
+    let (status, _, body) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let manifest = serde_json::from_slice::<Value>(&body).unwrap();
+    assert_eq!(manifest["base"], "pin-1", "{manifest}");
+    assert_eq!(manifest["sections"].as_object().unwrap().len(), 64);
+}
+
+#[tokio::test]
+async fn satellite_map_pinned_base_set_is_not_served_where_tiles_are_off() {
+    let mock = mock();
+    let addr = serve_mock(mock.clone()).await;
+    let mut settings = Settings::for_tests(sources_at(addr));
+    settings.satellite_maps_base = pinned_at(addr, "pin-1");
+    settings.ab_cdn_enabled = false;
+    let node = node_without_db(settings).await;
+    let app = router(node.state.clone());
+    let (status, _, _) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, headers, _) =
+        call(&app, "GET", "/satellite-maps/base/pin-1/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(mock.hits("satellite:pinned/pin-1/3,4.jpg"), 0);
+}
+
+#[test]
+fn a_pinned_base_source_is_held_to_the_rules_of_every_upstream() {
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.allow_private_sources = false;
+    settings.public_url = "https://gateway.example.org".into();
+    let template = |host: &str| format!("https://{host}/media/{{version}}/{{col}},{{row}}.jpg");
+    let with = |template: &str, version: &str| {
+        let mut s = settings.clone();
+        s.satellite_maps_base = satellite_maps::BaseSource::new(template, version);
+        s
+    };
+    with(&template("media.example.org"), "62a5638")
+        .validate()
+        .unwrap();
+    // blank, it reads nothing, whatever version is left set
+    with("", "62a5638").validate().unwrap();
+    with("", "").validate().unwrap();
+    for (s, expected) in [
+        (
+            with(&template("10.0.0.5"), "62a5638"),
+            "SATELLITE_MAPS_BASE_SOURCE_URL",
+        ),
+        (
+            with(&template("gateway.example.org"), "62a5638"),
+            "SATELLITE_MAPS_BASE_SOURCE_URL",
+        ),
+        (
+            with(&template("media.example.org"), ""),
+            "SATELLITE_MAPS_BASE_SOURCE_VERSION",
+        ),
+        (
+            with(&template("media.example.org"), "../x"),
+            "SATELLITE_MAPS_BASE_SOURCE_VERSION",
+        ),
+        (
+            with(
+                "https://media.example.org/media/{version}/{col}.jpg",
+                "62a5638",
+            ),
+            "{row}",
+        ),
+        (
+            with("https://media.example.org/media/{col},{row}.jpg", "62a5638"),
+            "{version}",
+        ),
+    ] {
+        let err = format!("{:#}", s.validate().unwrap_err());
+        assert!(err.contains(expected), "{expected}: {err}");
+    }
 }
 
 #[tokio::test]
@@ -1520,8 +2049,62 @@ fn opensea_reads_no_chain_or_cryptokitties_without_an_rpc_upstream() {
 }
 
 #[tokio::test]
+async fn realm_about_only_advertises_a_configured_fixed_adapter() {
+    let fixed = "archipelago:wss://node.example/ws";
+    let derived = "archipelago:archipelago:wss://node.example/ws";
+    let adapter = "fixed-adapter:archipelago:wss://node.example/ws";
+    let offline = "offline:offline";
+    for (configured, pinned, expected, expected_fixed) in [
+        (Some(adapter), None, adapter, None),
+        (Some(adapter), Some("  "), adapter, None),
+        (Some(""), Some("  "), offline, None),
+        (None, Some(fixed), derived, Some(fixed)),
+        (
+            None,
+            Some(" archipelago:wss://node.example/ws/ "),
+            "archipelago:archipelago:wss://node.example/ws/",
+            Some("archipelago:wss://node.example/ws/"),
+        ),
+        (Some(adapter), Some(fixed), adapter, Some(fixed)),
+        (Some(offline), None, offline, None),
+        (None, Some(offline), offline, Some(offline)),
+        (None, None, offline, None),
+    ] {
+        let mut vars = vec![
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("REALM_NAME", "other"),
+        ];
+        if let Some(value) = configured {
+            vars.push(("COMMS_ADAPTER", value));
+        }
+        if let Some(value) = pinned {
+            vars.push(("COMMS_FIXED_ADAPTER", value));
+        }
+        let config = Config::parse_env_for_tests(vars).unwrap();
+        let node = node_without_db(Settings::from_config(&config, Sources::defaults())).await;
+        node.state.content.sync.set_state(SyncState::Syncing);
+        let app = router(node.state.clone());
+        for alias in ["main/about", "main", "about"] {
+            let path = format!("/realm-provider-ea/{alias}");
+            let (status, doc) = call_json(&app, "GET", &path, None).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(doc["configurations"]["realmName"], "other", "{path}");
+            assert_eq!(doc["comms"]["adapter"], expected, "{path}");
+            assert_eq!(
+                doc["comms"].get("fixedAdapter"),
+                expected_fixed.map(Value::from).as_ref(),
+                "{path} with {configured:?} and {pinned:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn realm_about_keeps_the_upstream_shape_and_reflects_the_sync_state() {
-    let node = node_without_db(Settings::for_tests(Sources::defaults())).await;
+    // The captured document includes an explicit fixed adapter.
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.comms_fixed_adapter = Some("archipelago:wss://node.example/ws".into());
+    let node = node_without_db(settings).await;
     let app = router(node.state.clone());
 
     let ping = app
@@ -1597,6 +2180,55 @@ async fn realm_about_keeps_the_upstream_shape_and_reflects_the_sync_state() {
     );
 }
 
+#[tokio::test]
+async fn realm_provider_probes_use_the_server_key_and_keep_metrics_private() {
+    let node = node_without_db(Settings::for_tests(Sources::defaults())).await;
+    let service = service_routers(node.state.clone())
+        .into_iter()
+        .find(|(prefix, _)| *prefix == realm_provider::PREFIX)
+        .unwrap()
+        .1;
+    for (app, prefix) in [
+        (service, ""),
+        (router(node.state.clone()), "/realm-provider-ea"),
+    ] {
+        for (path, expected) in [("/ping", "/ping"), ("/health/live", "alive")] {
+            let (status, headers, body) = call(&app, "GET", &format!("{prefix}{path}"), None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+            assert_eq!(body, expected.as_bytes());
+        }
+        for path in ["/health/ready", "/health/startup"] {
+            let path = format!("{prefix}{path}");
+            let (status, headers, body) = call(&app, "GET", &path, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                headers[header::CONTENT_TYPE],
+                "application/health+json; charset=utf-8"
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"status": "pass", "details": {"server": {"status": "pass"}}})
+            );
+            assert_eq!(
+                call(&app, "POST", &path, None).await.0,
+                StatusCode::METHOD_NOT_ALLOWED
+            );
+            let (status, _, body) = call(&app, "HEAD", &path, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(body.is_empty());
+        }
+        let (status, doc) = call_json(&app, "GET", &format!("{prefix}/status"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(doc["currentTime"].is_i64());
+        for path in ["/metrics", "/health/unknown", "/main/preview-wearables"] {
+            let (status, _, body) = call(&app, "GET", &format!("{prefix}{path}"), None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(body, b"Not found");
+        }
+    }
+}
+
 struct MutableRealmCore {
     status: Mutex<(bool, u64)>,
     probes: std::sync::atomic::AtomicUsize,
@@ -1633,21 +2265,30 @@ async fn realm_discovery_cases(with_core: bool) {
     }
     let cases = if with_core {
         vec![
-            (true, 42, true),
-            (true, 0, true),
-            (false, 42, true),
-            (true, 42, false),
+            (true, 42, SyncState::Syncing, "Syncing"),
+            (true, 0, SyncState::Syncing, "Syncing"),
+            (false, 42, SyncState::Syncing, "Syncing"),
+            (true, 42, SyncState::Bootstrapping, "Bootstrapping"),
+            // Partial sync already advertises Syncing on the wire.
+            (
+                true,
+                42,
+                SyncState::PartiallySynced {
+                    ready_types: vec!["scene".into()],
+                },
+                "Syncing",
+            ),
+            (true, 42, SyncState::Failed, "Failed"),
+            (false, 0, SyncState::Failed, "Failed"),
+            (true, 3, SyncState::Syncing, "Syncing"),
         ]
     } else {
-        vec![(false, 0, true)]
+        vec![(false, 0, SyncState::Syncing, "Syncing")]
     };
-    for (core_healthy, count, syncing) in cases {
+    for (core_healthy, count, state, wire_state) in cases {
         *core.status.lock() = (core_healthy, count);
-        node.state.content.sync.set_state(if syncing {
-            SyncState::Syncing
-        } else {
-            SyncState::Bootstrapping
-        });
+        let syncing = wire_state == "Syncing";
+        node.state.content.sync.set_state(state);
         for path in [
             "/realm-provider-ea/main/about",
             "/realm-provider-ea/main",
@@ -1659,6 +2300,10 @@ async fn realm_discovery_cases(with_core: bool) {
             assert_eq!(doc["comms"]["healthy"], core_healthy, "{path}");
             assert_eq!(doc["comms"]["usersCount"], count, "{path}");
             assert_eq!(doc["bff"]["userCount"], count, "{path}");
+            assert_eq!(
+                doc["content"]["synchronizationStatus"], wire_state,
+                "{path}"
+            );
             assert_eq!(doc["content"]["healthy"], syncing, "{path}");
             assert_eq!(doc["healthy"], syncing && core_healthy, "{path}");
             assert_eq!(doc["acceptingUsers"], syncing && core_healthy, "{path}");
@@ -1679,6 +2324,12 @@ async fn realm_discovery_cases(with_core: bool) {
             core.probes.load(Ordering::SeqCst) - before,
             usize::from(with_core)
         );
+        // The service probe is independent of discovery eligibility and does not sample Pulse.
+        let before = core.probes.load(Ordering::SeqCst);
+        let (status, probe) = call_json(&app, "GET", "/realm-provider-ea/health/ready", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(probe["status"], "pass");
+        assert_eq!(core.probes.load(Ordering::SeqCst), before);
     }
 }
 
@@ -1814,12 +2465,13 @@ async fn registry_reads_wait_briefly_for_a_backend_slot() {
     use tokio::sync::Semaphore;
     let permits = Semaphore::new(1);
     let held = permits.acquire().await.unwrap();
+    let limits = [&permits];
     assert!(
-        registry::slot(&permits, Duration::from_millis(20))
+        registry::slots(&limits, Duration::from_millis(20))
             .await
             .is_none()
     );
-    let waiting = registry::slot(&permits, Duration::from_secs(2));
+    let waiting = registry::slots(&limits, Duration::from_secs(2));
     let release = async {
         tokio::time::sleep(Duration::from_millis(50)).await;
         drop(held);
@@ -1887,7 +2539,7 @@ async fn registry_profiles_are_composed_from_the_shared_profile_service() {
 }
 
 #[tokio::test]
-async fn map_district_documents_are_served_from_the_embedded_upstream_data() {
+async fn map_district_routes_keep_their_empty_catalogue_contract() {
     let node = node_without_db(Settings::for_tests(sources_at(
         "127.0.0.1:1".parse().unwrap(),
     )))
@@ -1896,53 +2548,30 @@ async fn map_district_documents_are_served_from_the_embedded_upstream_data() {
 
     let (status, all) = call_json(&app, "GET", "/api/v2/districts", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(all["ok"], true);
-    assert_eq!(all["data"].as_array().unwrap().len(), 42);
+    assert_eq!(all, json!({"ok": true, "data": []}));
 
-    let (status, one) = call_json(
-        &app,
-        "GET",
-        "/api/v2/districts/ea2c3a3e-bbd6-49d9-814c-3b64b37b057a",
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(one["data"]["name"], "SciArt Lab");
-    assert_eq!(one["data"]["totalParcels"], 208);
-    assert_eq!(
-        key_set(&one["data"]),
-        ["description", "id", "name", "parcels", "totalParcels"]
-            .into_iter()
-            .map(String::from)
-            .collect()
-    );
+    for id in ["ea2c3a3e-bbd6-49d9-814c-3b64b37b057a", "no-such-district"] {
+        let (status, headers, body) =
+            call(&app, "GET", &format!("/api/v2/districts/{id}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+        assert_eq!(body, b"Not found");
+    }
 
-    let (status, headers, body) =
-        call(&app, "GET", "/api/v2/districts/no-such-district", None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
-    assert_eq!(body, b"Not found");
-
-    let (status, rows) = call_json(
-        &app,
-        "GET",
-        "/api/v2/addresses/0x004398361d0fad60d7fcf5533d94398ee9fc8ddc/contributions",
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        rows["data"][0]["districtId"],
-        "219ac351-e6ce-4e17-8b84-eb008afddf69"
-    );
-    let (_, none) = call_json(
-        &app,
-        "GET",
-        "/api/v2/addresses/0x8d6f63e382d73cf53858864f673f39e9ff915a1e/contributions",
-        None,
-    )
-    .await;
-    assert_eq!(none, json!({"ok": true, "data": []}));
+    for address in [
+        "0x004398361d0fad60d7fcf5533d94398ee9fc8ddc",
+        "0x8d6f63e382d73cf53858864f673f39e9ff915a1e",
+    ] {
+        let (status, rows) = call_json(
+            &app,
+            "GET",
+            &format!("/api/v2/addresses/{address}/contributions"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(rows, json!({"ok": true, "data": []}));
+    }
 }
 
 #[tokio::test]
@@ -2137,6 +2766,15 @@ async fn denylist_mirror_keeps_upstream_casing_and_the_overlay_wins() {
             .contains(" 0xABC0000000000000000000000000000000000001 ")
     );
 
+    *mock.denylist.lock() = vec![json!({"wallet": "  "})];
+    let error = denylist::run_pass(&node.state, &ctx).await.unwrap_err();
+    assert!(format!("{error:#}").contains("empty denylist"));
+    assert!(
+        denylist::contains_authoritative(&db.pool, "0xabc0000000000000000000000000000000000001")
+            .await
+            .unwrap()
+    );
+
     denylist::set_local(
         &db.pool,
         "0xAbC0000000000000000000000000000000000001",
@@ -2176,7 +2814,7 @@ async fn denylist_mirror_keeps_upstream_casing_and_the_overlay_wins() {
     );
     assert_eq!(
         mock.hits("denylist"),
-        2,
+        3,
         "loading at startup costs no upstream call"
     );
 
@@ -2652,10 +3290,12 @@ impl map::LandMarket for FixedLandMarket {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         let answer = self.0.lock().clone();
         Box::pin(async move {
             Ok(map::build::Marks {
+                can_idle: true,
                 ready: answer.is_ok(),
                 marks: format!("{answer:?}"),
             })
@@ -2716,9 +3356,11 @@ impl map::LandMarket for RewindingLandMarket {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         Box::pin(async move {
             Ok(map::build::Marks {
+                can_idle: true,
                 ready: true,
                 marks: "fixture".into(),
             })
@@ -2797,6 +3439,7 @@ impl map::LandMarket for ScriptedLandMarket {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         use std::sync::atomic::Ordering::SeqCst;
         let unready = *self.answer.lock();
@@ -2812,6 +3455,7 @@ impl map::LandMarket for ScriptedLandMarket {
             let turn = if self.churning.load(SeqCst) { read } else { 0 };
             let listed = self.rental.lock().is_some();
             Ok(map::build::Marks {
+                can_idle: true,
                 ready: unready.is_none(),
                 marks: format!("{unready:?}|{turn}|{listed}"),
             })
@@ -2881,9 +3525,11 @@ impl map::LandMarket for GatedLandMarket {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         Box::pin(async move {
             Ok(map::build::Marks {
+                can_idle: true,
                 ready: true,
                 marks: "fixture".into(),
             })
@@ -2951,6 +3597,7 @@ impl map::LandMarket for ParcelDataStub {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         unreachable!("the parcel documents never read the marks")
     }
@@ -3077,6 +3724,160 @@ fn estate_order(settings: &crate::land_authz::Settings, mana: u64) -> map::build
         created_at: 1_700_000_100,
         updated_at: 1_700_000_100,
     }
+}
+
+#[tokio::test]
+async fn map_grid_observers_follow_a_failed_build_before_recovery() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let (jobs, ctx) = job_ctx().await;
+    let builder = node_with_db(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
+    let mut readers = Vec::new();
+    for _ in 0..2 {
+        let pool = db.second_pool().await;
+        let follower = node_with_db(Settings::for_tests(Sources::defaults()), pool.clone()).await;
+        let observer = Jobs::new().with_fleet_jobs(false).with_wake_pool(pool);
+        follower
+            .state
+            .spawn_projection_reload(&observer, Duration::from_secs(600));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !observer
+                .report()
+                .iter()
+                .any(|r| r.progress.as_deref() == Some("listening"))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        readers.push((observer, follower));
+    }
+    assert!(map::run_pass(&builder.state, &ctx).await.is_err());
+    for (observer, follower) in readers {
+        let app = router(follower.state.clone());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (_, body) = call_json(&app, "GET", "/api/v2/tiles/info", None).await;
+                if body["source"] == "land-authz-index" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        observer.shutdown(Duration::from_secs(2)).await;
+        follower.state.pool.close().await;
+    }
+    jobs.shutdown(Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn map_grid_observer_retries_bad_bytes_and_follows_an_unchanged_revision() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let follower = node_with_db(
+        Settings::for_tests(Sources::defaults()),
+        db.second_pool().await,
+    )
+    .await;
+    let (jobs, ctx) = job_ctx().await;
+    let settings = crate::land_authz::Settings::for_tests();
+    seed_land(&db.pool, &settings).await;
+    publish_land(&db.pool, &settings).await;
+    let builder = node_with_db(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
+    builder.state.attach_land_authz(land_authz_on(&db.pool));
+    builder
+        .state
+        .attach_land_market(Arc::new(FixedLandMarket(Mutex::new(
+            Ok(Default::default()),
+        ))));
+    map::run_pass(&builder.state, &ctx).await.unwrap();
+    let bytes: Vec<u8> = sqlx::query_scalar("SELECT body_gzip FROM explore_api.map_grid")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE explore_api.map_grid SET body_gzip='bad'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let observer = Jobs::new().with_fleet_jobs(false);
+    follower
+        .state
+        .spawn_projection_reload(&observer, Duration::from_millis(100));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !observer
+            .cache_reports()
+            .iter()
+            .any(|r| r.name == "explorer-map-grid-reload" && r.last_error.is_some())
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!follower.state.map.is_ready());
+    sqlx::query("UPDATE explore_api.map_grid SET body_gzip=$1")
+        .bind(bytes)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !follower.state.map.is_ready() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    observer.shutdown(Duration::from_secs(2)).await;
+    let observer = Jobs::new()
+        .with_fleet_jobs(false)
+        .with_wake_pool(follower.state.pool.clone());
+    follower
+        .state
+        .spawn_projection_reload(&observer, Duration::from_secs(600));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !observer
+            .report()
+            .iter()
+            .any(|r| r.progress.as_deref() == Some("listening"))
+            || observer.cache_reports().iter().any(|r| r.passes == 0)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let stored = map::stored_revision(&db.pool).await.unwrap().unwrap();
+    let current = map::Current {
+        stamp: stored.stamp,
+        etag: stored.etag,
+    };
+    let checked = chrono::Utc::now().naive_utc() + chrono::Duration::minutes(1);
+    assert!(
+        map::confirm_current(&builder.state, &ctx, &current, checked)
+            .await
+            .unwrap()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while follower.state.map.checked_at() != checked.and_utc().timestamp_millis() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        follower.state.map.last_updated_at(),
+        builder.state.map.last_updated_at()
+    );
+    observer.shutdown(Duration::from_secs(2)).await;
+    jobs.shutdown(Duration::from_secs(2)).await;
+    follower.state.pool.close().await;
+    db.teardown().await;
 }
 
 async fn stored_grid(pool: &PgPool) -> Option<(i64, i32, chrono::NaiveDateTime)> {
@@ -3900,11 +4701,29 @@ async fn the_map_grid_builds_when_its_inputs_move_and_records_checks() {
         w.tick(&node.state, &ctx, t0 + secs(5)).await,
         map::Tick::Idle
     );
+    let signal = tokio::sync::Notify::new();
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    signal.notify_one();
+    signal.notify_one();
+    assert!(
+        w.wait(&ctx, Some(&signal), map::Tick::Idle, t0 + secs(5))
+            .await
+    );
+    assert_eq!(start.elapsed().as_secs(), map::WATCH_INTERVAL.as_secs());
+    // The two hints coalesce. Without a new hint the original deadline wins.
+    assert!(
+        w.wait(&ctx, Some(&signal), map::Tick::Idle, t0 + secs(10))
+            .await
+    );
+    assert_eq!(start.elapsed().as_secs(), 55);
+    tokio::time::resume();
     let marker = map_marker(&db.pool).await;
     assert_eq!(
         w.tick(&node.state, &ctx, t0 + secs(61)).await,
         map::Tick::Checked
     );
+    assert_eq!(w.next_check(map::Tick::Checked, t0 + secs(61)), secs(60));
     let (stamp, _, checked_at) = grid_checked(&db.pool).await;
     assert_eq!(stamp, first);
     assert!(checked_at > Some(built_at));
@@ -4359,13 +5178,14 @@ async fn a_continued_map_land_read_is_a_whole_read() {
                     }
                     _ => {
                         sqlx::query(
-                            "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name) \
-                             VALUES ($1, 0, $2, $3, $4)",
+                            "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name, description) \
+                             VALUES ($1, 0, $2, $3, $4, $5)",
                         )
                         .bind(block)
                         .bind(&estate)
                         .bind(estate_id)
                         .bind(format!("Estate {estate_id} at {block}"))
+                        .bind(format!("Description at {block}"))
                         .execute(&db.pool)
                         .await
                         .unwrap();
@@ -4434,13 +5254,14 @@ async fn a_continued_map_land_read_is_a_whole_read() {
             "step {step}: the continued rows are the whole read's"
         );
         for now_ms in [NOW_MS, NOW_MS + 120_000] {
+            let body = |rows: &map::build::LandSnapshot| {
+                let (tiles, docs) =
+                    map::build::compose_grid(&land, &estate, rows, &market, now_ms, published);
+                map::build::canonical_body_with_estates(&tiles, &docs)
+            };
             assert_eq!(
-                map::build::canonical_body(&map::build::compose(
-                    &land, &estate, &next, &market, now_ms
-                )),
-                map::build::canonical_body(&map::build::compose(
-                    &land, &estate, &whole, &market, now_ms
-                )),
+                body(&next),
+                body(&whole),
                 "step {step} at {now_ms}: the same grid"
             );
         }
@@ -4687,6 +5508,71 @@ async fn continued_map_passes_publish_what_a_fresh_process_builds() {
         Some(second),
         "its whole read builds the stored body byte for byte: no new revision"
     );
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn map_pass_uses_shop_for_an_estate_missing_its_land_history() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let settings = crate::land_authz::Settings::for_tests();
+    seed_land(&db.pool, &settings).await;
+    sqlx::query("DELETE FROM land_authz.estate_data_event WHERE estate_id = 7")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    publish_land(&db.pool, &settings).await;
+
+    let mut config = Settings::for_tests(Sources::defaults());
+    config.map_min_publish_interval = Duration::ZERO;
+    let node = node_with_db(config, db.pool.clone()).await;
+    node.state.attach_land_authz(land_authz_on(&db.pool));
+    let market = map::LandMarketSnapshot {
+        data: vec![map::build::LandData {
+            contract_address: settings.estate_registry.clone(),
+            token_id: "7".into(),
+            name: Some("Seven".into()),
+            estate_description: Some("Estate document".into()),
+            updated_at: None,
+            updated_block: 91,
+        }],
+        ..Default::default()
+    };
+    node.state
+        .attach_land_market(Arc::new(FixedLandMarket(Mutex::new(Ok(market)))));
+    map::run_pass(&node.state, &ctx).await.unwrap();
+
+    let app = router(node.state.clone());
+    let (status, estate) = call_json(&app, "GET", "/api/v2/estates/7", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(estate["name"], "Seven");
+    assert_eq!(estate["description"], "Estate document");
+    let (status, tiles) =
+        call_json(&app, "GET", "/api/v2/tiles?x1=10&x2=11&y1=13&y2=13", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tiles["data"]["10,13"]["name"], "Seven");
+    assert_eq!(tiles["data"]["11,13"]["name"], "Seven");
+    assert!(tiles.get("estateNames").is_none());
+    assert!(tiles.get("estateDescriptions").is_none());
+
+    // A published clear is a document, even when both fields are NULL.
+    sqlx::query("INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name, description) VALUES (101, 0, $1, 7, NULL, NULL)")
+        .bind(&settings.estate_registry)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block = 101, folded_block = 101, folded_at = timezone('UTC', now()) WHERE network = $1")
+        .bind(&settings.network)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    map::run_pass(&node.state, &ctx).await.unwrap();
+    let (status, cleared) = call_json(&app, "GET", "/api/v2/estates/7", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["name"], "");
+    assert_eq!(cleared["description"], "");
     db.teardown().await;
 }
 
@@ -5471,6 +6357,19 @@ async fn a_held_back_change_publishes_when_the_floor_passes() {
         map::Tick::Built
     );
     assert_eq!(stored_grid(&db.pool).await.unwrap(), first, "held back");
+    let signal = tokio::sync::Notify::new();
+    signal.notify_one();
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    assert!(
+        w.wait(&ctx, Some(&signal), map::Tick::Built, before_floor)
+            .await
+    );
+    assert_eq!(
+        start.elapsed().as_secs(),
+        map::CHECK_RECORD_INTERVAL.as_secs()
+    );
+    tokio::time::resume();
     assert_eq!(
         w.tick(&node.state, &ctx, before_floor).await,
         map::Tick::Idle,
@@ -5640,12 +6539,45 @@ async fn opensea_expiry_runs_on_start_then_hourly() {
 }
 
 #[tokio::test]
+async fn registers_a_file_sweep_instead_of_a_standalone_job() {
+    let jobs = crate::jobs::Jobs::new();
+    let mut node = node_without_db(Settings::for_tests(sources_at(
+        "127.0.0.1:1".parse().unwrap(),
+    )))
+    .await;
+    std::fs::create_dir_all(node._tmp.0.join("published")).unwrap();
+    Arc::get_mut(&mut node.state).unwrap().ab_cdn = Arc::new(
+        ab_cdn::Cache::new(
+            node._tmp.0.join("cache"),
+            u64::MAX,
+            Some(node._tmp.0.join("published")),
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap(),
+    );
+    ab_cdn::spawn_jobs(&node.state, &jobs);
+    crate::jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+    assert!(
+        jobs.file_maintenance_reports()
+            .iter()
+            .any(|report| report.name == "ab-cdn-holding-sweep" && report.fleet_wide)
+    );
+    assert!(
+        !jobs
+            .report()
+            .iter()
+            .any(|report| report.name == "ab-cdn-holding-sweep")
+    );
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
-    // The satellite mirror is optional (no upstream, no job); this node configures it so the
-    // registry lists every job the explorer API can run.
     let mut settings = Settings::for_tests(sources_at("127.0.0.1:1".parse().unwrap()));
-    settings.satellite_upstream = Some("http://127.0.0.1:1".to_string());
-    settings.world_manifest_upstream = "http://127.0.0.1:1/WorldManifest.json".to_string();
     settings.events_flags_url = "http://127.0.0.1:1".to_string();
     let node = node_without_db(settings).await;
     let jobs = Jobs::new();
@@ -5654,29 +6586,35 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     node.state.register_file_maintenance(&mut files);
     files.spawn(&jobs);
     flag_plan(&node.state).spawn(&node.state, &jobs);
-    assert_eq!(jobs.expiry_names(), ["opensea-cache-expiry"]);
+    assert_eq!(
+        jobs.expiry_names(),
+        ["auth-api-identity-sweep", "opensea-cache-expiry"]
+    );
     jobs.start_expiry_dispatcher();
     let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
     assert_eq!(
         names,
         [
             "file-maintenance",
-            "auth-api-identity-sweep",
-            "auth-api-socket-push",
             "feature-flags-publish",
-            "explorer-denylist-mirror",
             "job-wakes",
-            "explorer-lists-mirror",
+            "explorer-mirrors",
             "explorer-map-grid",
-            "explorer-map-grid-reload",
-            "explorer-satellite-mirror",
             "explorer-world-manifest",
-            "explorer-world-manifest-mirror",
             "expiry-dispatch",
         ]
         .into_iter()
         .map(String::from)
         .collect()
+    );
+    let handlers = jobs.group_reports();
+    assert!(handlers.iter().all(|r| r.fleet_wide));
+    assert_eq!(
+        handlers
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["explorer-denylist-mirror", "explorer-lists-mirror",])
     );
     assert!(
         jobs.shutdown(Duration::from_secs(5)).await.is_empty(),
@@ -5684,9 +6622,60 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     );
 }
 
+#[tokio::test]
+async fn world_manifest_registers_once_as_a_fleet_job_with_mirrors_disabled() {
+    let config = crate::config::Config::parse_for_tests(&[
+        "x",
+        "--database-url",
+        "postgres:///catalyst",
+        "--explorer-mirrors-enabled",
+        "false",
+    ])
+    .unwrap();
+    let settings = Settings::from_config(&config, Sources::from_config(&config));
+    assert!(!settings.mirrors_enabled);
+    assert!(settings.sources.all().iter().all(|(_, url)| url.is_empty()));
+    let node = node_without_db(settings).await;
+    let jobs = Jobs::new();
+    node.state.spawn_jobs(&jobs);
+
+    let reports = jobs.report();
+    let mut publishers = reports
+        .iter()
+        .filter(|job| job.name == world_manifest::native::JOB);
+    assert!(
+        publishers
+            .next()
+            .expect("the manifest publisher is registered")
+            .fleet_wide
+    );
+    assert!(publishers.next().is_none(), "only one publisher per node");
+    assert!(!reports.iter().any(|job| job.name == "explorer-mirrors"));
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+}
+
 /// With the mirrors on but no source named (no posture, or an island), no
 /// mirror job runs and nothing reaches an upstream: a blank source is none,
 /// never a built-in decentraland.org endpoint.
+#[test]
+fn historical_posters_can_be_fetched_without_a_catalogue_importer() {
+    let config = crate::config::Config::parse_for_tests(&[
+        "x",
+        "--database-url",
+        "postgres:///catalyst",
+        "--events-mirror-upstream",
+        "false",
+        "--events-poster-upstream-url",
+        "https://images.example.org",
+    ])
+    .unwrap();
+    let settings = Settings::from_config(&config, Sources::from_config(&config));
+    assert_eq!(
+        settings.poster_upstream.as_deref(),
+        Some("https://images.example.org")
+    );
+}
+
 #[tokio::test]
 async fn blank_sources_spawn_no_mirror_and_read_no_builtin_upstream() {
     let config = crate::config::Config::parse_for_tests(&[
@@ -5705,7 +6694,6 @@ async fn blank_sources_spawn_no_mirror_and_read_no_builtin_upstream() {
         "{sources:?}"
     );
     let settings = Settings::from_config(&config, sources);
-    assert_eq!(settings.world_manifest_upstream, "");
     assert_eq!(settings.poster_upstream, None);
     assert_eq!(settings.opensea.fallback, None);
     assert!(settings.opensea.ipfs_gateways.is_empty());
@@ -5718,6 +6706,9 @@ async fn blank_sources_spawn_no_mirror_and_read_no_builtin_upstream() {
     node.state.spawn_jobs(&jobs);
     flag_plan(&node.state).spawn(&node.state, &jobs);
     let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
+    assert!(jobs.group_reports().is_empty());
+    assert!(!names.contains("explorer-mirrors"));
+    assert!(names.contains(world_manifest::native::JOB));
     assert!(names.iter().all(|n| !n.ends_with("-mirror")), "{names:?}");
     assert!(!names.contains(flag_publisher::JOB), "{names:?}");
     jobs.shutdown(Duration::from_secs(5)).await;
@@ -5755,6 +6746,9 @@ async fn the_events_flags_job_follows_its_url_not_the_mirror_switch() {
         flag_plan(&node.state).spawn(&node.state, &jobs);
         let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
         assert_eq!(names.contains(flag_publisher::JOB), runs, "{url:?}");
+        assert!(jobs.group_reports().is_empty());
+        assert!(!names.contains("explorer-mirrors"));
+        assert!(names.contains(world_manifest::native::JOB));
         assert!(names.iter().all(|n| !n.ends_with("-mirror")), "{names:?}");
         jobs.shutdown(Duration::from_secs(5)).await;
     }
@@ -5883,6 +6877,172 @@ async fn registry_native_routes_preserve_wire_contract_and_replace_untrusted_ori
     .await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     server.abort();
+}
+
+#[test]
+fn registry_selects_and_validates_each_effective_base_independently() {
+    let parse = |args: &[&str]| {
+        let mut argv = vec!["catalyst", "--database-url", "postgres:///catalyst"];
+        if !args.contains(&"--explorer-registry-source-url") {
+            argv.extend(["--explorer-registry-source-url", "https://old.example.org/"]);
+        }
+        argv.extend_from_slice(args);
+        Sources::from_config(&crate::config::Config::parse_for_tests(&argv).unwrap())
+    };
+    let metadata = "--explorer-registry-metadata-source-url";
+    let policy = "--explorer-registry-denylist-source-url";
+    for (args, expected_metadata, expected_policy) in [
+        (vec![], "https://old.example.org", "https://old.example.org"),
+        (vec![metadata, ""], "", "https://old.example.org"),
+        (vec![policy, ""], "https://old.example.org", ""),
+        (vec![policy, "  "], "https://old.example.org", ""),
+        (vec![policy, "", metadata, ""], "", ""),
+        (
+            vec![
+                metadata,
+                "http://localhost:8701/",
+                policy,
+                "https://other.example.org/",
+            ],
+            "http://localhost:8701",
+            "https://other.example.org",
+        ),
+    ] {
+        let sources = parse(&args);
+        assert_eq!(sources.metadata_source().1, expected_metadata);
+        assert_eq!(sources.moderation_source().1, expected_policy);
+        if !expected_metadata.is_empty() && expected_policy.is_empty() {
+            let warning = sources.moderation_warning().unwrap();
+            assert!(warning.contains("EXPLORER_REGISTRY_DENYLIST_SOURCE_URL"));
+            assert!(!warning.contains("old.example.org"));
+        } else {
+            assert!(sources.moderation_warning().is_none());
+        }
+        let mut settings = Settings::for_tests(sources);
+        settings.allow_private_sources = false;
+        settings.validate().unwrap();
+    }
+    let mut inherited = parse(&[metadata, "http://localhost:8701"]);
+    inherited.registry.clear();
+    assert!(
+        inherited
+            .moderation_warning()
+            .unwrap()
+            .contains("EXPLORER_REGISTRY_SOURCE_URL")
+    );
+    for (key, label) in [
+        (
+            "--explorer-registry-source-url",
+            "EXPLORER_REGISTRY_SOURCE_URL",
+        ),
+        (metadata, "EXPLORER_REGISTRY_METADATA_SOURCE_URL"),
+        (policy, "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL"),
+    ] {
+        for bad in [
+            "/",
+            "https://other.example.org/denylist",
+            "https://other.example.org/denylist/",
+            "http://localhost:8701/denylist",
+            "https://other.example.org/?q=1",
+            "https://local.example.org",
+            "http://10.0.0.1/",
+        ] {
+            let mut settings = Settings::for_tests(parse(&[key, bad]));
+            settings.public_url = "https://local.example.org".into();
+            settings.allow_private_sources = false;
+            let error = settings.validate().unwrap_err().to_string();
+            assert!(error.contains(label), "{error}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn registry_keeps_moderation_independent_of_metadata_on_every_route() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    crate::content::denylist::add(&db.pool, "local", "0xoperator")
+        .await
+        .unwrap();
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let metadata = origin.local_addr().unwrap();
+    let backend = Router::new().fallback(|| async { Json(json!([{"id":"metadata"}])) });
+    tokio::spawn(axum::serve(origin, backend).into_future());
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let moderation = origin.local_addr().unwrap();
+    let backend = Router::new().route(
+        "/denylist",
+        get(|uri: axum::http::Uri| async move {
+            if uri.query().is_some() {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            Json(json!([{"entity_id":"remote","reason":"policy","created_at":"1"}])).into_response()
+        }),
+    );
+    tokio::spawn(axum::serve(origin, backend).into_future());
+    for mode in ["split", "metadata-disabled", "local-moderation"] {
+        let mut sources = sources_at(moderation);
+        sources.registry_metadata = Some(if mode == "metadata-disabled" {
+            String::new()
+        } else {
+            format!("http://{metadata}")
+        });
+        if mode == "split" {
+            sources.registry = String::new();
+            sources.registry_denylist = Some(format!("http://{moderation}"));
+        } else if mode == "local-moderation" {
+            sources.registry_denylist = Some(String::new());
+        }
+        let node = node_with_db(Settings::for_tests(sources), db.pool.clone()).await;
+        let app = router(node.state.clone());
+        for path in [
+            "entities/active",
+            "entities/versions",
+            "entities/status",
+            "entities/status/test",
+            "queues/status",
+            "worlds/missing.eth/manifest",
+        ] {
+            let boot = matches!(path, "entities/active" | "entities/versions");
+            let (status, payload) = call_json(
+                &app,
+                if boot { "POST" } else { "GET" },
+                &format!("/asset-bundle-registry/{path}"),
+                boot.then(|| json!({"pointers":["0,0"]})),
+            )
+            .await;
+            if mode == "metadata-disabled" {
+                if boot {
+                    assert_eq!((status, payload), (StatusCode::OK, json!([])));
+                } else {
+                    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                }
+            } else {
+                assert_eq!(
+                    (status, payload),
+                    (StatusCode::OK, json!([{"id":"metadata"}])),
+                    "{mode} {path}"
+                );
+            }
+        }
+        let path = "/asset-bundle-registry/denylist";
+        let (status, payload) = call_json(&app, "GET", path, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(payload[0]["entity_id"], "local");
+        if mode == "local-moderation" {
+            assert_eq!(payload.as_array().unwrap().len(), 1);
+        } else {
+            assert_eq!(payload[1]["entity_id"], "remote");
+            assert_eq!(payload[1]["reason"], "policy");
+            for method in ["HEAD", "GET"] {
+                assert_eq!(
+                    call(&app, method, &format!("{path}?failed"), None).await.0,
+                    StatusCode::SERVICE_UNAVAILABLE
+                );
+            }
+        }
+    }
+    db.teardown().await;
 }
 
 /// The Registry gateway is opt-in: `ABGEN_ADMIN_URL` (the ops console's

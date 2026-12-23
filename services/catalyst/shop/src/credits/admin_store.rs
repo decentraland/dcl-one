@@ -402,11 +402,8 @@ impl Credits {
                 studio_name,
                 shop_base_url: &self.shop_base_url,
             });
-            crate::shared::notifications::insert_notifications_without_wake(
-                &mut **tx,
-                &[notification],
-            )
-            .await?;
+            crate::shared::notifications::queue_shop_notifications(&mut **tx, &[notification])
+                .await?;
         }
 
         Ok((
@@ -752,7 +749,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs();
-        crate::jobs::shared_cache::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
+        crate::jobs::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
         Ok(pack)
     }
 
@@ -801,7 +798,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs();
-        crate::jobs::shared_cache::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
+        crate::jobs::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
         Ok(pack)
     }
 
@@ -832,7 +829,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs();
-        crate::jobs::shared_cache::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
+        crate::jobs::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
         Ok(())
     }
 

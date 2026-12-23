@@ -13,5 +13,6 @@
     "shot"
   ],
   "description": "A virtual camera that can be used to change the player's view. Use the Change Camera action to switch to this camera.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

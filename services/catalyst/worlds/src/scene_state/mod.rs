@@ -120,6 +120,9 @@ pub const DEFAULT_REALM_NAME: &str = "dcl-one";
 /// stops whenever a client is present does not reload on every reconnect.
 pub(crate) const STOPPED_RELOAD_COOLDOWN: Duration = Duration::from_secs(10);
 
+/// Maximum time between authority checks on a host with no clients.
+const AUTHORITY_IDLE_WAIT: Duration = Duration::from_secs(30);
+
 /// Which scene a `/ws/{scene}` (or admin) path names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SceneKey {
@@ -260,8 +263,8 @@ pub struct RawSettings {
     /// client, an unhosted scene that has a local active deployment with
     /// `authoritativeMultiplayer` set.
     pub autoload: bool,
-    /// `SCENE_HOST_SWEEP_INTERVAL_SECS` (30; 0 disables): the re-admission and
-    /// redeploy sweep.
+    /// `SCENE_HOST_SWEEP_INTERVAL_SECS` (30; 0 disables): reload and idle unload.
+    /// Admission recovery runs independently.
     pub sweep_interval_secs: u64,
     /// `SCENE_HOST_IDLE_UNLOAD_SECS` (300; 0 disables): the sweep unloads a
     /// scene that has had no client for this long, including one loaded by
@@ -575,6 +578,7 @@ pub struct SceneHostState {
     loads: SceneLocks,
     /// The jobs' root token once `spawn_jobs` ran: every per-scene delegation
     /// renewal loop stops with it, not only when its scene is dropped.
+    local_startup: tokio::sync::watch::Sender<Option<&'static str>>,
     shutdown: std::sync::OnceLock<tokio_util::sync::CancellationToken>,
     authority_wake: tokio::sync::Notify,
     authority_cursor: parking_lot::Mutex<Option<(String, u64)>>,
@@ -605,11 +609,18 @@ pub type SharedState = Arc<SceneHostState>;
 struct SceneLocks {
     /// Held, never across an await, while a scene is looked up and a client
     /// added, or a scene removed.
-    membership: parking_lot::Mutex<()>,
+    membership: parking_lot::Mutex<Membership>,
     /// One lock per key: loads of the same key run one at a time.
     per_key: parking_lot::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Loads in flight, counted against the scene cap.
     loading: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Default)]
+struct Membership {
+    /// Set when the authority loop found no clients. Only the first join
+    /// interrupts that wait, so busy hosts keep their normal cadence.
+    wake_authority_on_join: bool,
 }
 
 struct SlotReservation<'a>(Option<&'a std::sync::atomic::AtomicUsize>);
@@ -659,6 +670,7 @@ impl SceneHostState {
             fetch_http,
             eip1654,
             loads: SceneLocks::default(),
+            local_startup: tokio::sync::watch::channel(None).0,
             shutdown: std::sync::OnceLock::new(),
             authority_wake: tokio::sync::Notify::new(),
             authority_cursor: parking_lot::Mutex::new(None),
@@ -807,7 +819,7 @@ impl SceneHostState {
         identity: &scene::SceneIdentity,
         add: &mut Option<F>,
     ) -> anyhow::Result<Option<(Arc<scene::Scene>, R)>> {
-        let _membership = self.loads.membership.lock();
+        let mut membership = self.loads.membership.lock();
         match self.scenes.get(&identity.key.room_key()) {
             // A stopped runtime is not joined: the load that follows replaces
             // it, kicking whoever is left through `remove_hosted`.
@@ -815,6 +827,10 @@ impl SceneHostState {
             Some(scene) if scene.identity.scene_id() == identity.scene_id() => {
                 let add = add.take().ok_or_else(|| anyhow!("client already added"))?;
                 let added = add(&scene);
+                if membership.wake_authority_on_join {
+                    membership.wake_authority_on_join = false;
+                    self.authority_wake.notify_one();
+                }
                 Ok(Some((scene, added)))
             }
             Some(_) => Err(anyhow!(
@@ -947,6 +963,12 @@ impl SceneHostState {
         if let Some(name) = payload.strip_prefix("world:")
             && let Ok(world) = WorldName::parse(name)
         {
+            // SceneKey::World uses the canonical world name as its room key.
+            // A hint for a different host needs neither a snapshot nor a pass.
+            // First admission still wakes an idle host independently.
+            if self.scenes.get(world.key()).is_none() {
+                return;
+            }
             let hosted: std::collections::BTreeSet<String> = self
                 .scenes
                 .all()
@@ -1160,38 +1182,88 @@ impl SceneHostState {
         summary
     }
 
-    /// The `scene-host-sweep` periodic job and, when configured, the one-shot
-    /// load of the local development scene.
+    /// Load the optional development scene once alongside server startup.
+    /// The server owns this future, so shutdown never leaves a detached load.
+    pub async fn preload_local(&self) {
+        if self.settings.local_scene_path.is_none() {
+            return;
+        }
+        let shutdown = self.shutdown_token();
+        let outcome = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => "cancelled",
+            result = crate::jobs::catch_panic(self.load(&SceneKey::Local)) => match result {
+                Ok(Ok(())) => "loaded",
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "failed to load SCENE_HOST_LOCAL_SCENE_PATH");
+                    "failed"
+                }
+                Err(error) => {
+                    tracing::error!(%error, "local development scene startup panicked");
+                    "panicked"
+                }
+            }
+        };
+        self.local_startup.send_replace(Some(outcome));
+        self.authority_wake.notify_one();
+    }
+
+    /// Only early development joins wait. A client cannot initiate a load.
+    async fn wait_local_startup(&self) {
+        if self.settings.local_scene_path.is_some() {
+            let mut status = self.local_startup.subscribe();
+            let _ = tokio::time::timeout(Duration::from_secs(3), status.wait_for(Option::is_some))
+                .await;
+        }
+    }
+
+    /// Arm the wake before checking current membership. A join during the
+    /// previous pass is visible here. This loop is the sole waiter, so a
+    /// later join leaves a permit even before the first poll.
+    fn arm_authority_wait(&self, interval: &mut tokio::time::Interval) -> impl Future<Output = ()> {
+        let wake = self.authority_wake.notified();
+        let idle = {
+            let mut membership = self.loads.membership.lock();
+            membership.wake_authority_on_join = !self.scenes.has_clients();
+            membership.wake_authority_on_join
+        };
+        if idle {
+            interval.reset_after(AUTHORITY_IDLE_WAIT);
+        }
+        async move {
+            tokio::select! {
+                _ = interval.tick() => {},
+                _ = wake => {},
+            }
+            if idle {
+                interval.reset();
+            }
+        }
+    }
+
+    /// Start mandatory authority checks and the optional scene sweep.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let _ = self.shutdown.set(jobs.root_token());
-        if self.settings.local_scene_path.is_some() {
-            let state = self.clone();
-            jobs.spawn("scene-host-local-scene", move |_ctx| async move {
-                if let Err(e) = state.load(&SceneKey::Local).await {
-                    tracing::warn!(error = %e, "failed to load SCENE_HOST_LOCAL_SCENE_PATH");
-                }
-                Ok(())
-            });
-        }
         let state = self.clone();
         jobs.spawn("scene-host-authority", move |ctx| async move {
             let run = async {
                 let mut interval = tokio::time::interval(Duration::from_secs(1));
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                let mut next = tokio::time::Instant::now();
+                interval.tick().await;
                 loop {
-                    tokio::select! {
-                        _ = interval.tick() => {},
-                        _ = state.authority_wake.notified() => {},
-                    }
-                    tokio::time::sleep_until(next).await;
                     let began = std::time::Instant::now();
                     let summary = state.recheck_authority().await;
-                    ctx.progress(format!(
-                        "{summary:?}; pass {} ms",
-                        began.elapsed().as_millis()
-                    ));
-                    next = tokio::time::Instant::now() + Duration::from_millis(250);
+                    let mut progress =
+                        format!("{summary:?}; pass {} ms", began.elapsed().as_millis());
+                    if state.settings.local_scene_path.is_some() {
+                        let status = state.local_startup.borrow().unwrap_or("loading");
+                        progress.push_str(&format!("; local startup {status}"));
+                    }
+                    ctx.progress(progress);
+                    ctx.pass_done();
+                    let next = tokio::time::Instant::now() + Duration::from_millis(250);
+                    state.arm_authority_wait(&mut interval).await;
+                    tokio::time::sleep_until(next).await;
                 }
             };
             tokio::select! { _ = ctx.cancel.cancelled() => {}, _ = run => {} }

@@ -2064,7 +2064,6 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           thumbnail: listing.thumbnail || undefined,
           ...(listing.isSmart ? { smart: true } : {}),
           category: listing.category === 'emote' ? 'emote' : (listing.wearableCategory ?? listing.category),
-          ...(listing.urn ? { urn: listing.urn } : {}),
           credits: unitCredits.get(line.id) ?? 0,
           key: line.id
         }
@@ -3426,6 +3425,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       result = await svc.run(
         {
           creditSurface: 'in_world',
+          shopCheckout: op.cart || op.cartSplit || op.checkout?.cart ? 'cart' : 'buy_now',
           // The buyer's confirmation still stands while the sign-in, the wallet and the quote it was given on do
           // (`current`): every credit, approval and sale of the run reads it right before starting (`@shop/model/review`).
           ctx: { buyer: quote.buyer, provider: svc.guard(prompting(op, intentProvider(wallet, confirmed, current), quote.kind), intent), reader: svc.reader(), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay, review: { live: current } },

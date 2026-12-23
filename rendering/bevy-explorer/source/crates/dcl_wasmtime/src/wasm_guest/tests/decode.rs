@@ -19,8 +19,7 @@ use super::*;
 use dcl_component::{SceneComponentId, SceneEntityId};
 
 fn bundle() -> String {
-    std::fs::read_to_string(format!("{GUESTS}/scenes/ui-compare/bin/index.js"))
-        .expect("build scene-runtime/scenes/ui-compare first")
+    built_in_tree("ui-compare")
 }
 
 /// Who is to make the object for a value's bytes when the core deals with the message: the
@@ -990,10 +989,15 @@ fn compare(engine: impl Fn() -> Engine) {
 
 /// A case in the guest, or in V8.
 fn played(engine: Engine, in_v8: bool) -> Played {
+    played_of(bundle(), engine, in_v8)
+}
+
+/// The same, of a build of the scenes.
+fn played_of(bundle: String, engine: Engine, in_v8: bool) -> Played {
     let _turn = ui::ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let scene_js = SceneJsFile(std::sync::Arc::new(bundle()));
+    let scene_js = SceneJsFile(std::sync::Arc::new(bundle));
     if in_v8 {
         return play_against(engine, run_in_v8(scene_js), TICKS);
     }
@@ -1396,11 +1400,11 @@ type Counted = (&'static str, [Option<usize>; 3], [usize; 2]);
 /// What the `-counted` case of each component says the core did, in the guest: how many
 /// messages it dealt with itself, how many of their values it made itself and how many it had
 /// the SDK's decoder make. With the table: how many values it has for each of the two.
-fn counted() -> Vec<Counted> {
+fn counted(bundle: &str) -> Vec<Counted> {
     swept()
         .iter()
         .map(|swept| {
-            let played = played(swept.engine(false, true), false);
+            let played = played_of(bundle.to_owned(), swept.engine(false, true), false);
             let said = played
                 .logs
                 .iter()
@@ -1426,7 +1430,7 @@ fn counted() -> Vec<Counted> {
 #[test]
 #[ignore = "needs the guest and scene-runtime/scenes/ui-compare built"]
 fn the_core_deals_with_every_value_swept() {
-    for (case, [dealt, ..], [core, sdk]) in counted() {
+    for (case, [dealt, ..], [core, sdk]) in counted(&bundle()) {
         assert_eq!(dealt, Some((GROUPS + 1) * (core + sdk)), "{case}");
     }
 }
@@ -1438,7 +1442,24 @@ fn the_core_deals_with_every_value_swept() {
 #[test]
 #[ignore = "needs the guest and scene-runtime/scenes/ui-compare built"]
 fn the_core_makes_the_values_it_is_sure_of() {
-    for (case, [_, itself, by_sdk], [core, sdk]) in counted() {
+    makes_the_values_it_is_sure_of(&bundle());
+}
+
+// The same for a bundle as a client plays it: rewritten, with the core reading each component
+// in the shape the bundle's own SDK has it in.
+#[test]
+#[ignore = "needs the guest built, and the rewrite inputs built"]
+fn the_core_makes_the_values_it_is_sure_of_in_a_bundles_shapes() {
+    let file = format!("{GUESTS}/built/rewrite/ui-compare-in-tree.core.js");
+    let bundle = std::fs::read_to_string(&file).unwrap_or_else(|_| {
+        panic!("{file}: build it first (scene-runtime/tools/build_rewrite_inputs.sh)")
+    });
+    assert!(bundle.contains(r#""PBMaterial":"PBMaterial:"#), "{file}");
+    makes_the_values_it_is_sure_of(&bundle);
+}
+
+fn makes_the_values_it_is_sure_of(bundle: &str) {
+    for (case, [_, itself, by_sdk], [core, sdk]) in counted(bundle) {
         assert_eq!(
             itself,
             Some((GROUPS + 1) * core),
