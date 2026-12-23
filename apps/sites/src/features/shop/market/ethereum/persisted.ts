@@ -51,8 +51,9 @@ export function keptTransfer(
   // Only the last record that went counts: it is who controls it now.
   const given = sent.find(({ record }) => record.step === "approve" && record.outcome === "success");
   if (!given || sent.some(({ record }) => record.step === "buy" && record.outcome === "success" && record.sentAt >= given.record.sentAt)) return null;
-  // A transfer sent since the record, which the account dismissed: it let that go, halfway or not. A record step tried
-  // again at the record's own nonce is no such send: only one of them could be mined, and the record was.
+  // A transfer sent since the record, which the account dismissed: it let that go, halfway or not. A send at the record's
+  // own nonce is no such send, whoever it was for (the record step tried again, or a try for somebody else in its place):
+  // only one of them could be mined, and the record was, so its recipient controls the NAME.
   if (sent.some(({ record }) => record.nonce !== given.record.nonce && record.dismissed && record.sentAt >= given.record.sentAt)) return null;
   return { to: given.to, others: [], halfway: true };
 }

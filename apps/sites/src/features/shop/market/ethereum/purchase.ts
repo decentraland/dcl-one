@@ -1070,12 +1070,13 @@ export class EthereumPurchaseStore {
   }
 }
 
+/** What a NAME's transfer left halfway leaves (`halfway`, `stillHeld`, `stillGiven`). */
+type Halfway = Pick<PurchaseView, "stillHeld" | "stillGiven" | "halfway">;
+
 /**
  * A NAME's record that went and isn't the recipient's anymore, with the NAME not known to have left: its own step would only
  * be refused for that, whatever fee is confirmed for it.
  */
-type Halfway = Pick<PurchaseView, "stillHeld" | "stillGiven" | "halfway">;
-
 const controlLeft = ({ stillHeld, stillGiven }: Halfway) => stillHeld !== false && stillGiven === false;
 
 function stateOf(record: SendRecord): ShopEthereumSentStep["state"] {
