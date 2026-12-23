@@ -283,6 +283,15 @@ export class ConsoleError extends Error {
   }
 }
 
+/** A command that failed because the client is gone: the page crashed, or the browser exited or was
+ *  closed. No later command can answer, so `until` does not retry one. */
+export class ClientGoneError extends ConsoleError {
+  constructor(line: string, output: string) {
+    super(line, output)
+    this.name = 'ClientGoneError'
+  }
+}
+
 /** Whitespace as the engine splits a console line on it (`crates/console/src/line.rs`): Unicode's
  *  White_Space, which `\s` differs from (no U+0085, and U+FEFF beside). */
 export const CONSOLE_SPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/

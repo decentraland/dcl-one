@@ -18,6 +18,7 @@
     /fixture_state    {crossOriginIsolated, hasFocus, active, value, size: [innerWidth, innerHeight]}
     /fixture_log      console.log the text ({"text": "..."}), for the driver's console capture
     /fixture_reload   load the whole page again and never answer, as a confirmed sign-out does
+    /fixture_hang     never answer
 -->
 <html lang="en">
 <head>
@@ -95,7 +96,8 @@
           value: search.value,
           size: [window.innerWidth, window.innerHeight]
         })
-      }
+      },
+      '/fixture_hang': { args: [], help: 'never answer', run: () => new Promise(() => {}) }
     }
     const pageCommand = (line) => {
       const trimmed = String(line).trim()

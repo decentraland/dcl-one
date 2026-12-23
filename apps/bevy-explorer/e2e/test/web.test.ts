@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { after, before, describe, test } from 'node:test'
-import { ConsoleError } from '../driver/console.ts'
+import { ClientGoneError, ConsoleError } from '../driver/console.ts'
 import { Explorer } from '../driver/explorer.ts'
 import { PACKAGE_ROOT } from '../driver/paths.ts'
 import { serveWebApp, type StaticServer } from '../driver/serve.ts'
@@ -52,6 +52,12 @@ describe('WebConsole', { skip: chrome ? false : 'no Chrome installed' }, () => {
     })
     assert.ok(Date.now() - started < 10_000, `it waited ${Date.now() - started} ms`)
     assert.equal(await web.run('player_position'), '(1, 2, 3)')
+  })
+
+  test('a command to a browser that is gone is a ClientGoneError', async () => {
+    const gone = await WebConsole.launch({ url: server.url, chrome, headless: true, readyTimeoutMs: 60_000 })
+    await gone.close()
+    await assert.rejects(gone.run('/player_position'), ClientGoneError)
   })
 
   test('a HUD click is real input and changes the world state', async () => {
