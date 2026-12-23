@@ -356,13 +356,13 @@
     outline: 0;
   }
   & input::placeholder {
-    color: var(--dcl-neutrals-silver);
+    color: var(--dcl-neutrals-gray);
     opacity: 1;
   }
   & > span {
     flex: none;
     font-size: 12px;
-    color: var(--dcl-neutrals-silver);
+    color: var(--dcl-neutrals-gray);
     font-variant-numeric: tabular-nums;
   }
   &[data-disabled] {
@@ -698,9 +698,10 @@
 
 .reviewWas {
   display: inline-flex;
+  /* The currency mark after the number; row-reverse flips the packing, so flex-start keeps it right-aligned. */
   flex-direction: row-reverse;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 2px;
   color: var(--dcl-neutrals-silver);
   text-decoration: line-through;
@@ -733,7 +734,7 @@
 }
 
 .unaffectedInfo {
-  /* Drawn at 14px, hit at 26px: padding cancelled by an equal negative margin. */
+  /* Drawn at 16px, hit at 26px: padding cancelled by an equal negative margin. */
   width: 16px;
   height: 16px;
   padding: 5px;

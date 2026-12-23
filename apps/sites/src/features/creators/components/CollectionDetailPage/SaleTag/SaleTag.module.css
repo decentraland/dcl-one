@@ -20,7 +20,9 @@
     white-space: nowrap;
   }
 
+  /* Its own colour, so a consumer's text colour does not reach the cut. a11y exception saletag-contrast. */
   .pct {
     font-weight: 600;
+    color: var(--dcl-system-red);
   }
 }

@@ -5,7 +5,6 @@
   --color-text2: #242129; /* Neutrals/Soft Black 2 */
   /* Gray 3 @ 25%: the only way a hairline reads equally faint over both white and grey surfaces. */
   --color-card-line: rgba(160, 155, 168, 0.25);
-  /* The Shop's discount tag: pink fill, red ink. Same values as the Shop, so a discount reads the same in both. */
   --color-rarity-bg: rgba(161, 75, 243, 0.3);
   --color-dcl-red-hover: #ff4269;
   --color-ok: #1ea672;

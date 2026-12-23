@@ -19,9 +19,6 @@
 }
 
 .header {
-  gap: 16px;
-  padding: 12px 16px;
-
   &[data-table="rescue"] {
     grid-template-columns: minmax(0, 2fr) minmax(90px, 1fr) minmax(110px, 1fr) minmax(130px, 1fr) minmax(120px, 1fr);
   }
