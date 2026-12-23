@@ -29,7 +29,7 @@ use dcl_component::{
     DclReader, DclWriter, SceneComponentId, SceneEntityId,
 };
 use dcl_types::interface::{ComponentPosition, CrdtType};
-use input_manager::{InputManager, InputPriority, WalkToggle};
+use input_manager::{InputManager, InputPriority, ScenePresses, WalkToggle};
 use ipfs::{
     ipfs_path::{IpfsPath, IpfsType},
     IpfsAssetServer,
@@ -1321,6 +1321,7 @@ fn broadcast_movement_info(
     mut scenes: Query<(Entity, &mut RendererSceneContext, &MovementPeriod)>,
     time: Res<Time>,
     input_manager: InputManager,
+    presses: Res<ScenePresses>,
     walk: Res<WalkToggle>,
     mut buf: Local<Vec<u8>>,
 ) {
@@ -1340,7 +1341,7 @@ fn broadcast_movement_info(
 
     // left out while walking: the stick's push would set the speed in place of the walk key
     info.0.move_stick = input_manager
-        .get_stick(MOVE_SET, InputPriority::Scene)
+        .get_stick(MOVE_SET, &presses)
         .filter(|_| !walk.walking())
         .map(Vector2::from);
 

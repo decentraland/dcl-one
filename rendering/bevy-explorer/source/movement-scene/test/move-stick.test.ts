@@ -45,6 +45,31 @@ test('a stick pulled back turns the move at once', () => {
   assert.ok(s.az < 0)
 })
 
+// The heading in degrees, to the right of forward.
+const heading = (s: State) => Math.atan2(s.ax, s.az) * 180 / Math.PI
+
+test('a stick flicked past the side turns the move there without first throwing it back', () => {
+  for (const frames of [1, 5]) {
+    for (const deg of [89, 91, 100, 120, 150]) {
+      const s = initialState()
+      push(s, 0, 60)
+      let last = 0
+      for (let i = 1; i <= 60; i++) {
+        push(s, deg * Math.min(1, i / frames), 1)
+        const at = heading(s)
+        // it goes from forward to the stick the short way, never past the stick nor back toward forward
+        assert.ok(at > last - 1e-6 && at < deg + 1e-6, `${deg} degrees over ${frames}, frame ${i}: ${last} to ${at}`)
+        last = at
+      }
+      assert.ok(deg - last < 1, `${deg} degrees over ${frames}: ends at ${last}`)
+    }
+  }
+  // a stick 2 degrees further starts the turn at most a few degrees further, across the side as anywhere else
+  const first = (deg: number) => { const s = initialState(); push(s, 0, 60); push(s, deg, 1); return heading(s) }
+  for (let deg = 60; deg < 178; deg += 2) assert.ok(Math.abs(first(deg + 2) - first(deg)) < 6, `${deg}: ${first(deg)} to ${first(deg + 2)}`)
+  assert.ok(first(91) < 6, `91 degrees: ${first(91)}`)
+})
+
 test('a stick rolled past an axis does not throw the move to the other side', () => {
   const s = initialState()
   push(s, 20, 60)

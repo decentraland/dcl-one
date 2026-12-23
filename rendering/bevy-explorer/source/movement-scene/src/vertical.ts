@@ -13,7 +13,7 @@ import {
 import { engineDriven, horizontalResync, playerPosition, playerRotation, prevActualVelocity, prevExternalVelocity, prevRequestedVelocity, tickTime, velocity } from '.';
 import { movementAxis } from './horizontal';
 import { doubleJumpHeight, glideEnabled, glidingFallingSpeed, jumpHeight, landingStunTime, maxAirJumps, maxGroundJumps, sprintJumpHeight, sprintSpeed } from './parameters';
-import { frameTime, oneStep, stepsFor, tickAdvance } from './clock';
+import { frameTime, missedTime, oneStep, ownTime, stepsFor } from './clock';
 import { GlideProp } from './glide-prop';
 import { intoFace, NO_SLOPE, Slope, slope, updateSlope } from './slope';
 import { handOver, legacyHoldsGravity, legacyLaunches, legacyVerticalSpeed } from './legacy-push';
@@ -202,7 +202,6 @@ export function initialVState(): VState {
   };
 }
 const vstate: VState = initialVState();
-var jumpWasPressed = false;
 var prevJumpPressed = false;
 var prevRunning = false;
 
@@ -498,27 +497,40 @@ function heldUntil(s: VState, pressed: boolean): number {
   return pressed ? s.consumedT + JUMP_HOLD_TIME : -Infinity;
 }
 
-// Advances the model by `time` (s) in steps of the frame's length, on `slope` (src/slope.ts). A landing that stuns
+// The frames the scene missed before a tick's own (src/clock.ts): their time (s) and the keys of the last tick.
+export type MissedFrames = { time: number; pressed: boolean; running: boolean };
+const NONE_MISSED: MissedFrames = { time: 0, pressed: false, running: false };
+
+// Advances the model by the frames it `missed`, then by `time` (s), in steps of the frame's length, on `slope`
+// (src/slope.ts). A new `press` of the jump key is due on the first step after the missed frames. A landing that stuns
 // stuns from its step on the next tick, unless a push launches the avatar (`pushLaunched`) by then: scenes run in
 // parallel, so a bounce pad's push reaches this scene a tick after the pad's scene saw the avatar, which can be after
 // the landing it fired ahead of. A push that reaches it later comes after the stun has started. The horizontal model
 // reads the stun on the landing tick, before it is set, so the stun stops the move from the tick after.
 export function vadvance(
   s: VState, pressed: boolean, running: boolean, onGround: boolean, noGravity: boolean, time: number,
-  slope: Slope = NO_SLOPE, pushLaunched = false,
+  slope: Slope = NO_SLOPE, pushLaunched = false, missed = NONE_MISSED, press = false,
 ) {
   if (s.stunLandT !== NEVER) {
     if (!pushLaunched) s.stunEndT = s.stunLandT + landingStunTime;
     s.stunLandT = NEVER;
   }
-  const n = stepsFor(time);
   // the tick that finds the ground after the air (see vstep's glide close)
   const touchdown = onGround && !s.groundedLast;
   slope = underGlider(s, slope);
-  for (let k = 0; k < n; k++) {
-    vstep(s, pressed, running, onGround, touchdown && onGround, noGravity, time / n, slope);
-    if (s.launched) onGround = false;
+  const run = (time: number, pressed: boolean, running: boolean) => {
+    const n = stepsFor(time);
+    for (let k = 0; k < n; k++) {
+      vstep(s, pressed, running, onGround, touchdown && onGround, noGravity, time / n, slope);
+      if (s.launched) onGround = false;
+    }
+  };
+  run(missed.time, missed.pressed, missed.running);
+  if (press) {
+    s.triggerT = s.t;
+    s.pressBack = missed.time;
   }
+  run(time, pressed, running);
 }
 
 // The jumps given back, by a landing or by an upward legacy impulse near the ground: the jumps count from none again,
@@ -588,21 +600,9 @@ function applyJumpAndGravity(noGravity: boolean) {
   else if (!onGround) vstate.topY = vstate.prop === GlideProp.GLIDING ? playerPosition.y : playerPosition.y > placedY ? Math.max(vstate.topY, playerPosition.y) : vstate.topY;
   vstate.launched = false;
   vstate.airLaunched = false;
-  // The keys hold from this frame on: its step runs on them, and a press is due on it. A tick that covers more than its
-  // frame runs on the previous tick's keys, and a press is then due on the first step after it.
-  const press = pressed && !jumpWasPressed;
-  const inFrame = stepsFor(tickAdvance) === 1 && tickAdvance <= frameTime + EPS;
-  if (inFrame) {
-    prevJumpPressed = pressed;
-    prevRunning = running;
-    if (press) {
-      vstate.triggerT = vstate.t;
-      vstate.pressBack = 0;
-    }
-  }
   const replyVy = verticalTick(
-    vstate, prevExternalVelocity.y, onGround, pushLaunched, prevJumpPressed, prevRunning, noGravity, tickAdvance, tickTime,
-    slope,
+    vstate, prevExternalVelocity.y, onGround, pushLaunched, pressed, running, noGravity, ownTime, tickTime, slope,
+    { time: missedTime, pressed: prevJumpPressed, running: prevRunning }, pressed && !prevJumpPressed,
   );
   // a push launch ends once the avatar no longer rises
   if (pushLaunched && vstate.vy + vstate.ve + legacyVerticalSpeed() <= 0) pushLaunched = false;
@@ -614,12 +614,6 @@ function applyJumpAndGravity(noGravity: boolean) {
     jumpStartHeight = playerPosition.y;
   }
 
-  if (press && !inFrame) {
-    vstate.triggerT = vstate.t;
-    // the frames of this tick before the current one
-    vstate.pressBack = Math.max(0, tickAdvance - frameTime);
-  }
-  jumpWasPressed = pressed;
   prevJumpPressed = pressed;
   prevRunning = running;
 
@@ -642,17 +636,17 @@ export function resyncVertical(s: VState, actualVy: number) {
 }
 
 // One tick of the vertical model: takes the engine's push, summed over the engine's frame `pushTime`, runs the steps
-// over `time`, and returns the vertical speed to reply. A push is added before the steps, so they carry it and the
-// reply sends what they moved. On the ground a push that does not launch the avatar (`pushLaunched`) is the ground's to
-// stop, except on the tick a jump leaves the ground: that tick takes it after its steps, and the reply sends it as it
-// is. On a steep face, where the avatar counts as on the ground, the pushes' vertical speed stops unless a push
-// launches the avatar or an air jump holds the height, which leaves the face; their steady force up, like gravity, acts
-// along the face (ownMove). A jump that leaves the face takes the part of the tick's push that arrives at once after
-// its steps, as a jump off the ground takes the push. On a steep face the reply also sends the slide's horizontal
-// velocity (s.sx, s.sz: slopeReply).
+// over the frames it `missed` and then over `time` (vadvance), and returns the vertical speed to reply. A push is
+// added before the steps, so they carry it and the reply sends what they moved. On the ground a push that does not
+// launch the avatar (`pushLaunched`) is the ground's to stop, except on the tick a jump leaves the ground: that tick
+// takes it after its steps, and the reply sends it as it is. On a steep face, where the avatar counts as on the
+// ground, the pushes' vertical speed stops unless a push launches the avatar or an air jump holds the height, which
+// leaves the face; their steady force up, like gravity, acts along the face (ownMove). A jump that leaves the face
+// takes the part of the tick's push that arrives at once after its steps, as a jump off the ground takes the push.
+// On a steep face the reply also sends the slide's horizontal velocity (s.sx, s.sz: slopeReply).
 export function verticalTick(
   s: VState, push: number, onGround: boolean, pushLaunched: boolean, pressed: boolean, running: boolean,
-  noGravity: boolean, time: number, pushTime: number, slope: Slope = NO_SLOPE,
+  noGravity: boolean, time: number, pushTime: number, slope: Slope = NO_SLOPE, missed = NONE_MISSED, press = false,
 ): number {
   slope = underGlider(s, slope);
   const pushFirst = !onGround || pushLaunched;
@@ -661,7 +655,7 @@ export function verticalTick(
   const atOnce = pushFirst ? takePush(s, push, onGround, noGravity ? 0 : G, pushTime) : 0;
   if (!pushFirst) s.va = 0;
   if (faceStops) s.ve = 0;
-  vadvance(s, pressed, running, onGround, noGravity, time, slope, pushLaunched);
+  vadvance(s, pressed, running, onGround, noGravity, time, slope, pushLaunched, missed, press);
   let latePush = 0;
   if (s.launched && (!pushFirst || faceStops)) {
     // a jump off the ground, or off a steep face within the coyote time, takes the tick's push after its steps

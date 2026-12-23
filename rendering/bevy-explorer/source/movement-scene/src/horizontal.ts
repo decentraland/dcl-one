@@ -14,7 +14,7 @@ import type { Gait } from './animation-parameters';
 import { airLaunchTime, isGliding, leftEdge, slideVelocity, steepAhead, stunEndTime, stunned, wallContact } from './vertical';
 import { NO_SLOPE, Slope, slope } from './slope';
 import { getWalkAxis } from './walk';
-import { frameTime, oneStep, stepsFor, tickAdvance } from './clock';
+import { missedTime, oneStep, ownTime, stepsFor } from './clock';
 import { settings } from './settings';
 import { turnToward } from './turn';
 
@@ -187,11 +187,17 @@ export function step(s: State, c: StepInput, h: number, pushGrounded: boolean) {
   const accel = c.grounded ? GROUND_ACCEL + (GROUND_MAX_ACCEL - GROUND_ACCEL) * k : AIR_ACCEL + (AIR_MAX_ACCEL - AIR_ACCEL) * k;
 
   if (c.stick) {
-    // A stick holds both axes, so one it leaves at 0 slows down as the other speeds up and a turn keeps its speed. Only a
-    // stick pulled back past the side turns the move at once, as an opposite key does.
-    const back = s.ax * xTarget + s.az * zTarget < 0;
-    s.ax = moveTowards(back && xTarget !== 0 ? Math.sign(xTarget) * Math.abs(s.ax) : s.ax, xTarget, accel * h);
-    s.az = moveTowards(back && zTarget !== 0 ? Math.sign(zTarget) * Math.abs(s.az) : s.az, zTarget, accel * h);
+    // A stick holds both axes, so one it leaves at 0 slows down as the other speeds up and a turn keeps its speed. Of a
+    // move away from the stick, the part against it turns to its side: a stick pulled straight back turns the move at
+    // once, as an opposite key does, and one just past the side hardly does.
+    const along = s.ax * xTarget + s.az * zTarget;
+    if (along < 0) {
+      const f = 2 * along / (xTarget * xTarget + zTarget * zTarget);
+      s.ax -= f * xTarget;
+      s.az -= f * zTarget;
+    }
+    s.ax = moveTowards(s.ax, xTarget, accel * h);
+    s.az = moveTowards(s.az, zTarget, accel * h);
     s.adx = 0; s.adz = 0;
   } else {
     // A held axis keeps its speed when its key flips sign, then moves toward the target. A released axis settles to 0.
@@ -284,9 +290,8 @@ export function updateHorizontalVelocity(push: { x: number, z: number } = { x: 0
   // The pushes fade as on the ground only while the avatar was on it last tick and, after the vertical model that ran
   // before, still is: from the tick it leaves the ground (a launching push, a step off its support, a jump) they fade as
   // in the air.
-  const missed = Math.max(0, tickAdvance - frameTime);
-  advance(state, prevInput, missed, prevInput.grounded && grounded);
-  advance(state, input, tickAdvance - missed, prevInput.grounded && grounded);
+  advance(state, prevInput, missedTime, prevInput.grounded && grounded);
+  advance(state, input, ownTime, prevInput.grounded && grounded);
 
   composeHorizontalReply(state.vx, state.vz, state.ex + push.x, state.ez + push.z,
     input.grounded ? steepAhead() : null, input.grounded ? wallContact() : null, slope, velocity.y, slideVelocity());

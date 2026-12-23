@@ -301,3 +301,57 @@ test('a stick\'s steps sound as the clip it plays', () => {
     assert.equal(tick.gait, name(tick.locomotion.src)!.toLowerCase(), `${speed} m/s`)
   }
 })
+
+test('a stick held near half push keeps one clip and one step sound', () => {
+  for (const hertz of [1, 3]) {
+    for (const from of [1.5, 8]) {
+      const p = new AnimationParameters()
+      for (let i = 0; i < 120; i++) p.update(model({ gait: 'jog', horizontalSpeed: from, stick: true }), DT)
+      const seen = new Set<string>()
+      for (let i = 0; i < 600; i++) {
+        const push = 0.5 + 0.03 * Math.sin(2 * Math.PI * hertz * i * DT)
+        const tick = p.update(model({ gait: 'jog', horizontalSpeed: 1.5 + 6.5 * push, stick: true }), DT)
+        // past the ease from the speed it held before
+        if (i > 60) seen.add(`${name(tick.locomotion.src)} ${tick.gait}`)
+      }
+      assert.deepEqual([...seen], [from === 1.5 ? 'Walk walk' : 'Jog jog'], `${hertz} Hz from ${from} m/s`)
+    }
+  }
+})
+
+test('a jump takes off in the tier of the clip a stick plays, near half push too', () => {
+  for (const [from, clip, start] of [[1.5, 'Walk', 'Jump_Start'], [8, 'Jog', 'Jog_Jump_Start']] as const) {
+    for (const speed of [4.5, 4.75, 5]) {
+      const p = new AnimationParameters()
+      const animator = new Animator(CHARACTER_ANIMATOR)
+      let ground = ''
+      for (const horizontalSpeed of [from, speed]) {
+        for (let i = 0; i < 120; i++) {
+          const tick = p.update(model({ gait: 'jog', horizontalSpeed, stick: true }), DT)
+          animator.update(tick.params, DT)
+          ground = tick.locomotion.src
+        }
+      }
+      const jump = p.update(model({ gait: 'jog', horizontalSpeed: speed, stick: true, jumpCount: 1, jumpStartHeight: 0 }), DT)
+      assert.deepEqual([name(ground), name(animator.update(jump.params, DT).clip)], [clip, start], `${from} to ${speed} m/s`)
+    }
+  }
+})
+
+test('a stick let go near half push eases to a stop without a flash of the other gait', () => {
+  for (const [from, clips] of [[1.5, ['Walk', 'Idle']], [8, ['Jog', 'Walk', 'Idle']]] as const) {
+    const p = new AnimationParameters()
+    const seen: string[] = []
+    const hold = (horizontalSpeed: number, ticks: number, o: Partial<ModelState>) => {
+      for (let i = 0; i < ticks; i++) {
+        const clip = name(p.update(model({ horizontalSpeed, ...o }), DT).locomotion.src)!
+        if (seen[seen.length - 1] !== clip) seen.push(clip)
+      }
+    }
+    hold(from, 120, { gait: 'jog', stick: true })
+    seen.length = 0
+    hold(4.85, 120, { gait: 'jog', stick: true })
+    hold(0, 60, { gait: 'idle' })
+    assert.deepEqual(seen, clips, `from ${from} m/s`)
+  }
+})

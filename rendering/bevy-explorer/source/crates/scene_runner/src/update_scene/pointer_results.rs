@@ -1851,7 +1851,7 @@ fn send_action_events(
     synthetic: Res<SyntheticPointer>,
     mut log: ResMut<PointerEventLog>,
     frame: Res<FrameCount>,
-    mut presses: Local<ScenePresses>,
+    mut presses: ResMut<ScenePresses>,
 ) {
     let mut events_and_consumers = Vec::default(); // (event type, button, option<consuming scene>)
 
@@ -2292,6 +2292,7 @@ mod walk_toggle_tests {
             .init_resource::<CumulativeAxisData>()
             .init_resource::<InputPriorities>()
             .init_resource::<WalkToggle>()
+            .init_resource::<ScenePresses>()
             .init_resource::<ProximityCandidates>()
             .init_resource::<MonotonicTimestamp<PbPointerEventsResult>>()
             .init_resource::<PointerActionTarget>()

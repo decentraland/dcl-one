@@ -20,6 +20,12 @@ const MOVE_BLEND_RATE = 5;
 const FALLING_SPEED = -3; // m/s: below it an ungrounded avatar falls
 const LONG_FALLING_SPEED = -8; // m/s: below it the fall is a long fall
 export const EMOTE_MOVE_BLEND = 0.1; // movement blend above which a requested emote waits
+// The movement blend from which the locomotion tree plays Jog.
+const JOG_BLEND = 1.5;
+// A stick can rest at any speed, so its avatar jogs from STICK_JOG_IN of the blend, a little over half push, and walks
+// again below STICK_JOG_OUT. Between the two it keeps its gait: a thumb held near half push would change it at each tremor.
+const STICK_JOG_IN = 1.55;
+const STICK_JOG_OUT = 1.4;
 // The slide blend eases toward 1 while the slide pose is the slope's target (src/slope.ts), and back to 0, at
 // SLIDE_BLEND_RATE per second.
 const SLIDE_BLEND_RATE = 7;
@@ -68,7 +74,7 @@ export type AnimationTick = {
   jumpingOrFalling: boolean;
   newJump: boolean; // a jump launched on this tick
   locomotion: LocomotionClip; // the clip the Movement state plays on this tick
-  gait: Gait; // the gait the animation plays: the keys', the one a stick's speed is nearer to, or that of a move the engine makes
+  gait: Gait; // the gait the animation plays: the keys', the one of the clip a stick plays, or that of a move the engine makes
 };
 
 // The clip that a state whose clip the scene picks (Movement, the fall states) plays on this tick.
@@ -82,6 +88,9 @@ export type PlayedClip = { src: string; speed: number; playbackTime: number; dur
 export class AnimationParameters {
   // Movement blend: 0 idle, 1 walk, 2 jog, 3 run, each gait scaled by the horizontal speed over its clip's speed.
   moveBlend = 0;
+  // Whether a stick moved the avatar last, up to the end of its stop, and whether the avatar jogs under it (STICK_JOG_IN).
+  private stickGait = false;
+  private stickJogs = false;
   // Jumps since the ground the animation has seen; a rise starts a jump state.
   private jumps = 0;
   // Clip variation of the air jump, drawn when one starts: 0 the plain clip, 1 the Right one.
@@ -119,6 +128,12 @@ export class AnimationParameters {
     // the run key and a disabled jog leave a stick one speed, and that gait's blend
     const stick = m.stick === true && m.engineMoveSpeed === undefined && gait === 'jog';
     this.updateMoveBlend(gait, horizontalSpeed, dt, stick);
+    this.stickGait = stick || (this.stickGait && gait === 'idle');
+    // a stick that takes over from the keys goes on from the gait they play
+    this.stickJogs = this.moveBlend >= (!this.stickGait ? JOG_BLEND : this.stickJogs ? STICK_JOG_OUT : STICK_JOG_IN);
+    // the blend on its gait's side of JOG_BLEND, so the clip, the steps and the jumps' tiers all play that gait
+    const blend = !this.stickGait ? this.moveBlend
+      : this.stickJogs ? Math.max(this.moveBlend, JOG_BLEND) : Math.min(this.moveBlend, JOG_BLEND - 1e-6);
     // not while a jump of the player's own rises: the model counts it again on the same tick
     const restart = m.jumpsGivenBack && !this.prevJumpsGivenBack && m.jumpStartHeight === undefined;
     this.prevJumpsGivenBack = m.jumpsGivenBack;
@@ -133,7 +148,7 @@ export class AnimationParameters {
     const isGrounded = animationGrounded(!inAir, slope.onSteepSlope, slope.stuck);
 
     const params: Params = {
-      MovementBlend: this.moveBlend,
+      MovementBlend: blend,
       Jump: trigger,
       JumpCount: jumps,
       JumpVariation: this.jumpVariation,
@@ -151,13 +166,13 @@ export class AnimationParameters {
     if (moving) this.stopFromWalk = false;
     else if (this.prevMoving && gait === 'idle') this.stopFromWalk = this.prevLocomotion === LOCOMOTION.walk;
     this.prevMoving = moving;
-    const { src, speed } = locomotionClip(this.moveBlend, moving, gait, horizontalSpeed, this.stopFromWalk);
+    const { src, speed } = locomotionClip(blend, moving, gait, horizontalSpeed, this.stopFromWalk);
     const locomotion: LocomotionClip = {
       src, speed, playbackTime: this.locomotionSeek(src, played, stepTime, dt),
       transitionSeconds: this.stopFromWalk && src === LOCOMOTION.idle ? settings.transWalkStop : settings.transLocomotion,
     };
     this.prevLocomotion = src;
-    const steps = stick && stickBlend(horizontalSpeed) < 1.5 ? 'walk' : gait;
+    const steps = stick && !this.stickJogs ? 'walk' : gait;
     return { params, jumpingOrFalling: !isGrounded, newJump, locomotion, gait: steps };
   }
 
