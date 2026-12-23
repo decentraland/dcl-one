@@ -177,8 +177,8 @@ Code that serves none of these deliverables is removed, not kept for reference:
   transactions from its own address, and takes its offers on it
   ([ADR](docs/adr/2026-12-16-email-accounts-pay-on-ethereum.md)). Such an account also sees the copies on sale of an
   item on Ethereum. Used NAMEs stay out: their ENS record needs a reclaim that the Shop doesn't send yet. Behind
-  `dapps-shop-email-trading`, an email account sells a Polygon wearable or emote it holds, changes its listing's price
-  and takes it down, on the web Shop's pages only; the node can't tell its writes from a wallet's, so that switch holds
+  `dapps-shop-email-trading`, an email account sells a Polygon wearable or emote it holds, changes its listing's price,
+  takes it down and accepts an offer on it, on the web Shop's pages only; the node can't tell its writes from a wallet's, so that switch holds
   in the page's in-app signer, an exception to the eligibility rule below
   ([ADR](docs/adr/2026-12-22-email-accounts-sell-on-polygon.md)). `everyone` pages take signed-out visitors too; the
   Shop's Marketplace tabs and the site's LAND link show only once signed in.

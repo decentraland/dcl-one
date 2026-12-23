@@ -1,5 +1,5 @@
 // A wallet bound to one confirmed operation (`signingIntent.ts`). A confirmation point (the screen where the account
-// confirms a listing, a bid, a transfer, a marketplace's permission, a trade's cancellation, a purchase or a NAME) turns
+// confirms a listing, a bid, a transfer, a marketplace's permission, a trade's cancellation, an offer's acceptance, a purchase or a NAME) turns
 // what it showed into a confirmed intent (`confirmIntent`) and wraps the wallet in `intentProvider(wallet, intent, live)`;
 // the operation's builders sign through that wrapper. An intent signs once; a purchase signs each of its units once, a
 // call (a cart's group) at a time.
@@ -66,7 +66,7 @@ const spent = new WeakSet<object>();
 // A purchase's units signed so far, by index: the intent is spent once every unit is.
 const spentUnits = new WeakMap<object, Set<number>>();
 const NONE: ReadonlySet<number> = new Set();
-const INTENT_KINDS: ReadonlySet<string> = new Set<ConfirmableIntent["kind"]>(["listing", "bid", "transfer", "operatorGrant", "tradeCancel", "purchase", "name", "ethereumPurchase"]);
+const INTENT_KINDS: ReadonlySet<string> = new Set<ConfirmableIntent["kind"]>(["listing", "bid", "transfer", "operatorGrant", "tradeCancel", "offerAccept", "purchase", "name", "ethereumPurchase"]);
 
 /** A private copy of `value`, frozen all the way down: what the screen confirmed can't change after it. */
 export function frozenCopy<T>(value: T): T {

@@ -2,9 +2,10 @@ import { encodeFunctionData, parseAbi } from "viem";
 import { describe, expect, it } from "vitest";
 
 import { CHAIN } from "../../model/chain";
+import { MARKETPLACE_ABI as COUPON_MARKETPLACE_ABI } from "../../checkout/chain/abi";
 import { COUPON_MANAGER_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "./contracts";
 import type { OnChainTrade } from "./sendIntent";
-import { boundKind, checkSigningIntent, IntentMismatchError, type BidIntent, type ListingIntent, type OperatorGrantIntent, type TradeCancelIntent, type TransferIntent } from "./signingIntent";
+import { boundKind, checkSigningIntent, IntentMismatchError, type BidIntent, type ListingIntent, type OfferAcceptIntent, type OperatorGrantIntent, type TradeCancelIntent, type TransferIntent } from "./signingIntent";
 
 const ACCOUNT = "0x00000000000000000000000000000000000000a1";
 const ATTACKER = "0x00000000000000000000000000000000000000ee";
@@ -617,5 +618,98 @@ describe("a trade's cancellation", () => {
       expect(boundKind({ primaryType: "MetaTransaction", message: { [field]: "0x6f773280" } })).toBe("cancel");
       expect(boundKind({ primaryType: "MetaTransaction", message: { [field]: encodeFunctionData({ abi: COUPON_MANAGER_ABI, functionName: "cancelSignature", args: [[]] }) } })).toBeNull();
     }
+  });
+});
+
+describe("an offer's acceptance", () => {
+  const older = deployedOffChainMarketplaces(CHAIN_ID).find((m) => m.address !== MARKET.address)!;
+  const mana = { assetType: 1n, contractAddress: MANA as `0x${string}`, value: PRICE, beneficiary: ACCOUNT, extra: "0x" } as const;
+  const token = { assetType: 3n, contractAddress: COLLECTION as `0x${string}`, value: 42n, beneficiary: FRIEND, extra: "0x" } as const;
+  /** The bidder's offer as `accept` takes it: its MANA to the account, for the account's token. */
+  const offer = (over: Partial<OnChainTrade> = {}, checks: Partial<OnChainTrade["checks"]> = {}): OnChainTrade => ({
+    signer: FRIEND,
+    signature: `0x${"ab".repeat(65)}`,
+    checks: {
+      uses: 1n,
+      expiration: BigInt(EXPIRES_S),
+      effective: 0n,
+      salt: `0x${"5a".repeat(32)}`,
+      contractSignatureIndex: 0n,
+      signerSignatureIndex: 0n,
+      allowedRoot: `0x${"0".repeat(64)}`,
+      allowedProof: [],
+      externalChecks: [],
+      ...checks,
+    },
+    sent: [mana],
+    received: [token],
+    ...over,
+  });
+  const intentOf = (t: OnChainTrade = offer()): OfferAcceptIntent => ({ kind: "offerAccept", account: ACCOUNT, chainId: CHAIN_ID, venue: MARKET.address, trade: t });
+  const call = (trades: readonly OnChainTrade[] = [offer()]) => encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [trades] });
+  const accepted = (data: string = call(), venue: { address: string; name: string; version: string } = MARKET, from = ACCOUNT): Json => ({
+    types: {
+      EIP712Domain: TYPES.EIP712Domain,
+      MetaTransaction: [
+        { name: "nonce", type: "uint256" },
+        { name: "from", type: "address" },
+        { name: "functionData", type: "bytes" },
+      ],
+    },
+    domain: { name: venue.name, version: venue.version, verifyingContract: venue.address, salt: SALT },
+    primaryType: "MetaTransaction",
+    message: { nonce: "3", from, functionData: data },
+  });
+
+  it("is signed only for the confirmed offer, on the marketplace it was signed for", () => {
+    ok(intentOf(), accepted());
+    ok({ ...intentOf(), venue: older.address }, accepted(call(), older));
+    // The marketplace gives the token to the signer when the offer names nobody.
+    const unnamed = offer({ received: [{ ...token, beneficiary: `0x${"0".repeat(40)}` }] });
+    ok(intentOf(unnamed), accepted(call([unnamed])));
+  });
+
+  it("is refused for another offer, a second one, trailing data, another venue or another account", () => {
+    expect(reason(intentOf(), accepted(call([offer({ signature: `0x${"cd".repeat(65)}` })])))).toBe("call");
+    expect(reason(intentOf(), accepted(call([offer({}, { salt: `0x${"6b".repeat(32)}` })])))).toBe("call");
+    expect(reason(intentOf(), accepted(call([offer({ sent: [{ ...mana, value: PRICE - 1n }] })])))).toBe("call");
+    expect(reason(intentOf(), accepted(call([offer(), offer()])))).toBe("call");
+    expect(reason(intentOf(), accepted(`${call()}00`))).toBe("call");
+    expect(reason(intentOf(), accepted(call(), older))).toBe("domain");
+    expect(reason(intentOf(), accepted(call(), MARKET, ATTACKER))).toBe("from");
+    expect(reason({ ...intentOf(), venue: ATTACKER }, accepted())).toBe("venue");
+    expect(reason({ ...intentOf(), chainId: CHAIN.ETHEREUM }, accepted())).toBe("venue");
+  });
+
+  it("is refused for the same offer taken with a coupon", () => {
+    const coupon = { signature: "0x12", checks: offer().checks, couponAddress: ATTACKER, data: "0x", callerData: "0x" } as const;
+    const data = encodeFunctionData({ abi: COUPON_MARKETPLACE_ABI, functionName: "acceptWithCoupon", args: [[offer()], [coupon]] } as never);
+    expect(reason(intentOf(), accepted(data))).toBe("call");
+  });
+
+  it.each<[string, OnChainTrade, string]>([
+    ["the account's own offer", offer({ signer: ACCOUNT }), "intent"],
+    ["more than one use", offer({}, { uses: 2n }), "intent"],
+    ["an allow list", offer({}, { allowedRoot: `0x${"11".repeat(32)}` }), "intent"],
+    ["a proof", offer({}, { allowedProof: [`0x${"11".repeat(32)}`] }), "intent"],
+    ["an external check", offer({}, { externalChecks: [{ contractAddress: ATTACKER, selector: "0x12345678", value: "0x", required: true }] }), "intent"],
+    ["no MANA", offer({ sent: [{ ...mana, value: 0n }] }), "sent"],
+    ["MANA priced in USD", offer({ sent: [{ ...mana, assetType: 2n }] }), "sent"],
+    ["another ERC20", offer({ sent: [{ ...mana, contractAddress: ATTACKER }] }), "sent"],
+    ["MANA paid to someone else", offer({ sent: [{ ...mana, beneficiary: ATTACKER }] }), "sent"],
+    ["two payments", offer({ sent: [mana, mana] }), "sent"],
+    ["nothing paid", offer({ sent: [] }), "sent"],
+    ["a collection item", offer({ received: [{ ...token, assetType: 4n }] }), "received"],
+    ["two tokens", offer({ received: [token, { ...token, value: 43n }] }), "received"],
+    ["a token for someone other than the bidder", offer({ received: [{ ...token, beneficiary: ATTACKER }] }), "received"],
+    ["a fingerprint", offer({ received: [{ ...token, extra: "0x12" }] }), "received"],
+  ])("is refused for an offer with %s, even when the call is exactly it", (_, t, why) => {
+    expect(reason(intentOf(t), accepted(call([t])))).toBe(why);
+  });
+
+  it("is never signed as a purchase, nor a cancellation as an acceptance", () => {
+    expect(boundKind(accepted())).toBe("purchase");
+    const cancel = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[offer()]] });
+    expect(reason(intentOf(), accepted(cancel))).toBe("kind");
   });
 });

@@ -1,19 +1,19 @@
 // An email account's resale on the web Shop, behind `dapps-shop-email-trading`: selling a Polygon collection's wearable or
-// emote it holds, changing the price of its own listing, or taking that listing down. The node can't tell an email
+// emote it holds, changing the price of its own listing, taking that listing down, or accepting an offer on it. The node can't tell an email
 // account from a browser wallet, so the switch holds where the account signs: its in-app signer signs a resale step (a
-// marketplace's permission, the old listing's cancellation, the new listing: `resaleIntent.ts`) only through the web Shop's
+// marketplace's permission, the old listing's cancellation, the new listing, an offer's acceptance: `resaleIntent.ts`) only through the web Shop's
 // host, which hands it `webShopResale`, and only for the one operation the account's screen reviewed on the press:
 //
 //  - the screen starts the operation (`reviewResale`): its kind, the account, the chain, the collection and token, the
-//    listing it replaces or takes down (its whole cancellation, read and matched before the press), the new terms (fixed on
-//    the press), and whether it showed the permission's disclosure. It is held to the account's in-app sign-in at that moment;
+//    listing it replaces or takes down (its whole cancellation, read and matched before the press) or the offer it takes
+//    (its whole acceptance, the same), the new terms (fixed on the press), and whether it showed the permission's disclosure. It is held to the account's in-app sign-in at that moment;
 //  - each step's confirmed intent is bound to it (`forResale`), and the signer refuses a resale step that isn't, or that
 //    the operation doesn't take, or that differs from it: another collection, token, chain, price, expiry, venue or
 //    beneficiary; a permission to anyone but the chain's current marketplace, or one never disclosed; a new listing on
-//    an older marketplace, or for more than one use; a cancellation that isn't, byte for byte, the reviewed listing's, or
-//    of a trade whose signature isn't its signer's on its venue. The collection must be one a Decentraland factory deployed, even when only a cancellation is signed;
-//  - it holds while the switch is on as this page last read it, the new listing's date is still ahead (every step of a sale
-//    or a new price; a removal has none), the sign-in is the same and the screen's review lasts. It is read before the
+//    an older marketplace, or for more than one use; a cancellation that isn't, byte for byte, the reviewed listing's, an
+//    acceptance that isn't the reviewed offer's, or either of a trade whose signature isn't its signer's on its venue. The collection must be one a Decentraland factory deployed, even when only a cancellation is signed;
+//  - it holds while the switch is on as this page last read it, the new listing's or the offer's date is still ahead (a
+//    removal has none), the sign-in is the same and the screen's review lasts. It is read before the
 //    signer is asked, after each of its waits and before its signature is handed back, and the screen reads it again before
 //    each hand-over to the relay or the Shop. Once any of them fails, the operation has ended for good.
 //
@@ -45,6 +45,19 @@ export type ReviewedListing = {
   cancellation: Hex;
 };
 
+/** The offer an operation accepts, as read and matched before the press. */
+export type ReviewedOffer = {
+  /** The marketplace it was signed on, lowercase: the chain's current one. */
+  venue: string;
+  /** Who made it, and gets the token. */
+  bidder: string;
+  priceWei: bigint;
+  /** Its expiry as signed, in seconds. */
+  expiration: bigint;
+  /** The marketplace call that accepts it for the account, encoded: the whole signed trade, salt and signature included. */
+  acceptance: Hex;
+};
+
 /** What the account's screen reviewed on the press. */
 export type ResaleReview = {
   op: EmailTradeOp;
@@ -58,21 +71,25 @@ export type ResaleReview = {
   current: ReviewedListing | null;
   /** The new listing (sell, editPrice). */
   next: { priceWei: bigint; expiresAtMs: number } | null;
+  /** The offer taken (acceptOffer). */
+  offer?: ReviewedOffer | null;
 };
 
-/** The steps an operation takes: a sale the permission and the listing; a new price those and the old listing's cancellation; a removal that cancellation. */
+/** The steps an operation takes: a sale the permission and the listing; a new price those and the old listing's cancellation; a removal that cancellation; an offer the permission and its acceptance. */
 function stepsOf(op: EmailTradeOp): readonly ResaleStep[] {
   switch (op) {
     case "sell":
       return ["grant", "list"];
     case "editPrice":
       return ["grant", "cancel", "list"];
+    case "acceptOffer":
+      return ["grant", "accept"];
     default:
       return ["cancel"];
   }
 }
 
-/** Why an operation ended: the switch went off, its new listing's date passed, or its sign-in or the screen's review ended. */
+/** Why an operation ended: the switch went off, its new listing's or its offer's date passed, or its sign-in or the screen's review ended. */
 export type ResaleEnd = "off" | "date" | "review";
 
 type Held = { review: Readonly<ResaleReview>; signIn: ManagedSignIn; live: () => boolean; ended: ResaleEnd | null };
@@ -83,6 +100,7 @@ const boundTo = new WeakMap<object, Held>();
 
 const OFF = "Selling from this account isn't available right now. Nothing was signed.";
 const DATE_PASSED = "The listing's date has passed. Nothing was signed.";
+const OFFER_ENDED = "The offer has expired. Nothing was signed.";
 const refuse = (message = "This isn't what you confirmed, so nothing was signed."): never => {
   throw new WalletError(message, 4100);
 };
@@ -103,9 +121,12 @@ export function emailTradingNow(): boolean {
 export function reviewResale(review: ResaleReview, live: () => boolean): object | null {
   const signIn = managedSignIn(review.account);
   if (!emailTradingNow() || signIn === null || !isPolygon(review.chainId)) return null;
-  if ((review.op === "removeListing") !== (review.next === null) || (review.op === "sell") !== (review.current === null)) return null;
+  // Each operation names exactly what it reviewed: the listing it takes down, the new one, the offer it takes.
+  if ((review.op === "sell" || review.op === "editPrice") !== (review.next !== null)) return null;
+  if ((review.op === "editPrice" || review.op === "removeListing") !== (review.current !== null)) return null;
+  if ((review.op === "acceptOffer") !== !!review.offer) return null;
   const key = Object.freeze({});
-  const frozen = Object.freeze({ ...review, account: review.account.toLowerCase(), contract: review.contract.toLowerCase(), current: review.current && Object.freeze({ ...review.current, venue: review.current.venue.toLowerCase() }), next: review.next && Object.freeze({ ...review.next }) });
+  const frozen = Object.freeze({ ...review, account: review.account.toLowerCase(), contract: review.contract.toLowerCase(), current: review.current && Object.freeze({ ...review.current, venue: review.current.venue.toLowerCase() }), next: review.next && Object.freeze({ ...review.next }), offer: review.offer ? Object.freeze({ ...review.offer, venue: review.offer.venue.toLowerCase(), bidder: review.offer.bidder.toLowerCase() }) : null });
   operations.set(key, { review: frozen, signIn, live, ended: null });
   return key;
 }
@@ -135,9 +156,10 @@ export function resaleEnded(key: object): ResaleEnd | null {
 
 function holds(held: Held): boolean {
   if (held.ended) return false;
-  const { next, account } = held.review;
+  const { next, offer, account } = held.review;
+  const until = next ? next.expiresAtMs : offer ? Number(offer.expiration) * 1000 : null;
   if (!emailTradingNow()) held.ended = "off";
-  else if (next && !dateAhead(next.expiresAtMs, Date.now())) held.ended = "date";
+  else if (until !== null && !dateAhead(until, Date.now())) held.ended = "date";
   else if (!sameSignIn(managedSignIn(account), held.signIn) || !held.live()) held.ended = "review";
   return held.ended === null;
 }
@@ -179,6 +201,18 @@ function checkStep(held: Held, intent: SigningIntent, typed: unknown, step: Extr
       if (typeof call !== "string" || call.toLowerCase() !== current!.cancellation.toLowerCase()) refuse();
       return;
     }
+    case "offerAccept": {
+      const { offer } = review;
+      const { trade } = intent;
+      const [paid] = trade.sent;
+      // The offer as read and matched, on the chain's current marketplace: the only one an email account gives its permission.
+      if (!offer || !same(intent.venue, offer.venue) || !same(offer.venue, latestOffChainMarketplace(review.chainId).address) || !same(trade.signer, offer.bidder)) refuse();
+      if (!paid || paid.value !== offer!.priceWei || !same(paid.beneficiary, review.account) || trade.checks.expiration !== offer!.expiration) refuse();
+      // And that offer alone: the call to sign is the reviewed one, its salt and signature included.
+      const call = (typed as { message?: { functionData?: unknown } }).message?.functionData;
+      if (typeof call !== "string" || call.toLowerCase() !== offer!.acceptance.toLowerCase()) refuse();
+      return;
+    }
     default:
       refuse();
   }
@@ -201,8 +235,8 @@ async function proveCollection(chainId: ChainId, contract: string): Promise<void
   proven.add(key);
 }
 
-/** Whether a cancellation's trade carries its signer's signature on the venue it names. */
-async function signedOnVenue(intent: Extract<SigningIntent, { kind: "tradeCancel" }>): Promise<boolean> {
+/** Whether a cancellation's or an acceptance's trade carries its signer's signature on the venue it names. */
+async function signedOnVenue(intent: Extract<SigningIntent, { kind: "tradeCancel" | "offerAccept" }>): Promise<boolean> {
   const venue = deployedOffChainMarketplaces(intent.chainId).find((m) => same(m.address, intent.venue));
   if (!venue) return false;
   try {
@@ -222,11 +256,11 @@ async function signedOnVenue(intent: Extract<SigningIntent, { kind: "tradeCancel
 export const webShopResale: ResaleAuthority = async (account, intent, typed, step) => {
   const held = boundTo.get(intent);
   if (!held || !same(held.review.account, account)) return refuse();
-  const ended = () => refuse(held.ended === "date" ? DATE_PASSED : OFF);
+  const ended = () => refuse(held.ended !== "date" ? OFF : held.review.offer ? OFFER_ENDED : DATE_PASSED);
   if (!holds(held)) return ended();
   checkStep(held, intent, typed, step);
   await proveCollection(held.review.chainId, held.review.contract);
-  if (intent.kind === "tradeCancel" && !(await signedOnVenue(intent))) refuse();
+  if ((intent.kind === "tradeCancel" || intent.kind === "offerAccept") && !(await signedOnVenue(intent))) refuse();
   const predicate = () => holds(held);
   if (!predicate()) ended();
   return predicate;

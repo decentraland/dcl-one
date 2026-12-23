@@ -276,6 +276,18 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
   });
 
+  it("should say its listing changed, before any press goes on, when reading it again finds another signature", async () => {
+    const { wallet, host } = emailAccount();
+    const reads = tradeReads(await signedListing(wallet), await signedListing(wallet));
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), reads, publish()] });
+    const confirm = await review("3");
+    await waitFor(() => expect(within(confirm).getByRole("button", { name: /^Sell for/ })).toBeEnabled());
+    setThirdwebSession({ token: "example-session-2", address: wallet.address });
+    press(confirm);
+    expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
+    expect([reads.count(), relayed.length, wallet.signed.length]).toEqual([2, 0, 0]);
+  });
+
   describe("and the new listing's date passes while it goes on", () => {
     let clock: ReturnType<typeof vi.spyOn>;
     /** Past the date the form offers (30 days), before the old listing's. */

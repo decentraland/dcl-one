@@ -81,7 +81,7 @@ export function relayedTransfer(token: { chainId: number; category: string }): b
 
 /** What an email account may do with a resale of its own behind `dapps-shop-email-trading`: list a token it holds, change
  * the price of its listing, or take the listing down. Accepting an offer, and anything on Ethereum, stays a web3 wallet's. */
-export type EmailTradeOp = "sell" | "editPrice" | "removeListing";
+export type EmailTradeOp = "sell" | "editPrice" | "removeListing" | "acceptOffer";
 
 /**
  * Whether an email account may do an `EmailTradeOp` on the web Shop: `marketplace` is its access as `marketplaceAccess`

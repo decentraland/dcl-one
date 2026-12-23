@@ -3,7 +3,8 @@
 // never from a label a screen gives it:
 //
 //  - a resale step: any marketplace's permission over a collection (`operatorGrant`), a listing of a token (a resale),
-//    and the cancellation of a signed trade that sends one ERC721 for the chain's MANA (a resale listing);
+//    the cancellation of a signed trade that sends one ERC721 for the chain's MANA (a resale listing), and the
+//    acceptance of a signed offer on a token (`offerAccept`);
 //  - an existing path: a primary listing of a collection item, a bid, a transfer, a purchase, a NAME, and the
 //    cancellation of a bid (MANA sent for one token or item) or of a primary listing (one collection item sent for MANA,
 //    or MANA priced in USD);
@@ -17,10 +18,10 @@ import type { ChainId } from "../../model/chain";
 import { manaToken, type ContractData } from "./contracts";
 import { ASSET_TYPE, chainSalt, DOMAIN_TYPES, lower, mismatch, uint } from "./intentParts";
 import type { OnChainTrade, OnChainTradeAsset } from "./sendIntent";
-import type { SigningIntent, TradeCancelIntent } from "./signingIntent";
+import type { OfferAcceptIntent, SigningIntent, TradeCancelIntent } from "./signingIntent";
 
-/** One step of an email account's resale: the marketplace's permission, the old listing's cancellation, the new listing. */
-export type ResaleStep = "grant" | "cancel" | "list";
+/** One step of an email account's resale: the marketplace's permission, the old listing's cancellation, the new listing, or an offer's acceptance. */
+export type ResaleStep = "grant" | "cancel" | "list" | "accept";
 
 /**
  * How the in-app signer treats a confirmed intent. `resale`: a step of a resale, on `contract` (the collection), of
@@ -56,7 +57,15 @@ function cancelClass(intent: TradeCancelIntent): IntentClass {
   return mismatch("intent");
 }
 
-/** The class of `intent` for an email account's in-app signer. Throws `IntentMismatchError` for a cancellation of no known shape. */
+/** An acceptance's class: the token the offer takes. One that takes no single token is refused. */
+function acceptClass(intent: OfferAcceptIntent): IntentClass {
+  const [given, ...more] = intent.trade.received;
+  const tokenId = given && assetType(given) === ASSET_TYPE.ERC721 ? uint(given.value) : null;
+  if (!given || more.length > 0 || tokenId === null) return mismatch("intent");
+  return { kind: "resale", step: "accept", chainId: intent.chainId, contract: lower(given.contractAddress), tokenId };
+}
+
+/** The class of `intent` for an email account's in-app signer. Throws `IntentMismatchError` for a cancellation or an acceptance of no known shape. */
 export function intentClass(intent: SigningIntent): IntentClass {
   switch (intent.kind) {
     case "operatorGrant":
@@ -66,6 +75,8 @@ export function intentClass(intent: SigningIntent): IntentClass {
       return { kind: "resale", step: "list", chainId: intent.chainId, contract: lower(intent.asset.contract), tokenId: intent.asset.tokenId };
     case "tradeCancel":
       return cancelClass(intent);
+    case "offerAccept":
+      return acceptClass(intent);
     default:
       return EXISTING;
   }

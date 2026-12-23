@@ -1,12 +1,13 @@
-# Email accounts sell their Polygon resales from the web Shop
+# Email accounts sell their Polygon resales and accept offers from the web Shop
 
 **Accepted on 2026-12-22**
 
 An email account has an in-app wallet, and on Polygon the relay pays its
 network fees. Selling was still a web3 wallet's: an email account could buy a
-resale but not sell what it held. Behind `dapps-shop-email-trading`, an email
+resale but not sell what it held, nor accept an offer on it. Behind `dapps-shop-email-trading`, an email
 account can now sell a wearable or emote it holds on Polygon, change the price
-of its own listing and take that listing down, from the web Shop's pages.
+of its own listing, take that listing down and accept an offer on what it holds,
+from the web Shop's pages.
 
 ## What it can do
 
@@ -15,16 +16,19 @@ of its own listing and take that listing down, from the web Shop's pages.
 | Sell | Sell dialog, nothing on sale | the Marketplace's permission over the collection, when it has none; the listing |
 | Change the price | Sell dialog, over its listing | the permission, when it has none; the old listing's cancellation; the new listing |
 | Remove from sale | Remove dialog | the listing's cancellation |
+| Accept an offer | Accept dialog, on the token's offers page | the permission, when it has none; the offer's acceptance |
 
 Only for a wearable or emote on Polygon (`emailTradingToken` in
 [`access-rule.ts`](../../library/shop/market/access-rule.ts)), of a collection a
 Decentraland factory deployed, and only over a listing the account signed on an
-off-chain Marketplace, in MANA. A step the relay doesn't take is a failure,
+off-chain Marketplace, in MANA. An offer is one signed on the chain's current
+Marketplace, for one use and with no conditions; an offer made on an older
+contract, or by a wallet whose signature can't be recovered (a contract wallet),
+stays with web3 wallets. A step the relay doesn't take is a failure,
 never a fee to pay.
 
 Everything else stays with web3 wallets: an older kind of listing (an
-on-chain order), Ethereum, LAND, Estates, NAMEs, rentals, accepting an offer
-and the cart. So do the in-world Shop, the desktop app and `/play`, which don't
+on-chain order), Ethereum, LAND, Estates, NAMEs, rentals and the cart. So do the in-world Shop, the desktop app and `/play`, which don't
 show these pages.
 
 ## Where the switch holds
@@ -42,18 +46,21 @@ everyone. Listing creation (`POST /v1/trades`) and the relay
 headers at all: the meta-transaction in its body is still signed.
 
 This is an exception to `AGENTS.md`'s rule to enforce eligibility in the backend
-and in settlement. For these three operations the switch holds where the account
+and in settlement. For these operations the switch holds where the account
 signs, in the page's in-app signer
 ([`resaleAuthority.ts`](../../apps/sites/src/features/shop/seller/lib/resaleAuthority.ts)).
 It signs a resale step (the permission, the cancellation of a token's listing, a
-token's listing) only when all of these hold:
+token's listing, the acceptance of an offer on a token) only when all of these hold:
 
 - the web Shop's own pages hand it the authority;
 - the step belongs to the one operation the account's screen reviewed: its
-  token, its listing on sale, its new price and date, and whether the screen
+  token, its listing on sale, its new price and date or the offer it takes, and
+  whether the screen
   showed what the permission covers;
-- a cancellation is, byte for byte, that of the listing reviewed;
-- the new listing's date is still ahead, in whole seconds. A removal has none;
+- a cancellation is, byte for byte, that of the listing reviewed, and an
+  acceptance that of the offer reviewed;
+- the new listing's date, or the offer's, is still ahead, in whole seconds. A
+  removal has none;
 - the switch is on, as this page last read it;
 - the account is under the same sign-in.
 
@@ -79,6 +86,11 @@ The screens also hide the buttons, but the signer is the gate.
 
 A step already handed over isn't taken back by any of these. Its outcome is
 reported as it is, unknown included.
+
+An offer goes through the same five moments: it is read and matched to its row
+(the bidder, the token, the MANA and the second it ends) as the dialog opens, and
+read again, with the token's owner, before the permission and before the
+acceptance.
 
 ## What the switch can't do
 
@@ -113,6 +125,9 @@ happened:
 - A step's outcome is unknown: the screen says so and points to My items.
   Nothing is sent again by itself.
 
+An offer that ends, or changes, before it is accepted stays unaccepted, and the
+screen says whether the permission given on the way stays.
+
 When the new listing's date passes instead, the form comes back asking for
 another date, and says so when the old listing is already down.
 
@@ -133,4 +148,8 @@ take-down, another try only lists.
   offer. They say when they couldn't read them all. A collection whose items all
   left the account without a sale isn't found.
 - A sale pays MANA to the account's address on Polygon.
+- Accepting an offer doesn't cancel the account's own listing of the item, which
+  can be bought again if the item comes back before it expires. The screen says so.
+- The relay refuses an acceptance below the node's minimum sale value. The page
+  learns it only from that refusal, and says so.
 - The switch is off by default, and an unread switch counts as off.

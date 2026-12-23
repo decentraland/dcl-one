@@ -14,6 +14,8 @@
 //  - a meta-transaction that cancels a signed trade (`cancelSignature`) on one of a Polygon chain's off-chain
 //    marketplaces: exactly the one trade the account confirmed, read and matched before it confirmed, on the marketplace it
 //    was signed for, by the account that signed it;
+//  - a meta-transaction that accepts a signed offer (`accept`) on one of a Polygon chain's off-chain marketplaces: exactly
+//    the one offer the account confirmed, which pays it the chain's MANA for one token of its own that goes to the bidder;
 //  - a purchase (a mint, a listing bought, paid with Credits, MANA or both) or a NAME bought with Credits: what
 //    `purchaseIntent.ts` reads.
 //
@@ -116,7 +118,21 @@ export type TradeCancelIntent = {
   trade: OnChainTrade;
 };
 
-export type SigningIntent = ListingIntent | BidIntent | TransferIntent | OperatorGrantIntent | TradeCancelIntent | PurchaseIntent | NameIntent;
+export type OfferAcceptIntent = {
+  kind: "offerAccept";
+  /** The token's owner, who accepts and is paid, lowercase. */
+  account: string;
+  chainId: ChainId;
+  /** The marketplace the offer was signed for, lowercase: one of the chain's deployed off-chain marketplaces. */
+  venue: string;
+  /**
+   * The one offer accepted, as `accept` takes it (what it sends goes to `account`): built from the trade read and matched
+   * before the account confirmed, never from what a builder asks to sign later.
+   */
+  trade: OnChainTrade;
+};
+
+export type SigningIntent = ListingIntent | BidIntent | TransferIntent | OperatorGrantIntent | TradeCancelIntent | OfferAcceptIntent | PurchaseIntent | NameIntent;
 
 const TRADE_TYPES = {
   Trade: [
@@ -349,6 +365,33 @@ function checkCancel(intent: TradeCancelIntent, typedData: Record<string, unknow
   if (call !== expected) mismatch("call");
 }
 
+function checkOfferAccept(intent: OfferAcceptIntent, typedData: Record<string, unknown>): void {
+  const venue = isPolygon(intent.chainId) ? deployedOffChainMarketplaces(intent.chainId).find((m) => m.address === lower(intent.venue)) : undefined;
+  if (!venue) mismatch("venue");
+  const account = intent.account.toLowerCase();
+  const { signer, checks, sent, received } = intent.trade;
+  // Someone else's offer, taken once, that anyone may take and that depends on nothing else.
+  if (!ADDRESS.test(signer) || lower(signer) === account || uint(checks.uses) !== 1n) mismatch("intent");
+  if (lower(checks.allowedRoot) !== ZERO_WORD || checks.allowedProof.length !== 0 || checks.externalChecks.length !== 0) mismatch("intent");
+  // It pays the account the chain's MANA, and nothing else.
+  const [paid] = sent;
+  if (sent.length !== 1 || !paid || uint(paid.assetType) !== ASSET_TYPE.ERC20 || lower(paid.contractAddress) !== manaToken(intent.chainId).address) mismatch("sent");
+  if (!((uint(paid.value) ?? 0n) > 0n) || !emptyBytes(paid.extra) || lower(paid.beneficiary) !== account) mismatch("sent");
+  // It takes one token, with no fingerprint, for the bidder (the marketplace gives it to the signer when nobody is named).
+  const [given] = received;
+  if (received.length !== 1 || !given || uint(given.assetType) !== ASSET_TYPE.ERC721 || !ADDRESS.test(given.contractAddress) || uint(given.value) === null) mismatch("received");
+  if (!emptyBytes(given.extra) || (lower(given.beneficiary) !== lower(signer) && lower(given.beneficiary) !== ZERO_ADDRESS)) mismatch("received");
+  const { call } = readMetaTransaction(typedData, [venue], () => "functionData", intent.chainId, intent.account, "declared");
+  // The one confirmed offer, encoded here: another one, a second one, a coupon or trailing data are other bytes.
+  let expected: string;
+  try {
+    expected = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[intent.trade]] }).toLowerCase();
+  } catch {
+    mismatch("intent");
+  }
+  if (call !== expected) mismatch("call");
+}
+
 /**
  * Throws `IntentMismatchError` unless `typedData` is exactly what `intent` confirmed. A purchase may sign several calls,
  * each settling some of its units: the units this one settles, from those not in `spent`, are returned (none for the
@@ -376,6 +419,11 @@ export function checkSigningIntent(intent: SigningIntent, typedData: unknown, sp
     case "tradeCancel":
       if (kind !== "cancel") mismatch("kind");
       checkCancel(intent, typedData);
+      return [];
+    case "offerAccept":
+      // An `accept` is a purchase by its selector, whichever side of the trade the account is on.
+      if (kind !== "purchase") mismatch("kind");
+      checkOfferAccept(intent, typedData);
       return [];
     default:
       if (kind !== "trade") mismatch("kind");

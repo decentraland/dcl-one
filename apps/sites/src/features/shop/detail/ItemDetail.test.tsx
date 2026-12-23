@@ -1212,12 +1212,13 @@ describe("the token route (one existing copy)", () => {
         };
       });
 
-      it("resells a Polygon wearable it signed in with here, while its bids and manage pages stay a web3 wallet's", async () => {
+      it("resells a Polygon wearable it signed in with here, and reads its offers, while its manage page stays a web3 wallet's", async () => {
         tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false), remoteFlags: trading });
         const manage = await screen.findByTestId("manage-actions");
         expect(await within(manage).findByTestId("owner-resell")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/sell`);
         expect(within(manage).getByTestId("owner-transfer")).toBeInTheDocument();
-        expect(within(manage).queryByText("Bids")).toBeNull();
+        expect(within(manage).getByRole("link", { name: "Bids" })).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/bids`);
+        expect(within(manage).queryByRole("link", { name: "Manage" })).toBeNull();
       });
 
       it("edits a listed copy's price or takes it off sale", async () => {

@@ -287,6 +287,15 @@ describe.each(WALLETS)("when an email account signed in with %s re-prices its li
     expect(signer.signed()).toBe(0);
   });
 
+  it("should sign no new listing whose own date is a second before the one pressed", async () => {
+    const signer = signIn(wallet);
+    const key = reviewResale(editReview(await listing()), () => true)!;
+    const list = listOf();
+    const typed = { ...list.typed, message: { ...list.typed.message, checks: { ...list.typed.message.checks, expiration: String(BigInt(list.typed.message.checks.expiration as never) - 1n) } } };
+    await expect(ask(webShop(), bound(list.intent, key), typed)).rejects.toMatchObject({ code: 4100 });
+    expect(signer.signed()).toBe(0);
+  });
+
   it("should sign no new listing whose date has passed", async () => {
     const signer = signIn(wallet);
     const key = reviewResale(editReview(await listing()), () => true)!;
@@ -443,5 +452,126 @@ describe("when an email account's existing paths sign with the switch off", () =
       await expect(ask(webShop(), confirmIntent({ kind: "tradeCancel", account: ACCOUNT, chainId: CHAIN_ID, venue: MARKET.address, trade }), typed)).resolves.toBe("0x1234");
     }
     expect(signer.signed()).toBe(2);
+  });
+});
+
+describe.each(WALLETS)("when an email account signed in with %s accepts an offer on the web Shop", (wallet) => {
+  const BIDDER = stranger.address.toLowerCase();
+  /** The stranger's offer on the token, signed on `venue` by `signer`. */
+  async function offer(o: { venue?: ContractData; signer?: typeof owner; amount?: bigint; salt?: string } = {}): Promise<Trade> {
+    const { venue = MARKET, signer = stranger, amount = PRICE, salt = "5a" } = o;
+    const unsigned = {
+      signer: BIDDER,
+      network: "MATIC" as const,
+      chainId: CHAIN_ID,
+      type: "bid" as const,
+      checks: { uses: 1, expiration: LATER, effective: NOW - DAY, salt: `0x${salt.repeat(32)}`, contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
+      sent: [{ assetType: 1 as const, contractAddress: MANA, amount: amount.toString(), extra: "" }],
+      received: [{ assetType: 3 as const, contractAddress: COLLECTION, tokenId: "42", extra: "", beneficiary: BIDDER }],
+    };
+    const signature = await signer.signTypedData(tradeTypedData(unsigned as never, venue) as Parameters<typeof owner.signTypedData>[0]);
+    return { ...unsigned, signature, id: "bid-1", contract: venue.address } as unknown as Trade;
+  }
+  const acceptOf = (taken: Trade, venue: ContractData = MARKET) => {
+    const trade = onChainTrade(taken, ACCOUNT);
+    return {
+      intent: { kind: "offerAccept", account: ACCOUNT, chainId: CHAIN_ID, venue: venue.address, trade } as const,
+      typed: metaTx(venueDomain(venue), "functionData", encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[trade]] })),
+    };
+  };
+  const review = (taken: Trade, over: Partial<ResaleReview> = {}): ResaleReview => ({
+    op: "acceptOffer",
+    account: ACCOUNT,
+    chainId: CHAIN_ID,
+    contract: COLLECTION,
+    tokenId: 42n,
+    disclosed: true,
+    current: null,
+    next: null,
+    offer: {
+      venue: taken.contract,
+      bidder: taken.signer,
+      priceWei: PRICE,
+      expiration: onChainTrade(taken, ACCOUNT).checks.expiration,
+      acceptance: encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[onChainTrade(taken, ACCOUNT)]] }),
+    },
+    ...over,
+  });
+
+  it("should sign the permission and that offer's acceptance, each once", async () => {
+    const signer = signIn(wallet);
+    const taken = await offer();
+    const key = reviewResale(review(taken), () => true)!;
+    const provider = webShop();
+    await expect(ask(provider, bound(grantOf().intent, key), grantOf().typed)).resolves.toBe("0x1234");
+    const accept = bound(acceptOf(taken).intent, key);
+    await expect(ask(provider, accept, acceptOf(taken).typed)).resolves.toBe("0x1234");
+    await expect(ask(provider, accept, acceptOf(taken).typed)).rejects.toMatchObject({ code: 4100 });
+    expect(signer.signed()).toBe(2);
+  });
+
+  it.each<[string, () => Promise<Trade>]>([
+    ["another salt", () => offer({ salt: "5b" })],
+    ["a lower price", () => offer({ amount: PRICE - 1n })],
+    ["the bidder's name on someone else's signature", () => offer({ signer: owner })],
+  ])("should sign no other offer than the one reviewed: %s", async (_, other) => {
+    const signer = signIn(wallet);
+    const key = reviewResale(review(await offer()), () => true)!;
+    const step = acceptOf(await other());
+    await expect(ask(webShop(), bound(step.intent, key), step.typed)).rejects.toMatchObject({ code: 4100 });
+    expect(signer.signed()).toBe(0);
+  });
+
+  it("should sign none whose signature isn't its bidder's, even as reviewed", async () => {
+    const signer = signIn(wallet);
+    const forged = await offer({ signer: owner });
+    const key = reviewResale(review(forged), () => true)!;
+    await expect(ask(webShop(), bound(acceptOf(forged).intent, key), acceptOf(forged).typed)).rejects.toMatchObject({ code: 4100 });
+    expect(signer.signed()).toBe(0);
+  });
+
+  it("should sign none on an older marketplace, nor on another token", async () => {
+    const signer = signIn(wallet);
+    const older = await offer({ venue: OLDER });
+    const key = reviewResale(review(older), () => true)!;
+    await expect(ask(webShop(), bound(acceptOf(older, OLDER).intent, key), acceptOf(older, OLDER).typed)).rejects.toMatchObject({ code: 4100 });
+    const taken = await offer();
+    const elsewhere = reviewResale(review(taken, { tokenId: 43n }), () => true)!;
+    await expect(ask(webShop(), bound(acceptOf(taken).intent, elsewhere), acceptOf(taken).typed)).rejects.toMatchObject({ code: 4100 });
+    expect(signer.signed()).toBe(0);
+  });
+
+  it("should take no other step, and be taken by no other operation or host", async () => {
+    const signer = signIn(wallet);
+    const taken = await offer();
+    const old = await listing();
+    const key = reviewResale(review(taken), () => true)!;
+    for (const step of [cancelOf(old), listOf()]) await expect(ask(webShop(), bound(step.intent, key), step.typed)).rejects.toMatchObject({ code: 4100 });
+    const edit = reviewResale(editReview(old), () => true)!;
+    await expect(ask(webShop(), bound(acceptOf(taken).intent, edit), acceptOf(taken).typed)).rejects.toMatchObject({ code: 4100 });
+    await expect(ask(managedShopProvider(ACCOUNT, undefined, async () => undefined), bound(acceptOf(taken).intent, key), acceptOf(taken).typed)).rejects.toMatchObject({ code: 4100 });
+    await expect(ask(webShop(), confirmIntent(acceptOf(taken).intent), acceptOf(taken).typed)).rejects.toMatchObject({ code: 4100 });
+    expect(signer.signed()).toBe(0);
+  });
+
+  it.each<[string, () => void, string]>([
+    ["the switch goes off", () => primeRemoteFlags({ [FLAG]: false }), "off"],
+    ["the offer's second comes", () => void vi.setSystemTime(LATER), "date"],
+    ["the same account signs in again", () => void signIn(wallet, "example-session-2"), "review"],
+  ])("should end for good once %s", async (_, change, why) => {
+    const signer = signIn(wallet);
+    const taken = await offer();
+    const key = reviewResale(review(taken), () => true)!;
+    change();
+    await expect(ask(webShop(), bound(acceptOf(taken).intent, key), acceptOf(taken).typed)).rejects.toMatchObject({ code: 4100 });
+    expect([resaleHolds(key), resaleEnded(key), signer.signed()]).toEqual([false, why, 0]);
+  });
+
+  it("should start none without its offer, or with a listing's terms too", async () => {
+    signIn(wallet);
+    const taken = await offer();
+    expect(reviewResale(review(taken, { offer: null }), () => true)).toBeNull();
+    expect(reviewResale(review(taken, { next: { priceWei: PRICE, expiresAtMs: LATER } }), () => true)).toBeNull();
+    expect(reviewResale(review(taken, { op: "sell", next: { priceWei: PRICE, expiresAtMs: LATER } }), () => true)).toBeNull();
   });
 });

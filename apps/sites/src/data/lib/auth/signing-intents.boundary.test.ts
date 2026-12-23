@@ -311,6 +311,9 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   // The marketplace's permission over a whole collection, asked with the listing or acceptance it is for: only the screens
   // that confirm one (`operatorGrant`) may ask it.
   { name: "ensureApproval", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/seller/pages/TokenSell.tsx`, `${SHOP}/market/purchase/bids.ts`] },
+  // An email account's acceptance of a signed offer, sent by the relay: only for the offer its dialog prepared and reviewed.
+  { name: "relayAcceptTrade", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/market/purchase/bids.ts`] },
+  { name: "acceptPreparedOffer", definedIn: `${SHOP}/market/purchase/bids.ts`, users: [`${SHOP}/market/components/AcceptOfferDialog.tsx`] },
   { name: "transferItem", definedIn: `${SHOP}/market/purchase/transfer.ts`, users: [`${SHOP}/market/components/TransferDialog.tsx`] },
   { name: "tradeSigner", definedIn: `${SITES}/data/lib/creators/trades.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "sellItem", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
