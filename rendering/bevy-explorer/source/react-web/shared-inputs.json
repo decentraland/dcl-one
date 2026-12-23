@@ -17832,7 +17832,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
-      "sha256": "7e89a2aaf98f347938e4613e69415a102addc4ca4b051a3182693bdf0f8ac17f"
+      "sha256": "0c93b93b6907083d9b64e6852e082f241a3ad418c00bfbb955dba245690d5de1"
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.module.css",
@@ -19444,7 +19444,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emotes.clicks.test.tsx",
-      "sha256": "b4cae65fb6ac42d858e8ff8068d6fe391072b41e6bfbe0977e603df2e07c348b"
+      "sha256": "d6454633dc6941f3678abbef7bc8b4feed5ced388cb2d8948f26e6eab5d58364"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emotes.test.tsx",
