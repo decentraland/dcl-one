@@ -234,6 +234,22 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(did.confirm).not.toHaveBeenCalled();
   });
 
+  it("should send no permission once the switch goes off while the offer is read again", async () => {
+    const needed = { kind: "unknown", needs: "permission" };
+    s.states = { acceptOffer: needed };
+    const page = open(await offer());
+    const allow = await screen.findByRole("button", { name: "Allow" });
+    let answer: (state: object) => void = () => {};
+    s.states = { acceptOffer: new Promise((resolve) => (answer = resolve)) };
+    fireEvent.click(allow);
+    s.on = false;
+    page.again();
+    answer(needed);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(did.confirm).not.toHaveBeenCalled();
+    expect(screen.getByTestId("shop-accept-blocked")).toHaveTextContent("isn't available right now");
+  });
+
   it("should keep a permission on its way on screen when the switch goes off, and ask for no new one", async () => {
     s.states = { acceptOffer: { kind: "unknown", needs: "permission" } };
     const page = open(await offer());
