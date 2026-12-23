@@ -14808,11 +14808,17 @@ row carries their size, the three counts and two timestamps
     were read, so it computes nothing. It serves the last stored
     document if available, even if that document is stale.
   - A document with under half the row's `occupied_count` is not written
-    until it has been computed for 1 hour without a break (`SHRINK_HOLD`),
-    counted in the job's memory: a restart or a lease change starts the
-    hour again. So does a pass that waits for content (the bullet above)
-    and a pass that fails, the accepting write's failure included. The job
-    logs an error when the guard first holds and a warning when it accepts.
+    until it has been computed for 1 hour without a break (`SHRINK_HOLD`).
+    The marker's report keeps when the hour began (`heldSince`, database
+    time), and the first pass of the next lease holder goes on with it when
+    the marker's last pass completed without an error at most 5 minutes
+    earlier and the hour began after the served manifest was published. A
+    pass cut short by a stop leaves the marker as it was. A pass that waits
+    for content (the bullet above) starts the hour again, and so does a pass
+    that fails, the accepting write's failure included. On a node that syncs,
+    every takeover of the sync lease, by any process, is followed by such a
+    wait, so releases closer than an hour apart keep the held manifest. The
+    job logs an error when the guard first holds and a warning when it accepts.
   - A document with no occupied parcel is never written. A held row is
     deleted after the same hold, guarded on its `blob_cid` and the lease.
 - A committed change wakes **readers** with `explorer-manifest-reload`.
