@@ -225,6 +225,40 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(screen.getByRole('status')).not.toHaveTextContent(/nothing/i)
     })
 
+    it('should say what a NAME left halfway is left with, and that it was the transfer that stopped, not its record step', () => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillOut={[ANA]}
+          stillHeld
+          stillGiven
+          halfway
+          state={{ kind: 'failed', reason: 'rejected', steps: [{ step: 'record', state: 'confirmed', fee: 10n ** 14n }, { step: 'transfer', state: 'waiting' }] }}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(
+        `The transfer was stopped before it was sent. What you sent before to ${ANA} can still go through. The NAME is still yours, but the other account already decides where it points. Trying again takes one step.`
+      )
+    })
+
+    it('should say it of a one-step try too, when neither could be read', () => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillOut={[ANA]}
+          stillHeld={null}
+          stillGiven={null}
+          halfway
+          state={{ kind: 'failed', reason: 'rejected', steps: [{ step: 'transfer', state: 'waiting' }] }}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(
+        `This try was stopped before it was sent. What you sent before to ${ANA} can still go through. We couldn't check who has the NAME or who controls it now.`
+      )
+    })
+
     it('should name each of them', () => {
       out({}, [BETO, ANA])
       expect(screen.getByRole('status')).toHaveTextContent(`What you sent before to ${BETO} and to ${ANA} can still go through.`)

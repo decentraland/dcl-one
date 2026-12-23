@@ -374,9 +374,16 @@ function failedLead(
 const canStillGo = (stillOut: readonly string[]) => `What you sent before to ${stillOut.join(' and to ')} can still go through.`
 
 /** A transfer that stopped with an earlier one still out: only this try is known not to have been sent. */
-function notSentLead({ cause }: { cause?: ShopEthereumRefusal }, stillOut: readonly string[]): string {
-  const why = cause ? `${REFUSED[cause]}, so this try wasn't sent.` : 'This try was stopped before it was sent.'
-  return cause === 'moved' ? why : `${why} ${canStillGo(stillOut)}`
+function notSentLead(
+  { cause, steps }: { cause?: ShopEthereumRefusal; steps: readonly ShopEthereumSentStep[] },
+  stillOut: readonly string[],
+  left: string | null
+): string {
+  // A NAME's record step that went in this try was sent: it is the transfer that wasn't. What that leaves is `left`.
+  const handedOver = steps.some(isRecordGiven)
+  const why = cause ? `${REFUSED[cause]}, so ${handedOver ? 'the transfer' : 'this try'} wasn't sent.` : `${handedOver ? 'The transfer' : 'This try'} was stopped before it was sent.`
+  const lead = cause === 'moved' ? why : `${why} ${canStillGo(stillOut)}`
+  return left ? `${lead} ${left}` : lead
 }
 
 /**
@@ -529,7 +536,13 @@ function Body({
             ? `Your earlier transfer already took it to ${wentTo}, so this one didn't go through.`
             : // The lost tries are what refused it: it says so in its own words.
               stillOut.length > 0 && state.reason === 'rejected' && state.cause !== 'too-many-tries'
-              ? notSentLead(state, stillOut)
+              ? notSentLead(
+                  state,
+                  stillOut,
+                  state.cause !== 'moved' && leftHalfway(state.steps, stillHeld, stillGiven, halfway)
+                    ? recordLeft(stillHeld, stillGiven, state.steps.some(isRecordGiven), !(state.cause !== undefined && NO_NEW_TRY.has(state.cause)))
+                    : null
+                )
               : failedLead(state, charged, purpose, stillHeld, stillGiven, halfway)}
         </Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
