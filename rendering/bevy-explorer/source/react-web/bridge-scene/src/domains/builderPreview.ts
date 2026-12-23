@@ -420,7 +420,7 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
   } catch (e) {
     if (started !== generation) return
     const status = statusOf(e)
-    const reason = listingFailure(status)
+    const reason = listingFailure(status, e instanceof HttpError ? e.body : '')
     if (reason !== 'unavailable') return await lose(id, reason)
     // the builder answered: slower, but not unreachable
     if (status === 429) {

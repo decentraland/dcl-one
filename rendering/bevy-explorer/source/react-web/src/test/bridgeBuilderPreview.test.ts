@@ -675,6 +675,13 @@ describe('refreshing a collection', () => {
     expect(http.signedBody.mock.calls.length).toBe(calls)
   })
 
+  it('fails the collection on the device clock when the builder refuses the signature as expired', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(new http.HttpError(401, '{"ok":false,"error":"Expired signature"}'))
+    await s.poll()
+    await vi.waitFor(() => expect(registered.at(-1)).toEqual({ collectionId: C1, items: [], failed: 'clock' }))
+  })
+
   it('says once that the builder is unreachable after three failed polls, and when it answers again', async () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
     s.answer(err(503))
