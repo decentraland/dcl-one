@@ -13,6 +13,7 @@ import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { fetchToken } from "@shop/market/lib/api";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { OFFERS_CEILING } from "@shop/market/lib/sendIntent";
 import { sameAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
@@ -34,7 +35,7 @@ import { liveTradeId } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { createManaListing, hasApproval } from "../../market/lib/trades";
 import { dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
-import { fetchOwnListings, listingOf, liveOrders, sameToken } from "../../market/purchase/ownListing";
+import { fetchOwnListings, listingOf, liveOrders, orderRef, sameToken, type ListingRef } from "../../market/purchase/ownListing";
 import { legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
 import { patchManageCaches } from "../lib/manage-cache";
 import { dateAhead, emailTradingNow } from "../lib/resaleAuthority";
@@ -77,6 +78,8 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   const [price, setPrice] = useState("");
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
   const [stage, setStage] = useState<Stage>({ kind: "form" });
+  // A listing found as it was read again, which the page didn't know of.
+  const [found, setFound] = useState<ListingRef | null>(null);
   const moved = useKeptScreen(keep, stage.kind !== "form");
   const attempts = useReviewAttempts(moved || !owner);
   const busy = stage.kind === "working";
@@ -109,35 +112,44 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   const expiresAtMs = dateInputMs(expiresAt);
   const dateOpen = () => Number.isFinite(expiresAtMs) && dateAhead(expiresAtMs, now());
   const invalidDate = !dateOpen();
-  const ready = amount !== null && !invalidDate && estate.ready && approval.isSuccess;
+  const overCeiling = amount !== null && amount > OFFERS_CEILING;
+  // The permission is read again on the press, so a read that fails under the review doesn't hold it back.
+  const ready = amount !== null && !overCeiling && !invalidDate && estate.ready && approval.data !== undefined;
   const editing = stage.kind === "form" || stage.kind === "allow" || stage.kind === "review";
   // Its page read it on sale only once this one is listed: a listing under way, or done, isn't blocked by it.
-  const listed = editing && listingOf(token, dead) !== null;
+  const listed = editing ? (listingOf(token, dead) ?? found) : null;
   const block: Block | null =
     moved || !seller
       ? { text: <>This account isn&apos;t the one that was selling {named}. Open it again.</> }
       : !owner
         ? { text: <>You don&apos;t own {named}, so you can&apos;t sell it.</> }
-        : listed
-          ? {
-              text: <>{named} is already on sale. To give it another price, remove its listing first and then sell it again. In between, nobody can buy it.</>,
-              action: (
-                <DialogButton variant="primary" onClick={() => navigate(shopPath("tokenCancel", { contractAddress: token.contractAddress, tokenId: token.tokenId }))}>
-                  Remove listing
-                </DialogButton>
-              ),
-            }
-          : !capable
-            ? { text: NOT_NOW }
-            : estate.empty
-              ? { text: estate.empty }
-              : null;
+        : listed?.kind === "order"
+          ? { text: <>{named} is on sale with an older kind of listing, so it can&apos;t be removed from this account.</> }
+          : listed
+            ? {
+                text: <>{named} is already on sale. To give it another price, remove its listing first and then sell it again. In between, nobody can buy it.</>,
+                action: (
+                  <DialogButton variant="primary" onClick={() => navigate(shopPath("tokenCancel", { contractAddress: token.contractAddress, tokenId: token.tokenId }))}>
+                    Remove listing
+                  </DialogButton>
+                ),
+              }
+            : !capable
+              ? { text: NOT_NOW }
+              : estate.empty
+                ? { text: estate.empty }
+                : null;
 
   /** Holds the token to this account and off sale as it is now, and answers whether the marketplace may move it. */
   async function standing(self: string): Promise<boolean> {
     const [live, orders, mayMove] = await Promise.all([fetchToken(shopClient(), token.contractAddress, token.tokenId), fetchOwnListings(shopClient(), self, token), allowed()]);
     if (!live || !sameToken(live, token) || !sameAddress(live.owner, self)) throw new ListingStoppedError("This isn't in your account anymore.");
-    if (listingOf(live, dead) !== null || liveOrders(orders, dead).length > 0) throw new ListingStoppedError("This item is already on sale.");
+    const [order] = liveOrders(orders, dead);
+    const other = listingOf(live, dead) ?? (order ? orderRef(order) : null);
+    if (other) {
+      setFound(other);
+      throw new ListingStoppedError("This item is already on sale.");
+    }
     return mayMove;
   }
 
@@ -283,7 +295,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
                 value={price}
                 leadingIcon={<ShopManaMark network={network} size={16} tip={false} />}
                 suffix={usd}
-                error={typedManaProblem(price) ?? (price && amount === null ? "Enter a positive MANA amount." : undefined)}
+                error={typedManaProblem(price) ?? (price && amount === null ? "Enter a positive MANA amount." : overCeiling ? `Enter ${formatMana(OFFERS_CEILING as ManaWei, { group: true })} MANA or less.` : undefined)}
                 onChange={(event) => setPrice(event.target.value)}
               />
               <InputWebCreatorTools
@@ -296,7 +308,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
               />
             </div>
             <DialogNote>
-              Buyers pay in MANA on Ethereum, and it goes to your account. {approval.data === false ? "You first allow the Marketplace to sell it, which has a network fee. Listing it is free." : "Listing is free."} Removing the listing before its date has a network fee.
+              Buyers pay in MANA on Ethereum, and it goes to your account. {approval.data === undefined ? "" : approval.data ? "Listing is free. " : "You first allow the Marketplace to sell it, which has a network fee. Listing it is free. "}Removing the listing before its date has a network fee.
             </DialogNote>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={onClose}>

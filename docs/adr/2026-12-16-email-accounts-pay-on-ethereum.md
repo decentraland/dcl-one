@@ -11,8 +11,9 @@ from its address, behind `dapps-shop-ethereum-by-email`.
 ## Where it is offered
 
 The page of one token on Ethereum offers it, and only there: its purchase when
-it is on sale, and an offer on it. The cart, rentals, putting a token on sale
-and the in-world Shop keep asking for a web3 wallet.
+it is on sale, and an offer on it. The token's owner also sells it there, as
+"Listing for sale" says below. The cart, rentals and the in-world Shop keep
+asking for a web3 wallet.
 The page counts such an account as one that holds MANA
 (`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),
 by the token's own row. It then shows what a holder of Polygon MANA sees there.

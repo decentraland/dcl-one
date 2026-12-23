@@ -42,6 +42,9 @@ let restoreChain: () => void;
 let allowed: boolean;
 let owner: string;
 let onSale: boolean;
+let older: boolean;
+let unread: boolean;
+let booked: unknown[];
 let posted: { signer: string; checks: { uses: number; expiration: number }; sent: { tokenId: string }[]; received: { amount: string; beneficiary: string }[] }[];
 let answer: () => { status?: number; body: unknown };
 
@@ -49,18 +52,22 @@ const show = (over: Record<string, unknown> = {}) => {
   s.view = { funds: { mana: { needed: 0n, balance: 0n }, eth: ETH }, review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: ["buy"] }, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, refresh: vi.fn(async () => false), confirm, confirmFee: vi.fn(), ...over };
 };
 
-function mount(contract = LAND) {
-  const plain = fakeWallet({ chainId: 1 });
+/** `web3`: a browser wallet's page instead. */
+function mount(contract = LAND, web3?: ReturnType<typeof fakeWallet>) {
+  const plain = web3 ?? fakeWallet({ chainId: 1 });
   setThirdwebSession({ token: "example-session-1", address: SELLER });
   const refuse = async () => Promise.reject(new Error("never the everyday signer"));
   const wallet = managedShopProvider(SELLER, refuse, refuse, undefined, createOfferSigner({ buildChainId: () => 1, held: (confirmed, account) => tradingAllowed(confirmed) && walletHeld(confirmed, account), sign: async (typed, _account, guard) => (guard(), sign(typed)) }));
-  const row = () => nftRow({ tokenId: ID, name: "Parcel 12,-4", category: contract === NAMES ? "ens" : "parcel", contract, chainId: 1, owner, ...(onSale ? { onSale: { price: MANA(5), tradeId: "old-1" } } : {}) });
+  const row = () => {
+    const it = nftRow({ tokenId: ID, name: "Parcel 12,-4", category: contract === NAMES ? "ens" : "parcel", contract, chainId: 1, owner, ...(onSale ? { onSale: { price: MANA(5), tradeId: "old-1" } } : {}) });
+    return older && it.order ? { ...it, order: { ...it.order, tradeId: undefined } } : it;
+  };
   const routes: FakeRoute[] = [
     { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [row()], total: 1 } }) },
-    { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [], total: 0 } }) },
+    { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: booked, total: booked.length } }) },
     { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }: { body?: unknown }) => (posted.push(body as never), answer()) } as never,
   ];
-  return mountShop({ path: `/shop/token/${contract}/${ID}/sell`, who: "web2", wallet: plain, host: { identity: testIdentity(SELLER, 365 * 86_400_000), provider: () => wallet }, routes });
+  return mountShop({ path: `/shop/token/${contract}/${ID}/sell`, who: web3 ? "web3" : "web2", wallet: plain, host: web3 ? {} : { identity: testIdentity(SELLER, 365 * 86_400_000), provider: () => wallet }, routes });
 }
 /** The form filled in at `price` and sent. */
 async function fill(price = "8") {
@@ -77,12 +84,12 @@ beforeEach(() => {
   sign.mockReset();
   sign.mockImplementation(async (typed) => key.signTypedData(typed as never));
   show();
-  [allowed, owner, onSale, posted] = [true, SELLER, false, []];
+  [allowed, owner, onSale, older, unread, booked, posted] = [true, SELLER, false, false, false, [], []];
   answer = () => ({ body: { ok: true, data: { ...posted.at(-1), id: "new-1", contract: MARKET } } });
   restoreChain = fakeChain({
     contracts: {
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
-      [LAND]: { abi: ERC721_ABI, answer: () => allowed },
+      [LAND]: { abi: ERC721_ABI, answer: () => { if (unread) throw new Error("no answer"); return allowed; } },
       [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n },
     },
   });
@@ -239,6 +246,77 @@ describe("when an email account sells its token on Ethereum", () => {
     expect(screen.queryByTestId("owner-edit-price")).toBeNull();
     expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("is already on sale. To give it another price, remove its listing first and then sell it again. In between, nobody can buy it.");
     expect(screen.queryByLabelText("Price")).toBeNull();
+  });
+
+  it("should not send one on sale with an older kind of listing to a removal this account can't do", async () => {
+    [onSale, older] = [true, true];
+    mount();
+    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("is on sale with an older kind of listing, so it can't be removed from this account.");
+    expect(within(screen.getByTestId("shop-sell-blocked")).queryByRole("button", { name: "Remove listing" })).toBeNull();
+  });
+
+  it("should offer to remove a listing the page didn't know of, once it finds it", async () => {
+    mount();
+    await fill();
+    await screen.findByTestId("shop-sell-confirm");
+    booked = [{ id: "row-1", tradeId: "old-1", owner: SELLER, price: MANA(5), status: "open", chainId: 1, contractAddress: LAND, tokenId: ID, marketplaceAddress: MARKET, expiresAt: Date.now() + 86_400_000 }];
+    await press();
+    await screen.findByText(/This item is already on sale\. Nothing was listed\./);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Try again" }));
+    expect(within(await screen.findByTestId("shop-sell-blocked")).getByRole("button", { name: "Remove listing" })).toBeInTheDocument();
+    expect([sign.mock.calls.length, posted.length]).toEqual([0, 0]);
+  });
+
+  it("should take no price over what it can sign, before anything is paid", async () => {
+    mount();
+    const price = await screen.findByLabelText("Price");
+    await screen.findByText(/Listing is free\./);
+    fireEvent.change(price, { target: { value: "1000000000" } });
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+    fireEvent.change(price, { target: { value: "1000000000.1" } });
+    expect(await screen.findByText("Enter 1,000,000,000 MANA or less.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+  });
+
+  it("should not call listing free while it can't tell whether the permission is needed", async () => {
+    unread = true;
+    mount();
+    expect(await screen.findByText(/We couldn.t check the Marketplace.s permission/)).toBeInTheDocument();
+    expect(screen.queryByText(/is free/)).toBeNull();
+    expect(screen.getByText(/Removing the listing before its date has a network fee\./)).toBeInTheDocument();
+  });
+
+  it("should still sell from the review when the permission can't be read again under it", async () => {
+    const view = mount();
+    await fill();
+    const review = within(await screen.findByTestId("shop-sell-confirm"));
+    unread = true;
+    await act(() => view.client.refetchQueries({ queryKey: ["resale-approval"] }));
+    expect(review.getByRole("button", { name: /Sell for/ })).toBeEnabled();
+    unread = false;
+    await press();
+    expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+  });
+
+  it("should not take the place of a wallet's sale under way when the account changes to this one", async () => {
+    const plain = fakeWallet({ chainId: 1, key: `0x${"7".repeat(64)}` });
+    owner = plain.address;
+    let asked = false;
+    const ask = plain.request.bind(plain);
+    plain.request = async (request: { method: string; params?: unknown }) => {
+      if (request.method === "eth_signTypedData_v4") await new Promise<void>(() => (asked = true));
+      return ask(request as never);
+    };
+    const view = mount(LAND, plain);
+    await fill();
+    await press();
+    await waitFor(() => expect(asked).toBe(true));
+    setThirdwebSession({ token: "example-session-1", address: SELLER });
+    view.setHost({ identity: testIdentity(SELLER, 365 * 86_400_000), walletKind: "managed" });
+    // Still the sale under way, not this account's own empty form.
+    expect(screen.getByRole("progressbar", { name: /the listing/ })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Price")).toBeNull();
+    expect(screen.queryByTestId("shop-sell-blocked")).toBeNull();
   });
 
   it("should not sell with the email trading switch off, nor a NAME", async () => {

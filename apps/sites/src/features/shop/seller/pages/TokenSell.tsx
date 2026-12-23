@@ -50,7 +50,7 @@ import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useRelaysOnly
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
-import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { emailTradingStopped, inAppFailureText, OLDER_LISTINGS_TEXT, useEmailTrading, useTradesOnEthereum } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
@@ -826,13 +826,10 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   );
 }
 
-/** Which of the two sells it is settled as the dialog opens for the account: one under way never turns into the other. */
 function SellBody(props: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; now?: () => number }) {
-  const { wait, ...rest } = props;
-  const here = useTradesOnEthereum(props.token);
-  const [onEthereum, setOnEthereum] = useState(here);
-  if (here && !onEthereum) setOnEthereum(true);
-  return here || onEthereum ? <SellOnEthereum {...rest} /> : <SellItem {...rest} wait={wait} />;
+  const { wait, keep: hold, ...rest } = props;
+  const { onEthereum, keep } = useEthereumScreen(useTradesOnEthereum(props.token), hold);
+  return onEthereum ? <SellOnEthereum {...rest} keep={keep} /> : <SellItem {...rest} keep={keep} wait={wait} />;
 }
 
 export function SellDialog({ contractAddress, tokenId, onClose, wait, now }: { contractAddress: string; tokenId: string; onClose: () => void; wait?: WaitOptions; now?: () => number }) {
