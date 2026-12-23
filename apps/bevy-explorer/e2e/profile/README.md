@@ -79,7 +79,7 @@ phase. `--hold <seconds>` changes how long every phase holds.
 
 A reading's `value` is the median over the second half of the hold, and its `peak` the most it read in
 the phase. What could not be read is `null`, and `-` in the table, never 0. Frame times need a hold of
-30 s or more and the window in front: the engine does not count frames without the focus.
+30 s or more. The window may be covered or minimised meanwhile, but keep the display on.
 
 A phase that a run comes back to also gets a line on its growth. The first two visits are left out,
 because caches fill in them, and it needs three more. Growth is not a leak yet: compare it with the

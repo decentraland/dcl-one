@@ -14,8 +14,9 @@ interface PerformanceState {
   cpuFrameTimes: { p50Ms: number; p95Ms: number; framesOverHiccupThresholdCount: number } | null
 }
 
-/** The engine's live memory and its frames. It summarizes frames in windows of 15 s and only counts
- *  them while its page has the focus, so a phase has frame times once it holds a whole window. */
+/** The engine's live memory and its frames. It summarizes frames in windows of 15 s, so a phase
+ *  has frame times once it holds a whole one. It counts them only while its page has the focus, which
+ *  the driver gives it even behind another window. */
 export function engineProbe(explorer: Explorer): Probe {
   let windows: NonNullable<PerformanceState['cpuFrameTimes']>[] = []
   let last: number | undefined
