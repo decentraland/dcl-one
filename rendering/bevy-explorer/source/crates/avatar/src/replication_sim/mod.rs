@@ -8,8 +8,9 @@
 //! the self replica's recording format, for the analyzers that read the other test layers, and
 //! [`spec_run`] plays the shared case spec's cases as the live tools do, into the same format.
 //! The cases of the environment play on the [`scenery`] of the scene they are set in: the client's
-//! own step moves the source over its colliders ([`walker`]), and the client's own sweep moves the
-//! observer's run-ons through them.
+//! own step moves the source over its colliders ([`walker`]), the source reads the velocity of a
+//! platform under it over the ticks of the platform's scene ([`scene_ticks`]), and the client's own
+//! sweep moves the observer's run-ons through them.
 //!
 //! [`Loopback`]: crate::self_replica::loopback::Loopback
 //!
@@ -38,6 +39,7 @@ mod dump;
 mod metrics;
 mod perception;
 mod rig;
+mod scene_ticks;
 mod scenery;
 mod sender;
 mod silence;

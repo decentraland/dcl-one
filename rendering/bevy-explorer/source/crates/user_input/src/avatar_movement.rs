@@ -1141,9 +1141,8 @@ fn apply_ground_collider_movement(
     // On a frame the ground's scene ticked, the carry becomes the ground's move over that tick,
     // over the tick's length; on any other frame it stays as it was.
     if let Ok(scene) = scenes.get(container.root) {
-        if scene.last_update_frame == frame.0 && scene.last_update_dt > 0.0 {
-            carry.velocity = carry.moved_since_tick / scene.last_update_dt as f32;
-            carry.moved_since_tick = Vec3::ZERO;
+        if scene.last_update_frame == frame.0 {
+            carry.complete_tick(scene.last_update_dt);
         }
     }
 }

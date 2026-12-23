@@ -12,9 +12,9 @@
 //! Where it differs from a live client:
 //! - the scene answers every frame, in that frame; a live scene misses some, and the engine then
 //!   applies its last answer again, so a climb or a landing can run a frame long;
-//! - the platforms' scene ticks every frame, for exactly the frame's length, so the carry a sender
-//!   adds to its velocity is the platform's own velocity; a live scene's ticks are uneven while its
-//!   platforms follow the wall clock, so the carry of a tick can be off that velocity;
+//! - the platforms' scene ticks every frame, for exactly the frame's length, so the carry is the
+//!   platform's own velocity; [`super::scene_ticks`] then gives the sender what a live client reads
+//!   of it, some of whose ticks are answered a frame late;
 //! - in the air the player's own speed changes at the ground's acceleration, not at the scene's
 //!   lower one with its drag;
 //! - there are no jumps, no slide down a face too steep to stand on and no landing stun: no case of

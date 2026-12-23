@@ -1225,6 +1225,36 @@ mod tests {
         steps
     }
 
+    /// The avatar of a player on a level or a turning platform jumps in speed as in a live session,
+    /// where it does so 167 to 251 times a minute: some of the ticks of the platform's scene are
+    /// answered a frame late, and the velocity sent for the platform is off with them. With each
+    /// tick answered in its frame it jumps 0 to 3 times a minute.
+    #[test]
+    fn the_rig_jumps_on_a_platform_as_a_live_session_does() {
+        for name in ["platform-ride", "platform-walk", "platform-rotate"] {
+            let (scenario, net) = scenario(link_cases::find(name).unwrap(), None, local()).unwrap();
+            let (mut jumps, mut secs) = (0, 0.0);
+            for seed in 1..=5 {
+                let recording = run(
+                    &scenario,
+                    &net,
+                    Frames::at(60.0),
+                    seed,
+                    &mut CurrentReceiver::of(SOURCE_WALLET, &scenario),
+                );
+                let (n, s) = analyzer_jumps(&recording);
+                jumps += n;
+                secs += s;
+            }
+            let a_minute = jumps as f64 / secs * 60.0;
+            println!("{name}: {a_minute:.0} jumps a minute");
+            assert!(
+                (130.0..=320.0).contains(&a_minute),
+                "{name}: {a_minute:.0} a minute"
+            );
+        }
+    }
+
     /// A live client sends its movement on the first frame 0.1 s past its last send, and its frame
     /// clock strays around the display's refresh, 14 to 20 ms a frame at 60 fps: about half its
     /// sends wait for a seventh frame, so its sends step 100 or 117 ms apart: the frames of the

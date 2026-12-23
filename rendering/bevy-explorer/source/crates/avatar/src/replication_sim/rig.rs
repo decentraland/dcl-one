@@ -8,6 +8,7 @@ use common::seeded_draws::SeededDraws;
 use comms::pulse::PulseParcelGrid;
 
 use super::{
+    scene_ticks::SceneTicks,
     sender::Sender,
     source::{Scenario, SOURCE_FRAME},
     Clip, DrawnPair, Net, Receiver,
@@ -173,6 +174,9 @@ fn play(
         0.0
     };
     let mut sender_clock = SeededDraws::mixed(seed, SENDER_CLOCK_STREAM);
+    // a platform of a scene carries the source at the velocity its client reads from the scene's
+    // ticks, not at the platform's own
+    let mut scene_ticks = scenario.has_scenery().then(|| SceneTicks::new(seed));
     let mut loopback = Loopback::new(net, scenario.tier, seed, SOURCE_WALLET, Instant::now());
     if !sample_times {
         loopback = loopback.without_sample_times();
@@ -197,7 +201,12 @@ fn play(
         let now_ms = now * 1000.0;
         if now == source_t {
             if sender_frames.frame(now_ms) {
-                if let Some(sent) = sender.frame(&scenario.rendered(source_i, source_t)) {
+                let mut frame = scenario.rendered(source_i, source_t);
+                if let Some(ticks) = &mut scene_ticks {
+                    let on_platform = frame.ground.is_some() || frame.carry != Vec3::ZERO;
+                    frame.carry = ticks.frame(source_t, on_platform.then_some(frame.carry));
+                }
+                if let Some(sent) = sender.frame(&frame) {
                     for registration in sent.registrations {
                         loopback.register(now_ms, registration);
                     }

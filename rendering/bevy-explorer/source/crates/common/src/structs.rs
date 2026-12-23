@@ -2953,6 +2953,17 @@ pub struct GroundCarry {
     pub moved_since_tick: Vec3,
 }
 
+impl GroundCarry {
+    /// The ground's scene completed a tick `secs` seconds long: the velocity becomes the ground's
+    /// move since the tick before, over that length.
+    pub fn complete_tick(&mut self, secs: f64) {
+        if secs > 0.0 {
+            self.velocity = self.moved_since_tick / secs as f32;
+            self.moved_since_tick = Vec3::ZERO;
+        }
+    }
+}
+
 /// The local player's parcel changed, the scene the realm lists at it did, or the player entered
 /// or left the world. `old` is the parcel before (`None` for the first; `parcel` itself when only
 /// the scene or `in_world` changed). `scene`: `None` unresolved, `Some(None)` an empty parcel,
