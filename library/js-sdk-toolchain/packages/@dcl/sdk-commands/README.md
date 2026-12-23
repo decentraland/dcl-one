@@ -111,16 +111,20 @@ from what the bundle holds after tree shaking, so a value set by hand does not l
 | `@dcl/sdk/network` (`syncEntity`, `isServer`, …) or `@dcl/sdk/server` (`Storage`, `EnvVar`) | turned on |
 | neither | removed |
 
-An editor scene pulls in `@dcl/sdk/network` only when its `main.composite`, or a composite that
-one of its actions spawns, has synced entities or the Admin Toolkit. A spawned composite that the
-build cannot read counts as having them. The build prints the decision and
+An editor scene pulls in `@dcl/sdk/network` when its own code or scripts use it, or when its
+`main.composite`, or a composite that one of its actions spawns, has synced entities or the Admin
+Toolkit. A spawned composite that the build cannot read counts as having them. The build prints the
+decision and
 what caused it (`Multiplayer server: needed (src/index.ts → @dcl/sdk/network)`). The flag follows
 the bundle on disk, so it is also updated when the type checker then fails. A build that writes no
 bundle and a single-file build leave `scene.json` alone; a build with `--ignoreComposite` can turn
-the flag on and never removes it, because its bundle leaves out the scripts of the composite.
+the flag on and never removes it, because its bundle leaves out the scripts of the composite. The
+same goes for a build that finds a `main.composite` it cannot read.
 
 `sdk-commands start` spawns the Multiplayer Server only for a scene that has the flag on, and
-starts it later if a rebuild turns the flag on. `sdk-commands deploy` sends the value of the build
+starts it later if a rebuild turns the flag on. If the server did not come up, the next rebuild
+tries again. When a rebuild turns the flag off, the server keeps running until the preview is
+restarted, and the preview says so. `sdk-commands deploy` sends the value of the build
 it has just run.
 
 `MessageBus` does not turn the flag on: its messages go from player to player, with or without a

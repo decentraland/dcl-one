@@ -375,7 +375,11 @@ describe('bundle script utilities', () => {
         absWorkingDir: workingDirectory,
         external: ['@dcl/*'],
         logLevel: 'silent',
-        plugins: [compositeLoader(components as any, { workingDirectory, ignoreComposite: false } as any)],
+        plugins: [
+          compositeLoader(components as any, { workingDirectory, ignoreComposite: false } as any, {
+            codeUsesNetwork: false
+          })
+        ],
         stdin: {
           contents:
             "import { _initializeScripts, _initializeAssetPacks } from '~sdk/script-utils'\n_initializeAssetPacks()\n_initializeScripts(undefined)",

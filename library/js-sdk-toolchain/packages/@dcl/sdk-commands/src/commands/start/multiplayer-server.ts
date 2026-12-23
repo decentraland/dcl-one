@@ -250,19 +250,33 @@ export async function waitForServerReady(
 }
 
 /**
- * Starts the scene's Multiplayer Server the first time the scene needs one, and never a second:
- * two servers for the same scene fight over the scene room.
+ * Starts the scene's Multiplayer Server when a build first needs one, and never a second beside it:
+ * two servers for the same scene fight over the scene room. One that did not come up is started
+ * again by the next build that needs it.
  */
-export function multiplayerServerOnDemand(spawn: () => Promise<boolean> | undefined) {
-  let started = false
+export function multiplayerServerOnDemand(
+  components: Pick<CliComponents, 'logger'>,
+  spawn: () => Promise<boolean> | undefined
+) {
   let ready: Promise<boolean> | undefined
+  let needed = false
   return {
-    start(needed: boolean) {
-      if (!needed || started) return
-      started = true
-      ready = spawn()
+    start(needsServer: boolean) {
+      if (needed && !needsServer && ready) {
+        printWarning(
+          components.logger,
+          'The scene no longer needs its Multiplayer Server, which keeps running. Restart the preview to run the scene without it.'
+        )
+      }
+      needed = needsServer
+      if (!needed || ready) return
+      const started = spawn()
+      ready = started
+      void started?.then((up) => {
+        if (!up) ready = undefined
+      })
     },
-    /** Resolves as `spawnAuthServer` does; undefined while no server was started. */
+    /** Resolves as `spawnAuthServer` does; undefined while no server is starting or running. */
     ready: () => ready
   }
 }

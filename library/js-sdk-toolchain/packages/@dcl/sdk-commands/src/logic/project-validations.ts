@@ -176,15 +176,14 @@ const ASSET_PATH_TOKEN = '{assetPath}'
 type CompositeComponent = { name: string; data?: unknown }
 
 /**
- * Says whether an editor scene's asset-packs needs `@dcl/sdk/network`: only for synced entities and
- * the Admin Toolkit, in `main.composite` or in a composite that one of its actions spawns. Without
- * them the scene boots asset-packs with no network code, so its bundle holds none and the scene
- * gets no multiplayer server.
+ * Says whether the composites of an editor scene need asset-packs to have `@dcl/sdk/network`: only
+ * for synced entities and the Admin Toolkit, in `main.composite` or in a composite that one of its
+ * actions spawns. Undefined when `main.composite` is there and cannot be read.
  */
 export async function editorSceneNeedsNetwork(
   components: Pick<CliComponents, 'fs'>,
   workingDirectory: string
-): Promise<boolean> {
+): Promise<boolean | undefined> {
   const pending = [MAIN_COMPOSITE]
   const read = new Set<string>()
   while (pending.length) {
@@ -193,7 +192,9 @@ export async function editorSceneNeedsNetwork(
     read.add(src)
     const composite = await compositeComponents(components, workingDirectory, src)
     if (!composite) {
-      if (src === MAIN_COMPOSITE) return false
+      if (src === MAIN_COMPOSITE) {
+        return (await components.fs.fileExists(path.resolve(workingDirectory, src))) ? undefined : false
+      }
       // a spawned composite that the build cannot read may hold synced entities
       return true
     }
@@ -228,7 +229,8 @@ function spawnedComposites(data: unknown, src: string): string[] | undefined {
         if (typeof payload.src !== 'string') return undefined
         // asset-packs replaces the token with the folder of the composite that holds the action
         const file = path.posix.normalize(payload.src.split(ASSET_PATH_TOKEN).join(path.posix.dirname(src)))
-        if (file.startsWith('..') || path.posix.isAbsolute(file)) return undefined
+        // the build reads only the scene's own files; on Windows a drive or a backslash leaves the scene too
+        if (file.startsWith('..') || file.includes('\\') || path.win32.parse(file).root) return undefined
         spawned.push(file)
       } catch {
         return undefined

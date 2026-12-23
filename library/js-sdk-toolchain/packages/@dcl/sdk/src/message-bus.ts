@@ -3,8 +3,7 @@ import type { IEvents } from './observables'
 import { onCommsMessage } from './observables'
 import * as communicationsController from '~system/CommunicationsController'
 
-// One allowance for every MessageBus of the scene: an explorer that receives the messages counts
-// what a player sends, and drops what exceeds twice this.
+// One allowance for every MessageBus of the scene.
 const MESSAGES_PER_SECOND = 30
 const BURST = 60
 let allowance = BURST

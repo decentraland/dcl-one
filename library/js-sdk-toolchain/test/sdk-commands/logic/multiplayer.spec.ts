@@ -336,7 +336,9 @@ describe('when a scene is built', () => {
           data: { '513': { json: { value: [{ type: 'spawn_entity', jsonPayload: '{}' }] } } }
         }
       ],
-      ['an action that spawns a composite the scene does not have', spawns('assets/missing/composite.json')]
+      ['an action that spawns a composite the scene does not have', spawns('assets/missing/composite.json')],
+      ['an action that spawns a composite of another drive', spawns('C:\\items\\enemy.composite')],
+      ['an action that spawns a composite of a network share', spawns('\\\\host\\share\\enemy.composite')]
     ])('with %s', (_, component) => {
       beforeEach(async () => {
         givenScene(PLAIN, false, [ACTIONS, component])
@@ -353,6 +355,58 @@ describe('when a scene is built', () => {
           'Multiplayer server: needed (synced entities or Admin Toolkit in main.composite or a composite it spawns → @dcl/sdk/network)'
         )
       })
+    })
+  })
+
+  describe('and it is an editor scene that only its code syncs', () => {
+    // a clone gets a network identity of its own only when asset-packs has `syncEntity`
+    const assetPacksHelpers = () =>
+      /initAssetPacks\w*\([^,]+, \{([^}]*)\}/.exec(
+        fs.readFileSync(path.join(directory, 'bin/game.js'), 'utf8').split('function _initializeAssetPacks')[1]
+      )![1]
+
+    beforeEach(async () => {
+      givenScene(SYNC_ENTITY, false, [ACTIONS])
+      await bundleProject(components, options, sceneJson)
+    })
+
+    it('should give syncEntity to asset-packs', () => {
+      expect(assetPacksHelpers()).toContain('syncEntity')
+    })
+
+    it('should turn the flag on and name the code', () => {
+      expect(sceneFileFlag()).toBe(true)
+      expect(reported).toEqual([true])
+      expect(logged()).toContain('Multiplayer server: needed (src/index.ts → @dcl/sdk/network)')
+    })
+
+    it('should take both out once the code stops syncing', async () => {
+      fs.writeFileSync(path.join(directory, 'src/index.ts'), PLAIN)
+      await bundleProject(components, options, sceneJson)
+      expect(assetPacksHelpers()).not.toContain('syncEntity')
+      expect(sceneFileFlag()).toBeUndefined()
+    })
+  })
+
+  describe('and its main.composite cannot be read', () => {
+    const givenHalfWritten = (code: string, flag: boolean) => {
+      const written = givenScene(code, flag, [ACTIONS, SYNCED])
+      fs.writeFileSync(path.join(directory, 'assets/scene/main.composite'), '{"version":1,"compo')
+      return written
+    }
+
+    it('should not take the flag out, because the composite may hold synced entities', async () => {
+      const written = givenHalfWritten(PLAIN, true)
+      await bundleProject(components, options, sceneJson)
+      expect(fs.readFileSync(sceneFile, 'utf8')).toBe(written)
+      expect(sceneJson.authoritativeMultiplayer).toBe(true)
+      expect(reported).toEqual([])
+    })
+
+    it('should still turn the flag on for the network code of the scene', async () => {
+      givenHalfWritten(SYNC_ENTITY, false)
+      await bundleProject(components, options, sceneJson)
+      expect(sceneFileFlag()).toBe(true)
     })
   })
 

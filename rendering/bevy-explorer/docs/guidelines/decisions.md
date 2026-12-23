@@ -2053,10 +2053,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   of the realm.
 - **In a scene with a server, a client sends its binary scene messages to the server alone and
   its message bus strings to every player**. The strings are the SDK's
-  deprecated `MessageBus`, which keeps working from player to player. In every scene, with a
-  server or without, an explorer delivers at most 60 strings a second from each player to a
-  scene, 120 at once; the rest are dropped and counted (`rateLimitedStrings` in
-  `/scene_topics`). Strings from the scene's server are not limited.
+  deprecated `MessageBus`, which keeps working from player to player.
 - **Native HUD preferences are persisted by the engine** (`hud-prefs.json`), because CEF's
   `localStorage` does not survive.
 - **Web is Chrome only.**
