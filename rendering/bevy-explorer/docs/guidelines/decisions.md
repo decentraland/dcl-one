@@ -2606,6 +2606,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Unity shows the frame empty when its `HEAD` request fails or names neither an image nor a
   video. Unity's 8 MiB limit on a still NFT image, which applies only with its texture converter
   off, is not applied.
+- **A billboard stops following a camera it carries, not one that is close.** The Unity client
+  leaves a billboard alone within 0.25 m of what it faces, so that it does not conflict with a
+  virtual camera on its entity or near it. Here the condition is who moves the camera: while the
+  scene camera that has the view is the billboard's entity or a descendant of it, at any distance,
+  the billboard holds the facing it had as that camera took over. Turning to it would turn the
+  camera too: one on the entity would look along the world axis, and one parented to its side would
+  never stop spinning. The held facing is re-applied over scene writes; skipping the billboard
+  instead would show the scene's raw rotation and swing the camera with it. We don't keep Unity's
+  distance: walking up to a billboard, it faces the player until they pass it.
 
 ## Deliberate choices that look like mistakes
 
