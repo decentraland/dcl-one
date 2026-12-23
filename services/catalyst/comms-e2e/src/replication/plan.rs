@@ -15,8 +15,11 @@ pub const DONE: &str = "done";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Load {
-    /// From 1, in the order the loads run; the seed of the load's networks.
+    /// From 1, in the order the loads run.
     pub number: u32,
+    /// The seed of the load's networks: the arms of one repeat meet the same one, and no two
+    /// repeats of a case do.
+    pub seed: u32,
     pub arm: String,
     pub cases: Vec<String>,
 }
@@ -41,9 +44,11 @@ pub fn loads(arms: &[String], cases: &[String], repeats: u32, apart: bool) -> Ve
         cases.rotate_left(first);
         let together = if apart { 1 } else { cases.len().max(1) };
         for cases in cases.chunks(together) {
+            let seed = crate::casts::index_u32(loads.len() / order.len().max(1) + 1);
             for arm in &order {
                 loads.push(Load {
                     number: crate::casts::index_u32(loads.len() + 1),
+                    seed,
                     arm: (*arm).clone(),
                     cases: cases.to_vec(),
                 });
@@ -185,6 +190,18 @@ mod tests {
                 "1A x", "2B x", "3A y", "4B y", "5B y", "6A y", "7B x", "8A x"
             ]
         );
+    }
+
+    #[test]
+    fn the_arms_of_a_repeat_share_a_seed_that_no_other_repeat_has() {
+        let seeds = |arms: &[&str], apart| -> Vec<u32> {
+            let plan = loads(&names(arms), &names(&["x", "y"]), 2, apart);
+            plan.iter().map(|load| load.seed).collect()
+        };
+        assert_eq!(seeds(&["A", "B"], false), [1, 1, 2, 2]);
+        assert_eq!(seeds(&["A"], false), [1, 2]);
+        // a case apart has a seed of its own in each repeat
+        assert_eq!(seeds(&["A", "B"], true), [1, 1, 2, 2, 3, 3, 4, 4]);
     }
 
     #[test]

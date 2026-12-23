@@ -35,6 +35,8 @@ pub struct Player<'a, C> {
     pub observer: [f64; 3],
     /// Notes the start of a step that carries a mark, as it happens.
     pub mark: &'a (dyn Fn(&str) + Sync),
+    /// The wall clock, unix milliseconds: what `until_clock` waits for.
+    pub wall: &'a (dyn Fn() -> f64 + Sync),
     /// Starts the case's hold.
     pub hold: &'a (dyn Fn() -> Result<()> + Sync),
 }
@@ -112,6 +114,10 @@ impl<C: Console> Player<'_, C> {
             }
             if step.hold {
                 (self.hold)()?;
+            }
+            if let Some(until) = step.until_clock {
+                *clock = Instant::now() + millis(until.wait_ms((self.wall)()));
+                tokio::time::sleep_until(*clock).await;
             }
             if let Some(code) = &step.tap {
                 lanes.tap(code, clock).await?;
@@ -321,6 +327,8 @@ mod tests {
             start: [360.0, 0.5, 680.0],
             observer: [0.0; 3],
             mark: &|name| fake.note(&format!("mark {name}")),
+            // 21 s into a period of 22 s as the script starts
+            wall: &|| 22_000.0 * 7.0 + 21_000.0 + fake.started.elapsed().as_secs_f64() * 1000.0,
             hold: &|| {
                 fake.note("hold");
                 Ok(())
@@ -398,6 +406,19 @@ mod tests {
         play(&fake, script).await.unwrap();
         assert_eq!(at(&fake, "hold"), [3500]);
         assert_eq!(at(&fake, "mark stop"), [6500]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_the_clock_moves_the_rest_of_the_script_on() {
+        let fake = Fake::new(0);
+        let script = r#"[{"ms":500},{"until_clock":{"every_ms":22000,"at_ms":100}},
+            {"mark":"on","keys":["KeyW"],"ms":450},{"mark":"ride","ms":1000},
+            {"until_clock":{"every_ms":22000,"at_ms":200}},{"mark":"off"}]"#;
+        play(&fake, script).await.unwrap();
+        assert_eq!(at(&fake, "mark on"), [1100]);
+        assert_eq!(at(&fake, "press_key KeyW --state down"), [1100]);
+        assert_eq!(at(&fake, "mark ride"), [1550]);
+        assert_eq!(at(&fake, "mark off"), [23_200]);
     }
 
     #[tokio::test(start_paused = true)]

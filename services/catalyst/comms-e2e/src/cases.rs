@@ -46,7 +46,8 @@ pub struct Reference {
 
 /// One step of a script: press `keys` and wait `ms`, play `during`, or move until the distance to
 /// the observer crosses `until_*_m` (giving up after `max_ms`), then release them; or `tap` a key;
-/// or move to a point (`move_to`); or start the case's [`Hold`] (`hold`).
+/// or move to a point (`move_to`); or start the case's [`Hold`] (`hold`); or wait for the clock
+/// (`until_clock`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Step {
@@ -61,6 +62,23 @@ pub struct Step {
     pub until_closer_m: Option<f64>,
     pub max_ms: Option<f64>,
     pub move_to: Option<MoveTo>,
+    pub until_clock: Option<Clock>,
+}
+
+/// The next moment `at_ms` into a period of `every_ms` of the wall clock, unix milliseconds: where
+/// a scene that moves its platforms by that clock has them at one place.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clock {
+    pub every_ms: f64,
+    pub at_ms: f64,
+}
+
+impl Clock {
+    /// How long after `wall` it is, milliseconds.
+    pub fn wait_ms(self, wall: f64) -> f64 {
+        (self.at_ms - wall).rem_euclid(self.every_ms)
+    }
 }
 
 /// A straight move at one speed over `ms`, to `x` metres east and `z` metres north of where the
@@ -92,7 +110,7 @@ pub enum Layer {
     OnRequest,
 }
 
-/// Where the sender stands before the script, and the point it faces: world metres.
+/// Where a client stands before the script, and the point it faces: world metres.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Start {
@@ -117,6 +135,8 @@ pub struct Case {
     pub hold: Option<Hold>,
     /// Absent, the sender starts where the runner places it.
     pub start: Option<Start>,
+    /// Absent, the observer stands `distance_m` from the sender's start, where the runner places it.
+    pub observer: Option<Start>,
     pub tier: Tier,
     /// How far the observer stands from the sender's start, metres.
     pub distance_m: Option<f64>,
@@ -248,6 +268,12 @@ fn check_steps(steps: &[Step]) -> Result<()> {
         let times = [step.ms, step.max_ms, step.move_to.map(|to| to.ms)];
         for ms in times.into_iter().flatten() {
             ensure!(ms.is_finite() && ms >= 0.0, "a step of {ms} ms");
+        }
+        if let Some(Clock { every_ms, at_ms }) = step.until_clock {
+            ensure!(
+                every_ms.is_finite() && (0.0..every_ms).contains(&at_ms),
+                "a wait for {at_ms} ms into a period of {every_ms} ms"
+            );
         }
         check_steps(&step.during)?;
     }

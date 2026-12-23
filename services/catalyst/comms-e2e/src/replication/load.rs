@@ -28,9 +28,8 @@ const PARCEL_M: f64 = 16.0;
 /// How far the observer stands when the case does not say.
 const NEAR_M: f64 = 17.0;
 const MID_M: f64 = 45.0;
-/// How many parcels away the observer is taken for the far tier, on the web: past what a walk
-/// takes, and still inside the server's area of interest.
-const FAR_PARCELS: i32 = 12;
+/// Past the server's middle tier, and still inside its area of interest.
+const FAR_M: f64 = 160.0;
 /// How far to the side of the sender's track the observer stands.
 const ASIDE_M: f64 = 12.0;
 const SETTLE: Duration = Duration::from_secs(5);
@@ -158,7 +157,7 @@ impl Rig {
     pub(super) async fn measure(&self, load: &Load, directory: &Path) -> Result<Vec<String>> {
         let meta = Mutex::new(Meta {
             load: load.number,
-            seed: load.number,
+            seed: load.seed,
             arm: load.arm.clone(),
             arm_on: serde_json::to_value(self.options.arm_on)?
                 .as_str()
@@ -231,7 +230,7 @@ impl Rig {
             &format!("load-{}", load.number),
             "clients",
             0,
-            u64::from(load.number),
+            u64::from(load.seed),
             directory.to_owned(),
             self.options.transport,
         );
@@ -250,8 +249,13 @@ impl Rig {
             set_steady(&links, &first.case);
         }
         // one after the other: two engines compiling at once take longer than in turn
-        let a = self.start(&ctx, sender, &links.a, "sender", 0).await?;
-        let b = match self.start(&ctx, observer, &links.b, "observer", 1).await {
+        let a = self
+            .start(&ctx, load, sender, &links.a, "sender", 0)
+            .await?;
+        let b = match self
+            .start(&ctx, load, observer, &links.b, "observer", 1)
+            .await
+        {
             Ok(b) => b,
             Err(error) => {
                 let _ = a.close().await;
@@ -288,6 +292,7 @@ impl Rig {
     async fn start(
         &self,
         ctx: &Ctx,
+        load: &Load,
         build: &Build,
         link: &FaultLink,
         name: &str,
@@ -329,7 +334,7 @@ impl Rig {
                 Client::Web(web)
             }
             None => {
-                let started = self.start_headless(ctx, build, link, name, place);
+                let started = self.start_headless(ctx, load, build, link, name, place);
                 Client::Headless(within(STARTS, "the start", started).await?)
             }
         };
@@ -349,6 +354,7 @@ impl Rig {
     async fn start_headless(
         &self,
         ctx: &Ctx,
+        load: &Load,
         build: &Build,
         link: &FaultLink,
         name: &str,
@@ -384,8 +390,8 @@ impl Rig {
             Transport::Enet,
         );
         let options = ExplorerOptions {
-            // wallets of their own in every load
-            wallet_seed: ctx.seed() * 2 + u64::from(place),
+            // wallets of their own in every load: all of them meet one server
+            wallet_seed: u64::from(load.number) * 2 + u64::from(place),
             position: self.parcel,
             ..ExplorerOptions::default()
         };
@@ -429,10 +435,12 @@ impl Rig {
         let played: Vec<&Played> = self.played(load).collect();
         let first = played.first().context("no case")?;
         Track::of(&first.case, self.parcel).place_sender(a).await?;
-        placed.observer(b, first, self.parcel).await?;
+        let reconnects = self.reconnects();
+        // the clients that can connect again are the web's
+        let web = reconnects;
+        placed.observer(b, web, first, self.parcel).await?;
         sees(b, &a_wallet).await?;
         tokio::time::sleep(SETTLE).await;
-        let reconnects = self.reconnects();
         if reconnects {
             meta.lock().start_flows = Some(flows(links));
         }
@@ -456,7 +464,7 @@ impl Rig {
                     } else {
                         one.label.clone()
                     };
-                    placed.observer(b, one, self.parcel).await?;
+                    placed.observer(b, web, one, self.parcel).await?;
                     let sender = reconnects.then_some(a_wallet.as_str());
                     let record = play_case(one, &label, self.parcel, links, clients, sender, &mark)
                         .await
@@ -770,13 +778,14 @@ fn place([x, y, z]: [f64; 3], [to_x, to_y, to_z]: [f64; 3]) -> String {
 /// Where the observer was put last.
 #[derive(Default)]
 struct Placed {
-    at: Option<(Tier, f64, [f64; 3])>,
+    at: Option<(Tier, [f64; 3], [f64; 3])>,
 }
 
 impl Placed {
     async fn observer(
         &mut self,
-        client: &Client,
+        client: &impl Console,
+        web: bool,
         played: &Played,
         parcel: (i32, i32),
     ) -> Result<()> {
@@ -784,30 +793,37 @@ impl Placed {
         let distance = played.case.distance_m.unwrap_or(match tier {
             Tier::Near => NEAR_M,
             Tier::Mid => MID_M,
-            Tier::Far => f64::from(FAR_PARCELS) * PARCEL_M,
+            Tier::Far => FAR_M,
         });
         let track = Track::of(&played.case, parcel);
-        let at = (tier, distance, track.start);
+        let (stands, faces) = match played.case.observer {
+            Some(own) => (own.at, own.look_at),
+            None => track.beside(distance),
+        };
+        let at = (tier, stands, faces);
         if self.at == Some(at) {
             return Ok(());
         }
-        let web = matches!(client, Client::Web(_));
-        let teleport = |y: i32| format!("/teleport {} {y} --wait --timeout-seconds 90", parcel.0);
-        let arrives = Duration::from_secs(100);
-        if web && tier == Tier::Far {
-            // far off, the scene there must load first
-            client
-                .run(&teleport(parcel.1 + FAR_PARCELS), arrives)
-                .await?;
-        } else {
-            if web && self.at.is_some_and(|(tier, ..)| tier == Tier::Far) {
-                client.run(&teleport(parcel.1), arrives).await?;
-            }
-            let (stands, faces) = track.beside(distance);
-            client.run(&place(stands, faces), MOVE).await?;
+        let far = tier == Tier::Far;
+        if web && (far || self.at.is_some_and(|(tier, ..)| tier == Tier::Far)) {
+            // far off, the scene there must load before a player can stand in it
+            let (x, y) = if far {
+                let index = |metres: f64| (metres / PARCEL_M).floor();
+                (index(stands[0]), index(stands[2]))
+            } else {
+                (f64::from(parcel.0), f64::from(parcel.1))
+            };
+            let teleport = format!("/teleport {x} {y} --wait --timeout-seconds 90");
+            client.run(&teleport, Duration::from_secs(100)).await?;
         }
+        client.run(&place(stands, faces), MOVE).await?;
         self.at = Some(at);
         tokio::time::sleep(Duration::from_secs(2)).await;
+        if far {
+            let [x, _, z] = position(client).await?;
+            let off = (x - stands[0]).hypot(z - stands[2]);
+            ensure!(off < 2.0, "the observer stands {off:.1} m from its place");
+        }
         Ok(())
     }
 }
@@ -936,6 +952,7 @@ async fn play_case(
         start,
         observer,
         mark: &step_mark,
+        wall: &wall_ms,
         hold: &hold,
     };
     let keys = player.play(&one.steps).await?;
@@ -1082,6 +1099,94 @@ mod tests {
             x < 456.0 && z > 668.0,
             "to the right of the way west: {x} {z}"
         );
+    }
+
+    /// A client that goes where it is told, or stays short of it, and keeps what it was told.
+    #[derive(Default)]
+    struct Walker {
+        lines: Mutex<Vec<String>>,
+        at: Mutex<[f64; 3]>,
+        short_by: f64,
+    }
+
+    impl Console for Walker {
+        async fn run(&self, line: &str, _deadline: Duration) -> Result<String> {
+            if line == "/world_state" {
+                return Ok(json!({ "position": *self.at.lock() }).to_string());
+            }
+            if let Some(to) = line.strip_prefix("/move_player_to ") {
+                let to: Vec<f64> = to.split(' ').map_while(|word| word.parse().ok()).collect();
+                *self.at.lock() = [to[0], to[1], to[2] - self.short_by];
+            }
+            self.lines.lock().push(line.to_owned());
+            Ok(String::new())
+        }
+    }
+
+    fn standing(tier: &str, distance: f64) -> Played {
+        let case = format!(
+            r#"{{"name":"x","about":"","layers":[],"up":{{}},"down":{{}},"tier":"{tier}",
+                "distance_m":{distance},"script":"x"}}"#
+        );
+        Played {
+            label: tier.to_owned(),
+            case: serde_json::from_str(&case).unwrap(),
+            script: "x".to_owned(),
+            steps: Vec::new(),
+            after: Duration::ZERO,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_far_observer_of_the_web_stands_as_far_as_the_case_says() {
+        let client = Walker::default();
+        let mut placed = Placed::default();
+        let away = || {
+            let [x, _, z] = *client.at.lock();
+            (x - 360.0).hypot(z - 680.0)
+        };
+        for (tier, distance) in [("far", 158.0), ("far", 120.0), ("near", 17.0)] {
+            let one = standing(tier, distance);
+            placed
+                .observer(&client, true, &one, (20, 40))
+                .await
+                .unwrap();
+            assert!((away() - distance).abs() < 1e-6, "{tier}: {} m", away());
+        }
+        let lines = client.lines.lock().clone();
+        let teleports = lines.iter().filter(|line| line.starts_with("/teleport"));
+        let to: Vec<_> = teleports.map(|line| &line[10..15]).collect();
+        // the parcel it will stand in, and back to where the clients meet
+        assert_eq!(to, ["23 52", "23 49", "20 40"]);
+        assert_eq!(lines.len(), 6, "a move after each: {lines:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_observer_stands_where_its_case_puts_it() {
+        let client = Walker::default();
+        let mut one = standing("near", 27.8);
+        let own = r#"{"at":[457,4.7,668.5],"look_at":[463,1,648]}"#;
+        one.case.observer = Some(serde_json::from_str(own).unwrap());
+        Placed::default()
+            .observer(&client, true, &one, (20, 40))
+            .await
+            .unwrap();
+        let line = "/move_player_to 457 4.7 668.5 --camera-target 463 1 648 --wait";
+        assert_eq!(*client.lines.lock(), [line]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_far_observer_that_does_not_reach_its_place_is_an_error() {
+        let client = Walker {
+            short_by: 34.0,
+            ..Walker::default()
+        };
+        let far = standing("far", 158.0);
+        let placed = Placed::default()
+            .observer(&client, true, &far, (20, 40))
+            .await;
+        let error = placed.unwrap_err().to_string();
+        assert!(error.contains("34.0 m from its place"), "{error}");
     }
 
     const SENDER: &str = "0xaa";

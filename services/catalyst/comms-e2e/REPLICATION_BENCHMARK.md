@@ -40,6 +40,14 @@ comms-e2e replication \
 - `<case>/<script>` plays another script of the file on the case's network. A case whose script is
   `scenarios` plays `s62`.
 
+A case with a `start` begins there, and its `observer` stands where the case says. A step with
+`until_clock` waits for the machine's clock, which a scene's platforms run on: such a case takes up to
+one of its periods longer.
+
+The observer stands `distance_m` from the sender's start, in the far tier too: there a web client is
+first taken to the parcel of that point, and a load whose observer ends up 2 m or more from it does
+not count.
+
 A load is one start of both clients and plays every case once, a case with a hold three times,
 each recorded on past its script for the case file's `after_hold_ms`. Each
 repeat starts at another case.
@@ -50,7 +58,8 @@ player it draws, so both clients leave Pulse, the observer leaves its LiveKit ro
 let go of the sender, and both connect again on the case's own delay and jitter, three seconds or
 more before the case's mark. The pages stay open. A headless client has no command to connect again: there each case is a load of its own.
 
-The number of the load is the seed of its networks. Run again with
+The arms of one repeat share the seed of their networks, so they draw the same losses and jitter; every
+repeat has another, and so has every case that is a load of its own. Run again with
 the same `--out`, the command goes on after the last valid load; it refuses a directory measured
 with other builds, cases or conditions, or by another build of this tool, which holds the server.
 
