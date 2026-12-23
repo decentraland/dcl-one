@@ -530,13 +530,18 @@ const MOUSE_BUTTONS: Record<MouseButtonName, { button: number; buttons: number }
   middle: { button: 1, buttons: 4 }
 }
 
+/** The pointer id a page-made mouse event carries: the mouse's own in Chromium. */
+const MOUSE_POINTER_ID = 1
+
 type Point = { x: number; y: number }
 
-// Gives a page-made event the `offsetX` and `offsetY` a real one has at `at`: the distance from
-// the padding edge of what it lands on. The engine's window library (winit) reads the cursor's
-// position on its canvas from them, and a page-made event's own are not a real one's: once it is
-// dispatched, Chrome on a display with a pixel ratio of 2 reports half the position, and an event
-// that is never dispatched (a move's coalesced copy) has no target to measure from.
+// Gives a page-made event the `offsetX` and `offsetY` of a real one at `at`: the distance from the
+// padding edge of `target`, measured from its box on the page. That is a real event's offset
+// where no transform scales or turns the element, as none does the engine's canvas, whose window
+// library (winit) reads the cursor's position from them. A page-made event's own are not a real
+// one's: once it is dispatched, Chrome on a display with a pixel ratio of 2 reports half the
+// position, and an event that is never dispatched (a move's coalesced copy) has no target to
+// measure from.
 function placed<E extends MouseEvent>(event: E, target: Element, at: Point): E {
   const box = target.getBoundingClientRect()
   Object.defineProperty(event, 'offsetX', { value: at.x - box.left - target.clientLeft })
@@ -548,7 +553,7 @@ function placed<E extends MouseEvent>(event: E, target: Element, at: Point): E {
 function dispatchClick(target: Element, x: number, y: number, which: MouseButtonName = 'left'): void {
   const { button, buttons } = MOUSE_BUTTONS[which]
   const mouse = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: 0 }
-  const pointer = { ...mouse, pointerId: 1, pointerType: 'mouse', isPrimary: true }
+  const pointer = { ...mouse, pointerId: MOUSE_POINTER_ID, pointerType: 'mouse', isPrimary: true }
   const Pointer = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent
   const send = (event: MouseEvent): boolean => target.dispatchEvent(placed(event, target, { x, y }))
   send(new Pointer('pointerover', pointer))
@@ -771,9 +776,9 @@ function nextFrame(): Promise<boolean> {
   })
 }
 
-// One mouse event of a drag, dispatched on what is under the point: the pointer and mouse events
-// only. Unlike `dispatchClick`, the press moves no focus, and a release on the element that took
-// the press sends no `click`.
+// One mouse event of a drag, dispatched on `target`: the pointer and mouse events only. Unlike
+// `dispatchClick`, the press moves no focus, and a release on the element that took the press
+// sends no `click`.
 //
 // A move also carries what the engine's window library reads from a pointer move on the web
 // (winit's `pointer_move_event` and `MouseDelta`): how far it came from `from` as `movementX` and
@@ -781,15 +786,13 @@ function nextFrame(): Promise<boolean> {
 // Where the browser has `getCoalescedEvents()` that library takes a move's positions and
 // distances from that list alone, and a constructed event's list is empty unless it is given one:
 // without both, the canvas sees the cursor jump at the release and the world no motion at all.
-function dispatchMouse(type: 'down' | 'move' | 'up', at: Point, which: MouseButtonName, from: Point = at): void {
-  const target = document.elementFromPoint(at.x, at.y)
-  if (target == null) throw new Error(`nothing at (${at.x}, ${at.y})`)
+function dispatchMouse(type: 'down' | 'move' | 'up', target: Element, at: Point, which: MouseButtonName, from: Point = at): void {
   const { button, buttons } = MOUSE_BUTTONS[which]
   const held = type === 'up' ? 0 : buttons
   const moved = type === 'move' ? { movementX: Math.round(at.x) - Math.round(from.x), movementY: Math.round(at.y) - Math.round(from.y) } : {}
   const mouse = { bubbles: true, cancelable: true, composed: true, clientX: at.x, clientY: at.y, button: type === 'move' ? 0 : button, buttons: held, ...moved }
   // a pointer move changes no button: its `button` is -1
-  const pointer: PointerEventInit = { ...mouse, button: type === 'move' ? -1 : button, pointerId: 1, pointerType: 'mouse', isPrimary: true }
+  const pointer: PointerEventInit = { ...mouse, button: type === 'move' ? -1 : button, pointerId: MOUSE_POINTER_ID, pointerType: 'mouse', isPrimary: true }
   const Pointer = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent
   if (type === 'move' && typeof PointerEvent === 'function') {
     pointer.coalescedEvents = [placed(new PointerEvent('pointermove', pointer), target, at)]
@@ -798,19 +801,68 @@ function dispatchMouse(type: 'down' | 'move' | 'up', at: Point, which: MouseButt
   target.dispatchEvent(placed(new MouseEvent(`mouse${type}`, mouse), target, at))
 }
 
+// Runs a press's dispatch and returns the element that asked to capture its pointer meanwhile, if
+// one did: the engine's canvas does (winit, at every mouse press), and so does a HUD surface that
+// follows a drag past its own edge. A real drag's moves and release then go to that element,
+// wherever the pointer is. The browser does not do that for a page-made press: it captures a
+// pointer only while one of its real buttons is down, so `hasPointerCapture` stays false and the
+// request has to be seen as it is made.
+function captureAsked(press: () => void): Element | null {
+  const proto = Element.prototype as { setPointerCapture?: (pointerId: number) => void }
+  const real = proto.setPointerCapture
+  const seen: Element[] = []
+  proto.setPointerCapture = function (this: Element, pointerId: number): void {
+    if (pointerId === MOUSE_POINTER_ID) seen.push(this)
+    real?.call(this, pointerId)
+  }
+  try {
+    press()
+  } finally {
+    if (real != null) proto.setPointerCapture = real
+    else delete proto.setPointerCapture
+  }
+  return seen[seen.length - 1] ?? null
+}
+
+/** A drag made of DOM events: where each of its events goes. The press goes to what is under it.
+ *  If an element asked to capture the pointer then, the moves and the release go to that element
+ *  wherever they are, as a real drag's do: the engine takes the mouse's release from its canvas
+ *  alone, so a drag from the world that ends over the HUD would otherwise leave its button held.
+ *  With no capture each goes to what is under it, and a release with nothing under it (the page
+ *  got narrower meanwhile) to the element that took the press: a press is never left without its
+ *  release. */
+function syntheticDrag(button: MouseButtonName): (type: 'down' | 'move' | 'up', at: Point, last: Point) => void {
+  let pressed: { on: Element; keeps: Element | null } | null = null
+  const under = (at: Point): Element | null => document.elementFromPoint(at.x, at.y)
+  return (type, at, last) => {
+    if (type === 'down') {
+      const on = under(at)
+      if (on == null) throw new Error(`nothing at (${at.x}, ${at.y})`)
+      pressed = { on, keeps: null }
+      pressed.keeps = captureAsked(() => dispatchMouse('down', on, at, button))
+      return
+    }
+    const target = pressed?.keeps ?? under(at) ?? (type === 'up' ? pressed?.on : null)
+    if (target == null) throw new Error(`nothing at (${at.x}, ${at.y})`)
+    dispatchMouse(type, target, at, button, last)
+  }
+}
+
 /**
  * Press at `from`, move to `to` over `frames` animation frames, one move a frame, and release.
  * It holds the mouse meanwhile, as `/click_at`, `/hud_click` and `/hud_fill` do while they run:
  * each of the four is refused until the one holding it has sent its last input. The release is
  * always sent once the press has been asked for, where the last delivered move left the pointer,
  * also when a move fails or the page stops drawing frames (a hidden tab). The command then fails
- * with the first error, whatever the release answers.
+ * with the first error, whatever the release answers. Without a test runner the drag is DOM events
+ * (`syntheticDrag`), which follow the element that captured the press.
  */
 export function dragAt(from: Point, to: Point, frames: number, button: MouseButtonName = 'left'): Promise<InputKind> {
   return holdingMouse('drag_at', async () => {
     const trusted = trustedInputAvailable()
+    const dispatch = syntheticDrag(button)
     const send = async (type: 'down' | 'move' | 'up', at: Point, last: Point): Promise<void> =>
-      trusted ? requestTrustedInput({ op: 'mouse', type, x: at.x, y: at.y, button }) : dispatchMouse(type, at, button, last)
+      trusted ? requestTrustedInput({ op: 'mouse', type, x: at.x, y: at.y, button }) : dispatch(type, at, last)
     let at = from
     let failure: { error: unknown } | null = null
     try {
@@ -1069,6 +1121,10 @@ const round = (v: number, places: number) => Math.round(v * 10 ** places) / 10 *
 
 const screenJson = (screen: PageScreen) => ({ width: round(screen.width, 2), height: round(screen.height, 2), scale: round(screen.scale, 2) })
 
+// A position as a mouse command's reply gives it: in pixels, and as a share of the page.
+const pixelsJson = (p: Point) => ({ x: round(p.x, 2), y: round(p.y, 2) })
+const shareJson = (p: Point, screen: PageScreen) => ({ x: round(p.x / screen.width, 4), y: round(p.y / screen.height, 4) })
+
 /** A page position in CSS pixels, from pixels or, with `normalized`, 0 to 1 of the page from the
  *  top left; refuses a normalized coordinate outside 0 to 1. */
 function pagePoint(given: Point, normalized: boolean, screen: PageScreen): Point {
@@ -1184,7 +1240,7 @@ export const PAGE_COMMANDS: Record<string, PageCommand> = {
       { name: 'x2', kind: 'string', optional: false },
       { name: 'y2', kind: 'string', optional: false }
     ],
-    help: `Drag the mouse: press at x1 y1, move to x2 y2 over --frames frames (one move an animation frame, ${DEFAULT_DRAG_FRAMES} by default, 1 to ${MAX_DRAG_FRAMES}) and release there. Positions are CSS pixels from the top left (or, with --normalized, 0 to 1 of the page from the top left), both inside the page. The HUD, scene UI and an entity's PetDrag get it as a person's drag. Over the world, with the left-drag camera's setting on, it starts that camera's pan, which lasts while the browser grants the pointer lock (/left_drag_state says why a pan ended). The release is always sent once the press has been, also when a move fails or the page draws no frame for a second (a hidden tab); the command then fails with the first error. The drag holds the mouse, as /click_at, /hud_click and /hud_fill do while they run: each of the four is refused until the one holding it has sent its last input, with {"refused", "cause": {"holder"}} naming it (drag_at, click_at, hud_click or hud_fill). --button is left (the default), right or middle. Replies JSON "from" and "to" {"x", "y"} in pixels, "normalized" {"from", "to"}, "frames", "button", the page's "screen" {"width", "height", "scale"} and "input": "trusted" when the test runner driving the browser dragged, "synthetic" for DOM events: the pointer and mouse events alone, each with a real one's offset and each move with its distance and a coalesced copy, so the world gets the press where it was aimed, the cursor's path and the motion. A synthetic drag changes no focus, sends no click and gives the page no user activation, so the browser refuses it the pointer lock`,
+    help: `Drag the mouse: press at x1 y1, move to x2 y2 over --frames frames (one move an animation frame, ${DEFAULT_DRAG_FRAMES} by default, 1 to ${MAX_DRAG_FRAMES}) and release there. Positions are CSS pixels from the top left (or, with --normalized, 0 to 1 of the page from the top left), both inside the page. The HUD, scene UI and an entity's PetDrag get it as a person's drag. Over the world, with the left-drag camera's setting on, it starts that camera's pan, which lasts while the browser grants the pointer lock (/left_drag_state says why a pan ended). The release is always sent once the press has been, also when a move fails or the page draws no frame for a second (a hidden tab); the command then fails with the first error. The drag holds the mouse, as /click_at, /hud_click and /hud_fill do while they run: each of the four is refused until the one holding it has sent its last input, with {"refused", "cause": {"holder"}} naming it (drag_at, click_at, hud_click or hud_fill). --button is left (the default), right or middle. Replies JSON "from" and "to" {"x", "y"} in pixels, "normalized" {"from", "to"}, "frames", "button", the page's "screen" {"width", "height", "scale"} and "input": "trusted" when the test runner driving the browser dragged, "synthetic" for DOM events: the pointer and mouse events alone, each with a real one's offset and each move with its distance and a coalesced copy, so the world gets the press where it was aimed, the cursor's path and the motion. The moves and the release go to the element that asked to capture the pointer at the press, as the engine's canvas does, so a drag from the world that ends over the HUD still releases the engine's button; with no capture each goes to the element under it. A synthetic drag changes no focus, sends no click and gives the page no user activation, so the browser refuses it the pointer lock`,
     run: async (rest) => {
       const words = rest.trim().split(/\s+/)
       const usage = '/drag_at <x1> <y1> <x2> <y2> [--button b] [--normalized] [--frames n]'
@@ -1196,12 +1252,10 @@ export const PAGE_COMMANDS: Record<string, PageCommand> = {
       const from = insidePage(pagePoint({ x: x1, y: y1 }, normalized, screen), screen)
       const to = insidePage(pagePoint({ x: x2, y: y2 }, normalized, screen), screen)
       const input = await dragAt(from, to, frames, button)
-      const pixels = (p: Point) => ({ x: round(p.x, 2), y: round(p.y, 2) })
-      const share = (p: Point) => ({ x: round(p.x / screen.width, 4), y: round(p.y / screen.height, 4) })
       return JSON.stringify({
-        from: pixels(from),
-        to: pixels(to),
-        normalized: { from: share(from), to: share(to) },
+        from: pixelsJson(from),
+        to: pixelsJson(to),
+        normalized: { from: shareJson(from, screen), to: shareJson(to, screen) },
         frames,
         button,
         screen: screenJson(screen),
@@ -1221,9 +1275,8 @@ function clickAtReply(
   input: InputKind
 ) {
   return {
-    x: round(x, 2),
-    y: round(y, 2),
-    normalized: { x: round(x / screen.width, 4), y: round(y / screen.height, 4) },
+    ...pixelsJson({ x, y }),
+    normalized: shareJson({ x, y }, screen),
     button,
     screen: screenJson(screen),
     input

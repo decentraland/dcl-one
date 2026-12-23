@@ -1284,6 +1284,75 @@ describe('without a test runner', () => {
     ])
   })
 
+  it('sends the rest of a drag to the element that captured its press, also over what covers it', async () => {
+    // the engine's canvas with a HUD panel over its right half; then a HUD surface that follows a
+    // drag past its own edge, pressed on a child of it
+    const root = render('<canvas id="world"></canvas><div id="panel"></div><div id="surface"><span id="knob"></span></div>')
+    const [world, panel, surface] = Array.from(root.children) as [Element, Element, Element]
+    const knob = surface.firstElementChild!
+    place(world, 0, 0, 200, 100)
+    place(panel, 100, 0, 100, 100)
+    place(surface, 0, 200, 50, 50)
+    place(knob, 10, 210, 10, 10)
+    const real = Element.prototype.setPointerCapture
+    // as winit does on its canvas at a mouse press, whatever the browser answers
+    for (const el of [world, surface]) {
+      el.addEventListener('pointerdown', (e) => {
+        try {
+          el.setPointerCapture((e as PointerEvent).pointerId)
+        } catch {
+          // a page-made press's pointer is not one a browser captures
+        }
+      })
+    }
+    const seen: string[] = []
+    for (const el of [world, panel, surface, knob]) {
+      for (const type of ['pointerdown', 'mousedown', 'pointermove', 'mousemove', 'pointerup', 'mouseup']) {
+        el.addEventListener(type, (e) => {
+          const mouse = e as MouseEvent
+          if (e.target === el) seen.push(`${type}:${el.id}:${mouse.buttons}:${mouse.offsetX},${mouse.offsetY}`)
+        })
+      }
+    }
+    // from the world onto the panel: every event is the canvas's, placed on the canvas
+    await PAGE_COMMANDS['/drag_at'].run('10 10 150 20 --frames 2')
+    expect(seen.splice(0)).toEqual([
+      'pointerdown:world:1:10,10',
+      'mousedown:world:1:10,10',
+      'pointermove:world:1:80,15',
+      'mousemove:world:1:80,15',
+      'pointermove:world:1:150,20',
+      'mousemove:world:1:150,20',
+      'pointerup:world:0:150,20',
+      'mouseup:world:0:150,20'
+    ])
+    // pressed on the knob, the surface asked: the rest is the surface's, out over the world too
+    await PAGE_COMMANDS['/drag_at'].run('15 215 15 50 --frames 1')
+    expect(seen.splice(0)).toEqual([
+      'pointerdown:knob:1:5,5',
+      'mousedown:knob:1:5,5',
+      'pointermove:surface:1:15,-150',
+      'mousemove:surface:1:15,-150',
+      'pointerup:surface:0:15,-150',
+      'mouseup:surface:0:15,-150'
+    ])
+    // the page's own capture method is back as it was
+    expect(Element.prototype.setPointerCapture).toBe(real)
+  })
+
+  it('releases on the element that took the press when nothing is under the release', async () => {
+    const root = render('<div id="pad"></div>')
+    const pad = place(root.firstElementChild!, 0, 0, 50, 50)
+    const seen: string[] = []
+    for (const type of ['pointerdown', 'mousedown', 'pointermove', 'pointerup', 'mouseup']) {
+      pad.addEventListener(type, (e) => seen.push(`${type}:${(e as MouseEvent).buttons}`))
+    }
+    // the page gets narrower once the press has landed: nothing is under any later point
+    pad.addEventListener('mousedown', () => (atPoint = () => null))
+    await expect(PAGE_COMMANDS['/drag_at'].run('10 10 40 10 --frames 2')).rejects.toThrow('nothing at (25, 10)')
+    expect(seen).toEqual(['pointerdown:1', 'mousedown:1', 'pointerup:0', 'mouseup:0'])
+  })
+
   it("gives each move of a drag what the engine's window library reads: its distance, and itself as its one coalesced event", async () => {
     const root = render('<div id="pad"></div>')
     const pad = place(root.firstElementChild!, 20, 10, 200, 100)

@@ -386,8 +386,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   the world it is also the left-drag camera's gesture, `docs/guidelines/running.md`). Natively these and the HUD commands go through
   CEF and the window's own input, always real. On the web the page needs a DevTools client to make
   them real (below); without one they fall back to DOM events and say `"input": "synthetic"`: the
-  world still gets a `synthetic` drag's press, path and motion, but the browser grants it no
-  pointer lock.
+  world still gets a `synthetic` drag's press, path, motion and release, also when it ends over
+  the HUD, but the browser grants it no pointer lock.
 - Portables and smart wearables: `/portables`, `/stop_portable <hash>`, `/smart_wearables`,
   `/smart_wearable run|kill|restart <urn>` and the `, smart wearable` mark in `/live_scenes`
   ([Smart wearables and portables](#smart-wearables-and-portables)); a portable experience's map

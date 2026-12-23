@@ -130,8 +130,6 @@ pub(crate) mod input {
         played: u64,
         /// the number of the latest `/drag_at`'s last step, its reply
         drag_end: u64,
-        /// the standalone's `/hud_click` or `/hud_fill` that still owes its click or its typing
-        hud_holder: Option<&'static str>,
     }
 
     impl InputScript {
@@ -172,26 +170,6 @@ pub(crate) mod input {
                 reply::refusal(
                     "a drag is in progress (drag_at); retry when it completes",
                     Some(serde_json::json!({ "holder": "drag_at" })),
-                )
-            })
-        }
-
-        /// Says which of the standalone's `/hud_click` and `/hud_fill` still owes the HUD its
-        /// click or its typing, or that neither does. react_hud_cef/automation.rs keeps it, from
-        /// its queue of calls.
-        #[cfg(any(all(not(target_arch = "wasm32"), feature = "react-hud-cef"), test))]
-        pub(crate) fn set_hud_holder(&mut self, holder: Option<&'static str>) {
-            self.hud_holder = holder;
-        }
-
-        /// The refusal a `/drag_at` gets while a `/hud_click` or `/hud_fill` has not replied.
-        /// Such a command clicks once the page has said where its control is, which would end
-        /// the drag in the HUD, and the drag's press would take the focus a fill types into.
-        pub(crate) fn hud_refusal(&self) -> Option<String> {
-            self.hud_holder.map(|holder| {
-                reply::refusal(
-                    format!("a HUD command holds the mouse ({holder}); retry when it has replied"),
-                    Some(serde_json::json!({ "holder": holder })),
                 )
             })
         }
@@ -556,16 +534,19 @@ pub(crate) mod input {
         windows: Query<&Window, With<PrimaryWindow>>,
         mut script: ResMut<InputScript>,
         pointer_job: Res<pointer::PointerJob>,
+        // the standalone's HUD commands; the web's page gates its own
+        #[cfg(all(not(target_arch = "wasm32"), feature = "react-hud-cef"))] hud_calls: Option<
+            Res<crate::react_hud_cef::HudCalls>,
+        >,
         mut pending: ResMut<PendingConsoleResponses>,
     ) {
         let Some(Ok(command)) = input.take() else {
             return;
         };
-        if let Some(refusal) = script
-            .drag_refusal()
-            .or_else(|| script.hud_refusal())
-            .or_else(|| pointer_job.drag_refusal())
-        {
+        let refusal = script.drag_refusal();
+        #[cfg(all(not(target_arch = "wasm32"), feature = "react-hud-cef"))]
+        let refusal = refusal.or_else(|| hud_calls.as_ref().and_then(|calls| calls.drag_refusal()));
+        if let Some(refusal) = refusal.or_else(|| pointer_job.drag_refusal()) {
             input.reply_failed(refusal);
             return;
         }
@@ -1191,24 +1172,6 @@ mod tests {
         app.update();
         assert_eq!(refused(&app), None);
         assert_eq!(rx.try_recv().ok(), Some(Ok("dragged".to_owned())));
-    }
-
-    #[test]
-    fn a_hud_click_or_fill_that_has_not_replied_refuses_a_drag_naming_it() {
-        let mut script = input::InputScript::default();
-        assert_eq!(script.hud_refusal(), None);
-        script.set_hud_holder(Some("hud_fill"));
-        let refusal: serde_json::Value =
-            serde_json::from_str(&script.hud_refusal().expect("a fill holds the mouse")).unwrap();
-        assert_eq!(
-            refusal["refused"],
-            "a HUD command holds the mouse (hud_fill); retry when it has replied"
-        );
-        assert_eq!(refusal["cause"]["holder"], "hud_fill");
-        // it is no drag: the commands a drag refuses still run
-        assert_eq!(script.drag_refusal(), None);
-        script.set_hud_holder(None);
-        assert_eq!(script.hud_refusal(), None);
     }
 
     #[test]

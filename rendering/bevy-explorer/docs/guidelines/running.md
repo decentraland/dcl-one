@@ -863,11 +863,10 @@ The HUD and input:
   the gate takes in the pointer commands too: `/hover_entity` and `/click_entity` are refused the
   same way during a drag, and `/drag_at` is refused, naming `hover_entity`, `click_entity` or
   `click_entity --event down` as the holder, while one of them runs or holds a press. Natively
-  `/drag_at` is also refused while a `/hud_click` or `/hud_fill` has not replied, until the frame
-  after its reply (`{"refused": "a HUD command holds the mouse (hud_fill); retry when it has
-  replied", "cause": {"holder": "hud_fill"}}`), since that command clicks once the page has said
-  where its control is; `/click_at`, `/hud_click` and `/hud_fill` do not refuse one another
-  natively. On the web
+  `/drag_at` is also refused while a `/hud_click` or `/hud_fill` has not replied (`{"refused": "a
+  HUD command holds the mouse (hud_fill); retry when it has replied", "cause": {"holder":
+  "hud_fill"}}`), since that command clicks once the page has said where its control is;
+  `/click_at`, `/hud_click` and `/hud_fill` do not refuse one another natively. On the web
   the page runs the drag and the engine the pointer commands, and neither refuses the other. It
   replies once the release has been played, JSON: `from` and `to` (`x`, `y` in pixels), `normalized`
   (`from`, `to`), `frames`, `button`, `screen` and, on the web, `input`. Without a DevTools
@@ -875,7 +874,17 @@ The HUD and input:
   engine's window library reads from a real one: its offset on the element it lands on and, for
   a move, its distance (`movementX`, `movementY`) and a coalesced copy of itself. So the world
   gets the press where it was aimed, the cursor's path and the motion, and an entity's `PetDrag`
-  follows a `synthetic` drag too; a `synthetic` `/click_at` has the same offset. The press moves
+  follows a `synthetic` drag too; a `synthetic` `/click_at` has the same offset. The press goes to
+  the element under it. If an element asks to capture the pointer at that press, the moves and
+  the release go to that element wherever they land, as a person's drag's do: the engine's canvas
+  asks at every press, so a `synthetic` drag from the world that ends over the HUD still releases
+  the engine's button, and a HUD surface that follows a drag past its own edge gets its release.
+  With no capture each event goes to the element under it, and a release with nothing under it
+  goes to the element that took the press. A move's distance is in CSS pixels, which is what
+  Chrome on macOS reports for a `trusted` move too: at a pixel ratio of 2 a `synthetic` and a
+  `trusted` right-button drag of the same length turned the camera about as far. A browser that
+  reports a real mouse's distance in device pixels would turn it further for a real mouse than
+  for a `synthetic` drag; no such browser was measured. The press moves
   no focus, no `click` follows a release on the pressed element, and the page gets no user
   activation, so the browser refuses a `synthetic` press the pointer lock. A drag that starts over
   the world is the left-drag camera's gesture too: with that setting on it starts the pan, as a

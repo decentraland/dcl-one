@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
 use cef_offscreen::prelude::{Browsers, EditCommand, HostEmitEvent};
 use common::rpc::{RpcResultReceiver, RpcResultSender};
-use console::{DoAddConsoleCommand, PendingConsoleResponses};
+use console::{reply, DoAddConsoleCommand, PendingConsoleResponses};
 use serde_json::{json, Value};
 
 use super::{PageEnvelope, ReactHudCef};
@@ -38,18 +38,7 @@ impl Plugin for HudAutomationPlugin {
             .add_console_command::<HudWaitCommand, _>(hud_wait_cmd)
             .add_console_command::<HudClickCommand, _>(hud_click_cmd)
             .add_console_command::<HudFillCommand, _>(hud_fill_cmd)
-            .add_systems(
-                Update,
-                (
-                    expire_calls,
-                    play_hud_input,
-                    reread_filled,
-                    hold_mouse
-                        .after(expire_calls)
-                        .after(play_hud_input)
-                        .after(reread_filled),
-                ),
-            )
+            .add_systems(Update, (expire_calls, play_hud_input, reread_filled))
             .add_observer(on_page_reply);
     }
 }
@@ -98,7 +87,7 @@ struct Typing {
 /// Requests waiting for the page's answer, the input answered clicks and fills still owe, and the
 /// fills being typed.
 #[derive(Resource, Default)]
-struct HudCalls {
+pub(crate) struct HudCalls {
     last_id: u64,
     waiting: Vec<Call>,
     input: VecDeque<Step>,
@@ -187,15 +176,18 @@ impl HudCalls {
             None
         }
     }
-}
 
-/// Tells the input script which HUD command holds the mouse, so a `/drag_at` is refused until
-/// that command has replied (`InputScript::hud_refusal`). The click and fill commands say so
-/// themselves when they ask the page; this follows the queue from there, and frees the mouse by
-/// the frame after the command has replied.
-fn hold_mouse(calls: Res<HudCalls>, script: Option<ResMut<InputScript>>) {
-    if let Some(mut script) = script {
-        script.set_hud_holder(calls.mouse_holder());
+    /// The refusal a `/drag_at` gets while a `/hud_click` or `/hud_fill` has not replied
+    /// (`drag_at_cmd` in src/automation.rs asks). Such a command clicks once the page has said
+    /// where its control is, which would end the drag in the HUD, and the drag's press would take
+    /// the focus a fill types into.
+    pub(crate) fn drag_refusal(&self) -> Option<String> {
+        self.mouse_holder().map(|holder| {
+            reply::refusal(
+                format!("a HUD command holds the mouse ({holder}); retry when it has replied"),
+                Some(json!({ "holder": holder })),
+            )
+        })
     }
 }
 
@@ -397,7 +389,7 @@ struct HudClickCommand {
 fn hud_click_cmd(
     mut input: ConsoleCommand<HudClickCommand>,
     hud: Option<Res<ReactHudCef>>,
-    mut script: Option<ResMut<InputScript>>,
+    script: Option<Res<InputScript>>,
     mut calls: ResMut<HudCalls>,
     mut pending: ResMut<PendingConsoleResponses>,
     time: Res<Time>,
@@ -423,10 +415,6 @@ fn hud_click_cmd(
         input.take_responder(),
         &mut commands,
     );
-    // from now, not from `hold_mouse`'s next run: a /drag_at sent with this command is refused
-    if let Some(script) = script.as_mut() {
-        script.set_hud_holder(calls.mouse_holder());
-    }
 }
 
 // --- /hud_fill ---
@@ -445,7 +433,7 @@ struct HudFillCommand {
 fn hud_fill_cmd(
     mut input: ConsoleCommand<HudFillCommand>,
     hud: Option<Res<ReactHudCef>>,
-    mut script: Option<ResMut<InputScript>>,
+    script: Option<Res<InputScript>>,
     mut calls: ResMut<HudCalls>,
     mut pending: ResMut<PendingConsoleResponses>,
     time: Res<Time>,
@@ -478,9 +466,6 @@ fn hud_fill_cmd(
         input.take_responder(),
         &mut commands,
     );
-    if let Some(script) = script.as_mut() {
-        script.set_hud_holder(calls.mouse_holder());
-    }
 }
 
 // The page's answer: {to: 'engine', kind: 'hudAutomationReply', id, result}, or `error` instead of
@@ -631,6 +616,30 @@ fn reread_filled(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_or_a_fill_that_has_not_replied_refuses_a_drag_naming_it() {
+        let mut calls = HudCalls::default();
+        assert_eq!(calls.drag_refusal(), None);
+        let (reply, _answer) = RpcResultSender::channel();
+        calls.waiting.push(Call {
+            id: 1,
+            action: Action::Fill("x".to_owned(), json!({})),
+            reply,
+            sent_at: 0.0,
+            timeout: PAGE_TIMEOUT_SECONDS,
+        });
+        let refusal: Value =
+            serde_json::from_str(&calls.drag_refusal().expect("a fill holds the mouse")).unwrap();
+        assert_eq!(
+            refusal["refused"],
+            "a HUD command holds the mouse (hud_fill); retry when it has replied"
+        );
+        assert_eq!(refusal["cause"]["holder"], "hud_fill");
+        // answered: the mouse is free in the same frame
+        calls.waiting.clear();
+        assert_eq!(calls.drag_refusal(), None);
+    }
 
     #[test]
     fn a_click_or_a_fill_holds_the_mouse_until_it_has_replied() {
