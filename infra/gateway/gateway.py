@@ -389,9 +389,10 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
 
     # The API replicas by client address, for routes whose state lives in one process: an
     # Engine.IO session, and the Social sockets' cap and subscription budget per account.
-    # Hash across resolved peers. Consistent hashing groups replicas sharing a DNS name.
-    # Changing the replica set can remap an active polling session during scaling or rollout.
-    upstreams += ("upstream apis_by_client { zone apis_by_client 64k; hash $binary_remote_addr; "
+    # Active readiness names each peer's address, so a consistent hash moves only the clients
+    # of a peer that joins or leaves. It would group replicas that share one DNS name.
+    client_hash = "hash $binary_remote_addr consistent;" if active else "hash $binary_remote_addr;"
+    upstreams += (f"upstream apis_by_client {{ zone apis_by_client 64k; {client_hash} "
                   + servers("apis") + " }\n")
 
     # Select only reviewed file-independent paths when every full API
@@ -404,7 +405,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         auth_socket = "independent_by_client"
         upstreams += f"""
     upstream independent {{ zone independent 64k; {servers("independent")} keepalive 32; }}
-    upstream independent_by_client {{ zone independent_by_client 64k; hash $binary_remote_addr;
+    upstream independent_by_client {{ zone independent_by_client 64k; {client_hash}
         {servers("independent")} }}
     map "$request_method:$uri" $api_target {{
         default apis;
@@ -412,6 +413,8 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         ~^(GET|HEAD|OPTIONS):/places/api/(places(/[^/]+(/categories)?)?|categories|destinations|map(/places)?)/?$ independent;
         ~^(POST|OPTIONS):/places/api/places(/status)?/?$ independent;
         ~^(GET|HEAD|POST|OPTIONS):/auth-api/(v2/)?requests(/[-a-zA-Z0-9]+(/(outcome|resume|acknowledge|validation))?)?/?$ independent;
+        ~^POST:/comms-gatekeeper/(livekit-webhook|get-server-scene-adapter)$ independent;
+        ~^GET:/comms-gatekeeper/v1/scene-rooms(/[^/]+/[^/]+)?$ independent;
     }}
 """
     primary = "primary" if cfg.get("primary") else "apis"
@@ -426,10 +429,9 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         upstreams += f"upstream connector {{ zone connector 64k; {peers} }}\n"
         # Only these locations retry 503. Nginx can replay idempotent requests
         # (including PUT and DELETE), but not a POST already sent upstream.
-        socket_options = "proxy_connect_timeout 2s;"
         if not active:
-            socket_options += ("\nproxy_next_upstream error timeout http_503;\n"
-                               "proxy_next_upstream_tries 2;")
+            socket_options = ("proxy_next_upstream error timeout http_503;\n"
+                              "proxy_next_upstream_tries 2;")
 
     names = set()
 
@@ -477,22 +479,22 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     locations = location("= /_gateway/healthz", 'access_log off; return 200 "ok\\n";')
     readiness = ""
     if active:
-        status = 200 if members["apis"] else 503
+        # A gateway that reaches no process at all has neither pool.
+        status = 200 if members["apis"] or members.get("independent") else 503
         readiness = location("= /_gateway/ready",
                              f'access_log off; add_header Cache-Control no-store always; return {status} "{status}\\n";')
         if cfg.get("headless"):
-            complete = members.get("rollout")
-            commit = None
-            if complete:
-                commit, = complete
-                if not re.fullmatch("[0-9a-f]{40}", commit):
-                    raise ValueError("invalid rollout revision")
-            rollout = {"commitHash": commit, "replicas": len(members["apis"])}
-            headers = "access_log off; add_header Cache-Control no-store always; default_type application/json; "
-            response = f"return 200 '{json.dumps(rollout)}';" if complete else "return 503;"
-            readiness += location("= /_gateway/rollout", headers + response)
-            progress = json.dumps({"complete": bool(complete), **rollout})
-            readiness += location("= /_gateway/rollout-status", headers + f"return 200 '{progress}';")
+            # The supervisor replaces these files. A release check must not wait
+            # for a reload, and a failed sample must not cause one.
+            for name in ("rollout", "rollout-status"):
+                readiness += location(f"= /_gateway/{name}", f"""
+                    access_log off; log_not_found off;
+                    alias {folder}/{name}.json; types {{ }} default_type application/json;
+                    etag off; if_modified_since off; max_ranges 0;
+                    add_header Cache-Control no-store always;
+                    error_page 403 404 500 = @rollout_unavailable;""")
+            readiness += location("@rollout_unavailable", "access_log off; default_type application/json; "
+                                  "add_header Cache-Control no-store always; return 503;")
         locations += readiness
         # A draining worker can spend minutes receiving a body. Open a fresh
         # connection after buffering so a current worker selects the backend.
@@ -949,6 +951,8 @@ http {{
     limit_conn_zone $storage_write_key zone=storage_uploads:10m;
     limit_conn_status 429;
     proxy_http_version 1.1;
+    # A vanished node drops connection attempts. This leaves time for one TCP retransmission.
+    proxy_connect_timeout 2s;
     proxy_read_timeout 600s;
     proxy_buffering off;
 """
@@ -1063,6 +1067,8 @@ http {{
         keepalive_timeout 15s;
         send_timeout 10s;
         if ($scene_storage_path = "") {{ return 404; }}
+        # The API may have applied a PUT or DELETE before its connection broke.
+        if ($scene_storage_write_key) {{ rewrite ^ /write last; }}
         location / {{
             limit_req zone=scene_storage burst=400 nodelay;
             limit_req zone=scene_storage_write burst=60 nodelay;
@@ -1088,6 +1094,10 @@ http {{
             proxy_set_header Upgrade "";
             proxy_set_header Connection "";
             proxy_pass http://apis/world-storage$scene_storage_path;
+            location = /write {{
+                proxy_next_upstream off;
+                proxy_pass http://apis/world-storage$scene_storage_path;
+            }}
         }}
         location @scene_storage_too_large {{
             default_type application/json;
