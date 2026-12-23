@@ -93,7 +93,7 @@ async function signedInDollars(wallet: FakeWallet, over: Partial<Trade> = {}): P
   return { ...made, id: "old-1", contract: MARKET, ...over } as Trade;
 }
 const IN_DOLLARS = { price: (125n * 10n ** 17n).toString() };
-const RATE = "The buyer pays in MANA, at the rate when it sells.";
+const RATE = "This price is set in dollars. The buyer pays that value in MANA.";
 function account() {
   const wallet = fakeWallet({ chainId: 1 });
   setThirdwebSession({ token: "example-session-1", address: wallet.address });
@@ -135,7 +135,7 @@ describe("when an email account takes its listing on Ethereum down from its own 
     // The Shop's token still names 5 MANA.
     mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet, IN_DOLLARS)), reads(trade)]);
     const dialog = await confirm();
-    expect(dialog.getByText("$12.50 in MANA")).toBeInTheDocument();
+    expect(dialog.getByText("$12.50")).toBeInTheDocument();
     expect(dialog.queryByText("5")).toBeNull();
     expect(dialog.queryByText("12.5")).toBeNull();
     expect(dialog.getByText(RATE)).toBeInTheDocument();
@@ -150,7 +150,7 @@ describe("when an email account takes its listing on Ethereum down from its own 
     const other: FakeRoute = { method: "GET", path: /^\/v1\/trades\/old-2$/, reply: () => ({ body: { ok: true, data: inDollars } }) };
     mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet), rowOf(wallet, { id: "order-2", tradeId: "old-2", ...IN_DOLLARS })), reads(inMana), other]);
     const dialog = await confirm();
-    expect(await dialog.findByText("$12.50 in MANA")).toBeInTheDocument();
+    expect(await dialog.findByText("$12.50")).toBeInTheDocument();
     expect(dialog.queryByText(RATE)).toBeNull();
     fireEvent.click(dialog.getAllByRole("radio")[1]!);
     expect(await dialog.findByText(RATE)).toBeInTheDocument();

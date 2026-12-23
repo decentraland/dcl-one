@@ -11,7 +11,7 @@ import { useNavigate } from "react-router";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
 import { useSendsOnEthereum } from "../../detail/lib/useEthereumPay";
-import { listingLabel, usdInMana } from "../../market/components/AssetTile";
+import { listingLabel, USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
 import { formatDate, ManaAmount, manaNetworkOf, useRelaysOnly } from "../../market/components/kit";
 import { useIsOwner, type TokenRecord } from "../../market/components/TokenAction";
 import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
@@ -109,7 +109,7 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
               : null;
   const choices = multiple ? <ActiveListings orders={orders} selected={choice && orderKey(choice)} onSelect={(id) => setChoice(orders.find((row) => orderKey(row) === id))} /> : null;
   // The price of the listing being removed. The token's own may be another one's, until the Shop catches up.
-  const removing = !removal ? null : removal.price.kind === "mana" ? <ManaAmount wei={removal.price.wei} network={manaNetworkOf(token.chainId)} /> : usdInMana(removal.price.usdWei);
+  const removing = !removal ? null : removal.price.kind === "mana" ? <ManaAmount wei={removal.price.wei} network={manaNetworkOf(token.chainId)} /> : usdPrice(removal.price.usdWei);
   const unmatched = prepared.kind === "changed" || prepared.kind === "unread" || (!!listing && !reviewed);
   const shown = listingOf(token, () => false);
   const tokens = token.isOnSale && (!selected || sameListing(orderRef(selected), shown)) ? listingLabel(token) : null;
@@ -138,7 +138,7 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
       <DialogBody testId="shop-remove-confirm">
         {asset}
         {choices}
-        {removal?.price.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd">The buyer pays in MANA, at the rate when it sells.</DialogHint> : null}
+        {removal?.price.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd">{USD_PRICE_TEXT}</DialogHint> : null}
         <DialogNote>{multiple ? "Only the selected listing will be removed. Other listings will stay active." : <>Remove this listing for {named}?</>}</DialogNote>
         {fee}
         {removal?.order.expiresAt ? <DialogHint testId="shop-remove-expires">If you do nothing, the listing ends by itself on {formatDate(removal.order.expiresAt)}, at no cost.</DialogHint> : null}
