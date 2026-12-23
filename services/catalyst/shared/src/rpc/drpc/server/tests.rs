@@ -10,7 +10,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use super::{RpcServer, RpcServerPort};
 use crate::rpc::drpc::client::{RpcClient, RpcClientModule, ServiceClient};
 use crate::rpc::drpc::rpc_protocol::{
-    CreatePort, Request, RequestModule, Response, RpcMessageTypes, StreamMessage,
+    CreatePort, CreatePortResponse, DestroyPort, Request, RequestModule, Response, RpcMessageTypes,
+    StreamMessage,
     parse::{build_message_identifier, parse_header},
 };
 use crate::rpc::drpc::service_module_definition::ServiceModuleDefinition;
@@ -160,6 +161,58 @@ async fn stalled_port_and_module_replies_do_not_block_other_clients() {
     healthy_client_is_served(&events).await;
 }
 
+#[tokio::test]
+async fn a_port_belongs_to_the_connection_that_created_it() {
+    let mut server = server();
+    let events = server.get_server_events_sender();
+    tokio::spawn(async move { server.run().await });
+
+    let (first, transport) = MemoryTransport::create();
+    events.send_attach_transport(Arc::new(transport)).unwrap();
+    let mut first = RpcClient::new(first).await.unwrap();
+    let port = first.create_port("first").await.unwrap();
+
+    let (second, transport) = MemoryTransport::create();
+    events.send_attach_transport(Arc::new(transport)).unwrap();
+    second.receive().await.unwrap();
+    let header = |kind: RpcMessageTypes, number| build_message_identifier(kind as u32, number);
+    let destroy = |number, port_id| {
+        DestroyPort {
+            message_identifier: header(RpcMessageTypes::DestroyPort, number),
+            port_id,
+        }
+        .encode_to_vec()
+    };
+    let load = |number, port_id| {
+        RequestModule {
+            message_identifier: header(RpcMessageTypes::RequestModule, number),
+            port_id,
+            module_name: "Module".to_string(),
+        }
+        .encode_to_vec()
+    };
+    let reply = async || {
+        let reply = tokio::time::timeout(Duration::from_secs(5), second.receive());
+        reply.await.unwrap().unwrap()
+    };
+    let not_found = Some((RpcMessageTypes::RemoteErrorResponse, 2));
+
+    second.send(destroy(1, port.port_id())).await.unwrap();
+    second.send(load(2, port.port_id())).await.unwrap();
+    assert_eq!(parse_header(&reply().await), not_found);
+    port.load_module::<Module>("Module").await.unwrap();
+
+    let create = CreatePort {
+        message_identifier: header(RpcMessageTypes::CreatePort, 1),
+        port_name: "second".to_string(),
+    };
+    second.send(create.encode_to_vec()).await.unwrap();
+    let own = CreatePortResponse::decode(reply().await.as_slice()).unwrap();
+    second.send(destroy(3, own.port_id)).await.unwrap();
+    second.send(load(2, own.port_id)).await.unwrap();
+    assert_eq!(parse_header(&reply().await), not_found);
+}
+
 /// Connected callbacks follow attach order even when an older ServerReady
 /// stalls. Social's per-wallet admission is handled before transport attach.
 #[tokio::test]
@@ -240,7 +293,7 @@ async fn client_streams_on_two_connections_may_share_an_id_and_half_close_indepe
         let mut port = RpcServerPort::new("input".into());
         port.register_module("module".into(), module);
         port.load_module("module".into()).unwrap();
-        server.ports.insert(id, port);
+        server.ports.entry(id).or_default().insert(id, port);
         let request = Request {
             message_identifier: build_message_identifier(RpcMessageTypes::Request as u32, 7),
             port_id: id,
