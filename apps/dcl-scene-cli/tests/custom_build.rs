@@ -31,7 +31,7 @@ impl Scene {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let scene = Self(root);
+        let scene = Self(root.canonicalize().unwrap());
         scene.write("scene.json", &json!({"runtimeVersion":"7", "main":"bin/index.js", "scene":{"parcels":["0,0"], "base":"0,0"}}).to_string());
         scene.script(script);
         scene
