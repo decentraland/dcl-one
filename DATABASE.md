@@ -7064,8 +7064,9 @@ probe per receipt salt checks whether the node issued any of them. A local
 match requires settlement of the entire purchase for an exact Credits count.
 For pending, unbatched sales the proof includes the external method, buyer
 and amount so a corrected receipt can replace an unknown payment at the
-same block. External
-evidence uses distinct methods (`sharedCredits`, `sharedCreditsWithMana`)
+same block. When the raw trade follows a sale at the same execution, it
+records that both readers saw the trade and retains the sale publication
+for the payment check. External evidence uses distinct methods (`sharedCredits`, `sharedCreditsWithMana`)
 for the public recap. Neither carries settlement salts or blocks a sender
 handoff. Local methods retain the financial guard, including older rows.
 

@@ -6243,3 +6243,58 @@ async fn ethereum_raw_land_waits_through_dispatch_for_the_sale_but_never_extends
     assert_eq!(due, at + 10);
     db.drop().await;
 }
+
+#[tokio::test]
+async fn raw_after_shared_sale_keeps_the_sale_proof_until_a_real_correction() {
+    let Some(db) = OwnDatabase::create("shop_sale_first").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let s = config();
+    let at = Utc::now().timestamp();
+    ledger::start(pool, false, at - 300, 0).await.unwrap();
+    test_support::publish(pool, ChainNet::Matic, 42).await;
+    for (index, key) in ["keep", "withdraw", "move"].into_iter().enumerate() {
+        let mut sale = event(key, at);
+        sale.data = json!({"network":"matic","sourceKind":"sale","block":42,"index":index,
+            "hash":"same","blockHash":"same-block","eventDigest":"same-event","window":at,
+            "venue":"trade","lines":[{"label":"Wearable"}],"method":"sharedCredits",
+            "payment":"Credits (20 MANA equivalent)","address":ADDRESS,"generation":2});
+        admit(pool, &s, &sale).await.unwrap();
+        let mut raw = sale.clone();
+        raw.data.as_object_mut().unwrap().remove("address");
+        raw.data.as_object_mut().unwrap().remove("generation");
+        raw.data["sourceKind"] = json!("raw");
+        raw.data["method"] = json!("unknown");
+        raw.data["payment"] = json!("Payment details unavailable");
+        raw.data["rawRevision"] = json!("next");
+        admit(pool, &s, &raw).await.unwrap();
+        let observed:bool=sqlx::query_scalar("SELECT saw_raw AND saw_sale AND canonical->>'sourceKind'='sale' AND canonical->>'generation'='2' FROM credits.shop_activity WHERE identity=$1")
+            .bind(key).fetch_one(pool).await.unwrap();
+        assert!(observed);
+        if key == "keep" {
+            let rows = reserve(pool, &s, at).await.unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].data["method"], "sharedCredits");
+            assert_eq!(rows[0].data["address"], ADDRESS);
+            assert_eq!(rows[0].data["payment"], sale.data["payment"]);
+        } else {
+            if key == "withdraw" {
+                raw.data["sourceKind"] = json!("sale");
+                raw.data["generation"] = json!(3);
+            } else {
+                raw.data["blockHash"] = json!("replacement");
+            }
+            admit(pool, &s, &raw).await.unwrap();
+            let data: Value =
+                sqlx::query_scalar("SELECT data FROM credits.shop_activity WHERE identity=$1")
+                    .bind(key)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            assert_eq!(data["method"], "unknown");
+            assert!(data.get("address").is_none());
+        }
+    }
+    db.drop().await;
+}
