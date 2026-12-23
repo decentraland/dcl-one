@@ -813,3 +813,128 @@ async fn a_trickled_body_times_out_and_frees_its_slot() {
     ));
     next.abort();
 }
+
+/// A body larger than one frame reaches the agent whole, in frames well under
+/// the size an agent accepts in one trunk message.
+#[tokio::test]
+async fn a_request_body_crosses_the_trunk_in_bounded_frames() {
+    let addr = spawn_service(anonymous()).await;
+    let (mut trunk, id, _, _) = connect_agent(addr, plain_hello()).await;
+    let body: Vec<u8> = (0..300_000u32).map(|i| i.to_le_bytes()[0]).collect();
+    let pending = tokio::spawn({
+        let url = format!("http://{addr}/t/{id}/upload");
+        let body = body.clone();
+        async move { reqwest::Client::new().post(url).body(body).send().await }
+    });
+    let ch = match recv_control(&mut trunk).await {
+        Control::Open { ch, .. } => ch,
+        other => panic!("expected http open, got {other:?}"),
+    };
+    let mut received = Vec::new();
+    let mut frames = 0;
+    while received.len() < body.len() {
+        let frame = decode_data(&recv_binary(&mut trunk).await).unwrap();
+        assert_eq!(frame.ch, ch);
+        assert!(
+            frame.payload.len() <= 64 * 1024,
+            "a frame of {} bytes",
+            frame.payload.len()
+        );
+        received.extend_from_slice(&frame.payload);
+        frames += 1;
+    }
+    assert!(received == body, "the frames are the body, in order");
+    assert!(frames >= 5, "{frames} frames");
+    assert_eq!(recv_control(&mut trunk).await, Control::End { ch });
+    pending.abort();
+}
+
+async fn open_visitor_socket(addr: SocketAddr, id: &str, trunk: &mut Socket) -> (Socket, u32) {
+    let client = tokio::spawn(tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/t/{id}/mini-comms/room-1"
+    )));
+    let ch = match recv_control(trunk).await {
+        Control::Open {
+            ch,
+            kind: ChannelKind::Ws,
+            ..
+        } => ch,
+        other => panic!("expected ws open, got {other:?}"),
+    };
+    trunk
+        .send(Message::Text(
+            Control::OpenOk {
+                ch,
+                status: 101,
+                headers: None,
+                subprotocol: None,
+            }
+            .encode()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    (client.await.unwrap().unwrap().0, ch)
+}
+
+#[tokio::test]
+async fn a_websocket_message_over_the_limit_ends_its_channel_and_not_the_trunk() {
+    let addr = spawn_service(Config {
+        ws_message_max_bytes: 16,
+        ..anonymous()
+    })
+    .await;
+    let (mut trunk, id, _, _) = connect_agent(addr, plain_hello()).await;
+    let (mut socket, ch) = open_visitor_socket(addr, &id, &mut trunk).await;
+
+    socket
+        .send(Message::Binary(vec![1u8; 16].into()))
+        .await
+        .unwrap();
+    let frame = decode_data(&recv_binary(&mut trunk).await).unwrap();
+    assert_eq!((frame.ch, frame.payload.len()), (ch, 16));
+
+    socket
+        .send(Message::Binary(vec![1u8; 64].into()))
+        .await
+        .unwrap();
+    match recv_control(&mut trunk).await {
+        Control::Close { ch: closed, .. } => assert_eq!(closed, ch),
+        other => panic!("expected the channel to close, got {other:?}"),
+    }
+    let (_, response) = proxied_response(
+        &mut trunk,
+        reqwest::Client::new().get(format!("http://{addr}/t/{id}/about")),
+        vec![],
+    )
+    .await;
+    assert_eq!(response.status(), 200, "the trunk still serves the tunnel");
+}
+
+#[tokio::test]
+async fn a_websocket_message_the_tunnel_has_no_room_for_closes_the_socket() {
+    let addr = spawn_service(Config {
+        tunnel_buffer_max_bytes: 4,
+        ..anonymous()
+    })
+    .await;
+    let (mut trunk, id, _, _) = connect_agent(addr, plain_hello()).await;
+    let (mut socket, ch) = open_visitor_socket(addr, &id, &mut trunk).await;
+    socket
+        .send(Message::Binary(vec![1u8; 8].into()))
+        .await
+        .unwrap();
+    match tokio::time::timeout(HANG_GUARD, socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+    {
+        Message::Close(Some(frame)) => assert_eq!(u16::from(frame.code), 1013),
+        other => panic!("expected a close frame, got {other:?}"),
+    }
+    match recv_control(&mut trunk).await {
+        Control::Close { ch: closed, .. } => assert_eq!(closed, ch),
+        other => panic!("expected the channel to close, got {other:?}"),
+    }
+}

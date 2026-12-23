@@ -18,10 +18,10 @@ use axum::{
     routing::{any, get},
 };
 use futures::{SinkExt, StreamExt};
-use protocol::{ChannelKind, Control, Resume, encode_data};
+use protocol::{ChannelKind, Control, Resume, TRUNK_MESSAGE_MAX_BYTES, encode_data};
 use rand::RngExt;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -33,6 +33,9 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const EVENT_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const CHANNEL_EVENT_BUFFER: usize = 256;
 const TRUNK_BUFFER: usize = 1024;
+/// Payload of one data frame of a request body: small, so a body of any
+/// allowed size passes the limit an agent sets on a trunk message.
+const BODY_FRAME_BYTES: usize = 64 * 1024;
 const SERVICE_WORKER: &str = "service-worker";
 const SERVICE_WORKER_ALLOWED: &str = "service-worker-allowed";
 
@@ -40,15 +43,94 @@ pub struct AppState {
     cfg: Config,
     epochs: AtomicU64,
     agents: Mutex<HashMap<String, AgentEntry>>,
+    buffered: Arc<ByteBudget>,
 }
 
 impl AppState {
     pub fn new(cfg: Config) -> Self {
+        let buffered = ByteBudget::new(cfg.total_buffer_max_bytes, None);
         AppState {
             cfg,
             epochs: AtomicU64::new(0),
             agents: Mutex::new(HashMap::new()),
+            buffered,
         }
+    }
+}
+
+/// Visitor bytes held in memory on their way to an agent, against a limit: a
+/// tunnel's own, which also counts against the relay's.
+struct ByteBudget {
+    limit: usize,
+    used: AtomicUsize,
+    parent: Option<Arc<ByteBudget>>,
+}
+
+impl ByteBudget {
+    fn new(limit: usize, parent: Option<Arc<ByteBudget>>) -> Arc<Self> {
+        Arc::new(ByteBudget {
+            limit,
+            used: AtomicUsize::new(0),
+            parent,
+        })
+    }
+
+    /// Takes `bytes` here and in every parent, or nowhere.
+    fn try_take(&self, bytes: usize) -> bool {
+        let fits = |used: usize| used.checked_add(bytes).filter(|sum| *sum <= self.limit);
+        if self
+            .used
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, fits)
+            .is_err()
+        {
+            return false;
+        }
+        if self.parent.as_ref().is_some_and(|p| !p.try_take(bytes)) {
+            self.used.fetch_sub(bytes, Ordering::Relaxed);
+            return false;
+        }
+        true
+    }
+
+    fn give_back(&self, bytes: usize) {
+        self.used.fetch_sub(bytes, Ordering::Relaxed);
+        if let Some(parent) = &self.parent {
+            parent.give_back(bytes);
+        }
+    }
+}
+
+/// A share of a [`ByteBudget`], given back when dropped.
+struct Held {
+    budget: Arc<ByteBudget>,
+    bytes: usize,
+}
+
+impl Held {
+    fn none(budget: &Arc<ByteBudget>) -> Self {
+        Held {
+            budget: budget.clone(),
+            bytes: 0,
+        }
+    }
+
+    /// Holds `bytes` in all. False, with the share unchanged, when the budget
+    /// has no room for the difference.
+    fn grow_to(&mut self, bytes: usize) -> bool {
+        let Some(more) = bytes.checked_sub(self.bytes) else {
+            return true;
+        };
+        if !self.budget.try_take(more) {
+            return false;
+        }
+        self.bytes = bytes;
+        true
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.budget.give_back(self.bytes);
     }
 }
 
@@ -63,11 +145,18 @@ struct AgentConn {
     tx: mpsc::Sender<TrunkOut>,
     channels: Arc<Mutex<HashMap<u32, Channel>>>,
     next_ch: Arc<AtomicU32>,
+    buffered: Arc<ByteBudget>,
 }
 
 enum TrunkOut {
     Control(Control),
-    Data(u32, bool, Vec<u8>),
+    /// The payload's share of the budget is held until the frame is written.
+    Data {
+        ch: u32,
+        binary: bool,
+        payload: Bytes,
+        _held: Arc<Held>,
+    },
 }
 
 struct Channel {
@@ -102,7 +191,9 @@ fn lock<'a, T>(m: &'a Mutex<T>) -> std::sync::MutexGuard<'a, T> {
 }
 
 async fn trunk(State(st): State<Arc<AppState>>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| handle_trunk(socket, st))
+    ws.max_message_size(TRUNK_MESSAGE_MAX_BYTES)
+        .max_frame_size(TRUNK_MESSAGE_MAX_BYTES)
+        .on_upgrade(move |socket| handle_trunk(socket, st))
 }
 
 async fn recv_control(socket: &mut WebSocket) -> Option<Control> {
@@ -154,6 +245,7 @@ async fn handle_trunk(mut socket: WebSocket, st: Arc<AppState>) {
         tx,
         channels: Arc::new(Mutex::new(HashMap::new())),
         next_ch: Arc::new(AtomicU32::new(0)),
+        buffered: ByteBudget::new(st.cfg.tunnel_buffer_max_bytes, Some(st.buffered.clone())),
     };
     let (id, resume_key, epoch) = match register(&st, conn.clone(), resume) {
         Ok(r) => r,
@@ -190,7 +282,7 @@ async fn handle_trunk(mut socket: WebSocket, st: Arc<AppState>) {
                         break;
                     }
                 }
-                Some(TrunkOut::Data(ch, binary, payload)) => {
+                Some(TrunkOut::Data { ch, binary, payload, .. }) => {
                     if sink
                         .send(Message::Binary(encode_data(ch, binary, &payload).into()))
                         .await
@@ -623,6 +715,72 @@ fn too_large() -> Response {
     (StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response()
 }
 
+fn out_of_buffer() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the relay is at its limit of request bodies in memory; retry shortly",
+    )
+        .into_response()
+}
+
+/// Reads a request body of at most `max` bytes, holding a share of the
+/// tunnel's budget for the memory it takes.
+async fn read_body(
+    body: Body,
+    declared: Option<usize>,
+    max: usize,
+    held: &mut Held,
+) -> Result<Bytes, Response> {
+    let mut buf = Vec::new();
+    // A declared length is claimed whole, before any of the body is read.
+    if let Some(len) = declared.filter(|len| *len > 0) {
+        if !held.grow_to(len) {
+            return Err(out_of_buffer());
+        }
+        buf.reserve_exact(len);
+    }
+    let mut chunks = body.into_data_stream();
+    while let Some(chunk) = chunks.next().await {
+        let Ok(chunk) = chunk else {
+            return Err((StatusCode::BAD_REQUEST, "request body could not be read").into_response());
+        };
+        let needed = buf.len() + chunk.len();
+        if needed > max {
+            return Err(too_large());
+        }
+        if needed > buf.capacity() {
+            let target = needed.max(buf.capacity().saturating_mul(2)).min(max);
+            if !held.grow_to(target) {
+                return Err(out_of_buffer());
+            }
+            buf.reserve_exact(target - buf.len());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(buf))
+}
+
+/// Queues a body for the agent in frames that share its memory. False when
+/// the trunk is gone.
+async fn send_body(conn: &AgentConn, ch: u32, body: Bytes, held: Held) -> bool {
+    let held = Arc::new(held);
+    let mut sent = 0;
+    while sent < body.len() {
+        let end = body.len().min(sent + BODY_FRAME_BYTES);
+        let frame = TrunkOut::Data {
+            ch,
+            binary: true,
+            payload: body.slice(sent..end),
+            _held: held.clone(),
+        };
+        if conn.tx.send(frame).await.is_err() {
+            return false;
+        }
+        sent = end;
+    }
+    true
+}
+
 fn too_many_channels() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
@@ -664,17 +822,19 @@ async fn handle_public_http(
     if declared.is_some_and(|len| len > st.cfg.body_max_bytes as u64) {
         return too_large();
     }
+    let declared = declared.and_then(|len| usize::try_from(len).ok());
     // Claim the slot before buffering, so a request over the limit costs no body.
     let Some((mut slot, reply_rx, events_rx)) = open_channel(&st, &conn, false) else {
         return too_many_channels();
     };
     let ch = slot.ch;
+    let mut held = Held::none(&conn.buffered);
     // A trickled body must not hold the slot past the read deadline.
-    let read = axum::body::to_bytes(body, st.cfg.body_max_bytes);
+    let read = read_body(body, declared, st.cfg.body_max_bytes, &mut held);
     let body = match tokio::time::timeout(Duration::from_secs(st.cfg.body_timeout_secs), read).await
     {
         Ok(Ok(bytes)) => bytes,
-        Ok(Err(_)) => return too_large(),
+        Ok(Err(refusal)) => return refusal,
         Err(_) => {
             return (
                 StatusCode::REQUEST_TIMEOUT,
@@ -696,13 +856,7 @@ async fn handle_public_http(
         return (StatusCode::BAD_GATEWAY, "tunnel agent disconnected").into_response();
     }
     slot.announced = true;
-    if !body.is_empty()
-        && conn
-            .tx
-            .send(TrunkOut::Data(ch, true, body.to_vec()))
-            .await
-            .is_err()
-    {
+    if !send_body(&conn, ch, body, held).await {
         return (StatusCode::BAD_GATEWAY, "tunnel agent disconnected").into_response();
     }
     if conn
@@ -839,7 +993,10 @@ async fn handle_public_ws(
         None => upgrade,
     };
     // A failed upgrade drops the closure, and the slot with it.
-    upgrade.on_upgrade(move |socket| pump_public_ws(socket, slot, events_rx))
+    upgrade
+        .max_message_size(st.cfg.ws_message_max_bytes)
+        .max_frame_size(st.cfg.ws_message_max_bytes)
+        .on_upgrade(move |socket| pump_public_ws(socket, slot, events_rx))
 }
 
 async fn pump_public_ws(
@@ -889,23 +1046,29 @@ async fn pump_public_ws(
                 }
             },
             incoming = stream.next() => match incoming {
-                Some(Ok(Message::Text(text))) => {
-                    if conn
-                        .tx
-                        .send(TrunkOut::Data(ch, false, text.as_bytes().to_vec()))
-                        .await
-                        .is_err()
-                    {
+                Some(Ok(msg @ (Message::Text(_) | Message::Binary(_)))) => {
+                    let (binary, payload) = match msg {
+                        Message::Text(text) => (false, Bytes::from(text)),
+                        Message::Binary(bytes) => (true, bytes),
+                        _ => continue,
+                    };
+                    let mut held = Held::none(&conn.buffered);
+                    if !held.grow_to(payload.len()) {
+                        let _ = sink
+                            .send(Message::Close(Some(CloseFrame {
+                                code: 1013,
+                                reason: "the relay is at its memory limit".into(),
+                            })))
+                            .await;
                         break;
                     }
-                }
-                Some(Ok(Message::Binary(bytes))) => {
-                    if conn
-                        .tx
-                        .send(TrunkOut::Data(ch, true, bytes.to_vec()))
-                        .await
-                        .is_err()
-                    {
+                    let frame = TrunkOut::Data {
+                        ch,
+                        binary,
+                        payload,
+                        _held: Arc::new(held),
+                    };
+                    if conn.tx.send(frame).await.is_err() {
                         break;
                     }
                 }
@@ -1010,7 +1173,177 @@ mod tests {
             tx: mpsc::channel(1).0,
             channels: Arc::new(Mutex::new(HashMap::new())),
             next_ch: Arc::new(AtomicU32::new(0)),
+            buffered: ByteBudget::new(usize::MAX, None),
         }
+    }
+
+    #[test]
+    fn a_share_counts_against_the_tunnel_and_the_relay_until_dropped() {
+        let relay = ByteBudget::new(10, None);
+        let one = ByteBudget::new(8, Some(relay.clone()));
+        let two = ByteBudget::new(8, Some(relay.clone()));
+        let mut first = Held::none(&one);
+        assert!(first.grow_to(6));
+        assert!(first.grow_to(4), "a smaller total keeps what is held");
+        assert!(!first.grow_to(9), "past the tunnel's own limit");
+        let mut second = Held::none(&two);
+        assert!(!second.grow_to(5), "past the relay's limit");
+        assert_eq!(
+            two.used.load(Ordering::Relaxed),
+            0,
+            "a refusal takes nothing"
+        );
+        assert!(second.grow_to(4));
+        assert_eq!(relay.used.load(Ordering::Relaxed), 10);
+        drop(first);
+        assert_eq!(one.used.load(Ordering::Relaxed), 0);
+        assert_eq!(relay.used.load(Ordering::Relaxed), 4);
+        assert!(second.grow_to(8));
+        assert!(!Held::none(&one).grow_to(usize::MAX), "no overflow");
+    }
+
+    /// An agent whose trunk queue the test reads, on a relay with these limits.
+    fn budgeted_agent(st: &AppState) -> (AgentConn, mpsc::Receiver<TrunkOut>) {
+        let (tx, rx) = mpsc::channel(TRUNK_BUFFER);
+        let conn = AgentConn {
+            tx,
+            channels: Arc::new(Mutex::new(HashMap::new())),
+            next_ch: Arc::new(AtomicU32::new(0)),
+            buffered: ByteBudget::new(st.cfg.tunnel_buffer_max_bytes, Some(st.buffered.clone())),
+        };
+        (conn, rx)
+    }
+
+    fn upload(declared: Option<usize>, body: Body) -> Request {
+        let mut request = Request::builder().method("POST").uri("/t/example/upload");
+        if let Some(len) = declared {
+            request = request.header(header::CONTENT_LENGTH, len);
+        }
+        request.body(body).unwrap()
+    }
+
+    fn chunked(chunks: &[&'static str]) -> Body {
+        let chunks: Vec<_> = chunks.iter().map(|c| Ok::<_, std::io::Error>(*c)).collect();
+        Body::from_stream(futures::stream::iter(chunks))
+    }
+
+    async fn status_of(st: &Arc<AppState>, conn: &AgentConn, request: Request) -> StatusCode {
+        handle_public_http(st.clone(), conn.clone(), "/upload".into(), request)
+            .await
+            .status()
+    }
+
+    /// The body the relay queued for the agent, read up to its `End`.
+    async fn queued_body(rx: &mut mpsc::Receiver<TrunkOut>) -> Vec<u8> {
+        let mut body = Vec::new();
+        loop {
+            match rx.recv().await.unwrap() {
+                TrunkOut::Control(Control::Open { .. }) => {}
+                TrunkOut::Control(Control::End { .. }) => return body,
+                TrunkOut::Data { payload, .. } => body.extend_from_slice(&payload),
+                TrunkOut::Control(other) => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn bodies_in_memory_are_bounded_per_tunnel_and_across_the_relay() {
+        let st = Arc::new(AppState::new(Config {
+            body_max_bytes: 8,
+            tunnel_buffer_max_bytes: 8,
+            total_buffer_max_bytes: 12,
+            ..Config::default()
+        }));
+        let (one, mut one_rx) = budgeted_agent(&st);
+        let (two, mut two_rx) = budgeted_agent(&st);
+
+        // A declared body that has not arrived yet already holds its share.
+        let waiting = tokio::spawn(handle_public_http(
+            st.clone(),
+            one.clone(),
+            "/upload".into(),
+            upload(
+                Some(6),
+                Body::from_stream(futures::stream::pending::<Result<Bytes, std::io::Error>>()),
+            ),
+        ));
+        while one.buffered.used.load(Ordering::Relaxed) != 6 {
+            tokio::task::yield_now().await;
+        }
+
+        let refused = status_of(&st, &one, upload(Some(6), Body::from("abcdef"))).await;
+        assert_eq!(
+            refused,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the tunnel's limit"
+        );
+        assert!(one_rx.try_recv().is_err(), "the agent hears of neither");
+        assert!(
+            lock(&one.channels).len() == 1,
+            "a refused request keeps no slot"
+        );
+
+        let across = status_of(&st, &two, upload(Some(8), Body::from("abcdefgh"))).await;
+        assert_eq!(across, StatusCode::SERVICE_UNAVAILABLE, "the relay's limit");
+
+        // Another tunnel still has room for a body that fits what is left.
+        let relayed = tokio::spawn(handle_public_http(
+            st.clone(),
+            two.clone(),
+            "/upload".into(),
+            upload(Some(6), Body::from("abcdef")),
+        ));
+        assert_eq!(queued_body(&mut two_rx).await, b"abcdef");
+        assert_eq!(
+            two.buffered.used.load(Ordering::Relaxed),
+            0,
+            "written, so given back"
+        );
+        relayed.abort();
+
+        // A request that goes away gives its share back.
+        waiting.abort();
+        let _ = waiting.await;
+        assert_eq!(st.buffered.used.load(Ordering::Relaxed), 0);
+        let relayed = tokio::spawn(handle_public_http(
+            st.clone(),
+            one.clone(),
+            "/upload".into(),
+            upload(Some(8), Body::from("abcdefgh")),
+        ));
+        assert_eq!(queued_body(&mut one_rx).await, b"abcdefgh");
+        relayed.abort();
+    }
+
+    #[tokio::test]
+    async fn a_body_of_undeclared_length_is_bounded_as_it_arrives() {
+        let st = Arc::new(AppState::new(Config {
+            body_max_bytes: 8,
+            tunnel_buffer_max_bytes: 8,
+            total_buffer_max_bytes: 8,
+            ..Config::default()
+        }));
+        let (conn, mut rx) = budgeted_agent(&st);
+        let over = status_of(&st, &conn, upload(None, chunked(&["abcd", "efgh", "i"]))).await;
+        assert_eq!(over, StatusCode::PAYLOAD_TOO_LARGE);
+
+        let mut other = Held::none(&conn.buffered);
+        assert!(other.grow_to(4));
+        let full = status_of(&st, &conn, upload(None, chunked(&["abcd", "e"]))).await;
+        assert_eq!(full, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(rx.try_recv().is_err(), "the agent hears of neither");
+        assert_eq!(conn.buffered.used.load(Ordering::Relaxed), 4);
+        drop(other);
+
+        let relayed = tokio::spawn(handle_public_http(
+            st.clone(),
+            conn.clone(),
+            "/upload".into(),
+            upload(None, chunked(&["abcd", "efgh"])),
+        ));
+        assert_eq!(queued_body(&mut rx).await, b"abcdefgh");
+        assert_eq!(st.buffered.used.load(Ordering::Relaxed), 0);
+        relayed.abort();
     }
 
     #[test]

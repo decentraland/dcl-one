@@ -37,6 +37,14 @@ under another site, so the first rule stands on its own.
   `Clear-Site-Data`, `Strict-Transport-Security`, reporting and client-hint headers) are
   dropped, and a service worker script is served only under `/t/<id>/`.
 - Every relayed response carries `X-Content-Type-Options: nosniff`, replacing the agent's.
+- A request body is at most `TUNNEL_BODY_MAX_BYTES` (8 MiB) and a visitor's websocket
+  message at most `TUNNEL_WS_MESSAGE_MAX_BYTES` (1 MiB); a larger body gets `413`.
+- The relay holds a request body in memory until its agent has it. One tunnel holds at
+  most `TUNNEL_BUFFER_MAX_BYTES` (32 MiB) of visitor data at a time and the relay
+  `TUNNEL_TOTAL_BUFFER_MAX_BYTES` (256 MiB) across its tunnels. Past either, a request
+  with a body gets `503` and a websocket is closed with code 1013; both can be retried.
+- A body crosses the trunk in frames of 64 KiB, and no trunk message is over 16 MiB,
+  the limit both the relay and `dcl-scene-cli` set on what they read.
 
 ## Limits
 

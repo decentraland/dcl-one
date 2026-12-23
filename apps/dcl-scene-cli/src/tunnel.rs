@@ -1,7 +1,7 @@
 use crate::ux::{self, TrySteps, UserError};
 use anyhow::Result;
 use dcl_preview_tunnel_protocol::{
-    ChannelKind, Control, Resume, decode_data, encode_data, is_hop_by_hop,
+    ChannelKind, Control, Resume, TRUNK_MESSAGE_MAX_BYTES, decode_data, encode_data, is_hop_by_hop,
 };
 use futures::{SinkExt, StreamExt};
 use rand::RngExt;
@@ -13,6 +13,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -219,7 +220,9 @@ async fn connect_and_serve(
     resume: &mut Option<Resume>,
     events: &mpsc::UnboundedSender<AgentEvent>,
 ) -> Result<String> {
-    let (socket, _resp) = tokio_tungstenite::connect_async(&cfg.trunk_url).await?;
+    let (socket, _resp) =
+        tokio_tungstenite::connect_async_with_config(&cfg.trunk_url, Some(trunk_limits()), false)
+            .await?;
     let (mut sink, mut stream) = socket.split();
     let hello = Control::Hello {
         token: cfg.token.clone(),
@@ -321,6 +324,14 @@ async fn connect_and_serve(
         }
     }
     Ok(reason)
+}
+
+/// What the agent reads off the trunk is bounded by the protocol's own
+/// message limit, the one the relay keeps to, not by a library default.
+fn trunk_limits() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(TRUNK_MESSAGE_MAX_BYTES))
+        .max_frame_size(Some(TRUNK_MESSAGE_MAX_BYTES))
 }
 
 fn forwarded_from_public_url(public_url: &str) -> Forwarded {
