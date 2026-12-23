@@ -1,6 +1,7 @@
 // One launch, as a file: what ran, where, and what was read. It names no person, address or path.
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { arch, cpus, loadavg, platform, release, totalmem } from 'node:os'
 import path from 'node:path'
 import type { ClientFacts } from '../driver/dcl-dev.ts'
@@ -74,6 +75,45 @@ export function invalidity(phases: readonly Phase[]): string[] {
   const asked = phases.reduce((sum, { readings }) => sum + (readings?.filesDownloaded?.value ?? 0) + (readings?.filesCached?.value ?? 0), 0)
   if (failed > 0 && failed > asked * 0.05) found.push(`${failed} files could not be loaded`)
   return found
+}
+
+/** The run's files were mostly downloaded, not cached: loading and memory are a first visit's. */
+export function isCold({ phases }: Pick<RunRecord, 'phases'>): boolean {
+  const first = phases.find(({ readings }) => (readings?.filesDownloaded?.value ?? 0) + (readings?.filesCached?.value ?? 0) > 0)?.readings
+  const downloaded = first?.filesDownloaded?.value ?? 0
+  return downloaded > 0.2 * (downloaded + (first?.filesCached?.value ?? 0))
+}
+
+/** What differs between runs, beside the build, and changes what they read. */
+export function differences(records: readonly RunRecord[]): string[] {
+  const read: Record<string, (record: RunRecord) => unknown> = {
+    scenario: ({ scenario }) => scenario,
+    parameters: ({ params }) => Object.entries(params).map(([name, value]) => `${name}=${value}`).join(' '),
+    'seconds held': ({ settings }) => settings.holdSeconds ?? "the scenario's",
+    'page size': ({ settings: { view } }) => `${view.width}x${view.height} at ${view.pixelRatio}`,
+    window: ({ settings }) => (settings.headless ? 'none' : 'yes'),
+    GPU: ({ settings }) => settings.gpu,
+    browser: ({ client }) => client.browser,
+    system: ({ machine }) => `${machine.os} ${machine.cpu}`,
+    'first visit': (record) => (isCold(record) ? 'yes' : 'no')
+  }
+  return Object.entries(read).flatMap(([name, of]) => {
+    const values = [...new Set(records.map((record) => String(of(record))))]
+    return values.length > 1 ? [`${name}: ${values.join(' / ')}`] : []
+  })
+}
+
+/** The record a measured run left in its results folder. */
+export async function readRecord(folder: string): Promise<RunRecord> {
+  let record: Partial<RunRecord>
+  try {
+    record = JSON.parse(await readFile(path.join(folder, 'run.json'), 'utf8')) as Partial<RunRecord>
+  } catch (error) {
+    throw new Error(`${folder} holds no results of a run: ${message(error)}`)
+  }
+  if (record.schema !== RECORD_SCHEMA) throw new Error(`${folder} was written by another version of this tool (schema ${record.schema ?? 'none'}, not ${RECORD_SCHEMA})`)
+  if (record.kind !== 'measure') throw new Error(`${folder} is a check, which measures nothing: use perf run`)
+  return record as RunRecord
 }
 
 export function makeRecord(run: Omit<RunRecord, 'schema' | 'invalid' | 'error'> & { error?: unknown }): RunRecord {
