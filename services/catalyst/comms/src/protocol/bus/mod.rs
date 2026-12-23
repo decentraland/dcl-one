@@ -13,7 +13,7 @@
 //! | control position | `archipelago.control.position.v1` | connector -> Pulse | [`control_position::ControlPosition`] |
 //! | legacy room intent | `archipelago.control.position.v2` | connector -> Pulse | [`control_position::LegacyRoomIntent`] |
 //! | statistics snapshot chunks | `archipelago.statistics.snapshots.v1` | Pulse -> statistics readers | [`statistics::Snapshot`] |
-//! | room event | `comms.room_events.v1` | gatekeeper -> every `serve`, `multiplayer-hosting` | [`room_events::RoomEvent`] |
+//! | room event | `comms.room_events.v1` | gatekeeper -> every `serve`, multiplayer controller | [`room_events::RoomEvent`] |
 //!
 //! A session's connect and its island assignment are not messages: inside `serve` the
 //! connector and the gatekeeper's island subscriber exchange them by call. Their former
@@ -21,10 +21,10 @@
 //! `engine.peer.{wallet}.island_changed[.{session}]`) are retired.
 //!
 //! Delivery is core NATS, at most once, for every subject, so no message is a promise.
-//! Each is a hint that the next message or a read recovers: the lookup for a cluster
-//! change, the next snapshot or heartbeat, the next position, `GET /scene-participants`
-//! for a room event. Subjects are internal to the monorepo, so a payload changes with both
-//! of its ends in one commit and has no compatibility form.
+//! Recovery uses the cluster lookup, the next snapshot, heartbeat or position, or
+//! the occupancy reads described in [`room_events`]. Subjects are internal to
+//! the monorepo. A payload changes with its producer and consumers in one
+//! commit and has no compatibility form.
 //!
 //! Statistics preserves IEEE position bits; its producer epochs and sequences affect transport
 //! ordering only, never admission. Wallets and sessions travel as lower-case `0x` and 40 hex

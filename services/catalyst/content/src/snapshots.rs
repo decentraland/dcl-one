@@ -62,7 +62,7 @@ pub fn newest_snapshot(snapshots: &[SnapshotMetadata]) -> Option<LegacySnapshotM
 async fn current_snapshots(state: &SharedState) -> AppResult<Option<Vec<SnapshotMetadata>>> {
     let bytes = state
         .deployments_cache
-        .get_or_fetch(state.cache_epoch.key("snapshots"), || async {
+        .get_or_fetch_shared(state.cache_epoch.key("snapshots"), || async {
             let snapshots = queries::all_snapshots(&state.pool).await?;
             serde_json::to_vec(&snapshots)
                 .map(Bytes::from)
@@ -148,6 +148,37 @@ mod tests {
             snap("bafymonth", 1_000, 2_000),
             snap("bafyweek", 1_500, 1_900),
         ]
+    }
+
+    #[tokio::test]
+    async fn snapshot_waiters_share_the_read_failure_and_the_next_lookup_retries() {
+        let node = crate::tests::support::TestNode::without_db("snapshot-waiters").await;
+        let cache = &node.state.deployments_cache;
+        let key = node.state.cache_epoch.key("snapshots");
+        let (release, ready) = tokio::sync::oneshot::channel();
+        let leader = cache.get_or_fetch_shared(key.clone(), || async {
+            ready.await.unwrap();
+            Err(AppError::ServiceUnavailable("snapshot read failed".into()))
+        });
+        tokio::pin!(leader);
+        assert!(futures::poll!(&mut leader).is_pending());
+
+        let waiter = current_snapshots(&node.state);
+        tokio::pin!(waiter);
+        assert!(futures::poll!(&mut waiter).is_pending());
+        release.send(()).unwrap();
+        assert!(leader.await.is_err());
+        assert!(
+            matches!(waiter.await, Err(AppError::ServiceUnavailable(message)) if message == "snapshot read failed")
+        );
+
+        cache
+            .get_or_fetch_shared(key, || async {
+                Ok::<_, AppError>(Bytes::from_static(b"[]"))
+            })
+            .await
+            .unwrap();
+        assert!(current_snapshots(&node.state).await.unwrap().is_none());
     }
 
     #[test]

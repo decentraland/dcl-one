@@ -487,3 +487,22 @@ describe('when ShopChrome supplies its own controls', () => {
     }
   })
 })
+
+describe('when positioning the selected route underline', () => {
+  for (const width of [390, 767, 768]) {
+    it.each(['create', 'shop-links', 'shop', 'learn', 'blog'])(
+      'aligns %s with its own bar at ' + width,
+      async (page) => {
+        try {
+          await navigate(page, width)
+          const position = await browser.evaluate(
+            "getComputedStyle(document.querySelector('nav a[aria-current]')).backgroundPositionY"
+          )
+          expect(position).toBe('100%, 100%')
+        } finally {
+          await browser.session.send('Emulation.clearDeviceMetricsOverride')
+        }
+      }
+    )
+  }
+})

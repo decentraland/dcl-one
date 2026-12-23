@@ -118,6 +118,9 @@ export interface EditorHostDeps {
   setMode: (mode: EditorHudMode) => void
   showCreatePage: (open: boolean) => void
   travel: (realm: string, parcel?: { x: number; y: number }) => Promise<void>
+  /** Back to the startup lobby, when the scenes were opened from it (one still loading or failed included): no world to
+   *  travel back to. False otherwise. */
+  returnToLobby: () => boolean
   scene: (action: 'spawn' | 'kill', source: string, hash: string) => Promise<void>
 }
 
@@ -300,6 +303,8 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
   let scene: Promise<{ hash: string; realm: string }> | null = null
   let editorHash: string | null = null
   let previewing: string | null = null
+  // counts the scenes opened and left, for an openPreview still waiting to travel
+  let openings = 0
   // the project being previewed (its `b64-` entity id names /preview/<id>-<machine>) or the editor's own scene
   const editedScene = (id: string | undefined): boolean => {
     if (id == null) return false
@@ -362,6 +367,7 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
       console.error('[editor host] unmount failed', e)
     }
     host.openProject = null
+    openings++
     previewing = null
     editorHash = null
     const spawned = scene
@@ -384,7 +390,7 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
     deps.setMode('off')
     const back = home
     home = null
-    if (back == null) return
+    if (back == null || deps.returnToLobby()) return
     returning = back
     const parcel = PARCEL.exec(back.position ?? '')
     deps
@@ -432,11 +438,14 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
       readClock()
       const q = new URLSearchParams(location.search)
       home ??= returning ?? { realm: entryRealm(q), position: q.get('position') }
+      const opening = ++openings
       previewing = projectId
       // no trailing slash: the engine appends /about
       const realm = `${pageDir}preview/${projectId}`
       // before the trip, so the client finds its server there
       await serveScene(realm, position)
+      // left, or another scene opened, while the server started: this trip would still take the player there
+      if (opening !== openings) throw new Error('openPreview: superseded')
       await deps.travel(realm, { x: Number(parcel[1]), y: Number(parcel[2]) })
     },
     spawnEditorScene() {

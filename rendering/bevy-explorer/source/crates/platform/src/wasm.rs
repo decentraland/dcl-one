@@ -294,13 +294,15 @@ pub async fn save_scene_composite(
 
 // Persist a file into the scene's project folder (File System Access API) at `rel_path` relative to
 // the project root — the same handle/folder-match as the composite save, so imported assets land
-// alongside main.composite with no extra prompt after the first save.
+// alongside main.composite with no extra prompt after the first save. A path that would leave the
+// project folder (`crate::check_scene_path`) is refused before the folder is asked for.
 pub async fn write_scene_file(
     _scene_hash: &str,
     rel_path: &str,
     bytes: &[u8],
     scene_target: &str,
 ) -> Result<(), String> {
+    crate::check_scene_path(rel_path).map_err(|why| format!("refused: {why}"))?;
     web_save::save_scene_file(scene_target, rel_path, bytes)
         .await
         .map(|_| ())

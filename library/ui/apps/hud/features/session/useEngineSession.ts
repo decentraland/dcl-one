@@ -10,7 +10,7 @@ import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
 import { type GotoTarget, randomParcel, worldOfRealm, worldOfRealmReport } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
-import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, ShopSection, WorldAccessVerdict } from '@explorer-core/engine/generated'
+import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, RealmKind, SatelliteView, SceneBanScope, ShopRefusal, ShopSection, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type PreviewStageTheme, type SituationalReaction } from '@explorer-core/engine/protocol'
 import { clickButton, screenViewed, sessionId, track, trackPreAuth } from '@explorer-core/lib/analytics'
@@ -70,10 +70,10 @@ import { communityChannel, communityIdOf } from '@explorer-core/engine/community
 import { mentionName, mentionsName } from '@explorer-core/engine/mention'
 import { PREF, getPref, setPref } from '@explorer-core/lib/prefs'
 import { chosenStagePreset, knownStagePresets } from '@explorer-core/engine/lobbyStage'
-import { PARCEL_METERS, isGenesisSatelliteView } from '@explorer-core/features/map/atlas'
-import { EDITOR_BUILD } from '@explorer-core/features/editorHost/config'
-import { editorEntry } from '@explorer-core/features/editorHost/source'
+import { PARCEL_METERS, isGenesisRealm } from '@explorer-core/features/map/atlas'
+import { EDITOR_BUILD, editorFeatures } from '@explorer-core/features/editorHost/config'
 import { hudActsOn, type EditorHudMode } from '@explorer-core/features/editorHost/hudMode'
+import { editorOnPage } from '../../lib/pageMode'
 import { streamHere } from '../voiceChat/streamHere'
 import { receiveMapReply, setMapTransport } from '@explorer-core/features/map/mapApi'
 import { nearbyPlayers, travelCount } from '@explorer-core/features/map/mapPeople'
@@ -680,10 +680,15 @@ export interface MinimapState {
    *  animates it from a RAF loop, and routing 20 updates/s through React state would
    *  re-render the whole HUD tree for a transform the DOM can apply directly. */
   pose: { current: PlayerPose }
-  /** The satellite map the realm advertises, null when it has none. Only Genesis City
-   *  advertises GENESIS_SATELLITE_VIEW; anywhere else (Worlds, local scenes) the minimap forces
-   *  the engine-rendered Camera style and hides the style picker. */
+  /** The satellite map the realm advertises, null when it has none. Genesis City's imagery is
+   *  drawn only where one is advertised (see `drawsGenesisImagery`); an engine that reports no
+   *  `realmKind` also reads Genesis City from it. */
   satelliteView: SatelliteView | null
+  /** The kind of realm the engine reports. Without Genesis City's imagery (a World, a local
+   *  scene, a node that advertises no map) the minimap forces the engine-rendered Camera style
+   *  and hides the style picker. Null until a realm is set, undefined from an engine that
+   *  reports none (see `isGenesisRealm`). */
+  realmKind?: RealmKind | null
   /** Title of the scene the player is standing in, for the header. Empty on an undeployed
    *  parcel (the header falls back to "Empty parcel"). Updates as the player crosses into
    *  another scene — unlike the entry overlay's title, which never does. */
@@ -1409,6 +1414,14 @@ export interface EditorHostState {
   /** 'edit' takes the HUD chrome and its hotkeys away, 'play' leaves a player's minimum. */
   mode: EditorHudMode
   setMode: (mode: EditorHudMode) => void
+  /** Runs the editor's own travel to a scene. Over the startup lobby it is the lobby's pick: a
+   *  failed one returns there, and one asked before the sign-in ends is refused. */
+  travel: (run: () => Promise<void>) => Promise<void>
+  /** Shows the startup lobby again when the editor's scenes were opened from it, without a travel:
+   *  after a scene, one still loading or one that failed. False when they were not. */
+  returnToLobby: () => boolean
+  /** The editor has travelled from the startup lobby, so a realm may be loaded behind it. */
+  travelledFromLobby: boolean
 }
 
 /** Private calls and community streams: the engine's state, the live streams, and the commands. */
@@ -1830,6 +1843,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // the latest counts: an earlier one is answered as superseded when a newer one replaces it.
   const travelSeq = useRef(0)
   const [travellingTo, setTravellingTo] = useState<string | null>(null)
+  // the editor's own travel from the startup lobby is under way; `travellingTo` is the HUD's travels
+  const [editorTravelling, setEditorTravelling] = useState(false)
   // Only /goto records chat replies. Menu and /goto teleports share negative ids inside a
   // realm. Realm changes use positive ids. The engine answers an in-realm /goto in the frame
   // it reads it, so the next one discards a reply lost during a bridge restart.
@@ -2173,6 +2188,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // Minimap pose: a ref, not state — see MinimapState.pose for why.
   const poseRef = useRef<PlayerPose>({ x: 0, z: 0, yaw: 0, camYaw: 0 })
   const [satelliteView, setSatelliteView] = useState<SatelliteView | null>(null)
+  const [realmKind, setRealmKind] = useState<RealmKind | null | undefined>(undefined)
   const [sceneTitle, setSceneTitle] = useState('')
   // Kept as its key, so a scene report for the same place leaves the minimap's state as it was.
   const [donatePlaceKey, setDonatePlaceKey] = useState<string | null>(null)
@@ -3225,11 +3241,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'realmInfo':
           setSatelliteView(msg.satelliteView)
+          setRealmKind(msg.realmKind)
           {
             const world = worldOfRealmReport(msg.baseUrl ?? '', msg.realm)
             setRealmWorld(world)
             // from the report the minimap reads Genesis City from, so the two cannot disagree
-            setLinkRealm(msg.preview === true ? null : isGenesisSatelliteView(msg.satelliteView) ? DEFAULT_REALM : world)
+            setLinkRealm(msg.preview === true ? null : isGenesisRealm(msg) ? DEFAULT_REALM : world)
           }
           setArrivedRealm(null)
           break
@@ -3364,6 +3381,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             if (welcomeRef.current != null) setWelcome((w) => w ?? welcomeRef.current)
             break
           }
+          // read before the release, which clears both
+          const linked = heldDest.current !== undefined || welcomeLink.current != null
           releaseLinkRef.current()
           termsOk.current = true
           setWelcome(null)
@@ -3375,9 +3394,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (welcomeRef.current?.newProfile) {
             screenViewed('AUTH_DEPLOY_SUCCESS')
             track('profile_finalized')
-            // A new account made here goes straight in, to its home (Genesis Plaza), not to the lobby. A
-            // link's destination was released above; a /hud_login picks its own from the lobby.
-            if (heldDest.current === undefined && welcomeLink.current == null && hudLoginPending.current == null) pickDestinationRef.current(null)
+            // A new account made here goes straight in, to its home (Genesis Plaza), not to the lobby, or
+            // to Create, over the lobby, when its link offers the scene editor. A link that names a place
+            // has taken it there already; a /hud_login picks its own from the lobby.
+            if (!linked && hudLoginPending.current == null) {
+              if (createFirst.current) showCreateRef.current(true)
+              else pickDestinationRef.current(null)
+            }
           }
           welcomeRef.current = null
           break
@@ -3752,7 +3775,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const headed = headedTo === DEFAULT_REALM ? 'genesis' : headedWorld != null ? 'world' : null
   const reported = headed == null && travellingTo == null
   const world = headed === 'world' ? headedWorld : reported ? realmWorld : null
-  const genesis = headed != null ? headed === 'genesis' : reported && isGenesisSatelliteView(satelliteView)
+  const genesis = headed != null ? headed === 'genesis' : reported && isGenesisRealm({ realmKind, satelliteView })
   hereRef.current = { kind: genesis ? 'genesis' : world != null ? 'world' : 'other', realm: world, parcel: mapParcel, heading: travellingTo }
   const goto = useCallback(
     async (target: GotoTarget, local: boolean) => {
@@ -4132,10 +4155,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // gamepad alike. No DOM cancel handling here; see the pre-world fallback further down.
   const anyPanelOpen =
     menuPageOpen || friendsOpen || profileOpen || notificationsOpen || emotesOpen
-  // Everything that can sit over the in-world lobby: Cancel closes these before the lobby.
+  // Everything that can sit over the lobby, in-world or startup: Cancel closes these before the lobby.
   const anyPanelOpenExceptLobby =
     settingsOpen || backpackOpen || communitiesOpen || mapOpen || placesOpen || eventsOpen || shopOpen || galleryOpen ||
-    friendsOpen || profileOpen || notificationsOpen || emotesOpen
+    createOpen || friendsOpen || profileOpen || notificationsOpen || emotesOpen
   const toggleFriends = useCallback(() => exclusive(setFriendsOpen), [exclusive])
   const closeFriends = useCallback(() => setFriendsOpen(false), [])
   const friendsVisitReported = useRef(false)
@@ -4304,8 +4327,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       setShopItem(null)
     } else if (source != null) trackShop('shop_section_opened', { source })
   }, [shopOpen])
-  const toggleCreate = useCallback(() => exclusive(setCreateOpen), [exclusive])
-  const showCreate = useCallback((open: boolean) => showOnly(open ? setCreateOpen : null), [showOnly])
+  const showCreate = useCallback(
+    (open: boolean) => {
+      // a scene opened from Create takes the screen: the in-world lobby must not be left over it
+      if (open) setLobbyOpen(false)
+      showOnly(open ? setCreateOpen : null)
+    },
+    [showOnly]
+  )
+  const toggleCreate = useCallback(() => showCreate(!createOpen), [showCreate, createOpen])
   const runDebugCommand = useCallback((line: string) =>
     driverRef.current?.command?.(line) ?? Promise.reject(new Error('Engine console unavailable')), [])
 
@@ -4492,10 +4522,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   }, [])
   const teleportToPlace = useCallback(
     (x: number, y: number) => {
-      if (!isGenesisSatelliteView(satelliteView)) travel({ kind: 'teleport', realm: DEFAULT_REALM, x, y })
+      if (!isGenesisRealm({ realmKind, satelliteView })) travel({ kind: 'teleport', realm: DEFAULT_REALM, x, y })
       else teleport(x, y)
     },
-    [satelliteView, teleport, travel]
+    [realmKind, satelliteView, teleport, travel]
   )
   // The in-world lobby: open it over the world (closing other pages), and travel from it the
   // way any in-world pick does — a runtime realm change or teleport, then close.
@@ -4923,6 +4953,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   }, [launchEngine, runPendingLogin, travelFromLobby, travelInPlace, settleHudLogin, restoreHudSignIn])
   const pickDestinationRef = useRef<(dest: Destination) => boolean>(() => false)
   pickDestinationRef.current = pickDestination
+  // a new account's first page is Create; read from the entry url, which the engine's url sync rewrites
+  const createFirst = useRef(EDITOR_BUILD && editorOnPage(location.search) && editorFeatures(location.search).experimental)
+  const showCreateRef = useRef(showCreate)
+  showCreateRef.current = showCreate
   // Boot-mode flags (?hud=0 / ?guest=1 / ?systemScene= — see lib/bootMode.ts), captured once
   // per session mount so tests can vary location.search between mounts.
   const boot = useRef(bootMode())
@@ -4960,8 +4994,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       // Likewise for an unattended run: nobody picks a destination, so it goes where the run goes
       const run = boot.current.autoLogin === 'unattended' ? unattendedRun() : null
       if (run != null) return run.destination
-      // An editor link (?editor[=<projectId>]) opens the editor once in-world: land rather than wait in the lobby.
-      if (editorEntry(location.search).open) return { kind: 'parcel', x: 0, y: 0 }
       return null
     })()
   )
@@ -5564,11 +5596,53 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setEditorModeState(mode)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+  // Counts the editor's travels from the startup lobby: one that was left, replaced or signed out of
+  // can still settle, and then it moves nothing.
+  const editorTravels = useRef(0)
+  // the scene on screen was entered from the startup lobby
+  const editorFromLobby = useRef(false)
+  // Never cleared: even a travel that failed or was left may have loaded its realm, which stays loaded.
+  const [travelledFromLobby, setTravelledFromLobby] = useState(false)
+  const editorTravel = useCallback(async (run: () => Promise<void>): Promise<void> => {
+    if (!lobbyRef.current) return run()
+    if (busyRef.current) throw new Error(SIGNING_IN_PICK)
+    const attempt = ++editorTravels.current
+    setTravelledFromLobby(true)
+    setEditorTravelling(true)
+    setDestinationPicked(true)
+    setAvatarLoaded(true)
+    try {
+      await run()
+    } catch (e) {
+      if (attempt === editorTravels.current) {
+        setEditorTravelling(false)
+        setDestinationPicked(false)
+      }
+      throw e
+    }
+    if (attempt !== editorTravels.current) return
+    setEditorTravelling(false)
+    setLobby(false)
+    editorFromLobby.current = true
+  }, [])
+  const editorReturnToLobby = useCallback((): boolean => {
+    // still the lobby's while a travel from it is under way, and after one that failed
+    if (!lobbyRef.current && !editorFromLobby.current) return false
+    editorTravels.current++
+    editorFromLobby.current = false
+    setEditorTravelling(false)
+    setLobby(true)
+    setDestinationPicked(false)
+    return true
+  }, [])
 
   // Back to the first screen, signed out of the engine. `forget` drops the stored sign-in too (Sign
   // out); without it (Cancel on Verifying, a sign-in that failed) the next visit still finds it.
   const signOut = useCallback((forget: boolean) => {
     signOuts.current += 1
+    editorTravels.current++
+    editorFromLobby.current = false
+    setEditorTravelling(false)
     // a /goto still waiting for its answer has no chat of this session to post it in
     gotoReplies.current.clear()
     // the next sign-in starts with the whole UI shown; sent before the logout, while the engine listens
@@ -6120,7 +6194,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // No state received yet (sceneLoading == null) counts as loading: the loading stream is the
   // bridge-scene's domain, and until it's running and reports otherwise the world isn't ready
   // (on native the engine relay itself sends no loading state at all).
-  const loadingNow = travellingTo != null || sceneLoading?.visible !== false || !playerReady || revealing
+  const loadingNow = travellingTo != null || editorTravelling || sceneLoading?.visible !== false || !playerReady || revealing
   const [holdingLoader, setHoldingLoader] = useState(true)
   // Show the loader in the same render that closes the page. Only the reveal waits on an effect.
   const loaderActive = pendingTeleport != null || loadingNow || holdingLoader
@@ -6157,7 +6231,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const loadingProgress = loaderActive
     ? MOCK_HOLD === 'loading'
       ? MOCK_HOLD_LOADING_PROGRESS
-      : loadingTracker.current.next({ scene: sceneLoading, playerReady, revealing, travelling: travellingTo != null })
+      : loadingTracker.current.next({ scene: sceneLoading, playerReady, revealing, travelling: travellingTo != null || editorTravelling })
     : 100
   const loadingAdvances = loadingTracker.current.advances()
 
@@ -6600,6 +6674,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     () => ({
       pose: poseRef,
       satelliteView,
+      realmKind,
       sceneTitle,
       restrictions: mic.sceneBlocked ? [NEARBY_VOICE_RESTRICTION] : [],
       sceneBan,
@@ -6609,7 +6684,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       cameraReady: minimapCameraReady,
       reloadScene
     }),
-    [satelliteView, sceneTitle, mic.sceneBlocked, sceneBan, donatePlaceKey, linkRealm, setMinimapConfig, minimapCameraReady, reloadScene]
+    [satelliteView, realmKind, sceneTitle, mic.sceneBlocked, sceneBan, donatePlaceKey, linkRealm, setMinimapConfig, minimapCameraReady, reloadScene]
   )
   // Where this host has an in-world Shop the HUD may open: not while the scene editor holds the Shop's surface.
   const editorHoldsShop = EDITOR_BUILD && !hudActsOn(editorMode, 'Shop')
@@ -6802,7 +6877,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     },
     worldPassword: { pending: worldPassword, resolve: resolveWorldPassword },
     portables: { list: portables, stop: stopPortable, restart: restartSmartWearable },
-    editor: { mode: editorMode, setMode: setEditorMode },
+    editor: { mode: editorMode, setMode: setEditorMode, travel: editorTravel, returnToLobby: editorReturnToLobby, travelledFromLobby },
     mic: { enabled: mic.enabled, available: mic.available, sceneBlocked: mic.sceneBlocked, refusals: mic.refusals, keyHeld: mic.keyHeld, toggle: toggleMic },
     nearbyMutes: { muted: nearbyMuted, set: setNearbyMute },
     voiceChat: { state: voiceChatState, active: activeVoiceChats, activeLoaded: activeVoiceChatsLoaded, scene: sceneVoiceChat, guest: profile?.isGuest === true, act: voiceChatAct },
