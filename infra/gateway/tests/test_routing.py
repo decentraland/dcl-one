@@ -161,6 +161,13 @@ class HostAliasTest(unittest.TestCase):
         self.assertIn("admin", own)
         self.assertTrue(own.isdisjoint(gateway.CREDITS_SERVER_MOUNTS), own & set(gateway.CREDITS_SERVER_MOUNTS))
 
+    def test_profile_picture_hosts_pass_only_the_picture_alias(self):
+        for host in ["social", "synapse"]:
+            domain = host + ".example.test"
+            path = "/profile-pictures/0xabc"
+            self.assertEqual(route(domain, path + "?v=1"), (path, path + "?v=1"))
+            self.assertEqual(route(domain, "/other"), ("/" + host + "/other", "/other"))
+
     def test_worlds_host_reaches_the_prefixed_worlds_routes(self):
         for path in ["/world/w.dcl.eth/settings", "/livekit-webhook", "/health/live",
                      "/contents/bafy", "/entities"]:

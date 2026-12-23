@@ -21,7 +21,11 @@ export type ShopFlow =
   | "list_save"
   | "list_delete"
   | "save_to_list"
-  | "make_offer";
+  | "make_offer"
+  | "rent_land"
+  | "list_land_rental"
+  | "claim_land"
+  | "remove_land_rental";
 
 /** What kind of failure it was. `user_rejected` is the user's own choice, kept apart from the rest. */
 export type ShopFailureReason =
@@ -44,12 +48,17 @@ export type ShopAccountKind = "web3" | "web2" | "unknown";
 
 /** The class names sent as they are. Any other name is sent empty. */
 const KNOWN_ERRORS = new Set([
+  "AccountChangedError",
+  "AllowanceClearedError",
+  "ApprovalBusyError",
   "Error",
   "GaslessCancelFailedError",
   "MetaTransactionError",
   "OldListingChangedError",
   "ReadTimeoutError",
   "RelistFailedError",
+  "RentalInputError",
+  "RentalUnavailableError",
   "ShopApiError",
   "StoreSaveError",
   "TxPendingError",
@@ -66,10 +75,12 @@ const KNOWN_CODES = new Set([4001, 4100, 4200, 4900, 4901, 4902, -32000, -32002,
 const KNOWN_CHAINS = new Set([1, 137, 11155111, 80002]);
 
 /**
- * The wrappers that hold their cause in `original`. A plain `Error` that only puts a failure in the page's words holds
- * it in the standard `cause` (`causeOf`). This many levels are followed, so a cycle ends.
+ * The wrappers that hold their cause in `original`. A plain `Error` that only puts a failure in the page's words, and an
+ * `AllowanceClearedError` (the approval that followed a clearing failed), hold it in the standard `cause` (`causeOf`).
+ * This many levels are followed, so a cycle ends.
  */
 const WRAPPERS = new Set(["GaslessCancelFailedError", "RelistFailedError", "StoreSaveError"]);
+const CAUSE_HOLDERS = new Set(["Error", "AllowanceClearedError"]);
 const MAX_DEPTH = 3;
 
 /**
@@ -103,7 +114,7 @@ const httpStatus = (e: unknown): number | null => {
 function causeOf(error: unknown): unknown {
   const name = nameOf(error);
   if (WRAPPERS.has(name)) return field(error, "original");
-  return name === "Error" ? field(error, "cause") : undefined;
+  return CAUSE_HOLDERS.has(name) ? field(error, "cause") : undefined;
 }
 
 function reasonAt(error: unknown, depth: number): ShopFailureReason {
@@ -124,8 +135,11 @@ function reasonAt(error: unknown, depth: number): ShopFailureReason {
       // A wallet's or the chain's read that did not answer in time.
       return "timeout";
     case "WalletAccountChangedError":
+    case "AccountChangedError":
       return "account_changed";
     case "OldListingChangedError":
+    // The rental listing changed or ended before the tenant's transaction.
+    case "RentalUnavailableError":
       return "listing_changed";
     case "ShopApiError":
       // A request that never reached the node: the client gives it no HTTP status and the code `network`.

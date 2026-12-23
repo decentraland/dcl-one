@@ -81,6 +81,7 @@ const ANSWERED_LATER: &[&str] = &[
     "op_get_official_wallets",
     "op_get_feature_flags",
     "op_get_satellite_view",
+    "op_get_realm_kind",
     "op_get_satellite_tile",
     "op_get_world_access",
     "op_get_system_action_stream",
@@ -288,6 +289,7 @@ async fn op(state: Rc<RefCell<impl State>>, name: &str, args: Vec<Value>) -> Rep
             answered(system_api::op_get_feature_flags(state, names).await)
         }
         "op_get_satellite_view" => answered(system_api::op_get_satellite_view(state).await),
+        "op_get_realm_kind" => answered(system_api::op_get_realm_kind(state).await),
         "op_get_satellite_tile" => {
             let (path,) = given(args, 1)?;
             answered(system_api::op_get_satellite_tile(state, path).await)

@@ -17,7 +17,7 @@ use system_bridge::{
     FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
     ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
     MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
-    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
+    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, RealmKind,
     SatelliteView, SceneBanNotice, SceneLoadingUi, SelfPreviewOptions, SetAvatarData,
     SetAvatarResult, ShopRefusal, ShopRequest, TextureOptimizationStatus, VoiceChatAction,
     VoiceChatState, VoiceMessage, WelcomeState, WorldAccessEvent, WorldAccessVerdict,
@@ -61,6 +61,7 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_get_welcome(),
             op_accept_terms(),
             op_get_satellite_view(),
+            op_get_realm_kind(),
             op_get_satellite_tile(),
             op_get_world_access(),
             op_get_system_action_stream(),
@@ -421,6 +422,13 @@ pub async fn op_get_satellite_view(
     Ok(JsPlain(
         dcl_js::system_api::op_get_satellite_view(state).await?,
     ))
+}
+
+#[op2]
+pub async fn op_get_realm_kind(
+    state: Rc<RefCell<OpState>>,
+) -> Result<JsPlain<Option<RealmKind>>, OpError> {
+    Ok(JsPlain(dcl_js::system_api::op_get_realm_kind(state).await?))
 }
 
 #[op2]

@@ -46,6 +46,7 @@ import type {
   ProfileChangedEvent,
   ProximityEvent,
   ReactionData,
+  RealmKind,
   SatelliteView,
   SceneBanNotice,
   SceneLoadingUi,
@@ -294,6 +295,11 @@ export type BevyApiInterface = {
   /** The current realm's satellite map tiles (`configurations.map.satelliteView` in its
    *  `/about`), null or undefined when it advertises none — only Genesis City realms do. */
   getSatelliteView: () => Promise<SatelliteView | null | undefined>
+  /** What kind of realm the current one is, from its own `/about`: no scenes listed is Genesis
+   *  City, scenes listed a World, a project being developed local. Null or undefined until a
+   *  realm has been set. Optional: absent on runtimes whose SystemApi predates it, which leave
+   *  Genesis City to the advertised satellite map. */
+  getRealmKind?: () => Promise<RealmKind | null | undefined>
   /** One deep-zoom satellite detail tile, decoded by the engine from its Basis KTX2 file: base64
    *  JPEG bytes (no `data:` prefix). `path` is relative to the tile source. Rejects on failure;
    *  absent in builds without tile decoding. */

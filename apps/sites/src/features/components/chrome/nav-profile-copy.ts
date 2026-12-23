@@ -3,6 +3,7 @@ import type { SitesLocale, NavBarLabels } from "@dcl/one-ui";
 type NavProfileCopy = {
   labels: Pick<
     NavBarLabels,
+    | "signIn"
     | "account"
     | "userId"
     | "copyUserId"
@@ -28,6 +29,7 @@ type NavProfileCopy = {
 export const navProfileCopy = {
   en: {
     labels: {
+      signIn: "Sign in",
       account: (name) => `Account: ${name}`,
       userId: "User ID",
       copyUserId: "Copy user ID",
@@ -50,6 +52,7 @@ export const navProfileCopy = {
   },
   es: {
     labels: {
+      signIn: "Iniciar sesión",
       account: (name) => `Cuenta: ${name}`,
       userId: "ID de usuario",
       copyUserId: "Copiar ID de usuario",
@@ -72,6 +75,7 @@ export const navProfileCopy = {
   },
   fr: {
     labels: {
+      signIn: "Se connecter",
       account: (name) => `Compte : ${name}`,
       userId: "Identifiant utilisateur",
       copyUserId: "Copier l’identifiant utilisateur",
@@ -94,6 +98,7 @@ export const navProfileCopy = {
   },
   zh: {
     labels: {
+      signIn: "登录",
       account: (name) => `账户：${name}`,
       userId: "用户 ID",
       copyUserId: "复制用户 ID",
@@ -116,6 +121,7 @@ export const navProfileCopy = {
   },
   ko: {
     labels: {
+      signIn: "로그인",
       account: (name) => `계정: ${name}`,
       userId: "사용자 ID",
       copyUserId: "사용자 ID 복사",
@@ -138,6 +144,7 @@ export const navProfileCopy = {
   },
   ja: {
     labels: {
+      signIn: "ログイン",
       account: (name) => `アカウント：${name}`,
       userId: "ユーザーID",
       copyUserId: "ユーザーIDをコピー",

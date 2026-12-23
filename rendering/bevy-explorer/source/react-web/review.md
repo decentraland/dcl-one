@@ -906,6 +906,14 @@ A reward's two notifications, on every host. Expectations:
   Enter, and its toast open the Backpack on Wearables (`notifications/summary.ts` `rewardTarget`). The toast
   does not open the notifications panel. The Backpack is opened through `features/backpack/backpackOpener.ts`,
   which the app sets once and the gift-received popup's GO TO BACKPACK uses too.
+- **`events_started`** (an event began): its row and its toast travel to the event, to the World its link names or
+  else to its parcel (`notifications/notificationTarget.ts` `eventStartTarget`). Everything open over the world
+  closes once the travel is under way; a pick the startup lobby refuses leaves it open. An event that is over
+  shows "This event has ended." and travels nowhere. In photo mode and the scene editor the toast's click only
+  dismisses it, and the notification stays in the panel.
+- **`badge_granted`**: its row and its toast open the player's own passport on Badges, at that badge
+  (`badgeTarget`).
+- **`user_banned_from_scene`, `user_unbanned_from_scene`**: the scene's name over what changed; no click.
 - Tests: `library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx`, `notifications.toast.test.tsx`,
   `rewardPopup*.test.tsx`. `?mock=1` delivers one of each a few seconds after the notifications are first read.
 

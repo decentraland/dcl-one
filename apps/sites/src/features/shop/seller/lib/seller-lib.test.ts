@@ -36,7 +36,7 @@ import {
   validateSaleTerms,
   type CreatorSale,
 } from "./coupons";
-import { buildEntity, hashV1, signEntityId } from "./entity";
+import { buildEntity, hashV1, signEntityId } from "@/data/lib/catalyst/deployment";
 import { DEFAULT_CAPABILITIES, myStoreAccess, myStoreAccessWith, parseAddressList, setShopCapabilities, shopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { countConfirmations, fetchImportable, ImportRestrictedError, importListing, OldListingChangedError, postListingWithRetry, RelistFailedError, type ImportItem } from "./import";
 import { patchManageCaches } from "./manage-cache";
@@ -386,12 +386,46 @@ describe("listing import is restricted to eligible primary inventory", () => {
     const conflict = Object.assign(new Error("already an open order"), {});
     const post = vi.fn().mockRejectedValueOnce(conflict).mockResolvedValue({ id: "t" });
     expect(await postListingWithRetry({} as never, { review: reviewAttempt(), post, sleep: async () => {} })).toEqual({ id: "t" });
+    const legacy = Object.assign(new Error("status code 409"), {
+      name: "ShopApiError", status: 409, code: "legacy_order_open",
+    });
+    const blocked = vi.fn().mockRejectedValue(legacy);
+    await expect(postListingWithRetry({} as never, { review: reviewAttempt(), post: blocked, sleep: async () => {} })).rejects.toBe(legacy);
+    expect(blocked).toHaveBeenCalledTimes(1);
     const other = vi.fn().mockRejectedValue(new Error("bad signature"));
     await expect(postListingWithRetry({} as never, { review: reviewAttempt(), post: other, sleep: async () => {} })).rejects.toThrow(/bad signature/);
     expect(other).toHaveBeenCalledTimes(1);
     const controller = new AbortController();
     controller.abort();
     await expect(postListingWithRetry({} as never, { review: reviewAttempt(), post, signal: controller.signal })).rejects.toBeDefined();
+  });
+
+  it("allows only one retry for the exact order just cancelled", async () => {
+    const cancelledOrder = { id: `0x${"ab".repeat(32)}`, marketplaceAddress: `0x${"78".repeat(20)}` };
+    const refusal = Object.assign(new Error("conflict"), {
+      name: "ShopApiError", status: 409, code: "legacy_order_open",
+      body: { ok: false, legacyOrder: { orderId: cancelledOrder.id, marketplaceAddress: cancelledOrder.marketplaceAddress } },
+    });
+    const post = vi.fn().mockRejectedValue(refusal);
+    const sleep = vi.fn(async () => {});
+    const signed = {} as never;
+    await expect(postListingWithRetry(signed, { review: reviewAttempt(), cancelledOrder, post, sleep })).rejects.toBe(refusal);
+    expect(sleep.mock.calls).toEqual([[3000]]);
+    expect(post).toHaveBeenCalledTimes(2);
+    for (const [body] of post.mock.calls) expect(body).toBe(signed);
+
+    const ordinary = Object.assign(new Error("already an open order"), { name: "ShopApiError", status: 409 });
+    const settling = vi.fn().mockRejectedValueOnce(refusal).mockRejectedValueOnce(ordinary).mockRejectedValueOnce(ordinary).mockResolvedValue({ id: "accepted" });
+    sleep.mockClear();
+    expect(await postListingWithRetry(signed, { review: reviewAttempt(), cancelledOrder, post: settling, sleep })).toEqual({ id: "accepted" });
+    expect(sleep.mock.calls).toEqual([[3000], [3000], [4000]]);
+
+    const review = reviewAttempt();
+    const stopped = vi.fn().mockRejectedValue(refusal);
+    const endReview = vi.fn(async () => review.revoke());
+    await expect(postListingWithRetry(signed, { review, cancelledOrder, post: stopped, sleep: endReview })).rejects.toBe(refusal);
+    expect(endReview.mock.calls).toEqual([[3000]]);
+    expect(stopped).toHaveBeenCalledTimes(1);
   });
 
   it("postListingWithRetry returns a listing the Shop accepted, even when its signal aborts meanwhile", async () => {
@@ -723,9 +757,33 @@ describe("an email account's in-app signer in the creator's store, which pays no
       issueTokens({ provider: wallet, review: reviewAttempt(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", relayOnly, wait: noWait });
     await expect(issue(true)).rejects.toBeInstanceOf(MetaTransactionError);
     expect(wallet.sent).toHaveLength(0);
-    // A wallet that pays its own gas still sends it when the relay can't.
+    await expect(issue(false)).rejects.toMatchObject({ notSent: false });
+    expect(wallet.sent).toHaveLength(0);
+    // Only a definite refusal can fall through to a paid mint.
+    globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, not_sent: true, code: "relay_disabled" }), { status: 503 });
     await issue(false).catch(() => {});
     expect(wallet.sent).toHaveLength(1);
+  });
+
+  it.each([false, true])("never pays for a throttled mint or prompts during cooldown (not_sent %s)", async (notSent) => {
+    const wallet = fakeWallet();
+    const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
+    restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
+    const issue = () => issueTokens({ provider: wallet, review: reviewAttempt(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", wait: noWait });
+    const posts = relayCounting(async () => new Response(JSON.stringify({ ok: false, code: "rate_limited", ...(notSent ? { not_sent: true } : {}) }), { status: 429, headers: { "Retry-After": "10" } }));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(notSent ? 1_700_000_020_000 : 1_700_000_000_000);
+      await expect(issue()).rejects.toMatchObject({ code: "rate_limited", notSent });
+      const signed = wallet.signed.length;
+      await expect(issue()).rejects.toMatchObject({ code: "rate_limited", notSent: true });
+      expect(wallet.signed).toHaveLength(signed);
+      expect(posts).toHaveLength(1);
+      expect(wallet.sent).toHaveLength(0);
+    } finally {
+      vi.advanceTimersByTime(10000);
+      vi.useRealTimers();
+    }
   });
 
   /** The relay's requests, answered with `answer`. */

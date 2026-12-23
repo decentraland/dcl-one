@@ -86,8 +86,23 @@ export type ImportPhase =
 
 const CLEAR_RETRY_DELAYS_MS = [3000, 3000, 4000, 5000, 6000, 8000, 8000];
 
+export function legacyConflict(error: unknown): boolean {
+  return isShopApiError(error) && error.status === 409 && error.code === "legacy_order_open";
+}
+
+export type CancelledOrder = { id: string; marketplaceAddress: string };
+
+/** The Shop's node can trail a confirmed cancellation. Only that exact order can be stale. */
+export function cancelledOrderConflict(error: unknown, cancelled?: CancelledOrder): boolean {
+  if (!cancelled || !isShopApiError(error) || !legacyConflict(error)) return false;
+  const body = error.body as { ok?: unknown; legacyOrder?: { orderId?: unknown; marketplaceAddress?: unknown } } | null;
+  const order = body?.legacyOrder;
+  return body?.ok === false && typeof order?.orderId === "string" && typeof order.marketplaceAddress === "string"
+    && /^0x[0-9a-f]{64}$/i.test(order.orderId) && order.orderId.toLowerCase() === cancelled.id.toLowerCase() && sameAddress(order.marketplaceAddress, cancelled.marketplaceAddress);
+}
+
 function stillOnSale(e: unknown): boolean {
-  if (isShopApiError(e) && e.status === 409) return true;
+  if (isShopApiError(e) && e.status === 409) return !legacyConflict(e);
   return /already an open order|status code 409/i.test((e as Error)?.message ?? "");
 }
 
@@ -95,12 +110,12 @@ function stillOnSale(e: unknown): boolean {
  * Upstream `postListingWithRetry`: after the old listing is cancelled the indexer clears the item's "on sale"
  * flag a few seconds later, so the first POST can 409. Retry ONLY the POST (never re-sign) on that conflict.
  * `review` is the seller's confirmation: read right before every POST, retries included, so a review that ended
- * during a wait publishes nothing more (`ReviewEndedError`). A listing the Shop accepted is returned, to be
+ * during a wait publishes nothing more. A listing the Shop accepted is returned, to be
  * tracked, whatever the review does after. `signal` ends the wait: an unmounted modal must not publish later.
  */
 export async function postListingWithRetry(
   trade: TradeCreation,
-  opts: { review: ReviewToken; onPhase?: (phase: ImportPhase) => void; signal?: AbortSignal; post?: typeof postTrade; sleep?: (ms: number) => Promise<void> },
+  opts: { review: ReviewToken; cancelledOrder?: CancelledOrder; onPhase?: (phase: ImportPhase) => void; signal?: AbortSignal; post?: typeof postTrade; sleep?: (ms: number) => Promise<void> },
 ): Promise<Trade> {
   const post = opts.post ?? postTrade;
   const sleep =
@@ -125,8 +140,13 @@ export async function postListingWithRetry(
       // Accepted: returned to be tracked, whatever the signal or the review does after.
       return await post(trade, { review: opts.review });
     } catch (e) {
-      if (!stillOnSale(e) || attempt >= CLEAR_RETRY_DELAYS_MS.length) throw e;
+      // Allow one retry after three seconds for a node that still sees the order just removed.
+      if (legacyConflict(e)) {
+        if (attempt !== 0 || !cancelledOrderConflict(e, opts.cancelledOrder)) throw e;
+      } else if (!stillOnSale(e) || attempt >= CLEAR_RETRY_DELAYS_MS.length) throw e;
       await sleep(CLEAR_RETRY_DELAYS_MS[attempt]!);
+      // No new POST was sent during the wait. Keep the known refusal if the review ended.
+      if (legacyConflict(e) && !opts.review.live()) throw e;
     }
   }
 }

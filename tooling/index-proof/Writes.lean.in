@@ -1,0 +1,17 @@
+import Persistence
+open Persistence
+
+theorem cursorPredicate (worker current chain : Nat) (bound : Option Nat) (quarantine : Bool) :
+    @OWNER@ = permits worker current chain bound quarantine := by
+  simp [permits, Bool.and_assoc]
+
+theorem paymentPredicate (sameKey : Bool) (p : Payment) (currency gross : Nat) :
+    @PAYMENT@ = true ↔ sameKey = true ∧ p.currency = currency ∧ p.gross = gross := by
+  simp [and_assoc]
+
+theorem deletionPredicate (net target height fork : Nat) :
+    (!@DELETE@) = (!(net == target && decide (fork < height))) := by rfl
+
+#print axioms cursorPredicate
+#print axioms paymentPredicate
+#print axioms deletionPredicate
