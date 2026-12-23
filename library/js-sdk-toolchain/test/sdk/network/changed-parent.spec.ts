@@ -1,6 +1,5 @@
 import type { CrdtMessage, Entity } from '../../../packages/@dcl/ecs/src'
 import { CrdtMessageType } from '../../../packages/@dcl/ecs/src'
-import * as components from '../../../packages/@dcl/ecs/src/components'
 import { ReadWriteByteBuffer } from '../../../packages/@dcl/ecs/src/serialization/ByteBuffer'
 import { readMessage } from '../../../packages/@dcl/ecs/src/serialization/crdt/message'
 import { CommsMessage } from '../../../packages/@dcl/sdk/network/binary-message-bus'
@@ -231,8 +230,8 @@ describe.each([false, true])(
       await a.engine.update(1)
       await deliverOneByOne((packets) => packets)
 
-      components.NetworkEntity(b.engine).deleteFrom(copy)
-      components.SyncComponents(b.engine).deleteFrom(copy)
+      b.NetworkEntity.deleteFrom(copy)
+      b.SyncComponents.deleteFrom(copy)
       await b.engine.update(1)
       b.Transform.getMutable(copy).position.x = 2
       await b.engine.update(1)
@@ -243,6 +242,52 @@ describe.each([false, true])(
       b.Transform.getMutable(copy).position.x = 4
       await b.engine.update(1)
       expect(b.drawn.get(copy)).toBe(4)
+    })
+
+    it('should keep a change of its own that crosses a reply once peers are no longer told of it', async () => {
+      await shareChildOf(HIGH)
+      a.sync.parentEntity(child as any, parents[LOW] as any)
+      await a.engine.update(1)
+      await deliverOneByOne((packets) => packets)
+
+      b.NetworkEntity.deleteFrom(copy)
+      b.SyncComponents.deleteFrom(copy)
+      await b.engine.update(1)
+      b.Transform.getMutable(copy).position.x = 2
+      await b.engine.update(1)
+      // with the timestamp the renderer has for the change that crosses it, which wins there
+      b.rendererMoves(copy, 3)
+      b.Transform.getMutable(copy).position.x = 4
+      await b.engine.update(1)
+      for (let i = 0; i < 2; i++) await b.engine.update(1)
+      expect(b.drawn.get(copy)).toBe(b.Transform.get(copy).position.x)
+    })
+
+    it('should look at the children of the entities that are new or gone alone', async () => {
+      await shareChildOf(HIGH)
+      const looks = [jest.spyOn(b.Transform, 'getOrNull'), jest.spyOn(b.NetworkParent, 'has')]
+      const lookedAt = () => looks.flatMap((look) => look.mock.calls).filter(([entity]) => entity === copy).length
+      const other = share(a, 100)
+      await settle(a, b)
+      a.engine.removeEntity(other)
+      await settle(a, b)
+      expect(lookedAt()).toBe(0)
+
+      a.engine.removeEntity(parents[HIGH])
+      await settle(a, b)
+      expect(lookedAt()).toBeGreaterThan(0)
+      expect(b.seenAt(copy)).toBe(1)
+    })
+
+    it('should ask a core for the timestamps once for all children of a parent', async () => {
+      for (let x = 101; x < 110; x++) a.sync.parentEntity(share(a, x) as any, parents[HIGH] as any)
+      await shareChildOf(HIGH)
+      const asked = b.ecs && jest.spyOn(b.ecs, 'timestamps')
+      a.engine.removeEntity(parents[HIGH])
+      await settle(a, b)
+      expect(b.seenAt(copy)).toBe(1)
+      for (let x = 101; x < 110; x++) expect(b.seenAt(entityAt(b, x))).toBe(x)
+      if (asked) expect(asked).toHaveBeenCalledTimes(1)
     })
 
     it('should send a player who joins later the same state', async () => {
@@ -262,6 +307,19 @@ describe.each([false, true])(
       a.Transform.getMutable(child).position.x = 2
       await settle(a, b, joined)
       expect([a, b, joined].map((client) => client.seenAt(entityAt(client, 2)))).toEqual([2 + LOW, 2 + LOW, 2 + LOW])
+    })
+
+    it('should do so when its Transform is removed as it gets its first and the renderer brings that back', async () => {
+      await settle(a, b)
+      copy = entityAt(b, 1)
+      a.rendererMoves(child, 4)
+      a.rendererMoves(child, 5)
+      a.sync.parentEntity(child as any, parents[HIGH] as any)
+      a.Transform.deleteFrom(child)
+      await settle(a, b)
+
+      expect(a.Transform.get(child).position.x).toBe(5)
+      expect([a.seenAt(child), b.seenAt(copy)]).toEqual([5 + HIGH, 5 + HIGH])
     })
 
     describe('and it is removed', () => {
@@ -296,6 +354,19 @@ describe.each([false, true])(
         const { position, parent } = a.Transform.get(child)
         expect(parent).toBe(0)
         expect([a.seenAt(child), b.seenAt(copy)]).toEqual([position.x, position.x])
+      })
+
+      it('should do so when its Transform is removed too and the renderer brings that back', async () => {
+        await shareChildOf(HIGH)
+        // two moves, so that the last is newer than the removal
+        a.rendererMoves(child, 4)
+        a.rendererMoves(child, 5)
+        a.sync.removeParent(child as any)
+        a.Transform.deleteFrom(child)
+        await settle(a, b)
+
+        expect(a.Transform.get(child).position.x).toBe(5)
+        expect([a.seenAt(child), b.seenAt(copy)]).toEqual([5, 5])
       })
     })
   }

@@ -471,9 +471,10 @@ export function createComponentDefinitionFromSchema<T>(
     return [null, data.get(entity)]
   }
 
-  // The entity's timestamp, when a core has them. Asked for by what the SDK's own code outside
-  // the engine does once in a while (`__dry_run_updateFromCrdt`, `getCrdtState`), so found
-  // among all of them, as a dump finds them.
+  // The entity's timestamp, when a core has them. Found among all of them, as a dump finds them,
+  // so it is for what is done once in a while: by the SDK's own code outside the engine
+  // (`__dry_run_updateFromCrdt`, `getCrdtState`), and for a message that arrives for an entity
+  // changed since the last tick. For many entities at once, read `core.timestamps` once.
   function timestampWithCore(core: NativeCore, entity: Entity): number | undefined {
     for (const [stamped, timestamp] of core.timestamps(componentId)) {
       if (stamped === entity) return timestamp

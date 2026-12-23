@@ -1,4 +1,4 @@
-SCENE_COMPILED_JS_SIZE_PROD=361.7k bytes
+SCENE_COMPILED_JS_SIZE_PROD=362.4k bytes
 (start empty vm 0.21.0-3680274614.commit-1808aa1)
   OPCODES ~= 0k
   MALLOC_COUNT = 1005
@@ -10,8 +10,8 @@ EVAL test/snapshots/production-bundles/billboard.js
   REQUIRE: ~system/Runtime
   REQUIRE: ~system/Runtime
   OPCODES ~= 100k
-  MALLOC_COUNT = 22736
-  ALIVE_OBJS_DELTA ~= 4.95k
+  MALLOC_COUNT = 22803
+  ALIVE_OBJS_DELTA ~= 4.97k
 CALL onStart()
   OPCODES ~= 1k
   MALLOC_COUNT = -16
@@ -79,4 +79,4 @@ CALL onUpdate(0.1)
   OPCODES ~= 16k
   MALLOC_COUNT = 0
   ALIVE_OBJS_DELTA ~= 0.00k
-  MEMORY_USAGE_COUNT ~= 1550.79k bytes
+  MEMORY_USAGE_COUNT ~= 1554.67k bytes

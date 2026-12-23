@@ -19,9 +19,9 @@ import { createNativeCore } from './native-core'
 export async function createClient(userId: string, withNativeCore: boolean = false) {
   const engine = Engine()
   const Transform = components.Transform(engine)
-  components.NetworkEntity(engine)
+  const NetworkEntity = components.NetworkEntity(engine)
   const NetworkParent = components.NetworkParent(engine)
-  components.SyncComponents(engine)
+  const SyncComponents = components.SyncComponents(engine)
   const EngineInfo = components.EngineInfo(engine)
 
   const outbox: Uint8Array[] = []
@@ -66,7 +66,10 @@ export async function createClient(userId: string, withNativeCore: boolean = fal
     }
   }
   const ecs = withNativeCore
-    ? createNativeCore(async (data) => (await engineApi.crdtSendToRenderer({ data })).data)
+    ? createNativeCore(
+        async (data) => (await engineApi.crdtSendToRenderer({ data })).data,
+        (entity) => NetworkEntity.has(entity) || SyncComponents.has(entity)
+      )
     : undefined
   engine.addTransport(createRendererTransport({ ...engineApi, ecs }))
   const sync = addSyncTransport(
@@ -109,8 +112,11 @@ export async function createClient(userId: string, withNativeCore: boolean = fal
   return {
     userId,
     engine,
+    ecs,
     Transform,
+    NetworkEntity,
     NetworkParent,
+    SyncComponents,
     sync,
     outbox,
     inbox,
