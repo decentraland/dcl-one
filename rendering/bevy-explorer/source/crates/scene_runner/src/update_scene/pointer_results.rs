@@ -1428,22 +1428,6 @@ fn filtered_events<'a>(
     })
 }
 
-/// The entries of [`filtered_events`] an action event is written for: the target is in the
-/// player's scene and within the entry's own distance.
-fn reached_events<'a>(
-    pointer_requests: &'a Query<(Option<&SceneEntity>, Option<&ForeignPlayer>, &PointerEvents)>,
-    info: &PointerTargetInfo,
-    mode: ActionCandidateMode,
-    ev_type: PointerEventType,
-    action: InputAction,
-) -> impl Iterator<Item = (Entity, &'a Entry)> {
-    let (in_scene, camera_distance, distance) =
-        (info.in_scene, info.camera_distance.0, info.distance.0);
-    filtered_events(pointer_requests, info, mode, ev_type, action).filter(move |(_, entry)| {
-        in_scene && mode.passes_distance(entry.event_info.as_ref(), camera_distance, distance)
-    })
-}
-
 /// Build and send a `PbPointerEventsResult` CRDT for a single matched entry.
 fn write_pointer_result(
     context: &mut RendererSceneContext,
@@ -1567,6 +1551,22 @@ fn send_hover_event(
     }
 
     action
+}
+
+/// The entries of [`filtered_events`] an action event is written for: the target is in the
+/// player's scene and within the entry's own distance.
+fn reached_events<'a>(
+    pointer_requests: &'a Query<(Option<&SceneEntity>, Option<&ForeignPlayer>, &PointerEvents)>,
+    info: &PointerTargetInfo,
+    mode: ActionCandidateMode,
+    ev_type: PointerEventType,
+    action: InputAction,
+) -> impl Iterator<Item = (Entity, &'a Entry)> {
+    let (in_scene, camera_distance, distance) =
+        (info.in_scene, info.camera_distance.0, info.distance.0);
+    filtered_events(pointer_requests, info, mode, ev_type, action).filter(move |(_, entry)| {
+        in_scene && mode.passes_distance(entry.event_info.as_ref(), camera_distance, distance)
+    })
 }
 
 /// Iterates entries pre-filtered by `(event_type, action)` and `mode`-appropriate
