@@ -1162,14 +1162,30 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(wallet.sent).toHaveLength(1);
   });
 
-  it("holds a claim still confirming, and offers one the network reverted again", async () => {
+  it("offers a claim the network reverted again, in its dialog", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi], autoMine: false });
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental: endedRental() }), {}, wallet, OWNER, { ...timing, wait: { pollMs: 5, timeoutMs: 20_000 } });
+    fireEvent.click(await enabledButton("Claim Parcel"));
+    const dialog = await screen.findByRole("dialog", { name: /^Claim Parcel/ });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
+    expect(await within(dialog).findByRole("link", { name: "View transaction" })).toBeInTheDocument();
+    for (const hash of wallet.receipts.keys()) wallet.receipts.set(hash, 0);
+    expect(await within(dialog).findByText(/The network reverted the transaction/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("link", { name: "View transaction" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(wallet.sent).toHaveLength(2));
+  });
+
+  it("holds a claim still confirming", async () => {
     const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi], autoMine: false });
     renderManage("web3", parcelResult({ owner: NET.rentals, rental: endedRental() }), {}, wallet);
     fireEvent.click(await enabledButton("Claim Parcel"));
     const dialog = await screen.findByRole("dialog", { name: /^Claim Parcel/ });
     fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
     await within(dialog).findByText(/still confirming/);
-    expect(within(dialog).queryByRole("button", { name: /Try again|Claim Parcel/ })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /Try again|Claim Parcel|Cancel/ })).toBeNull();
+    expect(within(dialog).getByRole("link", { name: "View transaction" })).toBeInTheDocument();
     fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!);
     expect(await screen.findByText(/Your claim was sent, and this page doesn't show it yet/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Claim Parcel" })).toBeDisabled();
