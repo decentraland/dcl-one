@@ -167,41 +167,35 @@ def run(*argv):
 
 # The output of a matrix of `write_matrix(dir, AFTER)` (`--before`: BEFORE): the other options may add output,
 # never change this. The seeds are chosen so that no printed
-# number lies within 0.001 of a rounding tie (the median of two L values an odd number of ms apart, x.5, would
-# print by the last bit of its float), so the bytes hold on every platform.
+# number lies within 0.001 of a rounding tie (a median x.5 would print by the last bit of its float), so the
+# bytes hold on every platform.
 AFTER, BEFORE = 3, 13
 TABLE = """\
-| Network | Scenarios | L, ms | E P95, cm | Extrapolating, % of moving frames | Δv P99, m/s |
-|---|---|---|---|---|---|
-| clean | 2 | 129 | 15.4 | 20.8 | 5.00 |
-| n2-nr | 2 | 309 | 14.8 | 16.3 | 4.66 |
+| Network | Scenarios | E P95, cm | Extrapolating, % of moving frames |
+|---|---|---|---|
+| clean | 2 | 15.4 | 20.8 |
+| n2-nr | 2 | 14.8 | 16.3 |
 """
 BEFORE_AND_CELLS = """\
-| Network | Scenarios | L, ms | E P95, cm | Extrapolating, % of moving frames | Δv P99, m/s |
-|---|---|---|---|---|---|
-| clean | 2 | 131 → 129 | 9.1 → 15.4 | 16.0 → 20.8 | 4.71 → 5.00 |
-| n2-nr | 2 | 310 → 309 | 11.2 → 14.8 | 16.8 → 16.3 | 5.00 → 4.66 |
+| Network | Scenarios | E P95, cm | Extrapolating, % of moving frames |
+|---|---|---|---|
+| clean | 2 | 9.1 → 15.4 | 16.0 → 20.8 |
+| n2-nr | 2 | 11.2 → 14.8 | 16.8 → 16.3 |
 
-| Network | Scenario | L, ms | E P95, cm | Extrapolating, % of moving frames | Δv P99, m/s |
-|---|---|---|---|---|---|
-| clean | east | 132 | 16.0 | 22.0 | 5.39 |
-| clean | west | 126 | 14.8 | 19.7 | 4.61 |
-| n2-nr | east | 308 | 17.9 | 16.8 | 4.49 |
-| n2-nr | west | 310 | 11.6 | 15.7 | 4.82 |
+| Network | Scenario | E P95, cm | Extrapolating, % of moving frames |
+|---|---|---|---|
+| clean | east | 16.0 | 22.0 |
+| clean | west | 14.8 | 19.7 |
+| n2-nr | east | 17.9 | 16.8 |
+| n2-nr | west | 11.6 | 15.7 |
 """
 JSON = {
-    'rows': {'clean': {'L': 129.0, 'e_p95': 15.411591652639425, 'extrap_pct': 20.841392649903288,
-                       'dv_p99': 5.001109615513816, 'n': 2},
-             'n2-nr': {'L': 309.0, 'e_p95': 14.765703551195978, 'extrap_pct': 16.268176331973102,
-                       'dv_p99': 4.656658947014959, 'n': 2}},
-    'cells': {'clean__east': {'extrap_pct': 21.98581560283688, 'L': 132.0, 'e_p95': 16.04916086352844,
-                              'dv_p99': 5.389481879066698},
-              'clean__west': {'extrap_pct': 19.696969696969695, 'L': 126.0, 'e_p95': 14.774022441750411,
-                              'dv_p99': 4.612737351960935},
-              'n2-nr__east': {'extrap_pct': 16.78832116788321, 'L': 308.0, 'e_p95': 17.949895025299902,
-                              'dv_p99': 4.490170343967882},
-              'n2-nr__west': {'extrap_pct': 15.748031496062993, 'L': 310.0, 'e_p95': 11.581512077092054,
-                              'dv_p99': 4.823147550062037}},
+    'rows': {'clean': {'e_p95': 15.411591652639425, 'extrap_pct': 20.841392649903288, 'n': 2},
+             'n2-nr': {'e_p95': 14.765703551195978, 'extrap_pct': 16.268176331973102, 'n': 2}},
+    'cells': {'clean__east': {'extrap_pct': 21.98581560283688, 'e_p95': 16.04916086352844},
+              'clean__west': {'extrap_pct': 19.696969696969695, 'e_p95': 14.774022441750411},
+              'n2-nr__east': {'extrap_pct': 16.78832116788321, 'e_p95': 17.949895025299902},
+              'n2-nr__west': {'extrap_pct': 15.748031496062993, 'e_p95': 11.581512077092054}},
 }
 SOURCE, OTHER = '0x000000000000000000000000000000000000000a', '0x00000000000000000000000000000000000000ff'
 
@@ -241,19 +235,19 @@ class SelfReplicaTableTest(unittest.TestCase):
         before.mkdir()
         write_matrix(after, AFTER)
         write_matrix(before, BEFORE)
-        self.assertEqual(run(after, '--legacy'), (0, TABLE.encode()))
+        self.assertEqual(run(after, '--playhead'), (0, TABLE.encode()))
         out = self.dir / 'out.json'
-        self.assertEqual(run(after, '--legacy', '--before', before, '--cells', '--json', out),
+        self.assertEqual(run(after, '--playhead', '--before', before, '--cells', '--json', out),
                          (0, BEFORE_AND_CELLS.encode()))
         assert_close(self, json.loads(out.read_text(encoding='utf-8')), JSON)
         # the events come after the table and leave it as it was
-        code, text = run(after, '--legacy', '--events')
+        code, text = run(after, '--playhead', '--events')
         self.assertEqual(code, 0)
         self.assertTrue(text.startswith(TABLE.encode() + b'\n| Recording | Stops |'), text[:600])
 
     def test_no_printed_number_of_the_fixture_is_a_rounding_tie(self):
         self.addCleanup(setattr, srt, 'METRICS', srt.METRICS)
-        srt.METRICS = srt.LEGACY
+        srt.METRICS = srt.PLAYHEAD
         for seed in (AFTER, BEFORE):
             directory = self.dir / str(seed)
             directory.mkdir()
@@ -359,14 +353,16 @@ class SelfReplicaTableTest(unittest.TestCase):
         srt.synthetic_events(one)
         a, b, merged, out = (self.dir / n for n in ('a.jsonl', 'b.jsonl', 'merged.jsonl', 'live.json'))
         srt.split_live(str(one), str(a), str(b))
-        code, text = run('--live', a, b, '--legacy', '--events', '--merged-out', merged, '--json', out)
+        code, text = run('--live', a, b, '--playhead', '--events', '--merged-out', merged, '--json', out)
         self.assertEqual(code, 0, text.decode())
-        self.assertIn('| Network | Recording | L, ms | E P95, cm | Extrapolating, % of moving frames | '
-                      'Δv P99, m/s | Receiver delay P50, ms |'.encode(), text)
-        self.assertIn(b'| live | a.jsonl+b.jsonl | 200 |', text)
+        self.assertIn(b'| Network | Recording | E P95, cm | Extrapolating, % of moving frames | '
+                      b'Receiver delay P50, ms | Live offset, ms |', text)
+        self.assertIn(b'| live | a.jsonl+b.jsonl | ', text)
         live = json.loads(out.read_text(encoding='utf-8'))
         _, m, ev = srt.measure(str(one), with_events=True)
-        self.assertAlmostEqual(live['numbers']['L'], m['L'], delta=2)
+        for k, _, _ in srt.REFERENCE:
+            self.assertEqual(live['numbers'][k], m[k], k)
+        self.assertEqual(live['numbers']['lag_ms'], 200)
         self.assertAlmostEqual(live['numbers']['e_p95'], m['e_p95'], delta=0.5)
         self.assertEqual(live['numbers']['d_p50'], 200.0)
         for kind in ('stops', 'turns', 'jumps'):
@@ -374,7 +370,7 @@ class SelfReplicaTableTest(unittest.TestCase):
         self.assertAlmostEqual(live['events']['stops'][0]['over_cm'], ev['stops'][0]['over_cm'], delta=0.2)
         self.assertAlmostEqual(live['events']['jumps'][0]['apex_cm'], ev['jumps'][0]['apex_cm'], delta=0.2)
         # the merge, kept, reads as one recording with the same numbers
-        code, again = run(merged, '--legacy')
+        code, again = run(merged, '--playhead')
         self.assertEqual(code, 0)
         self.assertEqual(again.splitlines()[2].replace(b'merged.jsonl', b'a.jsonl+b.jsonl'), text.splitlines()[2])
 
@@ -437,10 +433,10 @@ class SelfReplicaTableTest(unittest.TestCase):
 
     def test_live_wall_clock_at_zero(self):
         frames = [{'wz': 10.0}, {'wz': 10.2}, {'wz': 10.1}, {'wz': True}, {'wz': 'x'}]
-        self.assertEqual(srt.wall_zero({'footer': {'wallAtZero': 5.0}, 'frames': frames}), 5.0)
-        self.assertEqual(srt.wall_zero({'footer': {'wallAtZero': True}, 'frames': frames}), 10.1)
-        self.assertEqual(srt.wall_zero({'footer': None, 'frames': frames}), 10.1)
-        self.assertIsNone(srt.wall_zero({'footer': {}, 'frames': [{'wz': False}]}))
+        self.assertEqual(srt.replication_metrics.wall_zero({'footer': {'wallAtZero': 5.0}, 'frames': frames}), 5.0)
+        self.assertEqual(srt.replication_metrics.wall_zero({'footer': {'wallAtZero': True}, 'frames': frames}), 10.1)
+        self.assertEqual(srt.replication_metrics.wall_zero({'footer': None, 'frames': frames}), 10.1)
+        self.assertIsNone(srt.replication_metrics.wall_zero({'footer': {}, 'frames': [{'wz': False}]}))
 
     def test_a_walk_off_a_ledge_is_no_jump(self):
         def at(t):
@@ -808,7 +804,7 @@ class SelfReplicaTableTest(unittest.TestCase):
         directory = self.dir / 'matrix'
         directory.mkdir()
         write_matrix(directory, AFTER)
-        code, text = run(directory, '--legacy', '--perception', '--json', out)
+        code, text = run(directory, '--playhead', '--perception', '--json', out)
         self.assertEqual(code, 0)
         self.assertTrue(text.startswith(TABLE.encode() + b'\nPerception, clean\n'), text[:400])
         got = json.loads(out.read_text(encoding='utf-8'))['perception']
@@ -828,7 +824,7 @@ class SelfReplicaTableTest(unittest.TestCase):
         self.assertFalse(live['fitAtBound'])
 
     def test_live_offset_at_the_edge_of_its_search_warns(self):
-        # the observer's wall clock 0.5 s ahead: the offset needed (540 ms) is past the search; L takes the skew
+        # the observer's wall clock 0.5 s ahead: the offset needed (540 ms) is past the search; the lag takes the skew
         one, a, b = self.split()
         write_jsonl(b, [dict(d, wz=d['wz'] + 0.5) if 'wz' in d else d for d in read_jsonl(b)])
         out = self.dir / 'live.json'
@@ -838,7 +834,7 @@ class SelfReplicaTableTest(unittest.TestCase):
         got = json.loads(out.read_text(encoding='utf-8'))
         self.assertAlmostEqual(got['live']['fitMs'], 400.0, delta=1)
         self.assertTrue(got['live']['fitAtBound'])
-        self.assertAlmostEqual(got['numbers']['L'], srt.measure(str(one))[1]['L'] + 500, delta=2)
+        self.assertAlmostEqual(got['numbers']['lag_ms'], srt.measure(str(one))[1]['lag_ms'] + 500, delta=2)
 
     def test_live_offset_without_moving_frames_warns(self):
         one = self.dir / 'custom__stand.jsonl'

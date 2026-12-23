@@ -1,12 +1,16 @@
 """The replication metrics: one set of definitions for every test layer, read alike from a live trace and a
 self-replica recording, pinned on recordings where the layers' former analyzers disagreed."""
+import contextlib
 import importlib.util
+import io
 import json
 import math
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).parents[2] / 'rendering/bevy-explorer/source/local-harness/replication/replication_metrics.py'
 SPEC = importlib.util.spec_from_file_location('replication_metrics', SCRIPT)
@@ -342,11 +346,302 @@ class ReplicationMetricsTest(unittest.TestCase):
         recordings = self.dir / 'recordings'
         recordings.mkdir()
         shutil.copy(FIXTURES / 'clean__reverse.jsonl.gz', recordings)
-        code = run_main([str(FIXTURES / 'live-clean'), str(recordings), '--csv', str(out)])
+        code, _ = run_cli([str(FIXTURES / 'live-clean'), str(recordings), '--csv', str(out)])
         self.assertEqual(code, 0)
         lines = out.read_text(encoding='utf-8').splitlines()
         self.assertEqual(lines[0].split(',')[:4], ['input', 'segment', 'secs', 'lag_ms'])
         self.assertEqual(len(lines), 3)  # the trace's segment and the dir's one recording
+
+
+OBSERVER = '0x000000000000000000000000000000000000000b'
+LATE = 3.25  # the observer's recording starts this long after the source's, s
+
+
+def write_pair(directory, frames, names=('a', 'b'), marks=None, late=LATE, source=WALLET):
+    """The same trajectory as two clients record it: the source's own player on its clock, wall 1000 s at t = 0,
+    and the observer's ghost of it on a clock `late` s later, beside the observer's own standing player."""
+    head = {'type': 'header', 'format': 'dcl-self-replica/2'}
+    a = [{**head, 'wallet': source, 'peer': OBSERVER}]
+    b = [{**head, 'wallet': OBSERVER, 'peer': WALLET}]
+    for (k, t, (ax, az), g), dt in zip(frames, dts(frames)):
+        a.append({'type': 'frame', 'i': k, 't': t, 'dt': dt, 'wz': 1000.0, 'ghost': None,
+                  'player': {'pos': [ax, 0.0, az]}})
+        ghost = g and {'wallet': WALLET, 'pos': [g['pos'][0], 0.0, g['pos'][1]],
+                       'play': {'tSrc': t - 0.16 - late, 'd': 0.2, 'extrapolating': g['extrap'], 'farTier': False,
+                                'correction': g['corr']}}
+        b.append({'type': 'frame', 'i': k, 't': t - late, 'dt': dt, 'wz': 0.0, 'ghost': ghost or None,
+                  'player': {'pos': [20.0, 0.0, 0.0]}})
+    a.append({'type': 'footer', 'dropped': 0})
+    b.append({'type': 'footer', 'dropped': 0, 'wallAtZero': 1000.0 + late})
+    directory.mkdir()
+    write_jsonl(directory / f'{names[0]}.jsonl', a)
+    write_jsonl(directory / f'{names[1]}.jsonl', b)
+    if marks:
+        (directory / 'meta.json').write_text(json.dumps({'marks': marks}), encoding='utf-8')
+
+
+class LivePairTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.frames = trajectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def measure(self, path):
+        (_, samples), = rm.load(path)
+        return rm.measure(samples)
+
+    def test_a_pair_and_a_live_trace_of_one_trajectory_measure_the_same(self):
+        write_trace(self.dir / 'trace', self.frames)
+        want = self.measure(self.dir / 'trace')
+        write_pair(self.dir / 'pair', self.frames,
+                   marks=json.loads((self.dir / 'trace/meta.json').read_text(encoding='utf-8'))['marks'])
+        self.assertEqual(self.measure(self.dir / 'pair'), want)
+        self.assertEqual((want[0][0], want[0][1]['lag_ms']), ('run', 200))
+
+    def test_the_marks_split_a_pair_on_the_wall_clock(self):
+        write_pair(self.dir / 'pair', self.frames, marks=[
+            {'name': 'k=first', 'w': 1000500.0}, {'name': 'k=first:done', 'w': 1006500.0},
+            {'name': 'k=second', 'w': 1006000.0}, {'name': 'k=second:done', 'w': 1012000.0}])
+        rows = dict(self.measure(self.dir / 'pair'))
+        self.assertEqual(list(rows), ['first', 'second'])
+        self.assertAlmostEqual(rows['second']['secs'], 5.5, delta=0.05)
+
+    def test_under_other_names_the_client_that_moves_is_the_source(self):
+        write_pair(self.dir / 'pair', self.frames)
+        want = self.measure(self.dir / 'pair')
+        write_pair(self.dir / 'named', self.frames, names=('sender', 'observer'))
+        self.assertEqual(self.measure(self.dir / 'named'), want)
+
+    def test_half_a_pair_or_another_peer_is_refused(self):
+        write_pair(self.dir / 'pair', self.frames)
+        with self.assertRaisesRegex(SystemExit, 'one client of a live pair'):
+            rm.load(self.dir / 'pair/b.jsonl')
+        write_pair(self.dir / 'other', self.frames, source='0x00000000000000000000000000000000000000ff')
+        with self.assertRaisesRegex(SystemExit, 'records the peer'):
+            rm.load(self.dir / 'other')
+
+
+def held(secs=2.0, extrap=True):
+    """Frames of A jogging 4 m/s east from 2 to 6 s while the link holds everything A sends for `secs` from 3 s on.
+    B draws A 0.2 s late, runs 0.2 s past the last state, stands, and after the release follows A's path at
+    12 m/s until it is 0.2 s behind again."""
+    def x(t):
+        return 4.0 * min(max(t - 2.0, 0.0), 4.0)
+
+    out, bx = [], 0.0
+    for k in range(int(12 * FPS)):
+        t = k / FPS
+        on = 3.2 <= t < 3.2 + secs
+        bx = min(x(t - 0.2), x(3.2)) if t < 3.2 + secs else min(x(t - 0.2), bx + 12.0 / FPS)
+        out.append((k, t, (x(t), 0.0), {'pos': (bx, 0.0), 'extrap': on and extrap, 'corr': 0.0}))
+    return out
+
+
+class HoldTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def measure(self, frames):
+        write_recording(self.dir / 'custom__run.jsonl', frames)
+        (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
+        return m
+
+    def test_the_lag_of_a_held_link_is_the_lag_outside_the_hold(self):
+        # over all of the motion the best shift lies past the search, at its edge of 883 ms
+        m = self.measure(held())
+        self.assertEqual(m['holds'], 1)
+        self.assertAlmostEqual(m['lag_ms'], 200, delta=2)
+        self.assertGreater(m['pos_p95_cm'], 500)  # what is read at the lag still covers the hold
+
+    def test_a_hold_is_measured_from_the_freeze_to_the_arrival(self):
+        # B stands at 4.8 m from 3.4 to 5.2 s (its speed, taken over 0.1 s, falls below 0.5 m/s 0.1 s into that) and has
+        # 11.2 m to go at 12 m/s: it is 0.25 m short of A's 16 m at 6.11 s, A having stopped at 6 s
+        m = self.measure(held())
+        self.assertAlmostEqual(m['freeze_s'], 1.7, delta=0.05)
+        self.assertAlmostEqual(m['rel_peak'], 12.0, delta=0.1)
+        self.assertAlmostEqual(m['rel_fast_s'], 0.95, delta=0.1)
+        self.assertAlmostEqual(m['rel_late_s'], 0.1, delta=0.1)
+        self.assertGreater(m['rel_dv_max'], 10.0)
+        self.assertEqual((m['rel_back_cm'], m['rel_over_cm']), (0.0, 0.0))
+
+    def test_a_lag_at_the_edge_of_the_search_is_not_measured(self):
+        # the same hold with no record of B's extrapolation, and a plain delay longer than the search
+        late = [(k, t, a, b and {**b, 'pos': player(t - 1.2)})
+                for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0), corr=(0, 0))]
+        for name, frames in (('unseen hold', held(secs=2.5, extrap=False)), ('long delay', late)):
+            with self.subTest(name=name):
+                m = self.measure(frames)
+                self.assertEqual(m['holds'], 0)
+                for f in ('lag_ms', 'pos_p50_cm', 'pos_p95_cm', 'dv_p99_steady', 'jumps04_pm', 'steady_s', 'back_pm',
+                          'back_max_cm', 'back_stop_n', 'stops', 'stop_over_max_cm', 'extrap_moving'):
+                    self.assertTrue(math.isnan(m[f]), (f, m[f]))
+                self.assertEqual((m['delay_p50_ms'], m['hole300_pm']), (200, 0.0))  # these read no lag
+
+    def test_a_short_hole_is_no_hold(self):
+        m = self.measure(held(secs=0.7))
+        self.assertEqual(m['holds'], 0)
+        self.assertTrue(math.isnan(m['freeze_s']))
+
+
+class ReferenceTest(unittest.TestCase):
+    """The reference file and the command line that writes it and tests a layer against it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.ref = self.dir / 'reference.json'
+        self.headed = self.layer('headed')
+        code, _ = run_cli([str(self.headed), '--write-reference', str(self.ref), '--sha', 'client=abc', '--sha',
+                           'server=def'])
+        self.assertEqual(code, 0)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def layer(self, name, runs=rm.MIN_RUNS, case='clean', change=lambda b, t: b, **kw):
+        directory = self.dir / name
+        directory.mkdir()
+        for seed in range(runs):
+            frames = [(k, t, a, b and change(b, t))
+                      for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0), wobble=0.01 + 0.001 * seed, **kw)]
+            write_recording(directory / f'{case}__60fps_s{seed}.jsonl', frames)
+        return directory
+
+    def check(self, *inputs, options=()):
+        code, text = run_cli([*map(str, inputs), '--reference', str(self.ref), *options])
+        return code, {(r['case'], r['metric']): r for r in map(json.loads, text.splitlines())}
+
+    def test_the_file_holds_each_cases_values_spread_runs_and_builds(self):
+        ref = json.loads(self.ref.read_text(encoding='utf-8'), parse_constant=self.fail)  # strict: no NaN
+        self.assertEqual((ref['format'], ref['sha']), (rm.REFERENCE_FORMAT, {'client': 'abc', 'server': 'def'}))
+        self.assertEqual(list(ref['cases']), ['clean'])
+        c = ref['cases']['clean']
+        self.assertEqual((c['n'], len(c['runs'])), (rm.MIN_RUNS, rm.MIN_RUNS))
+        self.assertEqual(c['runs'][0]['input'], 'clean__60fps_s0')
+        self.assertNotIn(self.dir.name, self.ref.read_text(encoding='utf-8'))
+        own = [r['pos_p95_cm'] for r in c['runs']]
+        self.assertEqual(c['spread']['pos_p95_cm'], [min(own), max(own)])
+        self.assertLess(min(own), max(own))
+        self.assertEqual(c['values']['pos_p95_cm_med'], sorted(own)[2])
+        self.assertIsNone(c['values']['freeze_s'])
+
+    def test_a_layer_like_the_reference_agrees(self):
+        code, rows = self.check(self.layer('same'))
+        self.assertEqual(code, 0, rows)
+        self.assertTrue(rows['clean', 'lag_ms_med']['ok'])
+        self.assertTrue(rows['clean', 'jumps04_pm']['ok'])
+
+    def test_a_layer_that_jumps_disagrees(self):
+        def jumpy(b, t):
+            return {**b, 'pos': (b['pos'][0] + 0.10 * math.sin(2 * math.pi * 3 * t), b['pos'][1])}
+
+        code, rows = self.check(self.layer('jumpy', change=jumpy))
+        self.assertEqual(code, 1)
+        self.assertIs(rows['clean', 'jumps04_pm']['ok'], False)
+
+    def test_a_metric_only_the_layer_lacks_disagrees(self):
+        # every state 1.2 s late: the lag is past the search, so the layer has no lag to compare
+        directory = self.dir / 'late'
+        directory.mkdir()
+        for seed in range(rm.MIN_RUNS):
+            write_recording(directory / f'clean__60fps_s{seed}.jsonl', [
+                (k, t, a, b and {**b, 'pos': player(t - 1.2)})
+                for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0))])
+        code, rows = self.check(directory)
+        self.assertEqual(code, 1)
+        lag = rows['clean', 'lag_ms_med']
+        self.assertEqual((lag['ok'], lag['layer'], lag['why']), (False, None, 'missing in the layer'))
+        # what neither side has decides nothing
+        self.assertEqual((rows['clean', 'resyncs']['ok'], rows['clean', 'resyncs']['why']), (None, 'missing'))
+
+    def test_a_case_that_cannot_be_judged_is_no_agreement(self):
+        code, rows = self.check(self.layer('few', runs=rm.MIN_RUNS - 1))
+        self.assertEqual(code, 3)
+        self.assertEqual(rows['clean', 'jumps04_pm']['why'], f'n<{rm.MIN_RUNS}: would pass')
+        code, rows = self.check(self.layer('other', case='n3'))
+        self.assertEqual((code, rows['n3', None]['why']), (3, 'not in the reference'))
+        self.assertEqual(self.check(self.dir / 'other', options=('--alias', 'n3=clean'))[0], 0)
+
+    def test_a_constant_lag_shift_is_given_or_fitted(self):
+        directory = self.dir / 'shifted'
+        directory.mkdir()
+        for seed in range(rm.MIN_RUNS):
+            write_recording(directory / f'clean__60fps_s{seed}.jsonl', [
+                (k, t, a, b and {**b, 'pos': player(t - 0.25)})
+                for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0))])
+        self.assertIs(self.check(directory)[1]['clean', 'lag_ms_med']['ok'], False)
+        for shift in ('50', 'fit'):
+            self.assertIs(self.check(directory, options=('--lag-shift', shift))[1]['clean', 'lag_ms_med']['ok'], True)
+
+    def test_repeats_in_one_input_are_one_run_and_slow_observers_are_left_out(self):
+        (_, raw), = rm.measure_raw(rm.from_recording(self.headed / 'clean__60fps_s0.jsonl'))
+        windows = [('x/r1', 'pause#0', raw), ('x/r1', 'pause#1', raw), ('x/r2', 'pause#0', raw)]
+        runs, dropped = rm.case_runs(windows)
+        self.assertEqual([(name, r['runs']) for name, r in runs['pause']], [('r1', 2), ('r2', 1)])
+        runs, dropped = rm.case_runs(windows, min_fps=FPS + 1)
+        self.assertEqual((runs['pause'], [d['input'] for d in dropped['pause']]), ([], ['r1', 'r2']))
+
+    def test_a_reference_names_the_builds_it_was_recorded_on(self):
+        with self.assertRaises(SystemExit) as e:
+            run_cli([str(self.headed), '--write-reference', str(self.dir / 'x.json')])
+        self.assertEqual(e.exception.code, 2)
+
+
+def benchmark_movement(A, B, legs):
+    """The movement metrics of the live replication benchmark in `services/catalyst/comms-e2e`: one lag, in 2 ms
+    steps up to 1 s, with the smallest median distance; velocities centred over 0.05 s and their change over 0.1 s, at
+    the observer's own samples; only the legs' steady part (0.6 s after a leg's start to 0.35 s before its end) and no
+    window with a frame gap over 25 ms; percentiles by nearest rank."""
+    reach = 0.075
+
+    def steady(t):
+        return any(s + 0.6 <= t <= e - 0.35 for s, e in legs)
+
+    def at(T, t):
+        return rm.interp(T['t'], T['x'], t), rm.interp(T['t'], T['z'], t)
+
+    def change(T, t):
+        p = [at(T, t + d) for d in (reach, 0.025, -0.025, -reach)]
+        return [(p[0][i] - p[1][i] - p[2][i] + p[3][i]) / 0.05 for i in (0, 1)]
+
+    def no_gap(T, t):
+        i = max(0, rm.bisect.bisect_right(T['t'], t - reach) - 1)
+        j = min(len(T['t']) - 1, rm.bisect.bisect_right(T['t'], t + reach))
+        return i < j and all(T['t'][m + 1] - T['t'][m] <= 0.025 for m in range(i, j))
+
+    def rank(values, p):
+        return sorted(values)[-(-len(values) * p // 100) - 1]
+
+    def distances(lag):
+        return [math.dist((x, z), at(A, t - lag)) for t, x, z in zip(B['t'], B['x'], B['z']) if steady(t - lag)]
+
+    lag = min((k / 500 for k in range(501)), key=lambda q: rank(distances(q), 50))
+    dv = [math.dist(change(B, t), change(A, t - lag)) for t in B['t']
+          if steady(t - lag) and no_gap(A, t - lag) and no_gap(B, t)]
+    return {'lag_ms': round(1000 * lag), 'n': len(dv), **{f'dv_p{p}': round(rank(dv, p), 2) for p in (50, 95, 99)}}
+
+
+class BenchmarkDefinitionsTest(unittest.TestCase):
+    def test_how_far_the_live_benchmarks_definitions_lie_from_these(self):
+        # one recording by both: the lag agrees. The benchmark's speeds span half the time, so the same drawing
+        # reads higher in its tail: P95 0.41 against 0.33 m/s and P99 0.54 against 0.43. Its numbers and these are
+        # not to be compared with each other
+        (_, samples), = rm.load(FIXTURES / 'live-clean')
+        A, B, _ = samples
+        t0 = A['t'][0]
+        legs = [(t0 + a, t0 + b) for a, b in ((1.60, 5.62), (7.62, 11.65), (13.62, 16.67))]  # A at >= 0.5 m/s
+        self.assertEqual(benchmark_movement(A, B, legs),
+                         {'lag_ms': 260, 'n': 441, 'dv_p50': 0.03, 'dv_p95': 0.41, 'dv_p99': 0.54})
+        (_, m), = rm.measure(samples)
+        self.assertEqual([m[k] for k in ('lag_ms', 'dv_p50_steady', 'dv_p95_steady', 'dv_p99_steady')],
+                         [260, 0.032, 0.33, 0.43])
 
 
 def a_cell(**values):
@@ -469,17 +764,13 @@ class AgreeTest(unittest.TestCase):
         self.assertEqual((r['ok'], r['why']), (None, 'missing'))
 
 
-def run_main(argv):
-    import contextlib
-    import io
-    import sys
-    saved = sys.argv
-    sys.argv = ['replication_metrics.py', *argv]
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            return rm.main()
-    finally:
-        sys.argv = saved
+def run_cli(argv):
+    """The script's exit code and what it prints."""
+    out = io.StringIO()
+    with mock.patch.object(sys, 'argv', ['replication_metrics.py', *argv]), contextlib.redirect_stdout(out), \
+            contextlib.redirect_stderr(io.StringIO()):
+        code = rm.main()
+    return code, out.getvalue()
 
 
 if __name__ == '__main__':

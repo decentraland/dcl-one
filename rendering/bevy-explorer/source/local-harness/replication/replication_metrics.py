@@ -4,7 +4,9 @@
 """Replication metrics: one set of definitions for how an observer draws a remote player, read the same
 way from the recordings of every test layer (the replication rig, the self replica, two live clients).
 
-  uv run replication_metrics.py <input>... [--csv <file>]
+  uv run replication_metrics.py <input>... [--csv <file>] [--cell]
+  uv run replication_metrics.py <input>... --write-reference <json> --sha <what>=<sha>...
+  uv run replication_metrics.py <input>... --reference <json> [--layer <name>] [--lag-shift <ms>|fit]
 
 Each input goes through its adapter to the same samples, so one trajectory gives the same numbers in
 either format:
@@ -18,10 +20,18 @@ either format:
                 start on the wall clock: `t` plus the lower envelope of `w - t` (a line through the minima
                 of each 2 s), so the end-of-frame stamp's processing time adds no noise. `meta.json`'s
                 `marks` (`w`, ms) split the run into segments: `k=<label>` to `k=<label>:done` (or `done`).
-  recording     a `dcl-self-replica/2` recording (self-replica.mjs, a live pair merged by
-                self-replica-table.py): `player` frames are A, `ghost` frames B (`play.interval`, or the older
-                `play.farTier`; `play.extrapolating`, `play.d`, `play.correction`), on the recording's clock;
-                one segment.
+  live pair     a dir (or a dir with `rec/`) holding two `dcl-self-replica/2` recordings, one by each client
+                (`a.jsonl`, the client that moves, and `b.jsonl`, the observer; under other names, the client
+                that moves is the one whose own player travels farther). In each, `player` is the client's
+                own player and `ghost` the other player as this client draws it, with its `wallet`; the
+                header names the client's `wallet` (required of the source) and may name the `peer` it draws,
+                which must be the source; each frame's `wz` is the wall clock at the recording's t = 0, unix
+                seconds (the footer's `wallAtZero`, when present, else the median `wz`, is taken). `merge_live`
+                puts both on the source's clock. A `meta.json` beside them splits the run by its `marks`, as
+                a live trace's. Both clients run on one machine: the skew of two wall clocks moves the lag.
+  recording     a `dcl-self-replica/2` recording (self-replica.mjs, a merged live pair): `player` frames are A,
+                `ghost` frames B (`play.interval`, or the older `play.farTier`; `play.extrapolating`, `play.d`,
+                `play.correction`), on the recording's clock; one segment.
   a dir of recordings (`*.jsonl`).
 
 A window runs from 1 s after both A and B start to 1 s before either ends, cut to its segment; a window of
@@ -31,7 +41,9 @@ velocity is the change over 0.1 s (backward difference on the grid). Teleports a
   lag_ms         the shift of A's path with the smallest mean distance to B's drawing over the grid points
                  where A, shifted, moves (>= 0.5 m/s); at least 30 such points. The shift is searched in whole
                  grid steps k/60 s (0 <= k < 54), then between k - 1 and k + 1 with A's path linear between
-                 grid points, over the same points, to 0.2 ms: a change of the lag under one frame shows
+                 grid points, over the same points, to 0.2 ms: a change of the lag under one frame shows. A
+                 window with a hold (below) fits it outside the hold. A fit that ends on the last step is no
+                 measurement: the lag and every metric read at it are NaN then
   pos_p50_cm, pos_p95_cm   that distance at the whole-step shift k: it carries the drift of B's delay around it.
                  Below, "at the lag" reads A at that shift k too
   dv_p50_steady, dv_p95_steady, dv_p99_steady   B's velocity change over 0.1 s less A's own at the shift k,
@@ -73,6 +85,21 @@ velocity is the change over 0.1 s (backward difference on the grid). Teleports a
                  drawing pass the newest state more often, so it covaries with the jumps and Δv P99 of
                  lossy links; a run's own value is the covariate to compare layers by
 
+A hold is a hole (as `hole_pm`) of 0.75 s or more: the link delivered nothing while A ran on. It runs from the
+hole's start until B, moving again, next stands for 0.2 s (it has caught up); the lag is fitted on the rest. What
+is read at the lag still covers the whole window, so position P95 there is the distance B fell behind. Its own
+metrics run from the hole's start until A and B have both stood for 1 s, or to the window's end; a window's
+largest `rel_back_cm` and `rel_over_cm` count, of the others the median over its holds:
+
+  holds          the holds in the window
+  freeze_s       B's longest stand (below 0.5 m/s) that begins in the hole and ends with B moving again
+  rel_peak       B's largest speed once that stand ends (the release), m/s
+  rel_fast_s     how long after the release B is drawn faster than 1.1 times A's median speed while it moves
+  rel_late_s     from A's last motion to B's first point within 0.25 m, along A's direction, of the farthest A gets
+  rel_dv_max     B's largest velocity change over 0.1 s after the release, m/s
+  rel_back_cm    B's longest run back against A's direction after the release
+  rel_over_cm    how far B gets past A's farthest point after the release
+
 Percentiles: the value at index n * p / 100 of the sorted values, the last for p = 100, as the rig's
 `common::perf::percentile`.
 
@@ -84,7 +111,28 @@ the median of the runs' own values; `stop_over_share20`, the share of runs overs
 20 cm; `b_frames20_runs`, each run's `b_frames20`. A run's percentile can rest on one or two episodes, so
 cells pool. `agree(layer cell, headed cell)` tests a layer against the headed reference by the thresholds of
 `AGREE`.
+
+The reference file (`REFERENCE_FORMAT`) keeps the headed cells, one per case. An input's case is its segment's
+label up to `#` (the repeats of one case in one input are one run) or, without marks, the recording's file name
+up to `__`; `--alias <label>=<case>` names a label's case. `--min-fps <fps>` leaves out the runs whose observer
+drew fewer frames a second and lists them.
+
+  {"format": "dcl-replication-reference/1",
+   "sha": {"client": "...", "server": "..."},               from --sha, at least one
+   "cases": {"<case>": {
+     "n": 5,                                                 runs
+     "values": {"lag_ms": 199, "lag_ms_med": 199, ...},      the cell (`cell`), null where it has no value
+     "spread": {"lag_ms": [197, 202], ...},                  smallest and largest of the runs' own values
+     "runs": [{"input": "<name>", "lag_ms": 199, ...}],      each run's own values
+     "dropped": [{"input": "<name>", "b_fps": 57.1}]}}}      runs left out by --min-fps
+
+`--reference` tests the inputs' cells against it with `agree`, a JSON line per case and metric. It exits 1 when a
+metric disagrees, or the layer has no value where the reference has one; 3 when a case is not in the reference or
+no metric of it could be decided (too few runs); 0 otherwise. `--layer headless` takes that layer's own rules.
+`--lag-shift` is the layer's constant lag shift, 0 unless given; `fit` takes the median over the cases, which
+hides any shift on one case alone.
 """
+import argparse
 import bisect
 import csv
 import gzip
@@ -102,7 +150,12 @@ BACK_STRAIGHT = 0.01   # a run of back steps on a straight counts from this leng
                        # runs of 0.1-0.5 cm there that no headed observer draws
 HITCH = 0.025          # an observer frame this long is a hitch, s (or 1.5 of its median frame time if longer)
 SLOW_FRAME = 0.020     # an observer frame longer than this counts in b_frames20, s
-LAG_STEPS = 54         # the lag is searched over 0 .. 0.9 s
+LAG_STEPS = 54         # the lag is searched over 0 .. 0.9 s; a fit that ends on the last step is no measurement
+HOLD = 0.75            # a hole of B this long is a hold: the lag is fitted outside it and its catch-up, s (longer
+                       # than the holes of the lossy links, up to 0.7 s, so those keep all their motion)
+REST = 1.0             # a hold is over once A and B have both stood this long, s
+FAST = 1.1             # B catches up while it is drawn faster than this many times A's median speed
+ARRIVED = 0.25         # B has arrived within this of A's farthest point, m
 EDGE = 1.0             # a window starts this long after both start and ends this long before either ends, s
 MIN_WINDOW = 5.0       # s
 JUMP = 0.4             # m/s per 0.1 s
@@ -112,6 +165,9 @@ TURN_COS = 0.94        # a turn: the cosine of 20 degrees between those directio
 STAND = 0.2            # a stop: A below MOVING this long, s
 AFTER = 3.0            # Δv's parts: motion this long after A's last stop or turn follows it, s
 PARTS = ('straight', 'after_stop', 'after_turn')
+PAUSE = {'freeze_s': 2, 'rel_peak': 2, 'rel_fast_s': 2, 'rel_late_s': 2, 'rel_dv_max': 2,
+         'rel_back_cm': 1, 'rel_over_cm': 1}  # a hold's numbers and their decimals
+PAUSE_WORST = ('rel_back_cm', 'rel_over_cm')  # of several holds the largest counts, of the others the median
 LAG_TOL = 0.01         # the sub-step lag fit ends within this many grid steps
 FAR_INTERVAL = 0.17    # a delta interval above this puts A in the far band, s: the far band sends every 0.2 s,
                        # the nearer ones every 0.1 s
@@ -251,19 +307,150 @@ def from_trace(run):
     return A, B, trace_segments(meta, max(A['t'][0], B['t'][0]), min(A['t'][-1], B['t'][-1]))
 
 
+def number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def obj(v):
+    """`v` when it is a JSON object, else an empty one."""
+    return v if isinstance(v, dict) else {}
+
+
+def wall_zero(rec):
+    """The wall clock at a live recording's t = 0: the footer's `wallAtZero`, else the frames' median `wz`."""
+    z = obj(rec['footer']).get('wallAtZero')
+    if number(z):
+        return float(z)
+    wz = [f['wz'] for f in rec['frames'] if number(f.get('wz'))]
+    return float(median(wz)) if wz else None
+
+
+def read_live(path):
+    """A live recording's lines by type."""
+    r = {'header': {}, 'footer': None, 'frames': [], 'teleports': [], 'playbacks': []}
+    for d in read_jsonl(path):
+        typ = d.get('type')
+        if typ in ('header', 'footer'):
+            r[typ] = d
+        elif typ == 'teleport':
+            r['teleports'].append(d)
+        elif typ in ('frame', 'playback') and number(d.get('t')):
+            r[f'{typ}s'].append(d)
+    return r
+
+
+def merge_live(src_path, obs_path, label='live', fit_ms=0.0):
+    """One `dcl-self-replica/2` recording from a live pair (see the docstring): `player` from the source's (the
+    client that moves), `ghost` from the observer's frames of the source's wallet, with the observer's playback, all on
+    the clock of the source's t = 0. `tSent` goes: the observer does not know when the source sent. A ghost frame
+    whose playhead `tSrc`, at any offset of 0..`fit_ms`, lies outside the source's recording keeps its position
+    but loses its playhead, so what is measured at the playhead leaves it out. Returns the lines."""
+    s, o = read_live(src_path), read_live(obs_path)
+    zs, zo = wall_zero(s), wall_zero(o)
+    for z, path in ((zs, src_path), (zo, obs_path)):
+        if z is None:
+            raise SystemExit(f'{path}: no wall clock (`wz` on the frames or `wallAtZero` in the footer)')
+    shift = zo - zs  # observer t + shift = source t
+    source = str(s['header'].get('wallet') or '').lower()
+    if not source:
+        raise SystemExit(f'{src_path}: the header names no `wallet`, so the observer\'s frames of it cannot be told')
+    peer = str(o['header'].get('peer') or '').lower()
+    if peer and source != peer:
+        raise SystemExit(f'{obs_path}: records the peer {peer}, not the source {source}')
+    no_io = {'sent': 0, 'sentAnims': 0, 'movements': 0, 'teleports': 0, 'anims': 0}
+    frames = [{'t': f['t'], 'dt': f.get('dt'), 'player': f['player'], 'ghost': None, 'io': no_io}
+              for f in s['frames'] if isinstance(f.get('player'), dict)]
+    if not frames:
+        raise SystemExit(f'{src_path}: no frame carries the source\'s player')
+    lo, hi = min(f['t'] for f in frames), max(f['t'] for f in frames)
+    mode, others, outside, drawn = None, 0, 0, 0
+    for f in o['frames']:
+        g = f.get('ghost')
+        if not isinstance(g, dict):
+            continue
+        if str(g.get('wallet') or '').lower() != source:
+            others += 1
+            continue
+        play = obj(g.get('play'))
+        t, t_src = f['t'] + shift, play.get('tSrc')
+        t_src = t_src + shift if number(t_src) else None
+        if not (lo <= t <= hi if t_src is None else lo + fit_ms / 1000 <= t_src <= hi):
+            outside += 1
+            t_src = None
+        else:
+            drawn += 1
+        mode = mode or play.get('mode')
+        frames.append({'t': t, 'dt': f.get('dt'), 'player': None,
+                       'ghost': dict(g, play=dict(play, tSrc=t_src, tSent=None)), 'io': obj(f.get('io')) or no_io})
+    if not drawn:
+        raise SystemExit(f'{obs_path}: no frame draws the source playing within the source\'s recording; '
+                         f'{others} ghost frames name another `ghost.wallet` or none, {outside} play outside '
+                         f'the source\'s recording (the arguments swapped, or the wall clocks disagree)')
+    frames.sort(key=lambda f: f['t'])
+    header = {'type': 'header', 'format': 'dcl-self-replica/2',
+              'clock': "real seconds since the source's recording started", 'offsetEast': 0,
+              'delayMode': mode or o['header'].get('delayMode'), 'playback': o['header'].get('playback'),
+              'net': {'profile': label, 'pulse': {'oneWayMs': 0, 'jitterMs': fit_ms}, 'live': True},
+              'live': {'source': s['header'].get('wallet'), 'observer': o['header'].get('wallet'),
+                       'shiftS': round(shift, 6), 'wzSource': zs, 'wzObserver': zo, 'otherPeerFrames': others,
+                       'outsideFrames': outside}}
+    footer = {'type': 'footer', 'frames': len(frames),
+              'dropped': sum(obj(r['footer']).get('dropped') or 0 for r in (s, o))}
+    # how the observer plays the source, on the source's clock
+    playbacks = [dict(d, t=d['t'] + shift) for d in o['playbacks']]
+    return [header, *s['teleports'], *playbacks, *({'type': 'frame', 'i': i, **f} for i, f in enumerate(frames)),
+            footer]
+
+
+def recording_header(path):
+    """The header of a `dcl-self-replica/2` recording, else an empty object."""
+    first = next(read_jsonl(path), {})
+    return first if first.get('type') == 'header' and first.get('format') == 'dcl-self-replica/2' else {}
+
+
+def travelled(path):
+    p = [f['player']['pos'] for f in read_live(path)['frames'] if obj(f.get('player')).get('pos')]
+    return sum(math.hypot(b[0] - a[0], b[2] - a[2]) for a, b in zip(p, p[1:]))
+
+
+def live_pair(run):
+    """(source, observer) recordings of a live pair's dir, or None."""
+    files = [p for p in recordings(run) if recording_header(p).get('wallet')]
+    if len(files) != 2:
+        return None
+    if [p.name.split('.')[0] for p in files] == ['a', 'b']:
+        return tuple(files)
+    return tuple(sorted(files, key=travelled, reverse=True))
+
+
+def from_live_pair(run, pair):
+    """(A, B, segments) of a live pair on the wall clock, its segments by the dir's `meta.json` when it has one."""
+    lines = merge_live(*pair)
+    A, B, segments = from_recording(lines)
+    zero = lines[0]['live']['wzSource']
+    for track in (A, B):
+        track['t'] = [t + zero for t in track['t']]
+    segments = [(label, lo + zero, hi + zero) for label, lo, hi in segments]
+    meta = run / 'meta.json'
+    if segments and meta.exists():
+        segments = trace_segments(json.loads(meta.read_text(encoding='utf-8')), *segments[0][1:])
+    return A, B, segments
+
+
 def from_recording(lines):
     """(A, B, segments) of a `dcl-self-replica/2` recording: its path or its objects."""
     if isinstance(lines, (str, os.PathLike)):
+        if recording_header(lines).get('wallet'):  # its own player and the one it watches: no trajectory in common
+            raise SystemExit(f'{lines}: one client of a live pair; give the dir that holds both recordings')
         lines = read_jsonl(lines)
     A, B = new_tracks()
 
     def flag(v):
         return -1 if v is None else int(bool(v))
 
-    for d in lines:
-        t = d.get('t') if isinstance(d, dict) and d.get('type') == 'frame' else None
-        if not isinstance(t, (int, float)) or isinstance(t, bool):
-            continue
+    frames = [d for d in lines if isinstance(d, dict) and d.get('type') == 'frame' and number(d.get('t'))]
+    for d in sorted(frames, key=lambda d: d['t']):  # one frame out of place costs itself, not all after it
+        t = d['t']
         p = d.get('player') if isinstance(d.get('player'), dict) else {}
         if isinstance(p.get('pos'), list) and len(p['pos']) == 3 and (not A['t'] or t > A['t'][-1]):
             A['t'].append(float(t)); A['x'].append(p['pos'][0]); A['z'].append(p['pos'][2])
@@ -281,14 +468,22 @@ def from_recording(lines):
     return A, B, [('all', max(A['t'][0], B['t'][0]), min(A['t'][-1], B['t'][-1]))]
 
 
+def recordings(path):
+    return sorted([*path.glob('*.jsonl'), *path.glob('*.jsonl.gz')])
+
+
 def load(path):
-    """[(name, (A, B, segments))] of an input: a live trace dir, a recording or a dir of recordings."""
+    """[(name, (A, B, segments))] of an input: a live trace or pair dir, a recording or a dir of recordings."""
     path = pathlib.Path(path)
     if path.is_file():
         return [(str(path), from_recording(path))]
+    for run in (path, path / 'rec'):
+        pair = live_pair(run)
+        if pair:
+            return [(str(path), from_live_pair(run, pair))]
     if trace_file(path, 'b.jsonl') or trace_file(path / 'rec', 'b.jsonl'):
         return [(str(path), from_trace(path))]
-    return [(str(p), from_recording(p)) for p in sorted([*path.glob('*.jsonl'), *path.glob('*.jsonl.gz')])]
+    return [(str(p), from_recording(p)) for p in recordings(path)]
 
 
 # ----------------------------------------------------------------------------------------- metrics
@@ -304,13 +499,13 @@ def per_min(n, secs):
     return round(n / (secs / 60), 2) if secs > 0 else math.nan
 
 
-def fine_lag(ax, az, bx, bz, moving, k):
+def fine_lag(ax, az, bx, bz, moving, k, held):
     """The shift, in grid steps, between k - 1 and k + 1 (within the search) with the smallest mean distance of
-    B's drawing to A's path, linear between grid points, over the points where A moves at the shift k: a
-    golden-section search, kept only where it beats k itself."""
+    B's drawing to A's path, linear between grid points, over the points where A moves at the shift k and
+    no hold is on (`held`): a golden-section search, kept only where it beats k itself."""
     n = len(ax)
     lo, hi = max(0, k - 1), min(LAG_STEPS - 1, k + 1)
-    pts = [i for i in range(hi, n) if moving[i - k]]
+    pts = [i for i in range(hi, n) if moving[i - k] and not held[i]]
 
     def mean_d(s):
         f = math.floor(s)
@@ -365,6 +560,103 @@ def motion_parts(speed, va, n):
     return out
 
 
+def hole_runs(A, B, i0, i1, lag):
+    """[(start, end, seconds)] of B's frames i0..i1 drawn past the newest state from while A runs, `lag` s earlier (see
+    `hole_pm` in the docstring); `seconds` stops where A slows below 1 m/s, `end` does not."""
+    bt = B['t']
+
+    def a_speed(q):
+        return math.hypot(interp(A['t'], A['x'], q) - interp(A['t'], A['x'], q - 0.1),
+                          interp(A['t'], A['z'], q) - interp(A['t'], A['z'], q - 0.1)) / 0.1
+
+    out, start = [], None
+    for i in range(i0, i1):
+        on = B['ex'][i] == 1
+        if on and start is None:
+            start = i
+        if start is not None and (not on or i == i1 - 1):
+            s, e = bt[start], bt[min(i if not on else i + 1, len(bt) - 1)]
+            start = None
+            q = s - lag
+            if a_speed(q + 0.05) >= RUNNING and a_speed(q + 0.15) >= RUNNING:
+                end = s
+                while end < e and a_speed(end - lag) >= RUNNING:
+                    end += STEP
+                out.append((s, e, min(end, e) - s))
+    return out
+
+
+def find_holds(A, B, i0, i1, t0, speed, speed_b, lag):
+    """The holds of a window (see the docstring), in grid points: `start` and `end` of the hole; `caught`, where B
+    next stands once it has moved again (the lag is fitted up to `start` and from `caught`); `rest`, where A and B
+    have both stood for REST; the window's end for either that does not come."""
+    n = len(speed)
+    out = []
+    for s, e, secs in hole_runs(A, B, i0, i1, lag):
+        start, end = max(0, int((s - t0) / STEP)), min(n, math.ceil((e - t0) / STEP))
+        if secs < HOLD or (out and start < out[-1]['caught']):
+            continue
+        i = end
+        while i < n and speed_b[i] < MOVING:
+            i += 1
+        caught, still = n, 0
+        for m in range(i, n):
+            still = still + 1 if speed_b[m] < MOVING else 0
+            if still >= round(STAND / STEP):
+                caught = m + 1
+                break
+        rest, still = n, 0
+        for m in range(end, n):
+            still = still + 1 if speed[m] < MOVING and speed_b[m] < MOVING else 0
+            if still >= round(REST / STEP):
+                rest = m + 1
+                break
+        out.append({'start': start, 'end': end, 'caught': caught, 'rest': rest})
+    return out
+
+
+def pause(hold, ax, az, bx, bz, va, speed, speed_b, vb):
+    """How B draws one hold and the catch-up after it (`freeze_s` and the `rel_` metrics of the docstring)."""
+    start, end, rest = hold['start'], hold['end'], hold['rest']
+    out = dict.fromkeys(PAUSE, math.nan)
+    # the freeze: B's longest stand that begins in the hole and ends with B moving again
+    freeze, release, i = 0, None, start
+    while i < rest:
+        if speed_b[i] >= MOVING:
+            i += 1
+            continue
+        j = i
+        while j < rest and speed_b[j] < MOVING:
+            j += 1
+        if i <= end and j < rest and j - i > freeze:
+            freeze, release = j - i, j
+        i = j
+    out['freeze_s'] = freeze * STEP
+    release = end if release is None else release
+    run = [m for m in range(start, rest) if speed[m] >= MOVING]
+    if release >= rest or not run:
+        return out
+    pace = percentile([speed[m] for m in run], 50)
+    m = next(m for m in run if speed[m] >= 0.9 * pace)
+    ux, uz = va[m][0] / speed[m], va[m][1] / speed[m]
+    along = [bx[m] * ux + bz[m] * uz for m in range(rest)]
+    far = max(ax[m] * ux + az[m] * uz for m in range(start, rest))
+    out['rel_peak'] = max(speed_b[release:rest])
+    out['rel_fast_s'] = STEP * sum(1 for v in speed_b[release:rest] if v > FAST * pace)
+    back = cur = 0.0
+    for m in range(release + 1, rest):
+        cur = max(0.0, cur + along[m - 1] - along[m]) if along[m] < along[m - 1] else 0.0
+        back = max(back, cur)
+    out['rel_back_cm'] = 100 * back
+    out['rel_over_cm'] = 100 * max(0.0, max(along[release:]) - far)
+    out['rel_dv_max'] = max((math.hypot(vb[m][0] - vb[m - VEL][0], vb[m][1] - vb[m - VEL][1])
+                             for m in range(max(release, 2 * VEL), rest)), default=math.nan)
+    arrived = next((m for m in range(release, rest) if abs(far - along[m]) < ARRIVED), None)
+    if arrived is not None:
+        out['rel_late_s'] = (arrived - run[-1]) * STEP
+    return out
+
+
 def window(A, B, t0, t1):
     """The metrics of one window (see the docstring), None when it is too short or A barely moves."""
     raw = window_raw(A, B, t0, t1)
@@ -387,15 +679,32 @@ def window_raw(A, B, t0, t1):
     speed = [math.hypot(*v) if v else 0.0 for v in va]
     moving = [s >= MOVING for s in speed]
 
+    vb = velocity(bx, bz)
+    speed_b = [math.hypot(*v) if v else 0.0 for v in vb]
+    bt = B['t']
+    i0, i1 = bisect.bisect_left(bt, t0), bisect.bisect_right(bt, t1)
+    delays = [B['delay'][i] for i in range(i0, i1) if B['delay'][i] > 0]
+    holds = find_holds(A, B, i0, i1, t0, speed, speed_b, percentile(delays, 50) / 1000 if delays else 0.0)
+    held = [False] * n
+    for h in holds:
+        for i in range(h['start'], h['caught']):
+            held[i] = True
+
     best = None
     for k in range(LAG_STEPS):
-        d = [math.hypot(bx[i] - ax[i - k], bz[i] - az[i - k]) for i in range(k, n) if moving[i - k]]
+        d = [math.hypot(bx[i] - ax[i - k], bz[i] - az[i - k]) for i in range(k, n) if moving[i - k] and not held[i]]
         if len(d) >= 30 and (best is None or sum(d) / len(d) < best[1]):
             best = (k, sum(d) / len(d))
-    if best is None:
+    if best is None and not holds:
         return None
-    k = best[0]
+    k = best[0] if best else LAG_STEPS - 1
+    fine = fine_lag(ax, az, bx, bz, moving, k, held)
+    # on the last step the best shift may lie past the search: no lag, and nothing that reads A at it
+    measured = best is not None and fine < LAG_STEPS - 1 - LAG_TOL
     lag = k * STEP  # every metric but the lag itself reads A at the whole-step shift
+    run_k = k if measured else min(n, round(percentile(delays, 50) / 1000 / STEP)) if delays else n
+    if not measured:
+        moving = [False] * n
     errs = [math.hypot(bx[i] - ax[i - k], bz[i] - az[i - k]) for i in range(k, n) if moving[i - k]]
 
     # A's steady motion at the lag, B's velocity change less A's, B's hitches
@@ -408,9 +717,6 @@ def window_raw(A, B, t0, t1):
         steady[i] = all(va[m] is not None and va[m - VEL] is not None and
                         math.hypot(va[m][0] - va[m - VEL][0], va[m][1] - va[m - VEL][1]) < 1.0
                         for m in range(j - span, j + span + 1))
-    vb = velocity(bx, bz)
-    bt = B['t']
-    i0, i1 = bisect.bisect_left(bt, t0), bisect.bisect_right(bt, t1)
     dts = [B['dt'][i] for i in range(i0, i1) if B['dt'][i] > 0]
     long_frame = max(HITCH, 1.5 * percentile(dts, 50)) if dts else HITCH
     hitch = [False] * n
@@ -460,7 +766,7 @@ def window_raw(A, B, t0, t1):
     back_n, back_cur, back_max, back_kind, run_s, straight_s = 0, 0.0, 0.0, None, 0.0, 0.0
     back_straight_n = 0
     ex_n = mov_n = 0
-    for i in range(max(i0, 1), i1):
+    for i in range(max(i0, 1), i1 if measured else 0):
         j = int((bt[i] - lag - t0) / STEP)
         if j < 6 or j >= n or va[j] is None:
             back_cur = 0.0
@@ -491,7 +797,7 @@ def window_raw(A, B, t0, t1):
             back_cur = 0.0
 
     overs, j = [], 30
-    while j < n - 60:
+    while measured and j < n - 60:
         if speed[j - 1] >= 0.2 and speed[j] < 0.2 and all(s < 0.2 for s in speed[j:j + 24]):
             jj = j - 1
             while jj > 0 and speed[jj] < 2.0 and j - jj < 40:
@@ -515,36 +821,16 @@ def window_raw(A, B, t0, t1):
         if c > 0.25 and not cin:
             corr_n += 1
         cin = c > 0.25
-    far = [B['far'][i] for i in range(i0, i1) if B['far'][i] >= 0]
-    delays = [B['delay'][i] for i in range(i0, i1) if B['delay'][i] > 0]
-
     # holes: B past the newest state while A runs, at B's own delay
-    hole_lag = percentile(delays, 50) / 1000 if delays else lag
-
-    def a_speed(q):
-        return math.hypot(interp(A['t'], A['x'], q) - interp(A['t'], A['x'], q - 0.1),
-                          interp(A['t'], A['z'], q) - interp(A['t'], A['z'], q - 0.1)) / 0.1
-
-    holes, start = [], None
-    for i in range(i0, i1):
-        on = B['ex'][i] == 1
-        if on and start is None:
-            start = i
-        if start is not None and (not on or i == i1 - 1):
-            s, e = bt[start], bt[min(i if not on else i + 1, len(bt) - 1)]
-            start = None
-            q = s - hole_lag
-            if a_speed(q + 0.05) >= RUNNING and a_speed(q + 0.15) >= RUNNING:
-                end = s
-                while end < e and a_speed(end - hole_lag) >= RUNNING:
-                    end += STEP
-                holes.append(min(end, e) - s)
-    a_run_s = STEP * sum(1 for j in range(n - k) if speed[j] >= RUNNING)
+    holes = [cut for _, _, cut in hole_runs(A, B, i0, i1, percentile(delays, 50) / 1000 if delays else lag)] \
+        if delays or measured else []
+    a_run_s = STEP * sum(1 for j in range(n - run_k) if speed[j] >= RUNNING)
     tiers = [(bt[i], B['far'][i]) for i in range(i0, i1) if B['far'][i] >= 0]
     b_s = bt[i1 - 1] - bt[i0] if i1 - i0 > 60 else 0.0
 
     return {
-        'runs': 1, 'secs': t1 - t0, 'lags': [fine_lag(ax, az, bx, bz, moving, k) * STEP], 'errs': errs,
+        'runs': 1, 'secs': t1 - t0, 'lags': [fine * STEP] if measured else [], 'errs': errs,
+        'holds': [pause(h, ax, az, bx, bz, va, speed, speed_b, vb) for h in holds],
         'dvs': dvs, 'jumps': jumps,
         **{f'dvs_{p}': dv_parts[p] for p in PARTS},
         'steady_s': steady_s, 'hitch_s': hitch_s, 'back_n': back_n, 'run_s': run_s, 'back_max': back_max,
@@ -561,7 +847,7 @@ def window_raw(A, B, t0, t1):
     }
 
 
-LISTS = ('lags', 'errs', 'dvs', 'overs', 'holes', 'delays', *(f'dvs_{p}' for p in PARTS))
+LISTS = ('lags', 'holds', 'errs', 'dvs', 'overs', 'holes', 'delays', *(f'dvs_{p}' for p in PARTS))
 MAXES = ('back_max', 'back_straight_max', 'corr_max')
 
 
@@ -586,28 +872,33 @@ def summarize(raw):
     values, rates over all their seconds, maxima over all; a pool's lag is the median of its runs' lags."""
     holes, overs, delays = raw['holes'], raw['overs'], raw['delays']
     steady_s, hitch_s = raw['steady_s'], raw['hitch_s']
+    lagged = bool(raw['lags'])  # without a lag nothing that reads A at it has a value
+
+    def at_lag(v):
+        return v if lagged else math.nan
+
     return {
         'secs': round(raw['secs'], 1),
-        'lag_ms': round(1000 * median(raw['lags'])),
-        'pos_p50_cm': round(100 * percentile(raw['errs'], 50), 1),
-        'pos_p95_cm': round(100 * percentile(raw['errs'], 95), 1),
-        'dv_p50_steady': round(percentile(raw['dvs'], 50), 3),
-        'dv_p95_steady': round(percentile(raw['dvs'], 95), 2),
-        'dv_p99_steady': round(percentile(raw['dvs'], 99), 2),
+        'lag_ms': rounded(1000 * median(raw['lags']), None),
+        'pos_p50_cm': rounded(100 * percentile(raw['errs'], 50), 1),
+        'pos_p95_cm': rounded(100 * percentile(raw['errs'], 95), 1),
+        'dv_p50_steady': rounded(percentile(raw['dvs'], 50), 3),
+        'dv_p95_steady': rounded(percentile(raw['dvs'], 95), 2),
+        'dv_p99_steady': rounded(percentile(raw['dvs'], 99), 2),
         'jumps04_pm': per_min(raw['jumps'], steady_s),
-        'steady_s': round(steady_s, 1),
+        'steady_s': at_lag(round(steady_s, 1)),
         'hitch_share': round(hitch_s / (hitch_s + steady_s), 3) if hitch_s + steady_s else math.nan,
         'back_pm': per_min(raw['back_n'], raw['run_s']),
-        'back_max_cm': round(100 * raw['back_max'], 1),
+        'back_max_cm': at_lag(round(100 * raw['back_max'], 1)),
         'back_straight_pm': per_min(raw['back_straight_n'], raw['straight_s']),
-        'back_straight_max_cm': round(100 * raw['back_straight_max'], 1),
-        'back_stop_n': raw['back_stop_n'],
-        'back_turn_n': raw['back_turn_n'],
-        'stops': len(overs),
+        'back_straight_max_cm': at_lag(round(100 * raw['back_straight_max'], 1)),
+        'back_stop_n': at_lag(raw['back_stop_n']),
+        'back_turn_n': at_lag(raw['back_turn_n']),
+        'stops': at_lag(len(overs)),
         'stop_over_max_cm': round(100 * max(overs), 1) if overs else math.nan,
         'hole_pm': per_min(sum(1 for h in holes if h >= 0.1), raw['a_run_s']),
         'hole300_pm': per_min(sum(1 for h in holes if h >= 0.3), raw['a_run_s']),
-        'hole_max_ms': round(1000 * max(holes, default=0.0)),
+        'hole_max_ms': round(1000 * max(holes, default=0.0)) if raw['a_run_s'] else math.nan,
         'extrap_moving': round(raw['ex_n'] / raw['mov_n'], 3) if raw['mov_n'] else math.nan,
         'corr025_pm': per_min(raw['corr_n'], raw['b_s']) if raw['b_s'] else math.nan,
         'corr_max_m': round(raw['corr_max'], 2),
@@ -621,13 +912,20 @@ def summarize(raw):
             (f'dv_p50_{p}', rounded(percentile(raw[f'dvs_{p}'], 50), 3)),
             (f'dv_p95_{p}', rounded(percentile(raw[f'dvs_{p}'], 95), 2)),
             (f'dv_p99_{p}', rounded(percentile(raw[f'dvs_{p}'], 99), 2)),
-            (f'dv_{p}_s', round(STEP * len(raw[f'dvs_{p}']), 1)))},
+            (f'dv_{p}_s', at_lag(round(STEP * len(raw[f'dvs_{p}']), 1))))},
+        'holds': len(raw['holds']),
+        **{f: rounded((worst if f in PAUSE_WORST else median)([h[f] for h in raw['holds']]), digits)
+           for f, digits in PAUSE.items()},
     }
 
 
 def rounded(x, digits):
     """`x` rounded, NaN kept as `math.nan` itself, so that two rows without a value compare equal."""
-    return x if x != x else round(x, digits)
+    return math.nan if x != x else round(x, digits)
+
+
+def worst(values):
+    return max((v for v in values if v == v), default=math.nan)
 
 
 def median(values):
@@ -643,7 +941,7 @@ FIELDS = ['secs', 'lag_ms', 'pos_p50_cm', 'pos_p95_cm', 'dv_p50_steady', 'dv_p95
           'jumps04_pm', 'steady_s', 'hitch_share', 'back_pm', 'back_max_cm', 'back_straight_pm',
           'back_straight_max_cm', 'back_stop_n', 'back_turn_n', 'stops', 'stop_over_max_cm', 'hole_pm',
           'hole300_pm', 'hole_max_ms', 'extrap_moving', 'corr025_pm', 'corr_max_m', 'far_share', 'tier_pm',
-          'delay_p50_ms', 'b_fps', 'b_hitch_frames', 'b_frames20']
+          'delay_p50_ms', 'b_fps', 'b_hitch_frames', 'b_frames20', 'holds', *PAUSE]
 OVERSHOOT = 20.0  # cm: a stop drawn this far past A's rest point is an overshoot episode
 
 
@@ -794,36 +1092,156 @@ def measure_raw(samples):
     return out
 
 
+# ----------------------------------------------------------------------------------------- the reference file
+
+REFERENCE_FORMAT = 'dcl-replication-reference/1'
+
+
+def finite(v):
+    """`v` with every NaN as None, for strict JSON."""
+    if isinstance(v, dict):
+        return {k: finite(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [finite(x) for x in v]
+    return None if isinstance(v, float) and not math.isfinite(v) else v
+
+
+def input_name(path):
+    """An input's name without its dir, so a reference names no machine's paths."""
+    return pathlib.Path(path).name.removesuffix('.gz').removesuffix('.jsonl')
+
+
+def case_runs(windows, aliases=None, min_fps=0.0):
+    """({case: [(run name, raw)]}, {case: [dropped]}) of [(input, segment, raw)]: one run per input and case, its
+    repeats pooled (see the docstring)."""
+    by = {}
+    for name, segment, raw in windows:
+        label = input_name(name).split('__')[0] if segment == 'all' else segment.split('#')[0]
+        case = (aliases or {}).get(label, label)
+        by.setdefault(case, {}).setdefault(name, []).append(raw)
+    runs, dropped = {}, {}
+    for case, inputs in by.items():
+        runs[case], dropped[case] = [], []
+        for name, raws in inputs.items():
+            raw = pool(raws)
+            fps = summarize(raw)['b_fps']
+            if min_fps and not fps >= min_fps:
+                dropped[case].append({'input': input_name(name), 'b_fps': fps})
+            else:
+                runs[case].append((input_name(name), raw))
+    return runs, dropped
+
+
+def make_reference(runs, dropped, sha):
+    """The reference file's object of `case_runs`' runs (see the docstring); a case without a run is left out."""
+    cases = {}
+    for case, named in sorted(runs.items()):
+        if not named:
+            continue
+        own = [summarize(raw) for _, raw in named]
+        values = cell([raw for _, raw in named])
+        spread = {}
+        for f in FIELDS:
+            v = [m[f] for m in own if m[f] == m[f]]
+            spread[f] = [min(v), max(v)] if v else None
+        cases[case] = {'n': values.pop('n'), 'values': values, 'spread': spread,
+                       'runs': [{'input': name, **m} for (name, _), m in zip(named, own)], 'dropped': dropped[case]}
+    return finite({'format': REFERENCE_FORMAT, 'sha': sha, 'cases': cases})
+
+
+def read_reference(path):
+    """{case: cell} of a reference file."""
+    ref = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
+    if obj(ref).get('format') != REFERENCE_FORMAT:
+        raise SystemExit(f'{path}: not a {REFERENCE_FORMAT} file')
+    return {case: {'n': c['n'], **c['values']} for case, c in ref['cases'].items()}
+
+
+def compare(cells, reference, layer=None, shift_ms=0.0):
+    """(rows, exit code) of a layer's {case: cell} against `read_reference`'s: the code is 1 when a metric
+    disagrees or only the layer lacks it, 3 when a case could not be judged, else 0."""
+    if shift_ms == 'fit':
+        shift_ms = lag_shift([(c, {k: math.nan if v is None else v for k, v in reference[case].items()})
+                              for case, c in cells.items() if case in reference])
+    rows, failed, unjudged = [], False, not cells
+    for case, c in sorted(cells.items()):
+        if case not in reference:
+            rows.append({'case': case, 'metric': None, 'ok': None, 'why': 'not in the reference'})
+            unjudged = True
+            continue
+        verdicts = agree(c, reference[case], case, shift_ms, layer_name=layer)
+        for rule in AGREE:
+            v = verdicts[rule.metric]
+            has = [x is not None and x == x for x in (v['layer'], v['headed'])]
+            if has == [False, True] and rule.at(case, layer)[0] != 'diag':
+                v.update(ok=False, why='missing in the layer')
+            rows.append({'case': case, 'metric': rule.metric, **v})
+        oks = [v['ok'] for v in verdicts.values()]
+        failed |= False in oks
+        unjudged |= all(ok is None for ok in oks)
+    return rows, 1 if failed else 3 if unjudged else 0
+
+
+def pairs(items, option, parser):
+    out = {}
+    for item in items:
+        key, eq, value = item.partition('=')
+        if not (key and eq and value):
+            parser.error(f'{option} takes <name>=<value>, not {item}')
+        out[key] = value
+    return out
+
+
 def main():
-    args = sys.argv[1:]
-    out = None
-    if '--csv' in args:
-        i = args.index('--csv')
-        out = args[i + 1]
-        del args[i:i + 2]
-    pooled = '--cell' in args
-    if pooled:
-        args.remove('--cell')
-    if not args or any(a.startswith('-') for a in args):
-        print(__doc__)
-        return 2
-    rows, raws = [], []
-    for a in args:
-        for name, samples in load(a):
-            for label, raw in measure_raw(samples):
-                raws.append(raw)
-                rows.append({'input': name, 'segment': label, **summarize(raw)})
-    for r in rows:
-        print(json.dumps(r))
-    if pooled:
-        print(json.dumps({'cell': cell(raws)}))
-    if out:
-        with open(out, 'w', newline='', encoding='utf-8') as f:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('inputs', nargs='+', help='a live trace or pair dir, a recording or a dir of recordings')
+    ap.add_argument('--csv', help='also write the rows here')
+    ap.add_argument('--cell', action='store_true', help='also print all windows as one cell')
+    ap.add_argument('--write-reference', metavar='JSON', help='write the inputs as the reference')
+    ap.add_argument('--sha', action='append', default=[], metavar='WHAT=SHA',
+                    help='a build the reference was recorded on')
+    ap.add_argument('--reference', metavar='JSON', help='test the inputs against this reference')
+    ap.add_argument('--layer', help="the layer's name, for its own rules (headless)")
+    ap.add_argument('--lag-shift', default='0', metavar='MS', help="the layer's constant lag shift, ms, or `fit`")
+    ap.add_argument('--alias', action='append', default=[], metavar='LABEL=CASE', help="a label's case")
+    ap.add_argument('--min-fps', type=float, default=0.0, help='leave out runs whose observer drew fewer')
+    a = ap.parse_args()
+    aliases, sha = pairs(a.alias, '--alias', ap), pairs(a.sha, '--sha', ap)
+    if a.write_reference and a.reference:
+        ap.error('--write-reference or --reference, not both')
+    if a.write_reference and not sha:
+        ap.error('--write-reference needs --sha <what>=<sha>, the builds it was recorded on')
+    try:
+        shift = a.lag_shift if a.lag_shift == 'fit' else float(a.lag_shift)
+    except ValueError:
+        ap.error(f'--lag-shift takes milliseconds or `fit`, not {a.lag_shift}')
+    windows = [(name, label, raw) for i in a.inputs for name, samples in load(i)
+               for label, raw in measure_raw(samples)]
+    rows = [{'input': name, 'segment': label, **summarize(raw)} for name, label, raw in windows]
+    if a.csv:
+        with open(a.csv, 'w', newline='', encoding='utf-8') as f:
             w = csv.DictWriter(f, fieldnames=['input', 'segment', *FIELDS])
             w.writeheader()
             w.writerows(rows)
-    return 0
+    if a.cell:
+        rows.append({'cell': cell([raw for _, _, raw in windows])})
+    code = 0
+    if a.write_reference or a.reference:
+        runs, dropped = case_runs(windows, aliases, a.min_fps)
+        if a.write_reference:
+            ref = make_reference(runs, dropped, sha)
+            if not ref['cases']:
+                raise SystemExit('no run long enough to write a reference from')
+            pathlib.Path(a.write_reference).write_text(json.dumps(ref, indent=1) + '\n', encoding='utf-8', newline='\n')
+        else:
+            cells = {case: cell([raw for _, raw in named]) for case, named in runs.items()}
+            rows, code = compare(cells, read_reference(a.reference), a.layer, shift)
+            rows = finite(rows)
+    for row in rows:
+        print(json.dumps(row))
+    return code
 
 
 if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8')  # the docstring's Δ on a Windows console
     sys.exit(main())
