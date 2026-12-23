@@ -5,6 +5,10 @@ import { MAX_STEPS, MAX_TICK_TIME } from './constants';
 export var tickAdvance = 0;
 // Duration of this tick's frame (AvatarMovementInfo.stepTime).
 export var frameTime = 0;
+// tickAdvance in two parts, the same for both models: the frames the scene missed since the last tick, which run on that
+// tick's input, and then this tick's own frame, which runs on its own.
+export var missedTime = 0;
+export var ownTime = 0;
 
 var lastFrameTime = 0;
 
@@ -13,7 +17,12 @@ export function beginTick(tickTime: number, stepTime: number) {
   frameTime = Math.min(Math.max(0, stepTime), MAX_TICK_TIME);
   tickAdvance = Math.max(0, tickTime + frameTime - lastFrameTime);
   lastFrameTime = frameTime;
+  // the engine rounds the two times it sends apart, so a tick that missed nothing can come out a few nanoseconds long
+  const missed = tickAdvance - frameTime;
+  missedTime = missed > ROUNDING ? missed : 0;
+  ownTime = tickAdvance - missedTime;
 }
+const ROUNDING = 1e-6; // s
 
 // Steps that cover `time`: one per frame of this tick's frame length, with the time split evenly between them.
 export function stepsFor(time: number): number {

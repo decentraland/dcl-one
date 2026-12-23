@@ -31,6 +31,13 @@ message PBAvatarMovementInfo {
   optional decentraland.common.Vector3 physics_force = 14;   // PhysicsCombinedForce.vector_2
   optional decentraland.common.Vector3 collider_velocity = 15;
   bool controlled = 16; // this scene's AvatarMovement is the one in use; the engine can still move the player itself, as for a movePlayerTo
+  // The stick that moves the player (the mobile joystick, a gamepad): x to the camera's right, y forward. Its length is
+  // how far it is pushed, 1 at most. Just past the dead zone a client may count from 0 (the mobile client) or
+  // send the raw push (the Explorer), and a setting of the player's can scale it (the Explorer's Movement sensitivity),
+  // so the same thumb position can differ between clients and players.
+  // Absent at rest, when keys move the player and while the walk key does. The IA_* direction, walk and run actions are
+  // sent beside it, in eight directions, for the scenes that read only those.
+  optional decentraland.common.Vector2 move_stick = 17;
 }
 
 // Mirror of the scene-driven movement animation currently playing, reported by the engine.

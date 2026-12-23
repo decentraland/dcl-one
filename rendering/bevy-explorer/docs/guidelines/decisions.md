@@ -1003,6 +1003,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   D-pad up and down and cycles it with the right stick pressed down. Here the D-pad is the scene's
   actions 1 and 3 and the right stick turns the camera, so the bumpers step the level, as they
   zoomed before, and the cycle is the V key only.
+- **A stick gives the scene its direction and its push.** A scene that drives the player gets the
+  stick in `AvatarMovementInfo.move_stick`, and the movement scene moves exactly that way, at a
+  speed from the walk to the jog the further the stick is pushed. The `IA_*` direction actions go
+  out beside it, in eight directions, for the scenes that read only those. The field is absent while
+  a key or a button moves the player, so a stick that drifts sets neither the speed nor the angle
+  then; past its dead zone it still presses its `IA_*` action, as it always did, so W and a drift to
+  the side move diagonally. It is absent too while walking is on, where the speed is the walk's and
+  the direction one of the eight. A HUD surface that opens takes neither the stick nor its actions
+  from the scene until the player lets go, as with a key. The *Movement sensitivity* setting scales
+  the push, so a low one also lowers the top speed. A flick to the side turns the move over a few
+  frames, one past the side starts from as far round on the stick's side, and a stick pulled
+  straight back turns the move at once, as the opposite key does. The animation goes from the walk
+  to the jog with the speed. The avatar jogs from 55 % push and walks again below 40 %, so a thumb
+  held near the middle keeps one gait.
 - **A tap of the walk key toggles walking.** unity-explorer walks only while the key is held. Here,
   on every platform, a tap of the walk key (left Ctrl, `IaWalk`; let go within 0.25 s, as a
   right-button tap toggles the camera lock) turns walking on until the next tap, and a hold walks
@@ -2104,6 +2118,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   heading in one frame. Don't copy the per-frame share, and don't give a part of a step a share
   compounded from 1/6: the lerp's share does not add up over a wide gap, and an about-turn at
   144 fps runs 2° behind 60 fps after 0.1 s.
+- **The local player moves on the keys of the same frame.** The movement scene runs the step of a
+  tick's own frame on that tick's keys, so a walk or a jump shows in the first frame after the
+  press when the scene's reply lands in its frame. unity-explorer moves on the keys of the frame
+  before, so the press shows in the second (33 ms at 60 fps). The steps for frames the scene
+  missed still run on the previous tick's keys: the press came after them. The walk, the jump and
+  the glider split a late tick at the same point (`movement-scene/src/clock.ts`).
 - **The lobby backgrounds are listed Game World first.** Unity lists Halloween 2026 first, and
   the first entry is the default whenever the `alfa-lobby-backgrounds` feature flag names none.
   Here Game World is first (`LOBBY_STAGE_PRESETS` in `library/explorer-core/engine/lobbyStage.ts`),

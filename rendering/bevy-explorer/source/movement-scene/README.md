@@ -19,11 +19,12 @@ corepack pnpm@12.21.0 run build
 
 `build` bundles `src/index.ts` into `bin/game.js` and type-checks it.
 
-The scene builds with the SDK published from the `experimental-bevy`
-branch of `decentraland/js-sdk-toolchain`, its final build (the version is in `package.json`).
-The SDK in `library/js-sdk-toolchain` does not export `AvatarMovement` or
-`AvatarMovementInfo`, and its `raycastSystem` has no `shape` or `includeWorld` option
-([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)); the scene uses all of them.
+The scene builds with an SDK preview from a pull request of this repository (the version is in
+`package.json`). A release of the SDK in `library/js-sdk-toolchain` does not export
+`AvatarMovement` or `AvatarMovementInfo`
+([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)), so the preview is built from a
+commit that empties `NON_EXPOSED_LIST` (`scripts/protocol-buffer-generation/index.ts`) and is
+reverted before the pull request merges. A new field in either component needs a new preview.
 
 ## Tests
 
@@ -40,7 +41,8 @@ exist only inside the engine, so the bundle replaces them with empty modules. A 
 scene's logic through its exported functions: the vertical model's state and step
 (`src/vertical.ts`), the steep face the ground casts find and the slope state (`src/ground.ts`,
 `src/slope.ts`), the gait each key moves at under an input modifier (`src/parameters.ts`), the
-reply's horizontal velocity and the move speed the animation reads (`src/horizontal.ts`), the
+reply's horizontal velocity, the move speed the animation reads and the step a stick moves by
+(`src/horizontal.ts`), the
 animator and its state machine (`src/animator.ts`, `src/character-animator.ts`), the animator's
 parameters as the scene derives them from the movement model, with the jump, glide, slope slide and
 emote rules and the gait of a move the engine makes itself (`src/animation-parameters.ts`), that

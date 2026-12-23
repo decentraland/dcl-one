@@ -42,6 +42,11 @@ impl WalkToggle {
         self.toggled
     }
 
+    /// The player walks: the key is held, or a tap turned walking on.
+    pub fn walking(&self) -> bool {
+        self.active
+    }
+
     /// Walking started this frame: a scene's root hears `IaWalk` go down.
     pub fn started(&self) -> bool {
         self.active && !self.was_active

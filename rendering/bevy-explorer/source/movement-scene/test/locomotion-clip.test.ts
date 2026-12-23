@@ -42,11 +42,16 @@ test('the ground clip and the jump\'s take-off come from one gait classification
 })
 
 // Holds a gait at a ground speed for 2 s; the locomotion clip and its rate.
-function held(gait: ModelState['gait'], horizontalSpeed: number): [string?, number?] {
-  const p = new AnimationParameters()
-  let tick = p.update(model({ gait, horizontalSpeed }), DT)
-  for (let i = 0; i < 120; i++) tick = p.update(model({ gait, horizontalSpeed }), DT)
+function held(gait: ModelState['gait'], horizontalSpeed: number, stick = false): [string?, number?] {
+  const tick = holdTick(gait, horizontalSpeed, stick)
   return [name(tick.locomotion.src), +tick.locomotion.speed.toFixed(6)]
+}
+
+function holdTick(gait: ModelState['gait'], horizontalSpeed: number, stick: boolean) {
+  const p = new AnimationParameters()
+  let tick = p.update(model({ gait, horizontalSpeed, stick }), DT)
+  for (let i = 0; i < 120; i++) tick = p.update(model({ gait, horizontalSpeed, stick }), DT)
+  return tick
 }
 
 test('up to its gait\'s default speed the locomotion clip plays at the rate of its tree', () => {
@@ -268,4 +273,85 @@ test('a move the engine makes plays the clip of its speed, with no key held', ()
   assert.equal(clip(ENGINE_RUN_SPEED), 'Jog')
   assert.equal(clip(ENGINE_RUN_SPEED + 0.1), 'Run')
   assert.equal(clip(12), 'Run')
+})
+
+test('a stick held at the walk\'s or the jog\'s speed plays what the keys play there', () => {
+  assert.deepEqual(held('jog', 1.5, true), held('walk', 1.5))
+  assert.deepEqual(held('jog', 8, true), held('jog', 8))
+  // the run key, and a walk with the jog disabled, are one speed with a stick too
+  assert.deepEqual(held('run', 10, true), held('run', 10))
+  assert.deepEqual(held('walk', 1.5, true), held('walk', 1.5))
+})
+
+test('a stick pushed further never slows the walk under its pace nor changes a clip\'s rate at once', () => {
+  let last = held('jog', 1.5, true)
+  for (let speed = 1.5; speed <= 8; speed += 0.05) {
+    const [clip, rate] = held('jog', speed, true)
+    if (clip === 'Walk') assert.ok(rate! >= 1, `${speed} m/s: ${rate}`)
+    if (clip === last[0]) assert.ok(Math.abs(rate! - last[1]!) < 0.02, `${speed} m/s: ${last[1]} to ${rate}`)
+    else assert.deepEqual([last[0], clip], ['Walk', 'Jog'])
+    last = [clip, rate]
+  }
+  assert.equal(last[0], 'Jog')
+})
+
+test('a stick\'s steps sound as the clip it plays', () => {
+  for (const speed of [1.5, 3, 4.7, 4.8, 6, 8]) {
+    const tick = holdTick('jog', speed, true)
+    assert.equal(tick.gait, name(tick.locomotion.src)!.toLowerCase(), `${speed} m/s`)
+  }
+})
+
+test('a stick held near half push keeps one clip and one step sound', () => {
+  for (const hertz of [1, 3]) {
+    for (const from of [1.5, 8]) {
+      const p = new AnimationParameters()
+      for (let i = 0; i < 120; i++) p.update(model({ gait: 'jog', horizontalSpeed: from, stick: true }), DT)
+      const seen = new Set<string>()
+      for (let i = 0; i < 600; i++) {
+        const push = 0.5 + 0.03 * Math.sin(2 * Math.PI * hertz * i * DT)
+        const tick = p.update(model({ gait: 'jog', horizontalSpeed: 1.5 + 6.5 * push, stick: true }), DT)
+        // past the ease from the speed it held before
+        if (i > 60) seen.add(`${name(tick.locomotion.src)} ${tick.gait}`)
+      }
+      assert.deepEqual([...seen], [from === 1.5 ? 'Walk walk' : 'Jog jog'], `${hertz} Hz from ${from} m/s`)
+    }
+  }
+})
+
+test('a jump takes off in the tier of the clip a stick plays, near half push too', () => {
+  for (const [from, clip, start] of [[1.5, 'Walk', 'Jump_Start'], [8, 'Jog', 'Jog_Jump_Start']] as const) {
+    for (const speed of [4.5, 4.75, 5]) {
+      const p = new AnimationParameters()
+      const animator = new Animator(CHARACTER_ANIMATOR)
+      let ground = ''
+      for (const horizontalSpeed of [from, speed]) {
+        for (let i = 0; i < 120; i++) {
+          const tick = p.update(model({ gait: 'jog', horizontalSpeed, stick: true }), DT)
+          animator.update(tick.params, DT)
+          ground = tick.locomotion.src
+        }
+      }
+      const jump = p.update(model({ gait: 'jog', horizontalSpeed: speed, stick: true, jumpCount: 1, jumpStartHeight: 0 }), DT)
+      assert.deepEqual([name(ground), name(animator.update(jump.params, DT).clip)], [clip, start], `${from} to ${speed} m/s`)
+    }
+  }
+})
+
+test('a stick let go near half push eases to a stop without a flash of the other gait', () => {
+  for (const [from, clips] of [[1.5, ['Walk', 'Idle']], [8, ['Jog', 'Walk', 'Idle']]] as const) {
+    const p = new AnimationParameters()
+    const seen: string[] = []
+    const hold = (horizontalSpeed: number, ticks: number, o: Partial<ModelState>) => {
+      for (let i = 0; i < ticks; i++) {
+        const clip = name(p.update(model({ horizontalSpeed, ...o }), DT).locomotion.src)!
+        if (seen[seen.length - 1] !== clip) seen.push(clip)
+      }
+    }
+    hold(from, 120, { gait: 'jog', stick: true })
+    seen.length = 0
+    hold(4.85, 120, { gait: 'jog', stick: true })
+    hold(0, 60, { gait: 'idle' })
+    assert.deepEqual(seen, clips, `from ${from} m/s`)
+  }
 })

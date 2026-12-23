@@ -33,7 +33,7 @@ use comms::{
     CommsPlugin,
 };
 use console::ConsolePlugin;
-use input_manager::{CumulativeAxisData, InputPriorities, WalkToggle};
+use input_manager::{CumulativeAxisData, InputPriorities, ScenePresses, WalkToggle};
 use ipfs::{map_realm_name, IpfsIoPlugin};
 use nft::asset_source::Nft;
 use restricted_actions::RestrictedActionsPlugin;
@@ -102,6 +102,8 @@ pub fn scene_runtime_resources(app: &mut App) {
         .init_resource::<InputPriorities>()
         // the offline apps render, so the pointer results send scene roots the walk toggle's edges
         .init_resource::<WalkToggle>()
+        // and a client's movement reads the presses that reached scenes
+        .init_resource::<ScenePresses>()
         .init_resource::<CumulativeAxisData>()
         .init_resource::<ToolTips>()
         .init_resource::<SceneGlobalLight>()
@@ -426,6 +428,10 @@ mod tests {
 
     /// The scene server's app for a run, as `assemble` builds it.
     fn assembled(preview: bool, realm: &str) -> App {
+        assembled_as(true, preview, realm)
+    }
+
+    fn assembled_as(server_mode: bool, preview: bool, realm: &str) -> App {
         let mut app = App::new();
         app.add_plugins(TaskPoolPlugin::default());
         let launch = LaunchOptions {
@@ -435,7 +441,14 @@ mod tests {
         // finalized as `main` does, which `setup` needs to run
         let mut wallet = Wallet::default();
         wallet.finalize_as_guest_with_seed([1; 32]);
-        assemble(&mut app, AppConfig::default(), &launch, realm, true, wallet);
+        assemble(
+            &mut app,
+            AppConfig::default(),
+            &launch,
+            realm,
+            server_mode,
+            wallet,
+        );
         app
     }
 
@@ -459,6 +472,22 @@ mod tests {
             *app.world().resource::<avatar::attach::AttachTargets>(),
             avatar::attach::AttachTargets::Players
         );
+    }
+
+    /// A system that reads a resource only the windowed app adds panics here, and in the headless
+    /// binary is skipped every frame: the scenes would never hear of the player's movement.
+    #[test]
+    fn a_headless_client_tells_scenes_how_the_player_moves() {
+        let mut app = assembled_as(false, false, "https://realm.example.test/main");
+        // the binary adds it to a client
+        app.add_plugins(user_input::avatar_movement::AvatarMovementPlugin);
+        app.finish();
+        app.cleanup();
+        for _ in 0..3 {
+            app.update();
+        }
+        let info = &app.world().resource::<AvatarMovementInfo>().0;
+        assert!(info.step_time > 0.0, "{info:?}");
     }
 
     /// The assembled app keeps its crdt context's player colliders for trigger areas. Which players

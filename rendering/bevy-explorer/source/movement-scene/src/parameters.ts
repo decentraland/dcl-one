@@ -35,17 +35,20 @@ export function initParameters(
     locomotion: DeepReadonlyObject<PBAvatarLocomotionSettings> | undefined,
     modifiers: DeepReadonlyObject<PBInputModifier> | undefined
 ) {
-    // Engine-provided locomotion values win over the settings.ts defaults.
-    const baseSprintSpeed = locomotion?.runSpeed ?? settings.sprintSpeed;
-    const baseJogSpeed = locomotion?.jogSpeed ?? settings.jogSpeed;
-    const baseWalkSpeed = locomotion?.walkSpeed ?? settings.walkSpeed;
+    // Engine-provided locomotion values win over the settings.ts defaults. A speed that isn't finite would leave the move
+    // NaN for good.
+    const speedOr = (speed: number | undefined, byDefault: number) =>
+        speed !== undefined && Number.isFinite(speed) ? speed : byDefault;
+    const baseSprintSpeed = speedOr(locomotion?.runSpeed, settings.sprintSpeed);
+    const baseJogSpeed = speedOr(locomotion?.jogSpeed, settings.jogSpeed);
+    const baseWalkSpeed = speedOr(locomotion?.walkSpeed, settings.walkSpeed);
 
     const baseJumpHeight = locomotion?.jumpHeight ?? settings.jumpHeight;
     const baseSprintJumpHeight = locomotion?.runJumpHeight ?? settings.sprintJumpHeight;
 
     // Double-jump height and glide speeds have no entry in settings.ts, so the constants are their defaults.
     doubleJumpHeight = locomotion?.doubleJumpHeight ?? DOUBLE_JUMP_HEIGHT;
-    glidingSpeed = locomotion?.glidingSpeed ?? GLIDE_HORIZONTAL_SPEED;
+    glidingSpeed = speedOr(locomotion?.glidingSpeed, GLIDE_HORIZONTAL_SPEED);
     // The sink speed sets the glide's time constant (vertical.ts), so a value that isn't finite falls back to the
     // default, and it stays within the fall limit.
     const sink = locomotion?.glidingFallingSpeed ?? GLIDE_FALL_SPEED;

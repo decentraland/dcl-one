@@ -153,6 +153,7 @@ impl Plugin for InputManagerPlugin {
         app.init_resource::<InputPriorities>();
         app.init_resource::<SystemActionStreams>();
         app.init_resource::<WalkToggle>();
+        app.init_resource::<ScenePresses>();
         app.insert_resource(CumulativeAxisData {
             multipliers: HashMap::from_iter([
                 (AxisIdentifier::GamepadRight, 10.0),
@@ -236,7 +237,12 @@ impl CumulativeAxisData {
     }
 
     pub fn analog(&self, ident: AxisIdentifier, dir: InputDirection) -> f32 {
-        Self::_analog(self.current.get(&ident), dir) * self.multipliers.get(&ident).unwrap_or(&1.0)
+        self.push(ident, dir) * self.multipliers.get(&ident).unwrap_or(&1.0)
+    }
+
+    /// How far the axis is pushed, without the multiplier that suits it to the camera.
+    fn push(&self, ident: AxisIdentifier, dir: InputDirection) -> f32 {
+        Self::_analog(self.current.get(&ident), dir)
     }
 }
 
@@ -364,63 +370,69 @@ impl InputManager<'_, '_> {
     }
 
     pub fn get_analog(&self, set: InputDirectionalSet, priority: InputPriority) -> Vec2 {
-        let mut amts = set.actions.iter().map(|a| {
-            let Some(a) = a else {
-                return 0.0;
-            };
-            self.inputs(*a)
-                .map(|item| match item {
-                    InputIdentifier::Key(k) => {
-                        if self.key_input.pressed(*k) && self.check_priority(item, priority) {
-                            1.0
-                        } else {
-                            0.0
-                        }
-                    }
-                    InputIdentifier::Mouse(mb) => {
-                        if self.mouse_input.pressed(*mb) && self.check_priority(item, priority) {
-                            1.0
-                        } else {
-                            0.0
-                        }
-                    }
-                    InputIdentifier::Gamepad(b) => {
-                        if self
-                            .gamepads
-                            .iter()
-                            .flat_map(|gp| gp.get_pressed())
-                            .any(|p| p == b)
-                            && self.check_priority(item, priority)
-                        {
-                            1.0
-                        } else {
-                            0.0
-                        }
-                    }
-                    InputIdentifier::Analog(axis, input_direction) => {
-                        let analog = self.axis_data.analog(*axis, *input_direction);
-                        if analog > 0.0 && self.check_priority(item, priority) {
-                            analog
-                        } else {
-                            0.0
-                        }
-                    }
-                })
-                .sum::<f32>()
-        });
-
         let mouse = if set == POINTER_SET {
             self.axis_data.raw_mouse
         } else {
             Vec2::ZERO
         };
+        let inputs = self.directional_sum(set, |item| {
+            if !self.check_priority(item, priority) {
+                return 0.0;
+            }
+            match item {
+                InputIdentifier::Analog(axis, direction) => {
+                    self.axis_data.analog(*axis, *direction)
+                }
+                _ if self.input_down(item) => 1.0,
+                _ => 0.0,
+            }
+        });
+        (mouse + inputs) * self.sensitivity(set)
+    }
 
-        (mouse
-            + Vec2::new(
-                amts.next().unwrap() - amts.next().unwrap(),
-                amts.next().unwrap() - amts.next().unwrap(),
-            ))
-            * self.map.sensitivities.get(&set.label).unwrap_or(&1.0)
+    /// The stick that moves the player in scenes, by the analog bindings of `set` and the player's
+    /// sensitivity for it, at most 1 long. It lasts as long as its presses do in scenes
+    /// ([`Self::scene_edges`]): a stick held when a HUD surface opens keeps its direction and its
+    /// push until it is let go, as the actions it holds down do. None while a key or a button holds
+    /// `set` in scenes: a stick that drifts then sets neither the speed nor the angle, though past
+    /// its dead zone it still presses its actions.
+    pub fn get_stick(&self, set: InputDirectionalSet, presses: &ScenePresses) -> Option<Vec2> {
+        let mut held = false;
+        for action in set.actions.into_iter().flatten() {
+            for input in self.inputs(action) {
+                if self.held_in_scenes(action, input, presses) {
+                    if !matches!(input, InputIdentifier::Analog(..)) {
+                        return None;
+                    }
+                    held = true;
+                }
+            }
+        }
+        if !held {
+            return None;
+        }
+        let stick = self.directional_sum(set, |item| match item {
+            InputIdentifier::Analog(axis, direction) => self.axis_data.push(*axis, *direction),
+            _ => 0.0,
+        });
+        let stick = (stick * self.sensitivity(set)).clamp_length_max(1.0);
+        (stick != Vec2::ZERO).then_some(stick)
+    }
+
+    /// Right less left and up less down over the bindings of `set`, each worth its `amount`.
+    fn directional_sum(
+        &self,
+        set: InputDirectionalSet,
+        amount: impl Fn(&InputIdentifier) -> f32,
+    ) -> Vec2 {
+        let [right, left, up, down] = set
+            .actions
+            .map(|action| action.map_or(0.0, |a| self.inputs(a).map(&amount).sum::<f32>()));
+        Vec2::new(right - left, up - down)
+    }
+
+    fn sensitivity(&self, set: InputDirectionalSet) -> f32 {
+        *self.map.sensitivities.get(&set.label).unwrap_or(&1.0)
     }
 
     fn input_just_down(&self, input: &InputIdentifier) -> bool {
@@ -468,6 +480,32 @@ impl InputManager<'_, '_> {
         }
     }
 
+    /// A press of this frame reaches scenes: nothing above them holds its input.
+    fn press_reaches_scenes(&self, input: &InputIdentifier) -> bool {
+        self.input_just_down(input) && self.check_priority(input, InputPriority::Scene)
+    }
+
+    /// A press in [`ScenePresses`] is not released yet. An input can stop being down with no
+    /// release edge (a pad that disconnects, a button reset while the window is away).
+    fn press_lasts(&self, input: &InputIdentifier) -> bool {
+        self.input_down(input) && !self.input_just_up(input)
+    }
+
+    /// Whether scenes have `action` down by `input` this frame: a press in `presses` that still
+    /// lasts, or one of this frame that [`Self::scene_edges`] has yet to add.
+    fn held_in_scenes(
+        &self,
+        action: Action,
+        input: &InputIdentifier,
+        presses: &ScenePresses,
+    ) -> bool {
+        let Action::Scene(action) = action else {
+            return false;
+        };
+        (presses.0.contains(&(action, *input)) && self.press_lasts(input))
+            || (self.press_reaches_scenes(input) && self.input_down(input))
+    }
+
     /// The frame's presses and releases of scene actions. A press reaches scenes while nothing
     /// above them holds its input. A release reaches them only for a press that did, whatever
     /// holds the input by then: a scene gets neither edge without the other, so a key a HUD
@@ -476,10 +514,8 @@ impl InputManager<'_, '_> {
     pub fn scene_edges(&self, presses: &mut ScenePresses) -> SceneEdges {
         let mut edges = SceneEdges::default();
 
-        // an input can stop being down with no release edge (a pad that disconnects, a button
-        // reset while the window is away): its press still gets its release
         presses.0.retain(|(action, input)| {
-            if self.input_down(input) && !self.input_just_up(input) {
+            if self.press_lasts(input) {
                 return true;
             }
             if !edges.up.contains(action) {
@@ -493,8 +529,7 @@ impl InputManager<'_, '_> {
                 continue;
             };
             for input in inputs {
-                if !self.input_just_down(input) || !self.check_priority(input, InputPriority::Scene)
-                {
+                if !self.press_reaches_scenes(input) {
                     continue;
                 }
                 if !edges.down.contains(action) {
@@ -514,8 +549,9 @@ impl InputManager<'_, '_> {
 }
 
 /// The inputs whose press reached scenes and that are not released yet, each with the scene
-/// action it pressed. Kept by the system that sends scenes their input events.
-#[derive(Default)]
+/// action it pressed. The system that sends scenes their input events keeps it
+/// ([`InputManager::scene_edges`]).
+#[derive(Resource, Default)]
 pub struct ScenePresses(HashSet<(CommonInputAction, InputIdentifier)>);
 
 /// The scene actions pressed and released in a frame ([`InputManager::scene_edges`]). The two
@@ -1058,7 +1094,10 @@ fn reset_controls_command(
 #[cfg(test)]
 mod tests {
     use bevy::ecs::system::SystemId;
-    use common::rpc::{RpcStreamReceiver, RpcStreamSender};
+    use common::{
+        inputs::MOVE_SET,
+        rpc::{RpcStreamReceiver, RpcStreamSender},
+    };
 
     use super::*;
 
@@ -1158,6 +1197,176 @@ mod tests {
             edges(&mut receiver),
             [(SystemAction::Emote, true), (SystemAction::Emote, false)]
         );
+    }
+
+    /// The stick a scene gets each frame, read before the scene edges of the frame, as the player's
+    /// movement is.
+    struct StickRig {
+        world: World,
+        stick: SystemId<(), Option<Vec2>>,
+        edges: SystemId<(), SceneEdges>,
+    }
+
+    impl StickRig {
+        fn new() -> Self {
+            let (mut world, _receiver) = world();
+            world.init_resource::<ScenePresses>();
+            let stick = world.register_system(|input: InputManager, presses: Res<ScenePresses>| {
+                input.get_stick(MOVE_SET, &presses)
+            });
+            let edges =
+                world.register_system(|input: InputManager, mut presses: ResMut<ScenePresses>| {
+                    input.scene_edges(&mut presses)
+                });
+            Self {
+                world,
+                stick,
+                edges,
+            }
+        }
+
+        /// One frame with the stick at `axes`: what scenes get of it, and the frame's edges.
+        fn frame(&mut self, axes: Vec2) -> (Option<Vec2>, SceneEdges) {
+            let mut axis_data = self.world.resource_mut::<CumulativeAxisData>();
+            axis_data.prev = std::mem::take(&mut axis_data.current);
+            axis_data.current.insert(AxisIdentifier::GamepadLeft, axes);
+            let stick = self.world.run_system(self.stick).unwrap();
+            let edges = self.world.run_system(self.edges).unwrap();
+            self.keys().clear();
+            (stick, edges)
+        }
+
+        fn stick(&mut self, axes: Vec2) -> Option<Vec2> {
+            self.frame(axes).0
+        }
+
+        fn keys(&mut self) -> Mut<'_, ButtonInput<KeyCode>> {
+            self.world.resource_mut::<ButtonInput<KeyCode>>()
+        }
+
+        fn hud_surface(&mut self, open: bool) {
+            let mut priorities = self.world.resource_mut::<InputPriorities>();
+            if open {
+                priorities.reserve(InputType::All, InputPriority::Ui);
+            } else {
+                priorities.release(InputType::All, InputPriority::Ui);
+            }
+        }
+    }
+
+    #[test]
+    fn the_stick_that_moves_the_player() {
+        let mut rig = StickRig::new();
+        assert_eq!(rig.stick(Vec2::ZERO), None);
+        // x to the right and y forward, as far as it is pushed, from the frame of its press
+        let push = Vec2::new(0.3, -0.4);
+        assert_eq!(rig.stick(push), Some(push));
+        assert_eq!(rig.stick(push), Some(push));
+        // a pad's square corner is a full push
+        let corner = rig.stick(Vec2::ONE).unwrap();
+        assert!((corner.length() - 1.0).abs() < 1e-6, "{corner}");
+        assert_eq!(rig.stick(Vec2::ZERO), None);
+
+        // a key moves the player and the stick only drifts
+        rig.keys().press(KeyCode::KeyW);
+        assert_eq!(rig.stick(Vec2::new(0.06, 0.0)), None);
+        assert_eq!(rig.stick(Vec2::new(0.06, 0.0)), None);
+    }
+
+    #[test]
+    fn the_movement_sensitivity_scales_the_stick() {
+        let mut rig = StickRig::new();
+        let push = Vec2::new(0.3, -0.4);
+        for (sensitivity, length) in [(0.5, 0.25), (1.5, 0.75), (4.0, 1.0)] {
+            rig.world
+                .resource_mut::<InputMap>()
+                .sensitivities
+                .insert(MOVE_SET.label, sensitivity);
+            let stick = rig.stick(push).unwrap();
+            assert!((stick.length() - length).abs() < 1e-6, "{stick}");
+            assert!(
+                stick.angle_to(push).abs() < 1e-6,
+                "it keeps its angle: {stick}"
+            );
+        }
+    }
+
+    /// The right stick's multiplier is for the camera.
+    #[test]
+    fn a_player_moved_by_the_right_stick_goes_as_far_as_it_is_pushed() {
+        let mut rig = StickRig::new();
+        let mut map = rig.world.resource_mut::<InputMap>();
+        for inputs in map.inputs.values_mut() {
+            for input in inputs {
+                if let InputIdentifier::Analog(axis @ AxisIdentifier::GamepadLeft, _) = input {
+                    *axis = AxisIdentifier::GamepadRight;
+                }
+            }
+        }
+        let push = Vec2::new(0.1, 0.2);
+        let mut axis_data = rig.world.resource_mut::<CumulativeAxisData>();
+        axis_data
+            .multipliers
+            .insert(AxisIdentifier::GamepadRight, 10.0);
+        axis_data.current.insert(AxisIdentifier::GamepadRight, push);
+        assert_eq!(rig.world.run_system(rig.stick).unwrap(), Some(push));
+    }
+
+    /// `get_stick` and `scene_edges` agree on a key let go and pressed again within a frame, under
+    /// a HUD surface: scenes get its release and not the new press.
+    #[test]
+    fn a_key_pressed_again_on_a_hud_surface_no_longer_holds_the_move() {
+        let mut rig = StickRig::new();
+        rig.keys().press(KeyCode::KeyW);
+        assert_eq!(rig.frame(Vec2::ZERO).1.down.len(), 1);
+        let push = Vec2::new(0.3, 0.0);
+        assert_eq!(rig.stick(push), None, "the key moves the player");
+
+        rig.hud_surface(true);
+        rig.keys().release(KeyCode::KeyW);
+        rig.keys().press(KeyCode::KeyW);
+        let (stick, edges) = rig.frame(push);
+        assert_eq!(edges.up.len(), 1, "{edges:?}");
+        assert_eq!(stick, Some(push), "the stick was pushed in the scene");
+    }
+
+    /// Scenes keep the actions a stick held when a HUD surface opened until it is let go. Without
+    /// the stick beside them they would read keys: the full speed, in eight directions.
+    #[test]
+    fn a_stick_pushed_in_a_scene_lasts_there_under_a_hud_surface() {
+        let mut rig = StickRig::new();
+        let push = Vec2::new(0.15, 0.26);
+        let (stick, edges) = rig.frame(push);
+        assert_eq!(stick, Some(push));
+        assert_eq!(edges.down.len(), 2, "right and forward: {edges:?}");
+
+        rig.hud_surface(true);
+        for axes in [push, push * 2.0] {
+            let (stick, edges) = rig.frame(axes);
+            assert_eq!((stick, edges), (Some(axes), SceneEdges::default()));
+        }
+        // a key typed on the surface is none of the scene's
+        rig.keys().press(KeyCode::KeyW);
+        assert_eq!(rig.stick(push), Some(push));
+        rig.keys().release(KeyCode::KeyW);
+
+        // let go: both end on the same frame
+        let (stick, edges) = rig.frame(Vec2::ZERO);
+        assert_eq!(stick, None);
+        assert_eq!(edges.up.len(), 2, "{edges:?}");
+    }
+
+    #[test]
+    fn a_stick_pushed_on_a_hud_surface_never_reaches_scenes() {
+        let mut rig = StickRig::new();
+        let push = Vec2::new(0.3, 0.4);
+        rig.hud_surface(true);
+        assert_eq!(rig.frame(push), (None, SceneEdges::default()));
+        // still pushed as the surface closes: scenes have none of its actions down
+        rig.hud_surface(false);
+        assert_eq!(rig.frame(push), (None, SceneEdges::default()));
+        assert_eq!(rig.stick(Vec2::ZERO), None);
+        assert_eq!(rig.stick(push), Some(push));
     }
 
     /// The scene edges of one frame, with the presses kept from the frames before it.
