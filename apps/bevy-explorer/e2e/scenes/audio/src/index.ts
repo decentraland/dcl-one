@@ -8,20 +8,29 @@ import { Color4, Vector3 } from '@dcl/sdk/math'
  * on the web) and AudioStreams (FFmpeg on the standalone, the page's media element on the web),
  * and the `AudioEvent`s they report.
  *
- * Five boxes facing the spawn, each an emitter:
+ * Six boxes facing the spawn, each an emitter:
  *   - `clip` (4, 1.5, 8): a 3 s tone (`assets/audio/tone_440_3s.mp3`, `generate-fixture.sh`)
  *     that plays once. The engine writes its `playing` back to false when it ends.
  *   - `fading clip` (8, 1.5, 12): the same tone under another name, whose volume the scene
  *     writes in every tick for as long as it runs, as a fade does. A write lands in every frame
  *     around its end, and it still ends once.
+ *   - `looped clip` (12, 1.5, 12): the same tone under a third name, looping. Once it has
+ *     played for `LOOP_RELEASE_S`, into its second pass, the scene turns its `loop` off and
+ *     writes nothing else: the pass plays to its end, and only then does the clip end.
  *   - `bad clip` (4, 1.5, 12): a clip path the scene's content does not have.
  *   - `stream` (8, 1.5, 8): the 20 s tone streamed from the scene's own content.
  *   - `bad stream` (12, 1.5, 8): a url nothing answers.
  *
  * It logs `audio ready` once all exist, `audio <name> state=<MediaState name>` for every
- * `AudioEvent` the engine appends, in order, and `audio clip playing=<bool>` or
- * `audio fading clip playing=<bool>` whenever that clip's `playing` changes.
+ * `AudioEvent` the engine appends, in order, and `audio <clip name> playing=<bool>` whenever
+ * the `playing` of one of the three clips that play changes. For the looped clip it also logs
+ * `audio looped clip loop=false` when it turns `loop` off, and
+ * `audio looped clip ended <ms> ms after loop=false` on the first `MS_READY` after that, by the
+ * time its ticks counted.
  */
+
+/** How long the looped clip plays before its `loop` is turned off: past the 3 s tone's first pass. */
+const LOOP_RELEASE_S = 4
 
 /** `MediaState`'s names: the SDK's enum is a `const enum`, which has no reverse mapping. */
 const STATE_NAMES: Record<MediaState, string> = {
@@ -50,6 +59,9 @@ export function main(): void {
   const fadingClip = box(Vector3.create(8, 1.5, 12), Color4.create(0.9, 0.4, 0.7, 1))
   AudioSource.create(fadingClip, { audioClipUrl: 'assets/audio/tone_440_fade.mp3', playing: true, loop: false, volume: 0.6 })
 
+  const loopedClip = box(Vector3.create(12, 1.5, 12), Color4.create(0.2, 0.8, 0.9, 1))
+  AudioSource.create(loopedClip, { audioClipUrl: 'assets/audio/tone_440_looped.mp3', playing: true, loop: true, volume: 0.6 })
+
   const badClip = box(Vector3.create(4, 1.5, 12), Color4.create(0.9, 0.7, 0.2, 1))
   AudioSource.create(badClip, { audioClipUrl: 'assets/audio/missing.mp3', playing: true, loop: false, volume: 1 })
 
@@ -61,7 +73,8 @@ export function main(): void {
 
   const clips: [string, Entity][] = [
     ['clip', clip],
-    ['fading clip', fadingClip]
+    ['fading clip', fadingClip],
+    ['looped clip', loopedClip]
   ]
   const emitters: [string, Entity][] = [
     ...clips,
@@ -73,17 +86,34 @@ export function main(): void {
   const logged = new Map<Entity, number>()
   const playingLogged = new Map<Entity, boolean | undefined>()
   let tick = 0
-  engine.addSystem(() => {
+  // the looped clip: seconds since its play started, and since its `loop` was turned off
+  let loopedFor: number | undefined
+  let releasedFor: number | undefined
+  let loopedEnded = false
+  engine.addSystem((dt: number) => {
     // every tick writes the fading clip's AudioSource: its volume and nothing else
     tick += 1
     const fading = AudioSource.getMutableOrNull(fadingClip)
     if (fading) fading.volume = tick % 2 === 0 ? 0.6 : 0.5
+    if (loopedFor !== undefined) loopedFor += dt
+    if (releasedFor !== undefined) releasedFor += dt
+    if (loopedFor !== undefined && loopedFor >= LOOP_RELEASE_S && releasedFor === undefined) {
+      AudioSource.getMutable(loopedClip).loop = false
+      releasedFor = 0
+      console.log('audio looped clip loop=false')
+    }
     for (const [name, entity] of emitters) {
       let newest = logged.get(entity) ?? -1
       for (const event of AudioEvent.get(entity)) {
         if (event.timestamp <= newest) continue
         newest = event.timestamp
         console.log(`audio ${name} state=${STATE_NAMES[event.state]}`)
+        if (entity !== loopedClip) continue
+        if (event.state === MediaState.MS_PLAYING && loopedFor === undefined) loopedFor = 0
+        if (event.state === MediaState.MS_READY && releasedFor !== undefined && !loopedEnded) {
+          loopedEnded = true
+          console.log(`audio looped clip ended ${Math.round(releasedFor * 1000)} ms after loop=false`)
+        }
       }
       logged.set(entity, newest)
     }
