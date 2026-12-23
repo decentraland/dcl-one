@@ -623,7 +623,8 @@ impl Run {
     }
 }
 
-/// `net` without its losses, on both paths and the sender's own Pulse hop.
+/// `net` without its random losses, on both paths and the sender's own Pulse hop; the queue of a
+/// bottleneck still drops what it has no room for.
 fn lossless(net: &Net) -> Net {
     Net {
         pulse: LinkSpec {

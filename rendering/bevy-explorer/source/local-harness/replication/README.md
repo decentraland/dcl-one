@@ -33,8 +33,9 @@ of the stall before, as the live relay places them; the models draw those points
 seed, so a seed stalls at the same times on every run. `hold` blocks one hop for `ms` from the
 script's `hold` step. `sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
 observer's, and `script` a key script of the file's `scripts` or `scenarios` (the rig's and the
-recorder's own). `model_gap` says what the rig and the self replica cannot model; every other
-case runs in both. A field the file does not define fails the parse.
+recorder's own; a live run plays `s62` for it). `model_gap` says what the rig and the self replica
+cannot model of a case; one that still runs is read with that limit, which the recorder writes into
+the recording's `.meta.json`. A field the file does not define fails the parse.
 
 A stall holds what it blocks and releases it at once; an outage that loses it is another fault, and no
 case has one. A script's step presses `keys`, taps one, waits `ms`, plays steps `during` it, or moves the
