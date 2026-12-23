@@ -19,7 +19,7 @@ import { BuilderServerError, COLLECTION_LOCKED_STATUS } from '@/data/lib/creator
 import { MAX_THUMBNAIL_FILE_SIZE, THUMBNAIL_PATH, toMB } from '@/data/lib/creators/itemFiles'
 import { isItemTooBigError } from '@/data/lib/creators/itemSize'
 import { ItemType } from '@/data/lib/creators/items'
-import { ImageType, dataURLToBlob, getImageType, resizeImage, blobToDataURL } from '@/data/lib/creators/media'
+import { ImageType, compressPngBlob, dataURLToBlob, getImageType, resizeImage, blobToDataURL } from '@/data/lib/creators/media'
 import { retryWhilePreviewReloads, toEmoteWithBlobs, toWearableWithBlobs } from '@/data/lib/creators/preview'
 import styles from './ThumbnailModal.module.css'
 
@@ -48,22 +48,30 @@ export function getThumbnailErrorMessage(err: unknown): { key: string; params?: 
   return { key: 'thumbnail_modal.capture_failed' }
 }
 
-export function thumbnailPatchFromDataURL(contents: Record<string, Blob>, thumbnail: string): ThumbnailPatch {
-  const thumbnailBlob = dataURLToBlob(thumbnail)
-  if (!thumbnailBlob) throw new Error('Could not decode the thumbnail')
+/**
+ * The cap applies to the thumbnail as a save stores it, quantized (compressPngBlob): a raw capture weighs what the
+ * detail in the frame costs, so checking it refused the same item once zoomed in.
+ */
+async function thumbnailPatchFromPng(contents: Record<string, Blob>, png: Blob): Promise<ThumbnailPatch> {
+  const thumbnailBlob = await compressPngBlob(png)
   if (thumbnailBlob.size > MAX_THUMBNAIL_FILE_SIZE) throw new ThumbnailTooBigError()
   return {
-    thumbnail,
+    thumbnail: await blobToDataURL(thumbnailBlob),
     contents: { ...contents, [THUMBNAIL_PATH]: thumbnailBlob },
     isAutoThumbnail: false
   }
 }
 
+async function thumbnailPatchFromDataURL(contents: Record<string, Blob>, thumbnail: string): Promise<ThumbnailPatch> {
+  const png = dataURLToBlob(thumbnail)
+  if (!png) throw new Error('Could not decode the thumbnail')
+  return thumbnailPatchFromPng(contents, png)
+}
+
 /** Builds the patch for a user-picked PNG, resized to the thumbnail size. Throws ThumbnailFormatError for non-PNGs. */
 export async function thumbnailPatchFromFile(contents: Record<string, Blob>, file: File): Promise<ThumbnailPatch> {
   if ((await getImageType(file)) !== ImageType.PNG) throw new ThumbnailFormatError()
-  const resized = await resizeImage(file, THUMBNAIL_SIZE, THUMBNAIL_SIZE)
-  return thumbnailPatchFromDataURL(contents, await blobToDataURL(resized))
+  return thumbnailPatchFromPng(contents, await resizeImage(file, THUMBNAIL_SIZE, THUMBNAIL_SIZE))
 }
 
 type Props = {
@@ -134,7 +142,7 @@ export function ThumbnailModal({ type, contents, useVertexColor = false, loadErr
         const screenshot = await retryWhilePreviewReloads(() =>
           controller.scene.getScreenshot(THUMBNAIL_SIZE, THUMBNAIL_SIZE)
         )
-        await onSave(thumbnailPatchFromDataURL(contents!, screenshot))
+        await onSave(await thumbnailPatchFromDataURL(contents!, screenshot))
       } catch (err) {
         setError(errorText(err))
         setSaving(null)
