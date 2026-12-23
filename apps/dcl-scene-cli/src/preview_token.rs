@@ -1,7 +1,7 @@
 //! Where a running preview leaves its capability token for this user's own
 //! tooling: `.dcl-one/preview-<port>.token`, readable by the owner only. The
-//! `storage` CLI and `host` read it to write through the preview's storage
-//! routes, which want the token from every caller. The work folder is never
+//! `storage` CLI and `host` read it to reach the preview's storage routes,
+//! which want the token from every caller, reader or writer. The work folder is never
 //! served or published, and holds the storage database already.
 
 use std::path::{Path, PathBuf};
