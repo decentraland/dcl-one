@@ -2,17 +2,18 @@
 import ReactEcs, { Label, UiEntity } from '@dcl/sdk/react-ecs';
 import { Color4 } from '@dcl/sdk/math';
 import type { IEngine } from '@dcl/sdk/ecs';
-import { COLORS, RADIUS, TYPE, state } from '@dcl/asset-packs/dist/admin-toolkit-ui/panel-api';
 import {
   cancelRemoveAdmin,
   closeAdminList,
   closeBanList,
   confirmRemoveAdmin,
   setUnbanMessage,
-} from '@dcl/asset-packs/dist/admin-toolkit-ui/actions';
+  state,
+} from './panel';
 import { Button, Dialog, ErrorLine, LoadingDots, assetUrl } from './controls';
 import { clearInterval, setInterval } from './video';
 import { removeAdmin, unbanUser, type BannedUser, type SceneAdmin } from './moderation';
+import { COLORS, RADIUS, TYPE } from './theme';
 
 // The moderation tab's two lists, in a dialog: the scene's admins, who an admin can remove, and the
 // users banned from it, who an admin can unban.

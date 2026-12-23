@@ -8,22 +8,43 @@ import ReactEcs, {
 } from '@dcl/sdk/react-ecs';
 import type { Color4 } from '@dcl/sdk/math';
 import type { IEngine } from '@dcl/sdk/ecs';
-import {
-  COLORS,
-  RADIUS,
-  SPACING,
-  TYPE,
-  Icon,
-  IconBadge,
-  getContentUrl,
-} from '@dcl/asset-packs/dist/admin-toolkit-ui/panel-api';
+import { getContentUrl } from './gatekeeper';
+import { COLORS, RADIUS, SPACING, TYPE } from './theme';
 import { clearInterval, setInterval } from './video';
 
-// The controls the video tab draws: buttons, a copy button, a segmented control, a slider, a dialog
-// frame, a text field. Only the panel's theme and its icon components come from @dcl/asset-packs.
+// The controls that the tabs draw: icons, titles, buttons, a copy button, a segmented control, a
+// slider, a dialog frame, a text field.
 
 /** The panel's line icons, white, tinted through the background color. */
-export type IconName = Parameters<typeof Icon>[0]['name'];
+export type IconName =
+  | 'users'
+  | 'tv'
+  | 'bolt'
+  | 'message'
+  | 'chevron'
+  | 'play'
+  | 'broadcast'
+  | 'clock'
+  | 'mic'
+  | 'copy'
+  | 'eye'
+  | 'volume'
+  | 'presentation'
+  | 'star'
+  | 'power'
+  | 'refresh'
+  | 'plus'
+  | 'shield'
+  | 'ban'
+  | 'eyeoff'
+  | 'trash'
+  | 'send'
+  | 'help'
+  | 'pause'
+  | 'loop'
+  | 'arrowL'
+  | 'arrowR'
+  | 'stop';
 
 /** The address of a picture in this item's `assets` folder, as the asset packs host it. */
 export function assetUrl(path: string) {
@@ -32,6 +53,188 @@ export function assetUrl(path: string) {
 
 export function iconUrl(name: IconName) {
   return assetUrl(`icons/reskin/${name}.png`);
+}
+
+// ── Icons, titles and cards ────────────────────────────────────────────────────
+
+/** One of the panel's line icons, in any color. */
+export function Icon({
+  name,
+  size = 16,
+  color = COLORS.textPrimary,
+  uiTransform,
+}: {
+  name: IconName;
+  size?: number;
+  color?: Color4;
+  uiTransform?: UiTransformProps;
+}) {
+  return (
+    <UiEntity
+      uiTransform={{ width: size, height: size, ...uiTransform }}
+      uiBackground={{ textureMode: 'stretch', color, texture: { src: iconUrl(name) } }}
+    />
+  );
+}
+
+/** One of the panel's tabs, in its header. */
+export function IconTab({
+  name,
+  active,
+  enabled = true,
+  onClick,
+}: {
+  name: IconName;
+  active: boolean;
+  enabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <UiEntity
+      uiTransform={{
+        display: enabled ? 'flex' : 'none',
+        width: 32,
+        height: 32,
+        borderRadius: RADIUS.sm,
+        alignItems: 'center',
+        justifyContent: 'center',
+        margin: { left: SPACING.xs },
+      }}
+      uiBackground={{ color: active ? COLORS.primary : COLORS.transparent }}
+      onMouseDown={onClick}
+    >
+      <Icon
+        name={name}
+        size={17}
+        color={active ? COLORS.white : COLORS.textSecondary}
+      />
+    </UiEntity>
+  );
+}
+
+/** The green "Active" mark. */
+export function ActivePill() {
+  // The radius is half the height: react-ecs draws a larger one as an ellipse.
+  return (
+    <UiEntity
+      uiTransform={{
+        height: 22,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        alignSelf: 'center',
+        borderRadius: 11,
+        padding: { left: 10, right: 10 },
+      }}
+      uiBackground={{ color: COLORS.successBg }}
+    >
+      <UiEntity
+        uiTransform={{ width: 6, height: 6, borderRadius: 3, margin: { right: 5 } }}
+        uiBackground={{ color: COLORS.success }}
+      />
+      <Label
+        value="Active"
+        fontSize={TYPE.label}
+        color={COLORS.success}
+      />
+    </UiEntity>
+  );
+}
+
+/** A section's title, with something at its right end. */
+export function SectionHeader({
+  title,
+  right,
+}: {
+  title: string;
+  right?: ReactEcs.JSX.Element | false;
+}) {
+  return (
+    <UiEntity
+      uiTransform={{
+        width: '100%',
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+      }}
+    >
+      <Label
+        value={`<b>${title}</b>`}
+        fontSize={TYPE.title}
+        color={COLORS.textPrimary}
+      />
+      {right}
+    </UiEntity>
+  );
+}
+
+/** The name of a field, above it. */
+export function FieldLabel({ text }: { text: string }) {
+  return (
+    <Label
+      value={text}
+      fontSize={TYPE.label}
+      color={COLORS.textSecondary}
+      uiTransform={{ margin: { bottom: SPACING.sm } }}
+    />
+  );
+}
+
+/** A card. */
+export function Surface({
+  children,
+  uiTransform,
+}: {
+  children?: ReactEcs.JSX.Element | (ReactEcs.JSX.Element | false)[];
+  uiTransform?: UiTransformProps;
+}) {
+  return (
+    <UiEntity
+      uiTransform={{
+        width: '100%',
+        flexDirection: 'column',
+        borderRadius: RADIUS.lg,
+        borderWidth: 1,
+        borderColor: COLORS.border,
+        ...uiTransform,
+      }}
+      uiBackground={{ color: COLORS.surface }}
+    >
+      {children}
+    </UiEntity>
+  );
+}
+
+/** An icon in a tinted square. */
+export function IconBadge({ name, variant }: { name: IconName; variant: 'magenta' | 'blue' }) {
+  return (
+    <UiEntity
+      uiTransform={{
+        width: 34,
+        height: 34,
+        borderRadius: 9,
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+      }}
+      uiBackground={{ color: variant === 'magenta' ? COLORS.badgeMagenta : COLORS.badgeBlue }}
+    >
+      <Icon
+        name={name}
+        size={17}
+        color={variant === 'magenta' ? COLORS.primary : COLORS.info}
+      />
+    </UiEntity>
+  );
+}
+
+export function Divider({ uiTransform }: { uiTransform?: UiTransformProps }) {
+  return (
+    <UiEntity
+      uiTransform={{ width: '100%', height: 1, ...uiTransform }}
+      uiBackground={{ color: COLORS.divider }}
+    />
+  );
 }
 
 // ── Button ─────────────────────────────────────────────────────────────────────

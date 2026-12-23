@@ -1,0 +1,39 @@
+# ADR: The Admin Tools share changes through the scene's multiplayer server
+
+- Status: Proposed
+- Date: 2026-12-23
+
+## Context
+
+The Admin Tools smart item lets the admins of a scene choose what its screens show, send announcements, and play or hide smart items. Its clients exchanged those changes with each other over the SDK's `MessageBus`: each client checked the sender against its own copy of the admin list, and a client that arrived asked the others for the current state. A late client had no answer when no admin was running the scene.
+
+The SDK's multiplayer server runs the scene's own code in a process that no player controls. It knows the verified wallet of each message's sender, and it has storage. `MessageBus` is not supported in scenes that use it.
+
+## Decision
+
+The item's script runs on the server and in each player's scene. The server owns the state.
+
+- **Messages.** Players send only to the server and accept only the server's messages (`messages.ts`). An admin's change is a request. It is applied, on that admin's scene too, when the server announces it.
+- **Authorization.** The server checks the sender of every request against the scene's admin list. It reads the list from the comms gatekeeper every 5 seconds, and at once when an admin edits it. While the gatekeeper does not answer, the last list counts for 5 minutes; after that, and before the first answer, the server refuses every request. A local preview has no admin list, and everybody is an admin there.
+- **Arrival.** A client that arrives sends one empty message, and the server answers it with the state of each screen, the announcement and the hidden items. The client never sends the state its scene loads with, so an admin who arrives changes nothing.
+- **Restart.** The server stores what the screens show in the scene's storage, for the deployment that wrote it. Announcements and hidden items end with the server.
+- **No server yet, or no server any more.** Clients do not fall back to each other. Screens show the published video. The client asks for the server every 2 seconds, without end, so it connects when the server is up and nobody has to reload. The panel shows the state above every tab: waiting for the server with the time so far, reconnecting, no answer after 3 minutes, or not in the scene's room. A press made meanwhile is not sent later; the panel says that it was not done.
+- **Admin and ban edits** stay requests that the admin's own client signs. The gatekeeper accepts those only from an admin's wallet and checks them itself.
+- **Playing an action** runs once, in the scene of the admin who asked, after the server allows it. What the action changes reaches the others through the smart item's own synced components.
+
+The item takes one function from `@dcl/asset-packs`, `getActionEvents`, because that package runs the actions of the other smart items.
+
+## Alternatives
+
+- **A synced component that the server validates.** A component's version counter starts again when the server restarts, so a client that stayed can hold a newer version than the server and ignore it.
+- **The gatekeeper's `/scene-screens`** ([decision](2026-12-09-scene-screens-on-the-server.md)). It accepts writes only from an admin's client, not from the scene's server. Item versions that use it keep it.
+- **Keep the exchange between clients as a fallback.** Every client would again decide alone who is an admin, and two sources of state could disagree.
+
+## Consequences
+
+- The item needs an `@dcl/sdk` release that has the multiplayer server, and a scene with `authoritativeMultiplayer`. It cannot ship before that release.
+- The first player of an empty scene waits for the server to start, from several seconds to a couple of minutes. The scene is usable meanwhile; the Admin Tools are not.
+- Hiding a smart item hides it for everybody.
+- The server's check covers what the panel asks for. A smart item's own synced components follow that item's rules.
+- The two steps of a [video restart](2026-11-26-toolkit-video-restarts.md) stay on each client; the server sends the command.
+- Scenes must take the new version of the item. A deployed scene keeps the version it was built with.

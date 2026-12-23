@@ -2,35 +2,22 @@
 import ReactEcs, { Label, Button as DCLButton, UiEntity } from '@dcl/sdk/react-ecs';
 import { Color4 } from '@dcl/sdk/math';
 import { isMobile } from '@dcl/sdk/platform';
-import type { IEngine, PointerEventsSystem } from '@dcl/sdk/ecs';
-import type { ISDKHelpers, IPlayersHelper } from '@dcl/asset-packs/dist/definitions';
-import * as panelApi from '@dcl/asset-packs/dist/admin-toolkit-ui/panel-api';
+import type { IEngine } from '@dcl/sdk/ecs';
+import type players from '@dcl/sdk/players';
+import { TextAnnouncements, TextAnnouncementsControl } from './Announcements';
+import { serverStatus, type ServerStatus } from './client';
+import { getAdminConfig } from './config';
+import { Divider, IconTab, assetUrl } from './controls';
+import { isPreview } from './gatekeeper';
+import { bannedUsers, isAdmin, sceneAdmins } from './moderation';
+import { ModerationControl } from './ModerationControl';
+import { TabType, setActiveTab, state, togglePanel } from './panel';
+import { SmartItemsControl } from './SmartItemsControl';
+import { COLORS, RADIUS, SPACING, TYPE } from './theme';
+import { ModalUserList } from './UserListDialog';
+import { selectedTrack } from './video';
 import { VideoControl } from './VideoControl';
 import { SharePresentationModal, SpeakerShowcase } from './VideoDialogs';
-import { selectedTrack } from './video';
-import { ModerationControl } from './ModerationControl';
-import { ModalUserList } from './UserListDialog';
-import { SmartItemsControl } from './SmartItemsControl';
-import { TextAnnouncements, TextAnnouncementsControl } from './Announcements';
-
-const {
-  state,
-  COLORS,
-  RADIUS,
-  SPACING,
-  TYPE,
-  TabType,
-  IconTab,
-  Divider,
-  setActiveTab,
-  togglePanel,
-  isPreview,
-  getContentUrl,
-  getAdminConfig,
-  isAllowedAdmin,
-  getSceneAdminsCache,
-  getSceneBansCache,
-} = panelApi;
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // EDITABLE ADMIN PANEL
@@ -42,39 +29,78 @@ const {
 //   video        VideoControl.tsx, VideoDialogs.tsx, video.ts
 //   smart items  SmartItemsControl.tsx
 //   announcements  Announcements.tsx
-//   shared controls (buttons, text field, dialog)  controls.tsx
-// The backend comes from @dcl/asset-packs: the panel's state and theme, the admin message bus
-// that sends every change to all players, the DCL Cast connection and the calls to the comms
-// gatekeeper. `AdminTools.ts` passes this to `createAdminToolkitUI`.
+//   shared controls (icons, buttons, text field, dialog)  controls.tsx, theme.ts
+//   what is open and picked in the panel  panel.ts
 //
-// Needs @dcl/asset-packs 3.1.0 or later, which scenes get from @dcl/sdk 7.36.0 (the item's
-// minSdkVersion). The tabs import from these modules of the package, as 3.1.0 publishes them:
-// `dist/admin-toolkit-ui/` `panel-api`, `actions`, `admin-message-bus`, `cast`, `index` and
-// `ModerationControl/api`, and `dist/definitions`. A scene on an older release (2.x) does not
-// compile with this version of the item.
+// What an admin changes is shared by the scene's multiplayer server:
+//   server.ts     runs on the server: it checks that an admin sent each change, holds what the
+//                 screens show, and tells every player
+//   client.ts     runs for every player: it asks the server what to show, and applies it
+//   messages.ts   the messages between the two
+// `mount.ts` puts the panel on the screen. The item needs an SDK that has the multiplayer server
+// (the item's minSdkVersion), and the scene's `scene.json` needs "authoritativeMultiplayer": true.
+//
+// The only thing it takes from @dcl/asset-packs is `getActionEvents` (smartItems.ts), which plays
+// the actions of other smart items.
 //
 // Example — add a link button in the header (import openExternalUrl from '~system/RestrictedActions'):
 //   <DCLButton value="Docs" onMouseDown={() => openExternalUrl({ url: 'https://decentraland.org' })} />
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
-const ADMIN_ICONS = {
-  get control() {
-    return `${getContentUrl()}/admin_toolkit/assets/icons/admin-panel-control-button.png`;
-  },
-  get background() {
-    return `${getContentUrl()}/admin_toolkit/assets/backgrounds/admin-tool-background.png`;
-  },
+const STATUS_COLORS = {
+  pending: COLORS.info,
+  error: COLORS.danger,
+  success: COLORS.success,
 };
 
+/** The panel's word about the scene's server, above every tab. */
+function StatusBar({ tone, text, detail }: ServerStatus) {
+  return (
+    <UiEntity
+      uiTransform={{
+        width: '100%',
+        flexDirection: 'row',
+        alignItems: 'center',
+        padding: { left: SPACING.xxl, right: SPACING.xxl, top: SPACING.md, bottom: SPACING.md },
+      }}
+      uiBackground={{ color: COLORS.surface }}
+    >
+      <UiEntity
+        uiTransform={{
+          width: 8,
+          height: 8,
+          borderRadius: 4,
+          flexShrink: 0,
+          margin: { right: SPACING.md },
+        }}
+        uiBackground={{ color: STATUS_COLORS[tone] }}
+      />
+      <UiEntity uiTransform={{ flexDirection: 'column', alignItems: 'flex-start' }}>
+        <Label
+          value={`<b>${text}</b>`}
+          fontSize={TYPE.label}
+          color={STATUS_COLORS[tone]}
+        />
+        {detail && (
+          <Label
+            value={detail}
+            fontSize={TYPE.small}
+            color={COLORS.textTertiary}
+          />
+        )}
+      </UiEntity>
+    </UiEntity>
+  );
+}
+
+/** Everything the item draws for a player. `player` is that player. */
 export function renderAdminPanel(
   engine: IEngine,
-  _pointerEventsSystem: PointerEventsSystem,
-  _sdkHelpers?: ISDKHelpers,
-  playersHelper?: IPlayersHelper,
+  player: ReturnType<(typeof players)['getPlayer']>,
 ) {
-  const config = getAdminConfig(engine);
-  const player = playersHelper?.getPlayer();
-  const isPlayerAdmin = isAllowedAdmin(engine, config, player);
+  const config = getAdminConfig();
+  const isPlayerAdmin = isAdmin(player?.userId);
+  const status = serverStatus();
 
   // Desktop: row layout anchored top-right. Mobile: anchored top-left inside the safe zone.
   const outerPosition = isMobile() ? { top: 16, left: 300 } : { top: 120, right: 14 };
@@ -153,6 +179,7 @@ export function renderAdminPanel(
               </UiEntity>
             </UiEntity>
             <Divider />
+            {status && <StatusBar {...status} />}
             <UiEntity
               uiTransform={{
                 width: '100%',
@@ -169,7 +196,7 @@ export function renderAdminPanel(
                 <SmartItemsControl engine={engine} />
               ) : null}
               {state.activeTab === TabType.MODERATION_CONTROL && (
-                <ModerationControl sceneAdmins={getSceneAdminsCache()} />
+                <ModerationControl sceneAdmins={sceneAdmins()} />
               )}
             </UiEntity>
           </UiEntity>
@@ -184,7 +211,7 @@ export function renderAdminPanel(
               pointerFilter: 'block',
             }}
             uiBackground={{
-              texture: { src: ADMIN_ICONS.background },
+              texture: { src: assetUrl('backgrounds/admin-tool-background.png') },
               textureMode: 'stretch',
               color: Color4.create(1, 1, 1, 1),
             }}
@@ -199,7 +226,7 @@ export function renderAdminPanel(
                 justifyContent: 'center',
               }}
               uiBackground={{
-                texture: { src: ADMIN_ICONS.control },
+                texture: { src: assetUrl('icons/admin-panel-control-button.png') },
                 textureMode: 'stretch',
                 color: Color4.create(1, 1, 1, 1),
               }}
@@ -208,39 +235,33 @@ export function renderAdminPanel(
           </UiEntity>
         </UiEntity>
       ) : null}
-      <TextAnnouncements engine={engine} />
+      <TextAnnouncements />
     </UiEntity>,
     state.moderationControl.showModalAdminList && (
       <ModalUserList
-        users={getSceneAdminsCache() ?? []}
+        users={sceneAdmins()}
         engine={engine}
         type="admin"
       />
     ),
     state.moderationControl.showModalBanList && (
       <ModalUserList
-        users={getSceneBansCache() ?? []}
+        users={bannedUsers()}
         engine={engine}
         type="ban"
       />
     ),
-    isPlayerAdmin &&
-      state.videoControl.showcase.show &&
-      state.videoControl.showcase.onSelectTrack &&
-      state.videoControl.showcase.onSetDefault &&
-      state.videoControl.showcase.onClose && (
-        <SpeakerShowcase
-          participants={state.videoControl.participants}
-          activeTrackSid={selectedTrack(engine)}
-          onSelectTrack={state.videoControl.showcase.onSelectTrack}
-          onSetDefault={state.videoControl.showcase.onSetDefault}
-          onClose={state.videoControl.showcase.onClose}
-        />
-      ),
-    isPlayerAdmin &&
-      state.videoControl.sharePresentation.show &&
-      state.videoControl.sharePresentation.onClose && (
-        <SharePresentationModal onClose={state.videoControl.sharePresentation.onClose} />
-      ),
+    isPlayerAdmin && state.videoControl.showcase && (
+      <SpeakerShowcase
+        participants={state.videoControl.participants}
+        activeTrackSid={selectedTrack(engine)}
+        onSelectTrack={state.videoControl.showcase.onSelectTrack}
+        onSetDefault={state.videoControl.showcase.onSetDefault}
+        onClose={state.videoControl.showcase.onClose}
+      />
+    ),
+    isPlayerAdmin && state.videoControl.sharePresentation && (
+      <SharePresentationModal onClose={state.videoControl.sharePresentation.onClose} />
+    ),
   ];
 }

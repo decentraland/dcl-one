@@ -1,17 +1,17 @@
-import {
-  fetchAndSyncSceneAdmins,
-  fetchSceneBans,
-} from '@dcl/asset-packs/dist/admin-toolkit-ui/index';
+import { reportAdminsEdited } from './client';
 import {
   deleteSceneAdmin,
   deleteSceneBan,
+  getSceneAdmins,
+  getSceneBans,
+  isPreview,
   postSceneAdmin,
   postSceneBan,
-} from '@dcl/asset-packs/dist/admin-toolkit-ui/ModerationControl/api';
+} from './gatekeeper';
 
-// What the moderation tab sends and what it tells the admin about the answer. The calls to the
-// scene's comms gatekeeper (signed by the scene) and the admin and ban lists they refresh come from
-// @dcl/asset-packs; this file decides what to send and which message to show.
+// The scene's admin and ban lists, what the moderation tab asks the gatekeeper for, and what it
+// tells the admin about the answer. The gatekeeper checks each request itself: the admin's own
+// explorer signs it.
 
 /** A scene admin as the panel lists them. Owners and LAND operators can't be removed. */
 export type SceneAdmin = {
@@ -26,6 +26,47 @@ export type BannedUser = {
   bannedAddress: string;
   name: string;
 };
+
+let admins: SceneAdmin[] = [];
+let bans: BannedUser[] = [];
+
+export const sceneAdmins = (): readonly SceneAdmin[] => admins;
+export const bannedUsers = (): readonly BannedUser[] => bans;
+
+/** Whether the panel shows for this player. The server checks each change again. */
+export const isAdmin = (address: string | undefined) =>
+  !!address && (isPreview() || admins.some(admin => admin.address === address.toLowerCase()));
+
+/** Reads the admin list again, and returns whether it could. After a failed read the last one stays. */
+export async function refreshAdmins(): Promise<boolean> {
+  if (isPreview()) return true;
+  const [error, list] = await getSceneAdmins();
+  if (error !== null) {
+    console.error('[admin-tools] the admin list could not be read:', error);
+    return false;
+  }
+  admins = list
+    .map(({ name, admin, canBeRemoved }) => ({
+      name,
+      address: admin.toLowerCase(),
+      role: 'admin' as const,
+      verified: !name.includes('#'),
+      canBeRemoved,
+    }))
+    .sort((a, b) => Number(a.canBeRemoved) - Number(b.canBeRemoved));
+  return true;
+}
+
+/** Reads the ban list again. Only an admin may read it. */
+export async function refreshBans(): Promise<void> {
+  const [error, list] = await getSceneBans();
+  bans = error === null ? (list.results ?? []) : [];
+}
+
+async function adminsEdited() {
+  await refreshAdmins();
+  reportAdminsEdited();
+}
 
 /** The admin typed a NAME or a wallet address. */
 export type Target = { address: string } | { name: string };
@@ -107,13 +148,13 @@ const alreadyAdmin = (target: Target) => `${who(target)} is already an admin of 
 /** What came of a request: a message for the admin, and whether it was done. */
 export type Outcome = { ok: boolean; message: string };
 
-/** Makes `target` an admin of the scene, then refreshes the admin list on every admin's panel. */
+/** Makes `target` an admin of the scene, then has every admin's panel and the server read the admin list again. */
 export async function addAdmin(admins: readonly SceneAdmin[], target: Target): Promise<Outcome> {
   // The panel knows the admins already, so it says so before it asks the gatekeeper.
   if (listedAdmin(admins, target)) return { ok: false, message: alreadyAdmin(target) };
   const [error] = await postSceneAdmin('address' in target ? { admin: target.address } : target);
   if (error) return { ok: false, message: addAdminRefusal(error, target) };
-  await fetchAndSyncSceneAdmins();
+  await adminsEdited();
   return { ok: true, message: `${who(target)} is now an admin of this scene.` };
 }
 
@@ -129,15 +170,15 @@ export async function banUser(admins: readonly SceneAdmin[], target: Target): Pr
     'address' in target ? { banned_address: target.address } : { banned_name: target.name },
   );
   if (error) return { ok: false, message: banRefusal(error, target) };
-  await fetchSceneBans();
+  await refreshBans();
   return { ok: true, message: `${who(target)} is banned from this scene.` };
 }
 
-/** Removes an admin, then refreshes the admin list on every admin's panel. */
+/** Removes an admin, then has every admin's panel and the server read the admin list again. */
 export async function removeAdmin(address: string): Promise<string | undefined> {
   const [error] = await deleteSceneAdmin(address);
   if (error) return refusalText(error) || 'We were unable to remove this admin';
-  await fetchAndSyncSceneAdmins();
+  await adminsEdited();
   return undefined;
 }
 
@@ -146,11 +187,6 @@ export async function unbanUser(address: string): Promise<boolean> {
   if (!address) return false;
   const [error] = await deleteSceneBan(address);
   if (error) return false;
-  await fetchSceneBans();
+  await refreshBans();
   return true;
-}
-
-/** Reads the ban list again, as the list dialog opens. */
-export function refreshBans(): Promise<void> {
-  return fetchSceneBans();
 }

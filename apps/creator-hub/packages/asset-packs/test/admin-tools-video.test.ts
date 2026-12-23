@@ -3,15 +3,15 @@ import { Engine, TextAlignMode, YGUnit, components, type Entity, type IEngine } 
 import ReactEcs, { createReactBasedUiSystem } from '@dcl/react-ecs';
 import { copyToClipboard } from '~system/RestrictedActions';
 import { getActiveVideoStreams } from '~system/CommsApi';
-import { clearAdminConfig, setAdminConfig } from '../src/admin-toolkit-ui/config';
-import { state } from '../src/admin-toolkit-ui/store';
-import { TabType } from '../src/admin-toolkit-ui/types';
-import { COLORS } from '../src/admin-toolkit-ui/theme';
+import { clearAdminConfig, setAdminConfig } from '../packs/smart_items/assets/admin_toolkit/config';
 import {
+  TabType,
   closeShowcase,
   selectVideoPlayer,
   selectVideoSubTab,
-} from '../src/admin-toolkit-ui/actions';
+  state,
+} from '../packs/smart_items/assets/admin_toolkit/panel';
+import { COLORS } from '../packs/smart_items/assets/admin_toolkit/theme';
 import { VideoControl } from '../packs/smart_items/assets/admin_toolkit/VideoControl';
 import {
   SharePresentationModal,
@@ -23,13 +23,12 @@ import {
   selectedTrack,
 } from '../packs/smart_items/assets/admin_toolkit/video';
 
-// The Admin Tools item draws its video tab itself. It reaches @dcl/asset-packs only through the
-// panel's theme and state (`panel-api`), its `actions`, the admin message bus and the DCL Cast
-// connection; here those are the package's sources, and the bus and the Cast connection are stubs.
+// The Admin Tools' video tab. The exchange with the scene's server and the DCL Cast connection are
+// stubs here; admin-tools-server.test.ts tests the exchange.
 
 const mocks = vi.hoisted(() => ({
-  emitSetVideo: vi.fn(),
-  // What the admins put on each screen. A write to the screen's component does not change it.
+  setScreen: vi.fn(),
+  // What the server says each screen shows. A write to the screen's component does not change it.
   src: new Map<unknown, string>(),
   // The section that put a screen's stream on it, where it isn't the one its address implies.
   source: new Map<unknown, string>(),
@@ -46,31 +45,18 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@dcl/sdk/ecs', () => vi.importActual('@dcl/ecs'));
 vi.mock('@dcl/sdk/react-ecs', () => vi.importActual('@dcl/react-ecs'));
-vi.mock('@dcl/asset-packs/dist/admin-toolkit-ui/panel-api', async () => ({
-  ...(await import('../src/admin-toolkit-ui/theme')),
-  ...(await import('../src/admin-toolkit-ui/Primitives')),
-  state: (await import('../src/admin-toolkit-ui/store')).state,
-  getAdminConfig: (await import('../src/admin-toolkit-ui/config')).getAdminConfig,
-  getContentUrl: () => 'https://content.example',
+// The panel reads what a screen plays from the server's messages, not from the screen's component.
+vi.mock('../packs/smart_items/assets/admin_toolkit/client', () => ({
+  setScreen: mocks.setScreen,
+  screenSrc: (screen: unknown) => mocks.src.get(screen),
+  screenSource: (screen: unknown) => {
+    const src = mocks.src.get(screen);
+    if (!src) return undefined;
+    if (mocks.source.has(screen)) return mocks.source.get(screen);
+    return src.startsWith('livekit-video://') ? 'live' : 'video-url';
+  },
 }));
-vi.mock(
-  '@dcl/asset-packs/dist/admin-toolkit-ui/actions',
-  () => import('../src/admin-toolkit-ui/actions'),
-);
-// The bus also tells the panel what a screen plays: its own state, not the screen's component.
-vi.mock('@dcl/asset-packs/dist/admin-toolkit-ui/admin-message-bus', () => ({
-  getAdminMessageBus: () => ({
-    emitSetVideo: mocks.emitSetVideo,
-    src: (screen: unknown) => mocks.src.get(screen),
-    source: (screen: unknown) => {
-      const src = mocks.src.get(screen);
-      if (!src) return undefined;
-      if (mocks.source.has(screen)) return mocks.source.get(screen);
-      return src.startsWith('livekit-video://') ? 'live' : 'video-url';
-    },
-  }),
-}));
-vi.mock('@dcl/asset-packs/dist/admin-toolkit-ui/cast', () => ({
+vi.mock('../packs/smart_items/assets/admin_toolkit/cast', () => ({
   ASK: {
     revoke: { title: 'Revoke?', text: 'The stream stops.', label: 'Revoke', cmd: { do: 'revoke' } },
     reset: { title: 'Reset?', text: 'Streams stop.', label: 'Reset', cmd: { do: 'reset' } },
@@ -216,7 +202,7 @@ function resetPanelState() {
 
 beforeEach(() => {
   resetPanelState();
-  mocks.emitSetVideo.mockReset();
+  mocks.setScreen.mockReset();
   mocks.cast.state = undefined;
   mocks.cast.view = { tag: 'none', notice: '', error: '' };
   mocks.cast.refusal = '';
@@ -299,8 +285,8 @@ describe('when an admin opens the video tab', () => {
       expect(panel!.inputs()[0][1].value).toBe(RUNNING_URL);
 
       panel!.press('Deactivate');
-      expect(mocks.emitSetVideo).toHaveBeenCalledTimes(1);
-      expect(mocks.emitSetVideo).toHaveBeenCalledWith(panel!.screenEntities[0], {
+      expect(mocks.setScreen).toHaveBeenCalledTimes(1);
+      expect(mocks.setScreen).toHaveBeenCalledWith(panel!.screenEntities[0], {
         src: '',
         playing: true,
       });
@@ -310,7 +296,7 @@ describe('when an admin opens the video tab', () => {
       panel!.type(OTHER_URL);
       await panel!.frames();
       panel!.press('Update');
-      expect(mocks.emitSetVideo).toHaveBeenCalledWith(panel!.screenEntities[0], {
+      expect(mocks.setScreen).toHaveBeenCalledWith(panel!.screenEntities[0], {
         src: OTHER_URL,
         playing: true,
       });
@@ -321,7 +307,7 @@ describe('when an admin opens the video tab', () => {
       await panel!.frames();
       expect(panel!.enabled('Update')).toBe(false);
       panel!.press('Update');
-      expect(mocks.emitSetVideo).not.toHaveBeenCalled();
+      expect(mocks.setScreen).not.toHaveBeenCalled();
     });
 
     it('should keep the URL that the admins put on the screen when a visitor writes another', async () => {
@@ -341,10 +327,10 @@ describe('when an admin opens the video tab', () => {
       panel!.press('Play');
       panel!.press('Pause');
       panel!.press('Restart');
-      expect(mocks.emitSetVideo.mock.calls.map(([, props]) => props)).toEqual([
-        { playing: true, position: undefined },
-        { playing: false, position: undefined },
-        { playing: true, position: 0 },
+      expect(mocks.setScreen.mock.calls.map(([, props]) => props)).toEqual([
+        { playing: true },
+        { playing: false },
+        { restart: true },
       ]);
       expect(panel!.texts()).toContain('100%');
     });
@@ -368,7 +354,7 @@ describe('when an admin opens the video tab', () => {
       panel!.type(OTHER_URL);
       await panel!.frames();
       panel!.press('Activate');
-      expect(mocks.emitSetVideo).toHaveBeenCalledWith(panel!.screenEntities[0], {
+      expect(mocks.setScreen).toHaveBeenCalledWith(panel!.screenEntities[0], {
         src: OTHER_URL,
         playing: true,
       });
@@ -384,8 +370,8 @@ describe('when an admin opens the video tab', () => {
       expect(panel.inputs()[0][1].value).toBe(OTHER_URL);
 
       panel.press('Deactivate');
-      expect(mocks.emitSetVideo).toHaveBeenCalledTimes(1);
-      expect(mocks.emitSetVideo).toHaveBeenCalledWith(panel.screenEntities[1], {
+      expect(mocks.setScreen).toHaveBeenCalledTimes(1);
+      expect(mocks.setScreen).toHaveBeenCalledWith(panel.screenEntities[1], {
         src: '',
         playing: true,
       });
@@ -443,7 +429,7 @@ describe('the Stream section', () => {
 
     it('should put the stream on the screen', () => {
       panel!.press('Activate');
-      expect(mocks.emitSetVideo).toHaveBeenCalledWith(panel!.screenEntities[0], {
+      expect(mocks.setScreen).toHaveBeenCalledWith(panel!.screenEntities[0], {
         src: STREAM,
         playing: true,
         source: 'live',
@@ -643,7 +629,7 @@ describe('the DCL Cast room section', () => {
 
     it('should take the room off the screen that plays it', () => {
       panel!.press('Deactivate room');
-      expect(mocks.emitSetVideo).toHaveBeenCalledWith(panel!.screenEntities[0], {
+      expect(mocks.setScreen).toHaveBeenCalledWith(panel!.screenEntities[0], {
         src: '',
         playing: true,
         source: 'dcl-cast',
@@ -661,7 +647,7 @@ describe('the DCL Cast room section', () => {
 
     it('should open Share presentation', async () => {
       panel!.press('Share presentation');
-      expect(state.videoControl.sharePresentation.show).toBe(true);
+      expect(state.videoControl.sharePresentation).toBeDefined();
     });
   });
 
@@ -669,7 +655,7 @@ describe('the DCL Cast room section', () => {
     holdLinks();
     await castTab('');
     panel!.press('Activate room');
-    expect(mocks.emitSetVideo).toHaveBeenCalledWith(panel!.screenEntities[0], {
+    expect(mocks.setScreen).toHaveBeenCalledWith(panel!.screenEntities[0], {
       src: STREAM,
       playing: true,
       source: 'dcl-cast',
@@ -718,10 +704,10 @@ describe('the DCL Cast room section', () => {
       await panel!.frames();
     });
 
-    afterEach(() => state.videoControl.showcase.onClose?.());
+    afterEach(() => state.videoControl.showcase?.onClose());
 
     it("should list the room's speakers with their tracks", () => {
-      expect(state.videoControl.showcase.show).toBe(true);
+      expect(state.videoControl.showcase).toBeDefined();
       expect(state.videoControl.participants).toEqual([
         expect.objectContaining({
           identity: '0xspeaker',
@@ -738,18 +724,18 @@ describe('the DCL Cast room section', () => {
     });
 
     it('should put the picked track on the screen, or the automatic showcase back', () => {
-      const { onSelectTrack, onSetDefault } = state.videoControl.showcase;
-      onSelectTrack!(state.videoControl.participants[0].tracks[1] as never);
-      onSetDefault!();
-      expect(mocks.emitSetVideo.mock.calls).toEqual([
+      const { onSelectTrack, onSetDefault } = state.videoControl.showcase!;
+      onSelectTrack(state.videoControl.participants[0].tracks[1] as never);
+      onSetDefault();
+      expect(mocks.setScreen.mock.calls).toEqual([
         [panel!.screenEntities[0], { src: 'TR_screen', playing: true, source: 'dcl-cast' }],
         [panel!.screenEntities[0], { src: STREAM, playing: true, source: 'dcl-cast' }],
       ]);
     });
 
     it('should close the list', () => {
-      state.videoControl.showcase.onClose!();
-      expect(state.videoControl.showcase.show).toBe(false);
+      state.videoControl.showcase!.onClose();
+      expect(state.videoControl.showcase).toBeUndefined();
     });
   });
 });

@@ -1,16 +1,9 @@
 /** @jsx ReactEcs.createElement */
 import ReactEcs, { Input, Label, UiEntity } from '@dcl/sdk/react-ecs';
-import {
-  COLORS,
-  RADIUS,
-  SPACING,
-  TYPE,
-  Divider,
-  FieldLabel,
-} from '@dcl/asset-packs/dist/admin-toolkit-ui/panel-api';
-import { openAdminList, openBanList } from '@dcl/asset-packs/dist/admin-toolkit-ui/actions';
-import { PillButton } from './controls';
+import { Divider, FieldLabel, PillButton } from './controls';
 import { addAdmin, banUser, parseTarget, refreshBans, type SceneAdmin } from './moderation';
+import { openAdminList, openBanList } from './panel';
+import { COLORS, RADIUS, SPACING, TYPE } from './theme';
 
 // The admin panel's moderation tab: add admins, ban users, and open the admin and ban lists.
 

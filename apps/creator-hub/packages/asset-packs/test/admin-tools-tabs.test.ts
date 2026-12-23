@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Engine, components, type Entity, type IEngine } from '@dcl/ecs';
 import ReactEcs, { createReactBasedUiSystem } from '@dcl/react-ecs';
-import { state } from '../src/admin-toolkit-ui/store';
-import { COLORS } from '../src/admin-toolkit-ui/theme';
+import { state } from '../packs/smart_items/assets/admin_toolkit/panel';
+import { COLORS } from '../packs/smart_items/assets/admin_toolkit/theme';
+import { clearAdminConfig, setAdminConfig } from '../packs/smart_items/assets/admin_toolkit/config';
+import { createComponents, getComponents } from '../src/definitions';
 import { ModerationControl } from '../packs/smart_items/assets/admin_toolkit/ModerationControl';
 import { TextAnnouncementsControl } from '../packs/smart_items/assets/admin_toolkit/Announcements';
 import {
+  SmartItemsControl,
   actionPickerState,
   resolveSelectedAction,
 } from '../packs/smart_items/assets/admin_toolkit/SmartItemsControl';
@@ -15,51 +18,42 @@ import {
   type SceneAdmin,
 } from '../packs/smart_items/assets/admin_toolkit/moderation';
 
-// The Admin Tools item draws its moderation, smart items and announcements tabs itself. It reaches
-// @dcl/asset-packs for the panel's theme and state, its actions, the admin message bus and the calls
-// to the comms gatekeeper; here the theme, state and actions are the package's sources, and the bus
-// and the gatekeeper calls are stubs.
+// The Admin Tools' moderation, smart items and announcements tabs. The calls to the comms gatekeeper
+// and the exchange with the scene's server are stubs.
 
 const mocks = vi.hoisted(() => ({
   postSceneAdmin: vi.fn(),
   postSceneBan: vi.fn(),
   deleteSceneAdmin: vi.fn(),
   deleteSceneBan: vi.fn(),
-  fetchAndSyncSceneAdmins: vi.fn(),
-  fetchSceneBans: vi.fn(),
-  emitSetAnnouncement: vi.fn(),
-  emitClearAnnouncement: vi.fn(),
+  getSceneAdmins: vi.fn(),
+  getSceneBans: vi.fn(),
+  reportAdminsEdited: vi.fn(),
+  announce: vi.fn(),
+  clearAnnouncement: vi.fn(),
+  playAction: vi.fn(),
+  setVisible: vi.fn(),
 }));
 
 vi.mock('@dcl/sdk/ecs', () => vi.importActual('@dcl/ecs'));
 vi.mock('@dcl/sdk/react-ecs', () => vi.importActual('@dcl/react-ecs'));
-vi.mock('@dcl/asset-packs/dist/admin-toolkit-ui/panel-api', async () => ({
-  ...(await import('../src/admin-toolkit-ui/theme')),
-  ...(await import('../src/admin-toolkit-ui/Primitives')),
-  state: (await import('../src/admin-toolkit-ui/store')).state,
+vi.mock('@dcl/asset-packs/dist/events', () => import('../src/events'));
+vi.mock('../packs/smart_items/assets/admin_toolkit/gatekeeper', () => ({
+  isPreview: () => false,
   getContentUrl: () => 'https://content.example',
-  getSmartItems: () => [],
-}));
-vi.mock(
-  '@dcl/asset-packs/dist/admin-toolkit-ui/actions',
-  () => import('../src/admin-toolkit-ui/actions'),
-);
-vi.mock('@dcl/asset-packs/dist/definitions', () => import('../src/definitions'));
-vi.mock('@dcl/asset-packs/dist/admin-toolkit-ui/index', () => ({
-  fetchAndSyncSceneAdmins: mocks.fetchAndSyncSceneAdmins,
-  fetchSceneBans: mocks.fetchSceneBans,
-}));
-vi.mock('@dcl/asset-packs/dist/admin-toolkit-ui/ModerationControl/api', () => ({
+  getSceneAdmins: mocks.getSceneAdmins,
+  getSceneBans: mocks.getSceneBans,
   postSceneAdmin: mocks.postSceneAdmin,
   postSceneBan: mocks.postSceneBan,
   deleteSceneAdmin: mocks.deleteSceneAdmin,
   deleteSceneBan: mocks.deleteSceneBan,
 }));
-vi.mock('@dcl/asset-packs/dist/admin-toolkit-ui/admin-message-bus', () => ({
-  getAdminMessageBus: () => ({
-    emitSetAnnouncement: mocks.emitSetAnnouncement,
-    emitClearAnnouncement: mocks.emitClearAnnouncement,
-  }),
+vi.mock('../packs/smart_items/assets/admin_toolkit/client', () => ({
+  reportAdminsEdited: mocks.reportAdminsEdited,
+  announce: mocks.announce,
+  clearAnnouncement: mocks.clearAnnouncement,
+  playAction: mocks.playAction,
+  setVisible: mocks.setVisible,
 }));
 
 const ADMIN = `0x${'a'.repeat(40)}`;
@@ -67,7 +61,7 @@ const NEWCOMER = `0x${'b'.repeat(40)}`;
 const ADMINS: SceneAdmin[] = [{ name: 'Alice', address: ADMIN, canBeRemoved: true }];
 
 const plain = (text: string) => text.replace(/<\/?b>/g, '');
-// The gatekeeper's error, as the package's signed fetch returns it: the response's body.
+// The gatekeeper's error, as the item's signed fetch returns it: the response's body.
 const refusal = (error: string) => [JSON.stringify({ error }), null];
 
 /** Renders `element` on a fresh engine, and reads back what a player would see. */
@@ -127,6 +121,8 @@ beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.postSceneAdmin.mockResolvedValue([null, {}]);
   mocks.postSceneBan.mockResolvedValue([null, {}]);
+  mocks.getSceneAdmins.mockResolvedValue([null, []]);
+  mocks.getSceneBans.mockResolvedValue([null, { results: [] }]);
   state.textAnnouncementControl.text = '';
 });
 
@@ -169,10 +165,11 @@ describe('the moderation tab', () => {
     });
   });
 
-  it('should confirm a new admin in green and refresh the admin list', async () => {
+  it('should confirm a new admin in green, and have everyone read the admin list again', async () => {
     await addAdmin(NEWCOMER);
     expect(mocks.postSceneAdmin).toHaveBeenCalledWith({ admin: NEWCOMER });
-    expect(mocks.fetchAndSyncSceneAdmins).toHaveBeenCalledOnce();
+    expect(mocks.getSceneAdmins).toHaveBeenCalledOnce();
+    expect(mocks.reportAdminsEdited).toHaveBeenCalledOnce();
     expect(panel!.texts()).toContain('0xbbbb...bbbb is now an admin of this scene.');
     expect(panel!.colorOf('is now an admin')).toEqual(COLORS.success);
   });
@@ -198,7 +195,7 @@ describe('the moderation tab', () => {
     mocks.postSceneAdmin.mockResolvedValue(['Internal Server Error', null]);
     await addAdmin(NEWCOMER);
     expect(panel!.texts()).toContain(TRY_AGAIN);
-    expect(mocks.fetchAndSyncSceneAdmins).not.toHaveBeenCalled();
+    expect(mocks.reportAdminsEdited).not.toHaveBeenCalled();
   });
 
   it('should not ban an admin', async () => {
@@ -268,6 +265,64 @@ describe('the smart items tab', () => {
   });
 });
 
+describe('when an admin uses a smart item', () => {
+  let engine: IEngine;
+  let item: Entity;
+  const OWNER = 512 as Entity;
+
+  beforeEach(async () => {
+    panel = render(on => {
+      engine ??= on;
+      return item === undefined
+        ? ReactEcs.createElement('entity' as never)
+        : ReactEcs.createElement(SmartItemsControl, { engine });
+    });
+    await panel.frames(1);
+    createComponents(engine);
+    components.VisibilityComponent(engine);
+    const door = engine.addEntity();
+    getComponents(engine).Actions.create(door, {
+      id: 1,
+      value: [
+        { name: 'Open', type: 'start_tween', jsonPayload: '{}' },
+        { name: 'Close', type: 'start_tween', jsonPayload: '{}' },
+      ],
+    } as never);
+    setAdminConfig(
+      {
+        smartItemsControl: {
+          isEnabled: true,
+          smartItems: [{ entity: door, customName: 'Door', defaultAction: 'Close' }],
+        },
+      } as never,
+      OWNER,
+    );
+    state.smartItemsControl.selectedSmartItem = 0;
+    item = door;
+    await panel.frames();
+  });
+
+  afterEach(() => {
+    clearAdminConfig(OWNER);
+    engine = undefined as never;
+    item = undefined as never;
+  });
+
+  it('should ask the server to play the picked action', () => {
+    panel!.press('Play action');
+    expect(mocks.playAction).toHaveBeenCalledWith(item, 'Close');
+  });
+
+  it('should ask the server to hide it, and to show it once it is hidden', async () => {
+    panel!.press('Hide entity');
+    expect(mocks.setVisible).toHaveBeenLastCalledWith(item, false);
+    components.VisibilityComponent(engine).create(item, { visible: false });
+    await panel!.frames();
+    panel!.press('Show entity');
+    expect(mocks.setVisible).toHaveBeenLastCalledWith(item, true);
+  });
+});
+
 describe('the text announcements tab', () => {
   it('should share at most 90 characters, signed with the admin name', async () => {
     panel = render(() =>
@@ -280,17 +335,26 @@ describe('the text announcements tab', () => {
     await panel.frames();
     expect(panel.texts()).toContain('120 / 90');
     panel.press('Share');
-    expect(mocks.emitSetAnnouncement).toHaveBeenCalledWith(
-      'x'.repeat(90),
-      'Alice',
-      expect.stringMatching(/-Alice$/),
-    );
+    expect(mocks.announce).toHaveBeenCalledWith('x'.repeat(90), 'Alice');
+  });
+
+  it('should keep the draft when the server is not there to take it', async () => {
+    mocks.announce.mockReturnValue(false);
+    panel = render(() => ReactEcs.createElement(TextAnnouncementsControl, { player: undefined }));
+    await panel.frames();
+    panel.type('Doors open at nine');
+    await panel.frames();
+    panel.press('Share');
+    expect(state.textAnnouncementControl.text).toBe('Doors open at nine');
+    mocks.announce.mockReturnValue(true);
+    panel.press('Share');
+    expect(state.textAnnouncementControl.text).toBe('');
   });
 
   it('should clear the announcement for everyone', async () => {
     panel = render(() => ReactEcs.createElement(TextAnnouncementsControl, { player: undefined }));
     await panel.frames();
     panel.press('Clear all');
-    expect(mocks.emitClearAnnouncement).toHaveBeenCalledOnce();
+    expect(mocks.clearAnnouncement).toHaveBeenCalledOnce();
   });
 });

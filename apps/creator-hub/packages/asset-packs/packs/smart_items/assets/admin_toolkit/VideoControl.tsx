@@ -4,19 +4,6 @@ import type { Entity, IEngine } from '@dcl/sdk/ecs';
 import type { Show, StreamKey } from '@dcl/sdk/cast';
 import { copyToClipboard, openExternalUrl } from '~system/RestrictedActions';
 import {
-  COLORS,
-  RADIUS,
-  SPACING,
-  TYPE,
-  ActivePill,
-  Divider,
-  FieldLabel,
-  Icon,
-  SectionHeader,
-  Surface,
-  state,
-} from '@dcl/asset-packs/dist/admin-toolkit-ui/panel-api';
-import {
   ask,
   closeSharePresentation,
   closeShowcase,
@@ -28,8 +15,9 @@ import {
   setParticipants,
   setUrlEdited,
   showKey,
-} from '@dcl/asset-packs/dist/admin-toolkit-ui/actions';
-import { getAdminMessageBus } from '@dcl/asset-packs/dist/admin-toolkit-ui/admin-message-bus';
+  state,
+} from './panel';
+import { screenSource, screenSrc } from './client';
 import {
   ASK,
   activeCast,
@@ -39,44 +27,46 @@ import {
   onCastClose,
   sendCast,
   type KeyView,
-} from '@dcl/asset-packs/dist/admin-toolkit-ui/cast';
+} from './cast';
 import {
   ActionLink,
+  ActivePill,
   Button,
   CopyButton,
   CopyRow,
+  Divider,
   ErrorLine,
+  FieldLabel,
   HelpIcon,
+  Icon,
   LoadingDots,
   PillButton,
+  SectionHeader,
   Segmented,
   Slider,
+  Surface,
   TEXT_FIELD_HEIGHT,
   TextField,
   iconUrl,
 } from './controls';
+import { CAST_SRC_PREFIX, LIVEKIT_STREAM_SRC, isVideoUrl, videoScreens } from './screens';
+import { COLORS, RADIUS, SPACING, TYPE } from './theme';
 import {
-  CAST_SRC_PREFIX,
-  LIVEKIT_STREAM_SRC,
   activeTracks,
   clearInterval,
   groupTracksBySpeaker,
-  isVideoUrl,
   screenControls,
   selectedScreen,
   setInterval,
   soundDisabled,
   urlAction,
-  videoScreens,
   type MediaSource,
   type ScreenVideo,
   type Track,
 } from './video';
 
 // The admin panel's video tab: what the selected screen plays (a video URL, the scene's stream or
-// its DCL Cast room) and its playback. The screens' state, the admin message bus that sends every
-// change to all players and the DCL Cast connection come from @dcl/asset-packs; the tab is drawn
-// here.
+// its DCL Cast room) and its playback.
 
 const SECTION_PADDING = {
   left: SPACING.xxl,
@@ -100,12 +90,12 @@ type ScreenProps = {
 
 export function VideoControl({ engine }: { engine: IEngine }) {
   const [selectedEntity, selectedVideo] = selectedScreen(engine) ?? [];
-  const screens = videoScreens(engine);
+  const screens = videoScreens();
   const selected = state.videoControl.selectedTab;
 
   // What the screen plays is the scene's state, the same for every admin: the panel opens on its
   // section and goes to it when any admin changes it. A presentation is run from DCL Cast.
-  const active = selectedEntity && getAdminMessageBus().source(selectedEntity);
+  const active = selectedEntity && screenSource(selectedEntity);
   const following = castState();
   const presenting = following?.tag === 'following' && following.show.tag !== 'none';
   const playing = presenting ? 'dcl-cast' : active;
@@ -226,7 +216,7 @@ function VolumeSlider({ engine, entity, video }: ScreenProps) {
           color={COLORS.textSecondary}
           uiTransform={{ margin: { right: SPACING.lg } }}
         />
-        {soundDisabled(engine) ? (
+        {soundDisabled() ? (
           <Label
             value="Sound is disabled for all screens"
             fontSize={TYPE.body}
@@ -269,10 +259,9 @@ const PLAYBACK_BUTTON = {
 };
 
 function VideoUrl({ engine, entity, video }: ScreenProps) {
-  // What the screen plays comes from the bus, never from `video.src`: a visitor can write the
-  // component, and this text is what one click sends to every client. A screen that the bus keeps
-  // no state for reads as a screen that plays nothing.
-  const src = getAdminMessageBus().src(entity);
+  // What the server says that the screen plays, never `video.src`: a visitor can write the
+  // component, and this text is what one click sends to every player.
+  const src = screenSrc(entity);
   // Start from the screen's current URL so returning to this panel offers Deactivate at once.
   // Starting empty and filling the field in later can leave the draft empty while the field shows
   // the URL: @dcl/react-ecs skips writing a value equal to the field's last reported text.
@@ -321,8 +310,9 @@ function VideoUrl({ engine, entity, video }: ScreenProps) {
           disabled={primaryLabel !== 'Deactivate' && !isVideoUrl(videoURL)}
           uiTransform={{ flexShrink: 0 }}
           onClick={() => {
-            controls.setSource(primaryLabel === 'Deactivate' ? '' : videoURL);
-            setUrlEdited(false);
+            const sent = controls.setSource(primaryLabel === 'Deactivate' ? '' : videoURL);
+            // A URL that could not be sent stays in the field.
+            if (sent) setUrlEdited(false);
           }}
         />
       </UiEntity>
@@ -570,7 +560,7 @@ function StreamKeyFields({
   const rtmpServerUrl = key.url || FALLBACK_RTMP_SERVER_URL;
   const shown =
     state.videoControl.keyShown?.key === key.key && Date.now() < state.videoControl.keyShown.until;
-  const isLive = getAdminMessageBus().source(entity) === 'live';
+  const isLive = screenSource(entity) === 'live';
   // The key that the Cast connection holds now, if it is still the one on screen.
   const liveKey = () => {
     const live = activeCast(attachGen);
@@ -766,7 +756,7 @@ function DclCast({ engine, entity, video }: ScreenProps) {
 
   const onShowSpeakers = async () => {
     if (!activeCast(attachGen)) return;
-    if (openingShowcase || state.videoControl.showcase.show) return;
+    if (openingShowcase || state.videoControl.showcase) return;
     const gen = ++showcaseGen;
     openingShowcase = true;
     try {
@@ -903,7 +893,7 @@ function DclCastInfo({
 }) {
   const attachGen = castGeneration();
   const controls = screenControls(engine, entity);
-  const active = getAdminMessageBus().source(entity) === 'dcl-cast';
+  const active = screenSource(entity) === 'dcl-cast';
   const following = castState();
   const show = following?.tag === 'following' ? following.show : { tag: 'none' as const };
   // The links that the Cast connection holds now, if they are still the ones on screen.

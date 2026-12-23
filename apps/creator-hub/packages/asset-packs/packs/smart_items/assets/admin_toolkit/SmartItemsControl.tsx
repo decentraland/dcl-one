@@ -1,38 +1,17 @@
 /** @jsx ReactEcs.createElement */
 import ReactEcs, { Dropdown, Label, UiEntity } from '@dcl/sdk/react-ecs';
-import { VisibilityComponent, type Entity, type IEngine } from '@dcl/sdk/ecs';
-import {
-  getActionEvents,
-  getComponents,
-  getPayload,
-  type Action,
-} from '@dcl/asset-packs/dist/definitions';
-import {
-  COLORS,
-  RADIUS,
-  SPACING,
-  TYPE,
-  FieldLabel,
-  getSmartItems,
-  state,
-} from '@dcl/asset-packs/dist/admin-toolkit-ui/panel-api';
-import {
-  selectSmartItem,
-  setSmartItemAction,
-  setSmartItemVisibility,
-} from '@dcl/asset-packs/dist/admin-toolkit-ui/actions';
-import { PillButton } from './controls';
+import { VisibilityComponent, type IEngine } from '@dcl/sdk/ecs';
+import { playAction, setVisible } from './client';
+import { getAdminConfig, type AdminConfig } from './config';
+import { FieldLabel, PillButton } from './controls';
+import { pickAction, selectSmartItem, state } from './panel';
+import { itemActions } from './smartItems';
+import { COLORS, RADIUS, SPACING, TYPE } from './theme';
 
 // The admin panel's smart items tab: pick one of the smart items listed in the item's settings,
-// play one of its actions, or hide and show it.
+// play one of its actions, or hide and show it for everybody.
 
-type SmartItem = ReturnType<typeof getSmartItems>[number];
-
-function itemActions(engine: IEngine, item: SmartItem | undefined): Action[] {
-  const { Actions } = getComponents(engine);
-  if (!item || !Actions.has(item.entity as Entity)) return [];
-  return Array.from(Actions.get(item.entity as Entity).value);
-}
+type SmartItem = AdminConfig['smartItemsControl']['smartItems'][number];
 
 /** Whether the Action picker can be used, and what it says while nothing is picked. */
 export function actionPickerState(hasSelection: boolean, actionCount: number) {
@@ -60,15 +39,12 @@ export function resolveSelectedAction<T extends { name: string }>(
   return actions.length > 0 ? { index: 0, action: actions[0] } : { index: -1, action: undefined };
 }
 
-function playAction(item: SmartItem, action: Action) {
-  getActionEvents(item.entity as Entity).emit(action.name, getPayload(action));
-}
-
-function toggleVisibility(item: SmartItem) {
-  const entity = item.entity as Entity;
-  const visible = !state.smartItemsControl.smartItems.get(entity)?.visible;
-  setSmartItemVisibility(entity, visible);
-  VisibilityComponent.getOrCreateMutable(entity).visible = visible;
+/** Whether a smart item shows. One with no VisibilityComponent does. */
+function isVisible(engine: IEngine, { entity }: SmartItem): boolean {
+  const Visibility = engine.getComponent(
+    VisibilityComponent.componentId,
+  ) as typeof VisibilityComponent;
+  return Visibility.getOrNull(entity)?.visible ?? true;
 }
 
 const DROPDOWN_TRANSFORM = {
@@ -80,16 +56,14 @@ const DROPDOWN_TRANSFORM = {
 };
 
 export function SmartItemsControl({ engine }: { engine: IEngine }) {
-  const smartItems = getSmartItems(engine);
+  const smartItems = getAdminConfig().smartItemsControl.smartItems ?? [];
   const selectedIndex = state.smartItemsControl.selectedSmartItem;
   const selected = selectedIndex !== undefined ? smartItems[selectedIndex] : undefined;
-  const actions = itemActions(engine, selected);
-  const itemState = selected
-    ? state.smartItemsControl.smartItems.get(selected.entity as Entity)
-    : undefined;
+  const actions = selected ? itemActions(engine, selected.entity) : [];
+  const visible = !selected || isVisible(engine, selected);
   const { index: actionIndex, action } = resolveSelectedAction(
     actions,
-    itemState?.selectedAction,
+    selected && state.smartItemsControl.pickedActions.get(selected.entity),
     selected?.defaultAction,
   );
   const picker = actionPickerState(!!selected, actions.length);
@@ -116,8 +90,7 @@ export function SmartItemsControl({ engine }: { engine: IEngine }) {
           options={smartItems.map(item => item.customName)}
           selectedIndex={selectedIndex ?? -1}
           onChange={idx => {
-            const item = smartItems[idx];
-            if (item) selectSmartItem(idx, item.entity as Entity, item.defaultAction);
+            if (smartItems[idx]) selectSmartItem(idx);
           }}
           textAlign="middle-left"
           fontSize={TYPE.body}
@@ -139,9 +112,7 @@ export function SmartItemsControl({ engine }: { engine: IEngine }) {
           selectedIndex={actionIndex}
           disabled={picker.disabled}
           onChange={idx => {
-            if (selected && actions[idx]) {
-              setSmartItemAction(selected.entity as Entity, actions[idx].name);
-            }
+            if (selected && actions[idx]) pickAction(selected.entity, actions[idx].name);
           }}
           textAlign="middle-left"
           fontSize={TYPE.body}
@@ -162,18 +133,18 @@ export function SmartItemsControl({ engine }: { engine: IEngine }) {
           disabled={!selected || !action}
           uiTransform={{ flexGrow: 1, flexBasis: 0, margin: { right: SPACING.md } }}
           onClick={() => {
-            if (selected && action) playAction(selected, action);
+            if (selected && action) playAction(selected.entity, action.name);
           }}
         />
         <PillButton
           id="smart_items_control_hide_show"
-          label={`${itemState?.visible ? 'Hide' : 'Show'} entity`}
+          label={`${visible ? 'Hide' : 'Show'} entity`}
           iconName="eyeoff"
           variant="outlined"
           disabled={!selected}
           uiTransform={{ flexGrow: 1, flexBasis: 0 }}
           onClick={() => {
-            if (selected) toggleVisibility(selected);
+            if (selected) setVisible(selected.entity, !visible);
           }}
         />
       </UiEntity>

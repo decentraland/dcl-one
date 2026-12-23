@@ -1,14 +1,8 @@
 /** @jsx ReactEcs.createElement */
 import ReactEcs, { Dropdown, Label, UiEntity } from '@dcl/sdk/react-ecs';
-import { COLORS, TYPE } from '@dcl/asset-packs/dist/admin-toolkit-ui/panel-api';
-import {
-  activeCast,
-  castGeneration,
-  castState,
-  refusal,
-  sendCast,
-} from '@dcl/asset-packs/dist/admin-toolkit-ui/cast';
+import { activeCast, castGeneration, castState, refusal, sendCast } from './cast';
 import { Button, Dialog, TextField, assetUrl } from './controls';
+import { COLORS, TYPE } from './theme';
 import { isPresentationBot, sourceLabel, type Speaker, type Track } from './video';
 
 // The video tab's two dialogs: the Cast room's speakers, and Share presentation.

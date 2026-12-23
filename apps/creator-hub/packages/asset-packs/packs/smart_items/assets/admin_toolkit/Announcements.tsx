@@ -1,51 +1,36 @@
 /** @jsx ReactEcs.createElement */
 import ReactEcs, { Input, Label, UiEntity } from '@dcl/sdk/react-ecs';
-import type { IEngine } from '@dcl/sdk/ecs';
-import type { IPlayersHelper } from '@dcl/asset-packs/dist/definitions';
-import { getComponents } from '@dcl/asset-packs/dist/definitions';
-import {
-  COLORS,
-  RADIUS,
-  SPACING,
-  TYPE,
-  state,
-} from '@dcl/asset-packs/dist/admin-toolkit-ui/panel-api';
-import {
-  clearAnnouncements,
-  setAnnouncementText,
-} from '@dcl/asset-packs/dist/admin-toolkit-ui/actions';
-import { getAdminMessageBus } from '@dcl/asset-packs/dist/admin-toolkit-ui/admin-message-bus';
+import type players from '@dcl/sdk/players';
+import { announce, clearAnnouncement, currentAnnouncement } from './client';
 import { ActionLink, PillButton, assetUrl } from './controls';
+import { setAnnouncementText, state } from './panel';
+import { COLORS, RADIUS, SPACING, TYPE } from './theme';
 
 // Text announcements: the admin panel's tab that writes one, and the card that shows it to every
-// player. The admin message bus of @dcl/asset-packs sends it to everyone.
+// player. The scene's server sends it to everyone (server.ts).
 
 /** An announcement has 90 characters at most. */
 const ANNOUNCEMENT_MAX = 90;
 
-type Player = ReturnType<IPlayersHelper['getPlayer']> | undefined;
+type Player = ReturnType<(typeof players)['getPlayer']>;
 
-function share(text: string | undefined, player: Player) {
-  if (!text) return;
-  const author = player?.name;
-  getAdminMessageBus().emitSetAnnouncement(
-    text.slice(0, ANNOUNCEMENT_MAX),
-    author,
-    `${Date.now()}-${author}`,
-  );
+/** Sends the draft and empties it. A draft that could not be sent stays. */
+function share(text: string, player: Player): boolean {
+  if (!text || !announce(text.slice(0, ANNOUNCEMENT_MAX), player?.name ?? '')) return false;
   setAnnouncementText('');
+  return true;
 }
 
-function clearAll() {
-  getAdminMessageBus().emitClearAnnouncement();
-  clearAnnouncements();
+function clearAll(): boolean {
+  if (!clearAnnouncement()) return false;
   setAnnouncementText('');
+  return true;
 }
 
 export function TextAnnouncementsControl({ player }: { player: Player }) {
   // Bumping this key mounts the Input again, so it empties when the draft is cleared.
   const [clearNonce, setClearNonce] = ReactEcs.useState(0);
-  const length = state.textAnnouncementControl.text?.length ?? 0;
+  const length = state.textAnnouncementControl.text.length;
 
   return (
     <UiEntity uiTransform={{ flexDirection: 'column', width: '100%', padding: SPACING.xxl }}>
@@ -80,8 +65,7 @@ export function TextAnnouncementsControl({ player }: { player: Player }) {
         key={`announcement-input-${clearNonce}`}
         onSubmit={value => {
           if (!value) return;
-          share(value, player);
-          setClearNonce(n => n + 1);
+          if (share(value, player)) setClearNonce(n => n + 1);
         }}
         onChange={value => setAnnouncementText(value)}
         fontSize={TYPE.body}
@@ -112,8 +96,7 @@ export function TextAnnouncementsControl({ player }: { player: Player }) {
           iconName="trash"
           color={COLORS.textSecondary}
           onClick={() => {
-            clearAll();
-            setClearNonce(n => n + 1);
+            if (clearAll()) setClearNonce(n => n + 1);
           }}
         />
         <PillButton
@@ -122,9 +105,7 @@ export function TextAnnouncementsControl({ player }: { player: Player }) {
           iconName="send"
           variant="filled"
           onClick={() => {
-            if (!state.textAnnouncementControl.text) return;
-            share(state.textAnnouncementControl.text, player);
-            setClearNonce(n => n + 1);
+            if (share(state.textAnnouncementControl.text, player)) setClearNonce(n => n + 1);
           }}
         />
       </UiEntity>
@@ -136,10 +117,9 @@ export function TextAnnouncementsControl({ player }: { player: Player }) {
 const hidden = new Set<string>();
 
 /** The latest announcement, at the bottom of every player's screen until they close it. */
-export function TextAnnouncements({ engine }: { engine: IEngine }) {
-  const { TextAnnouncements: Announcements } = getComponents(engine);
-  const announcement = Announcements.getOrNull(state.adminToolkitUiEntity);
-  if (!announcement?.text || hidden.has(announcement.id)) return null;
+export function TextAnnouncements() {
+  const announcement = currentAnnouncement();
+  if (!announcement || hidden.has(announcement.id)) return null;
 
   return (
     <UiEntity
