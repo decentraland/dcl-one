@@ -25,6 +25,8 @@ const world = vi.hoisted(() => ({
   storageDown: false,
   storageWrites: 0,
   deployment: 'scene-1',
+  /** `authoritativeMultiplayer` in the scene's scene.json. */
+  serverSetting: true as boolean | undefined,
 }));
 
 const SERVER = 'authoritative-server';
@@ -116,7 +118,10 @@ vi.mock('@dcl/sdk/server', () => ({
 vi.mock('~system/SignedFetch', async original => ({
   ...(await original<object>()),
   getRealm: async () => ({ realmInfo: { isPreview: world.preview, networkId: 1, baseUrl: '' } }),
-  getSceneInformation: async () => ({ urn: world.deployment }),
+  getSceneInformation: async () => ({
+    urn: world.deployment,
+    metadataJson: JSON.stringify({ authoritativeMultiplayer: world.serverSetting }),
+  }),
   signedFetch: async ({ url, init }: { url: string; init?: { method: string } }) => {
     if (!url.endsWith('/scene-admin') || init) throw new Error(`unexpected request: ${url}`);
     world.adminReads += 1;
@@ -159,6 +164,9 @@ async function load(id: string, settings: { videoControl?: object } = {}) {
   const Visibility = ecs.components.VisibilityComponent(engine);
   const Sync = ecs.components.SyncComponents(engine);
   const Realm = ecs.components.RealmInfo(engine);
+  const Modifiers = ecs.components.GltfNodeModifiers(engine);
+  const Material = ecs.components.Material(engine);
+  const NetworkEntity = ecs.components.NetworkEntity(engine);
   const inRoom = (isConnectedSceneRoom: boolean) =>
     Realm.createOrReplace(engine.RootEntity, {
       baseUrl: '',
@@ -174,8 +182,15 @@ async function load(id: string, settings: { videoControl?: object } = {}) {
   const { VideoScreen, Actions } = getComponents(engine);
   // The engine of an SDK with the multiplayer server has this check on every component.
   const checks = new Map<string, (change: object) => boolean>();
-  for (const [name, component] of Object.entries({ VideoPlayer, Sync })) {
-    Object.assign(component, {
+  for (const [name, component] of Object.entries({
+    VideoPlayer,
+    Sync,
+    Modifiers,
+    Material,
+    NetworkEntity,
+  })) {
+    // The one the engine holds: `Material` is a wrapper of it.
+    Object.assign(engine.getComponent(component.componentId), {
       validateBeforeChange: (entity: Entity, check: (change: object) => boolean) =>
         checks.set(`${name}:${entity}`, check),
     });
@@ -185,7 +200,7 @@ async function load(id: string, settings: { videoControl?: object } = {}) {
   VideoPlayer.create(screen, { src: DEFAULT_URL, playing: true, volume: 1, loop: false });
   VideoScreen.create(screen, { defaultURL: DEFAULT_URL } as never);
   Sync.create(screen, { componentIds: [VideoPlayer.componentId, Visibility.componentId] });
-  VideoPlayer.create(other, { src: '', playing: true });
+  VideoPlayer.create(other, { src: '', playing: false });
   Actions.create(item, {
     id: 1,
     value: [{ name: 'Open', type: 'start_tween', jsonPayload: '{"x":1}' }],
@@ -241,12 +256,13 @@ async function startServer(settings?: Parameters<typeof load>[1]) {
   return server;
 }
 
-async function join(id: string) {
-  const scene = await load(id);
+async function join(id: string, settings?: Parameters<typeof load>[1]) {
+  const scene = await load(id, settings);
   const client: typeof Client = await import('../packs/smart_items/assets/admin_toolkit/client');
   const events = await import('@dcl/asset-packs/dist/events');
   const played: unknown[] = [];
   events.getActionEvents(scene.item).on('Open', payload => void played.push(payload));
+  // Runs when the server says that the list changed, and each time it answers a hello.
   const onAdminsChanged = vi.fn();
   const stop = client.startClient(scene.engine, onAdminsChanged);
   const player = {
@@ -292,6 +308,7 @@ beforeEach(() => {
   world.storageDown = false;
   world.storageWrites = 0;
   world.deployment = 'scene-1';
+  world.serverSetting = true;
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 
@@ -353,11 +370,38 @@ describe('when an admin puts a video on a screen', () => {
     expect(alice.video().volume).toBe(1);
   });
 
-  it('should keep the volume where the item disables the sound', async () => {
-    await startServer({ videoControl: { disableVideoPlayersSound: true } });
-    const alice = await join(ALICE);
+  it('should mute every screen for everybody where the item disables the sound', async () => {
+    const settings = { videoControl: { disableVideoPlayersSound: true } };
+    const visitor = await join(VISITOR, settings);
+    // Before any server is there too.
+    expect(visitor.video().volume).toBe(0);
+    await startServer(settings);
+    const alice = await join(ALICE, settings);
     alice.client.setScreen(alice.screen, { volume: 0.2 });
-    expect(alice.video().volume).toBe(1);
+    alice.client.setScreen(alice.screen, { src: SHOW_URL, playing: true });
+    await run(3);
+    visitor.VideoPlayer.getMutable(visitor.screen).volume = 1;
+    await run(0.2);
+    const late = await join(BOB, settings);
+    for (const player of [visitor, alice, late]) {
+      expect(player.video()).toMatchObject({ src: SHOW_URL, volume: 0 });
+      expect(player.video(player.other).volume).toBe(0);
+    }
+  });
+
+  it('should not touch a video that a visitor started, unless the admin pauses it', async () => {
+    const visitor = await join(VISITOR);
+    visitor.VideoPlayer.getMutable(visitor.other).playing = true;
+    await startServer();
+    const alice = await join(ALICE);
+    await run(3);
+    expect(visitor.client.serverStatus()).toBeUndefined();
+    expect(visitor.video(visitor.other).playing).toBe(true);
+    alice.client.setScreen(alice.other, { volume: 0.5 });
+    expect(visitor.video(visitor.other)).toMatchObject({ playing: true, volume: 0.5 });
+    // Published paused, and paused again: the press counts.
+    alice.client.setScreen(alice.other, { playing: false });
+    expect(visitor.video(visitor.other).playing).toBe(false);
   });
 
   it.each([
@@ -447,6 +491,7 @@ describe("when the scene's admins change", () => {
     const alice = await join(ALICE);
     const visitor = await join(VISITOR);
     const bystander = await join(`0x${'d'.repeat(40)}`);
+    for (const player of [alice, visitor, bystander]) player.onAdminsChanged.mockClear();
     world.admins = [ALICE, BOB, VISITOR];
     await run(6);
     expect(visitor.onAdminsChanged).toHaveBeenCalledTimes(1);
@@ -460,6 +505,7 @@ describe("when the scene's admins change", () => {
     await startServer();
     const alice = await join(ALICE);
     const bob = await join(BOB);
+    bob.onAdminsChanged.mockClear();
     world.admins = [ALICE];
     await run(6);
     expect(bob.onAdminsChanged).toHaveBeenCalledTimes(1);
@@ -476,7 +522,7 @@ describe("when the scene's admins change", () => {
     await run(0.1);
     expect(world.adminReads).toBe(before);
     alice.client.reportAdminsEdited();
-    await run(0.1);
+    await run(1.2);
     expect(world.adminReads).toBe(before + 1);
   });
 
@@ -506,11 +552,11 @@ describe("when the scene's admins change", () => {
     expect(visitor.client.screenSrc(visitor.screen)).toBe(SHOW_URL);
   });
 
-  it('should drop the late answer of a read that a newer one replaced', async () => {
+  it('should read again after a read that started before the edit', async () => {
     await startServer();
     const alice = await join(ALICE);
     const bob = await join(BOB);
-    // A read starts while Bob is an admin, and is slow. Alice removes Bob, and the server reads again.
+    // A read starts while Bob is an admin, and is slow. Alice removes Bob meanwhile.
     const held = (world.heldReads = []) as (() => void)[];
     await run(6, 0.5);
     world.heldReads = undefined;
@@ -518,9 +564,59 @@ describe("when the scene's admins change", () => {
     alice.client.reportAdminsEdited();
     await run(0.2);
     for (const answer of held) answer();
+    await run(0.3);
+    bob.client.setScreen(bob.screen, { src: SHOW_URL });
+    expect(bob.client.screenSrc(bob.screen)).toBe(DEFAULT_URL);
+  });
+
+  it('should drop the late answer of a read that was given up', async () => {
+    await startServer();
+    const bob = await join(BOB);
+    const held = (world.heldReads = []) as (() => void)[];
+    await run(6, 0.5);
+    world.heldReads = undefined;
+    world.admins = [ALICE];
+    await run(26, 0.5);
+    for (const answer of held) answer();
     await run(0.2);
     bob.client.setScreen(bob.screen, { src: SHOW_URL });
     expect(bob.client.screenSrc(bob.screen)).toBe(DEFAULT_URL);
+  });
+
+  it('should still remove an admin whose client never stops asking for a read', async () => {
+    await startServer();
+    const bob = await join(BOB);
+    world.admins = [ALICE];
+    // Each read takes longer than the time between two messages.
+    for (let i = 0; i < 40; i++) {
+      const held = (world.heldReads = []) as (() => void)[];
+      await bob.room.send('adminTools:adminsEdited', {} as never);
+      await run(0.1);
+      setTimeout(() => held.forEach(answer => answer()), 0);
+    }
+    world.heldReads = undefined;
+    bob.client.setScreen(bob.screen, { src: SHOW_URL });
+    expect(bob.client.screenSrc(bob.screen)).toBe(DEFAULT_URL);
+  });
+
+  it('should read the list once a second at most, however often an admin asks', async () => {
+    await startServer();
+    const alice = await join(ALICE);
+    const before = world.adminReads;
+    for (let i = 0; i < 40; i++) {
+      alice.client.reportAdminsEdited();
+      await run(0.1);
+    }
+    expect(world.adminReads - before).toBeGreaterThanOrEqual(3);
+    expect(world.adminReads - before).toBeLessThanOrEqual(5);
+  });
+
+  it('should have a player read the list each time the server answers', async () => {
+    const visitor = await join(VISITOR);
+    expect(visitor.onAdminsChanged).not.toHaveBeenCalled();
+    await startServer();
+    await run(3);
+    expect(visitor.onAdminsChanged).toHaveBeenCalledTimes(1);
   });
 
   it('should refuse everybody until the list was read once', async () => {
@@ -611,10 +707,19 @@ describe('when something else writes a screen in a player scene', () => {
     for (const { Sync, Visibility, screen } of [server, visitor]) {
       expect(Sync.get(screen).componentIds).toEqual([Visibility.componentId]);
     }
+    // The SDK sends a new player every component the server has, synced or not.
+    expect(server.VideoPlayer.has(server.screen)).toBe(false);
+    expect(visitor.VideoPlayer.has(visitor.screen)).toBe(true);
     const own = { componentIds: [server.Visibility.componentId] };
     const check = (name: string, change: object) =>
       server.checks.get(`${name}:${server.screen}`)!(change);
     expect(check('VideoPlayer', { newValue: { src: SHOW_URL }, senderAddress: ALICE })).toBe(false);
+    // The material puts the video on the screen's mesh.
+    for (const name of ['Modifiers', 'Material', 'NetworkEntity']) {
+      expect(check(name, { newValue: {}, senderAddress: VISITOR })).toBe(false);
+      expect(server.checks.has(`${name}:${server.other}`)).toBe(true);
+      expect(server.checks.has(`${name}:${server.item}`)).toBe(false);
+    }
     expect(check('Sync', { currentValue: own, newValue: own })).toBe(true);
     const withVideo = {
       componentIds: [...own.componentIds, server.VideoPlayer.componentId],
@@ -751,6 +856,22 @@ describe('when the server is not there', () => {
     expect(alice.client.screenSrc(alice.screen)).toBe(SHOW_URL);
   });
 
+  it('should name the setting when the scene has no multiplayer server', async () => {
+    world.serverSetting = undefined;
+    const alice = await join(ALICE);
+    const status = {
+      tone: 'error',
+      text: 'Multiplayer server is off in this scene',
+      detail: 'Set "authoritativeMultiplayer": true in scene.json.',
+    };
+    expect(alice.client.serverStatus()).toEqual(status);
+    // No "try again": it would not help.
+    expect(alice.client.setScreen(alice.screen, { src: SHOW_URL })).toBe(false);
+    expect(alice.client.serverStatus()).toEqual(status);
+    await run(200, 1);
+    expect(alice.client.serverStatus()).toEqual(status);
+  });
+
   it('should say that a press was not done, and not do it later', async () => {
     const alice = await join(ALICE);
     expect(alice.client.setScreen(alice.screen, { src: SHOW_URL })).toBe(false);
@@ -833,9 +954,36 @@ describe('when the server starts again', () => {
     const server = await startServer();
     const alice = await join(ALICE);
     alice.client.announce('Welcome', 'Alice');
+    alice.client.setVisible(alice.item, false);
+    const visitor = await join(VISITOR);
+    expect(visitor.visible()).toBe(false);
     await restart(server);
     await run(0.3);
     expect(alice.client.currentAnnouncement()).toBeUndefined();
+    expect(alice.visible()).toBe(true);
+    expect(visitor.visible()).toBe(true);
+  });
+
+  it('should keep an item hidden when only the connection of the player dropped', async () => {
+    await startServer();
+    const alice = await join(ALICE);
+    alice.client.setVisible(alice.item, false);
+    for (const listener of alice.room.readyListeners) listener(false);
+    await run(3);
+    expect(alice.client.serverStatus()).toMatchObject({ tone: 'success' });
+    expect(alice.visible()).toBe(false);
+  });
+
+  it('should go back to the published video, for who stayed, when the change was not stored', async () => {
+    const server = await startServer();
+    const alice = await join(ALICE);
+    world.storageDown = true;
+    alice.client.setScreen(alice.screen, { src: SHOW_URL, playing: false, volume: 0.5 });
+    await run(2);
+    world.storageDown = false;
+    await restart(server);
+    await run(0.3);
+    expect(alice.video()).toMatchObject({ src: DEFAULT_URL, playing: true, volume: 1 });
   });
 
   it('should show the published videos in another deployment of the scene', async () => {
@@ -872,7 +1020,33 @@ describe('when the server starts again', () => {
     expect(alice.client.screenSrc(alice.screen)).toBe(SHOW_URL);
     expect(alice.client.screenSrc(alice.other)).toBe(STREAM);
     const stored = JSON.parse(world.storage.get('admin-tools:screens')!);
-    expect(stored.screens.map(({ src }: { src: string }) => src)).toEqual([SHOW_URL, STREAM]);
+    expect(stored.screens).toHaveLength(2);
+    expect(stored.screens).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ entity: alice.screen, src: SHOW_URL }),
+        expect.objectContaining({ entity: alice.other, src: STREAM }),
+      ]),
+    );
+  });
+
+  it('should keep the stored video when only the volume changes before the storage answers', async () => {
+    let server = await startServer();
+    const alice = await join(ALICE);
+    alice.client.setScreen(alice.screen, { src: SHOW_URL, playing: true });
+    await run(2);
+    world.storageDown = true;
+    server = (await restart(server)) as typeof server;
+    await run(0.3);
+    alice.client.setScreen(alice.screen, { volume: 0.5 });
+    // Longer than all the first reads: nothing is written over a record that nobody read.
+    await run(60, 0.5);
+    world.storageDown = false;
+    await run(20, 0.5);
+    expect(alice.video()).toMatchObject({ src: SHOW_URL, volume: 0.5 });
+    const stored = JSON.parse(world.storage.get('admin-tools:screens')!);
+    expect(stored.screens).toEqual([
+      { entity: alice.screen, src: SHOW_URL, playing: true, volume: 0.5 },
+    ]);
   });
 
   it('should write again after a write that failed', async () => {

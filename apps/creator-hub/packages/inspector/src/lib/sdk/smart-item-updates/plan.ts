@@ -31,6 +31,8 @@ import { isEqual, mergeThreeWay } from './merge';
 export type UpdateNotice =
   /** Admin Tools moved its settings to a script. */
   | { kind: 'admin-tools'; entity: Entity }
+  /** The new version of the item `name` needs the multiplayer server, which the scene has off. */
+  | { kind: 'multiplayer-server'; name: string }
   /** `from` runs an action of `to` that the new version no longer has. */
   | { kind: 'lost-action'; from: Entity; to: Entity; action: string }
   /** The creator changed a setting of `entity` that the new version no longer has. */

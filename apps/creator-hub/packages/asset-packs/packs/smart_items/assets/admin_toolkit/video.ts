@@ -1,12 +1,12 @@
 import type { DeepReadonlyObject, Entity, IEngine, PBVideoPlayer } from '@dcl/sdk/ecs';
 import { getActiveVideoStreams } from '~system/CommsApi';
 import { screenSrc, setScreen } from './client';
-import { getAdminConfig } from './config';
 import { state } from './panel';
 import {
   CAST_SRC_PREFIX,
   LIVEKIT_STREAM_SRC,
   isVideoUrl,
+  soundDisabled,
   videoPlayers,
   videoScreens,
   type RoomSource,
@@ -39,20 +39,14 @@ export function selectedTrack(engine: IEngine): string | undefined {
   return src?.startsWith(CAST_SRC_PREFIX) && src !== LIVEKIT_STREAM_SRC ? src : undefined;
 }
 
-export const soundDisabled = () => getAdminConfig().videoControl.disableVideoPlayersSound;
-
 /** The commands of one screen. */
-export function screenControls(engine: IEngine, entity: Entity) {
-  const VideoPlayer = videoPlayers(engine);
-  const muted = soundDisabled();
-  if (muted && VideoPlayer.getOrNull(entity)?.volume) VideoPlayer.getMutable(entity).volume = 0;
-
+export function screenControls(entity: Entity) {
   return {
     play: () => setScreen(entity, { playing: true }),
     pause: () => setScreen(entity, { playing: false }),
     restart: () => setScreen(entity, { restart: true }),
     setVolume: (volume: number) => {
-      if (!muted) setScreen(entity, { volume: Math.max(0, Math.min(1, volume)) });
+      if (!soundDisabled()) setScreen(entity, { volume: Math.max(0, Math.min(1, volume)) });
     },
     /** `source`: the section that puts the room's stream on the screen. */
     setSource: (src: string, source?: RoomSource) =>

@@ -170,7 +170,7 @@ export type Result = {
   [Method.REMOVE_COMPONENT]: { entity: number; component: string };
   [Method.ATTACH_SCRIPT]: { entity: number; path: string };
   [Method.SEARCH_CATALOG]: { total: number; results: CatalogHit[] };
-  [Method.PLACE_SMART_ITEM]: { entity: number; name: string };
+  [Method.PLACE_SMART_ITEM]: { entity: number; name: string; warning?: string };
   [Method.UNDO]: { ok: true };
   [Method.GET_SCENE_METRICS]: {
     metrics: SceneMetrics;

@@ -72,6 +72,10 @@ import { analytics, Event } from '../../lib/logic/analytics';
 import { checkAssetCompatibility } from '../../lib/sdk/operations/add-asset/compatibility';
 import type { IncompatibleComponent } from '../../lib/sdk/operations/add-asset/compatibility';
 import {
+  getMultiplayerServerWarning,
+  lacksMultiplayerServer,
+} from '../../lib/sdk/operations/add-asset/multiplayer-server';
+import {
   canUpdateSceneSdk,
   getSdkRequirement,
   updateSceneSdk,
@@ -390,6 +394,9 @@ const Renderer: React.FC = () => {
         position.y += 0.25;
       }
       await addAsset(model, position, result.basePath, false);
+    }
+    if (sdk && lacksMultiplayerServer(sdk.engine, asset)) {
+      void pushNotification('warning', getMultiplayerServerWarning(asset.name));
     }
   };
 

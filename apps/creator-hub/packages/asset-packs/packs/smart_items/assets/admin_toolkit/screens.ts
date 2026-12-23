@@ -27,6 +27,29 @@ export type Screen = {
   loop?: boolean;
 };
 
+/** What the admins changed on a screen. A new `src` comes with its `source`, which may be none. */
+export type ScreenChange = Partial<Screen>;
+
+/** The fields that a message or a stored record sets. */
+export function screenChange(fields: {
+  src?: string;
+  source?: unknown;
+  playing?: boolean;
+  volume?: number;
+  loop?: boolean;
+}): ScreenChange {
+  const { src, source, playing, volume, loop } = fields;
+  return {
+    ...(src !== undefined && { src, source: parseRoomSource(source) }),
+    ...(playing !== undefined && { playing }),
+    ...(volume !== undefined && { volume }),
+    ...(loop !== undefined && { loop }),
+  };
+}
+
+/** The item's settings turn the sound of every screen off, for everybody. */
+export const soundDisabled = () => getAdminConfig().videoControl.disableVideoPlayersSound;
+
 // The engine's own VideoPlayer component: the one that @dcl/sdk/ecs exports is the scene engine's.
 export function videoPlayers(engine: IEngine) {
   return engine.getComponent(SceneVideoPlayer.componentId) as typeof SceneVideoPlayer;

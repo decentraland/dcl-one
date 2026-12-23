@@ -8,6 +8,8 @@ import { mountPanel } from '../packs/smart_items/assets/admin_toolkit/mount';
 const mocks = vi.hoisted(() => ({
   refreshAdmins: vi.fn(),
   stopClient: vi.fn(),
+  /** The server answered, or said that the admins changed. */
+  readAdmins: () => {},
 }));
 
 vi.mock('@dcl/sdk/ecs', () => vi.importActual('@dcl/ecs'));
@@ -17,7 +19,10 @@ vi.mock('../packs/smart_items/assets/admin_toolkit/AdminPanel', () => ({
 }));
 vi.mock('../packs/smart_items/assets/admin_toolkit/cast', () => ({}));
 vi.mock('../packs/smart_items/assets/admin_toolkit/client', () => ({
-  startClient: () => mocks.stopClient,
+  startClient: (_: unknown, readAdmins: () => void) => {
+    mocks.readAdmins = readAdmins;
+    return mocks.stopClient;
+  },
 }));
 vi.mock('../packs/smart_items/assets/admin_toolkit/config', () => ({
   getAdminConfig: () => ({ videoControl: { isEnabled: false } }),
@@ -60,6 +65,19 @@ describe('when the item starts for a player', () => {
     mocks.refreshAdmins.mockResolvedValue(true);
     await run(30);
     expect(mocks.refreshAdmins).toHaveBeenCalledTimes(4);
+  });
+
+  it('should read the list when the server asks for it, and again while that read fails', async () => {
+    mocks.refreshAdmins.mockResolvedValue(true);
+    await run(10);
+    mocks.refreshAdmins.mockClear();
+    mocks.refreshAdmins.mockResolvedValue(false);
+    mocks.readAdmins();
+    await run(5);
+    expect(mocks.refreshAdmins).toHaveBeenCalledTimes(2);
+    mocks.refreshAdmins.mockResolvedValue(true);
+    await run(20);
+    expect(mocks.refreshAdmins).toHaveBeenCalledTimes(3);
   });
 
   it('should stop everything when the item is removed', async () => {

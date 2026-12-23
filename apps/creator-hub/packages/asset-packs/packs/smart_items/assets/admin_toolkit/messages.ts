@@ -37,15 +37,17 @@ const messages = {
   'adminTools:started': Schemas.Map({}),
   /** Everything after a hello was sent. */
   'adminTools:welcome': Schemas.Map({}),
-  /** What a screen shows. */
+  /** What an admin changed on a screen. What isn't set stays as it is. */
   'adminTools:screen': Schemas.Map({
     entity: Schemas.Entity,
-    src: Schemas.String,
+    src: Schemas.Optional(Schemas.String),
     source: Schemas.Optional(Schemas.String),
     playing: Schemas.Optional(Schemas.Boolean),
     volume: Schemas.Optional(Schemas.Float),
     loop: Schemas.Optional(Schemas.Boolean),
     restart: Schemas.Boolean,
+    /** This is all that admins changed on the screen: the rest is as the scene was published. */
+    whole: Schemas.Boolean,
   }),
   /** The announcement; with no text, there is none. */
   'adminTools:announcement': Schemas.Map({

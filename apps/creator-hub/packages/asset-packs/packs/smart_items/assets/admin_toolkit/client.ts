@@ -1,15 +1,18 @@
-import { RealmInfo, VisibilityComponent } from '@dcl/sdk/ecs';
+import { RealmInfo, SyncComponents, VisibilityComponent } from '@dcl/sdk/ecs';
 import type { Entity, IEngine } from '@dcl/sdk/ecs';
+import { getSceneInformation } from '~system/Runtime';
 import { room, type MessageName, type MessageOf } from './messages';
 import {
   CAST_SRC_PREFIX,
   LIVEKIT_STREAM_SRC,
-  parseRoomSource,
   publishedScreens,
+  screenChange,
+  soundDisabled,
   stopSyncingPlayers,
   videoPlayers,
   type RoomSource,
   type Screen,
+  type ScreenChange,
 } from './screens';
 import { runAction } from './smartItems';
 
@@ -49,6 +52,8 @@ let running = false;
 let connected = false;
 /** The server answered before, in this visit. */
 let known = false;
+/** The scene does not ask for a multiplayer server, so none will come. */
+let noServer = false;
 /** Seconds since the server was last known to be there. */
 let alone = 0;
 /** Seconds since the explorer was last in the scene's room, where the server is too. */
@@ -91,6 +96,13 @@ const minutes = (seconds: number) =>
 export function serverStatus(): ServerStatus | undefined {
   if (passing) return passing.status;
   if (connected) return undefined;
+  if (noServer) {
+    return {
+      tone: 'error',
+      text: 'Multiplayer server is off in this scene',
+      detail: 'Set "authoritativeMultiplayer": true in scene.json.',
+    };
+  }
   if (outOfRoom >= NO_ROOM_SECONDS) {
     return {
       tone: 'error',
@@ -126,11 +138,13 @@ export function serverStatus(): ServerStatus | undefined {
 // says so: sent later, it would be a surprise.
 function request<K extends MessageName>(type: K, data: MessageOf<K>): boolean {
   if (!connected) {
-    say({
-      tone: 'error',
-      text: "Not done: the scene's server isn't connected yet",
-      detail: 'Try again when it is.',
-    });
+    if (!noServer) {
+      say({
+        tone: 'error',
+        text: "Not done: the scene's server isn't connected yet",
+        detail: 'Try again when it is.',
+      });
+    }
     return false;
   }
   unanswered ??= 0;
@@ -139,7 +153,7 @@ function request<K extends MessageName>(type: K, data: MessageOf<K>): boolean {
   return true;
 }
 
-type ScreenChange = Omit<MessageOf<'adminTools:setScreen'>, 'entity' | 'source'> & {
+type ScreenRequest = Omit<MessageOf<'adminTools:setScreen'>, 'entity' | 'source'> & {
   source?: RoomSource;
 };
 
@@ -152,7 +166,7 @@ const NO_CHANGE = {
   restart: undefined,
 };
 
-export const setScreen = (entity: Entity, change: Partial<ScreenChange>) =>
+export const setScreen = (entity: Entity, change: Partial<ScreenRequest>) =>
   request('adminTools:setScreen', { ...NO_CHANGE, ...change, entity });
 
 export const announce = (text: string, author: string) =>
@@ -174,12 +188,27 @@ export function reportAdminsEdited() {
 
 // ── Following the server ───────────────────────────────────────────────────────
 
-/** Starts this player's half. Returns what stops it. */
-export function startClient(engine: IEngine, onAdminsChanged: () => void): () => void {
+/** Whether the scene's `scene.json` turns the multiplayer server off, or says nothing about it. */
+async function readNoServer(): Promise<boolean> {
+  try {
+    const { metadataJson } = await getSceneInformation({});
+    return JSON.parse(metadataJson).authoritativeMultiplayer !== true;
+  } catch (error) {
+    console.error('[admin-tools] the scene settings could not be read:', error);
+    return false;
+  }
+}
+
+/**
+ * Starts this player's half. Returns what stops it. `readAdmins` runs when the admin list may have
+ * changed: when the server says so, and each time it answers, as nobody told this player before.
+ */
+export function startClient(engine: IEngine, readAdmins: () => void): () => void {
   if (running) throw new Error('[admin-tools] a scene has one Admin Tools item');
   running = true;
   connected = false;
   known = false;
+  noServer = false;
   alone = 0;
   outOfRoom = 0;
   nextHello = 0;
@@ -187,14 +216,19 @@ export function startClient(engine: IEngine, onAdminsChanged: () => void): () =>
   passing = undefined;
   announcement = undefined;
 
+  let stopped = false;
   const VideoPlayer = videoPlayers(engine);
   const Visibility = engine.getComponent(
     VisibilityComponent.componentId,
   ) as typeof VisibilityComponent;
+  const Sync = engine.getComponent(SyncComponents.componentId) as typeof SyncComponents;
   const Realm = engine.getComponent(RealmInfo.componentId) as typeof RealmInfo;
 
   // Until the server answers, a screen shows what the scene was published with.
-  screens = publishedScreens(engine);
+  const published = publishedScreens(engine);
+  screens = new Map(published);
+  // What admins changed on each screen, as the server said.
+  const changes = new Map<Entity, ScreenChange>();
   stopSyncingPlayers(engine, screens.keys());
 
   // A Restart is two writes with a pause between them: the explorer seeks only when the player's
@@ -203,27 +237,34 @@ export function startClient(engine: IEngine, onAdminsChanged: () => void): () =>
   const restartPositions = new Map<Entity, { src: string; position: number }>();
 
   function applyScreen(message: MessageOf<'adminTools:screen'>) {
-    const { entity, src, source, playing, volume, loop, restart } = message;
+    const { entity, restart, whole } = message;
     const before = screens.get(entity);
     if (!before) return;
-    screens.set(entity, { src, source: parseRoomSource(source), playing, volume, loop });
+    const change = screenChange(message);
+    const earlier = changes.get(entity);
+    changes.set(entity, whole ? change : { ...earlier, ...change });
+    const now: Screen = { ...published.get(entity)!, ...changes.get(entity) };
+    screens.set(entity, now);
     const video = VideoPlayer.getMutableOrNull(entity);
     if (!video) return;
 
+    // Only what an admin changed is written, and what a new server no longer knows goes back.
+    const written = whole ? { ...earlier, ...change } : change;
+    if (!Object.keys(written).length) return;
     // A change of the volume or the loop leaves a Restart under way.
-    if (src !== before.src || playing !== before.playing) restarts.delete(entity);
+    if (now.src !== before.src || now.playing !== before.playing) restarts.delete(entity);
     const seek = restartPositions.get(entity);
     const ownSeek = seek?.src === video.src && seek?.position === video.position;
-    video.src = src;
-    video.volume = volume;
-    video.loop = loop;
+    if ('src' in written) video.src = now.src;
+    if ('volume' in written) video.volume = now.volume;
+    if ('loop' in written) video.loop = now.loop;
     if (restart) {
       video.playing = false;
       video.position = -1;
-      restartPositions.set(entity, { src, position: -1 });
+      restartPositions.set(entity, { src: video.src, position: -1 });
       restarts.set(entity, { waited: 0, skipTick: true });
     } else if (!restarts.has(entity)) {
-      video.playing = playing;
+      if ('src' in written || 'playing' in written) video.playing = now.playing;
       if (ownSeek) video.position = undefined;
       restartPositions.delete(entity);
     }
@@ -247,11 +288,15 @@ export function startClient(engine: IEngine, onAdminsChanged: () => void): () =>
     }
   }
 
-  // Whatever else writes a screen's source, it goes back to what the server says.
-  function keepSources() {
+  // Whatever else writes a screen's source, it goes back to what the server says. With the sound off
+  // in the settings, so does its volume.
+  function keepScreens() {
+    const muted = soundDisabled();
     for (const [entity, { src, playing }] of screens) {
       const video = VideoPlayer.getOrNull(entity);
-      if (!video || video.src === src) continue;
+      if (!video) continue;
+      if (muted && video.volume !== 0) VideoPlayer.getMutable(entity).volume = 0;
+      if (video.src === src) continue;
       const mutable = VideoPlayer.getMutable(entity);
       mutable.src = src;
       mutable.playing = playing;
@@ -264,6 +309,25 @@ export function startClient(engine: IEngine, onAdminsChanged: () => void): () =>
     connected = false;
     nextHello = 0;
     unanswered = undefined;
+  }
+
+  // The smart items an admin hid or showed, and how each was before. A server that starts again
+  // forgets them. The ones whose visibility the SDK syncs are not here: the SDK keeps those.
+  const visibleBefore = new Map<Entity, boolean>();
+  // The ones the server named since the last hello.
+  const named = new Set<Entity>();
+  const isVisible = (entity: Entity) => Visibility.getOrNull(entity)?.visible ?? true;
+
+  function show(entity: Entity, visible: boolean) {
+    if (isVisible(entity) !== visible) Visibility.getOrCreateMutable(entity).visible = visible;
+  }
+
+  function forgetVisibility() {
+    for (const [entity, visible] of visibleBefore) {
+      if (named.has(entity)) continue;
+      show(entity, visible);
+      visibleBefore.delete(entity);
+    }
   }
 
   const unsubscribe: (() => void)[] = [];
@@ -282,17 +346,22 @@ export function startClient(engine: IEngine, onAdminsChanged: () => void): () =>
     }
     connected = true;
     known = true;
+    forgetVisibility();
+    readAdmins();
   });
   on('adminTools:screen', applyScreen);
   on('adminTools:announcement', ({ id, text, author }) => {
     announcement = text ? { id, text, author } : undefined;
   });
   on('adminTools:visible', ({ entity, visible }) => {
-    if ((Visibility.getOrNull(entity)?.visible ?? true) === visible) return;
-    Visibility.getOrCreateMutable(entity).visible = visible;
+    if (!Sync.getOrNull(entity)?.componentIds.includes(Visibility.componentId)) {
+      if (!visibleBefore.has(entity)) visibleBefore.set(entity, isVisible(entity));
+      named.add(entity);
+    }
+    show(entity, visible);
   });
   on('adminTools:runAction', ({ entity, action }) => runAction(engine, entity, action));
-  on('adminTools:adminsChanged', onAdminsChanged);
+  on('adminTools:adminsChanged', readAdmins);
   on('adminTools:refused', ({ reason }) => {
     say({ tone: 'error', text: reason });
   });
@@ -304,7 +373,7 @@ export function startClient(engine: IEngine, onAdminsChanged: () => void): () =>
 
   function tick(dt: number) {
     finishRestarts(dt);
-    keepSources();
+    keepScreens();
     if (passing && (passing.left -= dt) <= 0) passing = undefined;
     outOfRoom = Realm.getOrNull(engine.RootEntity)?.isConnectedSceneRoom ? 0 : outOfRoom + dt;
     if (unanswered !== undefined && (unanswered += dt) > ANSWER_SECONDS) disconnect();
@@ -314,11 +383,16 @@ export function startClient(engine: IEngine, onAdminsChanged: () => void): () =>
     // Sent before the room is ready it would wait in a queue, with the retries behind it.
     if (nextHello > 0 || !room.isReady()) return;
     nextHello = HELLO_RETRY_SECONDS;
+    named.clear();
     void room.send('adminTools:hello', {});
   }
   engine.addSystem(tick);
+  void readNoServer().then(off => {
+    if (!stopped) noServer = off;
+  });
 
   return () => {
+    stopped = true;
     engine.removeSystem(tick);
     for (const off of unsubscribe) off();
     running = false;

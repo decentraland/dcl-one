@@ -217,6 +217,16 @@ describe('SmartItemUpdates', () => {
     expect(dialog.textContent).not.toContain('Your settings and placement stay the same.');
   });
 
+  it('should warn about the items that need the multiplayer server where it is off', async () => {
+    mocks.findNotices.mockResolvedValue([{ kind: 'multiplayer-server', name: 'Admin Tools' }]);
+    const dialog = await askForUpdate();
+
+    expect(dialog.textContent).toMatch(
+      /need the multiplayer server, which is off in this scene:Admin Tools.*"authoritativeMultiplayer": true in scene\.json/,
+    );
+    expect(dialog.textContent).not.toContain('Your settings and placement stay the same.');
+  });
+
   it('should warn about what may have to be set up again', async () => {
     mocks.findNotices.mockResolvedValue([
       { kind: 'admin-tools', entity: 1 },

@@ -589,6 +589,7 @@ describe('SceneServer RPC catalog + script + smart item', () => {
   let store: Store;
   let ops: Record<string, ReturnType<typeof vi.fn>>;
   let scriptCreateOrReplace: ReturnType<typeof vi.fn>;
+  let sceneSettings: { multiplayerServer?: boolean };
   let scriptValue: Array<{ path: string; priority: number; layout?: string }>;
   const enumEntity = { getNextEnumEntityId: vi.fn(() => 1) } as any;
 
@@ -604,6 +605,7 @@ describe('SceneServer RPC catalog + script + smart item', () => {
       replaceReducer: vi.fn(),
     } as any;
 
+    sceneSettings = {};
     scriptValue = [];
     scriptCreateOrReplace = vi.fn((_e: number, v: { value: typeof scriptValue }) => {
       scriptValue = v.value;
@@ -619,6 +621,7 @@ describe('SceneServer RPC catalog + script + smart item', () => {
       getEntityState: () => EntityState.UsedEntity,
       getComponent: (nameOrId: string | number) => {
         if (nameOrId === 'asset-packs::Script') return scriptComp;
+        if (nameOrId === EditorComponentNames.Scene) return { getOrNull: () => sceneSettings };
         throw new Error('Component not found');
       },
       componentsIter: () => [scriptComp][Symbol.iterator](),
@@ -701,6 +704,27 @@ describe('SceneServer RPC catalog + script + smart item', () => {
     );
     expect(result).toEqual({ entity: 600, name: 'My Door' });
     vi.unstubAllGlobals();
+  });
+
+  it('place_smart_item: warns about an item that needs the multiplayer server where it is off', async () => {
+    vi.mocked(getAssetById).mockReturnValue({
+      id: 'admin',
+      name: 'Admin Tools',
+      needsMultiplayerServer: true,
+      tags: [],
+      contents: {},
+      composite: { version: 1, components: [{ name: 'core::Transform', data: {} }] },
+    } as any);
+    vi.mocked(getDataLayerInterface).mockReturnValue({ importAsset: vi.fn() } as any);
+
+    const place = () => host.request('place_smart_item', { assetId: 'admin' });
+    expect(await place()).toEqual({
+      entity: 600,
+      name: 'Admin Tools',
+      warning: expect.stringContaining('"authoritativeMultiplayer": true in scene.json'),
+    });
+    sceneSettings = { multiplayerServer: true };
+    expect(await place()).toEqual({ entity: 600, name: 'Admin Tools' });
   });
 
   it('place_smart_item: leaves the composite of older copies of the item in its folder', async () => {

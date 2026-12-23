@@ -67,6 +67,9 @@ function toWarnings(
   const nameOf = (entity: Entity) => sdk.components.Name.getOrNull(entity)?.value ?? `${entity}`;
   return {
     adminTools: notices.some(({ kind }) => kind === 'admin-tools'),
+    needServer: notices.flatMap(notice =>
+      notice.kind === 'multiplayer-server' ? [notice.name] : [],
+    ),
     editedFiles,
     lostSettings: notices.flatMap(notice =>
       notice.kind === 'lost-setting'

@@ -29,6 +29,7 @@ export type BannedUser = {
 
 let admins: SceneAdmin[] = [];
 let bans: BannedUser[] = [];
+let adminReads = 0;
 
 export const sceneAdmins = (): readonly SceneAdmin[] => admins;
 export const bannedUsers = (): readonly BannedUser[] => bans;
@@ -40,7 +41,10 @@ export const isAdmin = (address: string | undefined) =>
 /** Reads the admin list again, and returns whether it could. After a failed read the last one stays. */
 export async function refreshAdmins(): Promise<boolean> {
   if (isPreview()) return true;
+  const read = ++adminReads;
   const [error, list] = await getSceneAdmins();
+  // A newer read has the last word, whichever answer comes first.
+  if (read !== adminReads) return true;
   if (error !== null) {
     console.error('[admin-tools] the admin list could not be read:', error);
     return false;

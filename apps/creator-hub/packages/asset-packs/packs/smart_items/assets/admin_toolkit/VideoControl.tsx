@@ -49,7 +49,13 @@ import {
   TextField,
   iconUrl,
 } from './controls';
-import { CAST_SRC_PREFIX, LIVEKIT_STREAM_SRC, isVideoUrl, videoScreens } from './screens';
+import {
+  CAST_SRC_PREFIX,
+  LIVEKIT_STREAM_SRC,
+  isVideoUrl,
+  soundDisabled,
+  videoScreens,
+} from './screens';
 import { COLORS, RADIUS, SPACING, TYPE } from './theme';
 import {
   activeTracks,
@@ -58,7 +64,6 @@ import {
   screenControls,
   selectedScreen,
   setInterval,
-  soundDisabled,
   urlAction,
   type MediaSource,
   type ScreenVideo,
@@ -83,7 +88,6 @@ const STREAMING_HELP = 'https://docs.decentraland.org/creator/scene-editor/live-
 const FALLBACK_RTMP_SERVER_URL = 'rtmps://dcl.rtmp.livekit.cloud/x';
 
 type ScreenProps = {
-  engine: IEngine;
   entity: Entity;
   video: ScreenVideo;
 };
@@ -163,7 +167,6 @@ export function VideoControl({ engine }: { engine: IEngine }) {
           >
             {selected === 'video-url' && (
               <VideoUrl
-                engine={engine}
                 entity={selectedEntity}
                 video={selectedVideo}
               />
@@ -204,7 +207,7 @@ function Description({ text, height }: { text: string; height: number }) {
   );
 }
 
-function VolumeSlider({ engine, entity, video }: ScreenProps) {
+function VolumeSlider({ entity, video }: ScreenProps) {
   const volume = video?.volume ?? 1;
   return (
     <UiEntity uiTransform={{ flexDirection: 'column', width: '100%', margin: { top: SPACING.xl } }}>
@@ -226,7 +229,7 @@ function VolumeSlider({ engine, entity, video }: ScreenProps) {
           <UiEntity uiTransform={{ flexDirection: 'row', alignItems: 'center', flexGrow: 1 }}>
             <Slider
               value={volume}
-              onSet={v => screenControls(engine, entity).setVolume(v)}
+              onSet={v => screenControls(entity).setVolume(v)}
             />
             <UiEntity
               uiTransform={{ margin: { left: SPACING.lg } }}
@@ -258,7 +261,7 @@ const PLAYBACK_BUTTON = {
   margin: { right: SPACING.md },
 };
 
-function VideoUrl({ engine, entity, video }: ScreenProps) {
+function VideoUrl({ entity, video }: ScreenProps) {
   // What the server says that the screen plays, never `video.src`: a visitor can write the
   // component, and this text is what one click sends to every player.
   const src = screenSrc(entity);
@@ -281,7 +284,7 @@ function VideoUrl({ engine, entity, video }: ScreenProps) {
     setVideoURL(text);
     setUrlEdited(!!text && text !== currentURL);
   };
-  const controls = screenControls(engine, entity);
+  const controls = screenControls(entity);
   const isActive = !!src && isVideoUrl(src);
   const primaryLabel = urlAction(src, videoURL);
 
@@ -374,7 +377,6 @@ function VideoUrl({ engine, entity, video }: ScreenProps) {
       </UiEntity>
 
       <VolumeSlider
-        engine={engine}
         entity={entity}
         video={video}
       />
@@ -483,7 +485,7 @@ function Confirm() {
 
 // ── Stream ─────────────────────────────────────────────────────────────────────
 
-function LiveStream({ engine, entity, video }: ScreenProps) {
+function LiveStream({ engine, entity, video }: ScreenProps & { engine: IEngine }) {
   if (state.videoControl.ask) return <Confirm />;
   const attachGen = castGeneration();
   const view = keyView();
@@ -509,7 +511,6 @@ function LiveStream({ engine, entity, video }: ScreenProps) {
       />
       {view.tag === 'key' && (
         <StreamKeyFields
-          engine={engine}
           entity={entity}
           video={video}
           view={view}
@@ -550,13 +551,12 @@ function ReadonlyField({ value, trailing }: { value: string; trailing?: ReactEcs
 }
 
 function StreamKeyFields({
-  engine,
   entity,
   video,
   view: { key, expires, soon },
 }: ScreenProps & { view: KeyView & { tag: 'key' } }) {
   const attachGen = castGeneration();
-  const controls = screenControls(engine, entity);
+  const controls = screenControls(entity);
   const rtmpServerUrl = key.url || FALLBACK_RTMP_SERVER_URL;
   const shown =
     state.videoControl.keyShown?.key === key.key && Date.now() < state.videoControl.keyShown.until;
@@ -661,7 +661,6 @@ function StreamKeyFields({
       </UiEntity>
 
       <VolumeSlider
-        engine={engine}
         entity={entity}
         video={video}
       />
@@ -745,9 +744,9 @@ function abortShowcase(): void {
 
 onCastClose(abortShowcase);
 
-function DclCast({ engine, entity, video }: ScreenProps) {
+function DclCast({ engine, entity, video }: ScreenProps & { engine: IEngine }) {
   if (state.videoControl.ask) return <Confirm />;
-  const controls = screenControls(engine, entity);
+  const controls = screenControls(entity);
   const attachGen = castGeneration();
   const current = castState();
   const show = current?.tag === 'following' ? current.show : { tag: 'none' as const };
@@ -842,7 +841,6 @@ function DclCast({ engine, entity, video }: ScreenProps) {
       {links ? (
         <DclCastInfo
           links={links}
-          engine={engine}
           entity={entity}
           video={video}
           onShowSpeakers={onShowSpeakers}
@@ -883,7 +881,6 @@ function SpeakersButton({ onShowSpeakers }: { onShowSpeakers: () => Promise<void
 
 function DclCastInfo({
   links,
-  engine,
   entity,
   video,
   onShowSpeakers,
@@ -892,7 +889,7 @@ function DclCastInfo({
   onShowSpeakers: () => Promise<void>;
 }) {
   const attachGen = castGeneration();
-  const controls = screenControls(engine, entity);
+  const controls = screenControls(entity);
   const active = screenSource(entity) === 'dcl-cast';
   const following = castState();
   const show = following?.tag === 'following' ? following.show : { tag: 'none' as const };
@@ -934,7 +931,6 @@ function DclCastInfo({
       </Surface>
 
       <VolumeSlider
-        engine={engine}
         entity={entity}
         video={video}
       />

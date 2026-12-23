@@ -42,15 +42,20 @@ export function mountPanel(
   // An entity of its own makes this one more renderer, beside the scene's UI and not in its place.
   const root: Entity = engine.addEntity();
   const inUse = () => engine.getEntityState(root) === EntityState.UsedEntity;
-  const stopClient = startClient(engine, () => void refreshAdmins());
 
   let stopFollowing: (() => void) | undefined;
-  let retry: ReturnType<typeof setInterval> | undefined;
+  let adminsKnown = false;
   const readAdmins = async () => {
-    if (!(await refreshAdmins()) || !retry) return;
-    clearInterval(engine, retry);
-    retry = undefined;
+    adminsKnown = await refreshAdmins();
   };
+  const retry = setInterval(
+    engine,
+    () => {
+      if (!adminsKnown) void readAdmins();
+    },
+    ADMINS_RETRY_MS,
+  );
+  const stopClient = startClient(engine, () => void readAdmins());
 
   void loadRealm().then(() => {
     // The item may have been removed while the realm was loading.
@@ -60,14 +65,13 @@ export function mountPanel(
       zIndex: Z_INDEX,
     });
     stopFollowing = followCast(engine, playersHelper);
-    retry = setInterval(engine, () => void readAdmins(), ADMINS_RETRY_MS);
     void readAdmins();
   });
 
   return () => {
     stopClient();
     stopFollowing?.();
-    if (retry) clearInterval(engine, retry);
+    clearInterval(engine, retry);
     renderer.removeUiRenderer(root);
     engine.removeEntity(root);
   };

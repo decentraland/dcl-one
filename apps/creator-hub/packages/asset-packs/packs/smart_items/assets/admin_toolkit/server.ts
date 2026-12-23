@@ -1,4 +1,10 @@
-import { SyncComponents, VisibilityComponent } from '@dcl/sdk/ecs';
+import {
+  GltfNodeModifiers,
+  Material,
+  NetworkEntity,
+  SyncComponents,
+  VisibilityComponent,
+} from '@dcl/sdk/ecs';
 import type { Entity, IEngine } from '@dcl/sdk/ecs';
 import type players from '@dcl/sdk/players';
 import { Storage } from '@dcl/sdk/server';
@@ -9,11 +15,12 @@ import { room, type MessageName, type MessageOf } from './messages';
 import {
   CAST_SRC_PREFIX,
   isVideoUrl,
-  parseRoomSource,
   publishedScreens,
+  screenChange,
+  soundDisabled,
   stopSyncingPlayers,
   videoPlayers,
-  type Screen,
+  type ScreenChange,
 } from './screens';
 import { itemActions } from './smartItems';
 
@@ -24,13 +31,15 @@ import { itemActions } from './smartItems';
 
 /** The admin list is read this often. */
 const ADMINS_READ_SECONDS = 5;
+/** Reads that admins ask for start this far apart at least. */
+const ADMINS_READ_GAP_SECONDS = 1;
 /** A read with no answer after this long is given up. */
 const ADMINS_READ_TIMEOUT_SECONDS = 20;
 /** While the list can't be read, the last one counts for this long. After that nobody is an admin. */
 const ADMINS_KEPT_SECONDS = 300;
 /** The server answers after this long even if its storage does not. */
 const STORAGE_WAIT_SECONDS = 10;
-/** The waits before each new read of the storage, after one that failed. */
+/** The waits before each new read of the storage, after one that failed. The last one repeats. */
 const STORAGE_READ_RETRY_SECONDS = [2, 4, 8, 16];
 /** A change is stored this long after it, so several in a row are one write. */
 const STORAGE_WRITE_DELAY_SECONDS = 1;
@@ -43,7 +52,7 @@ const ANNOUNCEMENT_MAX = 90;
 const AUTHOR_MAX = 64;
 const SRC_MAX = 2048;
 
-type Stored = { deployment: string; screens: (Screen & { entity: number })[] };
+type Stored = { deployment: string; screens: (ScreenChange & { entity: number })[] };
 
 /** What an admin may put on a screen: nothing, a video URL, or the scene's own stream. */
 const isAllowedSrc = (src: string) =>
@@ -63,16 +72,26 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
 
   // ── What everybody sees ──────────────────────────────────────────────────────
 
-  const screens = publishedScreens(engine);
+  // The screens in the settings. Only what admins changed is kept, stored and sent: the rest stays
+  // as each player's scene has it, so a video that a visitor started goes on.
+  const screens = new Set(publishedScreens(engine).keys());
+  const changes = new Map<Entity, ScreenChange>();
   let announcement = { id: '', text: '', author: '' };
   let announcements = 0;
   // The smart items an admin hid or showed, where the SDK does not sync their visibility itself.
   const visibility = new Map<Entity, boolean>();
 
-  // A player's scene must not write what a screen shows past the messages below.
-  stopSyncingPlayers(engine, screens.keys());
-  for (const entity of screens.keys()) {
-    VideoPlayer.validateBeforeChange(entity, () => false);
+  // A player's scene must not write what a screen shows past the messages below: neither its video,
+  // nor the material that puts the video on its mesh, nor which entity it is on the network.
+  const guarded = [VideoPlayer, GltfNodeModifiers, Material, NetworkEntity].map(
+    ({ componentId }) => engine.getComponent(componentId) as typeof NetworkEntity,
+  );
+  stopSyncingPlayers(engine, screens);
+  for (const entity of screens) {
+    for (const component of guarded) component.validateBeforeChange(entity, () => false);
+    // The SDK sends a player all that the server's scene has on the entity, synced or not, when the
+    // server starts and when the player arrives. That would undo what the screen shows for them.
+    VideoPlayer.deleteFrom(entity);
     // Every player's scene also takes the VideoPlayer out of its own list, so an equal list passes.
     Sync.validateBeforeChange(
       entity,
@@ -81,35 +100,35 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
     );
   }
 
-  const sendScreen = (entity: Entity, restart: boolean, to?: string[]) => {
-    const screen = screens.get(entity)!;
+  const send = (
+    entity: Entity,
+    { src, source, playing, volume, loop }: ScreenChange,
+    { restart = false, whole = false, to }: { restart?: boolean; whole?: boolean; to?: string[] },
+  ) =>
     void room.send(
       'adminTools:screen',
-      {
-        entity,
-        src: screen.src,
-        source: screen.source,
-        playing: screen.playing,
-        volume: screen.volume,
-        loop: screen.loop,
-        restart,
-      },
+      { entity, src, source, playing, volume, loop, restart, whole },
       to && { to },
     );
-  };
+
+  /** Tells `to`, or everybody, all that admins changed on a screen. */
+  const sendWhole = (entity: Entity, to?: string[]) =>
+    send(entity, changes.get(entity) ?? {}, { whole: true, to });
 
   // ── Who is an admin ──────────────────────────────────────────────────────────
 
   let admins: Set<string> | undefined;
   let adminsReadAt = 0;
   let nextAdminsRead = 0;
+  let lastAdminsRead = -Infinity;
   let reading: { since: number } | undefined;
 
   async function readAdmins() {
     const read = (reading = { since: clock });
+    lastAdminsRead = clock;
     nextAdminsRead = clock + ADMINS_READ_SECONDS;
     const [error, list] = await getSceneAdmins();
-    // A read that was given up, and another one took over.
+    // A read that was given up.
     if (stopped || reading !== read) return;
     reading = undefined;
     if (error !== null) {
@@ -141,8 +160,6 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
 
   let serving = false;
   let deployment = '';
-  // Screens an admin changed since the start: newer than what the storage holds.
-  const changed = new Set<Entity>();
   let reads = 0;
   let nextStorageRead: number | undefined;
   let restored = false;
@@ -164,18 +181,19 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
       if (stopped) return;
       // An entity's number names another thing in another deployment.
       const list = stored?.deployment === deployment ? stored.screens : [];
-      for (const { entity: id, src, source, playing, volume, loop } of list) {
+      for (const { entity: id, ...fields } of list) {
         const entity = id as Entity;
-        if (!screens.has(entity) || changed.has(entity)) continue;
-        screens.set(entity, { src, source: parseRoomSource(source), playing, volume, loop });
-        if (serving) sendScreen(entity, false);
+        if (!screens.has(entity)) continue;
+        // What an admin changed since the start is newer than what the storage holds.
+        changes.set(entity, { ...screenChange(fields), ...changes.get(entity) });
+        if (serving) sendWhole(entity);
       }
       restored = true;
     } catch (error) {
       console.error('[admin-tools] the stored screens could not be read:', error);
-      const wait = STORAGE_READ_RETRY_SECONDS[reads - 1];
-      if (wait === undefined) restored = !!deployment;
-      else nextStorageRead = clock + wait;
+      // Nothing is written before a read works: it would replace a record that nobody read.
+      const last = STORAGE_READ_RETRY_SECONDS.length - 1;
+      nextStorageRead = clock + STORAGE_READ_RETRY_SECONDS[Math.min(reads - 1, last)];
     }
     serve();
   }
@@ -183,7 +201,7 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
   async function store() {
     nextWrite = undefined;
     writing = true;
-    const list = [...screens].map(([entity, screen]) => ({ entity: entity as number, ...screen }));
+    const list = [...changes].map(([entity, change]) => ({ entity: entity as number, ...change }));
     let stored = false;
     try {
       stored = await Storage.set<Stored>(SCREENS_RECORD, { deployment, screens: list });
@@ -209,7 +227,7 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
       if (last && clock - last.at < HELLO_SECONDS) return;
       present.set(id.toLowerCase(), { id, at: clock });
       const to = [id];
-      for (const entity of screens.keys()) sendScreen(entity, false, to);
+      for (const entity of screens) sendWhole(entity, to);
       for (const [entity, visible] of visibility) {
         void room.send('adminTools:visible', { entity, visible }, { to });
       }
@@ -232,27 +250,20 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
     );
   }
 
-  onAdmin('adminTools:setScreen', ({ entity, src, source, playing, volume, loop, restart }) => {
-    const screen = screens.get(entity);
-    if (!config.videoControl.isEnabled || !screen) {
+  onAdmin('adminTools:setScreen', ({ entity, restart, ...fields }) => {
+    if (!config.videoControl.isEnabled || !screens.has(entity)) {
       return "This screen isn't in the Admin Tools settings.";
     }
-    if (src !== undefined && !isAllowedSrc(src)) return "This video URL can't be used.";
-    const level = config.videoControl.disableVideoPlayersSound ? undefined : volume;
-    screens.set(entity, {
-      src: src ?? screen.src,
-      // A change of `src` says which section made it; any other change keeps it.
-      source: src === undefined ? screen.source : parseRoomSource(source),
-      playing: restart ? true : (playing ?? screen.playing),
-      volume:
-        level === undefined || !Number.isFinite(level)
-          ? screen.volume
-          : Math.min(1, Math.max(0, level)),
-      loop: loop ?? screen.loop,
-    });
-    changed.add(entity);
+    const change = screenChange(fields);
+    if (change.src !== undefined && !isAllowedSrc(change.src)) {
+      return "This video URL can't be used.";
+    }
+    if (restart) change.playing = true;
+    if (soundDisabled() || !Number.isFinite(change.volume)) delete change.volume;
+    else change.volume = Math.min(1, Math.max(0, change.volume!));
+    changes.set(entity, { ...changes.get(entity), ...change });
     nextWrite = clock + STORAGE_WRITE_DELAY_SECONDS;
-    sendScreen(entity, !!restart);
+    send(entity, change, { restart });
   });
 
   onAdmin('adminTools:announce', ({ text, author }) => {
@@ -294,8 +305,10 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
   });
 
   onAdmin('adminTools:adminsEdited', () => {
-    // A read that is under way may have started before the edit.
-    if (!isPreview()) void readAdmins();
+    // A read that is under way may have started before the edit, so another one follows it. It is
+    // not replaced: messages that keep coming would then keep every read from ending.
+    const soon = Math.max(clock, lastAdminsRead + ADMINS_READ_GAP_SECONDS);
+    nextAdminsRead = Math.min(nextAdminsRead, soon);
   });
 
   // ── The clock ────────────────────────────────────────────────────────────────

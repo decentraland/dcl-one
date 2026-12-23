@@ -7,6 +7,7 @@ import type { AssetPack } from '../../logic/catalog';
 import { getContentsUrl, getVersionedCompositePath } from '../../logic/catalog';
 import type { SdkContextValue } from '../context';
 import { checkAssetCompatibility } from '../operations/add-asset/compatibility';
+import { lacksMultiplayerServer } from '../operations/add-asset/multiplayer-server';
 import { getSdkRequirement } from '../operations/add-asset/scene-sdk';
 import { getScriptMethods } from '../script-params';
 import { getSceneFiles, isScript } from './edited-files';
@@ -112,7 +113,11 @@ export async function findNotices(
       }
     }),
   );
-  return planUpdate(engine, items, methods).flatMap(({ notices }) => notices);
+  const needServer = [...assets.values()].filter(asset => lacksMultiplayerServer(engine, asset));
+  return [
+    ...needServer.map(({ name }) => ({ kind: 'multiplayer-server' as const, name })),
+    ...planUpdate(engine, items, methods).flatMap(({ notices }) => notices),
+  ];
 }
 
 /** An update failed after it wrote files, and they could not all be put back. */
