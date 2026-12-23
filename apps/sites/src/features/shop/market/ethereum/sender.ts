@@ -164,10 +164,10 @@ export function createEthereumSender(deps: SenderDeps) {
       // Simulated where every step of the account that was mined shows, whichever node answers.
       const block = await readable(() => headAtLeast(chainId, minedFloor(all, chainId), deps.sleep));
       if (block === null) throw new SendRefusedError("unreadable");
-      // Before the first step: a purchase's own call is simulated below, but a cancel's goes through even when it is late.
+      // Before the first step: a purchase's own call is simulated below, but a cancel's or an action's can go through even when it is late.
       // A transfer is read before each of its steps (`transferHolds`).
       if (intent.venue.kind === "transfer") await transferHolds(intent, step, self, chainId, block, deps.sleep);
-      else if (step === order[0] && (step !== "buy" || intent.venue.kind === "cancel")) {
+      else if (step === order[0] && (step !== "buy" || intent.venue.kind === "cancel" || intent.venue.kind === "action")) {
         const state = await venueState(intent.venue, self, chainId, block, deps.sleep);
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         if (state.kind === "over") throw new SendRefusedError("simulation");

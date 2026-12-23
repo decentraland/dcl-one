@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../test-setup";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -14,6 +14,7 @@ import { fixtureHost, type SessionKind } from "../discovery/fixtures";
 import { MarketplaceGate } from "./MarketplaceGate";
 import { marketplaceAccess, marketplaceSession } from "@shop/market/access-rule";
 import { marketplaceOn } from "./testing-flags";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 
 const ME = evmAddress("0x0000000000000000000000000000000000000b0b");
 const web3: Session = { kind: "web3", wallet: ME };
@@ -138,6 +139,50 @@ describe("a web3-only Marketplace page (selling)", () => {
     expect(router.state.location.pathname).toBe("/shop/token/x/1/sell");
     expect(screen.queryByText("SELL PAGE")).toBeNull();
     expect(screen.queryByText("OVERVIEW")).toBeNull();
+  });
+});
+
+describe("a page where an email account sells on Ethereum", () => {
+  beforeEach(() => vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {}))));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setThirdwebSession(null);
+  });
+
+  function page(flags: Record<string, boolean> | null) {
+    primeRemoteFlags(flags);
+    const router = createMemoryRouter(
+      [
+        { path: "/shop/page", element: <MarketplaceGate audience="web3" ethereumTrading><p>PAGE</p></MarketplaceGate> },
+        { path: "/shop/overview", element: <p>OVERVIEW</p> },
+      ],
+      { initialEntries: ["/shop/page"] },
+    );
+    const host = fixtureHost("web2");
+    setThirdwebSession({ token: "example-session-1", address: host.identity!.signer });
+    const view = render(<ShopWalletProvider host={host}><RouterProvider router={router} /></ShopWalletProvider>);
+    onTestFinished(() => {
+      view.unmount();
+      router.dispose();
+    });
+    return () => router.state.location.pathname;
+  }
+  const ON = { "dapps-shop-marketplace-features": true, "dapps-shop-ethereum-by-email": true, "dapps-shop-email-trading": true };
+
+  it("draws it with every switch on, and keeps it once one goes off", () => {
+    page(ON);
+    expect(screen.getByText("PAGE")).toBeInTheDocument();
+    act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false }));
+    expect(screen.getByText("PAGE")).toBeInTheDocument();
+  });
+
+  it.each(Object.keys(ON))("sends it to the overview with %s off", (flag) => {
+    expect(page({ ...ON, [flag]: false })()).toBe("/shop/overview");
+  });
+
+  it("waits while the switches haven't answered", () => {
+    expect(page(null)()).toBe("/shop/page");
+    expect(screen.queryByText("PAGE")).toBeNull();
   });
 });
 

@@ -11,8 +11,8 @@ from its address, behind `dapps-shop-ethereum-by-email`.
 ## Where it is offered
 
 The page of one token on Ethereum offers it, and only there: its purchase when
-it is on sale, and an offer on it. The cart, rentals, selling and the in-world
-Shop keep asking for a web3 wallet.
+it is on sale, and an offer on it. The cart, rentals, putting a token on sale
+and the in-world Shop keep asking for a web3 wallet.
 The page counts such an account as one that holds MANA
 (`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),
 by the token's own row. It then shows what a holder of Polygon MANA sees there.
@@ -120,6 +120,47 @@ Nobody can undo that, so who it is for is part of what is confirmed.
   per gas. The review names both recipients, and the end says which one got it.
   A new try that stops before it is sent says that the earlier one can still go
   through.
+
+## Other actions
+
+What else the account sends there is listed in one closed table
+([`ethereumActions.ts`](../../library/shop/market/lib/ethereumActions.ts)), an
+entry per action: the contract of the book its one call goes to, what it
+refuses, the call, and the most gas it may take. The sender compares each
+transaction with its entry's call byte for byte, with no ETH and no
+authorization of MANA. An action outside the table can't be sent, and none
+carries an address or calldata of its own. It has three:
+
+- taking down a listing the account signed, which no page offers yet;
+- allowing a marketplace to move a collection's tokens when they sell;
+- accepting a signed offer on a token it holds.
+
+### Accepting an offer
+
+The last two sell, so they also need `dapps-shop-email-trading`. The sender
+reads that switch again before each signature. The dialog opens from the
+token's offers page.
+
+- The offer is read first and matched to its row: the token, the price, the
+  date and the bidder's own signature. The chain then says whether it is still
+  open, whether the bidder can pay and whether the account holds the token. An
+  offer that can't be accepted, the account's own included, is refused there,
+  before any permission is asked for.
+- The permission is a transaction of its own, with its own review and fee. It
+  covers every token the account has in that collection until it is taken back,
+  and the review says so. It is asked for only when the chain says that it is
+  missing and nothing else stands in the way. It goes to the newest marketplace
+  only, and it is never given on a NAME.
+- The acceptance has a second review, where the seller types the amount. It
+  sends that signed offer and no other. Only its own receipt says that the
+  token was sold.
+- A token leaves the account once: while an accepted offer or a transfer of it
+  may still go through, this browser accepts no other offer on it and sends it
+  to nobody else, after a reload and from another tab too. The sender reads it
+  again under the account's lock, right before it signs. The offer on its way
+  can be opened again to see how it ends.
+- An offer with conditions of its own, one signed by a contract wallet and one
+  of the older kind still need a web3 wallet.
 
 ## Where its state lives
 

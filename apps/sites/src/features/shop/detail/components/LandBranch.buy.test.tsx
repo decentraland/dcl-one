@@ -277,10 +277,10 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
 });
 
 describe("an email account on a LAND for sale", () => {
-  const page = (row: object = parcel(BOUGHT), contractAddress: string = BOOK.land, bids: object[] = []) => {
+  const page = (row: object = parcel(BOUGHT), contractAddress: string = BOOK.land, bids: object[] = [], remoteFlags?: Record<string, boolean>) => {
     const client = catalogClient("ok", { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [row], total: 1 } : { data: [], total: 0 }), "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, "/v1/bids": { results: bids, total: bids.length } });
     render(
-      <ShopHarness session="web2" client={client}>
+      <ShopHarness session="web2" client={client} remoteFlags={remoteFlags}>
         <QueryClientProvider client={new QueryClient()}>
           <LandBranch contractAddress={contractAddress} tokenId={BOUGHT} viewer={BOOK.buyer} />
         </QueryClientProvider>
@@ -328,6 +328,21 @@ describe("an email account on a LAND for sale", () => {
     act(() => markOfferCancelled("trade-1"));
     expect(screen.getByText("Cancelled")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+  });
+
+  it.each([
+    ["once it may sell there", { "dapps-shop-email-trading": true }, {}, true],
+    ["not with the email trading switch off", {}, {}, false],
+    ["not one of the older kind", { "dapps-shop-email-trading": true }, { tradeId: undefined, tradeContractAddress: undefined }, false],
+  ])("accepts an offer on its own LAND: %s", async (_, flags, over, shown) => {
+    capability.on = true;
+    const now = vi.getRealSystemTime();
+    const own = parcel(BOUGHT);
+    const LAND = landNetwork(1).land;
+    page({ ...own, nft: { ...own.nft, contractAddress: LAND, owner: BOOK.buyer } }, LAND, [{ id: "bid-1", tradeId: "trade-1", tradeContractAddress: `0x${"0f".repeat(20)}`, bidder: BOOK.reseller, seller: BOOK.buyer, price: "120000000000000000000", status: "open", createdAt: now - 1_000, expiresAt: now + 86_400_000, chainId: 1, network: "ETHEREUM", contractAddress: LAND, tokenId: BOUGHT, ...over }], { "dapps-shop-marketplace-features": true, ...flags });
+    expect(await screen.findByText("Time Left")).toBeInTheDocument();
+    if (shown) expect(await screen.findByRole("link", { name: "Accept" })).toHaveAttribute("href", `/shop/token/${LAND}/${BOUGHT}/bids?bid=bid-1`);
+    else expect(screen.queryByRole("link", { name: "Accept" })).toBeNull();
   });
 
   it("calls an Estate an Estate, and hands the purchase its order and the parcels on the page", async () => {

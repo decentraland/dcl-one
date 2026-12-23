@@ -10,16 +10,16 @@
 // or `release`, when nothing went out.
 import { useSyncExternalStore } from "react";
 
-type Offers = { cancelled: ReadonlySet<string>; cancelLocked: ReadonlySet<string>; acceptLocked: ReadonlySet<string> };
+type Offers = { cancelled: ReadonlySet<string>; cancelLocked: ReadonlySet<string>; acceptLocked: ReadonlySet<string>; /** The offer each token is being accepted for, by `tokenKey`, when its lock names it. */ accepting: ReadonlyMap<string, string> };
 type Lane = "accept" | "cancel";
 
-const EMPTY: Offers = { cancelled: new Set(), cancelLocked: new Set(), acceptLocked: new Set() };
+const EMPTY: Offers = { cancelled: new Set(), cancelLocked: new Set(), acceptLocked: new Set(), accepting: new Map() };
 let offers: Offers = EMPTY;
 const listeners = new Set<() => void>();
 /** Writes that went out, or may have. */
 const sent: Record<Lane, Set<string>> = { accept: new Set(), cancel: new Set() };
-/** Writes being sent now, each by the attempt that holds it. */
-const held: Record<Lane, Map<string, symbol>> = { accept: new Map(), cancel: new Map() };
+/** Writes being sent now, each by the attempt that holds it, and the offer it is for when it said so. */
+const held: Record<Lane, Map<string, { hold: OfferReservation; offer?: string }>> = { accept: new Map(), cancel: new Map() };
 
 function publish(next: Offers): void {
   offers = next;
@@ -28,19 +28,17 @@ function publish(next: Offers): void {
 
 function publishLocks(): void {
   const locked = (lane: Lane) => new Set([...sent[lane], ...held[lane].keys()]);
-  publish({ ...offers, acceptLocked: locked("accept"), cancelLocked: locked("cancel") });
+  const accepting = new Map([...held.accept].flatMap(([key, { offer }]) => (offer === undefined ? [] : [[key, offer] as const])));
+  publish({ ...offers, acceptLocked: locked("accept"), cancelLocked: locked("cancel"), accepting });
 }
 
 /** A write's lock: `sent` keeps it for the page's life; `release` ends it, and only while this attempt holds it. */
 export type OfferReservation = { sent(): void; release(): void };
 
-function reserve(lane: Lane, key: string): OfferReservation | null {
+function reserve(lane: Lane, key: string, offer?: string): OfferReservation | null {
   if (sent[lane].has(key) || held[lane].has(key)) return null;
-  const mine = Symbol(key);
-  held[lane].set(key, mine);
-  publishLocks();
-  const drop = () => held[lane].get(key) === mine && held[lane].delete(key);
-  return {
+  const drop = () => held[lane].get(key)?.hold === hold && held[lane].delete(key);
+  const hold: OfferReservation = {
     sent: () => {
       const dropped = drop();
       if (!dropped && sent[lane].has(key)) return;
@@ -51,6 +49,9 @@ function reserve(lane: Lane, key: string): OfferReservation | null {
       if (drop()) publishLocks();
     },
   };
+  held[lane].set(key, { hold, offer });
+  publishLocks();
+  return hold;
 }
 
 /**
@@ -71,9 +72,18 @@ export function markOfferCancelled(key: string): void {
   publish({ ...offers, cancelled: new Set(offers.cancelled).add(key) });
 }
 
-/** Locks the acceptance of an offer on the token of `key` (its `tokenKey`); null when one is being sent, or went out, or may have. */
-export function reserveOfferAccept(key: string): OfferReservation | null {
-  return reserve("accept", key);
+/**
+ * Locks the acceptance of an offer on the token of `key` (its `tokenKey`); null when one is being sent, or went out, or may
+ * have. `offer` (its `offerKey`): whose it is, when its dialog can be opened again to see how it ends.
+ */
+export function reserveOfferAccept(key: string, offer?: string): OfferReservation | null {
+  return reserve("accept", key, offer);
+}
+
+/** The lock `offer`'s own acceptance still holds on the token of `key`, for its dialog opened again; null when it holds none. */
+export function heldOfferAccept(key: string, offer: string): OfferReservation | null {
+  const now = held.accept.get(key);
+  return now?.offer === offer ? now.hold : null;
 }
 
 /** Locks the cancellation of the offer of `key` (its `offerKey`); null when one is being sent, or went out, or may have. */
@@ -127,4 +137,9 @@ export function useCancelLockedOffers(): ReadonlySet<string> {
 /** Whether an acceptance of an offer on the token of `key` (its `tokenKey`) is being sent from this page, or went out, or may have. */
 export function useOfferAcceptLocked(key: string): boolean {
   return useOffers().acceptLocked.has(key);
+}
+
+/** The offer (its `offerKey`) whose acceptance holds the token of `key`, when its dialog can be opened again; null otherwise. */
+export function useAcceptingOffer(key: string): string | null {
+  return useOffers().accepting.get(key) ?? null;
 }
