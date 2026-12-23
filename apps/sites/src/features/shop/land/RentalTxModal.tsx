@@ -3,7 +3,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
 // Claim a LAND back from the Rentals contract, or remove a rental listing: one transaction each, paid
 // in the network's gas by the owner. A transaction that is sent but not confirmed is shown as pending
-// with its link, and never offered again.
+// with its link, and never offered again. One the network reverted can be sent again.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useState, type RefObject } from "react";
@@ -12,7 +12,7 @@ import { createPortal } from "react-dom";
 import { Alert } from "@dcl/one-ui";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ShopClient } from "@shop/api/shop";
-import { txHref } from "@dcl/one-ui/apps/shop/land/evm";
+import { TxRevertedError, txHref } from "@dcl/one-ui/apps/shop/land/evm";
 import { type RentalListing } from "@shop/land/rentalTerms";
 import { claimAsset, removeRental, type RentalTxStage } from "./rentals";
 import { txOutcome, type TxOutcome } from "./txText";
@@ -32,6 +32,8 @@ export type RentalTxModalProps = {
   client?: ShopClient;
   onClose(): void;
   onDone(rental: RentalListing): void;
+  /** Its transaction, as it is sent; null once the network reverted it. */
+  onSent?(txHash: string | null): void;
   returnFocusRef?: RefObject<HTMLElement | null>;
   timing?: { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number } };
 };
@@ -46,7 +48,7 @@ export default function RentalTxModal(props: RentalTxModalProps) {
   return createPortal(<RentalTxDialog {...props} />, document.body);
 }
 
-function RentalTxDialog({ kind, asset, rental, account, provider, client, onClose, onDone, returnFocusRef, timing }: RentalTxModalProps) {
+function RentalTxDialog({ kind, asset, rental, account, provider, client, onClose, onDone, onSent, returnFocusRef, timing }: RentalTxModalProps) {
   const assetWord = asset.category === "estate" ? "Estate" : "Parcel";
   const [stage, setStage] = useState<RentalTxStage | null>(null);
   const [txHash, setTxHash] = useState<string | null>(null);
@@ -73,6 +75,7 @@ function RentalTxDialog({ kind, asset, rental, account, provider, client, onClos
         setStage(s);
         if (hash) setTxHash(hash);
       },
+      onSubmitted: onSent,
       poll: timing?.poll,
       wait: timing?.wait,
     };
@@ -82,6 +85,10 @@ function RentalTxDialog({ kind, asset, rental, account, provider, client, onClos
       onDone(out.rental);
     } catch (e) {
       const out = txOutcome(e);
+      if (e instanceof TxRevertedError) {
+        setTxHash(null);
+        onSent?.(null);
+      }
       // A transaction that confirmed while the index lags is not a failure, and nothing here watches one still confirming,
       // which may yet go through.
       if (out.kind !== "indexing" && out.kind !== "pending") void reportShopFailure({ flow: kind === "claim" ? "claim_land" : "remove_land_rental", error: e, chainId: asset.chainId, account: accountKind });
@@ -95,7 +102,13 @@ function RentalTxDialog({ kind, asset, rental, account, provider, client, onClos
   return (
     <DialogShell title={title} subject={asset.name} testId="shop-land-rental-tx" busy={busy} onClose={onClose} tall={busy} phase={busy ? "working" : "review"} status={busy ? working : ""} returnFocusRef={returnFocusRef}>
       {busy ? (
-        <ProcessingBody text={working} />
+        <ProcessingBody text={working}>
+          {txHash ? (
+            <DialogLinkButton variant="secondary" href={txHref(asset.chainId, txHash)} target="_blank" rel="noreferrer">
+              View transaction
+            </DialogLinkButton>
+          ) : null}
+        </ProcessingBody>
       ) : (
         <DialogBody>
           <TokenAsset token={asset} />

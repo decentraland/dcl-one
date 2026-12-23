@@ -1036,7 +1036,7 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         WALLET_B,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(137).unwrap().into(),
             value: "9000000000000000000".into(),
         },
         Asset {
@@ -14261,7 +14261,7 @@ async fn mirrored_land_and_estate_bids_use_the_land_owner_without_an_nft_publica
             CREATOR,
             Asset {
                 asset_type: 1,
-                contract: "0x2222222222222222222222222222222222222222".into(),
+                contract: listings::mana_token(1).unwrap().into(),
                 value: "100".into(),
             },
             Asset {
@@ -14395,7 +14395,7 @@ async fn a_mirrored_ethereum_nft_bid_read_skips_the_land_cursor() {
         CREATOR,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(1).unwrap().into(),
             value: "100".into(),
         },
         Asset {
@@ -14459,7 +14459,7 @@ async fn a_mirrored_token_bid_waits_for_its_sellers_nft_publication() {
         CREATOR,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(137).unwrap().into(),
             value: "100".into(),
         },
         Asset {
@@ -14604,7 +14604,7 @@ async fn a_mirrored_ethereum_bid_waits_for_its_sellers_fresh_published_owner() {
     .unwrap();
     let mana = || Asset {
         asset_type: 1,
-        contract: "0x2222222222222222222222222222222222222222".into(),
+        contract: listings::mana_token(1).unwrap().into(),
         value: "100".into(),
     };
     let token = |contract: &str, id: &str| Asset {
@@ -14756,7 +14756,7 @@ async fn item_only_bids_on_a_walker_do_not_require_an_ethereum_graph() {
         WALLET_B,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(137).unwrap().into(),
             value: "9000000000000000000".into(),
         },
         Asset {
@@ -14800,7 +14800,7 @@ async fn an_item_bid_takes_its_creator_from_an_item_of_its_chain() {
         WALLET_B,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(137).unwrap().into(),
             value: "9000000000000000000".into(),
         },
         Asset {
@@ -15092,7 +15092,7 @@ async fn ethereum_bids_come_from_the_bid_book_with_land_sellers_from_the_land_in
         WALLET_B,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(1).unwrap().into(),
             value: "100".into(),
         },
         Asset {
@@ -15276,7 +15276,7 @@ async fn an_amoy_item_bid_requires_a_verified_amoy_creator() {
         WALLET_B,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(80_002).unwrap().into(),
             value: "9000000000000000000".into(),
         },
         Asset {
@@ -15421,7 +15421,7 @@ async fn a_graph_backed_bids_page_releases_its_local_snapshot_before_the_graph()
         WALLET_B,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(137).unwrap().into(),
             value: "9000000000000000000".into(),
         },
         Asset {
@@ -15493,7 +15493,7 @@ async fn the_bids_legs_read_the_snapshot_their_readiness_checked() {
         WALLET_B,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(137).unwrap().into(),
             value: "9000000000000000000".into(),
         },
         Asset {

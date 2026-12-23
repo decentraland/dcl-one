@@ -41,14 +41,14 @@ import {
   useLeaveHold,
 } from "../../checkout/components/CheckoutDialog";
 import { ItemDetailRoute } from "../../detail/ItemDetail";
-import { listingLabel } from "../../market/components/AssetTile";
-import { EnsureQueryClient, useRelaysOnly, useShopProvider } from "../../market/components/kit";
+import { listingLabel, USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
+import { EnsureQueryClient, ManaAmount, manaNetworkOf, useRelaysOnly, useShopProvider } from "../../market/components/kit";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
-import { BlockedBody, CancelRejectedText, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
-import { cancelTrade, onChainTrade, TradeNotFoundError, type CancelMode } from "../../market/lib/trades";
+import { cancelTrade, onChainTrade, TradeNotFoundError, tradePrice, type CancelMode } from "../../market/lib/trades";
 import type { EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurchase";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
@@ -174,11 +174,15 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   // An email account's in-app wallet asks nobody, so the listing is read and matched to its list before the press: what the
   // account confirms is that one signed listing.
   const prepares = managed && relayed && !!selected && book.isSuccess;
-  const { prepared, again } = usePreparedListing(prepares ? selected : null, token, account);
+  const { prepared, again } = usePreparedListing(prepares ? selected : null, token, account, { usdPegged: true });
   const preparing = prepares && (prepared.kind === "off" || prepared.kind === "reading");
   // With one listing the dialog shows the token's own price: the listing taken down has to be at that one.
   const shown = !multiple && !recovery ? token.listing?.price : undefined;
-  const otherPrice = prepares && shown?.kind === "mana" && parseManaWei(selected.price) !== shown.wei;
+  const otherPrice = prepares && !!shown && parseManaWei(selected.price) !== (shown.kind === "mana" ? shown.wei : shown.usdWei);
+  // What an email account confirms is the price as signed, which says whether it is in MANA or in dollars.
+  const signed = prepares && prepared.kind === "ready" ? tradePrice(prepared.listing.trade) : null;
+  const unmatched = prepares && (prepared.kind === "changed" || prepared.kind === "unread" || otherPrice);
+  const priced = unmatched ? "Price unavailable" : !signed ? listingLabel(token) : signed.kind === "mana" ? <ManaAmount wei={signed.wei} network={manaNetworkOf(token.chainId)} /> : usdPrice(signed.usdWei);
   const preparedBlock: Block | null = prepares && (prepared.kind === "changed" || otherPrice) ? {
     text: <>The listing of {<TokenNameText token={token} />} isn&apos;t the one you were looking at. Open it again to see how it is now.</>,
   } : null;
@@ -254,7 +258,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
         if (!trade || dead(listing.id) || (selected && !sameAddress(trade.contract, selected.marketplaceAddress))) throw new ListingGoneError();
         if (reviewed && resale && account) {
           // Read again only to confirm it is still the listing reviewed: that one, as prepared, is what is cancelled.
-          const read = order ? await matchListing(trade, order, token, account) : null;
+          const read = order ? await matchListing(trade, order, token, account, { usdPegged: true }) : null;
           const venue = marketplaceForTrade({ contract: reviewed.listing.trade.contract, chainId: reviewed.listing.trade.chainId });
           if (!read || !venue || !sameSignedListing(read, reviewed.listing)) throw new ListingNotShownError();
           const cancelled = reviewed.listing.trade;
@@ -342,11 +346,12 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
     unknown: relaysOnly ? "We couldn't tell whether the listing was taken down." : "We couldn't tell whether the cancellation went out.",
     done: phase.kind === "done" && phase.remaining?.length ? `Listing removed. ${name} is still for sale.` : `Listing removed for ${name}.`,
   };
-  const asset = <TokenAsset token={token} price={token.isOnSale && !multiple && !recovery && !held?.removed && phase.kind !== "inactive" ? listingLabel(token) : null} />;
+  const asset = <TokenAsset token={token} price={token.isOnSale && !multiple && !recovery && !held?.removed && phase.kind !== "inactive" ? priced : null} />;
   // A listing that went while the dialog was open: what it says then is how this removal ended, not that nothing is for sale.
   const choices = multiple && !fallback ? (
     <ActiveListings orders={orders} selected={choice && orderKey(choice)} onSelect={(id) => setChoice(orders.find((row) => orderKey(row) === id))} />
   ) : null;
+  const inDollars = signed?.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd">{USD_PRICE_TEXT}</DialogHint> : null;
   // A signed Polygon listing can use the relay even if another choice needs a network switch.
   const canReselect = phase.kind === "review" && !changed && !!provider && sameAddress(account, token.owner) && book.isSuccess;
   const blocked = phase.kind === "inactive" ? { text: inactiveListing } : phase.kind === "review" || phase.kind === "pays" ? block : null;
@@ -373,11 +378,13 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
           {choices ? (
             <>
               {choices}
+              {inDollars}
               <DialogNote>Only the selected listing will be removed. Other listings will stay active.</DialogNote>
             </>
           ) : (
             <>
               {recovery ? <ActiveListings orders={orders} /> : null}
+              {inDollars}
               <DialogNote>Remove this listing for {named}?</DialogNote>
             </>
           )}

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, buying: null as unknown }));
@@ -29,17 +29,20 @@ describe("AllowMarketplace", () => {
   describe("and its review is read again while it is checked", () => {
     const review = (max: bigint) => ({ fee: { likely: 1n, max }, steps: ["allow"] });
     const LINE = "We just updated the network fee, so nothing was sent. Check it and try again.";
+    const SHOWN = "shop-fee-updated";
     let checked: (needed: boolean) => void;
     let seen: ReturnType<typeof review>;
     let confirmWith: ReturnType<typeof vi.fn>;
     let rerender: (over?: object) => void;
+    let blocked: React.ReactNode;
     beforeEach(() => {
       s.buying = null;
+      blocked = null;
       seen = review(2n);
       // What the store does of a review that isn't its own any more.
       confirmWith = vi.fn(async (_wallet: unknown, reviewed: unknown, onUpdated: () => void) => (reviewed !== (s.view as { review: unknown }).review && onUpdated(), false));
       s.view = { funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n } }, review: seen, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, refresh: vi.fn(async () => false), confirmWith };
-      const page = () => <AllowMarketplace token={token} reviewed={reviewed} title="Sell item" beforeAllow={() => new Promise((resolve) => (checked = resolve))} onAllowed={vi.fn()} onClose={vi.fn()} />;
+      const page = () => <AllowMarketplace token={token} reviewed={reviewed} title="Sell item" blocked={blocked} beforeAllow={() => new Promise((resolve) => (checked = resolve))} onAllowed={vi.fn()} onClose={vi.fn()} />;
       const shown = render(page());
       rerender = (over = {}) => {
         s.view = { ...s.view, ...over };
@@ -54,24 +57,34 @@ describe("AllowMarketplace", () => {
     }
 
     it("should confirm the review of the press, and say that the fee was updated until the next press", async () => {
+      const frames: FrameRequestCallback[] = [];
+      const paints = vi.spyOn(window, "requestAnimationFrame").mockImplementation((frame) => frames.push(frame));
+      onTestFinished(() => paints.mockRestore());
       await pressedOnTheOldOne();
       expect(confirmWith).toHaveBeenCalledOnce();
       expect(confirmWith.mock.calls[0]![1]).toBe(seen);
-      expect(screen.getByText(LINE).closest('[role="status"]')).not.toBeNull();
+      expect(screen.getByTestId(SHOWN)).toHaveTextContent(LINE);
+      // Read out once, from a region that was there before its text.
+      expect(screen.getByTestId(`${SHOWN}-status`)).toBeEmptyDOMElement();
+      act(() => {
+        while (frames.length > 0) frames.shift()!(0);
+      });
+      expect(screen.getByTestId(`${SHOWN}-status`)).toHaveTextContent(LINE);
+      expect(screen.getByTestId(SHOWN).closest('[aria-hidden="true"]')).not.toBeNull();
       press();
-      expect(screen.queryByText(LINE)).toBeNull();
+      expect(screen.queryByTestId(SHOWN)).toBeNull();
     });
 
     it("should leave its place to what stops the action, and not come back after it", async () => {
       await pressedOnTheOldOne();
       const next = review(4n);
       rerender({ review: null, busy: true });
-      expect(screen.queryByText(LINE)).toBeNull();
+      expect(screen.queryByTestId(SHOWN)).toBeNull();
       rerender({ review: next, busy: false, funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 20n, balance: 10n } } });
-      expect(screen.queryByText(LINE)).toBeNull();
+      expect(screen.queryByTestId(SHOWN)).toBeNull();
       rerender({ funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 4n, balance: 10n } } });
       expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
-      expect(screen.queryByText(LINE)).toBeNull();
+      expect(screen.queryByTestId(SHOWN)).toBeNull();
     });
 
     it("should not come up later when the action was already stopped as the press ended", async () => {
@@ -81,10 +94,62 @@ describe("AllowMarketplace", () => {
       rerender({ review: review(20n), funds: eth(20n) });
       await act(async () => checked(true));
       expect(confirmWith).toHaveBeenCalledOnce();
-      expect(screen.queryByText(LINE)).toBeNull();
+      expect(screen.queryByTestId(SHOWN)).toBeNull();
       rerender({ review: review(4n), funds: eth(4n) });
       expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
-      expect(screen.queryByText(LINE)).toBeNull();
+      expect(screen.queryByTestId(SHOWN)).toBeNull();
+    });
+
+    it.each([
+      ["", {}],
+      [" while the fee was being read", { busy: true, review: null }],
+    ])("should not come back after another screen took the place of the action%s", async (_, over) => {
+      await pressedOnTheOldOne();
+      expect(screen.getByTestId(SHOWN)).toBeInTheDocument();
+      blocked = <p>blocked</p>;
+      rerender(over);
+      expect(screen.getByText("blocked")).toBeInTheDocument();
+      blocked = null;
+      rerender();
+      rerender({ busy: false, review: review(4n) });
+      expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+      expect(screen.queryByTestId(SHOWN)).toBeNull();
+    });
+
+    it("should not come back after buying ETH took its place", async () => {
+      await pressedOnTheOldOne();
+      expect(screen.getByTestId(SHOWN)).toBeInTheDocument();
+      s.buying = <p>buying ETH</p>;
+      rerender({ busy: true, review: null });
+      expect(screen.getByText("buying ETH")).toBeInTheDocument();
+      s.buying = null;
+      rerender({ busy: false, review: review(4n) });
+      expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+      expect(screen.queryByTestId(SHOWN)).toBeNull();
+    });
+
+    it("should wait for buying ETH to end when it opened before the line was seen", async () => {
+      press();
+      s.buying = <p>buying ETH</p>;
+      rerender({ review: review(4n) });
+      await act(async () => checked(true));
+      expect(confirmWith).toHaveBeenCalledOnce();
+      expect(screen.getByText("buying ETH")).toBeInTheDocument();
+      s.buying = null;
+      rerender();
+      expect(screen.getByTestId(SHOWN)).toHaveTextContent(LINE);
+    });
+
+    it("should count Enter held down since the press once, and a new one again", async () => {
+      const button = screen.getByRole("button", { name: "Allow" });
+      button.focus();
+      await pressedOnTheOldOne();
+      expect(button).toHaveFocus();
+      // What a browser presses the button for, unless it is prevented: false when it is.
+      expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+      // Another key held there still does what it does.
+      expect(fireEvent.keyDown(button, { key: "Tab", shiftKey: true, repeat: true })).toBe(true);
     });
 
     it("should give the button back the focus it lost while it was off, and leave it where it is otherwise", async () => {
@@ -100,7 +165,7 @@ describe("AllowMarketplace", () => {
       expect(button).toHaveFocus();
       const cancel = screen.getByRole("button", { name: "Cancel" });
       await lose(() => cancel.focus());
-      expect(screen.getByText(LINE)).toBeInTheDocument();
+      expect(screen.getByTestId(SHOWN)).toBeInTheDocument();
       expect(cancel).toHaveFocus();
     });
 
@@ -108,7 +173,7 @@ describe("AllowMarketplace", () => {
       press();
       await act(async () => checked(true));
       expect(confirmWith).toHaveBeenCalledOnce();
-      expect(screen.queryByText(LINE)).toBeNull();
+      expect(screen.queryByTestId(SHOWN)).toBeNull();
     });
   });
 });

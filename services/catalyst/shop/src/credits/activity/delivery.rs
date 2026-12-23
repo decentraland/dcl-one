@@ -72,13 +72,13 @@ pub(super) enum Outcome {
     Shadow,
 }
 
-async fn post(http: &Outbound, endpoint: &str, token: &str, body: serde_json::Value) -> Outcome {
+async fn post(http: &Outbound, endpoint: &str, token: &str, body: &serde_json::Value) -> Outcome {
     let r = match http
         .post(endpoint)
         .max_redirects(0)
         .header("authorization", format!("Bearer {token}"))
         .timeout(Duration::from_secs(8))
-        .json(&body)
+        .json(body)
         .send()
         .await
     {
@@ -664,7 +664,7 @@ pub(super) async fn deliver_reserved(
     };
     let batch = head.batch.expect("reserved batch");
     let attempt = head.field("dispatchAttempt");
-    let body = cards::render(s, rows);
+    let mut body = cards::render(s, rows);
     let now = Utc::now().timestamp();
     for row in rows {
         tracing::info!(
@@ -683,10 +683,12 @@ pub(super) async fn deliver_reserved(
         let endpoint = s.test_endpoint.as_deref().unwrap_or(endpoint);
         // A commit can itself take longer than the remaining window.
         // No transport has started. Settle this exact attempt explicitly.
+        let expired = |now| {
+            now >= reserved_at + RESERVATION_GRACE - 15
+                || rows.iter().any(|e| e.occurred <= now - e.lifetime())
+        };
         let start = Utc::now().timestamp();
-        if start >= reserved_at + RESERVATION_GRACE - 15
-            || rows.iter().any(|e| e.occurred <= start - e.lifetime())
-        {
+        if expired(start) {
             finish_attempt(
                 pool,
                 s,
@@ -698,11 +700,18 @@ pub(super) async fn deliver_reserved(
             .await?;
             return Ok(0);
         }
-        // Include DNS and reading the response in the outer deadline.
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            post(http, endpoint, &s.token, body),
-        )
+        // Both requests share the original reservation and transport deadline.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let first = post(http, endpoint, &s.token, &body).await;
+            if head.sale()
+                && matches!(first, Outcome::Rejected("invalid_blocks", _))
+                && cards::remove_thumbnails(&mut body)
+                && !expired(Utc::now().timestamp())
+            {
+                return post(http, endpoint, &s.token, &body).await;
+            }
+            first
+        })
         .await
         .unwrap_or(Outcome::Uncertain)
     } else {
@@ -738,7 +747,7 @@ mod tests {
                 &Outbound::for_tests(),
                 &url,
                 "example",
-                serde_json::json!({})
+                &serde_json::json!({})
             )
             .await,
             Outcome::Uncertain

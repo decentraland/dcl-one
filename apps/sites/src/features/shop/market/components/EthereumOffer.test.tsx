@@ -24,7 +24,11 @@ const NOW = Date.UTC(2026, 11, 16, 12);
 /** The dialog's clock: `NOW` unless a test moves it. */
 const clock = { now: NOW };
 const FINGERPRINT = `0x${"ab".repeat(32)}` as const;
-const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], open: 0n, mine: [] as unknown[], intents: [] as unknown[] }));
+const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], open: 0n, mine: [] as unknown[], intents: [] as unknown[], buying: null as unknown }));
+vi.mock("../../mana/useEthereumFunding", async (original) => {
+  const { useEthereumFunding } = await original<typeof import("../../mana/useEthereumFunding")>();
+  return { useEthereumFunding: (asked: Parameters<typeof useEthereumFunding>[0]) => ({ ...useEthereumFunding(asked), ...(asked.free && s.buying ? { dialog: s.buying } : {}) }) };
+});
 vi.mock("../ethereum/useEthereumPurchase", () => ({ useEthereumPurchase: (purchase: unknown) => (s.seen.push(purchase), s.view) }));
 vi.mock("../ethereum/lock", async (original) => ({ ...(await original<object>()), oneAtATime: (_a: string, _c: number, run: () => Promise<unknown>) => run() }));
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: ACCOUNT, session: { kind: "web2", account: ACCOUNT }, host: { provider: () => ({ request: vi.fn() }) } }) }));
@@ -56,6 +60,7 @@ beforeEach(() => {
   show();
   s.seen = [];
   s.intents = [];
+  s.buying = null;
   for (const read of Object.values(api)) read.mockReset();
   api.open.mockResolvedValue(0n);
   api.mine.mockResolvedValue({ results: [], total: 0 });
@@ -151,7 +156,7 @@ describe("the wallet an offer is held to", () => {
     await send();
     await waitFor(() => expect(did.confirmWith).toHaveBeenCalledOnce());
     expect(did.confirmWith.mock.calls[0]![1]).toBe(REVIEW);
-    expect(screen.queryByText(/We just updated the network fee/)).toBeNull();
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
   });
 
   it("should say above its button that the fee was updated when that is why nothing was sent, until the next press", async () => {
@@ -160,16 +165,72 @@ describe("the wallet an offer is held to", () => {
     await mount();
     await type();
     await send();
-    const line = await screen.findByText("We just updated the network fee, so nothing was sent. Check it and try again.");
-    expect(line.closest('[role="status"]')).not.toBeNull();
+    const line = await screen.findByTestId("shop-fee-updated");
+    expect(line).toHaveTextContent("We just updated the network fee, so nothing was sent. Check it and try again.");
+    expect(screen.getByTestId("shop-fee-updated-status")).toHaveAttribute("role", "status");
     expect(line.compareDocumentPosition(sendButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     did.confirmWith.mockResolvedValue(false);
     await send();
     await waitFor(() => expect(did.confirmWith).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(sendButton()).toBeEnabled());
-    expect(screen.queryByText(/We just updated the network fee/)).toBeNull();
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
     expect(api.sign).not.toHaveBeenCalled();
   });
+  it("should give the field an offer was sent from its focus back with the line, and count Enter held there once", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => (onUpdated(), false));
+    await mount();
+    await type();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    const price = screen.getByLabelText<HTMLInputElement>("Price");
+    price.focus();
+    const focused = vi.spyOn(price, "focus");
+    await act(async () => {
+      fireEvent.submit(price.form!);
+      // A browser takes the focus from a field that goes off.
+      price.blur();
+    });
+    expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
+    expect(price).toHaveFocus();
+    // The line stays in view: only the button is brought into it.
+    expect(focused).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    expect(fireEvent.keyDown(price, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(price, { key: "Enter" })).toBe(true);
+  });
+
+  it("should say that the fee was updated once buying ETH closes when it opened before the line could show", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => {
+      s.buying = <p>buying ETH</p>;
+      onUpdated();
+      return false;
+    });
+    const { update } = await mount();
+    await type();
+    await send();
+    expect(await screen.findByText("buying ETH")).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
+    s.buying = null;
+    await act(async () => update());
+    expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
+  });
+
+  it("should not say again that the fee was updated after buying ETH took the form's place", async () => {
+    show();
+    did.confirmWith.mockImplementation(async (_wallet: unknown, _reviewed: unknown, onUpdated: () => void) => (onUpdated(), false));
+    const { update } = await mount();
+    await type();
+    await send();
+    expect(await screen.findByTestId("shop-fee-updated")).toBeInTheDocument();
+    s.buying = <p>buying ETH</p>;
+    await act(async () => update());
+    expect(screen.getByText("buying ETH")).toBeInTheDocument();
+    s.buying = null;
+    await act(async () => update());
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(screen.queryByTestId("shop-fee-updated")).toBeNull();
+  });
+
 
   it.each([
     ["signs in again while the offer is checked", true],
