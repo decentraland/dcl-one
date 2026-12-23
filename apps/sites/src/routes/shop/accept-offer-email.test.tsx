@@ -95,9 +95,9 @@ async function signedOffer(over: Partial<Trade> = {}, by: FakeWallet = bidder): 
   return { ...trade, id: "bid-trade-b1", contract: MARKET, ...over } as Trade;
 }
 
-type Setup = { row?: Partial<Bid>; reads?: Trade[]; onSale?: boolean; orders?: FakeRoute; owner?: () => string };
+type Setup = { row?: Partial<Bid>; reads?: Trade[]; onSale?: boolean; orders?: FakeRoute; owner?: () => string; /** How many reads of the offer answer; the later ones fail. */ readable?: number };
 
-async function open({ row, reads, onSale = false, orders, owner }: Setup = {}) {
+async function open({ row, reads, onSale = false, orders, owner, readable = Infinity }: Setup = {}) {
   const wallet = fakeWallet();
   setThirdwebSession({ token: "example-session-1", address: wallet.address });
   const sign = (typed: unknown, from: string) => wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed, (_k, v) => (typeof v === "bigint" ? v.toString() : v))] }) as Promise<string>;
@@ -116,7 +116,7 @@ async function open({ row, reads, onSale = false, orders, owner }: Setup = {}) {
       { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [jacket()], total: 1 } }) },
       orders ?? { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: onSale ? [listed] : [], total: onSale ? 1 : 0 } }) },
       { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [offered], total: 1, page: 0, pages: 1, limit: 100 } } }) },
-      { method: "GET", path: /^\/v1\/trades\/bid-trade-b1$/, reply: () => ({ body: { ok: true, data: trades[Math.min(n++, trades.length - 1)] } }) },
+      { method: "GET", path: /^\/v1\/trades\/bid-trade-b1$/, reply: () => (n >= readable ? { status: 500, body: { ok: false, message: "down" } } : { body: { ok: true, data: trades[Math.min(n++, trades.length - 1)] } }) },
     ],
   });
   return { wallet, reads: () => n };
@@ -193,7 +193,7 @@ describe("when an email account accepts an offer on its wearable", () => {
   it("should sign nothing when another offer takes its id after the press", async () => {
     const { wallet } = await open({ reads: [await signedOffer(), await signedOffer()] });
     press(await review());
-    expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent("It isn't the offer you reviewed any more");
+    expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent("It isn't the offer you reviewed anymore");
     nothing(wallet);
   });
 
@@ -202,7 +202,7 @@ describe("when an email account accepts an offer on its wearable", () => {
     const offer = await signedOffer();
     const { wallet } = await open({ reads: [offer, offer, await signedOffer()] });
     press(await review());
-    expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent(`It isn't the offer you reviewed any more, so it wasn't accepted. ${STAYS}`);
+    expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent(`It isn't the offer you reviewed anymore, so it wasn't accepted. ${STAYS}`);
     expect([relayedCalls(), signatures(wallet)]).toEqual([["setApprovalForAll"], 1]);
   });
 
@@ -212,7 +212,7 @@ describe("when an email account accepts an offer on its wearable", () => {
     const confirm = await review();
     owner = bidder.address;
     press(confirm);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Neon Jacket isn't in this account any more.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Neon Jacket isn't in this account anymore.");
     nothing(wallet);
   });
 
@@ -239,22 +239,49 @@ describe("when an email account accepts an offer on its wearable", () => {
   });
 
   describe("and the acceptance fails", () => {
-    it.each([[true], [false]])("should say the offer is too low, with no other try (permission held: %s)", async (held) => {
-      approved = held;
-      answer = (fn) => (fn === "accept" ? refused("sale_price_too_low") : sent());
+    const LOW = "This offer is too low to accept with no network fee.";
+    const FAILS = "The offer can't go through now: it may have been cancelled, or its MANA spent.";
+    it.each([
+      ["is too low", "sale_price_too_low", false, `The offer wasn't accepted. ${LOW} Nothing was sent and you still have your item.`],
+      ["is too low, after the permission", "sale_price_too_low", true, `The offer wasn't accepted. ${LOW} You still have your item. ${STAYS}`],
+      ["would fail", "invalid_transaction", false, `The offer wasn't accepted. ${FAILS} Nothing was sent.`],
+      ["would fail, after the permission", "invalid_transaction", true, `The offer wasn't accepted. ${FAILS} You still have your item. ${STAYS}`],
+    ])("should say what was sent and what stays when the offer %s", async (_, code, asks, text) => {
+      approved = !asks;
+      answer = (fn) => (fn === "accept" ? refused(code) : sent());
       const { wallet } = await open();
       press(await review());
-      const alert = await screen.findByRole("alert");
-      expect(alert).toHaveTextContent("This offer is too low to accept with no network fee. Nothing was sent and you still have your item.");
-      if (held) expect(alert).not.toHaveTextContent(STAYS);
-      else expect(alert).toHaveTextContent(STAYS);
-      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect((await screen.findByRole("alert")).textContent).toBe(text);
+      // Too low stays too low: no other try, and nothing left to cancel.
+      const low = code === "sale_price_too_low";
+      expect(screen.queryAllByRole("button", { name: "Try again" })).toHaveLength(low ? 0 : 1);
+      expect(within(screen.getByTestId("buy-error").parentElement!).getByRole("button", { name: low ? "Close" : "Cancel" })).toBeInTheDocument();
       expect(wallet.sent).toHaveLength(0);
     });
 
     it.each([
+      ["before the permission", 1, false, "We couldn't check this offer, so nothing was sent. Try again in a moment."],
+      ["after the permission", 2, true, `We couldn't check this offer. Try again in a moment. ${STAYS}`],
+    ])("should say what was sent when the offer can't be read %s", async (_, readable, asks, text) => {
+      approved = !asks;
+      await open({ reads: [await signedOffer()], readable });
+      press(await review());
+      expect((await screen.findByRole("alert")).textContent).toBe(`The offer wasn't accepted. ${text}`);
+    });
+
+    it("should name the permission, not My items, when it can't tell whether that went out", async () => {
+      approved = false;
+      answer = () => {
+        throw new TypeError("Failed to fetch");
+      };
+      await open();
+      press(await review());
+      expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted.");
+      expect(screen.getByRole("dialog", { name: /^Permission not confirmed/ })).toBeInTheDocument();
+    });
+
+    it.each([
       ["limits it", () => refused("rate_limited", 429), "Too many fee-free requests. Try again later."],
-      ["says it would fail", () => refused("invalid_transaction"), "The offer can't go through now: it may have been cancelled, or its MANA spent. Nothing was sent."],
       ["is off", () => refused("relay_disabled", 503), "Accepting an offer with no network fee isn't available right now."],
     ])("should say why when the relay %s, and never ask for a fee", async (_, reply, why) => {
       answer = reply;
@@ -271,6 +298,7 @@ describe("when an email account accepts an offer on its wearable", () => {
       const { wallet } = await open();
       press(await review());
       const unknown = await screen.findByTestId("shop-accept-unknown");
+      expect(screen.getByRole("dialog", { name: /^Check My items/ })).toBeInTheDocument();
       expect(unknown).toHaveTextContent("We couldn't tell whether the offer for Neon Jacket was accepted. Wait a few minutes and check whether it's still in My items before you try again.");
       fireEvent.click(within(unknown).getByRole("button", { name: "Close" }));
       expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();

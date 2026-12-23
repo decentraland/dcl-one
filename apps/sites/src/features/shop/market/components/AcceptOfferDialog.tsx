@@ -87,19 +87,21 @@ function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step };
   const stays = permissionGiven ? ` ${PERMISSION_STAYS}` : "";
+  // The permission was sent: what follows only says that the item is still the account's.
+  const unsent = permissionGiven ? "You still have your item." : "Nothing was sent.";
   const gone = (title: string, message: string): Phase => ({ kind: "gone", title, message: `${message}${stays}` });
   if (error instanceof OfferClosedError) return gone("Offer no longer available", permissionGiven ? "The offer ended before it could be accepted." : "It expired or was withdrawn before you confirmed. Nothing was sent.");
-  if (error instanceof OfferConditionsError) return gone("Offer can't be accepted", "It has conditions the Shop can't meet. Nothing was sent.");
+  if (error instanceof OfferConditionsError) return gone("Offer can't be accepted", `It has conditions the Shop can't meet. ${unsent}`);
   if (error instanceof OfferUnsupportedError) return gone("Offer can't be accepted", error.message);
-  if (error instanceof OfferChangedError || error instanceof OfferMismatchError) return gone("This offer changed", "It isn't the offer you reviewed any more, so it wasn't accepted.");
+  if (error instanceof OfferChangedError || error instanceof OfferMismatchError) return gone("This offer changed", "It isn't the offer you reviewed anymore, so it wasn't accepted.");
   const failed = (message: ReactNode, retry = true): Phase => ({ kind: "error", retry, message: <>{message}{stays}</> });
   if (error instanceof EmailTradingOffError) return failed(EMAIL_ACCEPT_OFF, false);
-  if (error instanceof TokenMovedError) return failed(<><TokenNameText token={token} /> isn&apos;t in this account any more.</>, false);
+  if (error instanceof TokenMovedError) return failed(<><TokenNameText token={token} /> isn&apos;t in this account anymore.</>, false);
   if (error instanceof MetaTransactionError) {
-    if (error.code === "sale_price_too_low") return failed("This offer is too low to accept with no network fee. Nothing was sent and you still have your item.", false);
+    if (error.code === "sale_price_too_low") return failed(`This offer is too low to accept with no network fee. ${permissionGiven ? "You" : "Nothing was sent and you"} still have your item.`, false);
     const limit = relayLimitText(error);
     if (limit) return failed(limit);
-    if (step === "accept" && relayRejectsCall(error)) return failed("The offer can't go through now: it may have been cancelled, or its MANA spent. Nothing was sent.");
+    if (step === "accept" && relayRejectsCall(error)) return failed(`The offer can't go through now: it may have been cancelled, or its MANA spent. ${unsent}`);
     return failed(step === "approve" ? "The Marketplace's permission with no network fee isn't available right now." : "Accepting an offer with no network fee isn't available right now.");
   }
   if (isTxReverted(error))
@@ -114,7 +116,7 @@ function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord
     );
   // Signed in anew, or the page moved on, before the next step was handed over.
   if (error instanceof ReviewEndedError) return failed("Your sign-in changed before the offer was accepted, so it wasn't. Review it and try again.");
-  return failed(friendlyError(error, "We couldn't check this offer, so nothing was sent. Try again in a moment."));
+  return failed(friendlyError(error, permissionGiven ? "We couldn't check this offer. Try again in a moment." : "We couldn't check this offer, so nothing was sent. Try again in a moment."));
 }
 
 /** How accepting it ended when it threw at `step`. */
@@ -412,7 +414,7 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
     review: "Accept offer",
     working: "Accept offer",
     pending: "Still confirming",
-    unknown: relaysOnly ? "Check My items" : "Check your wallet",
+    unknown: !relaysOnly ? "Check your wallet" : phase.kind === "unknown" && phase.step === "approve" ? "Permission not confirmed" : "Check My items",
     error: "Oops! Something went wrong",
     gone: phase.kind === "gone" ? phase.title : "",
     done: "Offer accepted!",
@@ -541,7 +543,7 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline="The offer wasn't accepted." message={phase.message} onClose={onClose} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline="The offer wasn't accepted." message={phase.message} closeLabel={relaysOnly && !phase.retry ? "Close" : undefined} onClose={onClose} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
 
       {phase.kind === "gone" ? (
         <TokenDoneBody testId="shop-accept-gone" failed text={phase.message}>
