@@ -367,11 +367,8 @@ pub(super) async fn check_world_access(
                     answer,
                 };
                 let password = match prompter.0.send(prompt) {
-                    Ok(()) => tokio::select! {
-                        answer = answered => answer.ok().flatten(),
-                        // drops the prompt unanswered, which withdraws it from the HUD
-                        refusal = superseded.wait() => return Err(RealmChangeError::Refused(refusal)),
-                    },
+                    // Dropping the unanswered prompt withdraws it from the HUD.
+                    Ok(()) => superseded.while_current(answered).await?.ok().flatten(),
                     Err(_) => None,
                 };
                 let Some(password) = password else {

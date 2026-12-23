@@ -71,13 +71,13 @@ impl Plugin for OowUiPlugin {
 }
 
 #[derive(SystemParam)]
-struct SceneLoading<'w, 's> {
+struct LoadingScreen<'w, 's> {
     oow: Query<'w, 's, &'static OutOfWorld>,
     hold: Option<Res<'w, WorldHold>>,
     link: Option<Res<'w, ipfs::HeldWorldLink>>,
 }
 
-impl SceneLoading<'_, '_> {
+impl LoadingScreen<'_, '_> {
     fn visible(&self) -> bool {
         // A lobby waits for a choice. A link is already entering its destination,
         // including the time spent checking access and asking for a password.
@@ -90,7 +90,7 @@ fn update_loading_scene_dialog(
     mut commands: Commands,
     time: Res<Time>,
     wallet: Res<Wallet>,
-    loading: SceneLoading,
+    loading: LoadingScreen,
     mut last_count: Local<usize>,
     mut dialog: Local<Option<Entity>>,
     dui: Res<bevy_dui::DuiRegistry>,
@@ -168,7 +168,7 @@ fn animate_logo_pulse(mut logos: Query<&mut ImageNode, With<LogoPulse>>, time: R
 
 fn update_loading_backdrop(
     mut commands: Commands,
-    loading: SceneLoading,
+    loading: LoadingScreen,
     mut dialog: Local<Option<Entity>>,
     asset_server: Res<AssetServer>,
 ) {
@@ -248,7 +248,7 @@ fn pipe_scene_loading_ui_stream(
     mut requests: EventReader<SystemApi>,
     time: Res<Time>,
     wallet: Res<Wallet>,
-    loading: SceneLoading,
+    loading: LoadingScreen,
     player: Query<Entity, With<PrimaryUser>>,
     containing_scene: ContainingScene,
     scenes: Query<(&RendererSceneContext, Option<&GltfLoadingCount>)>,
