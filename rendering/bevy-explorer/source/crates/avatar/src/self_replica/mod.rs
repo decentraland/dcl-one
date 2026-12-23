@@ -549,14 +549,22 @@ impl Recording {
 }
 
 struct Run {
+    /// The ghost, despawned while [`Self::left`].
     ghost: Entity,
+    /// What the ghost wears, for the next one when the player comes back in sight.
+    shape: AvatarShape,
+    /// The server model said the player left the observer's sight, and has not sent it since.
+    left: bool,
     loopback: Loopback,
     /// Real seconds at the start: zero on the loopback's clock and the recording's.
     start_real: f64,
     next_tick_ms: f64,
     offset_east: f32,
-    /// How often the server model sends the ghost the player.
+    /// How often the server model sends the ghost the player, unless [`Self::observer_east`] has it
+    /// pick by their distance.
     tier: Tier,
+    observer_east: Option<f32>,
+    input_budget: InputBudget,
     seed: u64,
     anim_state: RemoteAnimState,
     io: FrameIo,
@@ -755,6 +763,29 @@ fn header_json(
     })
 }
 
+/// Spawn a ghost wearing `shape` at `transform`.
+fn spawn_ghost(commands: &mut Commands, shape: &AvatarShape, transform: Transform) -> Entity {
+    commands
+        .spawn((
+            Name::new("self replica"),
+            SelfReplicaGhost,
+            ForeignAvatar,
+            transform,
+            Visibility::default(),
+            Propagate(RenderLayers::default()),
+            HeadSync::default(),
+            PointAtSync::default(),
+            shape.clone(),
+            AvatarSelection {
+                scene: None,
+                shape: shape.clone(),
+                automatic_delete: false,
+                disable_dither: false,
+            },
+        ))
+        .id()
+}
+
 /// Spawn the ghost where the player stands and start the loopback and the recording.
 #[allow(clippy::too_many_arguments)]
 fn start(
@@ -781,26 +812,12 @@ fn start(
     let mut shape = shape.clone();
     // no nametag: the ghost is nobody else
     shape.0.name = None;
-    let ghost = commands
-        .spawn((
-            Name::new("self replica"),
-            SelfReplicaGhost,
-            ForeignAvatar,
-            Transform::from_translation(translation + Vec3::X * options.offset_east)
-                .with_rotation(rotation),
-            Visibility::default(),
-            Propagate(RenderLayers::default()),
-            HeadSync::default(),
-            PointAtSync::default(),
-            shape.clone(),
-            AvatarSelection {
-                scene: None,
-                shape,
-                automatic_delete: false,
-                disable_dither: false,
-            },
-        ))
-        .id();
+    let ghost = spawn_ghost(
+        commands,
+        &shape,
+        Transform::from_translation(translation + Vec3::X * options.offset_east)
+            .with_rotation(rotation),
+    );
 
     let start_real = real.elapsed_secs_f64();
     let clock = real.first_update().unwrap_or(real.startup())
@@ -833,6 +850,8 @@ fn start(
     let net = from_now(&impairment.net, 0.0);
     replica.run = Some(Run {
         ghost,
+        shape,
+        left: false,
         loopback: {
             let mut loopback = Loopback::new(&net, options.tier, options.seed, wallet, clock)
                 .with_input_budget(options.input_budget);
@@ -845,6 +864,8 @@ fn start(
         offset_east: options.offset_east,
         seed: options.seed,
         tier: options.tier,
+        observer_east: options.observer_east,
+        input_budget: options.input_budget,
         anim_state: RemoteAnimState::default(),
         io: FrameIo::default(),
         clip_names: HashMap::default(),
@@ -1001,12 +1022,15 @@ fn self_replica_command(
                         "--offset {offset_east} is not within {MAX_OFFSET_M} m"
                     ));
                 }
+                if let Some(east) = command.observer_east.filter(|east| !east.is_finite()) {
+                    return Err(format!("--observer-east {east} is not a distance"));
+                }
                 Ok(StartOptions {
                     offset_east,
                     seed: command.seed.unwrap_or(1),
                     tier: command.tier.unwrap_or_default(),
                     input_budget: command.input_budget.unwrap_or_default(),
-                    observer_east: command.observer_east.filter(|east| east.is_finite()),
+                    observer_east: command.observer_east,
                 })
             })();
             let result = options.and_then(|options| {
@@ -1098,11 +1122,19 @@ fn status(
     let point =
         |point: Option<Point>| point.map(|point| record::point_json(&point, run.offset_east));
     report["seed"] = json!(run.seed);
-    report["tier"] = json!(run.tier.name());
+    // with a placed observer, the tier it is served at now: null while it does not see the player
+    let tier = match run.observer_east {
+        None => Some(run.tier),
+        Some(_) => run.loopback.tier_now(),
+    };
+    report["tier"] = json!(tier.map(Tier::name));
+    report["observerEast"] = json!(run.observer_east);
+    report["inputBudget"] = json!(run.input_budget.name());
     report["offsetEast"] = json!(run.offset_east);
     report["ghost"] = json!({
         "entity": format!("{:?}", run.ghost),
         "placed": probe.is_some(),
+        "left": run.left,
         "position": ghost.map(|(transform, _)| transform.translation().to_array()),
         "play": probe
             .as_ref()
@@ -1118,16 +1150,20 @@ fn status(
     });
     report["shiftLoss"]["lost"] = json!(run.counts.shift_lost);
     report["links"] = record::links_json(&run.loopback.stats());
-    const NOTHING_YET: &str = "No state has reached the ghost yet";
+    let nothing_yet = if run.left {
+        "The player left the ghost's observer's sight"
+    } else {
+        "No state has reached the ghost yet"
+    };
     report["unavailable"] = json!({
-        "ghost.play": NOTHING_YET,
-        "ghost.past": NOTHING_YET,
+        "ghost.play": nothing_yet,
+        "ghost.past": nothing_yet,
         "ghost.next": if probe.is_some() {
             "The playhead is past the newest state"
         } else {
-            NOTHING_YET
+            nothing_yet
         },
-        "counts.snaps": NOTHING_YET,
+        "counts.snaps": nothing_yet,
     });
     for (side, point) in [("past", past), ("next", next)] {
         if point.is_some() {
@@ -1380,7 +1416,9 @@ fn t_sent(loopback: &Loopback, probe: &crate::foreign_dynamics::PlaybackProbe) -
 
 /// Run the server model's ticks due, and hand the ghost what reached it by now as the transports
 /// hand a remote player's: its head and pointing from every movement, as comms inserts a remote
-/// player's, and its movements and animations to the playback.
+/// player's, and its movements and animations to the playback. When the player leaves the
+/// observer's sight the ghost goes, and its next state spawns another, as a client despawns a
+/// player who left and meets them anew.
 fn deliver_to_ghost(
     mut commands: Commands,
     mut replica: ResMut<SelfReplica>,
@@ -1389,7 +1427,8 @@ fn deliver_to_ghost(
     mut positions: EventWriter<PlayerPositionEvent>,
     mut anims: EventWriter<PlayerSceneAnimEvent>,
 ) {
-    let Some(run) = replica.run.as_mut() else {
+    let SelfReplica { run, recording, .. } = &mut *replica;
+    let Some(run) = run.as_mut() else {
         return;
     };
     let now_ms = run.now_ms(&real);
@@ -1398,7 +1437,7 @@ fn deliver_to_ghost(
         run.next_tick_ms += TICK_SECS * 1000.0;
     }
     let now = time.elapsed_secs_f64();
-    for (_, arrival) in run.loopback.deliver(now_ms) {
+    for (at_ms, arrival) in run.loopback.deliver(now_ms) {
         match arrival {
             Arrival::Movement {
                 movement,
@@ -1415,6 +1454,16 @@ fn deliver_to_ghost(
                     }
                 }
                 let movement = offset_movement(&movement, run.offset_east);
+                if std::mem::take(&mut run.left) {
+                    let at = [
+                        movement.position_x,
+                        movement.position_y,
+                        movement.position_z,
+                    ];
+                    let at = DclTranslation(at).to_bevy_translation();
+                    run.ghost =
+                        spawn_ghost(&mut commands, &run.shape, Transform::from_translation(at));
+                }
                 commands
                     .entity(run.ghost)
                     .try_insert(movement_sync(&movement));
@@ -1422,8 +1471,20 @@ fn deliver_to_ghost(
                     &movement, run.ghost, timestamp, teleport, receipt,
                 ));
             }
+            Arrival::Left => {
+                commands.entity(run.ghost).try_despawn();
+                run.left = true;
+                run.anim_state = RemoteAnimState::default();
+                run.counts.last_t_play = None;
+                run.trace.clear();
+                recording.push(json!({ "type": "left", "t": at_ms / 1000.0 }).to_string());
+            }
             Arrival::SceneAnim(anim) => {
                 run.io.anims += 1;
+                if run.left {
+                    // nobody to play it
+                    continue;
+                }
                 let sender = anim_sender(&anim);
                 if let Some(event) =
                     scene_anim_event(&mut run.anim_state, run.ghost, sender, anim, now)
@@ -1869,7 +1930,7 @@ mod tests {
             offset_east,
             seed: 1,
             tier: Tier::Near,
-            input_budget: InputBudget::Refuse,
+            input_budget: InputBudget::default(),
             observer_east: None,
         }
     }
@@ -2392,6 +2453,60 @@ mod tests {
         // the join, then a state at most every fourth tick
         assert!(far <= WALKED_TICKS / 4.0 + 2.0, "near {near}, far {far}");
         assert!(near > 1.5 * far, "near {near}, far {far}");
+    }
+
+    /// a player who leaves the sight of the ghost's observer takes the ghost along: it goes when
+    /// the server model says so, the recording marks it and holds no ghost from then on, and the
+    /// player back in sight has a new ghost where it stands. The status names the tier the distance
+    /// picks
+    #[test]
+    fn the_ghost_goes_and_comes_back_with_the_sight_of_the_player() {
+        let (mut app, player) = app();
+        try_start(
+            &mut app,
+            Net::N0,
+            StartOptions {
+                observer_east: Some(0.0),
+                ..options(0.0)
+            },
+        )
+        .unwrap();
+        walk(&mut app, player, 1.0);
+        let first = ghost(&mut app);
+        assert_eq!(status_now(&mut app)["tier"], "near");
+
+        // past 200 m for longer than the server holds a subject it does not see
+        walk_from(&mut app, player, 5.0, 250.0);
+        assert!(app.world().get_entity(first).is_err());
+        let away = status_now(&mut app);
+        assert_eq!(away["ghost"]["left"], true, "{away}");
+        assert!(away["tier"].is_null(), "{away}");
+
+        walk_from(&mut app, player, 1.0, 0.0);
+        let second = ghost(&mut app);
+        assert_ne!(first, second);
+        let x = |entity| app.world().get::<Transform>(entity).unwrap().translation.x;
+        let behind = x(player) - x(second);
+        assert!((0.0..1.5).contains(&behind), "{behind} m behind the player");
+
+        stop_run(&mut app);
+        let lines = drain_all(&mut app);
+        let left: Vec<f64> = lines
+            .iter()
+            .filter(|line| line["type"] == "left")
+            .map(|line| line["t"].as_f64().unwrap())
+            .collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        let shown = |from: f64, to: f64| {
+            frames(&lines)
+                .into_iter()
+                .filter(|frame| (from..to).contains(&frame["t"].as_f64().unwrap()))
+                .filter(|frame| !frame["ghost"].is_null())
+                .count()
+        };
+        assert!(shown(0.0, left[0]) > 0);
+        assert_eq!(shown(left[0] + 0.05, 6.0), 0);
+        assert!(shown(6.0, f64::INFINITY) > 0);
     }
 
     /// the recording holds the header, then one frame a frame with the player and, once a state
