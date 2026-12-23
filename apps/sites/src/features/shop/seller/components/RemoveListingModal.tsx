@@ -5,6 +5,8 @@
 // Taking a token off sale, in the purchase modal over the token's page (token/:contractAddress/:tokenId/cancel). A trade on
 // Polygon is cancelled through the relay, with no fee; when the relay sends nothing, the owner may send it and pay the fee.
 
+import { type CancellationAttempt, matchesCancellation } from "../../market/store/cancellationAttempts";
+import { cancellationFailure, cancellationTarget, removeOnce, useRemovalBlock } from "./listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { GeneralVerified } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -71,18 +73,20 @@ type Phase =
   /** `answered`: the wallet signed it, and the network has to take it. */
   | { kind: "working"; answered: boolean }
   /** The relay sent nothing: the owner may send it and pay the fee. */
-  | { kind: "pays" }
-  | { kind: "pending"; txHash: string }
+  | { kind: "pays"; replacement?: CancellationAttempt }
+  | { kind: "pending"; txHash: string; repeated?: boolean }
   | { kind: "unknown"; wait?: string }
-  | { kind: "error"; message: ReactNode; retry: boolean }
+  | { kind: "error"; message: ReactNode; retry: boolean; repeated?: boolean }
   | { kind: "done"; txHash: string; remaining: SellerOrder[] | null };
 
 /**
  * How a cancellation that threw ended (`guardStep`). Only the relay's word that it sent nothing opens the paid one, and
  * never for an email account (`relaysOnly`), which doesn't send it itself.
  */
-function cancelFailure(error: unknown, token: TokenRecord, relaysOnly = false): Phase {
-  const stillOnSale = (
+function cancelFailure(error: unknown, token: TokenRecord, relaysOnly: boolean, replacement?: CancellationAttempt): Phase {
+  const held = cancellationFailure(error);
+  if (held) return { kind: "error", retry: false, message: held };
+  const stillOnSale = replacement ? "Check My items to see if it's still for sale." : (
     <>
       <TokenNameText token={token} /> is still for sale.
     </>
@@ -93,11 +97,11 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly = false): 
   if (error instanceof EmailTradingOffError) return { kind: "error", retry: false, message: <>Removing listings from this account isn&apos;t available right now. {stillOnSale}</> };
   if (error instanceof ListingNotShownError) return { kind: "error", retry: false, message: <>This listing isn&apos;t the one shown here. Open it again to see how it is now.</> };
   const throttle = relayThrottleText(error);
-  if (throttle) return { kind: "error", retry: true, message: relaysOnly ? <>{throttle} {stillOnSale}</> : throttle };
+  if (throttle) return { kind: "error", retry: true, message: relaysOnly || replacement ? <>{throttle} {stillOnSale}</> : throttle };
   // The relay's word that it would fail on chain reads as the network's own.
-  if (relaysOnly && callRejected(error)) return rejected;
+  if ((relaysOnly || replacement) && callRejected(error)) return rejected;
   if (error instanceof MetaTransactionError && relaysOnly) return { kind: "error", retry: true, message: <>Removing it with no network fee isn&apos;t available right now. {stillOnSale}</> };
-  if (error instanceof MetaTransactionError) return { kind: "pays" };
+  if (error instanceof MetaTransactionError) return { kind: "pays", replacement };
   if (declined(error)) return { kind: "error", retry: true, message: <>You cancelled the request in your wallet. {stillOnSale}</> };
   // What a contract rejects is most often a listing already sold or removed: paying for another try would lose the fee.
   if (isTxReverted(error)) return rejected;
@@ -170,7 +174,19 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   const preparedBlock: Block | null = prepares && (prepared.kind === "changed" || otherPrice) ? {
     text: <>The listing of {<TokenNameText token={token} />} isn&apos;t the one you were looking at. Open it again to see how it is now.</>,
   } : null;
-  const block = signer ?? emailBlock ?? preparedBlock ?? ((book.isError && !fallback) || (prepares && prepared.kind === "unread") ? {
+  const target = listing && sameAddress(account, token.owner) ? cancellationTarget(token, listing, selected?.marketplaceAddress) : null;
+  const held = useRemovalBlock(token, target);
+  const [reviewAgain, setReviewAgain] = useState<CancellationAttempt>();
+  const reviewedAttempt = phase.kind === "pays" ? phase.replacement : reviewAgain;
+  const retry = reviewedAttempt && matchesCancellation(held?.retry ?? null, reviewedAttempt) ? reviewedAttempt : undefined;
+  const hold = held?.retry ? (retry ? null : {
+    ...held,
+    action: <>{held.action}<DialogButton variant="primary" onClick={() => { setReviewAgain(held.retry); setPhase({ kind: "review" }); }}>Try again</DialogButton></>,
+  }) : held;
+  // A receipt in another tab can release the earlier attempt while the fee question is open.
+  // The next press then needs a new review, not a payment for the old attempt.
+  if (phase.kind === "pays" && phase.replacement && !held) setPhase({ kind: "review" });
+  const block = signer ?? emailBlock ?? hold ?? preparedBlock ?? ((book.isError && !fallback) || (prepares && prepared.kind === "unread") ? {
     text: "We couldn't verify your active listings.",
     action: <DialogButton variant="primary" onClick={() => (book.isError ? void book.refetch() : again())}>Try again</DialogButton>,
   } : null);
@@ -181,7 +197,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   useLeaveHold(busy);
 
   async function remove(mode: CancelMode) {
-    if (!provider || !listing || block || busy) return;
+    if (!provider || !target || !listing || block || busy || (phase.kind === "pays" && phase.replacement && !retry)) return;
     // An email account takes down the listing it reviewed, and only once it is prepared, under the sign-in it was read with.
     // Signed in anew since, even as the same account: it is read again, and only a later press goes on.
     const reviewed = managed && prepared.kind === "ready" ? prepared : null;
@@ -224,14 +240,14 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
           const signer = account.toLowerCase();
           const cancellation = forResale(confirmIntent({ kind: "tradeCancel", account: signer, chainId: token.chainId as ChainId, venue: venue.address, trade: onChainTrade(cancelled, signer) as unknown as OnChainTrade }), resale);
           const confirmed = review;
-          txHash = await guardStep(intentProvider(provider, cancellation, () => confirmed.live()), (to) => cancelTrade({ ...to, review: confirmed, trade: cancelled, mode: "gasless-only", wait }), answered);
+          txHash = await removeOnce(target, (onSubmitted, reserveNonce) => guardStep(intentProvider(provider, cancellation, () => confirmed.live()), (to) => cancelTrade({ ...to, reserveNonce, onSubmitted, review: confirmed, trade: cancelled, mode: "gasless-only", wait }), answered), retry);
         } else {
-          txHash = await guardStep(provider, (to) => cancelTrade({ ...to, review, trade, mode, wait }), answered);
+          txHash = await removeOnce(target, (onSubmitted, reserveNonce) => guardStep(provider, (to) => cancelTrade({ ...to, reserveNonce, onSubmitted, review, trade, mode, wait }), answered), retry);
         }
         markListingCancelled(qc, listing.id);
       } else {
         if (!order) throw new ListingGoneError();
-        txHash = await guardStep(provider, (to) => cancelLegacyOrder({ provider: to.provider, review, order, wait }), answered);
+        txHash = await removeOnce(target, (onSubmitted) => guardStep(provider, (to) => cancelLegacyOrder({ onSubmitted, provider: to.provider, review, order, wait }), answered), retry);
       }
 
       // Show the receipt immediately. A lagging index cannot keep the dialog busy or prove all sales are gone.
@@ -257,7 +273,9 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       // what it says. A cancellation that went out, or may have, still says so.
       const refused = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;
       const ended = resale !== null && refused && resaleEnded(resale) === "off" ? new EmailTradingOffError() : error;
-      setPhase(cancelFailure(ended, token, relaysOnly));
+      setReviewAgain(undefined);
+      const failure = cancelFailure(ended, token, relaysOnly, retry);
+      setPhase(retry && (failure.kind === "error" || failure.kind === "pending") ? { ...failure, repeated: true } : failure);
     }
   }
 
@@ -284,7 +302,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
     unknown: relaysOnly ? "We couldn't tell whether the listing was taken down." : "We couldn't tell whether the cancellation went out.",
     done: phase.kind === "done" && phase.remaining?.length ? `Listing removed. ${name} is still for sale.` : `Listing removed for ${name}.`,
   };
-  const asset = <TokenAsset token={token} price={token.isOnSale && !multiple && !recovery ? listingLabel(token) : null} />;
+  const asset = <TokenAsset token={token} price={token.isOnSale && !multiple && !recovery && !held?.removed ? listingLabel(token) : null} />;
   // A listing that went while the dialog was open: what it says then is how this removal ended, not that nothing is for sale.
   const choices = multiple && !fallback ? (
     <ActiveListings orders={orders} selected={choice && orderKey(choice)} onSelect={(id) => setChoice(orders.find((row) => orderKey(row) === id))} />
@@ -340,7 +358,11 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       {phase.kind === "pays" && !blocked ? (
         <DialogBody testId="shop-gasless-failed">
           {asset}
-          <DialogWarning alert>The cancellation with no network fee isn&apos;t available right now, and nothing was sent. You can send it from your wallet and pay the fee on {network}.</DialogWarning>
+          <DialogWarning alert>
+            {phase.replacement ? "This request couldn't be sent without a network fee." : "The cancellation with no network fee isn't available right now, and nothing was sent."}
+            {" "}You can send it from your wallet and pay the fee on {network}.
+            {phase.replacement && (!phase.replacement.nonce || phase.replacement.repeated) ? " If the earlier request also goes through, you may pay the network fee twice." : null}
+          </DialogWarning>
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={onClose}>
               Cancel
@@ -357,7 +379,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
           testId="shop-remove-pending"
           text={
             <>
-              The cancellation was sent, and {network} hasn&apos;t confirmed it yet. {named} is for sale until it does.
+              The cancellation was sent, and {network} hasn&apos;t confirmed it yet.{phase.repeated ? null : <> {named} is for sale until it does.</>}
             </>
           }
         >
@@ -402,7 +424,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline="The listing wasn't removed." message={phase.message} onClose={onClose} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline={phase.repeated ? "We couldn't confirm the removal." : "The listing wasn't removed."} message={phase.message} onClose={onClose} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
 
       {phase.kind === "done" ? (
         <TokenDoneBody testId="shop-remove-done" text={

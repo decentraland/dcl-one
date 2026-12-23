@@ -3,7 +3,7 @@
 // two things its own offers take, the approval they share and a cancel, a token it gives away, and the actions of `actions.ts`. From each come the
 // venue the guard checks (`@shop/market/lib/sendIntent`), the key its records are kept under, and the reads that tell,
 // before anything is sent, whether the venue would still sell: a cause is given only on positive evidence.
-import { encodeAbiParameters, hashTypedData, keccak256, parseAbi, type Abi, type Hex } from "viem";
+import { keccak256, parseAbi, type Abi, type Hex } from "viem";
 
 import type { ShopEthereumItem, ShopEthereumRefusal, ShopEthereumStep } from "@dcl/one-ui";
 import { withCapHeadroom, type ManaWei } from "@shop/model/money";
@@ -13,10 +13,13 @@ import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, m
 import { ensRegistryAbi, nameRecordOf, registrarAbi } from "@shop/names/name";
 import { actionCall, type EthereumAction } from "@shop/market/lib/ethereumActions";
 import { OFFERS_CEILING, type EthereumChainId, type EthereumPurchaseIntent, type EthereumVenue, type OnChainTrade } from "@shop/market/lib/sendIntent";
-import { OFFCHAIN_MARKETPLACE_TYPES, onChainTrade, TRADE_ASSET, tradeDomain, type Trade } from "../lib/trades";
+import { tradeSignatureKeys } from "../lib/tradeSignatureKeys";
+import { onChainTrade, TRADE_ASSET, type Trade } from "../lib/trades";
 import { actionKey, actionProves, actionState, actionStep, isActionAlone } from "./actions";
 import { blockTime, callAt, codeAt, isRevert, onceBlockIsThere, type Sleep } from "./chain";
 import { onChain, type SendRecord } from "./records";
+
+export { tradeSignatureKeys };
 
 /** A legacy order as the item page holds it. */
 export type LegacyOrderInput = { contractAddress: string; tokenId: string; price: string; chainId: number; marketplaceAddress?: string | null };
@@ -302,42 +305,6 @@ const TRADES_STATE_ABI = parseAbi([
   "function contractSignatureIndex() view returns (uint256)",
   "function signerSignatureIndex(address) view returns (uint256)",
 ]);
-
-/**
- * The keys a Decentraland marketplace may record a trade's uses and cancellation under, one per generation of the
- * contract: the signature's hash (the first), `keccak256(abi.encode(signer, keccak256(signature)))` (since the
- * contract keyed them per signer), and `keccak256(abi.encode(signer, digest))` on the EIP-712 digest of the trade (the
- * newest). A trade is recorded under one of them only, so reading all three always answers: a hit in any is the trade's.
- */
-export function tradeSignatureKeys(trade: OnChainTrade, marketplace: string, chainId: EthereumChainId): Hex[] {
-  const market = marketplaceForTrade({ contract: marketplace, chainId });
-  const hashed = keccak256(trade.signature);
-  const perSigner = (handle: Hex) => keccak256(encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [trade.signer, handle]));
-  const keys: Hex[] = [hashed, perSigner(hashed)];
-  if (market) {
-    const digest = hashTypedData({
-      domain: tradeDomain(market),
-      types: OFFCHAIN_MARKETPLACE_TYPES,
-      primaryType: "Trade",
-      message: {
-        checks: {
-          uses: trade.checks.uses,
-          expiration: trade.checks.expiration,
-          effective: trade.checks.effective,
-          salt: trade.checks.salt,
-          contractSignatureIndex: trade.checks.contractSignatureIndex,
-          signerSignatureIndex: trade.checks.signerSignatureIndex,
-          allowedRoot: trade.checks.allowedRoot,
-          externalChecks: trade.checks.externalChecks,
-        },
-        sent: trade.sent.map((a) => ({ assetType: a.assetType, contractAddress: a.contractAddress, value: a.value, extra: a.extra })),
-        received: trade.received.map((a) => ({ assetType: a.assetType, contractAddress: a.contractAddress, value: a.value, extra: a.extra, beneficiary: a.beneficiary })),
-      },
-    } as never);
-    keys.push(perSigner(digest));
-  }
-  return keys;
-}
 
 type ReadAt = (call: { address: string; abi: Abi; functionName: string; args?: readonly unknown[] }) => Promise<unknown>;
 
