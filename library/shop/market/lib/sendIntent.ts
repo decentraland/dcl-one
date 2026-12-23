@@ -21,6 +21,9 @@
 // takes no MANA and no approve. A NAME has an ENS record, which a transfer leaves with the sender, so the registrar hands it
 // over first (`reclaim(tokenId, to)`), unless the recipient already controls it.
 //
+// Anything else an account does there is an `action`, from the closed table of `ethereumActions.ts`: one call to a contract of
+// the book, with no MANA and no approve.
+//
 // What is checked does not rest on the intent alone. The allowance is the venue's own amount (the order's price, the
 // trade's MANA leg or the cap shown for a USD-pegged one, the NAME's price; for offers, the sum the screen showed, which
 // nothing here can work out, bounded), and a trade must have the shape a resale
@@ -37,6 +40,7 @@ import { createShopContracts } from "../../checkout/chain/contracts";
 import { LAND_NETWORKS, landNetwork } from "../../land/contracts";
 import { controllerAbi } from "../../names/mana";
 import { NAME_PRICE_WEI, registrarAbi, validateName } from "../../names/name";
+import { actionCall, actionContract, actionGasCeiling, type EthereumAction } from "./ethereumActions";
 import { COLLECTION_DISCOUNT_COUPON, COUPON_MANAGERS, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_BID, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, MANA_TOKEN, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { ADDRESS, ASSET_TYPE, HEX, lower, mismatch, WORD, ZERO_ADDRESS } from "./intentParts";
 import { isSendable } from "./sendable";
@@ -96,7 +100,9 @@ export type EthereumVenue =
    * `record`: a NAME's ENS record goes to `to` first, in a step of its own; false for anything else, and for a NAME whose
    * record is theirs already.
    */
-  | { kind: "transfer"; contract: string; tokenId: bigint; to: string; fingerprint: Hex | null; record: boolean };
+  | { kind: "transfer"; contract: string; tokenId: bigint; to: string; fingerprint: Hex | null; record: boolean }
+  /** What `ethereumActions.ts` lists, by name, with what its review showed. */
+  | { kind: "action"; action: EthereumAction };
 
 /** Whether `venue` hands a NAME's ENS record over before the NAME. */
 export const handsRecord = (venue: EthereumVenue): venue is Extract<EthereumVenue, { kind: "transfer" }> => venue.kind === "transfer" && venue.record;
@@ -135,7 +141,7 @@ export type ChainClock = { chain: bigint; device: number };
 export const chainTime = ({ chain, device }: ChainClock, nowMs: number): bigint => chain + BigInt(Math.max(0, Math.floor((nowMs - device) / 1000)));
 
 /**
- * `buy`: the venue's own call: a purchase, a cancel or a transfer. `approve`: what has to be done before it, the MANA's
+ * `buy`: the venue's own call: a purchase, a cancel, a transfer or an action. `approve`: what has to be done before it, the MANA's
  * approve or, for a NAME given away, handing over its record. The names are the records' (`records.ts`), which an older
  * page reads too.
  */
@@ -208,6 +214,7 @@ const sameAddress = (value: unknown, expected: string) => typeof value === "stri
 
 /** The contract the venue's own call goes to, and the spender its approve names: the book's address. */
 export function venueContract({ venue }: Pick<EthereumPurchaseIntent, "venue">): string {
+  if (venue.kind === "action") return actionContract(venue.action);
   return (venue.kind === "name" ? venue.controller : venue.kind === "transfer" ? venue.contract : venue.marketplace).toLowerCase();
 }
 
@@ -227,6 +234,7 @@ export function venueManaAmount(venue: EthereumVenue): bigint {
       return venue.open + venue.price;
     case "cancel":
     case "transfer":
+    case "action":
       return 0n;
   }
 }
@@ -363,10 +371,11 @@ export function checkEthereumPurchaseIntent(intent: EthereumPurchaseIntent, buil
   else if (venue.kind === "offer") checkOffer(venue, intent.chainId);
   else if (venue.kind === "cancel") checkCancel(venue, intent.chainId, intent.account);
   else if (venue.kind === "transfer") checkTransfer(venue, intent.chainId, intent.account);
+  else if (venue.kind === "action") actionCall(venue.action, intent.chainId, intent.account);
   else mismatch("venue");
   const approve = intent.approve;
-  // The approval alone sends nothing without one, and a cancel or a transfer takes no MANA.
-  if ((venue.kind === "offer" && approve === null) || ((venue.kind === "cancel" || venue.kind === "transfer") && approve !== null)) mismatch("approve");
+  // The approval alone sends nothing without one, and a cancel, a transfer or an action takes no MANA.
+  if ((venue.kind === "offer" && approve === null) || ((venue.kind === "cancel" || venue.kind === "transfer" || venue.kind === "action") && approve !== null)) mismatch("approve");
   if (approve !== null) {
     if (!sameAddress(approve.token, manaToken(intent.chainId).address)) mismatch("approve");
     if (!sameAddress(approve.spender, venueContract(intent))) mismatch("approve");
@@ -377,6 +386,7 @@ export function checkEthereumPurchaseIntent(intent: EthereumPurchaseIntent, buil
   if (fee.maxFeePerGas <= 0n || fee.maxPriorityFeePerGas < 0n || fee.maxPriorityFeePerGas > fee.maxFeePerGas) mismatch("fee");
   if (fee.maxPriorityFeePerGas > (venue.kind === "transfer" ? MAX_TRANSFER_PRIORITY_FEE_PER_GAS : MAX_PRIORITY_FEE_PER_GAS)) mismatch("fee");
   if (venue.kind === "transfer" && fee.gas.buy > TRANSFER_GAS_CEILING) mismatch("fee");
+  if (venue.kind === "action" && fee.gas.buy > actionGasCeiling(venue.action)) mismatch("fee");
   if (hasCall(venue) ? fee.gas.buy <= 0n : fee.gas.buy !== 0n) mismatch("fee");
   if ((approve === null && !handsRecord(venue)) !== (fee.gas.approve === null) || (fee.gas.approve !== null && fee.gas.approve <= 0n)) mismatch("fee");
 }
@@ -397,6 +407,8 @@ export function venueCallData(intent: EthereumPurchaseIntent): Hex {
       return encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[venue.trade]] } as never);
     case "transfer":
       return encodeFunctionData({ abi: ERC721_ABI, functionName: "safeTransferFrom", args: [intent.account as Hex, venue.to as Hex, venue.tokenId] });
+    case "action":
+      return actionCall(venue.action, intent.chainId, intent.account).data;
     case "offer":
       return mismatch("step");
   }

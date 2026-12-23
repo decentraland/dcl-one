@@ -9,7 +9,7 @@ import type { Hex } from "viem";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { headBlock, knowsTransaction, minedNonceAt, pendingNonce, receiptOf, type Receipt } from "./chain";
 import { onChain, unresolved, type SendRecord } from "./records";
-import { isCancel, transferredToken } from "./venue";
+import { waitsForNobody, transferredToken } from "./venue";
 
 /** How far below the head the mined count is read: a node that lags by fewer blocks still has the receipt. */
 export const DROPPED_DEPTH = 5n;
@@ -80,7 +80,7 @@ export async function standingOf(chainId: EthereumChainId, record: SendRecord, n
  * beside it. It may only take the place of its own lost step. `behind`: another purchase's step goes first. What this one
  * was reviewed on doesn't hold until that one ends: it may spend the allowance or the MANA this one counts on, and this one
  * would revert, its fee paid. Waiting costs nothing, as it couldn't be mined before that one anyway. `hash`: the step it
- * waits for. A cancel takes no MANA, so it goes behind anything, and nothing waits for one.
+ * waits for. A cancel, or an action like it, takes no MANA, so it goes behind anything, and nothing waits for one.
  *
  * A transfer is also `behind` (`earlierTransfer`) any unresolved transfer of the same token to someone else, at any nonce
  * and whatever the node knows of it: a step this node lost may still be held by others, and be mined once the nonces below
@@ -110,6 +110,6 @@ export async function nonceFor(
   const token = transferredToken(purchase);
   const rival = token === null ? undefined : open.find((r, i) => r.purchase !== purchase && transferredToken(r.purchase) === token && !(standings[i] === "lost" && r.nonce === nonce));
   if (rival) return { kind: "behind", hash: rival.hash, earlierTransfer: true };
-  const first = isCancel(purchase) ? undefined : known.find((r) => r.nonce < nonce && !isCancel(r.purchase));
+  const first = waitsForNobody(purchase) ? undefined : known.find((r) => r.nonce < nonce && !waitsForNobody(r.purchase));
   return first ? { kind: "behind", hash: first.hash, earlierTransfer: false } : { kind: "free", nonce };
 }

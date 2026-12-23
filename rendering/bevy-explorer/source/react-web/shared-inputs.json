@@ -20278,11 +20278,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "fc4e62f767b372c32c013a74bfd845abbc2f47332255e2e44a35a87289839569"
+      "sha256": "d1ec7f4e764ac32b458409ea79670934a6fc40bc4feb15b5d31857740f460ca0"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "f2dfc8f43eaee6c3fea7c6b1aa28239e27751762fde9fc1289b8e9dee42ce717"
+      "sha256": "dd282f723f7e5cbcbf0f335b1d65211da8e44ef298c3e49ea25c444891da5230"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",

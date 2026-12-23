@@ -52,6 +52,7 @@ const removeListing: EthereumActionEntry<EthereumActionArgs["removeListing"]> = 
   contract: ({ marketplace }) => marketplace.toLowerCase(),
   selector: toFunctionSelector(MARKETPLACE_ABI.find((item) => item.type === "function" && item.name === "cancelSignature") as never),
   value: 0n,
+  // One takes 59,207 on a fork of mainnet for a parcel's listing (`actions.fork.test.ts`).
   gasCeiling: 150_000n,
   clock: "none",
   check({ token, trade }, chainId, account) {
@@ -72,6 +73,9 @@ function entryOf(action: EthereumAction): EthereumActionEntry<EthereumActionArgs
   if (!Object.hasOwn(ETHEREUM_ACTIONS, action.name)) mismatch("venue");
   return ETHEREUM_ACTIONS[action.name];
 }
+
+/** The contract `action` names, lowercase. Only `actionCall` says whether it may go there. */
+export const actionContract = (action: EthereumAction): string => entryOf(action).contract(action.args);
 
 /** The most gas `action` may take. */
 export const actionGasCeiling = (action: EthereumAction): bigint => entryOf(action).gasCeiling;

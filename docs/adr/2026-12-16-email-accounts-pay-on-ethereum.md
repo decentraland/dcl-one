@@ -121,6 +121,17 @@ Nobody can undo that, so who it is for is part of what is confirmed.
   A new try that stops before it is sent says that the earlier one can still go
   through.
 
+## Other actions
+
+What else the account sends there is listed in one closed table
+([`ethereumActions.ts`](../../library/shop/market/lib/ethereumActions.ts)), an
+entry per action: the contract of the book its one call goes to, what it
+refuses, the call, and the most gas it may take. The sender compares each
+transaction with its entry's call byte for byte, with no ETH and no
+authorization of MANA. An action outside the table can't be sent, and none
+carries an address or calldata of its own. The table has one so far: taking down
+a listing the account signed.
+
 ## Where its state lives
 
 A purchase holds its balances, fee, nonce and progress in one store per account

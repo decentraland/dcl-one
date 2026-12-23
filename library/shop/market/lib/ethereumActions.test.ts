@@ -6,7 +6,7 @@ import { landNetwork } from "../../land/contracts";
 import { deployedOffChainMarketplaces, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { actionCall, actionGasCeiling, ETHEREUM_ACTIONS, type EthereumAction, type EthereumActionArgs, type EthereumActionName } from "./ethereumActions";
 import { IntentMismatchError, type MismatchReason } from "./intentParts";
-import type { OnChainTrade } from "./sendIntent";
+import { checkEthereumPurchaseIntent, checkSendIntent, stepsOf, type EthereumPurchaseIntent, type OnChainTrade, type SendRequest, type SendStep } from "./sendIntent";
 
 const CHAIN_ID = CHAIN.ETHEREUM;
 const ACCOUNT = `0x${"a1".repeat(20)}` as Hex;
@@ -80,6 +80,57 @@ describe.each(Object.keys(ETHEREUM_ACTIONS) as EthereumActionName[])("the action
 
   it.each(rows.refused)("should refuse %s", (_, action, why) => {
     expect(reason(() => actionCall(action, CHAIN_ID, ACCOUNT))).toBe(why);
+  });
+});
+
+/** The table under the bound sender's own check, which every action goes through. */
+describe.each(Object.keys(ETHEREUM_ACTIONS) as EthereumActionName[])("an intent of the action %s", (name) => {
+  const { good } = ROWS[name];
+  const ceiling = ETHEREUM_ACTIONS[name].gasCeiling;
+  const intent = (over: Partial<EthereumPurchaseIntent> = {}): EthereumPurchaseIntent => ({
+    kind: "ethereumPurchase",
+    account: ACCOUNT,
+    chainId: CHAIN_ID,
+    venue: { kind: "action", action: good },
+    approve: null,
+    fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1n, gas: { approve: null, buy: ceiling } },
+    clock: null,
+    ...over,
+  });
+  const { to, data } = actionCall(good, CHAIN_ID, ACCOUNT);
+  const tx = (over: Partial<SendRequest> = {}): SendRequest => ({ chainId: CHAIN_ID, from: ACCOUNT, to, data, value: 0n, gas: ceiling, maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1n, ...over });
+  const check = (i: EthereumPurchaseIntent, t = tx(), spent: SendStep[] = []) => reason(() => checkSendIntent(i, t, new Set(spent), CHAIN_ID, 1_800_000_000_000));
+
+  it.each(ROWS[name].refused)("should not be confirmed for %s", (_, action, why) => {
+    expect(reason(() => checkEthereumPurchaseIntent(intent({ venue: { kind: "action", action } }), CHAIN_ID, 1_800_000_000_000))).toBe(why);
+  });
+
+  it("should be its one call, once", () => {
+    expect(stepsOf(intent())).toEqual(["buy"]);
+    expect(checkSendIntent(intent(), tx(), new Set(), CHAIN_ID, 1_800_000_000_000)).toBe("buy");
+    expect(check(intent(), tx(), ["buy"])).toBe("step");
+  });
+
+  it.each<[string, Partial<SendRequest>, MismatchReason]>([
+    ["any ETH", { value: 1n }, "value"],
+    ["another contract", { to: OTHER }, "to"],
+    ["MANA", { to: MANA }, "to"],
+    ["another call", { data: `${data.slice(0, -2)}${data.endsWith("00") ? "01" : "00"}` as Hex }, "call"],
+    ["more after the call", { data: `${data}00` as Hex }, "call"],
+    ["more gas than was confirmed", { gas: ceiling + 1n }, "fee"],
+    ["another account", { from: OTHER }, "from"],
+  ])("should refuse a transaction with %s", (_, over, why) => {
+    expect(check(intent(), tx(over))).toBe(why);
+  });
+
+  it.each<[string, Partial<EthereumPurchaseIntent>, MismatchReason]>([
+    ["an approval of MANA", { approve: { token: MANA, spender: to, amount: 0n, reset: false } }, "approve"],
+    ["more gas than its ceiling", { fee: { ...intent().fee, gas: { approve: null, buy: ceiling + 1n } } }, "fee"],
+    ["gas for a step before it", { fee: { ...intent().fee, gas: { approve: 1n, buy: ceiling } } }, "fee"],
+    ["a clock it has no use for", { clock: { chain: 1n, device: 1 } }, "intent"],
+    ["an action of another account", { account: OTHER }, "from"],
+  ])("should refuse one with %s", (_, over, why) => {
+    expect(check(intent(over), tx("account" in over ? { from: OTHER } : {}))).toBe(why);
   });
 });
 

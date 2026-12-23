@@ -149,6 +149,7 @@ describe('ShopEthereumSend, by what is sent', () => {
     ['offer', 'approve', 'Authorizing your MANA', "Your offer wasn't sent", "Your offer wasn't sent and your MANA wasn't spent."],
     ['approval', 'approve', 'Authorizing your MANA', "Your MANA wasn't authorized", "Your MANA wasn't spent."],
     ['cancel', 'cancel', 'Cancelling your offer', "Your offer wasn't cancelled", 'so your offer is still open.'],
+    ['unlist', 'unlist', 'Removing your listing', "Your listing wasn't removed", "so your listing wasn't removed."],
     ['transfer', 'transfer', 'Transfer in progress', "The transfer didn't go through", "so it didn't go to that address."]
   ] as const)('should name it in the title for %s and say what its failure leaves', (purpose, step, sending, failed, left) => {
     const { rerender } = render(<ShopEthereumSend purpose={purpose} state={{ kind: 'sending', steps: [{ step, state: 'waiting' }] }} onClose={noop} />)
@@ -453,5 +454,13 @@ describe('ShopEthereumSend for a transfer', () => {
         expect(screen.getByRole('dialog')).not.toHaveTextContent(/one step|already decides/)
       })
     })
+  })
+})
+
+describe('a listing taken down that somebody bought first', () => {
+  it('should say so, and that nothing was charged', () => {
+    render(<ShopEthereumSend purpose="unlist" state={{ kind: 'failed', reason: 'rejected', cause: 'bought', steps: [{ step: 'unlist', state: 'waiting' }] }} onClose={noop} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Someone already bought it, so nothing was sent. Nothing was charged.')
+    expect(screen.getByText('Removing the listing: not sent yet')).toBeInTheDocument()
   })
 })

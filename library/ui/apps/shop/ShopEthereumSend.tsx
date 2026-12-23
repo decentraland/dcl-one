@@ -46,6 +46,7 @@ export type ShopEthereumCompleteSteps =
  * transfer may offer (`too-many-tries`), the address is one of Decentraland's contracts, on any chain, which the Shop
  * never sends a token to (`decentraland-contract`), it is an Estate with no parcels (`estate-empty`) or with other ones
  * than were reviewed (`estate-changed`), or a NAME whose record went to its recipient isn't theirs anymore (`record-moved`).
+ * For a listing taken down: someone bought it before (`bought`).
  */
 export type ShopEthereumRefusal =
   | 'sold'
@@ -59,6 +60,7 @@ export type ShopEthereumRefusal =
   | 'estate-empty'
   | 'estate-changed'
   | 'record-moved'
+  | 'bought'
 
 export type ShopEthereumSendState =
   | { kind: 'sending'; steps: readonly ShopEthereumSentStep[] }
@@ -90,9 +92,9 @@ export type ShopEthereumSendState =
 
 /**
  * What is being sent: a purchase, the approval an offer needs, the approval of the open offers alone, the cancellation of
- * an offer, or a token to another account.
+ * an offer, a token to another account, or a listing of the account's taken down.
  */
-export type ShopEthereumPurpose = 'purchase' | 'offer' | 'approval' | 'cancel' | 'transfer'
+export type ShopEthereumPurpose = 'purchase' | 'offer' | 'approval' | 'cancel' | 'transfer' | 'unlist'
 
 export type ShopEthereumSendProps = {
   state: ShopEthereumSendState
@@ -178,15 +180,22 @@ const TITLE = {
     failed: "The transfer didn't go through",
     unconfirmed: 'Not confirmed yet',
     complete: 'Transfer complete!'
+  },
+  unlist: {
+    sending: 'Removing your listing',
+    'fee-moved': 'The network fee went up',
+    failed: "Your listing wasn't removed",
+    unconfirmed: 'Not confirmed yet',
+    complete: 'Listing removed'
   }
 } as const
 
 /** What is sent, inside a sentence. */
-const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation', transfer: 'your transfer' } as const
+const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation', transfer: 'your transfer', unlist: 'the removal' } as const
 
-const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred', record: 'ENS record handed over' } as const
-const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring', record: 'Handing over its ENS record' } as const
-const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down' } as const
+const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred', record: 'ENS record handed over', unlist: 'Listing removed' } as const
+const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring', record: 'Handing over its ENS record', unlist: 'Removing the listing' } as const
+const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down', unlist: 'Removal turned down' } as const
 
 function stepLabel(sent: ShopEthereumSentStep): string {
   const { step, state } = sent
@@ -241,14 +250,16 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   'decentraland-contract': "That address is one of Decentraland's contracts and what you send to it can be lost",
   'estate-empty': "An Estate with no parcels can't be transferred",
   'estate-changed': "This Estate's parcels changed since you reviewed it",
-  'record-moved': 'Control of the NAME changed after it was handed over'
+  'record-moved': 'Control of the NAME changed after it was handed over',
+  bought: 'Someone already bought it'
 }
 
 const TURNED_DOWN_LEAD = {
   offer: "The network turned the authorization down. Your offer wasn't sent and your MANA wasn't spent.",
   approval: "The network turned the authorization down. Your MANA wasn't spent.",
   cancel: 'The network turned the cancellation down, so your offer is still open.',
-  transfer: "The network turned the transfer down, so it didn't go to that address."
+  transfer: "The network turned the transfer down, so it didn't go to that address.",
+  unlist: "The network turned the removal down, so your listing wasn't removed."
 } as const
 
 /**
