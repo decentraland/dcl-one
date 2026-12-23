@@ -346,8 +346,12 @@ function recordLeft(stillHeld: boolean | null, stillGiven: boolean | null, hande
   return `The NAME is still yours, but the other account already decides where it points.${again('takes one step')}`
 }
 
-/** Refused for what a new try would meet again: the address, the token gone from the account, the lost tries in the way. */
-const NO_NEW_TRY: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(['decentraland-contract', 'too-many-tries', 'moved', 'cannot-receive', 'estate-empty'])
+/**
+ * Refusals of a NAME left halfway that a new try would meet again: the lost tries in the way, an address that can't receive
+ * it. The others can't leave one halfway, or say so themselves: a Decentraland contract ends at the review, an empty Estate
+ * is no NAME, and one that moved has said it.
+ */
+const NO_NEW_TRY: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(['too-many-tries', 'cannot-receive'])
 
 /** Why it stopped, and what that leaves the account's other offers, or a NAME, with. */
 function failedLead(
