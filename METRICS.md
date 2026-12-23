@@ -182,6 +182,23 @@ Shop uses `network="ethereum"` or `network="matic"`. LAND reports
 unknown registry). The same Ethereum endpoint can appear under two labels.
 To include both on mainnet, use `network=~"ethereum|ethereum-mainnet"`.
 
+`catalyst_index_walks_total{indexer,network,outcome}` counts each walk a
+projection of the index process starts, once per member of a shared walk.
+`shared` had a companion. A solo walk counts its own reason first: `alone`
+owes a walk by itself, such as a backfill or the retry after a failed shared
+walk, and `unplaced` has no recorded position yet. Otherwise it counts the
+peer on its endpoint that came nearest to joining: `not_due` stood at the same
+block, `busy` was still walking or folding, `elsewhere` stood idle at another
+block, `unavailable` lacked its lease, was backing off or owed a solo walk.
+`no_peer` has no other projection on the endpoint. This query gives the share
+of each outcome:
+
+```promql
+sum by (network, outcome) (increase(catalyst_index_walks_total[1d]))
+/ on (network) group_left
+sum by (network) (increase(catalyst_index_walks_total[1d]))
+```
+
 Portal HTTP requests and database work are
 outside these counters. Only the sender counts an attempt when projections
 share a response. Each Shop follower increments

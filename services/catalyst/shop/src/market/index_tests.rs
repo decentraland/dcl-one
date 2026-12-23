@@ -14089,6 +14089,61 @@ mod supervisor {
         })
     }
 
+    /// The supervisor counts each walk once per projection: alone while
+    /// neither has a recorded position, then shared as often as walks ran.
+    #[test]
+    fn walks_are_counted_by_whether_they_had_a_companion() {
+        let registry = dcl_metrics::Registry::new(&[chain_walk::FAMILIES]).unwrap();
+        let recorder = registry
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        let counted = |indexer: &str, outcome: &str| {
+            let series = format!(
+                "catalyst_index_walks_total{{indexer=\"{indexer}\",network=\"matic\",outcome=\"{outcome}\"}} "
+            );
+            handle
+                .render()
+                .lines()
+                .find_map(|l| l.strip_prefix(&series).map(|n| n.parse::<usize>().unwrap()))
+        };
+        dcl_metrics::with_local_recorder(&recorder, || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let Some(db) = ScratchDb::create().await else {
+                        return;
+                    };
+                    let s = Deployments::mainnet(ChainNet::Matic).start;
+                    let chain = FakeChain::new(s + 500, vec![], 1_000_000, 100);
+                    chain.finalized_lag.store(2, Ordering::SeqCst);
+                    let url = serve(chain.clone()).await;
+                    let st =
+                        state_over(db.pool.clone(), &url, index_settings(100, 1_000_000), false);
+                    let jobs = Jobs::new().with_first_pass_now(true);
+                    let sup = network_config(&st, ChainNet::Matic, nft_and_sales(&url));
+                    let stats = sup.stats.clone();
+                    chain_jobs::spawn_with(&jobs, sup, None);
+                    eventually("nft and sales walk together", || async {
+                        stats.walks.load(Ordering::SeqCst) > 1
+                    })
+                    .await;
+                    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+                    let walks = stats.walks.load(Ordering::SeqCst);
+                    for indexer in [INDEXER_NFT, INDEXER_SALES] {
+                        let shared = counted(indexer, "shared").unwrap_or_default();
+                        // The stop can cut the last one short.
+                        assert!((walks..=walks + 1).contains(&shared), "{}", handle.render());
+                        assert_eq!(counted(indexer, "unplaced"), Some(1), "{}", handle.render());
+                    }
+                    db.drop().await;
+                });
+        });
+    }
+
     /// A shared walk loses sales' lease alone while sales waits in its
     /// commit, after nft committed the window: the walk stops, nft keeps the
     /// window it committed and sales its last one, and both go on from
