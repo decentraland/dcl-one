@@ -28,16 +28,19 @@
 use bevy::{
     asset::{io::Reader, AssetLoader, LoadContext, LoadState},
     ecs::{component::HookContext, world::DeferredWorld},
-    math::{FloatOrd, Vec3A},
+    math::FloatOrd,
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::{primitives::Aabb, storage::ShaderStorageBuffer},
+    render::{primitives::Aabb, storage::ShaderStorageBuffer, view::ViewUserValue},
     transform::helper::TransformHelper,
 };
 use bevy_console::ConsoleCommand;
 use common::{
     bounds_calc::scene_regions,
-    lod::{projected_size, screen_height, Lod, LodGroup, LodState as GroupState, DEFAULT_LOD_BIAS},
+    lod::{
+        projected_size, screen_height, Lod, LodGroup, LodHysteresis, LodSettings,
+        LodState as GroupState, DEFAULT_LOD_BIAS,
+    },
     partition::{LoadPriority, Tier},
     sets::{PostUpdateSets, SceneSets},
     structs::{
@@ -66,6 +69,7 @@ use crate::{
     },
     renderer_context::RendererSceneContext,
     scene_partition::Partition,
+    update_scene::synthetic_pointer::world_bounds,
     update_world::{
         gltf_container::{
             GltfDefinition, GltfPart, GltfProcessed, SceneResourceLookup, StandInBounds,
@@ -210,7 +214,7 @@ impl Plugin for SceneLodPlugin {
                         kind: DebugInputKind::Toggle,
                     },
                     DebugInput {
-                        label: "Switch hysteresis (% each side)",
+                        label: "Minimum hysteresis (% each side)",
                         field: "hysteresis",
                         command: "/scene_lod_state --hysteresis {value}",
                         kind: DebugInputKind::Number {
@@ -331,7 +335,7 @@ impl Default for SceneLodHysteresis {
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/scene_lod_state")]
 struct LodStateCommand {
-    /// Percentage of the near/far switch distance on each side. Zero disables it.
+    /// Minimum percentage on each side of the switch. Zero also disables the orbit floor.
     #[arg(long)]
     hysteresis: Option<f32>,
 }
@@ -1516,27 +1520,24 @@ fn show_scene_lods(
         };
         let coarse = renderers(far).collect::<Vec<_>>();
         // Measure only the far mesh so load order cannot change the switch height.
-        let (mut bottom, mut top) = (f32::INFINITY, f32::NEG_INFINITY);
-        for (aabb, transform) in bounds.iter_many(&coarse) {
-            let center = transform.transform_point(aabb.center.into()).y;
-            let radius = aabb.relative_radius(&Vec3A::Y, &transform.affine().matrix3);
-            bottom = bottom.min(center - radius);
-            top = top.max(center + radius);
-        }
+        let height = world_bounds(
+            bounds
+                .iter_many(&coarse)
+                .map(|(aabb, transform)| (*aabb, transform.affine())),
+        )
+        .map_or(PARCEL_SIZE, |(min, max)| max.y - min.y);
         let fine = renderers(near).collect::<Vec<_>>();
         debug!(
             "{}: pairing {} near and {} far meshes, height {} m",
             lod.hash,
             fine.len(),
             coarse.len(),
-            top - bottom
+            height
         );
         commands.spawn((
             ChildOf(near),
-            SceneLodPair {
-                far,
-                height: top - bottom,
-            },
+            SceneLodPair { far, height },
+            LodHysteresis::default(),
             // The shortest switch distance is half a parcel. At the player's 60°
             // field of view a reference this tall still fits within the screen there.
             LodGroup {
@@ -1569,8 +1570,8 @@ fn switch_distance(height: f32, parcels: usize, rings: &Rings) -> f32 {
     };
     let projected = projected_size(height, PLAYER_CAMERA_FOV, DEFAULT_LOD_BIAS);
     let edge = f32::from(rings.far - 1) * PARCEL_SIZE + height * 0.5;
-    // Unity clamps the cull threshold and uses 25% of the remaining screen
-    // height for one parcel, rising linearly to 50% for eleven or more.
+    // Use 25% of the screen height above the cull threshold for one parcel,
+    // rising linearly to 50% for eleven or more.
     let cull = (projected / edge).clamp(0.02, 0.999);
     let fraction = 0.25 + 0.25 * (parcels.saturating_sub(1).min(10) as f32 / 10.);
     let distance = projected / (cull + (1. - cull) * fraction);
@@ -1581,7 +1582,6 @@ fn switch_distance(height: f32, parcels: usize, rings: &Rings) -> f32 {
 
 fn update_scene_lod_groups(
     mut commands: Commands,
-    margin: Res<SceneLodHysteresis>,
     config: Res<AppConfig>,
     lods: Query<&SceneLod>,
     mut groups: Query<(Entity, &ChildOf, &SceneLodPair, &mut LodGroup)>,
@@ -1606,9 +1606,6 @@ fn update_scene_lod_groups(
         if group.forced_level.is_some() {
             continue;
         }
-        if (group.is_added() || margin.is_changed()) && group.hysteresis != margin.0 / 100. {
-            group.hysteresis = margin.0 / 100.;
-        }
         if group.is_added() || config.is_changed() {
             let distance = switch_distance(pair.height, near.parcels.len(), &config.rings());
             let threshold =
@@ -1623,26 +1620,46 @@ fn update_scene_lod_groups(
 /// Fit the reference to the camera's final pose before Bevy propagates both
 /// transforms. The camera's stored global still describes the previous pose here.
 fn position_scene_lod_groups(
-    camera: Query<Entity, With<PrimaryCamera>>,
+    camera: Query<(Entity, &Projection, Option<&ViewUserValue>), With<PrimaryCamera>>,
+    settings: Res<LodSettings>,
+    margin: Res<SceneLodHysteresis>,
     lods: Query<(&SceneLod, &Transform), Without<SceneLodPair>>,
     mut transforms: ParamSet<(
         TransformHelper,
-        Query<(&ChildOf, &LodGroup, &mut Transform), With<SceneLodPair>>,
+        Query<(&ChildOf, &LodGroup, &mut LodHysteresis, &mut Transform), With<SceneLodPair>>,
     )>,
     mut previous: Local<Option<Vec2>>,
 ) {
-    let Some(camera) = camera
-        .single()
-        .ok()
-        .and_then(|view| transforms.p0().compute_global_transform(view).ok())
-    else {
+    let Ok((view, projection, focus)) = camera.single() else {
+        *previous = None;
+        return;
+    };
+    let Ok(camera) = transforms.p0().compute_global_transform(view) else {
         *previous = None;
         return;
     };
     let position = camera.translation().xz();
     let moved = previous.replace(position) != Some(position);
-    for (parent, group, mut transform) in &mut transforms.p1() {
-        if group.forced_level.is_some() || (!moved && !transform.is_added()) {
+    // The player camera publishes its world-space focus alongside the resolved pose.
+    // Yaw moves the eye on a horizontal circle, including pitch and shoulder offsets.
+    let orbit = focus
+        .filter(|f| f.0.w > 0.)
+        .map_or(0., |f| position.distance(f.0.xz()));
+    for (parent, group, mut band, mut transform) in &mut transforms.p1() {
+        if group.forced_level.is_some() {
+            continue;
+        }
+        let mut fraction = margin.0 / 100.;
+        if fraction > 0. && orbit > 0. {
+            if let Projection::Perspective(p) = projection {
+                let switch = projected_size(group.size, p.fov, settings.bias)
+                    / group.levels[0].screen_relative_transition_height;
+                // On short rings leave at least one metre inside the orbit floor.
+                fraction = fraction.max(orbit.min(switch - 1.) / switch);
+            }
+        }
+        band.set_if_neq(LodHysteresis(fraction));
+        if !moved && !transform.is_added() {
             continue;
         }
         let Ok((near, root)) = lods.get(parent.parent()) else {
@@ -1668,7 +1685,7 @@ fn position_scene_lod_groups(
 
 #[cfg(test)]
 mod tests {
-    use bevy::ecs::system::RunSystemOnce;
+    use bevy::{ecs::system::RunSystemOnce, math::Vec3A};
     use common::partition::PartitionData;
 
     use super::*;
@@ -2084,6 +2101,22 @@ mod tests {
                 (1, false, false),
             ],
         );
+        // Two single parcels mirrored across the player's line of sight.
+        let origin = Vec3::new(8., 0., -8.);
+        let partition = |y| {
+            Partition(common::partition::scene_partition(
+                origin,
+                Some((origin, Vec3::X)),
+                [IVec2::new(3, y)],
+            ))
+        };
+        rows[0].2 = partition(1);
+        rows[1].2 = partition(-1);
+        assert_eq!(rows[0].2 .0.sqr_distance, 1664.);
+        assert_eq!(
+            rows[0].2 .0.load_priority(Tier::Lod),
+            rows[1].2 .0.load_priority(Tier::Lod)
+        );
         rows[0].1.hash = "only".into();
         rows[0].1.visuals = Visuals::Shown;
         rows[1].1.visuals = Visuals::Shown;
@@ -2099,6 +2132,12 @@ mod tests {
             );
             rows.swap(0, 1);
         }
+        // One parcel farther sideways breaks the tie. Distance takes priority.
+        rows[0].2 = partition(2);
+        assert_eq!(
+            lod_visual_changes(&as_rows(&rows), &rings, (2, 1), usize::MAX),
+            (vec![rows[3].0], vec![rows[0].0])
+        );
     }
 
     #[test]
@@ -2630,6 +2669,132 @@ mod tests {
     fn group_state(app: &mut App) -> GroupState {
         let world = app.world_mut();
         *world.query::<&GroupState>().single(world).unwrap()
+    }
+
+    fn orbit_scene(fov: f32) -> (App, Entity) {
+        let mut app = group_app();
+        let world = app.world_mut();
+        let view = world
+            .spawn((
+                Camera3d::default(),
+                PrimaryCamera::default(),
+                Projection::Perspective(PerspectiveProjection { fov, ..default() }),
+            ))
+            .id();
+        for level in [LodLevel::Near, LodLevel::Far] {
+            let (root, model, draw) = spawn_visual(world, level);
+            // A long edge at x = 160 and enough height for a 48 m switch at 60 degrees.
+            world.get_mut::<SceneLod>(root).unwrap().parcels =
+                (-3..=3).map(|y| IVec2::new(9, y)).collect();
+            world.entity_mut(draw).insert(Aabb {
+                center: Vec3A::ZERO,
+                half_extents: Vec3A::splat(40.),
+            });
+            world.entity_mut(model).insert(processed_model());
+        }
+        (app, view)
+    }
+
+    #[test]
+    fn a_full_player_camera_orbit_holds_either_level() {
+        // Third person, drone and pitched drone. The pitched camera travels
+        // farther horizontally than the nominal 12 m arm.
+        for (fov, offset, height, radius) in [
+            (60_f32, 47.92, 2.75, 4.5),
+            (70., 39.115, 5.75, 12.),
+            (70., 39.2898, 4.52878, 12.36734),
+        ] {
+            for initial in [0, 1] {
+                let (mut app, view) = orbit_scene(fov.to_radians());
+                let pivot = Vec3::new(160. + offset, 1.75, -8.);
+                app.world_mut()
+                    .entity_mut(view)
+                    .insert(ViewUserValue(pivot.extend(1.)));
+                for step in 0..=72 {
+                    let angle = ((step * 5) as f32).to_radians();
+                    let arm = if initial == 0 { -radius } else { radius };
+                    app.world_mut().entity_mut(view).insert(Transform::from_xyz(
+                        pivot.x + arm * angle.cos(),
+                        height,
+                        pivot.z + arm * angle.sin(),
+                    ));
+                    app.update();
+                    assert_eq!(
+                        group_state(&mut app),
+                        GroupState::Showing(initial),
+                        "radius {radius}, step {step}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changing_the_orbit_rechecks_a_stationary_view_without_rebinding() {
+        let (mut app, view) = orbit_scene(PLAYER_CAMERA_FOV);
+        let pose = |eye, radius| {
+            (
+                Transform::from_xyz(eye, 0., -8.),
+                ViewUserValue(Vec4::new(eye - radius, 1.75, -8., 1.)),
+            )
+        };
+        app.world_mut().entity_mut(view).insert(pose(200., 4.5));
+        app.update();
+        assert_eq!(group_state(&mut app), GroupState::Showing(0));
+        let world = app.world_mut();
+        let group = world
+            .query_filtered::<Entity, With<LodGroup>>()
+            .single(world)
+            .unwrap();
+        let bound = world
+            .entity(group)
+            .get_ref::<LodGroup>()
+            .unwrap()
+            .last_changed();
+        // Six metres beyond the nominal switch. A longer arm must keep the
+        // original target even though a fresh selection would choose level 1.
+        app.world_mut().entity_mut(view).insert(pose(214., 12.));
+        app.update();
+        assert_eq!(group_state(&mut app), GroupState::Showing(0));
+        assert_eq!(app.world().get::<LodHysteresis>(group).unwrap().0, 0.25);
+        // A reduced orbit must invalidate the previously safe travel distance.
+        app.world_mut().entity_mut(view).insert(pose(214., 4.5));
+        app.update();
+        assert!(matches!(group_state(&mut app), GroupState::Fading { .. }));
+        assert_eq!(
+            app.world()
+                .entity(group)
+                .get_ref::<LodGroup>()
+                .unwrap()
+                .last_changed(),
+            bound
+        );
+    }
+
+    #[test]
+    fn a_short_ring_keeps_a_positive_inner_edge_and_zero_disables_the_floor() {
+        let (mut app, view) = orbit_scene(70_f32.to_radians());
+        app.world_mut()
+            .resource_mut::<AppConfig>()
+            .set_scene_ring(common::structs::SceneRing::Near, 1);
+        app.world_mut().resource_mut::<LodSettings>().bias = 0.75;
+        app.world_mut().entity_mut(view).insert((
+            Transform::from_xyz(168., 5., -8.),
+            ViewUserValue(Vec4::new(156., 1.75, -8., 1.)),
+        ));
+        app.update();
+        let world = app.world_mut();
+        let (group, margin) = world
+            .query::<(&LodGroup, &LodHysteresis)>()
+            .single(world)
+            .unwrap();
+        let switch = projected_size(group.size, 70_f32.to_radians(), 0.75)
+            / group.levels[0].screen_relative_transition_height;
+        assert!((switch * (1. - margin.0) - 1.).abs() < 1e-5);
+        world.resource_mut::<SceneLodHysteresis>().0 = 0.;
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.query::<&LodHysteresis>().single(world).unwrap().0, 0.);
     }
 
     #[test]

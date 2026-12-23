@@ -264,8 +264,14 @@ the same kind.
   start ring bound that distance. A half-parcel reference keeps the threshold within the
   screen even at the minimum 8 m distance. Zoom and LOD bias change the projected size. The group
   never culls the last level because the streaming bands and imposter tiles own that boundary.
+  After first selection the target holds on either side by at least 5% by default.
+  The player camera's horizontal orbit radius widens this band up to one metre short
+  of the switch distance. Changing the band preserves the target and renderer bindings.
   When the far mesh was clipped to fewer parcels than the near models cover, the near models
   stay visible while both are ready. Otherwise the uncovered parcels would have no imposters.
+  The clipped far mesh still costs a download, a slot and memory. It stays available as
+  a fallback for its parcels on near eviction. The clip is fixed at creation, so even
+  walking closer can leave the pair pinned to the originals until the far mesh reloads.
 - **Handoff.** The first ready set draws alone. A second set joins with the first at full
   coverage and the shared renderer transition can then run in either direction. If both
   arrive together the camera picks the first draw. Losing either set restores the survivor
@@ -277,9 +283,11 @@ the same kind.
   near coverage takes priority over a second level for a scene whose near models stay
   visible or ready to draw. This applies to starts, evictions and cap reductions. Both
   levels share a scene download key, so optional far partners wait while a scene's only
-  far mesh is queued to start or loading. For equal near eviction priorities, a scene
-  with a ready far mesh gives up near detail first. Within
-  each class the nearest in view starts first. When full, a set behind the camera makes
+  far mesh is queued to start or loading. Continuous movement through a dense area can
+  defer a partner past near eviction. Imposters then cover the wait for its far mesh.
+  At equal near eviction priority, including squared distance, a scene with a ready far
+  mesh gives up near detail first. Mirrored parcels can tie even in front of the player.
+  Within each class the nearest in view starts first. When full, a set behind the camera makes
   way first, then one in view at least two rings farther than the newcomer.
 - **Edge on imposter tiles.** Imposters are tiles of 2^level parcels a side, and any tile with a
   stand-in's parcel in it is split down to single parcels. A far LOD is therefore shown only if

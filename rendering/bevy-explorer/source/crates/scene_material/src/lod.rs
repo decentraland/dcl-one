@@ -16,7 +16,7 @@ use bevy::{
     transform::TransformSystem,
 };
 use common::{
-    lod::{LodGroup, LodSettings, LodState},
+    lod::{LodGroup, LodHysteresis, LodSettings, LodState},
     sets::PostUpdateSets,
     structs::PrimaryCamera,
 };
@@ -205,6 +205,7 @@ enum View {
 #[derive(Component, Default)]
 struct Selection {
     view: View,
+    margin: LodHysteresis,
     origin: Vec3,
     radius_squared: f32,
     target: usize,
@@ -226,6 +227,7 @@ fn select(
     mut groups: Query<(
         Entity,
         Ref<LodGroup>,
+        Option<&LodHysteresis>,
         Ref<GlobalTransform>,
         Option<&RenderLayers>,
         &mut Selection,
@@ -233,7 +235,8 @@ fn select(
     )>,
 ) {
     let primary = primary.single().ok().and_then(|id| cameras.get(id).ok());
-    for (entity, group, root, layers, mut cache, mut state) in &mut groups {
+    for (entity, group, margin, root, layers, mut cache, mut state) in &mut groups {
+        let margin = margin.copied().unwrap_or_default();
         if !group.enabled {
             state.set_if_neq(LodState::Inactive);
             continue;
@@ -272,16 +275,18 @@ fn select(
             || root.is_changed()
             || settings.is_changed()
             || state.is_added()
+            || margin != cache.margin
             || view != cache.view
             || (position != cache.origin
                 && position.distance_squared(cache.origin) >= cache.radius_squared)
         {
-            if !group.valid(&settings) {
+            if !group.valid(&settings) || !margin.valid() {
                 if group.is_changed() || settings.is_changed() {
                     warn!("Invalid LOD settings on {entity:?}, showing the first level");
                 }
                 *cache = Selection {
                     view,
+                    margin,
                     origin: position,
                     radius_squared: f32::INFINITY,
                     target: 0,
@@ -291,21 +296,22 @@ fn select(
             }
             let (height, radius) = active
                 .and_then(|(_, projection, transform, _)| {
-                    group.measure(&root, transform, projection, &settings)
+                    group.measure_with_hysteresis(&root, transform, projection, &settings, margin)
                 })
                 .unwrap_or((f32::MAX, f32::INFINITY));
             // Keep the intended destination during a fade, even if the other
             // level still has most of the pixels. A fresh view starts unbiased.
-            let previous = (group.hysteresis > 0.
+            let previous = (margin.0 > 0.
                 && !group.is_changed()
                 && cache.view != View::Missing
                 && !matches!(*state, LodState::Inactive))
             .then_some(cache.target);
             *cache = Selection {
                 view,
+                margin,
                 origin: position,
                 radius_squared: radius * radius,
-                target: group.select_from(height, previous),
+                target: group.select_from(height, previous, margin),
             };
         } else if !matches!(*state, LodState::Fading { .. }) {
             continue;

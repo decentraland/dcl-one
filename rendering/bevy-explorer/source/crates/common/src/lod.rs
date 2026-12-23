@@ -70,8 +70,17 @@ pub struct LodGroup {
     /// Overrides for objects that don't use the shared quality settings.
     pub bias: Option<f32>,
     pub fade_seconds: Option<f32>,
-    /// Fraction of the switch distance on each side in which the target holds.
-    pub hysteresis: f32,
+}
+
+/// Fraction of each switch distance on either side in which the current target holds.
+/// Keep this separate so adjusting the margin never rebinds the group's renderers.
+#[derive(Component, Clone, Copy, Default, Debug, PartialEq)]
+pub struct LodHysteresis(pub f32);
+
+impl LodHysteresis {
+    pub fn valid(self) -> bool {
+        (0.0..1.0).contains(&self.0)
+    }
 }
 
 #[derive(Resource, Debug, Reflect)]
@@ -102,7 +111,6 @@ impl LodGroup {
             reference_fov: Some(PLAYER_CAMERA_FOV),
             bias: None,
             fade_seconds: None,
-            hysteresis: 0.,
         }
     }
 
@@ -114,7 +122,6 @@ impl LodGroup {
         !self.levels.is_empty()
             && duration.is_finite()
             && duration >= 0.
-            && (0.0..1.0).contains(&self.hysteresis)
             && self
                 .reference_fov
                 .is_none_or(|fov| fov > 0. && fov < std::f32::consts::PI)
@@ -141,6 +148,17 @@ impl LodGroup {
         projection: &Projection,
         settings: &LodSettings,
     ) -> Option<(f32, f32)> {
+        self.measure_with_hysteresis(root, camera, projection, settings, default())
+    }
+
+    pub fn measure_with_hysteresis(
+        &self,
+        root: &GlobalTransform,
+        camera: &GlobalTransform,
+        projection: &Projection,
+        settings: &LodSettings,
+        margin: LodHysteresis,
+    ) -> Option<(f32, f32)> {
         let size = self.size * root.scale().abs().max_element();
         let bias = self.bias.unwrap_or(settings.bias);
         if !size.is_finite() {
@@ -164,7 +182,7 @@ impl LodGroup {
                     .map(|cut| {
                         let switch = projected / cut;
                         // A change of target can put the next crossing on either edge.
-                        ((distance - switch).abs() - switch * self.hysteresis).abs()
+                        ((distance - switch).abs() - switch * margin.0).abs()
                     })
                     .fold(f32::INFINITY, f32::min);
                 // Allow for rounding at the boundary. At equality any movement matters.
@@ -179,20 +197,25 @@ impl LodGroup {
     }
 
     pub fn select(&self, height: f32) -> usize {
-        self.select_from(height, None)
+        self.select_from(height, None, default())
     }
 
     /// At a boundary distance D, leave the finer level past D(1+h) and
     /// return at D(1-h). A new group has no previous target to hold.
-    pub fn select_from(&self, height: f32, previous: Option<usize>) -> usize {
+    pub fn select_from(
+        &self,
+        height: f32,
+        previous: Option<usize>,
+        margin: LodHysteresis,
+    ) -> usize {
         self.forced_level.unwrap_or_else(|| {
             level_index(
                 height,
                 self.levels.iter().enumerate().map(|(i, level)| {
                     let cut = level.screen_relative_transition_height;
                     match previous {
-                        Some(old) if i < old => cut / (1. - self.hysteresis),
-                        Some(_) => cut / (1. + self.hysteresis),
+                        Some(old) if i < old => cut / (1. - margin.0),
+                        Some(_) => cut / (1. + margin.0),
                         None => cut,
                     }
                 }),
@@ -295,33 +318,33 @@ mod tests {
     fn hysteresis_preserves_first_selection_and_bounds_cached_motion() {
         let mut group = LodGroup::new(2., [Lod::new(0.5, []), Lod::new(0.1, [])]);
         let settings = LodSettings::default();
-        assert_eq!(group.select_from(0.49, Some(0)), 1);
-        group.hysteresis = 0.1;
-        assert_eq!(group.select_from(0.49, None), 1);
-        assert_eq!(group.select_from(0.49, Some(0)), 0);
-        assert_eq!(group.select_from(0.51, Some(1)), 1);
-        assert_eq!(group.select_from(0.095, Some(1)), 1);
-        assert_eq!(group.select_from(0.105, Some(2)), 2);
-        assert_eq!(group.select_from(0.08, Some(0)), 2);
-        assert_eq!(group.select_from(0.6, Some(2)), 0);
+        assert_eq!(group.select_from(0.49, Some(0), default()), 1);
+        let margin = LodHysteresis(0.1);
+        assert_eq!(group.select_from(0.49, None, margin), 1);
+        assert_eq!(group.select_from(0.49, Some(0), margin), 0);
+        assert_eq!(group.select_from(0.51, Some(1), margin), 1);
+        assert_eq!(group.select_from(0.095, Some(1), margin), 1);
+        assert_eq!(group.select_from(0.105, Some(2), margin), 2);
+        assert_eq!(group.select_from(0.08, Some(0), margin), 2);
+        assert_eq!(group.select_from(0.6, Some(2), margin), 0);
 
         // The nominal switch is at 2 m. A cached measurement at 2.15 m
         // must expire after another 5 cm, when leaving the band at 2.2 m.
         group.reference_fov = Some(std::f32::consts::FRAC_PI_2);
         let (_, radius) = group
-            .measure(
+            .measure_with_hysteresis(
                 &GlobalTransform::IDENTITY,
                 &GlobalTransform::from_xyz(0., 0., 2.15),
                 &Projection::Perspective(default()),
                 &settings,
+                margin,
             )
             .unwrap();
         assert!((radius - 0.05).abs() < 1e-5);
         group.forced_level = Some(0);
-        assert_eq!(group.select_from(0.08, Some(2)), 0);
+        assert_eq!(group.select_from(0.08, Some(2), margin), 0);
         for invalid in [-0.01, 1., f32::NAN] {
-            group.hysteresis = invalid;
-            assert!(!group.valid(&settings));
+            assert!(!LodHysteresis(invalid).valid());
         }
     }
 
