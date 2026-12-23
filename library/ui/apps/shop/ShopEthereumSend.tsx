@@ -115,6 +115,8 @@ export type ShopEthereumSendProps = {
   stillHeld?: boolean | null
   /** The same transfer: whether the other account still controls the NAME; null when that couldn't be read. */
   stillGiven?: boolean | null
+  /** Whether it is such a transfer: said even when neither of the two above could be read. */
+  halfway?: boolean
   /** `fee-moved` only: confirm the new fee. */
   onConfirmFee?: () => void
   /**
@@ -318,10 +320,11 @@ const isRecordGiven = ({ step, state }: ShopEthereumSentStep) => step === 'recor
 
 /**
  * A NAME's transfer left halfway: its record went in this try, or before it, when a try takes the NAME's own step alone. Then
- * what was read of it is known, or was asked (`stillHeld` and `stillGiven` are null for anything else).
+ * the store says so (`halfway`), and what was read of it is known, or was asked (`stillHeld` and `stillGiven` are null for
+ * anything else).
  */
-const leftHalfway = (steps: readonly ShopEthereumSentStep[], stillHeld: boolean | null, stillGiven: boolean | null) =>
-  steps.some(isRecordGiven) || stillHeld !== null || stillGiven !== null
+const leftHalfway = (steps: readonly ShopEthereumSentStep[], stillHeld: boolean | null, stillGiven: boolean | null, halfway: boolean) =>
+  halfway || steps.some(isRecordGiven) || stillHeld !== null || stillGiven !== null
 
 /**
  * What a NAME's transfer that stopped halfway leaves: its ENS record went first, and the NAME didn't. Whose the NAME is now,
@@ -352,7 +355,8 @@ function failedLead(
   charged: boolean,
   purpose: ShopEthereumPurpose,
   stillHeld: boolean | null,
-  stillGiven: boolean | null
+  stillGiven: boolean | null,
+  halfway: boolean
 ): string {
   // The record went, and isn't the recipient's anymore: a new try hands it over again. Unless it was read back with them
   // since: what a new try takes is what was read last, and the refusal's reading is the last one only when that read failed.
@@ -360,7 +364,7 @@ function failedLead(
     return `${whyFailed(state, charged, purpose)} ${stillHeld ? 'The NAME is still yours. ' : ''}Trying again hands over control first.`
   // One refused because it moved has said so already.
   const said = state.reason === 'rejected' && state.cause === 'moved'
-  if (!said && leftHalfway(state.steps, stillHeld, stillGiven))
+  if (!said && leftHalfway(state.steps, stillHeld, stillGiven, halfway))
     return `${whyFailed(state, charged, purpose)} ${recordLeft(stillHeld, stillGiven, state.steps.some(isRecordGiven), !(state.reason === 'rejected' && state.cause !== undefined && NO_NEW_TRY.has(state.cause)))}`
   const left = purpose !== 'purchase' && state.steps.some((step) => step.cleared)
   return left ? `${whyFailed(state, charged, purpose)} ${OFFERS_LEFT}` : whyFailed(state, charged, purpose)
@@ -414,6 +418,7 @@ function Body({
   stillOut = [],
   stillHeld = null,
   stillGiven = null,
+  halfway = false,
   purpose = 'purchase',
   onClose
 }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
@@ -503,7 +508,7 @@ function Body({
             Cancel
           </Button>
           {approved ? <p className={dialog.footnote}>If you cancel, the approval stays: a new try skips it.</p> : null}
-          {leftHalfway(state.steps, stillHeld, stillGiven) ? (
+          {leftHalfway(state.steps, stillHeld, stillGiven, halfway) ? (
             <p className={dialog.footnote}>{recordLeft(stillHeld, stillGiven, state.steps.some(isRecordGiven))}</p>
           ) : null}
         </div>
@@ -525,7 +530,7 @@ function Body({
             : // The lost tries are what refused it: it says so in its own words.
               stillOut.length > 0 && state.reason === 'rejected' && state.cause !== 'too-many-tries'
               ? notSentLead(state, stillOut)
-              : failedLead(state, charged, purpose, stillHeld, stillGiven)}
+              : failedLead(state, charged, purpose, stillHeld, stillGiven, halfway)}
         </Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
         <div className={dialog.action}>

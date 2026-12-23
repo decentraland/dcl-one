@@ -379,7 +379,7 @@ describe("a transfer on Ethereum", () => {
       expect(await s.confirm()).toBe(false);
       expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 130_000n }] });
       // Only a NAME's is left halfway.
-      expect(s.snapshot()).toMatchObject({ stillHeld: null, stillGiven: null });
+      expect(s.snapshot()).toMatchObject({ stillHeld: null, stillGiven: null, halfway: false });
     });
 
     it("should follow it after a reload, and never send it again beside it", async () => {
@@ -1090,13 +1090,35 @@ describe("a transfer on Ethereum", () => {
       expect(s.snapshot().review?.steps).toEqual(["transfer"]);
       status = 0;
       expect(await s.confirm()).toBe(false);
-      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed" }] }, stillHeld: true, stillGiven: true });
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed" }] }, stillHeld: true, stillGiven: true, halfway: true });
       status = 1;
       const again = store(name());
       again.start();
       await until(() => again.snapshot().send !== null);
       expect(again.snapshot()).toMatchObject({ send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed" }] }, stillHeld: true, stillGiven: true });
       expect(kept()).toEqual({ to: ANA, others: [], halfway: true });
+    });
+
+    it("should still say that it was left halfway when a one-step try is turned down and neither can be read since", async () => {
+      await leaveHalfway();
+      const s = store(name());
+      await s.refresh();
+      expect(s.snapshot().review?.steps).toEqual(["transfer"]);
+      let sent = false;
+      const down = (key: string) => {
+        const answer = chain.calls.get(key) as (call: ChainCall) => Hex;
+        chain.calls.set(key, (call) => {
+          if (sent) throw new RpcError("down", null);
+          return answer(call);
+        });
+      };
+      down(`${REGISTRAR}:${toFunctionSelector("ownerOf(uint256)")}`);
+      down(`${ENS}:${toFunctionSelector("owner(bytes32)")}`);
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => ((sent = true), broadcast(raw));
+      status = 0;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed" }] }, stillHeld: null, stillGiven: null, halfway: true });
     });
 
     it("should go on with one left halfway when its record step was put away and arrived after all", async () => {
