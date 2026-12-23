@@ -521,6 +521,8 @@ describe('onMessage', { skip: noChrome || (process.platform === 'win32' && 'no s
       const processes = await driver.processes();
       assert.equal(processes.find(({ type }) => type === 'browser').id, driver.pid);
       assert.ok(processes.some(({ type }) => type === 'renderer'));
+      const { gpu, width, height, pixelRatio } = await driver.display();
+      assert.ok(gpu.length > 0 && width > 0 && height > 0 && pixelRatio > 0, `${gpu} ${width}x${height} at ${pixelRatio}`);
       process.kill(driver.pid, 'SIGKILL');
       await assert.rejects(driver.console('/fixture_state'), /Chrome exited/);
       assert.match(heard.at(-1).text, /Chrome exited/);

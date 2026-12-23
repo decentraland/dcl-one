@@ -46,13 +46,13 @@ export function engineProbe(explorer: Explorer): Probe {
 }
 
 /** What the scene and the browser hold as the phase ends, and who else is there. */
-export function heldProbe({ explorer, processes }: Pick<DclDevClient, 'explorer' | 'processes'>): Probe {
+export function heldProbe({ explorer, processes }: Pick<DclDevClient, 'explorer' | 'processes'>, note?: (problem: string) => void): Probe {
   return {
     async end() {
       const textures = await explorer.json<{ count: number; bytes: number }>('/texture_cache_state')
       const players = (await explorer.avatarState('all')).filter(({ kind }) => kind === 'otherPlayer').length
       const scenes = (await explorer.liveScenes()).length
-      return { textures: textures.count, textureMiB: textures.bytes / 1024 ** 2, scenes, players, ...(await browserMemory(await processes())) }
+      return { textures: textures.count, textureMiB: textures.bytes / 1024 ** 2, scenes, players, ...(await browserMemory(await processes(), note)) }
     }
   }
 }
@@ -115,7 +115,8 @@ export function connectionProbe(explorer: Explorer): Probe {
   }
 }
 
-export function memoryProbes(client: DclDevClient): Probe[] {
+/** `note` is told, perhaps again and again, of what could not be read. */
+export function memoryProbes(client: DclDevClient, note?: (problem: string) => void): Probe[] {
   const { explorer } = client
-  return [engineProbe(explorer), connectionProbe(explorer), downloadsProbe(explorer), heldProbe(client)]
+  return [engineProbe(explorer), connectionProbe(explorer), downloadsProbe(explorer), heldProbe(client, note)]
 }

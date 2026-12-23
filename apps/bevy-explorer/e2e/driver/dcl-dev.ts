@@ -11,7 +11,7 @@ import { JUMP_IN, PageMessages, type ScenarioClient } from './run-scenario.ts'
 import { serveWebApp, type StaticServer } from './serve.ts'
 import type { Slot } from './slot.ts'
 import { until } from './wait.ts'
-import { type BrowserProcess, WebConsole } from './web.ts'
+import { type BrowserProcess, type Display, WebConsole } from './web.ts'
 
 export const DCL_DEV = 'https://dcl.dev'
 /** The only `decentraland.org` hosts a run may reach. */
@@ -42,6 +42,7 @@ export interface ClientFacts {
 export interface DclDevClient extends ScenarioClient {
   readonly facts: ClientFacts
   processes(): Promise<BrowserProcess[]>
+  display(): Promise<Display>
   /** `text` without any credential, for a log or a file. */
   redact(text: string): string
 }
@@ -152,6 +153,7 @@ export async function openDclDev(options: DclDevOptions): Promise<DclDevClient> 
       messages,
       facts,
       processes: () => console_!.processes(),
+      display: () => console_!.display(),
       redact,
       close
     }

@@ -147,11 +147,13 @@ async function start(options: CheckOptions): Promise<number> {
     say(`  ${facts.version}, ${facts.browser}, ${facts.guest} guest, in the lobby after ${seconds(Date.now() - startedAt)}`, client)
     if (options.app && !facts.versionChecked) say('  the folder has no build-info.json, so nothing says which build this is')
     const measures = options.command === 'run'
+    const { gpu, ...view } = await client.display()
+    const notes = new Set<string>()
     const result = await runScenario(scenario, client, {
       params,
       hold: measures ? (options.holdSeconds ?? 'scenario') : 'skip',
       onPhase: (phase) => say(phaseLine(phase), client),
-      measure: measures ? new PhaseMeasure(memoryProbes(client)) : undefined
+      measure: measures ? new PhaseMeasure(memoryProbes(client, (problem) => notes.add(problem))) : undefined
     })
     if (ending.ended) return 1
     const record = makeRecord({
@@ -159,10 +161,12 @@ async function start(options: CheckOptions): Promise<number> {
       scenario: scenario.name,
       params,
       startedAt: new Date(startedAt).toISOString(),
+      settings: { gpu, view, headless: options.headless, holdSeconds: measures ? (options.holdSeconds ?? null) : 0 },
       client: { ...facts, ...(options.app ? { engine: await engineDigest(options.app) } : {}) },
       machine: machine(),
       load: { before: load, after: loadPerCore() },
       phases: result.phases,
+      notes: [...notes],
       error: result.error
     })
     const out = options.out ?? path.join(REPORT_DIR, 'perf', safeName(scenario.name), new Date(startedAt).toISOString().replace(/[:.]/g, '-'))

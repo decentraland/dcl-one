@@ -116,6 +116,8 @@ export interface Measure {
   /** The phase's action is over; what is left of it is its hold. */
   hold(): void
   end(): Promise<Record<string, Reading>>
+  /** What it has read of a phase that failed. It asks the client for nothing. */
+  taken(): Record<string, Reading>
   /** The run is over, perhaps inside a phase. */
   stop(): Promise<void>
 }
@@ -162,7 +164,10 @@ export async function runScenario(scenario: Scenario, client: ScenarioClient, op
     const end = (error?: unknown, at = performance.now()): void => {
       if (phases.includes(record)) return
       record.durationMs = Math.round(at - start)
-      if (error !== undefined) record.error = message(error)
+      if (error !== undefined) {
+        record.error = message(error)
+        record.readings ??= options.measure?.taken()
+      }
       phases.push(record)
       current = undefined
       options.onPhase?.(record)
