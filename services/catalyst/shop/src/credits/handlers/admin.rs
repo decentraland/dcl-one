@@ -123,25 +123,43 @@ async fn grant_credits(
     }))
 }
 
+#[derive(Debug, Serialize)]
+pub struct RevokeOut {
+    address: String,
+    applied: String,
+    available: String,
+    uncovered: String,
+    replayed: bool,
+}
+
 async fn revoke_credits(
     admin: RequireAdmin,
     State(state): State<SharedState>,
     body: Option<Json<GrantBody>>,
-) -> Result<Json<GrantOut>, ApiError> {
+) -> Result<Json<RevokeOut>, ApiError> {
     let Json(b) = body.ok_or_else(|| ApiError::bad_request("missing JSON body"))?;
     let address = normalize_address(&b.address)?;
     let amount = validate_positive_amount(&b.amount)?;
     let reason = validated_reason(&b.reason)?;
+    let idempotency_key = validate_idempotency_key(&b.idempotency_key)?;
     let actor = admin.audit_actor_description();
-    let detail = json!({ "address": address, "amount": amount, "reason": reason });
+    let detail = json!({ "address": address, "amount": amount, "reason": reason, "idempotencyKey": idempotency_key });
     let outcome = state
         .credits
-        .admin_revoke_credits(&address, &amount, reason.as_deref(), Some(&actor), &detail)
+        .admin_revoke_credits(
+            &address,
+            &amount,
+            reason.as_deref(),
+            Some(&actor),
+            idempotency_key.as_deref(),
+            &detail,
+        )
         .await?;
-    Ok(Json(GrantOut {
+    Ok(Json(RevokeOut {
         address,
         applied: outcome.applied,
         available: outcome.available,
+        uncovered: outcome.uncovered,
         replayed: outcome.replayed,
     }))
 }

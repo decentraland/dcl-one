@@ -7311,6 +7311,19 @@ The unique grant key serializes retries. A matching wallet and amount
 return the original result without another balance change, ledger entry
 or audit row. A different wallet or amount conflicts.
 
+An operator's revoke takes a key by the same rule, under its own scope
+(`revoke`) in `credits.idempotency`, so a revoke and a grant may share one.
+The key's row, the balance, the ledger entries and the `ops.admin_audit` row
+commit together, and a revoke that finds no wallet keeps no key. A revoke
+removes at most the balance: `applied` is what it removed. `uncovered`, in
+the answer, the `ops.admin_audit` row and the key's row, is what the wallet's live
+pledges (`credits.authorizations` rows `authorized` or `retired`) hold beyond
+the balance left, read in the statement that moves the balance under the
+wallet lock. The revoke does not block the wallet; an operator who sees
+`uncovered` above zero decides that. A replica older than the scope ignores
+the key, so do not repeat a revoke while such a replica still serves. Without
+a key each request is a revoke of its own.
+
 Keep historical purchases, their wallet balances, ledger entries, audit
 links and idempotency records, including records for payments in MANA.
 

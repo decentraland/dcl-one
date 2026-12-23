@@ -254,6 +254,18 @@
       if(inp.name && inp.type!=='submit' && inp.type!=='button') put(inp.name,inp.value); }); }
     return data;
   }
+  // The idempotency key input of a control that sends one, never blank: a repeat
+  // after a lost answer carries the same key.
+  function keyInput(el){
+    var form=el.closest('form'), only=el.getAttribute('data-fields');
+    if(only!==null && only.split(',').indexOf('idempotencyKey')<0) return null;
+    var inp=form&&form.querySelector('[name="idempotencyKey"]');
+    if(inp && !inp.value.trim()){
+      inp.value=Array.from(crypto.getRandomValues(new Uint8Array(16)),function(b){ return b.toString(16).padStart(2,'0'); }).join('');
+      inp.setAttribute('data-made',inp.value);
+    }
+    return inp;
+  }
   // Where to render the result: an explicit data-result selector, else the
   // nearest .ctl-result inside the same form/card.
   function resultEl(el){
@@ -268,10 +280,13 @@
     var confirmMsg=el.getAttribute('data-confirm');
     if(confirmMsg && !window.confirm(confirmMsg)) return;
     var out=resultEl(el);
+    var key=keyInput(el);
     var body=gather(el);
     if(out){ out.classList.remove('ok-t','bad-t'); out.textContent='&#x2026;'; }
     try{
       var r=await fetch(action,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+      // Answered: the next click is a new call. A 5xx may have been applied, so it keeps the key.
+      if(key && r.status<500 && key.value===key.getAttribute('data-made')) key.value='';
       var j=null; try{ j=await r.json(); }catch(e){}
       // Proxy envelope is {ok,status,body}; content-local is {ok,...}. Treat the
       // HTTP status and the envelope's ok together.
