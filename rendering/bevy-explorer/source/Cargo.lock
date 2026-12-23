@@ -10434,6 +10434,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-fs",
  "web-sys",
+ "web-time",
  "winreg",
  "ws_stream_wasm",
 ]

@@ -602,12 +602,11 @@ fn refused_upgrade(error: anyhow::Error) -> anyhow::Error {
         return error;
     };
     let mut refusal = AdmissionError::new(FailureKind::Transient);
-    let now = Duration::from_millis(chrono::Utc::now().timestamp_millis().max(0) as u64);
     refusal.retry_after = headers
         .get(http::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| platform::http::parse_retry_after(value, std::time::UNIX_EPOCH + now))
-        .map(|wait| wait.min(platform::http::MAX_RETRY_AFTER).as_secs_f64());
+        .and_then(platform::http::capped_retry_after)
+        .map(|wait| wait.as_secs_f64());
     refusal.into()
 }
 

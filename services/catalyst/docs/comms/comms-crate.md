@@ -230,7 +230,8 @@ completed the handshake hold at most `WS_MAX_PENDING_HANDSHAKES` of it (default 
 A full pending share makes room for an otherwise admissible socket by closing the oldest
 pending handshake without a close frame, as at the handshake deadline. The Bevy Explorer
 treats an eviction or an HTTP 429 or 503 on upgrade as transient. It reconnects after 1, 2, 4,
-then 5 s and ignores `Retry-After` on `/ws`.
+then 5 s, each scaled by 0.8 to 1.2. On desktop a longer `Retry-After` on `/ws` replaces that wait,
+up to a minute; a browser doesn't show it to the page.
 `comms_ws_pending_evictions_total` counts evictions (a steady rate under normal load means the
 share is too small for the join rate) and `comms_ws_pending_handshakes` the sockets in the
 handshake. Each client source, counted like the per-source socket cap, holds at most
