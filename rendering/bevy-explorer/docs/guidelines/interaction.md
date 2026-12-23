@@ -33,21 +33,29 @@ Each button that goes down or up in a frame is written to one place in each scen
      gate of its hover feedback, which holds only in a scene the player stands in;
    - the entity's entries leave the edge open. A `PetDown` entry that names the button, or no
      button, settles a press, and such a `PetUp` entry settles a release: rule 1 has decided the
-     edge by that entry's own reach and `priority`. With no such entry, the entity's other
-     entries for the button (press, release or drag) decide: when every one of them is out of its
-     own reach the edge stays the root's (the scene offers the button on this entity only from
-     nearer), and when one is in reach, or there is none, the edge goes to the entity. An entry
-     in reach for another edge, a drag entry included, settles nothing.
+     edge by that entry's own reach and `priority`. With no such entry:
+     - a release follows the entity's `PetDown` entries for the button, when it has any. It goes
+       to the entity only where one of them would take a press at that moment: the entry is in
+       reach and no other entity outbids it on `priority`. Otherwise it stays the root's,
+       whatever the entity's drag entries say;
+     - a press, and a release on an entity with no `PetDown` entry for the button, go by the
+       entity's other entries for the button (a `PetUp` entry for a press, drag entries for
+       both): when every one of them is out of its own reach the edge stays the root's (the
+       scene offers the button on this entity only from nearer), and when one is in reach, or
+       there is none, the edge goes to the entity.
 
    So a button none of its entries names goes to the entity, an entity with only hover entries
    included. An entity with only a `PetDown` entry in reach gets the release too, which is what
    the SDK's `onClick` needs: it registers `PetDown` alone and fires on a `PetUp` for the entity.
    An entity that listens only for a drag gets the press and the release. An entity with a
    `PetDown` entry for the button within 3 m and a hover entry gets neither the press nor the
-   release from 8 m: the entry's own distance holds. When it also has a `PetDown` entry for the
-   button within 10 m, that one takes the press from 8 m and the release follows it to the
-   entity. An edge taken this way is not a player action for the scene: it does not open the
-   window in which the scene may do what needs a recent one.
+   release from 8 m: the entry's own distance holds. A drag entry within 10 m beside it changes
+   only the drag, which the entity captures from 8 m; the press and the release stay the
+   root's. When the entity also has a `PetDown` entry for the button within 10 m, that one takes
+   the press from 8 m and the release follows it to the entity. And when another entity's
+   proximity entry outbids the entity's `PetDown` entry on `priority`, that entity takes the
+   press and the release stays the root's. An edge taken this way is not a player action for the
+   scene: it does not open the window in which the scene may do what needs a recent one.
 
    Two targets take no edge this way. Scene UI: a key pressed while the mouse rests on scene UI
    stays the root's. A player's avatar: it gets only the results rule 1 gives it, because the
@@ -59,8 +67,11 @@ The rules apply scene by scene: when a proximity entity of one scene takes a pre
 entity under the cursor can take it by rule 2 for its own scene when that is another one. The
 scene roots that hear an edge are those of the scenes within 16 m of the player, less every scene
 that heard it on an entity: an entity's edge is not repeated at the root of a scene that got it
-there. A release is placed by the same rules when it happens, so the release of a press an entity
-took reaches the root when the pointer has left the entity, and the reverse. A drag's `PetDrag`,
+there. A release is placed by the same rules when it happens, not by where its press went: the
+release of a press an entity took reaches the root when the pointer has left the entity, and a
+press made on empty ground and let go over an entity sends the release to that entity. The SDK's
+`onClick` pairs a `PetUp` on the entity with the latest `PetDown` it got before, so it can run
+for such a release when the entity was pressed earlier. A drag's `PetDrag`,
 `PetDragLocked` and `PetDragEnd` go to the entity that captured the press. The walk key is the
 exception at the root: entities hear the key, roots hear walking start and stop (see
 [Decisions](decisions.md)).

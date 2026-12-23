@@ -985,13 +985,22 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     hover feedback, so the result does not depend on the order of the entries. An entry that names
     the button, or no button, keeps its own distance: a `PetDown` entry out of its reach leaves
     the press at the root, a `PetUp` entry the release, and so does one that lost to another
-    entity's `priority`. The button's other edge follows: it stays the root's when every entry
-    for the button is out of its reach, and goes to the entity when one is in reach. The SDK runs
-    `onPointerDown` on any matching result for the entity, with no distance check of its own, so
-    without this a callback limited to 3 m beside a hover entry at 10 m would run from 8 m. And
-    `onClick` registers `PetDown` alone and fires on a `PetUp` for the entity, so the release of
-    a press the entity took in reach goes to it, whatever a nearer-limited entry for the button
-    says.
+    entity's `priority`. The button's other edge follows. A release with no `PetUp` entry goes by
+    the entity's `PetDown` entries for the button: to the entity only where one of them would
+    take a press when the button is let go, in reach and not outbid on `priority`. With no
+    `PetDown` entry the drag entries place the release, and a `PetUp` entry or the drag entries
+    place a press: at the root when every one of them is out of its reach, on the entity when
+    one is in reach. The SDK runs `onPointerDown` on any matching result for the entity, with no
+    distance check of its own, so without this a callback limited to 3 m beside a hover entry at
+    10 m would run from 8 m. And `onClick` registers `PetDown` alone and fires on a `PetUp` for
+    the entity, pairing it with the latest `PetDown` the entity got before, even one an earlier
+    click used. So the release goes to the entity where a `PetDown` entry in reach takes the
+    press, whatever a nearer-limited `PetDown` or drag entry for the button says, and stays the
+    root's where the entity's `PetDown` entry is out of reach or outbid, even with a drag entry
+    in reach: `onClick` would otherwise run again from where the scene does not offer it. The
+    release is placed where the pointer is when the button is let go, not where its press went:
+    a press made on empty ground and let go over the entity sends the release there, and
+    `onClick` can pair it with an older press on the entity.
   - *Roots.* A scene's root is silent for an edge one of its entities got, not for the whole
     frame, and the other scenes around the player still hear the edge at their roots, where
     unity-explorer writes root events only to the current scene. A scene next door that listens

@@ -72,8 +72,9 @@ than once. Check here before correcting something surprising.
   rely on it: one that declares only `PET_DOWN` reads `PET_UP` on the entity, and
   `inputSystem.isTriggered(button, type, entity)` answers for a button the entity does not
   declare. A button an entry names keeps that entry's distance: with every entry for it out of
-  reach, the press and the release go to the root. A player's avatar gets only what the entries
-  on it ask for. See [interaction](interaction.md#where-a-press-goes).
+  reach, the press and the release go to the root, and the release goes to an entity with a
+  `PetDown` entry for the button only where that entry would take the press. A player's avatar
+  gets only what the entries on it ask for. See [interaction](interaction.md#where-a-press-goes).
 - **`restricted_actions.proto` is a dead mirror.** The RestrictedActions interface is
   hand-wired JS plus ops, not protobuf-decoded; editing that proto here changes nothing.
 - **A scene built with SDK 7.22.3 has no particles where they burst.** That release writes
