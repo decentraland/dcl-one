@@ -174,6 +174,23 @@ fn ambiguous_assets_and_untrusted_keys_have_text_only() {
 }
 
 #[tokio::test]
+async fn a_missing_profile_leaves_the_pending_row_available_to_the_sender() {
+    let Some(db) = OwnDatabase::create("shop_sale_no_profile").await else {
+        return;
+    };
+    let s = config();
+    let e = event("no-profile", Utc::now().timestamp());
+    admit(&db.pool, &s, &e).await.unwrap();
+    let mut conn = db.pool.acquire().await.unwrap();
+    let updates = cards::write_profiles(&mut conn, s.live, &e.identity, ADDRESS)
+        .await
+        .unwrap();
+    assert_eq!(updates, 0);
+    drop(conn);
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn a_purchase_can_name_the_recipient_even_when_the_payer_has_no_profile() {
     let Some(db) = OwnDatabase::create("shop_sale_recipient").await else {
         return;
@@ -205,6 +222,14 @@ async fn a_purchase_can_name_the_recipient_even_when_the_payer_has_no_profile() 
     })
     .await
     .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let unchanged = cards::write_profiles(&mut conn, s.live, &e.identity, ADDRESS)
+        .await
+        .unwrap();
+    assert_eq!(unchanged, 0);
+    drop(conn);
+    e.data["method"] = json!("sharedCredits");
+    e.data["payment"] = json!("Credits (20 MANA equivalent)");
     let card = cards::render(&s, &[e]);
     let text = card["blocks"][0]["text"]["text"].as_str().unwrap();
     assert!(text.contains(&format!(

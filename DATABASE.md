@@ -7862,8 +7862,9 @@ A complete receipt supplies transaction-local venue log positions and
 manager payment evidence. Network reads stay outside the source writers.
 The optional profile lookup seeks the active pointer and deployment for
 the event wallet and, on a single-item sale, the asset recipient. Both
-lookups share one statement and a 150 ms deadline. A missing profile
-leaves that wallet masked and linked. The payment beneficiary does not
+lookups share one statement and a 150 ms deadline. It updates the pending,
+unbatched row only when a name changes and the payer and asset lines still
+match. A missing profile leaves that wallet masked and linked. The payment beneficiary does not
 identify the recipient of the item.
 
 `credits.shop_activity_input` acknowledges alert IDs separately from the

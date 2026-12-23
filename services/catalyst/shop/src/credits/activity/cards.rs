@@ -9,27 +9,46 @@ pub(super) fn decorate(pool: PgPool, live: bool, key: String, address: String) {
         return;
     };
     tokio::spawn(async move {
-        let update = sqlx::query(
-            "UPDATE credits.shop_activity a
-             SET data = a.data || coalesce((
-                SELECT jsonb_object_agg(
-                    CASE WHEN p.pointer=$1 THEN 'profile' ELSE 'deliveryProfile' END,
-                    left(d.entity_metadata->'v'->'avatars'->0->>'name',128))
-                FROM content.active_pointers p JOIN content.deployments d ON d.entity_id=p.entity_id
-                WHERE p.entity_type='profile'
-                  AND p.pointer IN ($1, CASE WHEN a.kind='sale' AND a.data#>'{lines,1}' IS NULL
-                    THEN lower(a.data#>>'{lines,0,deliveredTo}') END)
-                  AND json_typeof(d.entity_metadata->'v'->'avatars'->0->'name')='string'
-             ),'{}'::jsonb)
-             WHERE a.live=$2 AND a.identity=$3 AND a.state='pending' AND a.batch IS NULL
-               AND a.data->>'address'=$1",
-        )
-        .bind(address)
-        .bind(live)
-        .bind(key)
-        .execute(&mut *conn);
+        let update = write_profiles(&mut conn, live, &key, &address);
         let _ = tokio::time::timeout(Duration::from_millis(150), update).await;
     });
+}
+
+pub(super) async fn write_profiles(
+    conn: &mut sqlx::PgConnection,
+    live: bool,
+    key: &str,
+    address: &str,
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        // A no-op UPDATE can make dispatch skip a due row under SKIP LOCKED.
+        "WITH profiles AS (
+             SELECT src.kind,src.data->'lines' AS lines,
+                    jsonb_object_agg(
+                        CASE WHEN p.pointer=$1 THEN 'profile' ELSE 'deliveryProfile' END,
+                        left(d.entity_metadata->'v'->'avatars'->0->>'name',128)) AS names
+             FROM credits.shop_activity src
+             JOIN content.active_pointers p ON p.entity_type='profile'
+               AND p.pointer IN ($1, CASE WHEN src.kind='sale' AND src.data#>'{lines,1}' IS NULL
+                    THEN lower(src.data#>>'{lines,0,deliveredTo}') END)
+             JOIN content.deployments d ON d.entity_id=p.entity_id
+             WHERE src.live=$2 AND src.identity=$3
+               AND json_typeof(d.entity_metadata->'v'->'avatars'->0->'name')='string'
+             GROUP BY src.live,src.identity
+         )
+         UPDATE credits.shop_activity a SET data=a.data || profiles.names
+         FROM profiles
+         WHERE a.live=$2 AND a.identity=$3 AND a.state='pending' AND a.batch IS NULL
+           AND a.data->>'address'=$1 AND a.kind=profiles.kind
+           AND (a.data->'lines') IS NOT DISTINCT FROM profiles.lines
+           AND NOT a.data @> profiles.names",
+    )
+    .bind(address)
+    .bind(live)
+    .bind(key)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected())
 }
 
 fn safe(raw: &str, n: usize) -> String {
@@ -121,7 +140,10 @@ fn item(s: &Settings, line: &Value) -> String {
 fn parties(s: &Settings, e: &Event, lines: &[Value]) -> String {
     let who = person(s, e);
     let Some(payer) = e.wallet() else { return who };
-    if !matches!(e.field("method"), "MANA" | "Credits" | "Credits + MANA") {
+    if !matches!(
+        e.field("method"),
+        "MANA" | "Credits" | "Credits + MANA" | "sharedCredits"
+    ) {
         return who;
     }
     let mut text = format!("Paid by {who}");
