@@ -13,12 +13,13 @@ import { removeEntity } from '../../sdk/operations/remove-entity';
 import type { ToolDataLayer } from '../context';
 import { createToolContext } from '../context';
 import { levelTool } from './index';
-import { readBlock } from './block';
+import { bakeBlock, canonicalBlock, readBlock } from './block';
 import { combineShapes } from './combine';
 import type { Combiner } from './combine-client';
 import type { LevelMode } from './modes';
 import { GLTF, TRANSFORM, startLevelSession } from './session';
 import { volume } from './solid';
+import { plainMaterial } from './surface';
 
 const combiner: Combiner = {
   async combine(request) {
@@ -245,6 +246,37 @@ describe('the Blocks session', () => {
     expect(models()[0].src).toMatch(/^assets\/blocks\/block-/);
     expect(volumeOf(models()[0].src)).toBeCloseTo(6);
     expect(volumeOf(inItem)).toBeCloseTo(4);
+  });
+
+  it('should show and offer a texture from the folder its model is in', async () => {
+    await drawBox();
+    const [{ entity, src }] = models();
+    const name = 'rock-00000000000000aa.jpg';
+    const { shapes } = readBlock(files.get(src)!)!;
+    const inItem = src.replace('assets/blocks', 'assets/custom/my_item');
+    const materials = { rock: plainMaterial('#ffffff', name) };
+    const solid = {
+      ...shapes[0].solid,
+      faces: shapes[0].solid.faces.map(face => ({ ...face, material: 'rock' })),
+    };
+    files.set(inItem, bakeBlock(canonicalBlock({ shapes: [{ ...shapes[0], solid }], materials })));
+    files.set(`assets/custom/my_item/${name}`, new Uint8Array([1]));
+    gltf().getMutable(entity).src = inItem;
+    await engine.update(1);
+    await session.settled!();
+    await session.perform({ type: 'listImages' });
+    expect(state().sceneImages).toContain(`assets/custom/my_item/${name}`);
+
+    await pushMode();
+    send('down', EYE, [5, 2, 4.5]);
+    send('move', EYE, [5, 3, 4.5]);
+    const preview = surface.setPreviewMesh.mock.calls
+      .filter(([id]: any[]) => id.startsWith('level:block'))
+      .at(-1);
+    expect(preview[1].parts[0].texturePath).toBe(`assets/custom/my_item/${name}`);
+    send('up', EYE, [5, 3, 4.5]);
+    await session.settled!();
+    expect(files.has(`assets/blocks/${name}`)).toBe(true);
   });
 
   it('should edit a copy, moved, without changing the original', async () => {

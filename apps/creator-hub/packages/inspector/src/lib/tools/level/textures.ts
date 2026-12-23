@@ -11,12 +11,13 @@ export type TextureChoice =
 
 /** The textures blocks show, read once each; blocks name them by file, in the model's folder. */
 export function createTextures(files: ToolContext['files']) {
-  const loaded = new Map<string, { bytes: Uint8Array; url: string }>();
+  const loaded = new Map<string, { bytes: Uint8Array; url: string; path: string }>();
 
-  const keep = (name: string, bytes: Uint8Array) => {
+  /** `path` is where the scene has the file; a new one is saved in the blocks' folder. */
+  const keep = (name: string, bytes: Uint8Array, path = `${LEVEL_DIR}/${name}`) => {
     if (loaded.has(name)) return;
     const blob = new Blob([bytes as BlobPart], { type: imageType(name) });
-    loaded.set(name, { bytes, url: URL.createObjectURL(blob) });
+    loaded.set(name, { bytes, url: URL.createObjectURL(blob), path });
   };
 
   return {
@@ -25,8 +26,9 @@ export function createTextures(files: ToolContext['files']) {
       await Promise.all(
         names.map(async name => {
           if (loaded.has(name)) return;
-          const bytes = await files.read(`${folder}/${name}`);
-          if (bytes) keep(name, bytes);
+          const path = `${folder}/${name}`;
+          const bytes = await files.read(path);
+          if (bytes) keep(name, bytes, path);
         }),
       );
     },
@@ -51,7 +53,7 @@ export function createTextures(files: ToolContext['files']) {
     /** For the previews: Babylon loads the URL, Bevy the scene file. */
     of(name: string) {
       const texture = loaded.get(name);
-      return texture ? { url: texture.url, path: `${LEVEL_DIR}/${name}` } : null;
+      return texture ? { url: texture.url, path: texture.path } : null;
     },
     /** The files a model saved in `assets/blocks` needs beside it that aren't there. */
     async missing(names: string[]): Promise<Record<string, Uint8Array>> {

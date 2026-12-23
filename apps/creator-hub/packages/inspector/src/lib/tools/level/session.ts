@@ -9,7 +9,6 @@ import { bevelEdges, edgesOfFace } from './bevel';
 import type { Block } from './block';
 import {
   LEVEL_DIR,
-  baseName,
   bakeBlock,
   blockMesh,
   blockPath,
@@ -1924,9 +1923,8 @@ export async function startLevelSession(
           const paths = await ctx.files.list('assets');
           const images = paths.filter(p => IMAGE_FILE.test(p) && !p.startsWith(`${LEVEL_DIR}/`));
           const own = [...new Set([...blocks.values()].flatMap(b => blockTextures(b.block)))];
-          return setState({
-            sceneImages: [...own.map(name => `${LEVEL_DIR}/${baseName(name)}`), ...images.sort()],
-          });
+          const shown = own.map(name => textures.of(name)?.path).filter(path => path !== undefined);
+          return setState({ sceneImages: [...new Set([...shown, ...images.sort()])] });
         }
       }
     },
