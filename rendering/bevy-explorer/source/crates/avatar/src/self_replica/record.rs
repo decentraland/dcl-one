@@ -30,9 +30,12 @@
 //!   when the fastest delta of late would have brought the state it plays, so the uplink, the
 //!   server and the fastest downlink after its player sent it) and `tSent` (null: when the other
 //!   client sent is not known here). `io` counts the `movements`, `teleports` and `anims` that
-//!   reached the ghost; `sent` and `sentAnims` stay 0.
+//!   reached the ghost; `sent` and `sentAnims` stay 0. Clips go by their urns on both sides, as a
+//!   client does not learn the files of the clips another player's scene plays.
+//! - `teleport`: `sent` is null, as the connection decides what to send of it.
 //! - `footer`: `wallAtZero`, the wall clock at `t` = 0: the lowest `wz` of the first two seconds
-//!   (null without a frame); no `links`.
+//!   (null without a frame), and `clipNames`, the files of the scene clips this client's player
+//!   was asked to play, by urn; no `links`.
 
 use bevy::prelude::*;
 use common::structs::MoveKind;

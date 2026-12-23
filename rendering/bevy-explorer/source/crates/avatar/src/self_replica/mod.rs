@@ -1531,7 +1531,11 @@ fn send_to_loopback(
     }
     if let Some(position) = teleport {
         let request = teleport_request(position);
-        recording.push(teleport_line(now_ms / 1000.0, position, request.is_some()));
+        recording.push(teleport_line(
+            now_ms / 1000.0,
+            position,
+            Some(request.is_some()),
+        ));
         if let Some(request) = request {
             run.loopback.teleport(now_ms, request);
         }
@@ -1604,13 +1608,12 @@ type Animators<'w, 's> = Query<
     ),
 >;
 
-/// What a recording reads of the avatars' animation players. A client that draws nothing has no
-/// animation graphs, and records no clips.
+/// What a recording reads of the avatars' animation players.
 #[derive(SystemParam)]
 struct DrawnClips<'w, 's> {
     animators: Animators<'w, 's>,
-    graphs: Option<Res<'w, Assets<AnimationGraph>>>,
-    clips: Option<Res<'w, Assets<AnimationClip>>>,
+    graphs: Res<'w, Assets<AnimationGraph>>,
+    clips: Res<'w, Assets<AnimationClip>>,
 }
 
 impl DrawnClips<'_, '_> {
@@ -1621,7 +1624,7 @@ impl DrawnClips<'_, '_> {
         names: &HashMap<String, String>,
     ) -> Option<Vec<PlayingClip>> {
         let (animator, named, graph) = self.animators.get(anim_player?.0).ok()?;
-        let graph = graph.and_then(|graph| self.graphs.as_ref()?.get(graph));
+        let graph = graph.and_then(|graph| self.graphs.get(graph));
         Some(
             animator
                 .playing_animations()
@@ -1630,7 +1633,7 @@ impl DrawnClips<'_, '_> {
                     let duration = graph
                         .and_then(|graph| graph.get(*ix))
                         .and_then(|node| match &node.node_type {
-                            AnimationNodeType::Clip(clip) => self.clips.as_ref()?.get(clip),
+                            AnimationNodeType::Clip(clip) => self.clips.get(clip),
                             _ => None,
                         })
                         .map_or(0.0, AnimationClip::duration);
@@ -1692,8 +1695,9 @@ fn playback_line(t: f64, playback: &RemotePlayback) -> String {
     json!({ "type": "playback", "t": t, "playback": playback.json() }).to_string()
 }
 
-/// The line marking that the player was moved at once to `position`, at `t`.
-fn teleport_line(t: f64, position: Vec3, sent: bool) -> String {
+/// The line marking that the player was moved at once to `position`, at `t`. `sent` is `None` when
+/// it is not known here whether the server was told.
+fn teleport_line(t: f64, position: Vec3, sent: Option<bool>) -> String {
     json!({ "type": "teleport", "t": t, "pos": position.to_array(), "sent": sent }).to_string()
 }
 

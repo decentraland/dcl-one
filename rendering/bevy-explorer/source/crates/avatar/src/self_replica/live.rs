@@ -10,7 +10,10 @@
 //! millisecond a browser's wall clock is cut to.
 
 use bevy::platform::time::Instant;
-use common::{structs::PlayerAddress, util::AsH160};
+use common::{
+    structs::{EditorMode, PlayerAddress},
+    util::AsH160,
+};
 
 use super::*;
 
@@ -45,7 +48,8 @@ struct LiveRun {
     /// The remote player recorded: the one asked for, else one drawn at the start, the lowest
     /// wallet of several, else the first one drawn after it.
     peer: Option<Address>,
-    /// The movement scene's clips by urn, named by their files, from the player's requests.
+    /// The files of the movement scene's clips by urn, from the player's requests, for the footer:
+    /// the frames keep the urns, the one name the other client has for them.
     clip_names: HashMap<String, String>,
     /// The remote playback settings the recording holds last.
     playback: RemotePlayback,
@@ -104,6 +108,12 @@ fn start(
             None,
         )
     })?;
+    if peer == Some(wallet) {
+        return Err(refusal(
+            "that is this client's own wallet: give the other player's",
+            None,
+        ));
+    }
     let (wallet, peer_text) = (wallet_text(wallet), peer.map(wallet_text));
     recorder.recording = Recording::default();
     recorder.recording.begin(
@@ -136,7 +146,7 @@ fn stop(recorder: &mut LiveRecorder) -> Value {
     let wall_at_zero = run.wall.0.map(|wall| record::round(wall, 6));
     recorder
         .recording
-        .end(json!({ "wallAtZero": wall_at_zero }));
+        .end(json!({ "wallAtZero": wall_at_zero, "clipNames": run.clip_names }));
     json!({ "stopped": true, "recording": recorder.recording.json() })
 }
 
@@ -166,7 +176,7 @@ fn live_record_command(
     playback: Res<RemotePlayback>,
     real: Res<Time<Real>>,
     wallet: Res<Wallet>,
-    peers: Query<&PlayerAddress, With<RemoteTimeline>>,
+    peers: Query<(&PlayerAddress, Option<&Visibility>), With<RemoteTimeline>>,
 ) {
     let Some(Ok(command)) = input.take() else {
         return;
@@ -177,7 +187,7 @@ fn live_record_command(
             asked => {
                 let peer = asked
                     .and_then(|(_, peer)| peer)
-                    .or_else(|| peers.iter().map(|peer| peer.0).min());
+                    .or_else(|| first_drawn(peers.iter()));
                 start(&mut recorder, wallet.address(), peer, &playback, &real)
                     .map(|reply| reply.to_string())
             }
@@ -192,6 +202,16 @@ fn live_record_command(
     }
 }
 
+/// The remote player a start without a wallet records: of those not hidden, the lowest wallet.
+fn first_drawn<'a>(
+    peers: impl Iterator<Item = (&'a PlayerAddress, Option<&'a Visibility>)>,
+) -> Option<Address> {
+    peers
+        .filter(|(_, visibility)| visibility != &Some(&Visibility::Hidden))
+        .map(|(peer, _)| peer.0)
+        .min()
+}
+
 /// An avatar as [`DrawnClips::side`] reads it.
 type Drawn = (
     &'static GlobalTransform,
@@ -200,19 +220,33 @@ type Drawn = (
     Option<&'static AvatarAnimPlayer>,
 );
 
-/// Record the player and the remote player as this frame draws them, while a recording runs.
+/// Record the player and the remote player as this frame draws them, while a recording runs. One
+/// that preview (or the editor) ends under is stopped, as its command is gone.
 #[allow(clippy::too_many_arguments)]
 fn record_live_frame(
     mut recorder: ResMut<LiveRecorder>,
     real: Res<Time<Real>>,
     playback: Res<RemotePlayback>,
+    preview: Option<Res<PreviewMode>>,
+    editor: Option<Res<EditorMode>>,
     player: Query<(Drawn, Option<&SceneDrivenAnim>), With<PrimaryUser>>,
-    peers: Query<(Entity, &PlayerAddress, Drawn, &RemoteTimeline)>,
+    peers: Query<(
+        Entity,
+        &PlayerAddress,
+        Drawn,
+        &RemoteTimeline,
+        Option<&Visibility>,
+    )>,
     mut positions: EventReader<PlayerPositionEvent>,
     mut anims: EventReader<PlayerSceneAnimEvent>,
     mut teleports: EventReader<PlayerTeleported>,
     drawn: DrawnClips,
 ) {
+    let has_command =
+        preview.is_some_and(|preview| preview.is_preview) || editor.is_some_and(|editor| editor.0);
+    if !has_command {
+        stop(&mut recorder);
+    }
     let LiveRecorder { run, recording } = &mut *recorder;
     let Some(run) = run.as_mut() else {
         // what came before a start is not the recording's
@@ -227,8 +261,7 @@ fn record_live_frame(
         recording.push(playback_line(t, &playback));
     }
     for teleport in teleports.read() {
-        let sent = teleport_request(teleport.position).is_some();
-        recording.push(teleport_line(t, teleport.position, sent));
+        recording.push(teleport_line(t, teleport.position, None));
     }
     let Ok((player, scene_anim)) = player.single() else {
         return;
@@ -236,7 +269,11 @@ fn record_live_frame(
     name_scene_clip(&mut run.clip_names, scene_anim);
 
     if run.peer.is_none() {
-        run.peer = peers.iter().map(|(_, peer, ..)| peer.0).min();
+        run.peer = first_drawn(
+            peers
+                .iter()
+                .map(|(_, peer, _, _, visibility)| (peer, visibility)),
+        );
     }
     let peer = peers
         .iter()
@@ -254,10 +291,11 @@ fn record_live_frame(
         .filter(|ev| peer.is_some_and(|(entity, ..)| entity == ev.player))
         .count() as u32;
 
-    let ghost = peer.map(|(_, peer, pose, timeline)| {
+    let urns = HashMap::default();
+    let ghost = peer.map(|(_, peer, pose, timeline, _)| {
         (
             wallet_text(peer.0),
-            drawn.side(pose, Vec3::ZERO, &run.clip_names),
+            drawn.side(pose, Vec3::ZERO, &urns),
             timeline.probe(),
             timeline.local_playhead().map(|at| at - run.start_real),
         )
@@ -268,7 +306,7 @@ fn record_live_frame(
         recording.frames,
         t,
         real.delta_secs_f64(),
-        &drawn.side(player, Vec3::ZERO, &run.clip_names),
+        &drawn.side(player, Vec3::ZERO, &urns),
         ghost
             .as_ref()
             .map(|(_, side, probe, _)| (side, probe, None)),
@@ -287,6 +325,8 @@ mod tests {
 
     use bevy::{time::TimeUpdateStrategy, transform::TransformPlugin};
     use bevy_console::{ConsoleCommandEntered, ConsoleConfiguration};
+    use collectibles::EmoteUrn;
+    use common::structs::SceneDrivenAnimationRequest;
     use comms::pulse::PulseSampleKind;
     use dcl_component::{
         proto_components::kernel::comms::rfc4::movement::GlideState, transform_and_parent::DclQuat,
@@ -315,6 +355,7 @@ mod tests {
         wallet.finalize_as_guest();
         app.add_plugins((
             MinimalPlugins,
+            AssetPlugin::default(),
             TransformPlugin,
             console::ConsolePlugin {
                 add_bevy_console: false,
@@ -326,6 +367,8 @@ mod tests {
             ..Default::default()
         })
         .insert_resource(wallet)
+        .init_asset::<AnimationClip>()
+        .init_asset::<AnimationGraph>()
         .add_event::<PlayerPositionEvent>()
         .add_event::<PlayerSceneAnimEvent>()
         .add_plugins((PlayerMovementPlugin, LiveRecordPlugin));
@@ -638,14 +681,97 @@ mod tests {
         assert_eq!(of("playback")[0]["playback"]["measuredDelay"], false);
         assert_eq!(of("teleport").len(), 1);
         assert_eq!(of("teleport")[0]["pos"], json!([8.0, 0.0, -8.0]));
+        assert!(of("teleport")[0]["sent"].is_null());
     }
 
-    /// a second start, a wallet that is none and an unknown action are refused, and none ends the
-    /// recording that runs
+    /// a clip goes by its urn in both players' frames, whichever of them this client's scene has
+    /// played, and the footer names the file of this client's own
+    #[test]
+    fn clips_go_by_their_urns_on_both_sides() {
+        const RUN: &str = "urn:decentraland:off-chain:scene-emote:scene-run-false";
+        const WALK: &str = "urn:decentraland:off-chain:scene-emote:scene-walk-false";
+        let mut app = app(true);
+        let peer = add_peer(&mut app, PEER);
+        play(&mut app, &[peer], 30);
+        let own = app
+            .world_mut()
+            .query_filtered::<Entity, With<PrimaryUser>>()
+            .single(app.world())
+            .unwrap();
+        let playing = |urn: &str| {
+            let mut emote = ActiveEmote::default();
+            emote.urn = EmoteUrn::new(urn).unwrap();
+            emote
+        };
+        app.world_mut().entity_mut(own).insert((
+            playing(RUN),
+            SceneDrivenAnim {
+                active: Some(SceneDrivenAnimationRequest {
+                    src: "assets/run.glb".to_owned(),
+                    urn: RUN.to_owned(),
+                    ..Default::default()
+                }),
+            },
+        ));
+        ok(&mut app, &["start"]);
+        for urn in [WALK, RUN] {
+            app.world_mut().entity_mut(peer).insert(playing(urn));
+            play(&mut app, &[], 3);
+            let line = app
+                .world()
+                .resource::<LiveRecorder>()
+                .recording
+                .waiting
+                .back();
+            let frame: Value = serde_json::from_str(line.unwrap()).unwrap();
+            assert_eq!(frame["player"]["sel"]["clip"], RUN);
+            assert_eq!(frame["ghost"]["sel"]["clip"], urn);
+        }
+        ok(&mut app, &["stop"]);
+        let footer = drain_all(&mut app).pop().unwrap();
+        assert_eq!(footer["clipNames"], json!({ RUN: "run" }));
+    }
+
+    /// a hidden remote player is not the one a start without a wallet takes
+    #[test]
+    fn a_hidden_player_is_not_taken_without_a_wallet() {
+        let mut app = app(true);
+        let hidden = add_peer(&mut app, Address::ZERO);
+        app.world_mut()
+            .entity_mut(hidden)
+            .insert(Visibility::Hidden);
+        play(&mut app, &[hidden], 30);
+        let started: Value = serde_json::from_str(&ok(&mut app, &["start"])).unwrap();
+        assert!(started["peer"].is_null());
+        let peer = add_peer(&mut app, PEER);
+        play(&mut app, &[hidden, peer], 30);
+        let lines = drain_all(&mut app);
+        assert_eq!(lines.last().unwrap()["ghost"]["wallet"], wallet_text(PEER));
+    }
+
+    /// a recording ends with the preview it was started in, and is drained in the next one
+    #[test]
+    fn a_recording_ends_with_the_preview() {
+        let mut app = app(true);
+        ok(&mut app, &["start"]);
+        play(&mut app, &[], 5);
+        app.world_mut().resource_mut::<PreviewMode>().is_preview = false;
+        play(&mut app, &[], 5);
+        assert!(app.world().resource::<LiveRecorder>().run.is_none());
+        app.world_mut().resource_mut::<PreviewMode>().is_preview = true;
+        let lines = drain_all(&mut app);
+        assert_eq!(lines.len(), 1 + 6 + 1);
+        assert_eq!(lines.last().unwrap()["type"], "footer");
+    }
+
+    /// a second start, a wallet that is none or this client's own and an unknown action are
+    /// refused, and none ends the recording that runs
     #[test]
     fn what_cannot_be_done_is_refused() {
         let mut app = app(true);
         assert!(command(&mut app, &["start", "0x12"]).unwrap().is_err());
+        let own = own_wallet(&app);
+        assert!(command(&mut app, &["start", &own]).unwrap().is_err());
         ok(&mut app, &["start"]);
         let refused = command(&mut app, &["start"]).unwrap().unwrap_err();
         let refused: Value = serde_json::from_str(&refused).unwrap();
