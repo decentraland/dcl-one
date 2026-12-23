@@ -164,7 +164,7 @@ describe('ChatView transcript scrolling', () => {
   beforeEach(() => {
     view = renderChat({ busy: true, messages: [userMessage, reply('One')] });
     transcript = screen.getByText('One').closest<HTMLElement>('[class*="transcript"]')!;
-    Object.defineProperty(transcript, 'scrollHeight', { value: HEIGHT });
+    Object.defineProperty(transcript, 'scrollHeight', { value: HEIGHT, configurable: true });
     Object.defineProperty(transcript, 'clientHeight', { value: 200, configurable: true });
     view.update({ busy: true, messages: [userMessage, reply('One more')] });
   });
@@ -203,6 +203,24 @@ describe('ChatView transcript scrolling', () => {
   });
 
   describe('when the panel grows and moves the end up', () => {
+    it('should keep following when the reply grows before the scroll event', () => {
+      Object.defineProperty(transcript, 'clientHeight', { value: 300 });
+      transcript.scrollTop = HEIGHT - 300;
+      Object.defineProperty(transcript, 'scrollHeight', { value: HEIGHT + 20 });
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(HEIGHT + 20);
+    });
+
+    it('should follow again when it brings a user who scrolled up a little to the end', () => {
+      transcript.scrollTop = HEIGHT - 200 - 10;
+      fireEvent.scroll(transcript);
+      Object.defineProperty(transcript, 'clientHeight', { value: 300 });
+      transcript.scrollTop = HEIGHT - 300;
+      fireEvent.scroll(transcript);
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(HEIGHT);
+    });
+
     it('should keep following', () => {
       Object.defineProperty(transcript, 'clientHeight', { value: 300 });
       transcript.scrollTop = HEIGHT - 300;

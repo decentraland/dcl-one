@@ -528,15 +528,20 @@ export function ChatView(props: ChatViewProps) {
   // Follow the reply as it is written, unless the user scrolled up to read something.
   const followReply = useRef(true);
   const lastScrollTop = useRef(0);
+  const lastScrollHeight = useRef(0);
   // Also called before following, since an update can land before the scroll event of a small
   // scroll and would undo it.
   const noteScroll = (el: HTMLElement) => {
     const toEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
-    // Moving up yet still at the very end is the content or the panel changing size.
-    if (el.scrollTop < lastScrollTop.current && toEnd > 1) followReply.current = false;
+    // A panel that grew moves the end up, and the browser moves the view with it. The reply may
+    // have grown since, so compare with the end it had before.
+    const movedByResize = el.scrollTop >= lastScrollHeight.current - el.clientHeight - 1;
+    if (toEnd <= 1) followReply.current = true;
+    else if (el.scrollTop < lastScrollTop.current) followReply.current &&= movedByResize;
     else if (el.scrollTop > lastScrollTop.current && toEnd < FOLLOW_REPLY_PX)
       followReply.current = true;
     lastScrollTop.current = el.scrollTop;
+    lastScrollHeight.current = el.scrollHeight;
   };
   const panelRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);

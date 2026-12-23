@@ -1562,9 +1562,7 @@ export async function aiSend(
     }),
   );
 
-  const live = new LiveText((text, replaces) =>
-    emit({ kind: 'text', turnId, text, ...(replaces > 0 ? { replaces } : {}) }),
-  );
+  const live = new LiveText((text, block) => emit({ kind: 'text', turnId, block, text }));
   // Output that arrived beside an open block of the reply: shown once the block is whole, so it
   // neither splits nor replaces the text being written.
   let held: Array<() => void> = [];
@@ -1581,7 +1579,12 @@ export async function aiSend(
   ): void => {
     if (turn.done) return;
     turn.done = true;
-    live.end();
+    // The user saw this text and can rate it, so a shared turn's record has it too.
+    const unfinished = live.end();
+    if (unfinished !== '') {
+      textCount++;
+      recorder?.onText(unfinished);
+    }
     showHeld();
     const cancelled = errorKind === 'cancelled';
     const mutations = getTurnMutations();
@@ -1677,8 +1680,7 @@ export async function aiSend(
         if (text !== '') live.complete(friendlyCliError(text));
         if (tool === undefined && image === undefined) return;
         // A block still open here never completed: the CLI retried without streaming.
-        live.begin();
-        live.flush();
+        live.drop();
         if (tool !== undefined) emit({ kind: 'tool', turnId, tool: tool[0], detail: tool[1] });
         if (image !== undefined) emit({ kind: 'image', turnId, dataUrl: image });
       };

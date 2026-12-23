@@ -223,10 +223,13 @@ describe('when running AI turns', () => {
       expect(texts()).toMatchObject([{ text: 'Hello' }]);
     });
 
-    it('should add only the missing end when the whole block arrives', () => {
+    it('should send the whole block under the same id when it completes', () => {
       vi.advanceTimersByTime(LIVE_TEXT_BATCH_MS);
       writeLines(child, assistantText('Hello there'));
-      expect(texts()).toMatchObject([{ text: 'Hello' }, { text: ' there' }]);
+      expect(texts()).toMatchObject([
+        { block: 0, text: 'Hello' },
+        { block: 0, text: 'Hello there' },
+      ]);
     });
 
     it('should show the text before a tool that follows it', () => {
@@ -239,9 +242,15 @@ describe('when running AI turns', () => {
 
     it('should replace the text of a reply that was started over', () => {
       writeLines(child, start, piece('Hi'), assistantText('Hi'));
-      expect(texts()).toEqual([
-        expect.objectContaining({ text: 'Hello' }),
-        expect.objectContaining({ text: 'Hi', replaces: 5 }),
+      expect(texts()).toMatchObject([{ block: 0, text: 'Hi' }]);
+    });
+
+    it('should replace text already shown of a reply that was started over', () => {
+      vi.advanceTimersByTime(LIVE_TEXT_BATCH_MS);
+      writeLines(child, start, piece('Hi'), assistantText('Hi'));
+      expect(texts()).toMatchObject([
+        { block: 0, text: 'Hello' },
+        { block: 0, text: 'Hi' },
       ]);
     });
 
@@ -275,13 +284,12 @@ describe('when running AI turns', () => {
 
       it('should show its output after the block, which stays whole', () => {
         writeLines(child, assistantText('Hello there'));
-        expect(shown()).toEqual(['Hello', ' there', '[Read]', 'inner']);
-        expect(texts().some(e => e.kind === 'text' && e.replaces !== undefined)).toBe(false);
+        expect(shown()).toEqual(['Hello', 'Hello there', '[Read]', 'inner']);
       });
 
       it('should still show its output when the turn ends before the block does', () => {
         aiStop();
-        expect(shown()).toEqual(['Hello', ' there', '[Read]', 'inner']);
+        expect(shown()).toEqual(['Hello', 'Hello there', '[Read]', 'inner']);
       });
     });
 
@@ -293,7 +301,7 @@ describe('when running AI turns', () => {
       });
       expect(events.slice(1)).toMatchObject([
         { kind: 'text', text: 'Hello' },
-        { kind: 'text', text: '', replaces: 5 },
+        { kind: 'text', block: 0, text: '' },
         { kind: 'tool', tool: 'Read' },
       ]);
     });
@@ -723,6 +731,20 @@ describe('when running AI turns', () => {
       const done = events.filter(e => e.kind === 'done');
       expect(done).toHaveLength(1);
       expect(done[0]).not.toHaveProperty('recordId');
+    });
+
+    it('should record the unfinished text the user saw before stopping the turn', async () => {
+      await aiSend(shared, projectDir, () => {});
+      writeLines(child, assistantText('Looking.'), {
+        type: 'stream_event',
+        parent_tool_use_id: null,
+        event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'I will add' } },
+      });
+      aiStop();
+      await settle();
+
+      expect(queued()[0].response.text).toContain('Looking.');
+      expect(queued()[0].response.text).toContain('I will add');
     });
 
     it('should record a stopped turn as cancelled', async () => {

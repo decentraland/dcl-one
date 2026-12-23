@@ -343,36 +343,47 @@ describe('send.rejected', () => {
 describe('applyEvent chronological parts', () => {
   const apply = (payload: unknown) => ({ type: 'ai/applyEvent', payload });
 
+  const text = (block: number, value: string) =>
+    apply({ kind: 'text', turnId: 't1', block, text: value });
+  const tool = apply({ kind: 'tool', turnId: 't1', tool: 'Read', detail: 'src/index.ts' });
+  const partsAfter = (...events: ReturnType<typeof apply>[]) =>
+    [apply({ kind: 'started', turnId: 't1' }), ...events].reduce(
+      (s, e) => reducer(s, e),
+      reducer(undefined, { type: 'init' }),
+    ).messages[0].parts;
+
   it('keeps text → tool → later text in arrival order', () => {
-    let s = reducer(undefined, apply({ kind: 'started', turnId: 't1' }));
-    s = reducer(s, apply({ kind: 'text', turnId: 't1', text: 'Looking…' }));
-    s = reducer(s, apply({ kind: 'tool', turnId: 't1', tool: 'Read', detail: 'src/index.ts' }));
-    s = reducer(s, apply({ kind: 'text', turnId: 't1', text: 'Done.' }));
-    const parts = s.messages[0].parts;
+    const parts = partsAfter(text(0, 'Looking…'), tool, text(1, 'Done.'));
     expect(parts.map(p => p.kind)).toEqual(['text', 'tool', 'text']);
     expect(parts[0]).toMatchObject({ kind: 'text', text: 'Looking…' });
     expect(parts[2]).toMatchObject({ kind: 'text', text: 'Done.' });
   });
 
-  it('coalesces consecutive text tokens into one part', () => {
-    let s = reducer(undefined, apply({ kind: 'started', turnId: 't1' }));
-    s = reducer(s, apply({ kind: 'text', turnId: 't1', text: 'Hel' }));
-    s = reducer(s, apply({ kind: 'text', turnId: 't1', text: 'lo' }));
-    expect(s.messages[0].parts).toEqual([{ kind: 'text', text: 'Hello' }]);
+  it('coalesces consecutive text blocks into one part', () => {
+    expect(partsAfter(text(0, 'Hel'), text(1, 'lo'))).toEqual([{ kind: 'text', text: 'Hello' }]);
   });
 
-  it('should leave no empty part when text is dropped and nothing takes its place', () => {
-    let s = reducer(undefined, apply({ kind: 'started', turnId: 't1' }));
-    s = reducer(s, apply({ kind: 'text', turnId: 't1', text: 'Aband' }));
-    s = reducer(s, apply({ kind: 'text', turnId: 't1', text: '', replaces: 5 }));
-    expect(s.messages[0].parts).toEqual([]);
+  it('should show the whole block when updates of it were missed', () => {
+    const parts = partsAfter(text(0, 'Kept. '), text(1, 'Hello wor'), text(1, 'Hello world, hi'));
+    expect(parts).toEqual([{ kind: 'text', text: 'Kept. Hello world, hi' }]);
   });
 
-  it('should replace the end of the reply when the text says so', () => {
-    let s = reducer(undefined, apply({ kind: 'started', turnId: 't1' }));
-    s = reducer(s, apply({ kind: 'text', turnId: 't1', text: 'Kept. Aband' }));
-    s = reducer(s, apply({ kind: 'text', turnId: 't1', text: 'Retried', replaces: 5 }));
-    expect(s.messages[0].parts).toEqual([{ kind: 'text', text: 'Kept. Retried' }]);
+  it('should update a block in place when something else was shown after it', () => {
+    const parts = partsAfter(text(0, 'Hel'), tool, text(0, 'Hello'));
+    expect(parts).toMatchObject([{ kind: 'text', text: 'Hello' }, { kind: 'tool' }]);
+  });
+
+  it('should leave no empty part when a block is dropped', () => {
+    expect(partsAfter(text(0, 'Aband'), text(0, ''))).toEqual([]);
+  });
+
+  it('should drop only the abandoned block', () => {
+    const parts = partsAfter(text(0, 'Kept. '), text(1, 'Aband'), text(1, ''), text(2, 'Retried'));
+    expect(parts).toEqual([{ kind: 'text', text: 'Kept. Retried' }]);
+  });
+
+  it('should ignore the end of a block it never received', () => {
+    expect(partsAfter(text(0, 'Kept.'), text(1, ''))).toEqual([{ kind: 'text', text: 'Kept.' }]);
   });
 });
 
