@@ -1,6 +1,7 @@
 /* Shared by the header and the rows so they stay aligned: every track depends on the row width alone, never on its
    content, so each row resolves the same widths. The name gets more room than the other fields; the rarity and pill
-   columns keep a floor so their nowrap tags never spill into the next cell. Layered so the row's and the header's own
+   columns keep a floor so their nowrap tags never spill into the next cell, and so does the price while the list shows a
+   discount (`--price-min`, set by the page). Layered so the row's and the header's own
    display, gap and alignment win. */
 @layer foundations {
   .columns {
@@ -17,7 +18,7 @@
       --before-rarity: 3;
     }
     &[data-with-market] {
-      --market-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(144px, 1fr);
+      --market-columns: minmax(var(--price-min, 0), 1fr) minmax(0, 1fr) minmax(144px, 1fr);
     }
     &[data-with-status] {
       --status-column: minmax(136px, 1fr);

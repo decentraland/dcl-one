@@ -58,7 +58,7 @@ import {
   useItemCurations,
   useLinkedCollectionItems
 } from '../../../hooks/useLinkedCollection'
-import { Chip, Pager, useMediaQuery } from '@dcl/one-ui'
+import { Button as LibraryButton, Chip, Pager, useMediaQuery } from '@dcl/one-ui'
 import { useBeforeUnloadGuard } from '../../../hooks/useBeforeUnloadGuard'
 import { useSaveItem } from '../../../hooks/useSaveItem'
 import { useRefusalText } from '../../../hooks/useRefusalText'
@@ -497,9 +497,8 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
               asChild
               testId="linked-publish-blocker"
             >
-              <Button
-                type="button"
-                variant="primary"
+              <LibraryButton
+                size="md"
                 data-desktop-only
                 data-testid="publish-linked-items"
                 aria-disabled={publishBlocker ? true : undefined}
@@ -513,7 +512,7 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
                 }}
               >
                 {t(`linked_collection.publish_action.${publishAction ?? 'publish'}`, { count: selectedCount })}
-              </Button>
+              </LibraryButton>
             </Tooltip>
           )}
           <CollectionActionsMenu

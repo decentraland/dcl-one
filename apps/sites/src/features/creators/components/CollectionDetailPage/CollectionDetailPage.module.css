@@ -184,6 +184,22 @@
     & > [data-with-status] {
       min-width: 1200px;
     }
+    /* A discounted price holds the tag, the new price and the old one; the floors grow by what it takes. */
+    &:has([data-discounted]) > * {
+      --price-min: 168px;
+
+      min-width: 1160px;
+
+      &[data-with-play-mode] {
+        min-width: 1250px;
+      }
+      &[data-with-status] {
+        min-width: 1310px;
+      }
+      &[data-with-play-mode][data-with-status] {
+        min-width: 1400px;
+      }
+    }
   }
 }
 
@@ -374,6 +390,10 @@
   width: 120px;
   height: 40px;
   border-radius: var(--radius-pill);
+
+  @media (max-width: 768px) {
+    height: 48px;
+  }
 }
 
 .skeletonListHeader {

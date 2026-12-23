@@ -137,7 +137,7 @@ function setup({ page, pages = 1, total = page.length, curations = new Map(), un
   vi.mocked(fetchAllLinkedCollectionItems).mockResolvedValue([])
 }
 
-function renderView(view: Partial<Collection> = {}, who: Session = session) {
+function renderView(view: Partial<Collection> = {}, who: Session = session, page = 1, onPageChange = vi.fn()) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>
@@ -151,9 +151,9 @@ function renderView(view: Partial<Collection> = {}, who: Session = session) {
       collection={{ ...collection, ...view }}
       thirdParty={thirdParty}
       session={who}
-      page={1}
+      page={page}
       onBack={vi.fn()}
-      onPageChange={vi.fn()}
+      onPageChange={onPageChange}
     />,
     { wrapper }
   )
@@ -176,6 +176,18 @@ describe('LinkedCollectionView', () => {
     expect(screen.getByTestId('third-party-kind')).toHaveTextContent('Standard')
     expect(screen.getByTestId('linked-network')).toHaveTextContent('Amoy')
     await rows()
+  })
+
+  it('steps to the pages on either side of the current one', async () => {
+    setup({ page: [item('1')], pages: 3, total: 50 })
+    const onPageChange = vi.fn()
+    renderView({ itemCount: 50 }, session, 2, onPageChange)
+    await rows()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Next page' }))
+    expect(onPageChange).toHaveBeenLastCalledWith(3)
+    await userEvent.click(screen.getByRole('button', { name: 'Previous page' }))
+    expect(onPageChange).toHaveBeenLastCalledWith(1)
   })
 
   it('counts the selected items on the Publish button and lists them in the header row', async () => {
