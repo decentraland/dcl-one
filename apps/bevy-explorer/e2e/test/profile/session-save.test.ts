@@ -1,6 +1,6 @@
 // A session's steps as a scenario file: that it says the same, and that it can be loaded and run.
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
@@ -90,11 +90,12 @@ describe('when a saved scenario is run', () => {
   let phases: Phase[]
 
   beforeEach(async () => {
-    dir = await mkdtemp(path.join(tmpdir(), 'saved-'))
+    dir = await realpath(await mkdtemp(path.join(tmpdir(), 'saved-')))
     engine = new FakeEngine()
     engine.replies.chat = 'sent'
-    // through a link, as /tmp is one on macOS
-    await symlink(dir, path.join(dir, 'link'))
+    // to a deeper folder, as /tmp is a link to /private/tmp on macOS
+    await mkdir(path.join(dir, 'a', 'b'), { recursive: true })
+    await symlink(path.join(dir, 'a', 'b'), path.join(dir, 'link'))
     file = path.join(dir, 'link', 'cases', 'saved.ts')
     const steps: Step[] = [
       { kind: 'go', place: '0,-1', first: true },
