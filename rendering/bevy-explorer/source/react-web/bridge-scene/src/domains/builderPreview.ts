@@ -420,7 +420,7 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
   if (builder == null) return missed(watch)
   let listed: BuilderItem[] | null
   try {
-    const answer = await Promise.race([listItems(builder, id), waitMs(refreshTiming.listingTimeoutMs).then(() => TIMED_OUT)])
+    const answer = await Promise.race([listItems(builder, id), waitMs(refreshTiming.listingTimeoutMs).then((): typeof TIMED_OUT => TIMED_OUT)])
     if (answer === TIMED_OUT) {
       if (started !== generation) return
       return missed(watch)

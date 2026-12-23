@@ -14122,7 +14122,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/builderPreview.ts",
-      "sha256": "61f73524632d1e8d167345bec838536ad7936217a5184a4040358e497fa5fd98"
+      "sha256": "4c97aaf39549fcc85d14ae343a164f4a705add5584adb6ff12198a1136a25ec7"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/catalog.ts",
