@@ -63,7 +63,8 @@ pub(crate) struct Reference {
 
 /// One step of a script: press `keys`, then wait `ms`, play `during` or move until the distance
 /// to the observer crosses `until_*_m` (giving up after `max_ms`), and release them; or `tap` a
-/// key; or have the engine move the player ([`MoveTo`]); or apply the case's [`Hold`] (`hold`).
+/// key; or have the engine move the player ([`MoveTo`]); or apply the case's [`Hold`] (`hold`); or
+/// wait for a moment of a scene that runs on the wall clock ([`Clock`]).
 /// `mark` labels the step's start in the recording.
 // the keys, marks and the give-up time are the live tools' and the tests' to play, so outside the
 // tests the parse only holds them to the schema (`_`)
@@ -86,6 +87,18 @@ pub(crate) struct Step {
     pub until_closer_m: Option<f64>,
     #[serde(rename = "max_ms")]
     pub _max_ms: Option<f64>,
+    pub until_clock: Option<Clock>,
+}
+
+/// The next moment `at_ms` into a period of `every_ms` of the wall clock, both counted from the unix
+/// epoch: where a scene's moving platform is then, when the scene places it by that clock.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Clock {
+    #[serde(rename = "every_ms")]
+    pub _every_ms: f64,
+    #[serde(rename = "at_ms")]
+    pub _at_ms: f64,
 }
 
 /// The player moved in a straight line at one speed over `ms`, as `/move_player_to` moves it, to
@@ -121,10 +134,10 @@ pub(crate) enum Layer {
     OnRequest,
 }
 
-/// Where the sender stands before the script, and the point it faces: world metres, `z` north.
+/// Where a client stands before the script, and the point it faces: world metres, `z` north.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Start {
+pub(crate) struct Stand {
     #[serde(rename = "at")]
     pub _at: [f64; 3],
     #[serde(rename = "look_at")]
@@ -154,7 +167,11 @@ pub(crate) struct Case {
     pub hold: Option<Hold>,
     /// Absent, the sender starts where its layer places it.
     #[serde(rename = "start")]
-    pub _start: Option<Start>,
+    pub _start: Option<Stand>,
+    /// Absent, the observer stands [`Self::_distance_m`] from the sender's start, where its layer
+    /// places it.
+    #[serde(rename = "observer")]
+    pub _observer: Option<Stand>,
     #[serde(rename = "tier")]
     pub _tier: Tier,
     /// How far the observer stands from the sender's start, metres; absent for the scenarios'.
@@ -340,14 +357,17 @@ impl Hop {
 }
 
 /// When `steps` from `start` reach their `hold` step, milliseconds; an error past a step whose
-/// length depends on where the sender is.
+/// length depends on where the sender is or on the clock.
 fn hold_at(steps: &[Step], start: f64) -> Result<Option<f64>, f64> {
     let mut t = start;
     for step in steps {
         if step.hold {
             return Ok(Some(t));
         }
-        if step.until_farther_m.is_some() || step.until_closer_m.is_some() {
+        if step.until_farther_m.is_some()
+            || step.until_closer_m.is_some()
+            || step.until_clock.is_some()
+        {
             return Err(t);
         }
         if let Some(at) = hold_at(&step.during, t)? {
@@ -359,7 +379,7 @@ fn hold_at(steps: &[Step], start: f64) -> Result<Option<f64>, f64> {
 }
 
 impl Step {
-    /// How long the step lasts, milliseconds, as its waits add up.
+    /// How long the step lasts, milliseconds, as its set waits add up.
     pub fn length(&self) -> f64 {
         self.ms.unwrap_or(0.0)
             + self.move_to.map_or(0.0, |to| to.ms)
@@ -743,6 +763,71 @@ mod tests {
             z = leg.z;
         }
         assert_eq!(z, 0.0);
+    }
+
+    /// what the sender meets in a case of the environment is there: each stands both clients on the
+    /// scene of the `local` reference, the observer in its tier and as far off as the case says, runs
+    /// with a real client, and says what the rig lacks of it
+    #[test]
+    fn the_environment_cases_run_on_the_local_scene_with_a_real_client() {
+        // the Locomotion Track, 10 by 8 parcels of 16 m
+        let on_track = |[x, y, z]: [f64; 3]| {
+            (320.0..480.0).contains(&x) && (640.0..768.0).contains(&z) && (0.0..=10.0).contains(&y)
+        };
+        assert_eq!(spec().references["local"]._position, [20, 40]);
+        for name in [
+            "platform-ride",
+            "platform-walk",
+            "platform-lift",
+            "stairs",
+            "slopes",
+            "bumps",
+            "wall",
+        ] {
+            let case = find(name).unwrap_or_else(|| panic!("no case `{name}`"));
+            assert_eq!(case.script, name);
+            for layer in [Layer::SelfReplica, Layer::Live] {
+                assert!(case._layers.contains(&layer), "{name}: {layer:?}");
+            }
+            assert!(case._model_gap.is_some(), "{name}");
+            assert_eq!(case._tier, Tier::Near, "{name}");
+            let sender = case._start.as_ref().unwrap();
+            let observer = case._observer.as_ref().unwrap();
+            for stand in [sender, observer] {
+                assert!(on_track(stand._at), "{name}: {:?}", stand._at);
+                assert_ne!(stand._at, stand._look_at, "{name}");
+            }
+            let [x, _, z] = sender._at;
+            let away = (x - observer._at[0]).hypot(z - observer._at[2]);
+            let says = case._distance_m.unwrap();
+            assert!((away - says).abs() < 0.1, "{name}: {away} m, not {says}");
+            assert!(away < 30.0, "{name}: {away} m is past the near tier");
+        }
+    }
+
+    /// a wait for the clock names a moment inside its period, and only the platforms need one: they
+    /// alone move by themselves
+    #[test]
+    fn only_the_platform_scripts_wait_for_the_clock() {
+        fn clocks(steps: &[Step]) -> Vec<Clock> {
+            let own = steps.iter().filter_map(|step| step.until_clock);
+            own.chain(steps.iter().flat_map(|step| clocks(&step.during)))
+                .collect()
+        }
+        for (name, steps) in &spec().scripts {
+            let clocks = clocks(steps);
+            assert_eq!(
+                !clocks.is_empty(),
+                name.starts_with("platform-"),
+                "script `{name}`"
+            );
+            for clock in clocks {
+                assert!(
+                    (0.0..clock._every_ms).contains(&clock._at_ms),
+                    "script `{name}`: {clock:?}"
+                );
+            }
+        }
     }
 
     /// the shuttle sprints one 40 m straight back and forth at the 10 m/s sprint, in legs of 4 s

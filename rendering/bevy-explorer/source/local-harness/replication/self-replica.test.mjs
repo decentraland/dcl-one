@@ -5,12 +5,14 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_SCENARIOS, PROFILES, SCENARIOS, nominal, parseArgs } from './self-replica.mjs'
+import { DEFAULT_SCENARIOS, PROFILES, SCENARIOS, clockWait, nominal, parseArgs } from './self-replica.mjs'
 
 const SCRIPT = fileURLToPath(new URL('./self-replica.mjs', import.meta.url))
 const SPEC = JSON.parse(fs.readFileSync(new URL('./cases.json', import.meta.url), 'utf8'))
 const lengthOf = (steps) => steps.reduce((ms, s) => ms + (s.ms ?? 0) + (s.move_to?.ms ?? 0) + lengthOf(s.during ?? []), 0)
 const marksOf = (steps) => steps.flatMap((s) => [...(s.mark ? [s.mark] : []), ...marksOf(s.during ?? [])])
+const MANOEUVRES = ['startstop', 'reverse', 'turn90', 'zigzag', 'turn-stop', 'cold-start']
+const ENVIRONMENT = ['platform-ride', 'platform-walk', 'platform-lift', 'stairs', 'slopes', 'bumps', 'wall']
 
 test('--dry-run plays every script but the ones that wait for a distance', () => {
   const played = Object.keys(SPEC.scripts).filter((name) => !SCENARIOS[name].unplayed)
@@ -47,7 +49,33 @@ test('a moved shuttle is eight legs from where the player stood, one straight af
 })
 
 test('a run that names no scenario plays the single manoeuvres, and every case is a profile', () => {
-  assert.deepEqual(DEFAULT_SCENARIOS, ['startstop', 'reverse', 'turn90', 'zigzag', 'turn-stop', 'cold-start'])
+  assert.deepEqual(DEFAULT_SCENARIOS, [...MANOEUVRES, ...ENVIRONMENT])
   assert.deepEqual(parseArgs([]).scenarios, DEFAULT_SCENARIOS)
   for (const { name } of SPEC.cases) assert(PROFILES.includes(name), name)
+})
+
+test('the scripts of the environment start at places of the local scene, and play in no other realm', () => {
+  for (const name of ENVIRONMENT) {
+    assert(SCENARIOS[name].start, name)
+    assert.throws(() => parseArgs(['--scenarios', name, '--realm', 'other.dcl.eth']), /starts at a place of/, name)
+  }
+  assert.deepEqual(parseArgs(['--realm', 'other.dcl.eth']).scenarios, MANOEUVRES)
+})
+
+test('a step onto a platform waits for the clock the platform runs on', async () => {
+  const clock = { every_ms: 22000, at_ms: 100 }
+  assert.equal(clockWait(22000 * 5 + 100, clock), 0)
+  assert.equal(clockWait(22000 * 5 + 99, clock), 1)
+  assert.equal(clockWait(22000 * 5 + 101, clock), 21999)
+  const { clocks, keys } = await nominal('platform-ride')
+  assert.deepEqual(clocks[0], [3000, clock])
+  assert.deepEqual(keys[0], [3000, 'KeyW', 'down'])
+  // the wait moves what follows on by as long as it took
+  const downs = []
+  let t = 0
+  const none = async () => {}
+  await SCENARIOS['platform-ride'].script({ mark: () => {}, tap: none, up: none, restall: none, hold: none,
+    down: async (code) => { downs.push([t, code]) }, until: async (T) => { t = Math.max(t, T) },
+    untilClock: async (_, T) => { t = T + 5000; return t } })
+  assert.deepEqual(downs, [[8000, 'KeyW'], [8000 + 450 + 10000 + 5000, 'KeyS']])
 })

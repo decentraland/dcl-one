@@ -1731,14 +1731,8 @@ const MOVEMENTS: [(&str, Result<&str, &str>); 17] = [
     ("glide", Ok("glide")),
     ("keys", Err("it plays the spec's own key scripts")),
     ("timed", Err("it plays the spec's own key scripts")),
-    (
-        "platform_ride",
-        Err("keys move no platform: it takes a scene with one"),
-    ),
-    (
-        "platform_walk",
-        Err("keys move no platform: it takes a scene with one"),
-    ),
+    ("platform_ride", Ok("platform-ride")),
+    ("platform_walk", Ok("platform-walk")),
 ];
 
 /// Every network and every scenario of the rig is in the shared spec under one name, or says why

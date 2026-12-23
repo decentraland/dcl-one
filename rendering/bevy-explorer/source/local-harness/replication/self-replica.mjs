@@ -5,7 +5,7 @@
 //
 //   node local-harness/replication/self-replica.mjs [--url http://localhost:5173/] [--out <dir>]
 //     [--profiles clean,n1-nr,n2-nr,n4-nr]
-//     [--scenarios startstop,reverse,turn90,zigzag,turn-stop,cold-start] (any key script of cases.json)
+//     [--scenarios startstop,stairs] (key scripts of cases.json; without it, every case of its self-replica layer)
 //     [--realm sdk7testscenes.dcl.eth] [--base-domain decentraland.zone] [--position 20,40] [--start x,z]
 //     [--seed 1] [--offset 1] [--fps 60] [--impair '--hosts on'] [--headed] [--no-table] [--dry-run]
 //     [--pulse 127.0.0.1:7743] [--cert <sha-256 of a self-signed Pulse certificate>]
@@ -19,7 +19,8 @@
 // `table.md` from `uv run self-replica-table.py <out>`. Exit 0 when every cell is complete.
 //
 // `--start` is the world position, metres east and north, where each cell's player must stand
-// after the teleport to `--position`, within 1 m; a cell that starts elsewhere is refused. Every
+// after the teleport to `--position`, within 1 m; a cell that starts elsewhere is refused, unless its
+// scenario has a start of its own. Every
 // cell's meta records where the player started (`replies.startPosition`).
 //
 // `--pulse` and `--cert` name the Pulse server the page connects to (`pulseServer`,
@@ -70,7 +71,8 @@ const caseOf = (name) => SPEC.cases.find((c) => c.name === name)
 
 /** Plays a script: a step's mark, its hold, tap and keys, then its move, `during` and `ms`, and the keys
  * go up. A one-off stall of the conditions is set again at the first motion, so it lands in motion
- * (n4, n4-nr: 2.0-2.5 s after they are set), and a hold's at the start of the script, whose clock it is on. */
+ * (n4, n4-nr: 2.0-2.5 s after they are set), and a hold's at the start of the script, whose clock it is on.
+ * A step that waits for the wall clock moves the rest of the script on by as long as it waited. */
 async function play(steps, k) {
   let T = 0
   let armed = stepsOf(steps).some((s) => s.hold)
@@ -79,6 +81,7 @@ async function play(steps, k) {
     for (const s of some) {
       if (s.mark) k.mark(s.mark)
       if (!armed && (s.move_to || (s.keys ?? []).some((c) => DIRECTIONS.includes(c)))) { armed = true; await k.restall() }
+      if (s.until_clock) T = await k.untilClock(s.until_clock, T)
       if (s.tap) await k.tap(s.tap)
       for (const c of s.keys ?? []) await k.down(c)
       if (s.move_to) { await k.moveTo(s.move_to); T += s.move_to.ms; await k.until(T) }
@@ -89,6 +92,9 @@ async function play(steps, k) {
   }
   await run(steps)
 }
+
+/** How long until the wall clock (unix ms) is next `at_ms` into a period of `every_ms`. */
+export const clockWait = (wall, { every_ms, at_ms }) => (((at_ms - wall) % every_ms) + every_ms) % every_ms
 
 export const SCENARIOS = Object.fromEntries(Object.entries(SPEC.scripts).map(([name, steps]) => [name, {
   what: caseOf(name)?.about ?? `the key script of ${SPEC.cases.filter((c) => c.script === name).map((c) => c.name).join(', ')}`,
@@ -104,18 +110,23 @@ export const SCENARIOS = Object.fromEntries(Object.entries(SPEC.scripts).map(([n
 export const DEFAULT_SCENARIOS = SPEC.cases
   .filter((c) => c.layers.includes('self-replica') && c.script === c.name).map((c) => c.name)
 
-/** A scenario's marks and length without a browser, for `--dry-run`. */
+/** The scenarios of a run that names none, in `realm`: one that starts at a place of its own needs the
+ * scene it is in. */
+const defaultScenarios = (realm) =>
+  DEFAULT_SCENARIOS.filter((s) => !SCENARIOS[s].start || realm === SPEC.references.local.realm)
+
+/** A scenario's marks and length without a browser, for `--dry-run`, as if no wait for the clock took time. */
 export async function nominal(name) {
-  const marks = [], keys = [], moves = []
+  const marks = [], keys = [], moves = [], clocks = []
   let t = 0
   const k = {
     down: async (code) => { keys.push([t, code, 'down']) }, up: async (code) => { keys.push([t, code, 'up']) },
     tap: async (code) => { keys.push([t, code, 'tap']) }, moveTo: async (to) => { moves.push([t, to]) },
-    restall: async () => {}, hold: async () => {},
+    restall: async () => {}, hold: async () => {}, untilClock: async (clock, T) => { clocks.push([T, clock]); return T },
     until: async (T) => { t = Math.max(t, T) }, mark: (label) => marks.push({ label, t: t / 1000 }),
   }
   await SCENARIOS[name].script(k)
-  return { seconds: t / 1000, marks, keys, moves }
+  return { seconds: t / 1000, marks, keys, moves, clocks }
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -126,7 +137,7 @@ const impairArgs = (cell, o) => (o.impair ? `${cell.profile} ${o.impair}` : cell
 export function parseArgs(argv) {
   const o = {
     url: 'http://localhost:5173/', out: null, profiles: ['clean', 'n1-nr', 'n2-nr', 'n4-nr'],
-    scenarios: DEFAULT_SCENARIOS, realm: 'sdk7testscenes.dcl.eth', baseDomain: 'decentraland.zone',
+    scenarios: null, realm: 'sdk7testscenes.dcl.eth', baseDomain: 'decentraland.zone',
     position: [20, 40], seed: 1, offset: 1, fps: 60, drainEvery: 2, headed: false, table: true, dryRun: false,
     impair: '', pulse: null, cert: null, start: null,
   }
@@ -158,9 +169,13 @@ export function parseArgs(argv) {
     }
   }
   for (const p of o.profiles) if (!PROFILES.includes(p)) throw new Error(`profile ${p}: one of ${PROFILES.join(', ')}`)
+  o.scenarios ??= defaultScenarios(o.realm)
   for (const s of o.scenarios) {
     if (!SCENARIOS[s]) throw new Error(`scenario ${s}: one of ${Object.keys(SCENARIOS).join(', ')}`)
     if (SCENARIOS[s].unplayed) throw new Error(`scenario ${s}: ${SCENARIOS[s].unplayed}`)
+    if (SCENARIOS[s].start && o.realm !== SPEC.references.local.realm) {
+      throw new Error(`scenario ${s}: it starts at a place of ${SPEC.references.local.realm}, not of ${o.realm}`)
+    }
   }
   if (o.position.length !== 2 || !o.position.every(Number.isInteger)) throw new Error('--position takes a parcel x,y')
   if (o.start && (o.start.length !== 2 || !o.start.every(Number.isFinite))) throw new Error('--start takes a world x,z in metres')
@@ -271,7 +286,7 @@ export async function runCell(driver, o, cell) {
   if (world.keyboardClaimed === true) await con('/press_key Escape')
   // /world_state's position: x east, y up, z north
   meta.replies.startPosition = world.position ?? null
-  if (o.start) {
+  if (o.start && !start) {
     const [x, , z] = world.position ?? []
     const off = Math.hypot(x - o.start[0], z - o.start[1])
     if (!(off <= 1)) {
@@ -358,6 +373,12 @@ export async function runCell(driver, o, cell) {
       const left = t0 + T - now()
       if (left > 20) await sleep(left - 15)
       while (now() < t0 + T) await sleep(1)
+    },
+    // the page and this process share the machine, so its clock is the scene's
+    untilClock: async (clock) => {
+      const T = now() - t0 + clockWait(Date.now(), clock)
+      await k.until(T)
+      return T
     },
     // metres east and north of where the player stood when the script began, at that height
     moveTo: async ({ x, z, ms }) => {

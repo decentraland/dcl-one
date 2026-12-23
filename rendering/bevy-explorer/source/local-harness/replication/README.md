@@ -44,7 +44,9 @@ A stall holds what it blocks and releases it at once; an outage that loses it is
 case has one. A script's step presses `keys`, taps one, waits `ms`, plays steps `during` it, or moves the
 player with `move_to`: to `x` metres east and `z` north of where it stood when the script began, at one
 speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs a place of its own begins
-(world metres, `z` north).
+(world metres, `z` north), and `observer` where a live run stands the observer of it; absent, the live
+runner places it `distance_m` from the start. `until_clock` waits for the wall clock (unix ms) to be `at_ms`
+into a period of `every_ms`: a scene that moves its platforms by that clock has them at the same place then.
 
 `layers` names where a case has to run: `ci` (the rig), `self-replica`, `live` (every live run) and
 `on-request` (a live run that names it). `references` are the recorded sessions the layers compare with:
@@ -124,8 +126,19 @@ that reference adds it.
 | `turn-into-jump` | A jog that turns 90° as it jumps and 90° again near the landing | CI |
 | `teleport-run` | A jog moved 20 m aside at once, and back, with the key held | CI, live |
 | `ledge` | A jog west off the Locomotion Track's 4.7 m ledge and the fall from it | live |
+| `platform-ride` | A step onto a platform that carries the player 20 m at 2 m/s, stops 1 s and carries it back, and a step off | CI (the rig's own `platform_ride`), self replica, live |
+| `platform-walk` | A walk with, against and across a platform moving at 2 m/s, and a step off at its far end | CI (the rig's own `platform_walk`), self replica, live |
+| `platform-lift` | A step onto a lift, 6 m up and down at 1.5 m/s, and a step off | self replica, live |
+| `stairs` | Six 0.3 m steps up and down, at a walk and at a jog | self replica, live |
+| `slopes` | A jog up a 10° slope, down a 20° one, and up and down a 30° one | self replica, live |
+| `bumps` | A jog there and back and a walk over four bumps 0.1 to 0.35 m high, 1 m apart | self replica, live |
+| `wall` | A jog straight into a wall, held there, then into it at an angle and along it | self replica, live |
 
-The moving platforms of the rig (`platform_ride`, `platform_walk`) have no case: keys move no platform.
+The cases from `ledge` down meet scenery of the Locomotion Track, the scene of the `local` reference, so they
+play only there. Its platforms start each round trip at a multiple of their period (22 s across, 11 s for the
+lift) of the wall clock, and wait at the start for 1 and 2 s: the scripts step on in that wait. No scene of
+that world has a turning platform to step onto, so no case has one. The rig has no colliders: it plays the
+two level platforms with scenarios of its own, and the others name that in `model_gap`.
 `cargo test -p avatar --lib -- in_the_spec` fails when a network or a scenario of the rig is missing here.
 
 A play of a case against the reference `production` adds its `path_ms` to the sender's uplink, the
@@ -247,7 +260,7 @@ way to the observer shows at the next delta, as on the live rig, not after a sec
 A case the rig cannot play is printed with the reason
 (`spec <case> | left out: …`): a case of the rig's own scenarios, a deployed realm, a stall the link
 model cannot place, a script step that waits for the observer at a distance (`aoi-exit`), a teleport
-(`teleport-run`), or a start at a place of its own (`ledge`). A
+(`teleport-run`), or a start at a place of its own (`ledge` and the other cases of scenery). A
 case's `model_gap` is printed beside its runs. Each run is written as `<case>__60fps_s<seed>.jsonl`:
 
 ```sh
@@ -311,7 +324,7 @@ the sender or the playback. The recorder below opens the page with `?preview`.
 
    It opens the page in preview (`?preview`) and signs in a guest (`?guest=1`) on the
    Locomotion Track (world `sdk7testscenes.dcl.eth` on
-   `decentraland.zone`, parcel 20,40: open, flat ground) and plays every cell, 4 conditions × 6
+   `decentraland.zone`, parcel 20,40: open, flat ground) and plays every cell, 4 conditions × 13
    scenarios. `--pulse` and `--cert` name the Pulse server the page connects to and its
    self-signed certificate's SHA-256 (`pulseServer`, `pulseCertificateHash`), as the live
    sessions do. A cell under a case of `cases.json` (`clean` among the four) runs only when
@@ -336,8 +349,9 @@ the sender or the playback. The recorder below opens the page with `?preview`.
    the live sessions' player does for under a third.
 
 Scenarios (`--scenarios`) are the key scripts of `cases.json`, plain key input relative to the camera.
-Without the option it plays the single manoeuvres above: `startstop`, `reverse`, `turn90`, `zigzag`,
-`turn-stop` and `cold-start`. `aoi-exit` waits for the observer at a distance, which the ghost never is, so
+Without the option it plays the single manoeuvres above (`startstop`, `reverse`, `turn90`, `zigzag`,
+`turn-stop` and `cold-start`) and, on the Locomotion Track, the cases of its scenery from `platform-ride` to
+`wall`, each from its own `start`; in another realm it refuses those. `aoi-exit` waits for the observer at a distance, which the ghost never is, so
 the recorder refuses it.
 
 Conditions (`--profiles`, any `/net_impair` name); the default four:
