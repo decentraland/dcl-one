@@ -264,7 +264,7 @@ export function fakeSession(): EngineSession {
     worldPassword: { pending: null, resolve: vi.fn() },
     portables: { list: [], stop: vi.fn(), restart: vi.fn() },
     create: { open: false, toggle: vi.fn(), show: vi.fn() },
-    editor: { mode: 'off', setMode: vi.fn() },
+    editor: { mode: 'off', setMode: vi.fn(), travel: vi.fn((run: () => Promise<void>) => run()), returnToLobby: vi.fn(() => false), travelledFromLobby: false },
     mic: { enabled: false, available: true, sceneBlocked: false, refusals: 0, keyHeld: false, toggle: vi.fn() },
     nearbyMutes: { muted: new Set(), set: vi.fn() },
     voiceChat: {

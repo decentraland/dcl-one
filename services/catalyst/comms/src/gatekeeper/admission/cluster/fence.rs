@@ -363,6 +363,7 @@ pub struct PgAssignmentFence {
 }
 
 pub const FENCE_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+const RELEASE_BATCH: usize = 1_000;
 
 fn validate_audience(audience: &str) -> Result<(), FenceError> {
     if audience.is_empty() || audience.len() > 256 {
@@ -1351,6 +1352,92 @@ impl PgAssignmentFence {
             slot.key = None;
         }
         Ok(())
+    }
+
+    /// Lapses the realm rows this process still owns, so the next connector claims them at once
+    /// instead of 90 s after their last renewal. Call it once the subscriber has stopped, while
+    /// `lease` is held. A row that changed, that another transaction holds or whose last write is
+    /// unresolved is left to lapse on its own, as is the rest after [`FENCE_CALL_TIMEOUT`].
+    pub async fn release_owned(&self, lease: &crate::jobs::Fence) -> Result<u64, FenceError> {
+        let mut owned: Vec<(String, RealmRow)> = self
+            .retired
+            .lock()
+            .iter()
+            .map(|(wallet, row)| (wallet.clone(), row.clone()))
+            .collect();
+        for (wallet, slot) in self.selected.lock().iter() {
+            let Ok(mut state) = slot.state.try_lock() else {
+                continue;
+            };
+            // A later term here must read the row again before it trusts these facts.
+            state.renewed_at = None;
+            if state.attempt.is_none()
+                && let Some(row) = &state.owned
+            {
+                owned.push((wallet.clone(), row.clone()));
+            }
+        }
+        let mut released = 0;
+        let outcome = tokio::time::timeout(FENCE_CALL_TIMEOUT, async {
+            for rows in owned.chunks(RELEASE_BATCH) {
+                released += self.release_rows(lease, rows).await?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap_or(Err(FenceError::Unavailable));
+        if let Err(error) = outcome {
+            tracing::warn!(%error, owned = owned.len(), released, "realm rows left to lapse");
+            return Err(error);
+        }
+        Ok(released)
+    }
+
+    async fn release_rows(
+        &self,
+        lease: &crate::jobs::Fence,
+        rows: &[(String, RealmRow)],
+    ) -> Result<u64, FenceError> {
+        let unavailable = |_| FenceError::Unavailable;
+        let mut tx = self.pool.begin().await.map_err(unavailable)?;
+        sqlx::query("SET LOCAL statement_timeout='1500ms'")
+            .execute(&mut *tx)
+            .await
+            .map_err(unavailable)?;
+        // The revision stands for the assignment: every write of one raises it.
+        let released = sqlx::query(
+            "WITH owned AS (
+                SELECT held.owner_address FROM social.archipelago_v4_assignments held
+                JOIN unnest($2::text[],$3::text[],$4::bigint[],$5::bigint[],$6::bigint[],$7::text[],$8::timestamp[])
+                    AS fact(wallet,session,epoch,revision,token,incarnation,renewed)
+                    ON held.owner_address=fact.wallet AND held.owner_session=fact.session
+                    AND held.owner_epoch=fact.epoch AND held.assignment_revision=fact.revision
+                    AND held.fencing_token=fact.token AND held.authority_incarnation=fact.incarnation
+                    AND held.updated_at=fact.renewed
+                WHERE held.deployment_audience=$1 AND held.lane_key='realm'
+                FOR UPDATE OF held SKIP LOCKED)
+             UPDATE social.archipelago_v4_assignments released SET updated_at='-infinity' FROM owned
+             WHERE released.deployment_audience=$1 AND released.owner_address=owned.owner_address
+                AND released.lane_key='realm'",
+        )
+        .bind(&self.audience)
+        .bind(rows.iter().map(|(wallet, _)| wallet.as_str()).collect::<Vec<_>>())
+        .bind(rows.iter().map(|(_, row)| row.session.as_str()).collect::<Vec<_>>())
+        .bind(rows.iter().map(|(_, row)| row.epoch).collect::<Vec<_>>())
+        .bind(rows.iter().map(|(_, row)| row.revision).collect::<Vec<_>>())
+        .bind(rows.iter().map(|(_, row)| row.token).collect::<Vec<_>>())
+        .bind(rows.iter().map(|(_, row)| row.incarnation.as_str()).collect::<Vec<_>>())
+        .bind(rows.iter().map(|(_, row)| row.renewed).collect::<Vec<_>>())
+        .execute(&mut *tx)
+        .await
+        .map_err(unavailable)?
+        .rows_affected();
+        lease.check(&mut tx).await.map_err(|error| match error {
+            crate::jobs::FenceError::Fenced { .. } => FenceError::Conflict,
+            crate::jobs::FenceError::Database(_) => FenceError::Unavailable,
+        })?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(released)
     }
 
     async fn retire_obsolete(

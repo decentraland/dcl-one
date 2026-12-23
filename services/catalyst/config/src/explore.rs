@@ -279,9 +279,8 @@ pub struct ExploreConfig {
     #[arg(long, env = "COMMS_ADAPTER", default_value = "offline:offline")]
     pub comms_adapter: String,
 
-    /// The adapter both `comms` blocks advertise: the realm document's
-    /// (`offline:offline` when unset) and `/about`'s (`content::about_comms`,
-    /// left out when unset). The deploy tree sets `archipelago:<ws>://<domain>/ws`.
+    /// The realm document's optional `fixedAdapter`. Also enables the content
+    /// server's `/about` comms block. Blank values count as unset.
     #[arg(long, env = "COMMS_FIXED_ADAPTER")]
     pub comms_fixed_adapter: Option<String>,
 

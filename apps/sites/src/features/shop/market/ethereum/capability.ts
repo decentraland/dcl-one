@@ -8,7 +8,8 @@
 // account had when it was pressed (`holdWallet`), and the sender and the offer signer read that it still is, on the same
 // sign-in, before every step, right before the wallet signs and once its signature was checked (`walletHeld`). So a
 // sign-out, an account switch in another tab or a new sign-in, even the same account's, gets nothing more signed for it.
-// What was signed and checked by then goes on: an offer signed by the held wallet is still posted.
+// What was signed and checked by then can still go on: an offer signed by the held wallet may be posted while its review
+// is live. A sign-out ends that review: nothing is posted after it, though a post already handed off goes on.
 // The Magic branch is read from what Sites recorded at sign-in: this account's managed sign-in, Magic's marker and the
 // key. The marker can outlive a login, so the Magic signer proves the login, the account and the chain before each
 // signature (`magic.ts`).
