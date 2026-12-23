@@ -3,6 +3,7 @@
 
 import init, { engine_init, engine_start, engine_spawn_worker, engine_console_command, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode, gpu_cache_hash, report_pointer_lock, media_host_main, audio_host_main, livekit_host_main, engine_prepare_render, engine_set_viewport_active, engine_set_page_focus, engine_set_hud_main_thread_cost } from "./pkg/webgpu_build.js";
 import { createSandboxHost } from "./sandbox_host.js";
+import { installViewport } from "./render_frames.js";
 import { installContentCachePageFunctions, requestPersistentStorage } from "./content_cache.js";
 
 // Re-export for main.js
@@ -474,14 +475,7 @@ export function start(options = {}) {
     window.engine_console_command = runConsoleCommand;
   });
 
-  let viewportActive = true;
-  const updateViewport = () => engine_set_viewport_active(viewportActive && !document.hidden);
-  window.__bevySetViewportActive = (active) => {
-    viewportActive = active;
-    updateViewport();
-  };
-  document.addEventListener("visibilitychange", updateViewport);
-  updateViewport();
+  installViewport(window, renderWorker, engine_set_viewport_active);
 
   // report `document.hasFocus()` to the engine on every change
   const updatePageFocus = () => engine_set_page_focus(document.hasFocus());

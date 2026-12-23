@@ -54,8 +54,16 @@ The shell sets `CARGO_BUILD_BUILD_DIR` to `~/.cache/dcl-one/explorer-build` unle
 
 The engine is compiled to wasm and boots **in the React page's own document** (no iframe): the canvas sits behind the HUD, and the bridge scene relays between them.
 
-Hidden tabs and an editor viewport covered by another preview run at up to 5 FPS. Returning
-to the viewport restores the configured frame rate without changing saved graphics settings.
+Hidden tabs normally stop. Turn on **Settings → Performance → Run in Background** to keep
+playing at up to 10 FPS while hidden. This uses more CPU, GPU and battery. Browsers can
+still throttle or freeze a tab. To override it for one session, use
+`/session_graphics run_in_background true` or replace `true` with `false`.
+Omit the value to restore the saved setting.
+
+While editing a scene, the editor can request hidden frames for a tool with
+`setViewportActive(true, true)`. Each call replaces that request. Leaving the editor
+restores the player's choice. A visible viewport covered by another preview stays
+capped at 5 FPS. Uncovering it restores the configured frame rate.
 
 ```bash
 rustup toolchain install nightly-2026-04-15 --target wasm32-unknown-unknown --component rust-src

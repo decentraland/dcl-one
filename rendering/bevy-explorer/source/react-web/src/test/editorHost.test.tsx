@@ -27,7 +27,7 @@ type HostWindow = Window & {
   engine_console_command?: (line: string) => Promise<string>
   __bevyStartServer?: (options: unknown) => Promise<unknown>
   __bevyBootConfig?: Record<string, unknown>
-  __bevySetViewportActive?: (active: boolean) => void
+  __bevySetViewportActive?: DclEditorHostV1['setViewportActive']
 }
 const w = window as HostWindow
 
@@ -225,8 +225,6 @@ describe('editor host', () => {
     expect(host().container.style.pointerEvents).toBe('none')
     const viewportActive = vi.fn()
     w.__bevySetViewportActive = viewportActive
-    host().setViewportActive(false)
-    expect(viewportActive).toHaveBeenLastCalledWith(false)
 
     // the package fails to load: a toast, and the page closes
     const first = document.querySelector<HTMLScriptElement>('script[src$="editor.js"]')!
@@ -257,6 +255,13 @@ describe('editor host', () => {
     const realm = `${PAGE_DIR}preview/my-scene`
     await host().openPreview('my-scene', '4,-2')
     expect(travel).toHaveBeenLastCalledWith(realm, { x: 4, y: -2 })
+    expect(viewportActive).toHaveBeenLastCalledWith(true, false)
+    host().setViewportActive(false)
+    expect(viewportActive).toHaveBeenLastCalledWith(false, false)
+    host().setViewportActive(true, true)
+    expect(viewportActive).toHaveBeenLastCalledWith(true, true)
+    host().setViewportActive(true)
+    expect(viewportActive).toHaveBeenLastCalledWith(true, false)
 
     // the console takes the editor's own commands, about the scene it edits, and nothing else
     const own = `b64-${btoa('/preview/my-scene-m1')}`
@@ -284,6 +289,7 @@ describe('editor host', () => {
     // back to scenes: the editor's scene is left as on exit, and the Create page opens
     holdNext = true
     host().openCreatePage()
+    host().setViewportActive(true, true)
     expect(viewportActive).toHaveBeenLastCalledWith(true)
     delete w.__bevySetViewportActive
     expect(editor.unmount).toHaveBeenCalledTimes(1)
@@ -383,9 +389,14 @@ describe('editor host', () => {
     bridge.onmessage = ({ data }: MessageEvent<Envelope>) => void (data.to === 'scene' && sent.push(data.msg.kind))
     let answer: ((response: Response) => void) | null = null
     vi.stubGlobal('fetch', () => new Promise<Response>((resolve) => (answer = resolve)))
+    const viewport = vi.fn()
+    w.__bevySetViewportActive = viewport
     const opening = host().openPreview('my-scene', '4,-2')
+    host().setViewportActive(true, true)
     await vi.waitFor(() => expect(answer).not.toBeNull())
     rerender({ s: { ...session, phase: 'login' } })
+    expect(viewport).toHaveBeenLastCalledWith(true)
+    delete w.__bevySetViewportActive
     expect(editor.unmount).toHaveBeenCalledTimes(1)
     expect(session.editor.setMode).toHaveBeenLastCalledWith('off')
     answer!(new Response(null, { status: 404 }))
