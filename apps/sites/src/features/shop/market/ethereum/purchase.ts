@@ -707,6 +707,11 @@ export class EthereumPurchaseStore {
     this.fail("rejected", halfway.stillHeld === false ? "moved" : cause);
   }
 
+  /** Whether `hash` is a step of this purchase, from this tab or another. */
+  private isOwnStep(hash: Hex): boolean {
+    return this.deps.records.show(this.deps.account).some((r) => r.hash === hash && r.purchase === this.key);
+  }
+
   /** Another purchase's step goes before this one's, or may be reaching the network: nothing more is sent until it is settled. */
   private behind({ hash, earlierTransfer }: { hash: Hex; earlierTransfer: boolean }): Promise<void> {
     this.set({ waitsForAnother: { hash, earlierTransfer } });
@@ -841,7 +846,9 @@ export class EthereumPurchaseStore {
     // network lost at the nonce this would take can be (`nonceFor`), and the sender refuses the rest whatever the fee.
     if (this.othersLost().length > 0) {
       const another = await this.behindAnother().catch(() => null);
-      if (another !== null) return { kind: "behind", ...another };
+      // This purchase's own step, sent from another tab, is not another one: the sender answers for it (`pending`), and the
+      // records follow it.
+      if (another !== null && !this.isOwnStep(another.hash)) return { kind: "behind", ...another };
     }
     let terms: FeeTerms;
     let gas: bigint;

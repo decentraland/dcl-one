@@ -619,6 +619,19 @@ describe("a transfer on Ethereum", () => {
       expect(signer.signed).toEqual([]);
     });
 
+    it("should not take its own transfer, sent from another tab at a lost one's nonce, for another one to wait for", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      // A transfer to somebody else, lost at 4 with no fee kept; then another tab sends this same transfer at 4.
+      const elsewhere = { purchase: purchaseKey(transfer(BETO), TEST_CHAIN), step: "buy" as const, attempt: "elsewhere", hash: `0x${"b4".repeat(32)}` as Hex, nonce: 4, maxFee: "1", sentAt: clock - LOST_AFTER_MS };
+      const own = { purchase: purchaseKey(transfer(ANA), TEST_CHAIN), step: "buy" as const, attempt: "tab-2", hash: `0x${"a4".repeat(32)}` as Hex, nonce: 4, maxFee: "1", sentAt: clock };
+      records.write(account, [elsewhere, own]);
+      expect(await s.confirm()).toBe(false);
+      // The records follow it, as the sender's `pending` leaves them to.
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, send: { kind: "sending", steps: [{ step: "transfer", state: "sent" }] }, txUrlHash: own.hash });
+      expect(signer.signed).toEqual([]);
+    });
+
     it("should say that there are too many lost tries when a NAME's record step is next", async () => {
       const name = (to: string) => transfer(to, { contractAddress: REGISTRAR, tokenId: "9", item: { name: "pepin.dcl.eth", kind: "NAME" } });
       const s = store(name(ANA));
