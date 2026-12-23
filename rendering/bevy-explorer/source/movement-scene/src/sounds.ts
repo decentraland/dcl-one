@@ -30,7 +30,7 @@ export const STEP_MARKS: Record<string, number[]> = {
 export const SLIDE_MARKS = [frames(0), frames(10), frames(20), frames(30)];
 
 // The step sounds of the gait the keys ask for, or the gait a move the engine makes plays, whichever clip the movement
-// blend plays, and the least time (s) between two of its steps: a clip a scene speeds up, or a switch of clip on the way
+// blend plays; with a stick, of the clip's gait. And the least time (s) between two of its steps: a clip a scene speeds up, or a switch of clip on the way
 // to the gait, steps no faster. Standing keys take the walk's: the blend eases down through the walk.
 type Steps = { sounds: string[]; interval: number };
 const WALK_STEPS: Steps = { sounds: pool('walk', 8), interval: 0.37 };

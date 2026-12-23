@@ -11,7 +11,7 @@ import { grounded, GROUNDED_ANGLE_Y_LEN, groundNormal, groundRayNormal } from '.
 import { moveTowards } from './math';
 import { disableOrientation, GaitKey, glidingSpeed, jogSpeed, keyGait, sprintSpeed, walkSpeed } from './parameters';
 import type { Gait } from './animation-parameters';
-import { airLaunchTime, isGliding, leftEdge, slideVelocity, steepAhead, stunEndTime, stunned, wallContact } from './vertical';
+import { airLaunchTime, isGliding, jumpedOffGround, leftEdge, slideVelocity, steepAhead, stunEndTime, stunned, wallContact } from './vertical';
 import { NO_SLOPE, Slope, slope } from './slope';
 import { getWalkAxis } from './walk';
 import { missedTime, oneStep, ownTime, stepsFor } from './clock';
@@ -101,7 +101,7 @@ function readInput() {
   input.limit = isGliding ? glidingSpeed : key === 'run' ? sprintSpeed : key === 'walk' ? walkSpeed
     // a stick goes from the walk to the jog the further it is pushed
     : stick !== undefined ? walkSpeed + (jogSpeed - walkSpeed) * stick.push : jogSpeed;
-  input.grounded = grounded;
+  input.grounded = grounded || jumpedOffGround;
   input.stick = stickMoves = stick !== undefined;
   if (!isGliding) input.limit *= slopeSpeedFactor();
   gait = input.x === 0 && input.z === 0 ? 'idle' : keyGait(key);
@@ -112,7 +112,7 @@ function readInput() {
 var slopeFactor = 1;
 function slopeSpeedFactor(): number {
   const n = groundNormal.y >= GROUNDED_ANGLE_Y_LEN ? groundNormal : groundRayNormal;
-  if (grounded && n.y >= GROUNDED_ANGLE_Y_LEN && Vector3.lengthSquared(movementAxis) > 0) {
+  if (input.grounded && n.y >= GROUNDED_ANGLE_Y_LEN && Vector3.lengthSquared(movementAxis) > 0) {
     // the move direction projected onto the ground plane: its angle above the horizontal
     const un = movementAxis.x * n.x + movementAxis.z * n.z;
     const angle = Math.atan2(-un * n.y, Math.hypot(movementAxis.x - un * n.x, movementAxis.z - un * n.z)) * 180 / Math.PI;
@@ -261,7 +261,7 @@ function airDrag(s: State, h: number) {
 }
 
 // The launch goes along the input at the impulse or the current speed, whichever is higher. An input longer than 1 (two
-// held keys) counts as 1, so a diagonal launches as fast as a straight move; a shorter analog input keeps its length.
+// held keys) counts as 1, so a diagonal launches as fast as a straight move. A stick's is always 1 long.
 // Air drag and acceleration take back any excess over the gait's speed. With no movement key held the launch stops the
 // move.
 function airLaunch(s: State, c: StepInput) {
@@ -298,9 +298,10 @@ export function updateHorizontalVelocity(push: { x: number, z: number } = { x: 0
   advance(state, input, ownTime, prevInput.grounded && grounded);
 
   composeHorizontalReply(state.vx, state.vz, state.ex + push.x, state.ez + push.z,
-    input.grounded ? steepAhead() : null, input.grounded ? wallContact() : null, slope, velocity.y, slideVelocity());
+    grounded ? steepAhead() : null, grounded ? wallContact() : null, slope, velocity.y, slideVelocity());
 
   copyInput(input, prevInput);
+  prevInput.grounded = grounded;
 
   // the move velocity alone, without pushes and before the cuts: the avatar faces its heading
   setOrientation(state.vx, state.vz, stunned());

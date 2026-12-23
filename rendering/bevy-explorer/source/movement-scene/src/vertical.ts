@@ -73,6 +73,10 @@ export function updateVerticalVelocity() {
   followsGround = centreOnGround();
 }
 
+// A jump left the ground on this tick: the avatar stood there up to the jump, so the tick's move is still one on the
+// ground (readInput, src/horizontal.ts).
+export var jumpedOffGround = false;
+
 // The engine's last move left the avatar held on the ground where the casts find none (updateVerticalVelocity).
 var heldOffGround = false;
 
@@ -600,6 +604,7 @@ function applyJumpAndGravity(noGravity: boolean) {
   else if (!onGround) vstate.topY = vstate.prop === GlideProp.GLIDING ? playerPosition.y : playerPosition.y > placedY ? Math.max(vstate.topY, playerPosition.y) : vstate.topY;
   vstate.launched = false;
   vstate.airLaunched = false;
+  jumpedOffGround = false;
   const replyVy = verticalTick(
     vstate, prevExternalVelocity.y, onGround, pushLaunched, pressed, running, noGravity, ownTime, tickTime, slope,
     { time: missedTime, pressed: prevJumpPressed, running: prevRunning }, pressed && !prevJumpPressed,
@@ -608,6 +613,7 @@ function applyJumpAndGravity(noGravity: boolean) {
   if (pushLaunched && vstate.vy + vstate.ve + legacyVerticalSpeed() <= 0) pushLaunched = false;
   if (vstate.launched) {
     jumpStartHeight = playerPosition.y;
+    jumpedOffGround = onGround && !pushLaunched;
     setGrounded(false);
   }
   if (vstate.airLaunched) {

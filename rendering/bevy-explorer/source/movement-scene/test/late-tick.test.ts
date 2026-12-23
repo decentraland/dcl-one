@@ -1,5 +1,6 @@
 // A tick that covers frames the scene missed: they run on the last tick's keys, and the tick's own frame on its own, for
-// the walk, the jump and the glider alike (src/clock.ts). The whole scene runs, over a flat floor at y 0.
+// the walk, the jump and the glider alike (src/clock.ts). And keys that change on the tick a jump leaves the ground. The
+// whole scene runs, over a flat floor at y 0 or a slope.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
@@ -21,6 +22,10 @@ let ticks = 0
 let timestamp = 0
 let requested = zero
 let actual = zero
+// the floor's rise per metre forward
+let rise = 0
+let jogSpeed: number | undefined = undefined
+const floor = (position: { z: number }) => rise * position.z
 
 // One tick, `frames` frames after the last one, with the keys that went down and up since: the engine moves the avatar
 // at the last reply until the frame before this one, and the reply to this tick moves it from here.
@@ -34,15 +39,17 @@ async function tick(frames = 1, keys: { down?: InputAction[], up?: InputAction[]
   })
   AvatarMovementInfo.createOrReplace(player, {
     stepTime: FRAME, previousStepTime: frames * FRAME, requestedVelocity: requested, actualVelocity: actual,
-    externalVelocity: zero, activeAvatarLocomotionSettings: undefined, activeInputModifier: undefined, controlled: true,
+    externalVelocity: zero, activeAvatarLocomotionSettings: { jogSpeed }, activeInputModifier: undefined, controlled: true,
   })
   for (const [entity, ray, transform] of engine.getEntitiesWith(Raycast, Transform)) {
     if (ray.direction?.$case !== 'globalDirection' || ray.direction.globalDirection.y !== -1) continue
     const direction = { x: 0, y: -1, z: 0 }
-    const length = position.y + transform.position.y
-    const globalOrigin = { x: position.x, y: length, z: position.z }
+    const globalOrigin = { x: position.x, y: position.y + transform.position.y, z: position.z }
+    const length = globalOrigin.y - floor(position)
+    const up = Math.hypot(1, rise)
+    const normalHit = { x: 0, y: 1 / up, z: -rise / up }
     const hits = length <= ray.maxDistance
-      ? [{ position: { ...globalOrigin, y: 0 }, globalOrigin, direction, normalHit: { x: 0, y: 1, z: 0 }, length }] : []
+      ? [{ position: { ...globalOrigin, y: floor(position) }, globalOrigin, direction, normalHit, length }] : []
     RaycastResult.createOrReplace(entity, { globalOrigin, direction, hits, tickNumber: ticks })
   }
   for (const [state, buttons] of [[PointerEventType.PET_DOWN, keys.down], [PointerEventType.PET_UP, keys.up]] as const) {
@@ -57,22 +64,24 @@ async function tick(frames = 1, keys: { down?: InputAction[], up?: InputAction[]
 }
 
 function move(position: { x: number, y: number, z: number }) {
-  const y = Math.max(0, position.y + requested.y * FRAME)
-  actual = { ...requested, y: (y - position.y) / FRAME }
+  const { y } = position
   position.x += requested.x * FRAME
-  position.y = y
   position.z += requested.z * FRAME
+  position.y = Math.max(floor(position), y + requested.y * FRAME)
+  actual = { ...requested, y: (position.y - y) / FRAME }
 }
 
 const IA_JUMP = InputAction.IA_JUMP
 const IA_FORWARD = InputAction.IA_FORWARD
 const IA_RIGHT = InputAction.IA_RIGHT
+const IA_BACKWARD = InputAction.IA_BACKWARD
 
 // Back on the ground, no key held, every timer of the last jump run out.
 async function land() {
-  await tick(1, { up: [IA_JUMP, IA_FORWARD, IA_RIGHT] })
+  await tick(1, { up: [IA_JUMP, IA_FORWARD, IA_RIGHT, IA_BACKWARD] })
   for (let i = 0; i < 200; i++) await tick()
-  assert.ok(Transform.get(player).position.y < 1e-3 && glideProp === GlideProp.CLOSED)
+  const { position } = Transform.get(player)
+  assert.ok(position.y < floor(position) + 1e-3 && glideProp === GlideProp.CLOSED)
 }
 
 test('a walk and a jump start on the tick that brings the press, whether or not the scene missed a frame', async () => {
@@ -134,4 +143,46 @@ test('a tick that missed nothing runs whole on its own keys, however the engine 
   }
   beginTick(3 * FRAME, FRAME)
   assert.ok(Math.abs(missedTime - 2 * FRAME) < 1e-9 && Math.abs(ownTime - FRAME) < 1e-9)
+})
+
+test('a direction pressed on the tick of the jump takes the slope speed of that direction', async () => {
+  rise = 0.5
+  const fastest: number[] = []
+  for (const early of [0, 1]) {
+    await land()
+    await tick(1, { down: [IA_FORWARD] })
+    for (let i = 0; i < 30; i++) await tick()
+    await tick(1, { up: [IA_FORWARD] })
+    for (let i = 0; i < 30; i++) await tick()
+    if (early) await tick(1, { down: [IA_BACKWARD] })
+    await tick(1, { down: early ? [IA_JUMP] : [IA_JUMP, IA_BACKWARD] })
+    let speed = 0
+    for (let i = 0; i < 60; i++) speed = Math.max(speed, Math.abs((await tick()).z))
+    fastest.push(speed)
+  }
+  rise = 0
+  Transform.getMutable(player).position = { ...zero }
+  assert.ok(fastest[0] > 9.3 && Math.abs(fastest[0] - fastest[1]) < 0.05, `down the slope: ${fastest}`)
+})
+
+test('keys let go on the tick of the jump stop the move as on the ground', async () => {
+  await land()
+  await tick(1, { down: [IA_FORWARD] })
+  for (let i = 0; i < 30; i++) await tick()
+  const { z } = Transform.get(player).position
+  await tick(1, { down: [IA_JUMP], up: [IA_FORWARD] })
+  for (let i = 0; i < 60; i++) await tick()
+  const carried = Transform.get(player).position.z - z
+  assert.ok(carried < 0.3, `carried ${carried} m`)
+})
+
+test('a jog speed that is not finite leaves the default, and the next one counts', async () => {
+  await land()
+  await tick(1, { down: [IA_FORWARD] })
+  for (const [set, speed] of [[Infinity, 8], [NaN, 8], [5, 5]]) {
+    jogSpeed = set
+    for (let i = 0; i < 60; i++) await tick()
+    assert.ok(Math.abs(requested.z - speed) < 0.05, `${set}: ${requested.z}`)
+  }
+  jogSpeed = undefined
 })
