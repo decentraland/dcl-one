@@ -373,7 +373,7 @@ describe("EthereumPay", () => {
       ["before its review", null],
       ["as it is sent", { kind: "failed", reason: "rejected", steps: [{ step: "buy", state: "waiting" }] }],
     ])("should say so %s, with nothing to confirm, and look again when asked", (_when, send) => {
-      show({ funds: "checking", review: null, send: send as EthereumPurchaseView["send"], waitsForAnother: { txUrl: "https://etherscan.io/tx/0xb" } });
+      show({ funds: "checking", review: null, send: send as EthereumPurchaseView["send"], waitsForAnother: { txUrl: "https://etherscan.io/tx/0xb", earlierTransfer: false } });
       mount();
       expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
       expect(screen.getByTestId("ethereum-notice")).toHaveAttribute("data-reason", "waits");
@@ -384,7 +384,7 @@ describe("EthereumPay", () => {
     });
 
     it("should still say what a step of this one cost", () => {
-      show({ review: null, waitsForAnother: { txUrl: null }, send: { kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "confirmed", fee: 1n }, { step: "buy", state: "waiting" }] } });
+      show({ review: null, waitsForAnother: { txUrl: null, earlierTransfer: false }, send: { kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "confirmed", fee: 1n }, { step: "buy", state: "waiting" }] } });
       mount();
       expect(screen.getByTestId("ethereum-send")).toHaveTextContent("MANA authorized");
     });

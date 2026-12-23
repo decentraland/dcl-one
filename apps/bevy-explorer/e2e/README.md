@@ -215,6 +215,18 @@ the machine's GPU (`pnpm run gpu-probe`) with the results. At the end the demo a
 cleared, the session goes back to the Max Avatars setting, and nametags and the demo emote go
 back to what they were.
 
+## Remote pose sampling
+
+Use live remote players. Query `/avatar_pose_lod` and toggle
+`/avatar_pose_lod false` then `/avatar_pose_lod true` in preview mode. With Unlimited Avatars,
+cross ranks 100, 200 and 300 in both directions. Check that a faster rate persists
+through ranks 110, 220 and 330 respectively. Try 50 nearby remotes with
+`/ik crowd limit 10`, then restore `/ik crowd limit 100`. Record motion and check hide, reveal and preview exit.
+Try a 10° photo, a cinematic virtual camera and an active scene texture camera
+separately. After a frame, expect `enabled` true, `active` false and `held` zero.
+When the view closes or the texture camera becomes inactive, expect `active` true
+and some poses held again when the crowd exceeds the limit. Ordinary demo avatars stay at full rate.
+
 ## Loading-time check
 
 `scripts/loading-time.ts` measures the live web client at the fixed locations of

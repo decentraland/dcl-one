@@ -19,6 +19,7 @@ import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import type { SigningIntent } from "@shop/market/lib/signingIntent";
 import { ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import type { Bid } from "@shop/market/lib/api";
+import type { EthereumAction } from "@shop/market/lib/ethereumActions";
 import { ensureManaAllowance, readManaAllowance, readManaBalance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, onChainTrade, postTrade, relayAcceptTrade, signedBySigner, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
 import { readContract } from "../lib/rpc";
@@ -218,6 +219,12 @@ function hasOwnConditions(trade: Trade): boolean {
   return !Number.isSafeInteger(effective) || wholeSeconds(effective) > wholeSeconds(Date.now() + EFFECTIVE_SKEW_MS) || !/^(0x)?0*$/i.test(allowedRoot || "0x") || (externalChecks ?? []).length > 0;
 }
 
+/** The trade ends when its row says: the contract holds whole seconds, so the two are the same second. */
+const endsAsShown = (trade: Trade, bid: Bid): boolean => Number.isSafeInteger(trade.checks.expiration) && wholeSeconds(trade.checks.expiration) === wholeSeconds(bid.expiresAt);
+
+/** What an email account accepts: an offer with no conditions, for one use and with no proof, which its bidder doesn't sign. */
+const plainOffer = (trade: Trade): boolean => !hasOwnConditions(trade) && trade.checks.uses === 1 && (trade.checks.allowedProof ?? []).length === 0;
+
 /**
  * The trade starts after this device's now, by no more than clocks differ by. The marketplace refuses it even a second
  * early, and this clock may be the one behind: it is tried again later, never sent now.
@@ -254,6 +261,32 @@ async function checkLegacyBid(bid: Bid, contract: string): Promise<void> {
   if (!sameAddress(bidder, bid.bidder) || price !== acceptablePrice(bid)) throw new OfferMismatchError();
   if (expiresAt <= BigInt(wholeSeconds(Date.now()))) throw new OfferClosedError();
   if (!Number.isSafeInteger(bid.expiresAt) || expiresAt !== BigInt(wholeSeconds(bid.expiresAt))) throw new OfferMismatchError();
+}
+
+/**
+ * What an email account sends on Ethereum to accept `bid` for its `token`: the acceptance of exactly the offer its row shows,
+ * with the permission its marketplace needs over the collection. Nothing is asked for an offer that isn't the row's, that its
+ * bidder didn't sign, that is the account's own, or that the marketplace would refuse; a legacy one is taken by another contract.
+ */
+export async function prepareAcceptance(bid: Bid, token: { contractAddress: string; tokenId: string; chainId: number }, account: string): Promise<{ accept: Extract<EthereumAction, { name: "acceptOffer" }>; allow: Extract<EthereumAction, { name: "allowSales" }> }> {
+  const price = acceptablePrice(bid);
+  if (price === null || !isBidTrade(bid) || sameAddress(bid.bidder, account) || !sameAddress(bid.contractAddress, token.contractAddress) || bid.tokenId !== token.tokenId || bid.chainId !== token.chainId) throw new OfferMismatchError();
+  const trade = frozenCopy(
+    await fetchTrade(bid.tradeId!).catch((e: unknown) => {
+      throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
+    }),
+  );
+  const market = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
+  if (!market || !sameAddress(market.address, bid.tradeContractAddress) || !isBidsTrade(trade, bid) || !endsAsShown(trade, bid)) throw new OfferMismatchError();
+  if (wholeSeconds(trade.checks.expiration) <= wholeSeconds(Date.now())) throw new OfferClosedError();
+  if (!plainOffer(trade)) throw new OfferConditionsError();
+  if (startsSoon(trade)) throw new OfferNotYetEffectiveError();
+  if (!(await signedBySigner(trade))) throw new OfferMismatchError();
+  const [marketplace, owner, contract] = [market.address.toLowerCase(), account.toLowerCase(), token.contractAddress.toLowerCase()];
+  return {
+    accept: { name: "acceptOffer", args: { marketplace, token: { contract, tokenId: BigInt(token.tokenId) }, price, trade: onChainTrade(trade, owner) as unknown as OnChainTrade } },
+    allow: { name: "allowSales", args: { owner, collection: contract, marketplace } },
+  };
 }
 
 /** `approve`: the marketplace may take the collection's tokens. `accept`: the token goes to the bidder. */
@@ -407,10 +440,9 @@ export async function prepareOfferAccept(bid: Bid, account: string): Promise<Pre
   });
   const { checks } = trade;
   if (!sameAddress(trade.contract, bid.tradeContractAddress) || !isBidsTrade(trade, bid)) throw new OfferChangedError();
-  // What the contract holds is whole seconds: the row's date is the one signed when they are the same second.
-  if (!Number.isSafeInteger(checks.expiration) || wholeSeconds(checks.expiration) !== wholeSeconds(bid.expiresAt)) throw new OfferChangedError();
+  if (!endsAsShown(trade, bid)) throw new OfferChangedError();
   if (wholeSeconds(checks.expiration) <= wholeSeconds(Date.now())) throw new OfferClosedError();
-  if (hasOwnConditions(trade) || checks.uses !== 1 || (checks.allowedProof ?? []).length > 0) throw new OfferConditionsError();
+  if (!plainOffer(trade)) throw new OfferConditionsError();
   if (startsSoon(trade)) throw new OfferNotYetEffectiveError();
   const kept = frozenCopy(trade);
   if (!(await signedBySigner(kept))) throw new OfferUnsupportedError();

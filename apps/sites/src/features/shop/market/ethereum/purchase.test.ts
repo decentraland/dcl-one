@@ -404,6 +404,12 @@ describe("an email account's Ethereum purchase", () => {
       expect(signer.signed).toEqual([]);
     });
 
+    it("should ask once its call takes more gas at the send than was confirmed", async () => {
+      // Reviewed at 200,000 gas, and 240,000 with its margin.
+      expect(await bought(() => (chain.estimate = () => 300_000n))).toBe("fee-moved");
+      expect(signer.signed).toEqual([]);
+    });
+
     it("should send with the confirmed tip when only the suggested one rises", async () => {
       expect(await bought(() => (chain.tip = 2_900_000_000n))).toBe("complete");
       expect(signer.signed[0]).toMatchObject({ maxFeePerGas: MOST, maxPriorityFeePerGas: 1_000_000_000n });
@@ -706,7 +712,7 @@ describe("an email account's Ethereum purchase", () => {
       pending();
       const s = store();
       await s.refresh();
-      expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: another().hash }, review: null, send: null, busy: false });
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: another().hash, earlierTransfer: false }, review: null, send: null, busy: false });
       await s.confirm();
       expect(chain.sent).toEqual([]);
       // Mined: the allowance is spent, so this one takes an approve of its own.
@@ -736,7 +742,7 @@ describe("an email account's Ethereum purchase", () => {
         records.write(signer.address, kept);
         const s = store();
         await s.refresh();
-        expect(s.snapshot().waitsForAnother).toEqual({ hash: another().hash });
+        expect(s.snapshot().waitsForAnother).toEqual({ hash: another().hash, earlierTransfer: false });
       }
     });
 

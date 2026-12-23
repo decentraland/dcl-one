@@ -321,8 +321,8 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   { name: "removeListing", definedIn: `${SITES}/data/lib/creators/sales.ts`, users: [`${SITES}/features/creators/hooks/useSales.ts`] },
   { name: "guardedGiftProvider", definedIn: "apps/bevy-explorer/src/play/shell/gift/guard.ts", users: ["apps/bevy-explorer/src/play/shell/gift/gifting.ts"] },
   // Its `confirm` and `confirmFee` send from an email account with no wallet window: only the dialog that shows what is sent
-  // and its fee may call them. They are a purchase's, an offer's (its approval), an offer's cancel, and the approval of the
-  // open offers again.
+  // and its fee may call them. They are a purchase's, an offer's (its approval), an offer's cancel, the approval of the
+  // open offers again, and an action's, whose screens share one hook.
   {
     name: "useEthereumPurchase",
     definedIn: `${SHOP}/market/ethereum/useEthereumPurchase.ts`,
@@ -331,6 +331,7 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
       `${SHOP}/market/components/CancelEthereumOffer.tsx`,
       `${SHOP}/market/components/EthereumOffer.tsx`,
       `${SHOP}/market/components/OffersApproval.tsx`,
+      `${SHOP}/market/components/useEthereumAction.tsx`,
     ],
   },
   // The calls that buy, and the useCredits around them. `encodeUseCredits` is the cart's (encoding.ts) and the NAME's

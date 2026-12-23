@@ -41,8 +41,7 @@ pub struct HeadIkRig {
     /// `[upper_chest, neck, head]`). Each entry is `(bone, yaw_weight,
     /// pitch_weight)`; weights per axis sum to ~1 across the chain so the
     /// total swing is preserved. Spine takes more yaw, head takes more
-    /// pitch — matches Unity's TwistChain split without needing a generic
-    /// chain solver.
+    /// pitch.
     chain: Vec<(Entity, f32, f32)>,
     /// Smoothed yaw stored as an offset from the avatar's body forward
     /// (DCL convention). Storing relative — not absolute world yaw — means
@@ -188,8 +187,15 @@ pub(super) fn cache_head_ik_rig(
 /// before animation runs, so a clip with no track for a bone leaves it at
 /// rest instead of holding the previous frame's swing — the swing is only
 /// ever applied once.
-fn reset_head_ik_chain(rigs: Query<&HeadIkRig>, mut transforms: Query<&mut Transform>) {
-    for rig in &rigs {
+fn reset_head_ik_chain(
+    rigs: Query<(Entity, &HeadIkRig)>,
+    clock: crate::PoseClock,
+    mut transforms: Query<&mut Transform>,
+) {
+    for (root, rig) in &rigs {
+        if clock.delta(root).is_none() {
+            continue;
+        }
         for &(bone, _, _) in &rig.chain {
             if let Ok(mut t) = transforms.get_mut(bone) {
                 t.rotation = Quat::IDENTITY;
@@ -199,7 +205,7 @@ fn reset_head_ik_chain(rigs: Query<&HeadIkRig>, mut transforms: Query<&mut Trans
 }
 
 pub(super) fn apply_head_ik(
-    time: Res<Time>,
+    clock: crate::PoseClock,
     config: Res<HeadIkConfig>,
     mut avatars: Query<
         (
@@ -226,13 +232,6 @@ pub(super) fn apply_head_ik(
         }
         return;
     }
-    let dt = time.delta_secs();
-    let alpha = if dt > 0.0 {
-        1.0 - (-dt / config.smooth_seconds).exp()
-    } else {
-        0.0
-    };
-
     let mut writes: Vec<(Entity, Quat)> = Vec::new();
 
     for (avatar_entity, mut rig, head_sync, point_at, emotes, remote, paused) in &mut avatars {
@@ -245,6 +244,10 @@ pub(super) fn apply_head_ik(
             rig.prev_dcl_avatar_yaw = None;
             continue;
         }
+        let Some(dt) = clock.delta(avatar_entity) else {
+            continue;
+        };
+
         // Avatar body forward (DCL convention: sign-flipped Y from bevy
         // world). Used as the constraint reference and as the neutral pose
         // we blend back to when the gaze input is off or out of range.
@@ -253,6 +256,12 @@ pub(super) fn apply_head_ik(
         };
         let bevy_yaw = avatar_global.rotation().to_euler(EulerRot::YXZ).0;
         let dcl_avatar_yaw = -bevy_yaw.to_degrees();
+
+        let alpha = if dt > 0.0 {
+            1.0 - (-dt / config.smooth_seconds).exp()
+        } else {
+            0.0
+        };
 
         // Subtract the body's frame-to-frame rotation from the stored
         // yaw offset before smoothing. The offset is body-relative, so a
@@ -309,8 +318,7 @@ pub(super) fn apply_head_ik(
         // stays within the reachable cone; otherwise the target is the
         // neutral (zero offset, level) pose. Both blend-in and blend-out
         // flow through the same smoothing path below. An emote (full or
-        // upper body) owns the head (as unity's HeadIK gate), so it releases
-        // the gaze.
+        // upper body) owns the head, so it releases the gaze.
         let yaw_dev = wrap_180(gaze_yaw_deg - dcl_avatar_yaw);
         let active = !fading
             && gaze_active
@@ -379,6 +387,54 @@ pub(super) fn apply_head_ik(
 mod tests {
     use super::*;
     use common::structs::{ForeignAvatar, PrimaryCamera};
+
+    #[test]
+    fn held_head_waits_for_the_accumulated_pose_time() {
+        use crate::pose_lod::PoseCadence;
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<HeadIkConfig>()
+            .add_systems(Update, (reset_head_ik_chain, apply_head_ik).chain());
+        let root = app
+            .world_mut()
+            .spawn((
+                AvatarShape(default()),
+                Transform::default(),
+                HeadSync::default(),
+                PointAtSync::default(),
+                PoseCadence::held(),
+            ))
+            .id();
+        let rotation = Quat::from_rotation_y(0.5);
+        let head = app
+            .world_mut()
+            .spawn((Transform::from_rotation(rotation), ChildOf(root)))
+            .id();
+        app.world_mut().entity_mut(root).insert(HeadIkRig {
+            head,
+            chain: vec![(head, 1., 1.)],
+            yaw_offset_deg: 20.,
+            pitch_deg: 0.,
+            prev_dcl_avatar_yaw: None,
+        });
+        app.update();
+        assert_eq!(
+            app.world().get::<Transform>(head).unwrap().rotation,
+            rotation
+        );
+        assert_eq!(
+            app.world().get::<HeadIkRig>(root).unwrap().yaw_offset_deg,
+            20.
+        );
+        app.world_mut().get_mut::<PoseCadence>(root).unwrap().delta = Some(SMOOTH_TAU);
+        app.update();
+        assert!(
+            (app.world().get::<HeadIkRig>(root).unwrap().yaw_offset_deg
+                - 20. / std::f32::consts::E)
+                .abs()
+                < 0.001
+        );
+    }
 
     fn fading_gaze() -> (App, Entity, Entity, f32) {
         let mut app = App::new();

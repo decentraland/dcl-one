@@ -86,6 +86,8 @@ pub mod pause_hidden;
 pub mod point_at_ik;
 #[cfg(feature = "explorer")]
 pub mod point_at_marker;
+#[cfg(feature = "explorer")]
+mod pose_lod;
 mod processing_timing;
 #[cfg(feature = "explorer")]
 mod reaction;
@@ -94,6 +96,26 @@ mod remote_ik;
 pub(crate) mod remote_timeline;
 pub mod spring_bones;
 mod two_bone_ik;
+
+/// IK integrates all time since the last sampled pose. A held pose already includes IK.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct PoseClock<'w, 's> {
+    time: Res<'w, Time>,
+    #[cfg(feature = "explorer")]
+    poses: Query<'w, 's, &'static pose_lod::PoseCadence>,
+    #[cfg(not(feature = "explorer"))]
+    _marker: std::marker::PhantomData<&'s ()>,
+}
+
+impl PoseClock<'_, '_> {
+    fn delta(&self, _root: Entity) -> Option<f32> {
+        #[cfg(feature = "explorer")]
+        if let Ok(pose) = self.poses.get(_root) {
+            return pose.delta;
+        }
+        Some(self.time.delta_secs())
+    }
+}
 
 #[cfg(test)]
 mod outline_emission;
@@ -269,6 +291,7 @@ impl Plugin for AvatarPlugin {
         app.add_plugins(PointAtIkPlugin);
         app.add_plugins(PointAtMarkerPlugin);
         app.add_plugins(pause_hidden::PauseHiddenAvatarsPlugin);
+        app.add_plugins(pose_lod::PoseLodPlugin);
         app.add_plugins(self_replica::SelfReplicaPlugin);
         app.add_plugins(max_avatars::MaxAvatarsPlugin);
         app.add_systems(

@@ -448,7 +448,7 @@ describe("EthereumOffer", () => {
   });
 
   it("should wait for another purchase or offer on its way", async () => {
-    show({ review: null, funds: "checking", waitsForAnother: { txUrl: null } });
+    show({ review: null, funds: "checking", waitsForAnother: { txUrl: null, earlierTransfer: false } });
     await mount();
     await type();
     expect(await screen.findByText(/Another purchase or offer of yours is still on its way/)).toBeInTheDocument();
