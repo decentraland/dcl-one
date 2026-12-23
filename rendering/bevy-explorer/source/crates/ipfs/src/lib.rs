@@ -2176,8 +2176,8 @@ impl IpfsIo {
     /// is gone (a definitive status, or not a definition) is left out; the answer says whether
     /// one that may come back is unread ([`SceneDefinitions::unread`]).
     ///
-    /// Until the loader has placed all of the realm's scenes (`all_placed`), it may hold a
-    /// landing on what this answers, so the read is bounded. The definitions are read a batch
+    /// A `patient` read reads them as any content. Otherwise the loader may hold a landing on
+    /// what this answers, so the read is bounded. The definitions are read a batch
     /// at a time. A quick failure is asked again as for any content, but a host slow to answer
     /// is not waited out, so a content server that never answers is known in
     /// `LANDING_DEFINITION_WAIT` while a slow but progressing transfer completes. Once that wait
@@ -2186,12 +2186,12 @@ impl IpfsIo {
     pub fn scene_definitions(
         self: &Arc<Self>,
         paths: Vec<IpfsPath>,
-        all_placed: bool,
+        patient: bool,
     ) -> SceneDefinitionsTask {
         let ipfs = self.clone();
         IoTaskPool::get().spawn_compat(async move {
             let mut answer = SceneDefinitions::default();
-            if all_placed {
+            if patient {
                 for path in paths.iter() {
                     match read_definition(&ipfs, path, None).await {
                         Ok(ent) => answer.read.extend(ent),
@@ -3932,7 +3932,7 @@ mod tests {
     #[test]
     fn a_world_whose_content_never_answers_fails_its_first_request_in_time() {
         let started = super::Instant::now();
-        let answer = first_world_request(silent_realm(|_, _| None), 2);
+        let answer = first_world_request(silent_realm(|_, _| None), 2, SHORT);
         assert!(answer.read.is_empty() && answer.unread);
         assert!(started.elapsed() < super::Duration::from_secs(5));
     }
@@ -3948,7 +3948,7 @@ mod tests {
             ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             None
         });
-        assert!(first_world_request(content, 40).unread);
+        assert!(first_world_request(content, 40, SHORT).unread);
         assert!(started.elapsed() < super::Duration::from_secs(5));
         std::thread::sleep(super::Duration::from_millis(200));
         assert_eq!(ASKED.load(std::sync::atomic::Ordering::SeqCst), 4);
@@ -3969,7 +3969,7 @@ mod tests {
                 "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
             ))
         });
-        let answer = first_world_request(content, 2);
+        let answer = first_world_request(content, 2, super::Duration::from_secs(10));
         assert!(answer.read.is_empty() && answer.unread);
     }
 
@@ -3987,7 +3987,7 @@ mod tests {
             }
             Some(scene_definition_answer())
         });
-        let answer = first_world_request(content, 3);
+        let answer = first_world_request(content, 3, super::Duration::from_secs(10));
         assert_eq!(answer.read.len(), 2);
         assert!(answer.unread);
     }
@@ -4006,7 +4006,7 @@ mod tests {
                     .to_owned(),
             )
         });
-        let answer = first_world_request(content, 17);
+        let answer = first_world_request(content, 17, super::Duration::from_secs(10));
         assert_eq!(answer.read.len(), 1);
         assert!(answer.unread);
     }
@@ -4038,22 +4038,30 @@ mod tests {
             }
             Some(scene_definition_answer())
         });
-        let answer = first_world_request(content, 2);
+        let answer = first_world_request(content, 2, super::Duration::from_secs(10));
         assert_eq!(answer.read.len(), 2);
         assert!(!answer.unread);
         assert!(FAILED.load(std::sync::atomic::Ordering::SeqCst));
     }
 
-    /// The answer to a request for `scenes` scenes of a world on `content` while none of its
-    /// scenes is placed, with four request slots.
+    /// The header wait of a read whose content server never answers.
     #[cfg(not(target_arch = "wasm32"))]
-    fn first_world_request(content: String, scenes: usize) -> super::SceneDefinitions {
+    const SHORT: super::Duration = super::Duration::from_millis(500);
+
+    /// The answer to a request for `scenes` scenes of a world on `content` while none of its
+    /// scenes is placed, with four request slots, each waiting `answer_limit` for its headers.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn first_world_request(
+        content: String,
+        scenes: usize,
+        answer_limit: super::Duration,
+    ) -> super::SceneDefinitions {
         use super::*;
         use common::util::TaskExt;
 
         bevy::tasks::IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
         let ipfs = Arc::new(IpfsIo {
-            realm_answer_limit: Duration::from_millis(500),
+            realm_answer_limit: answer_limit,
             ..IpfsIo::new(
                 false,
                 Box::new(bevy::asset::io::memory::MemoryAssetReader {

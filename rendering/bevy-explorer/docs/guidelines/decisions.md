@@ -2461,22 +2461,26 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   asked again as for any content, but a definition waits 20 s for its headers once, a host's
   Retry-After is not waited out, and a transfer that keeps going is never cut. A definition that
   is gone is left out; one that may come back is asked for again 11 s later. The scenes read are
-  placed. While one is unread, a landing with a way back waits on its parcel if no placed scene
-  covers it, or if it is to land on the first listed scene (no manifest) and that scene is
-  unread: the parcel stays unresolved even outside the placed scenes, no other parcel is taken as
-  empty, and the request counts as failed. Otherwise the world's scenes are taken as placed, as
-  when all are read: a world with one scene that keeps failing is entered with the others. A
-  world whose spawn is an empty parcel is sent back while another definition keeps failing. A
-  world's content server that hangs fails requests at about 20, 50 and 80 s, and sends the
-  player back at about 80 s. A city whose content server hangs may take longer: a failure while
-  its scene list is still on its way is not counted, so a fourth request may be needed, and the
-  loading screen's Connection Error may come first. A change within the realm the player is in
-  arms no way back. Failures for other parcels, or while the player is in the world, end
-  nothing, and an arrival in the world ends the landing. A
-  realm entered from a lobby, or by a way back, has no way back: a landing there that cannot fetch
-  its scenes still ends on the 2-minute Connection Error. A landing scene whose definition loads
-  but which never starts is not taken back, as in unity-explorer: the loading screen's 2-minute
-  limit ends it.
+  placed. While one is unread, a landing whose parcel no placed scene covers waits on it: the
+  parcel stays unresolved even outside the placed scenes, and no other parcel is taken as empty.
+  With a way back, the request counts as failed. Without one (from a lobby, or a way back
+  itself), the missing scenes are read once more as any content, 11 s later, before the world's
+  scenes are taken as placed and the player lands where they are. Otherwise they are taken as
+  placed at once: a world with one scene that keeps failing is entered with the others. A world
+  whose spawn is an empty parcel is sent back while another definition keeps failing. With no
+  manifest, the player lands where they were while the first listed scene is unread, if a placed
+  scene covers that parcel, and is moved once it is read, as before. A world whose only scenes
+  are gone (404) places nothing and counts no failure, so its landing ends on the 2-minute
+  Connection Error, as before. A world's content server that hangs fails requests at about 20,
+  50 and 80 s, and sends the player back at about 80 s. A city whose content server hangs may
+  take longer: a failure while its scene list is still on its way is not counted, so a fourth
+  request may be needed, and the loading screen's Connection Error may come first. A change
+  within the realm the player is in arms no way back. Failures for other parcels, or while the
+  player is in the world, end nothing, and an arrival in the world ends the landing. In a realm
+  entered from a lobby, or by a way back, a landing that cannot fetch its scenes ends on the
+  2-minute Connection Error, unless it is a world with another scene placed, where the player
+  lands where they are. A landing scene whose definition loads but which never starts is not
+  taken back, as in unity-explorer: the loading screen's 2-minute limit ends it.
 - **A service that hasn't connected is named, and nothing waits for it.** unity-explorer's
   `EnsureLivekitConnectionStartupOperation` holds the first entry for 30 s waiting for its rooms
   and then fails it with Connection Error. Here the player enters at once, and each service the

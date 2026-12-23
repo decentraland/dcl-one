@@ -1935,6 +1935,59 @@ fn a_landing_on_a_world_scene_that_keeps_failing_goes_back() {
     assert!(told_the_change_failed(&lines), "{lines:?}");
 }
 
+// A landing with no way back, whose scene answers a passing failure while another scene reads,
+// waits on its parcel and reads the scene once more as any content: the player lands in it, not
+// on empty ground. The second read comes once the failure is no longer remembered, so this test
+// takes a little over 11 s.
+#[test]
+fn a_landing_with_no_way_back_reads_its_scene_once_more() {
+    static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let (mut app, player) = realm_app_taking_changes();
+    // out of the world, with nothing recorded: the change arms no way back
+    app.world_mut()
+        .entity_mut(player)
+        .insert(OutOfWorld::at_spawn_point(None));
+    app.insert_resource(ipfs::RealmFallback::new(
+        std::time::Duration::ZERO,
+        ipfs::DOWNLOAD_RETRY_AFTER + std::time::Duration::from_secs(1),
+    ));
+    let world = realm_serving(
+        |address| world_listing(address, &["bafylanding", "bafyfar"]),
+        |request_line| {
+            if request_line.contains("bafyfar") {
+                ("200 OK", scene_on("5,5"))
+            } else if !request_line.contains("bafylanding") {
+                ("404 Not Found", String::new())
+            } else if !REFUSED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                ("429 Too Many Requests", String::new())
+            } else {
+                ("200 OK", scene_on("0,0"))
+            }
+        },
+    );
+    change_to(&mut app, player, &world);
+    assert!(!app.world().resource::<ipfs::RealmFallback>().is_landing());
+
+    let start = std::time::Instant::now();
+    loop {
+        app.update();
+        match app.world().resource::<ScenePointers>().get(IVec2::ZERO) {
+            Some(PointerResult::Exists { hash, .. }) => {
+                assert_eq!(hash, "bafylanding");
+                break;
+            }
+            Some(PointerResult::Nothing) => panic!("the landing parcel was taken as empty"),
+            None => (),
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "the landing scene was not read again"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(REFUSED.load(std::sync::atomic::Ordering::SeqCst));
+}
+
 /// A world's about on `address` listing the scenes `ids` on its content server.
 fn world_listing(address: &str, ids: &[&str]) -> serde_json::Value {
     serde_json::json!({
