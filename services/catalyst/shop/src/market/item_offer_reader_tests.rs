@@ -170,6 +170,9 @@ fn requests() -> Vec<String> {
         "minPriceCredits=10&maxPriceCredits=90&sortBy=most_expensive",
         "discounted=true",
         "discounted=false",
+        "network=ETHEREUM",
+        "network=MATIC",
+        "network=ETHEREUM&sortBy=cheapest&first=1",
     ]
     .into_iter()
     .map(str::to_string)
@@ -248,6 +251,7 @@ impl Fx {
         feed: FeedClock,
     ) -> Vec<Value> {
         let mut first = Vec::new();
+        let (mut all, mut by_network) = (0, 0);
         for query in requests() {
             let f = parse_unified_filters(&pairs(&query));
             let today = page(tx, build_unified_items_sql(&f, rate(), feed)).await;
@@ -269,10 +273,18 @@ impl Fx {
                     "{label}: the gated read on `{query}`, live {live:?}"
                 );
             }
+            if let Some(network) = query.strip_prefix("network=").filter(|n| !n.contains('&')) {
+                assert!(
+                    today.0.iter().all(|row| row["network"] == network),
+                    "{label}: only {network} on `{query}`"
+                );
+                by_network += today.1;
+            }
             if query.is_empty() {
-                first = today.0;
+                (first, all) = today;
             }
         }
+        assert_eq!(by_network, all, "{label}: each item is on one network");
         self.grid_agrees(tx, label, gate, feed).await;
         first
     }
