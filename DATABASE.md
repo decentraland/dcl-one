@@ -859,7 +859,7 @@ their publishers wrote both together. The snapshot holds at most 512 jobs, bound
 the sample-time index supports deletion of at most 128 rows older than 24 hours
 every five minutes per publisher. Each prune skips rows held by a concurrent
 heartbeat or prune with `FOR UPDATE SKIP LOCKED`. Reads consider at most 128 recent processes and return at most
-4,096 jobs, reporting truncation. The API's `sampledAt` and `stale` now
+4,096 jobs, those of the most recent processes, reporting truncation. The API's `sampledAt` and `stale` now
 describe the process heartbeat, also returned as `heartbeatAt`. Heartbeats are
 stale after 30 seconds. Job details become stale with the heartbeat or after 90 seconds.
 Progress, passes and uptime are as of `detailSampledAt`. A failed detail write leaves
