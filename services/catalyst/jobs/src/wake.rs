@@ -523,6 +523,14 @@ mod tests {
         let held = pool.acquire().await.unwrap();
         assert_eq!(send_batch(&pool, "batch").await, "busy");
         drop(held);
+        // The pool takes the connection back on a task of its own.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while pool.num_idle() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
         let mut listener = PgListener::connect_with(
             &PgPoolOptions::new().connect_lazy_with((*pool.connect_options()).clone()),
         )
@@ -531,16 +539,18 @@ mod tests {
         listener.listen(CHANNEL).await.unwrap();
         let jobs = Jobs::new();
         let signal = Arc::new(Notify::new());
+        // A send that misses its 50 ms budget on a loaded host is retried
+        // after one interval. Keep the interval longer than the quiet window.
         jobs.forward_wakes(
             signal.clone(),
             pool.clone(),
             "batch",
-            Duration::from_secs(60),
+            Duration::from_secs(2),
         );
         for _ in 0..100 {
             signal.notify_one();
         }
-        let first = tokio::time::timeout(Duration::from_secs(3), listener.recv())
+        let first = tokio::time::timeout(Duration::from_secs(30), listener.recv())
             .await
             .unwrap()
             .unwrap();

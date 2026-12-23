@@ -611,8 +611,8 @@ that producers have switched, particularly during listener downtime.
    Credits grants take `idempotencyKey` in the JSON body instead. The grant
    handler trims surrounding whitespace, treats an empty result as unkeyed
    and accepts up to 200 printable, non-space ASCII characters. Grants
-   reserve the case-insensitive `mana-topup:` prefix for recovery. It
-   requires a valid transaction hash and records a purchase.
+   reserve the case-insensitive `mana-topup:` prefix for
+   [verified MANA top-up recovery](#verified-mana-top-up-recovery).
 4. Serialize decisions for each affected wallet, including linked wallets.
    Expect HTTP 200 with `replayed: false` on first commit or `replayed: true`
    and the original result on a duplicate. Replay never restores an old
@@ -640,6 +640,28 @@ increments `credits_wallet_flags_ignored_total` for each message it receives.
 Check for increases on any serving replica. Each subscribed replica sees
 the same notifications. A quiet counter during a disconnect is inconclusive.
 The observer never applies a command or logs wallet details.
+
+## Verified MANA top-up recovery
+
+Use the player's signed claim first. Only an old transfer with a 422 for a
+missing block rate qualifies for operator recovery. Pending payments need
+confirmations. Trial mode disables both claims and recovery.
+
+1. In the authenticated Credits grant handler or console grant, specify the
+   payer as recipient and set the JSON `idempotencyKey` to
+   `mana-topup:<txHash>`. The service verifies the MANA payment to the
+   configured relayer and applies the same start block and confirmation
+   rules as the claim.
+2. Confirm the whole Credit amount. The service uses the lower of the
+   current quote and the nearest recorded rates within 24 hours on either
+   side of the block. One historical side suffices. A mismatch returns
+   422 with the expected Credits, applied rate and source. Review those
+   values before resubmitting. The current quote can change. If neither
+   side is available, recovery remains unavailable. Do not retry under a
+   different key.
+3. Verify the purchase in the ledger. A player can retrieve it through the
+   signed claim. On a lost response or a 409, reconcile the original key
+   and purchase before taking further action.
 
 ## Magic account deletion
 
