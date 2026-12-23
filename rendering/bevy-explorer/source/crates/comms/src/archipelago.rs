@@ -24,8 +24,8 @@ use crate::{
     global_crdt::GlobalCrdtState,
     pulse::reconnect::random_jitter,
     room_connection::{
-        retry_after, AdmissionError, ConnectionHealth, CredentialRequest, FailureKind,
-        NeedsAdapter, RoomRecovery, RoomSuspended,
+        AdmissionError, ConnectionHealth, CredentialRequest, FailureKind, NeedsAdapter,
+        RoomRecovery, RoomSuspended,
     },
     AdapterManager, Transport, TransportType,
 };
@@ -596,13 +596,18 @@ async fn archipelago_handler(
     (receiver, res.err().unwrap_or(anyhow!("connection closed")))
 }
 
-/// Keeps the wait a server asks for when it refuses the socket. A browser never shows a page that answer.
+/// Keeps the wait a server asks for when it refuses the socket, a minute at most. A browser never shows a page that answer.
 fn refused_upgrade(error: anyhow::Error) -> anyhow::Error {
     let Some(headers) = platform::refusal_headers(&error) else {
         return error;
     };
     let mut refusal = AdmissionError::new(FailureKind::Transient);
-    refusal.retry_after = retry_after(headers);
+    let now = Duration::from_millis(chrono::Utc::now().timestamp_millis().max(0) as u64);
+    refusal.retry_after = headers
+        .get(http::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| platform::http::parse_retry_after(value, std::time::UNIX_EPOCH + now))
+        .map(|wait| wait.min(platform::http::MAX_RETRY_AFTER).as_secs_f64());
     refusal.into()
 }
 

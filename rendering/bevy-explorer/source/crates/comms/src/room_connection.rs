@@ -70,12 +70,6 @@ impl AdmissionError {
     }
 }
 
-/// The seconds a refusal asks its caller to wait.
-pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<f64> {
-    let value = headers.get(reqwest::header::RETRY_AFTER)?;
-    value.to_str().ok()?.parse().ok()
-}
-
 #[derive(Component, Default, Clone, Debug)]
 pub struct RoomRecovery {
     pub retry: RetryState,
@@ -402,8 +396,12 @@ async fn request_adapter(
         .await
         .map_err(|_| AdmissionError::new(FailureKind::Transient))?;
     if !response.status().is_success() {
-        let mut error =
-            AdmissionError::status(response.status().as_u16(), retry_after(response.headers()));
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok());
+        let mut error = AdmissionError::status(response.status().as_u16(), retry_after);
         error.message = response
             .json::<serde_json::Value>()
             .await

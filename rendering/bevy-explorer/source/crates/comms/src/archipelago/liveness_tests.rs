@@ -179,7 +179,12 @@ fn a_ping_from_the_server_keeps_the_socket() {
 
 #[test]
 fn a_refused_socket_keeps_the_wait_the_server_asks_for() {
-    for (header, wait) in [("Retry-After: 5\r\n", Some(5.0)), ("", None)] {
+    for (header, wait) in [
+        ("Retry-After: 5\r\n", Some(5.0)),
+        ("Retry-After: 86400\r\n", Some(60.0)),
+        ("Retry-After: Thu, 01 Jan 1970 00:00:00 GMT\r\n", Some(0.0)),
+        ("", None),
+    ] {
         let address = server(move |mut stream| {
             let mut request = Vec::new();
             while !request.ends_with(b"\r\n\r\n") {
