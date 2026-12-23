@@ -251,7 +251,7 @@ one of them cannot be read (a socket with no scheme is read as `wss://`, and one
 drop it); the choice is logged at startup, as a warning when an archipelago adapter is advertised and no host is named. A client
 that dialed another host (an alias, or the previously advertised one) does not sign the named challenge: it reads the
 realm's `/about` again and retries about every 30 s (24 to 36 s), dialing the archipelago socket advertised there; only the
-first address that differs is dialed at once. A realm that by then selects another kind of adapter is not followed
+first address that differs since the client's socket last authenticated is dialed at once. A realm that by then selects another kind of adapter is not followed
 until the client enters the realm again. So advertise the
 host clients dial, not an alias of it, and to move the advertised host keep the old one routed to the primary until
 connected clients have moved;

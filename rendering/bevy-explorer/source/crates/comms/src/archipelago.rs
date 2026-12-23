@@ -106,6 +106,9 @@ pub struct ArchipelagoTransport {
     pub address: String,
     pub receiver: Option<Receiver<NetworkMessage>>,
     generation: u64,
+    /// Set when a re-read of the realm's `/about` replaced `address`, until a socket
+    /// authenticates.
+    address_replaced: bool,
 }
 
 /// When a server that says nothing counts as gone: its machine or the network can vanish without
@@ -182,6 +185,7 @@ pub fn start_archipelago(
                 generation: existing
                     .get(ev.entity)
                     .map_or(0, |transport| transport.generation.wrapping_add(1)),
+                address_replaced: false,
             },
             ConnectionHealth::default(),
         ));
@@ -547,6 +551,7 @@ fn reconnect_websocket(
         }
         if health.is_connected() && !connection.authenticated {
             connection.authenticated = true;
+            transport.address_replaced = false;
             recovery.failure = None;
         }
         if let Some((receiver, error)) = connection.task.complete() {
@@ -627,13 +632,14 @@ fn reread_adapter(
         commands.entity(entity).try_remove::<RereadAdapter>();
         if let Some(address) = advertised.filter(|address| *address != transport.address) {
             transport.address = address;
-            // Only the first address to differ is dialed at once: a realm whose advertised
-            // socket keeps changing is dialed no more often than one that keeps the same one.
-            if recovery.retry.attempts <= 1 {
+            // Only the first address to differ since a socket last authenticated is dialed at
+            // once: a realm whose advertised socket keeps changing is dialed no more often
+            // than one that keeps the same one.
+            if std::mem::replace(&mut transport.address_replaced, true) {
+                info!("the realm advertises another archipelago socket, dialing it after the wait");
+            } else {
                 info!("the realm advertises another archipelago socket, dialing it");
                 recovery.retry.due = time.elapsed_secs_f64();
-            } else {
-                info!("the realm advertises another archipelago socket, dialing it after the wait");
             }
         }
     }
@@ -928,21 +934,12 @@ impl std::fmt::Display for ChallengeNamesAnotherHost {
 }
 impl std::error::Error for ChallengeNamesAnotherHost {}
 
-/// `host[:port]` as a challenge names the socket at `socket`: the port only when it is not
-/// the scheme's default.
-fn challenge_host(socket: &reqwest::Url) -> Option<String> {
-    let host = socket.host_str()?;
-    Some(match socket.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_owned(),
-    })
-}
-
 /// Checks the challenge the socket at `socket` asks this wallet to sign for a `protocol`
 /// handshake (`archipelago`, `ws-room`). A challenge of the form
 /// `dcl-<protocol>:<host>:<nonce>` names its issuer and must name this socket's host (with
 /// the port when it is not the scheme's default); `dcl-<nonce>` names none and follows
-/// [`SIGN_HOSTLESS_CHALLENGES`].
+/// [`SIGN_HOSTLESS_CHALLENGES`]. `socket` comes from [`crate::adapter::validate_url`], so it
+/// has a host and no credentials.
 fn check_challenge(challenge: &str, protocol: &str, socket: &reqwest::Url) -> ChallengeCheck {
     let sign = |sign: bool| {
         if sign {
@@ -960,12 +957,9 @@ fn check_challenge(challenge: &str, protocol: &str, socket: &reqwest::Url) -> Ch
     let Some((named_host, nonce)) = rest.rsplit_once(':') else {
         return ChallengeCheck::Refuse;
     };
-    let Some(host) = challenge_host(socket) else {
-        return ChallengeCheck::Refuse;
-    };
     if named_protocol != protocol || nonce.is_empty() || named_host.is_empty() {
         ChallengeCheck::Refuse
-    } else if named_host.eq_ignore_ascii_case(&host) {
+    } else if named_host.eq_ignore_ascii_case(socket.authority()) {
         ChallengeCheck::Sign
     } else {
         ChallengeCheck::AnotherHost
@@ -1002,7 +996,7 @@ async fn handshake_reply(
                 ChallengeCheck::Sign => {}
                 ChallengeCheck::AnotherHost => {
                     warn!(
-                        dialed = challenge_host(socket).unwrap_or_default(),
+                        dialed = socket.authority(),
                         "archipelago challenge names another host, not signed"
                     );
                     return Err(ChallengeNamesAnotherHost.into());
@@ -1058,7 +1052,9 @@ mod liveness_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{signed_login::StartSignedLogin, websocket_room::StartWsRoom};
+    use crate::{
+        room_connection::finished_task, signed_login::StartSignedLogin, websocket_room::StartWsRoom,
+    };
 
     fn island_app() -> App {
         let mut app = App::new();
@@ -1100,6 +1096,7 @@ mod tests {
                 address: "wss://example.org/ws".to_owned(),
                 receiver: None,
                 generation,
+                address_replaced: false,
             })
             .id()
     }
@@ -1235,6 +1232,7 @@ mod tests {
                         address: String::new(),
                         receiver: None,
                         generation: 0,
+                        address_replaced: false,
                     },
                     ArchipelagoConnection {
                         task: IoTaskPool::get_or_init(Default::default).spawn(async { ended }),
@@ -1692,32 +1690,17 @@ mod tests {
 
     fn ended(app: &mut App, owner: Entity, error: anyhow::Error) {
         let (_sender, receiver) = tokio::sync::mpsc::channel(1);
-        let task = IoTaskPool::get_or_init(bevy::tasks::TaskPool::default)
-            .spawn(async move { (receiver, error) });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !task.is_finished() && std::time::Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert!(task.is_finished());
         app.world_mut()
             .entity_mut(owner)
             .insert(ArchipelagoConnection {
-                task,
+                task: finished_task((receiver, error)),
                 authenticated: false,
             });
     }
 
     /// A `RereadAdapter` whose read of `/about` has finished with `advertised`.
     fn reread(advertised: Option<&str>) -> RereadAdapter {
-        let advertised = advertised.map(str::to_owned);
-        let task = IoTaskPool::get_or_init(bevy::tasks::TaskPool::default)
-            .spawn(async move { advertised });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !task.is_finished() && std::time::Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert!(task.is_finished());
-        RereadAdapter(Some(task))
+        RereadAdapter(Some(finished_task(advertised.map(str::to_owned))))
     }
 
     /// The earliest and the latest time a wait of [`CHALLENGE_HOST_RETRY_SECS`] from 0 can end.
@@ -1805,7 +1788,8 @@ mod tests {
     }
 
     /// A realm whose advertised socket changes with every read is dialed at once only the first
-    /// time: each later change waits like an unchanged address does.
+    /// time: each later change waits like an unchanged address does, until a socket
+    /// authenticates.
     #[test]
     fn a_second_changed_address_in_a_row_waits_before_it_is_dialed() {
         let mut app = island_app();
@@ -1841,6 +1825,74 @@ mod tests {
         assert_eq!(address(&app), "wss://second.example/ws");
         assert_eq!(due(&app), wait, "the second one waits");
         assert!(app.world().get::<RereadAdapter>(owner).is_none());
+    }
+
+    /// A realm whose host moves under a connected client: the socket closes, the old address
+    /// answers with a challenge for the new host, and the new address is dialed at once
+    /// although an attempt has already failed since the last stable connection.
+    #[test]
+    fn a_changed_address_after_an_ordinary_disconnect_is_dialed_at_once() {
+        let mut app = island_app();
+        let owner = owner(app.world_mut(), 7);
+        let due = |app: &App| app.world().get::<RoomRecovery>(owner).unwrap().retry.due;
+
+        ended(
+            &mut app,
+            owner,
+            AdmissionError::new(FailureKind::Transient).into(),
+        );
+        app.update();
+        assert!(app.world().get::<RereadAdapter>(owner).is_none());
+        ended(&mut app, owner, ChallengeNamesAnotherHost.into());
+        app.update();
+        let recovery = app.world().get::<RoomRecovery>(owner).unwrap();
+        assert_eq!(recovery.retry.attempts, 2);
+        assert!(due(&app) >= CHALLENGE_HOST_RETRY_RANGE.0);
+
+        app.world_mut()
+            .entity_mut(owner)
+            .insert(reread(Some("wss://moved.example/ws")));
+        app.update();
+        let transport = app.world().get::<ArchipelagoTransport>(owner).unwrap();
+        assert_eq!(transport.address, "wss://moved.example/ws");
+        assert_eq!(due(&app), 0.0);
+    }
+
+    /// Once a socket authenticates, the next changed address is again dialed at once.
+    #[test]
+    fn an_authenticated_socket_lets_the_next_changed_address_be_dialed_at_once() {
+        let mut app = island_app();
+        let owner = owner(app.world_mut(), 7);
+        let due = |app: &App| app.world().get::<RoomRecovery>(owner).unwrap().retry.due;
+        let moves_to = |app: &mut App, address: &str| {
+            ended(app, owner, ChallengeNamesAnotherHost.into());
+            app.update();
+            app.world_mut()
+                .entity_mut(owner)
+                .insert(reread(Some(address)));
+            app.update();
+        };
+
+        moves_to(&mut app, "wss://first.example/ws");
+        assert_eq!(due(&app), 0.0);
+
+        // A socket that authenticates, then ends.
+        let (_sender, receiver) = tokio::sync::mpsc::channel(1);
+        let health = ConnectionHealth::default();
+        health.connected();
+        app.world_mut().entity_mut(owner).insert((
+            ArchipelagoConnection {
+                task: finished_task((receiver, AdmissionError::new(FailureKind::Transient).into())),
+                authenticated: false,
+            },
+            health,
+        ));
+        app.update();
+
+        moves_to(&mut app, "wss://second.example/ws");
+        assert_eq!(due(&app), 0.0);
+        moves_to(&mut app, "wss://third.example/ws");
+        assert!(due(&app) >= CHALLENGE_HOST_RETRY_RANGE.0);
     }
 
     #[test]
