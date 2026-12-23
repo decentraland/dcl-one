@@ -1,6 +1,7 @@
 """The replication metrics: one set of definitions for every test layer, read alike from a live trace and a
 self-replica recording, pinned on recordings where the layers' former analyzers disagreed."""
 import contextlib
+import gzip
 import importlib.util
 import io
 import json
@@ -377,6 +378,49 @@ class ReplicationMetricsTest(unittest.TestCase):
         # A ran straight on through that second and the 0.2 s a velocity change reaches back after it
         self.assertAlmostEqual(seen[0]['steady_s'] - seen[1]['steady_s'], 1.2, delta=0.05)
 
+    def test_a_player_drawn_late_or_never_again_is_undrawn_until_the_recording_ends(self):
+        def share(name, drawn):
+            frames = [(k, t, a, b if drawn(t) else None) for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0))]
+            write_trace(self.dir / name, frames)
+            write_recording(self.dir / f'{name}.jsonl', frames)
+            write_pair(self.dir / f'{name}-pair', frames)
+            shares = []
+            for path in (name, f'{name}.jsonl', f'{name}-pair'):
+                (_, samples), = rm.load(self.dir / path)
+                (_, m), = rm.measure(samples)
+                shares.append(m['undrawn_share'] * m['secs'])
+            return shares
+
+        # the recording lasts 12.5 s and the window ends 1 s before that; joining may take 5 s, the window 1 s more
+        for name, drawn, secs in (('gone', lambda t: t < 7.5, 4.0), ('late', lambda t: t >= 8.0, 2.0),
+                                  ('joining', lambda t: t >= 3.0, 0.0)):
+            for got in share(name, drawn):
+                self.assertAlmostEqual(got, secs, delta=0.05, msg=name)
+
+    def test_a_hole_that_begins_as_the_player_starts_keeps_its_length(self):
+        for start in (3.17, 3.2, 3.22):  # A, seen 0.2 s late, starts at 1.5 s and again at 6 s + 0.2 s
+            write_recording(self.dir / 'custom__run.jsonl',
+                            trajectory(hitch=(0, 0), extrap=(start + 3.0, start + 3.5)))
+            (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
+            self.assertAlmostEqual(m['hole_max_ms'], 480, delta=50, msg=str(start))
+
+    def test_a_trace_without_the_sources_wallet_draws_one_player(self):
+        write_trace(self.dir / 'trace', trajectory())
+        (self.dir / 'trace/meta.json').write_text('{}', encoding='utf-8')
+        self.assertEqual(rm.measure(rm.from_trace(self.dir / 'trace'))[0][1]['lag_ms'], 200)
+        rows = [json.loads(x) for x in (self.dir / 'trace/b.jsonl').read_text(encoding='utf-8').splitlines()]
+        rows[-1]['r'][OBSERVER] = rows[-1]['r'][WALLET]
+        write_jsonl(self.dir / 'trace/b.jsonl', rows)
+        with self.assertRaisesRegex(SystemExit, 'several players'):
+            rm.from_trace(self.dir / 'trace')
+
+    def test_a_recording_also_kept_gzipped_counts_once(self):
+        write_recording(self.dir / 'clean__s0.jsonl', trajectory())
+        for name in ('clean__s0', 'clean__s1'):
+            with gzip.open(self.dir / f'{name}.jsonl.gz', 'wt', encoding='utf-8') as f:
+                f.write((self.dir / 'clean__s0.jsonl').read_text(encoding='utf-8'))
+        self.assertEqual([p.name for p in rm.recordings(self.dir)], ['clean__s0.jsonl', 'clean__s1.jsonl.gz'])
+
     def test_a_hitch_is_no_time_undrawn(self):
         write_recording(self.dir / 'custom__run.jsonl', trajectory(hitch=(3.0, 3.4)))
         (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
@@ -701,6 +745,32 @@ class ReferenceTest(unittest.TestCase):
         code, rows = self.check(directory)
         self.assertEqual((code, rows['clean', 'undrawn_share']['ok']), (1, False))
 
+    def test_a_reference_without_values_the_layer_has_is_no_agreement(self):
+        ref = json.loads(self.ref.read_text(encoding='utf-8'))
+        case = ref['cases']['clean']
+        layer = self.layer('same')
+        # one of the reference's five runs has a lag, then none
+        for runs in (case['runs'][1:], case['runs']):
+            for r in runs:
+                r['lag_ms'] = None
+            if runs is case['runs']:
+                case['values']['lag_ms_med'] = None
+            self.ref.write_text(json.dumps(ref), encoding='utf-8')
+            code, rows = self.check(layer)
+            self.assertEqual((code, rows['clean', 'lag_ms_med']['ok']), (3, None))
+        self.assertEqual(rows['clean', 'lag_ms_med']['why'], 'missing in the reference')
+        late = self.dir / 'late__s0.jsonl'
+        write_recording(late, [(k, t, a, b and {**b, 'pos': player(t - 1.2)})
+                               for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0))])
+        with self.assertRaisesRegex(SystemExit, 'no run has a lag'):
+            run_cli([str(late), '--write-reference', str(self.dir / 'x.json'), '--sha', 'client=abc'])
+
+    def test_an_unreadable_input_has_its_own_exit_code(self):
+        write_trace(self.dir / 'trace', trajectory())
+        (self.dir / 'trace/meta.json').write_text('{"marks": null}', encoding='utf-8')
+        for path in ('trace', 'nowhere'):
+            self.assertEqual(run_cli([str(self.dir / path), '--reference', str(self.ref)], rm.cli)[0], 2)
+
     def test_a_lost_run_or_an_untested_case_is_no_agreement(self):
         both = [str(self.headed), str(self.layer('headed-n3', case='n3'))]
         run_cli([*both, '--write-reference', str(self.ref), '--sha', 'client=abc'])
@@ -780,7 +850,9 @@ class ReferenceTest(unittest.TestCase):
                 for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0))])
         self.assertIs(self.check(directory)[1]['clean', 'lag_ms_med']['ok'], False)
         for shift in ('50', 'fit'):
-            self.assertIs(self.check(directory, options=('--lag-shift', shift))[1]['clean', 'lag_ms_med']['ok'], True)
+            lag = self.check(directory, options=('--lag-shift', shift))[1]['clean', 'lag_ms_med']
+            self.assertIs(lag['ok'], True)
+            self.assertAlmostEqual(lag['shift'], 50, delta=2)
 
     def test_repeats_in_one_input_are_one_run_and_slow_observers_are_left_out(self):
         (_, raw), = rm.measure_raw(rm.from_recording(self.headed / 'clean__60fps_s0.jsonl'))
@@ -924,12 +996,12 @@ class AgreeTest(unittest.TestCase):
         self.assertEqual((r['ok'], r['why']), (None, 'missing'))
 
 
-def run_cli(argv):
+def run_cli(argv, entry=rm.main):
     """The script's exit code and what it prints."""
     out = io.StringIO()
     with mock.patch.object(sys, 'argv', ['replication_metrics.py', *argv]), contextlib.redirect_stdout(out), \
             contextlib.redirect_stderr(io.StringIO()):
-        code = rm.main()
+        code = entry()
     return code, out.getvalue()
 
 

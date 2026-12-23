@@ -158,8 +158,8 @@ adds how long the ghost froze (`freeze_s`), how fast it was drawn after the rele
 corrections and tier changes off once, so they are also counted per hold (`corr025_per_hold`,
 `tier_per_hold`), which no length of the recording changes.
 
-Time in which the observer rendered frames without drawing the player is left out of every metric and
-reported as `undrawn_share`. A metric whose field no frame records, as corrections in a recording
+Time in which the observer rendered frames without drawing the player, to the end of its recording and from
+5 s after both record, is left out of every metric and reported as `undrawn_share`. A metric whose field no frame records, as corrections in a recording
 without them, has no value (`null`) rather than 0.
 
 Each row also splits Δv by what the player did last within 3 s: `straight`, `after_stop` (moving
@@ -189,7 +189,7 @@ and each fraction lies just above the worst noise of the median over the cases.
 | Jumps per min | pooled | max(8, 20 %); a headless observer's on `n3` and `dl-burst`, max(8, 35 %) |
 | Position P95 | pooled | max(4 cm, 35 %); only reported on `mobile-4g-both`, `j30-up-far`, `dl-burst` and `n3`, where corrections and losses decide it |
 | Position P50 | pooled | max(0.6 cm, 20 %) |
-| Lag | median of runs | 17 ms after one constant shift per layer, the median of its differences over cases |
+| Lag | median of runs | 17 ms, after the layer's constant shift when one is given; `--lag-shift fit` takes the median of its differences over cases |
 | Holes ≥ 0.3 s per min | pooled | 0 if the reference has none, else max(2.5, 45 %); max(4, 70 %) on `n3` |
 | Longest hole | median of runs | max(80 ms, 45 %), deciding only with ten runs on each side |
 | Stop overshoot | median of runs | max(4 cm, 50 %); only reported on `n3` and `mobile-4g-both`, where it is bimodal |
@@ -229,8 +229,9 @@ uv run local-harness/replication/replication_metrics.py <layer's run>... --refer
 
 A run's case is its mark's label up to `#`, or without marks the file name up to `__`. The check prints
 a line per case and metric and exits 1 when a metric disagrees or more of the layer's runs lack it, and 3
-when a case is not in the reference or has too few runs to decide any metric, when an input gave no window
-to measure, or when a case of the reference has no input (`--subset` allows that). It allows no constant lag
+when a case is not in the reference or has too few runs to decide any metric, when the reference lacks a
+value the layer has, when an input gave no window to measure, or when a case of the reference has no input
+(`--subset` allows that). An input it cannot read exits 2. It allows no constant lag
 shift unless `--lag-shift` gives one. The docstring describes the file and the other options.
 
 `--events` adds the movement's events, found on the player's path and measured on the ghost at its

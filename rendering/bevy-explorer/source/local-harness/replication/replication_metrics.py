@@ -34,7 +34,8 @@ either format:
                 `play.correction`), on the recording's clock; one segment.
   a dir of recordings (`*.jsonl`).
 
-A window runs from 1 s after both A and B start to 1 s before either ends, cut to its segment; a window of
+A window runs from 1 s after both A and B start to 1 s before either ends, cut to its segment. B starts with its
+first drawing of A when that comes within 5 s of both recording, and ends with its last frame, drawing A or not; a window of
 less than 5 s gives no row. Positions are horizontal (x, z), linear between frames, on a 1/60 s grid; a
 velocity is the change over 0.1 s (backward difference on the grid). Teleports are not left out. A metric of a
 field that no frame of B records (extrapolation, correction, band, delay) is NaN, not 0; output has null for NaN.
@@ -84,8 +85,8 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
   tier_pm        B's changes of A's band per minute
   delay_p50_ms   B's delay target for A
   undrawn_share  the share of the window in which B rendered frames without drawing A: its samples lie more than
-                 0.1 s apart, and more than 1.5 of its frame times there. Every other metric leaves that time out.
-                 A window ends with B's last drawing of A
+                 0.1 s apart, and more than 1.5 of its frame times there, or the first comes late or the last
+                 early. Every other metric leaves that time out
   b_fps, b_hitch_frames   B's frames per second and the share of its frames that are hitches
   b_frames20     the share of B's frames longer than 20 ms: frames the hitch rule keeps still let B's
                  drawing pass the newest state more often, so it covaries with the jumps and Δv P99 of
@@ -138,11 +139,12 @@ drew fewer frames a second and lists them.
 
 `--reference` tests the inputs' cells against it with `agree`, a JSON line per case and metric. It exits 1 when a
 metric disagrees, or a smaller share of the layer's runs than of the reference's has a value of it; 3 when a case is
-not in the reference, no metric of it could be decided (too few runs), an input gave no window, or a case of the
-reference has no input (`--subset` allows that); 0 otherwise. A metric decides only with enough runs on each side
+not in the reference, no metric of it could be decided (too few runs), the reference's runs lack a value that the
+layer's have or neither has a lag, an input gave no window, or a case of the reference has no input (`--subset`
+allows that); 2 when an input cannot be read; 0 otherwise. A case without any lag makes no reference. A metric decides only with enough runs on each side
 that have a value of it; with fewer runs even a missing value decides nothing. `--layer headless` takes that layer's own rules.
 `--lag-shift` is the layer's constant lag shift, 0 unless given; `fit` takes the median over the cases, which
-hides any shift on one case alone.
+hides any shift on one case alone; the lag's line gives the `shift` taken off.
 """
 import argparse
 import bisect
@@ -173,6 +175,7 @@ ARRIVED = 0.25         # B has arrived within this of A's farthest point, m
 EDGE = 1.0             # a window starts this long after both start and ends this long before either ends, s
 MIN_WINDOW = 5.0       # s
 JUMP = 0.4             # m/s per 0.1 s
+JOIN = 5.0             # A may be drawn first this long after both clients record, s
 GAP = 0.1              # B's samples further apart than this, and than 1.5 of its frame times there, leave A undrawn, s
 NEAR = 0.4             # a turn: A's direction compared this far back (and, on back steps, each way), s
 TURN_COS = 0.94        # a turn: the cosine of 20 degrees between those directions
@@ -234,8 +237,15 @@ def point(v):
 
 def new_tracks():
     a = {'t': [], 'x': [], 'z': []}
-    b = {'t': [], 'x': [], 'z': [], 'dt': [], 'far': [], 'ex': [], 'delay': [], 'corr': []}
+    b = {'t': [], 'x': [], 'z': [], 'dt': [], 'far': [], 'ex': [], 'delay': [], 'corr': [],
+         'rendered': (math.inf, -math.inf)}  # B's first and last frame, whether they draw A or not
     return a, b
+
+
+def bounds(A, B):
+    """The time both clients record, from B's first drawing of A when that comes within JOIN of its start."""
+    lo, hi = max(A['t'][0], B['rendered'][0]), min(A['t'][-1], B['rendered'][1])
+    return max(lo, min(B['t'][0], lo + JOIN)), hi
 
 
 def read_jsonl(path):
@@ -312,7 +322,12 @@ def from_trace(run):
             A['t'].append(t); A['x'].append(p[0]); A['z'].append(p[2])
     rb = [o for o in read_jsonl(trace_file(run, 'b.jsonl')) if 't' in o and 'w' in o]
     others = 0  # the frames that draw anyone
-    for o, t in zip(rb, frame_clock(rb) if rb else []):
+    if not wallet and any(len(o.get('r') or {}) > 1 for o in rb):
+        raise SystemExit(f'{run}: b.jsonl draws several players and meta.json names no `aWallet`')
+    clock = frame_clock(rb) if rb else []
+    if rb:
+        B['rendered'] = clock[0], clock[-1]
+    for o, t in zip(rb, clock):
         r = o.get('r') or {}
         others += bool(r)
         v = next((val for k, val in r.items() if not wallet or k.lower() == wallet), None)
@@ -327,7 +342,7 @@ def from_trace(run):
         raise SystemExit(f'{run}: no frame of b.jsonl draws the source {wallet} that meta.json names')
     if not A['t'] or not B['t']:
         return A, B, []
-    return A, B, trace_segments(meta, max(A['t'][0], B['t'][0]), min(A['t'][-1], B['t'][-1]))
+    return A, B, trace_segments(meta, *bounds(A, B))
 
 
 def number(v):
@@ -415,6 +430,7 @@ def merge_live(src_path, obs_path, label='live', fit_ms=0.0):
               'delayMode': mode or o['header'].get('delayMode'), 'playback': o['header'].get('playback'),
               'net': {'profile': label, 'pulse': {'oneWayMs': 0, 'jitterMs': fit_ms}, 'live': True},
               'live': {'source': s['header'].get('wallet'), 'observer': o['header'].get('wallet'),
+                       'observed': [f(x['t'] for x in o['frames']) + shift for f in (min, max)],
                        'shiftS': round(shift, 6), 'wzSource': zs, 'wzObserver': zo, 'otherPeerFrames': others,
                        'outsideFrames': outside}}
     footer = {'type': 'footer', 'frames': len(frames),
@@ -453,6 +469,7 @@ def from_live_pair(run, pair):
     zero = lines[0]['live']['wzSource']
     for track in (A, B):
         track['t'] = [t + zero for t in track['t']]
+    B['rendered'] = tuple(t + zero for t in B['rendered'])
     segments = [(label, lo + zero, hi + zero) for label, lo, hi in segments]
     meta = run / 'meta.json'
     if segments and meta.exists():
@@ -466,12 +483,13 @@ def from_recording(lines):
         if recording_header(lines).get('wallet'):  # its own player and the one it watches: no trajectory in common
             raise SystemExit(f'{lines}: one client of a live pair; give the dir that holds both recordings')
         lines = read_jsonl(lines)
+    lines = [d for d in lines if isinstance(d, dict)]
     A, B = new_tracks()
 
     def flag(v):
         return -1 if v is None else int(bool(v))
 
-    frames = [d for d in lines if isinstance(d, dict) and d.get('type') == 'frame' and number(d.get('t'))]
+    frames = [d for d in lines if d.get('type') == 'frame' and number(d.get('t'))]
     for d in sorted(frames, key=lambda d: d['t']):  # one frame out of place costs itself, not all after it
         t = d['t']
         p = d.get('player') if isinstance(d.get('player'), dict) else {}
@@ -488,11 +506,16 @@ def from_recording(lines):
             B['corr'].append(play['correction'] if number(play.get('correction')) else math.nan)
     if not A['t'] or not B['t']:
         return A, B, []
-    return A, B, [('all', max(A['t'][0], B['t'][0]), min(A['t'][-1], B['t'][-1]))]
+    # one client's every frame is B's; a merged pair's header tells when the observer rendered, an older one's does not
+    live = next((d['live'] for d in lines if d.get('type') == 'header' and isinstance(d.get('live'), dict)), None)
+    times = [d['t'] for d in frames] if live is None else live.get('observed') or B['t']
+    B['rendered'] = min(times), max(times)
+    return A, B, [('all', *bounds(A, B))]
 
 
 def recordings(path):
-    return sorted([*path.glob('*.jsonl'), *path.glob('*.jsonl.gz')])
+    """The recordings of a dir; one also kept gzipped counts once."""
+    return sorted([*path.glob('*.jsonl'), *(p for p in path.glob('*.jsonl.gz') if not p.with_suffix('').exists())])
 
 
 def load(path):
@@ -609,10 +632,11 @@ def hole_runs(A, B, i0, i1, lag, gaps):
     def close(s, e):
         q = s - lag
         if a_speed(q + 0.05) >= RUNNING and a_speed(q + 0.15) >= RUNNING:
-            end = s
+            run = s if a_speed(q) >= RUNNING else s + 0.05  # A may only start to run as the hole does
+            end = run
             while end < e and a_speed(end - lag) >= RUNNING:
                 end += STEP
-            out.append((s, e, min(end, e) - s))
+            out.append((s, e, max(0.0, min(end, e) - run)))
 
     for i in range(i0, i1):
         on = B['ex'][i] == 1
@@ -729,7 +753,8 @@ def window_raw(A, B, t0, t1):
     delays = [B['delay'][i] for i in range(i0, i1) if B['delay'][i] > 0]
     # the grid points at which B does not draw A, and those whose velocity change reaches back to one
     gaps = undrawn(B)
-    gone, blurred = [False] * n, [False] * n
+    gone = [q < bt[0] or q > bt[-1] for q in g]
+    blurred = [q < bt[0] + 2 * VEL * STEP and gone[0] or q > bt[-1] for q in g]
     for i in gaps:
         for m in range(max(0, int((bt[i - 1] - t0) / STEP)), min(n, math.ceil((bt[i] - t0) / STEP) + 2 * VEL)):
             gone[m] = gone[m] or bt[i - 1] < g[m] < bt[i]
@@ -881,7 +906,7 @@ def window_raw(A, B, t0, t1):
         if any(B['ex'][i] >= 0 for i in range(i0, i1)) else 0.0
     undrawn_s = STEP * sum(gone)
     tiers = [(bt[i], B['far'][i]) for i in range(i0, i1) if B['far'][i] >= 0]
-    b_s = bt[i1 - 1] - bt[i0] - undrawn_s if i1 - i0 > 60 and any(number(B['corr'][i]) for i in range(i0, i1)) else 0.0
+    b_s = bt[i1 - 1] - bt[i0] - STEP * sum(1 for m in range(n) if gone[m] and bt[i0] < g[m] < bt[i1 - 1]) if i1 - i0 > 60 and any(number(B['corr'][i]) for i in range(i0, i1)) else 0.0
 
     return {
         'runs': 1, 'secs': t1 - t0, 'undrawn_s': undrawn_s, 'lags': [fine * STEP] if measured else [], 'errs': errs,
@@ -1177,7 +1202,8 @@ def measure_raw(samples, lost=None):
     if len(A['t']) < 100 or len(B['t']) < 100:
         lost += [label for label, _, _ in segments] or ['all']
         return []
-    lo, hi = max(A['t'][0], B['t'][0]) + EDGE, min(A['t'][-1], B['t'][-1]) - EDGE
+    lo, hi = bounds(A, B)
+    lo, hi = lo + EDGE, hi - EDGE
     out = []
     for label, t0, t1 in segments:
         raw = window_raw(A, B, max(t0, lo), min(t1, hi))
@@ -1192,6 +1218,7 @@ def measure_raw(samples, lost=None):
 
 REFERENCE_FORMAT = 'dcl-replication-reference/1'
 NO_WINDOW = 'no window to measure'
+SESSION = ('resyncs', 'disconnect_share')  # what no recording carries
 
 
 def finite(v):
@@ -1243,6 +1270,8 @@ def make_reference(runs, dropped, sha):
         if not named:
             continue
         own = [summarize(raw) for _, raw in named]
+        if all(m['lag_ms'] != m['lag_ms'] for m in own):
+            raise SystemExit(f'{case}: no run has a lag, so nothing could be compared with it')
         values = cell([raw for _, raw in named])
         del values['runs_with']  # `runs` tells it
         spread = {}
@@ -1266,8 +1295,9 @@ def read_reference(path):
 
 def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=False):
     """(rows, exit code) of a layer's {case: cell} against `read_reference`'s: the code is 1 when a metric
-    disagrees or more of the layer's runs lack it, 3 when a case could not be judged, an input gave no window or,
-    unless `subset`, a case of the reference has no input, else 0. `dropped` is `case_runs`'."""
+    disagrees or more of the layer's runs lack it, 3 when a case could not be judged, a metric that both sides have
+    runs enough for has too few values of the reference's (or neither side has a lag), an input gave no window or, unless
+    `subset`, a case of the reference has no input, else 0. `dropped` is `case_runs`'."""
     if shift_ms == 'fit':
         shift_ms = lag_shift([(c, {k: math.nan if v is None else v for k, v in reference[case].items()})
                               for case, c in cells.items() if case in reference])
@@ -1293,6 +1323,13 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
                 few = min(c['n'], reference[case]['n']) < rule.runs
                 v.update(ok=None if few else False, why=f'n<{rule.runs}: would fail' if few else
                          v['why'] if has[0] else 'missing in the layer')
+            elif (v['ok'] is None and v['why'] != 'diagnostic' and rule.metric not in SESSION
+                  and min(c['n'], reference[case]['n']) >= rule.runs and (any(has) or rule.metric == 'lag_ms_med')):
+                unjudged = True
+                if has == [True, False]:
+                    v['why'] = 'missing in the reference'
+            if rule.metric == 'lag_ms_med':
+                v['shift'] = shift_ms
             rows.append({'case': case, 'metric': rule.metric, **v})
         oks = [v['ok'] for v in verdicts.values()]
         failed |= False in oks
@@ -1335,7 +1372,13 @@ def main():
     except ValueError:
         ap.error(f'--lag-shift takes milliseconds or `fit`, not {a.lag_shift}')
     windows, lost = [], []
-    for name, samples in (x for i in a.inputs for x in load(i)):
+    def loaded(path):
+        try:
+            return load(path)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError) as e:
+            raise SystemExit(f'{path}: not readable as an input: {e!r}') from e
+
+    for name, samples in (x for i in a.inputs for x in loaded(i)):
         none = []
         windows += [(name, label, raw) for label, raw in measure_raw(samples, none)]
         lost += [(name, label) for label in none]
@@ -1365,6 +1408,17 @@ def main():
     return code
 
 
+def cli():
+    """`main`, with exit code 2 for an input it refuses: 1 means that a metric disagrees."""
+    try:
+        return main()
+    except SystemExit as e:
+        if not isinstance(e.code, str):
+            raise
+        print(e.code, file=sys.stderr)
+        return 2
+
+
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')  # the docstring's Δ on a Windows console
-    sys.exit(main())
+    sys.exit(cli())
