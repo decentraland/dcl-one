@@ -804,6 +804,7 @@ fn hold_with(
     runs: &[(u64, Frames)],
     expected: &[(Miss, f64)],
 ) {
+    assert_in_the_spec(&scenario, &net);
     let (m, words) = print_cell(name, name, &scenario, &net, edges, runs);
     let verdict = judge(&m, &bar(&net, edges), expected);
     assert!(
@@ -835,8 +836,8 @@ const DRIFTING_SENDER: Net = Net {
 };
 
 /// 150 ± 30 ms on the sender's Pulse hop alone. The Pulse server places each state at
-/// the time its sender sampled it, so the uplink's jitter no longer
-/// misplaces the states in time against their velocities, as it does for a sender that sends no
+/// the time its sender sampled it, so the uplink's jitter does not
+/// misplace the states in time against their velocities, as it does for a sender that sends no
 /// sample time ([`the_senders_time_takes_the_uplink_jitter_out_of_the_drawn_velocity`]).
 const U150_UP: Net = Net {
     name: "N6 uplink: 150±30 ms on the sender's hop alone",
@@ -861,6 +862,7 @@ const LOOPS: usize = 10;
 /// Prints the cell `name` with its scenario's script played [`LOOPS`] times over, and holds it to
 /// nothing. A stall the conditions set once comes again in every play.
 fn print_looped(name: &str, scenario: Scenario, net: Net) {
+    assert_in_the_spec(&scenario, &net);
     let net = Net {
         observer_stall: net.observer_stall.map(|stall| Stall {
             every_ms: stall.every_ms.or(Some(scenario.duration * 1000.0)),
@@ -1175,8 +1177,8 @@ scenery_cells! {
     platform_lift_scenery_n1: "platform-lift", Net::N1 => [Latency(165.0), LagPeak(205.8), ClipOffset(100.0), DvEvents(1.13), PerceivedDv(1.08), GhostMove(1.0), RestDrift(3.01)];
     platform_rotate_scenery_clean: "platform-rotate", Net::N0 => [LagPeak(201.3), Extrapolating(15.5), DvEvents(0.969), PerceivedDv(1.25), TakeOffLag(1.01), Heading(0.258), TurnLag(48.7), TempoHigh(1.09)];
     platform_rotate_scenery_n1: "platform-rotate", Net::N1 => [LagPeak(209.0), Extrapolating(15.7), DvEvents(1.10), PerceivedDv(1.32), GravityLow(-0.758), GhostMove(1.0), RestDrift(0.990), Heading(0.0534), TempoHigh(1.10)];
-    stairs_scenery_clean: "stairs", Net::N0 => [Peak(20.8), Jerks(2.0), VelocityJumps(1.02), ClipOffset(100.0), DvEvents(1.48), SpeedModulationMax(13.2), PerceivedDv(0.768), StopBack(2.55), TakeOffLag(17.5), TakeOffDip(54.6), GravityLow(-0.185), GravityHigh(1.31), GhostMove(1.0), RestDrift(1.79), TurnLag(40.4), TempoHigh(1.08)];
-    stairs_scenery_n1: "stairs", Net::N1 => [Latency(150.0), Peak(22.4), Jerks(2.0), VelocityJumps(1.11), ClipOffset(100.0), DvEvents(1.62), SpeedModulationMax(19.9), PerceivedDv(0.818), TakeOffLag(17.5), TakeOffDip(54.5), GravityLow(-0.164), GravityHigh(1.93), GhostMove(2.0), RestDrift(1.69), TurnLag(33.6), TempoHigh(1.07)];
+    stairs_scenery_clean: "stairs", Net::N0 => [Latency(155.0), Peak(20.8), Jerks(3.0), ClipOffset(100.0), DvEvents(1.11), SpeedModulationMax(13.2), PerceivedDv(0.748), StopBack(2.55), TakeOffLag(17.5), TakeOffDip(54.6), GravityLow(-0.185), GravityHigh(1.31), GhostMove(2.0), RestDrift(1.79), TurnLag(40.4), TempoHigh(1.08)];
+    stairs_scenery_n1: "stairs", Net::N1 => [Peak(22.4), Jerks(3.0), ClipOffset(100.0), DvEvents(1.14), SpeedModulationMax(19.9), PerceivedDv(0.848), TakeOffLag(17.5), TakeOffDip(54.5), GravityLow(-0.164), GravityHigh(1.93), GhostMove(1.0), RestDrift(1.69), TurnLag(33.6), TempoHigh(1.07)];
     slopes_scenery_clean: "slopes", Net::N0 => [Latency(170.0), Peak(5.07), VelocityJumps(1.29), DvSmooth(0.544), DvEvents(2.27), DvStrictRate(3.15), DvSeenRate(1.37), PerceivedDv(1.26), TakeOffLag(72.0), GhostMove(3.0), RestDrift(1.84), TempoHigh(1.06)];
     slopes_scenery_n1: "slopes", Net::N1 => [Latency(160.0), VelocityJumps(1.00), DvSmooth(0.555), DvEvents(1.75), DvStrictRate(3.20), DvSeenRate(1.57), PerceivedDv(1.16), TakeOffLag(72.0), GhostMove(3.0), RestDrift(1.75), TempoHigh(1.06)];
     bumps_scenery_clean: "bumps", Net::N0 => [Latency(155.0), Peak(6.45), VelocityJumps(1.44), ClipOffset(100.0), DvEvents(1.89), DvStrictRate(1.42), PerceivedDv(1.14), TakeOffLag(15.0), GravityLow(-0.765), GhostMove(1.0), RestDrift(0.845), TempoHigh(1.07)];
@@ -1783,64 +1785,51 @@ fn every_network_of_the_cells_is_its_case_in_the_spec() {
     }
 }
 
-/// The rig's scenarios, each with the key script of the shared spec that plays its movement on the
-/// layers with a real client, or why the spec has none.
-const MOVEMENTS: [(&str, Result<&str, &str>); 17] = [
-    ("walk", Ok("walk")),
-    ("jog_start_stop", Ok("startstop")),
-    ("start_after_standing", Ok("start-after-standing")),
-    ("reverse", Ok("reverse")),
-    ("turn", Ok("turn90")),
-    ("zigzag", Ok("zigzag")),
-    ("jog_from_the_start", Ok("jog-from-start")),
-    ("walk_from_the_start", Ok("walk-from-start")),
-    ("stand", Ok("stand")),
-    ("jump_standing", Ok("jump-standing")),
-    ("jump_running", Ok("jump-running")),
-    ("double_jump", Ok("double-jump")),
-    ("glide", Ok("glide")),
-    ("keys", Err("it plays the spec's own key scripts")),
-    ("timed", Err("it plays the spec's own key scripts")),
-    ("platform_ride", Ok("platform-ride")),
-    ("platform_walk", Ok("platform-walk")),
+/// The rig's scenarios by the code their names start with, each with the key script of the shared
+/// spec that plays its movement on the layers with a real client, or why the spec has none.
+const MOVEMENTS: [(&str, Result<&str, &str>); 15] = [
+    ("S1", Ok("walk")),
+    ("S2/S5", Ok("startstop")),
+    ("S4", Ok("start-after-standing")),
+    ("S6", Ok("reverse")),
+    ("S8", Ok("turn90")),
+    ("S7", Ok("zigzag")),
+    ("C1", Ok("jog-from-start")),
+    ("C2", Ok("walk-from-start")),
+    ("S21", Ok("stand")),
+    ("S9", Ok("jump-standing")),
+    ("S10", Ok("jump-running")),
+    ("S11", Ok("double-jump")),
+    ("S12", Ok("glide")),
+    ("P1", Ok("platform-ride")),
+    ("P2", Ok("platform-walk")),
 ];
 
-/// Every network and every scenario of the rig is in the shared spec under one name, or says why
-/// it is not: the lists above are the ones the sources define, so a new one cannot be left out.
+/// What of a cell the shared spec does not have, if anything: every cell is refused by it before it
+/// runs, so none runs under a network or plays a movement that [`NETWORKS`] and [`MOVEMENTS`] leave
+/// out. A cell on the scenery plays the script of a case under the case's own name.
+fn unlisted(scenario: &str, net: &Net) -> Option<String> {
+    let code = scenario.split(' ').next();
+    if !NETWORKS.iter().any(|(_, known)| known == net) {
+        Some(format!("the network `{}` is not in `NETWORKS`", net.name))
+    } else if !MOVEMENTS.iter().any(|(known, _)| Some(*known) == code)
+        && !ON_SCENERY.contains(&scenario)
+    {
+        Some(format!("the scenario `{scenario}` is not in `MOVEMENTS`"))
+    } else {
+        None
+    }
+}
+
+/// Fails a cell whose network or movement is not [listed](unlisted) for the shared spec.
+pub(super) fn assert_in_the_spec(scenario: &Scenario, net: &Net) {
+    assert_eq!(unlisted(scenario.name, net), None);
+}
+
+/// The key script of every movement is a case of the spec, and a cell with a network or a movement
+/// of its own is refused.
 #[test]
-fn every_network_and_scenario_of_the_rig_is_in_the_spec() {
-    use std::collections::BTreeSet;
-    // the names after `before` on the lines of `source` whose rest holds `after`
-    let defined = |source: &'static str, before: &str, after: &str| -> BTreeSet<&'static str> {
-        source
-            .lines()
-            .filter_map(|line| {
-                let line = line.trim_start().strip_prefix(before)?;
-                let end = line.find(|c: char| !c.is_alphanumeric() && c != '_')?;
-                line[end..].contains(after).then_some(&line[..end])
-            })
-            .collect()
-    };
-    let nets = [
-        defined(include_str!("../link_sim.rs"), "pub const ", ": Net = "),
-        defined(include_str!("cells.rs"), "const ", ": Net = "),
-        defined(include_str!("bad_network.rs"), "const ", ": Net = "),
-        defined(include_str!("silence.rs"), "const ", ": Net = "),
-        defined(include_str!("perception.rs"), "const ", ": Net = "),
-    ];
-    let names: usize = nets.iter().map(BTreeSet::len).sum();
-    assert_eq!(
-        names,
-        NETWORKS.len(),
-        "the rig's networks and `NETWORKS` differ: {nets:?}"
-    );
-    let source = include_str!("source.rs");
-    let scenarios: BTreeSet<&str> = defined(source, "pub fn ", ") -> Self {")
-        .difference(&defined(source, "pub fn ", "self"))
-        .copied()
-        .collect();
-    let listed: BTreeSet<&str> = MOVEMENTS.iter().map(|(name, _)| *name).collect();
-    assert_eq!(scenarios, listed);
+fn every_movement_of_the_cells_is_in_the_spec() {
     for (name, script) in MOVEMENTS {
         match script {
             Ok(script) => {
@@ -1851,4 +1840,12 @@ fn every_network_and_scenario_of_the_rig_is_in_the_spec() {
             Err(why) => assert!(!why.is_empty(), "{name}"),
         }
     }
+    assert_eq!(unlisted("S1 walk", &Net::N1), None);
+    assert_eq!(unlisted("stairs", &Net::N1), None);
+    assert!(unlisted("S99 swim", &Net::N1).is_some());
+    let other = Net {
+        pulse: LinkSpec::delay(41.0),
+        ..Net::N1
+    };
+    assert!(unlisted("S1 walk", &other).is_some());
 }

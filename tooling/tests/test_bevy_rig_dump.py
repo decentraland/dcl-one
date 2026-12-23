@@ -136,6 +136,10 @@ class RigDumpTest(unittest.TestCase):
         header, footer = self.lines[0], self.lines[-1]
         self.assertEqual((header['type'], header['format'], header['clock']), ('header', 'dcl-self-replica/2', 'rig'))
         self.assertEqual(header['rig']['fps'], 60.0)
+        self.assertEqual(header['overPulse'], False)
+        # the self replica's names: the observer's hop, then the sender's
+        for hop in ('pulse', 'senderPulse'):
+            self.assertEqual(header['net'][hop], {'oneWayMs': 40.0, 'pathMs': 0.0, 'jitterMs': 10.0})
         self.assertEqual(footer['type'], 'footer')
         frames = self.lines[1:-1]
         self.assertEqual(footer['frames'], len(frames))
@@ -165,7 +169,9 @@ class SpecRunDumpTest(unittest.TestCase):
         self.assertEqual((header['format'], header['clock'], header['tier']), ('dcl-self-replica/2', 'rig', 'near'))
         self.assertEqual(header['net']['name'], 'pause-1.0')
         self.assertEqual((header['rig']['cell'], header['rig']['scenario'], header['rig']['fps']), ('pause-1.0', 'j4p', 60.0))
-        self.assertEqual(header['net']['pulse']['oneWayMs'], 40.0)
+        self.assertEqual(header['overPulse'], True)
+        for hop in ('pulse', 'senderPulse'):
+            self.assertEqual(header['net'][hop]['oneWayMs'], 40.0)
         self.assertEqual(self.lines[-1]['frames'], len(self.lines) - 2)
 
     def test_the_rigs_definitions_on_the_file_give_the_rigs_numbers(self):

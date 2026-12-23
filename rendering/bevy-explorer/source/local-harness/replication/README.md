@@ -6,7 +6,7 @@ web client) and two live sessions through a deployed Pulse server.
 
 | File | What it does |
 | --- | --- |
-| `cases.json` | The one list of cases every layer runs: each hop's network, the movement script, the tier, the layers it runs in, and the references they compare with |
+| `cases.json` | The one list of cases every layer runs: each hop's network, the movement script, the tier, the layers it is meant for, and the references they compare with |
 | `reference-local.json` | What headed web sessions on a local server measured of `clean` and `n3` with `s62`, on sdk7testscenes 20,40: every metric of `replication_metrics.py` with its spread over the runs, their number and the builds. The rig's tests hold it to these |
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
@@ -34,11 +34,13 @@ queue; past it the send is dropped), `tail` (`pct`,
 repeat comes up to `spread_ms` either way from a period after the one before, never within 100 ms
 of the stall before, as the live relay places them; the models draw those points from the run's
 seed, so a seed stalls at the same times on every run. `hold` blocks one hop for `ms` from the
-script's `hold` step. The rig and the live runner record a case with a `hold` for the file's
-`after_hold_ms` past the end of its script, the player standing, so both see the catch-up whole. `sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
+script's `hold` step. The rig, the self replica's recorder and the live runner record a case with a
+`hold` for the file's `after_hold_ms` past the end of its script, the player standing, so each sees
+the catch-up whole. `sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
 observer's, and `script` a key script of the file's `scripts` or `scenarios` (the rig's and the
-recorder's own). `model_gap` says what the rig and the self replica cannot model; every other
-case runs in both. A field the file does not define fails the parse.
+recorder's own; a live run plays `s62` for it). `model_gap` says what the rig and the self replica
+cannot model of a case; one that still runs is read with that limit, which the recorder writes into
+the recording's `.meta.json`. A field the file does not define fails the parse.
 
 A stall holds what it blocks and releases it at once; an outage that loses it is another fault, and no
 case has one. A script's step presses `keys`, taps one, waits `ms`, plays steps `during` it, or moves the
@@ -48,13 +50,17 @@ speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs
 runner places it `distance_m` from the start. `until_clock` waits for the wall clock (unix ms) to be `at_ms`
 into a period of `every_ms`: a scene that moves its platforms by that clock has them at the same place then.
 
-`layers` names where a case has to run: `ci` (the rig), `self-replica`, `live` (every live run) and
-`on-request` (a live run that names it). `references` are the recorded sessions the layers compare with:
+`layers` names what a case is meant for: `ci` (the rig), `self-replica`, `live` (every live run) and
+`on-request` (a live run that names it). `ci` is not yet coverage: the rig's cells run the networks `n0` to
+`n10`, `weak-sender`, `drifting-sender`, `u150-up` and `gap-2s`, and their own scenarios of the movements
+below but `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`, `cold-start`, `turn-into-jump`, `teleport-run`,
+`ledge` and the scenery from `platform-lift` down, and the tests of the spec run (below) play `clean`, `wifi-spike`, `pause-1.0`, `pause-3.0` and, with `s62`,
+`n3`. Of every other `ci` case, CI checks only that it maps to the link model or names its `model_gap`. `references` are the recorded sessions the layers compare with:
 `local`, our own server on the measuring machine, and `production`, a deployed one. `path_ms` there is the
 one-way delay to that server. It belongs to the reference, so no case has it, and only a comparison with
 that reference adds it.
 
-| Network | Sender's hop | Observer's hop | Runs in |
+| Network | Sender's hop | Observer's hop | Meant for |
 | --- | --- | --- | --- |
 | `clean` | 0 | 0 | CI, self replica, live |
 | `clean-mid` | 0 | 0; middle tier | CI, live on request |
@@ -92,8 +98,8 @@ that reference adds it.
 | `n2` | 80±40 ms, 2 % lost in bursts of 3, 5 % reordered | 80±40 ms, 2 % lost in bursts of 3, 5 % reordered | CI, live on request |
 | `n3` | 30 ms, 10 % lost | 30 ms, 10 % lost | CI, live |
 | `n4` | 40±10 ms | 40±10 ms, out 0.5 s once | CI |
-| `n5-livekit-late` | 40±10 ms | 40±10 ms | CI |
-| `n5-pulse-late` | 115±10 ms | 115±10 ms | CI |
+| `n5-livekit-late` | 40±10 ms; LiveKit 115±10 ms a hop | 40±10 ms | CI |
+| `n5-pulse-late` | 115±10 ms; LiveKit 40±10 ms a hop | 115±10 ms | CI |
 | `n6` | 150±30 ms | 150±30 ms | CI |
 | `n7` | 250±50 σ ms in order, 10 % up to 1000 ms later | 250±50 σ ms in order, 10 % up to 1000 ms later | CI |
 | `n8` | 60±20 ms, 20 % lost in bursts of 4 | 60±20 ms, 20 % lost in bursts of 4 | CI |
@@ -103,7 +109,7 @@ that reference adds it.
 | `drifting-sender` | 5 ms; a sender at 17 fps | 5 ms | CI, live on request |
 | `gap-2s` | 40±10 ms | 40±10 ms, out 2 s once | CI |
 
-| Movement | What the sender does | Runs in |
+| Movement | What the sender does | Meant for |
 | --- | --- | --- |
 | `aoi-exit` | The sender runs out past the server's 200 m area of interest, waits, and comes back | live on request |
 | `shuttle` | The sender sprinting 40 m back and forth at 10 m/s, the sprint held throughout: eight 4 s legs, seven turns with no stop | CI, live |
@@ -124,7 +130,7 @@ that reference adds it.
 | `double-jump` | A jump from standing and an air jump near its top | CI, live |
 | `glide` | On a jog, a jump, an air jump, the glider open for 1.8 s and closed in the air | CI, live |
 | `turn-into-jump` | A jog that turns 90° as it jumps and 90° again near the landing | CI |
-| `teleport-run` | A jog moved 20 m aside at once, and back, with the key held | CI, live |
+| `teleport-run` | A jog, moved at once to 20 m east of where it began, and 2 s later to where it began, with the key held | CI, live |
 | `ledge` | A jog west off the Locomotion Track's 4.7 m ledge and the fall from it | CI, live |
 | `platform-ride` | A step onto a platform that carries the player 20 m at 2 m/s, stops 1 s and carries it back, and a step off | CI, self replica, live |
 | `platform-walk` | A walk with, against and across a platform moving at 2 m/s, and a step off at its far end | CI, self replica, live |
@@ -159,7 +165,7 @@ frame long. The rig's platforms also carry the player at their exact velocity: a
 uneven, and the velocity a live sender adds for the platform with them. The rig's clock reads zero where every
 platform starts its round trip. CI does not run `--check`: run it when the scene changes. The rig's own
 `platform_ride` and `platform_walk` cells still play its scenarios on flat ground.
-`cargo test -p avatar --lib -- in_the_spec` fails when a network or a scenario of the rig is missing here.
+A rig cell whose network or scenario is missing here fails.
 
 A play of a case against the reference `production` adds its `path_ms` to the sender's uplink, the
 observer's downlink, the observer's uplink that its resync requests take, and both LiveKit hops:
@@ -178,7 +184,8 @@ its network some milliseconds after the frame that made it (a Gaussian of σ 1.6
 the inputs held a further 6 ms on average), measured from the relays' logs of five clean headed
 sessions (`crates/avatar/src/link_sim.rs`, `HostPath`), and the clients' WebTransport connection
 probes on both Pulse hops: when no other datagram follows a lost one within the probe timeout (the
-round trip and 25 ms), QUIC sends two probes, and a burst of losses spends itself on them as the
+round trip, which is the impaired hop as the way back is clean, with a reference's path both ways, and
+25 ms), QUIC sends two probes, and a burst of losses spends itself on them as the
 relay's loss chain meets every datagram; a lost reliable message goes again once the probes are
 acknowledged, a hop past the probe timeout (on the live relay a lost full state goes again 91 ms
 after it at the median under a 30 ms hop). The observer's client runs its frames back to back on
@@ -210,16 +217,19 @@ it.
 
 The `shuttle` script sprints 40 m back and forth at 10 m/s and `shuttle-6` covers 24 m at 6 m/s, both
 turning every 4 s, so read their Δv split into the straight and after a turn: most of their samples lie
-within 2 s of a turn.
+within 2 s of a turn. The engine zeroes the player's velocity at the end of each `shuttle-6` leg.
 
 Every network a rig cell runs under is the case of the same name (`n0` to `n10`, `weak-sender`,
 `drifting-sender`, `u150-up`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --
 link_cases every_network_of_the_cells` fails when the two differ (the cells run no hosts) or a
 case the models should run does not map to the link model. `/net_impair <case>` sets a case's
-network in the self replica, so `self-replica.mjs --profiles` takes case names too. The rig's spec
-run plays the cases' key scripts as the live drivers do (below), and `cargo test -p avatar --lib
-replication_sim::spec_run` fails when its reading of a script's marks, stretches and length moves
-from the file's.
+network in the self replica, so `self-replica.mjs --profiles` takes case names too, and serves the
+ghost at the case's `tier`. It refuses the cases the self replica cannot run (a deployed realm, a
+wait for a distance), a case with a `hold` under a script without the step (`--scenarios j4p`
+has it), and a single stall (`n4`, `gap-2s`) under a script that stays in place. The rig's
+spec run plays the cases' key scripts as the live drivers do (below), and `cargo test -p avatar --lib
+replication_sim::spec_run` fails when its reading of a script's marks, stretches and length moves from
+the file's.
 
 ## Reproducing the measurements
 
@@ -287,6 +297,9 @@ case's `model_gap` is printed beside its runs. Each run is written as `<case>__6
 REPLICATION_SIM_DUMP=rig-spec cargo test -p avatar --lib replication_sim::spec_run::tests::spec_run -- --ignored --exact --nocapture > rig-spec.txt
 uv run local-harness/replication/replication_metrics.py rig-spec/u150-up__60fps_s*.jsonl --cell
 ```
+
+The second command needs the shared metrics (`replication_metrics.py`,
+https://github.com/decentraland/dcl-one/pull/5196).
 
 `REPLICATION_SIM_CASES=clean,u150-up` runs only those cases; `REPLICATION_SIM_SEEDS` sets how many
 seeds each runs. Unset, that is 20, and 60 for `n3`, the least to compare with recorded sessions: over

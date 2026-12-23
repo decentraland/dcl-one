@@ -95,6 +95,10 @@ pub struct LinkSpec {
     /// deployed server and the observer's own network, which a stall of that network comes
     /// after. Without a stall it adds to the delay as [`Self::one_way_ms`] does.
     pub path_ms: f64,
+    /// A delay past the stretch the rest of the spec impairs: the production path between the
+    /// sender's own network and a deployed server, which a send crosses after that network and
+    /// any stall of it.
+    pub onward_ms: f64,
     /// How far each send's delay varies: the bound either way under [`Jitter::Uniform`] and
     /// [`Jitter::Fifo`], the standard deviation under [`Jitter::NonReordering`].
     pub jitter_ms: f64,
@@ -243,6 +247,7 @@ impl LinkSpec {
         Self {
             one_way_ms,
             path_ms: 0.0,
+            onward_ms: 0.0,
             jitter_ms: 0.0,
             jitter_shape: Jitter::Uniform,
             tail: None,
@@ -258,10 +263,16 @@ impl LinkSpec {
         }
     }
 
-    /// The delay every send takes before jitter, the path ahead included
-    /// ([`Self::path_ms`]).
+    /// The delay every send takes before jitter, the path to the server included
+    /// ([`Self::server_path_ms`]).
     pub fn delay_ms(&self) -> f64 {
-        self.path_ms + self.one_way_ms
+        self.server_path_ms() + self.one_way_ms
+    }
+
+    /// The path to a deployed server on this hop, whichever side of the impaired stretch it lies
+    /// on ([`Self::path_ms`], [`Self::onward_ms`]).
+    pub fn server_path_ms(&self) -> f64 {
+        self.path_ms + self.onward_ms
     }
 
     /// How long a reordered send is held back beyond its delay: [`Self::reorder_ms`], or by
@@ -273,23 +284,30 @@ impl LinkSpec {
     /// How long a reliable channel waits before sending a lost send again the first time: the
     /// round trip plus four times its spread, as ENet estimates it, and no less than 30 ms. Over
     /// WebTransport ([`Self::webtransport`]) QUIC sends it again once it learns of the loss: its
-    /// probes go at the probe timeout ([`Self::probe_timeout_ms`]) and their acknowledgement
-    /// comes back a hop later, so the probe timeout and the one way. On the live rig a lost full
-    /// state goes again 91 ms after it at the median under a 30 ms hop. Each further retry waits
-    /// twice as long as the one before, as ENet's and QUIC's backoffs do.
+    /// probes go at the probe timeout ([`Self::probe_timeout_ms`]), cross this hop and are
+    /// acknowledged over a clean way back, so the probe timeout and the round trip. On the live rig
+    /// a lost full state goes again 91 ms after it at the median under a 30 ms hop. Each further
+    /// retry waits twice as long as the one before, as ENet's and QUIC's backoffs do.
     pub fn retransmit_timeout_ms(&self) -> f64 {
         if self.webtransport {
-            return self.probe_timeout_ms() + self.delay_ms();
+            return self.probe_timeout_ms() + self.round_trip_ms();
         }
         (2.0 * self.delay_ms() + 4.0 * self.jitter_ms).max(30.0)
     }
 
     /// How long a WebTransport connection waits after a lost transmission before it probes
-    /// ([`Self::webtransport`]): the round trip and QUIC's 25 ms acknowledgement delay. On the
-    /// live rig the server's probes follow a lost datagram by 67 to 77 ms at the median under a
-    /// 30 ms hop.
+    /// ([`Self::webtransport`]): the round trip and QUIC's 25 ms acknowledgement delay. The live
+    /// tools' relay impairs one way of a connection and leaves the other clean, so the round trip
+    /// is this one hop. On the live rig the server's probes follow a lost datagram by 59 to 60 ms
+    /// at the median under a 30 ms hop.
     pub fn probe_timeout_ms(&self) -> f64 {
-        2.0 * self.delay_ms() + PROBE_ACK_DELAY_MS
+        self.round_trip_ms() + PROBE_ACK_DELAY_MS
+    }
+
+    /// A WebTransport connection's round trip: this hop once, as the way back is clean, and the
+    /// path to the server ([`Self::server_path_ms`]) there and back.
+    fn round_trip_ms(&self) -> f64 {
+        self.one_way_ms + 2.0 * self.server_path_ms()
     }
 }
 
@@ -506,7 +524,7 @@ impl<T> Link<T> {
         if self
             .probe_at
             .take()
-            .is_some_and(|probe_at| probe_at < at_ms)
+            .is_some_and(|probe_at| probe_at <= at_ms)
         {
             for _ in 0..PROBES {
                 self.step();
@@ -563,13 +581,13 @@ impl<T> Link<T> {
     /// ([`LinkSpec::path_ms`]). A send carried twice arrives with its first copy.
     fn arrival(&mut self, made_ms: f64, bytes: usize) -> Option<f64> {
         let sent_ms = self.depart(made_ms) + self.spec.path_ms;
-        let first = self.carry(sent_ms, bytes)?;
+        let first = self.carry(sent_ms, bytes)? + self.spec.onward_ms;
         if self.spec.duplicate > 0.0 && self.draw() < self.spec.duplicate {
             self.stats.duplicated += 1;
             // a copy the queue has no room for leaves the first
             return Some(
                 self.carry(sent_ms, bytes)
-                    .map_or(first, |copy| first.min(copy)),
+                    .map_or(first, |copy| first.min(copy + self.spec.onward_ms)),
             );
         }
         Some(first)
@@ -2074,26 +2092,45 @@ mod tests {
     }
 
     /// Over WebTransport a lost reliable send goes again once the probes after it are
-    /// acknowledged: under N3's 30 ms hop no sooner than 90 ms after the first try, as a lost
-    /// full state goes again on the live rig (91 ms at the median). ENet's timeout alone would
-    /// send it again at 60 ms.
+    /// acknowledged: under N3's 30 ms hop near the 91 ms after the first try at which a lost full
+    /// state goes again on the live rig (the median). ENet's timeout alone would send it again at
+    /// 60 ms. The probes go first on a hop without delay too, where both are due at once.
     #[test]
     fn a_lost_reliable_send_over_webtransport_waits_for_the_probes() {
-        let spec = Net::N3.with_hosts(true).pulse;
-        assert!(spec.webtransport);
-        let mut retried = 0;
-        for seed in 0..400 {
-            let mut link = Link::new(spec, seed);
-            link.send(0.0, Delivery::ReliableOrdered, ());
-            let arrived = link.deliver(10_000.0);
-            if link.stats().retransmits != 1 {
-                continue;
+        let n3 = Net::N3.with_hosts(true).pulse;
+        assert!(n3.webtransport);
+        assert!((50.0..70.0).contains(&n3.probe_timeout_ms()));
+        let no_delay = LinkSpec {
+            one_way_ms: 0.0,
+            ..n3
+        };
+        // the path to a deployed server is crossed both ways, twice
+        let deployed = LinkSpec {
+            path_ms: 64.0,
+            ..n3
+        };
+        for (spec, live) in [
+            (n3, 80.0..100.0),
+            (no_delay, 25.0..26.0),
+            (deployed, 336.0..356.0),
+        ] {
+            let mut retried = 0;
+            for seed in 0..400 {
+                let mut link = Link::new(spec, seed);
+                link.send(0.0, Delivery::ReliableOrdered, ());
+                let arrived = link.deliver(10_000.0);
+                if link.stats().retransmits != 1 {
+                    continue;
+                }
+                retried += 1;
+                let resent = arrived[0].0 - spec.delay_ms();
+                assert!(
+                    live.contains(&resent),
+                    "seed {seed}: sent again at {resent} ms"
+                );
+                assert!(link.stats().probes > 0, "seed {seed}");
             }
-            retried += 1;
-            let resent = arrived[0].0 - spec.one_way_ms;
-            assert!(resent >= 90.0, "seed {seed}: sent again at {resent} ms");
-            assert!(link.stats().probes > 0, "seed {seed}");
+            assert!(retried >= 10, "{retried}");
         }
-        assert!(retried >= 10, "{retried}");
     }
 }

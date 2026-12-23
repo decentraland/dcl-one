@@ -367,9 +367,9 @@
       { "mark": "walk-down", "keys": ["KeyS"], "ms": 5000 },
       { "mark": "walk-off", "tap": "ControlLeft" },
       { "mark": "stop1", "ms": 1500 },
-      { "mark": "jog-up", "keys": ["KeyW"], "ms": 1100 },
+      { "mark": "jog-up", "keys": ["KeyW"], "ms": 1300 },
       { "mark": "top2", "ms": 1500 },
-      { "mark": "jog-down", "keys": ["KeyS"], "ms": 1100 },
+      { "mark": "jog-down", "keys": ["KeyS"], "ms": 1300 },
       { "mark": "end", "ms": 3000 }
     ],
     "slopes": [
@@ -436,7 +436,8 @@
       "livekit": {},
       "tier": "mid",
       "distance_m": 45,
-      "script": "s62"
+      "script": "s62",
+      "model_gap": "the rig and the recorder hold the tier fixed for a run; the server switches it by distance"
     },
     {
       "name": "clean-far",
@@ -447,7 +448,8 @@
       "livekit": {},
       "tier": "far",
       "distance_m": 158,
-      "script": "s62"
+      "script": "s62",
+      "model_gap": "the rig and the recorder hold the tier fixed for a run; the server switches it by distance"
     },
     {
       "name": "u100-up",
@@ -514,7 +516,7 @@
       "tier": "far",
       "distance_m": 158,
       "script": "s62",
-      "model_gap": "the models hold the tier fixed for a run; the server switches it by distance"
+      "model_gap": "the rig and the recorder hold the tier fixed for a run; the server switches it by distance"
     },
     {
       "name": "j30-both",
@@ -527,14 +529,12 @@
     },
     {
       "name": "j30-nr-both",
-      "about": "j30-both's delays, a standard deviation of 17 ms, with the sends kept in order: what its reordering alone does is the difference",
+      "about": "j30-both with the sends of every hop kept in order: what its reordering alone does is the difference",
       "layers": ["ci", "on-request"],
       "up": { "delay_ms": 30, "jitter_ms": 30, "jitter": "fifo" },
       "down": { "delay_ms": 30, "jitter_ms": 30, "jitter": "fifo" },
-      "livekit": {},
       "tier": "near",
-      "distance_m": 17,
-      "script": "s62"
+      "script": "scenarios"
     },
     {
       "name": "loss3-both",
@@ -778,7 +778,7 @@
       "tier": "far",
       "distance_m": 158,
       "script": "aoi-exit",
-      "model_gap": "the models hold the tier fixed for a run and have no area of interest"
+      "model_gap": "the rig and the recorder hold the tier fixed for a run and place no observer, so the subject never leaves its area of interest"
     },
     {
       "name": "shuttle",
@@ -980,7 +980,7 @@
     },
     {
       "name": "teleport-run",
-      "about": "a jog moved 20 m aside at once, and back, with the key held",
+      "about": "a jog, moved at once to 20 m east of where it began, and 2 s later to where it began, with the key held",
       "layers": ["ci", "live"],
       "up": {},
       "down": {},
@@ -1010,9 +1010,9 @@
       "down": {},
       "livekit": {},
       "start": { "at": [462.5, 0, 641.2], "look_at": [462.5, 0, 664] },
-      "observer": { "at": [457, 4.7, 668.5], "look_at": [463, 1, 648] },
+      "observer": { "at": [465.5, 0, 669], "look_at": [466, 1, 650] },
       "tier": "near",
-      "distance_m": 27.8,
+      "distance_m": 28.0,
       "script": "platform-ride"
     },
     {
@@ -1023,9 +1023,9 @@
       "down": {},
       "livekit": {},
       "start": { "at": [462.5, 0, 641.2], "look_at": [462.5, 0, 664] },
-      "observer": { "at": [457, 4.7, 668.5], "look_at": [463, 1, 648] },
+      "observer": { "at": [465.5, 0, 669], "look_at": [466, 1, 650] },
       "tier": "near",
-      "distance_m": 27.8,
+      "distance_m": 28.0,
       "script": "platform-walk"
     },
     {
@@ -1036,7 +1036,7 @@
       "down": {},
       "livekit": {},
       "start": { "at": [466.1, 0, 641.2], "look_at": [466.1, 0, 664] },
-      "observer": { "at": [457.5, 2, 656], "look_at": [466, 3, 644] },
+      "observer": { "at": [457.5, 2, 656], "look_at": [469, 3, 644] },
       "tier": "near",
       "distance_m": 17.1,
       "script": "platform-lift"
