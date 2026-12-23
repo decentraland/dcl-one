@@ -1,6 +1,6 @@
 //! The spec run: the cases of the shared case spec (`local-harness/replication/cases.json`, read
 //! through [`crate::link_cases`]) played as the live tools play them, each with its own network on
-//! each hop ([`Case::net`]), its key script, its length and its tier, so the rig's runs compare with
+//! each hop ([`Case::net_live`]), its key script, its length and its tier, so the rig's runs compare with
 //! the live clients' case by case. The cells keep their own scenarios and are untouched by it.
 //!
 //! A key script's steps expand as the live drivers play them ([`timeline`]): a step marks its
@@ -9,6 +9,8 @@
 //! movement scene's speeds, with the camera facing north, and it stops in the frame they are
 //! released, under the movement scene's clips on Pulse ([`Scenario::keys`]); `ControlLeft` toggles
 //! the walk, and `Space` jumps, jumps again in the air and, held after that, opens the glider. A
+//! tap takes no time of the steps after it, where the live drivers release the key first, so the keys
+//! of a step that follows a tap at once go down `tap_ms` later live, and up at the same moment. A
 //! `move_to` over some time moves the source at one velocity; the rig sends no teleport, so one at
 //! once does not expand. A case that holds a hop plays on past its script, the source standing, for
 //! the file's `after_hold_ms`, as the live runner records it. The rig places no observer, so a step
@@ -806,6 +808,7 @@ mod tests {
                 t_play: None,
                 playback: None,
                 ground: None,
+                grounded: f.grounded,
                 pair: None,
             })
             .collect();

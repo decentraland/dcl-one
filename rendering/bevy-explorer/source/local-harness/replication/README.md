@@ -237,7 +237,8 @@ cargo test -p avatar --lib replication_sim::cells::looped -- --ignored --nocaptu
 
 To read the rig's runs with the analyzers of the other layers, set `REPLICATION_SIM_DUMP` to a
 directory (a relative one from this workspace, `rendering/bevy-explorer/source`, where these
-commands run): each run of each cell is written there as a self-replica recording
+commands run): each run of each cell, but the bad network's and the one stamped on
+arrival, is written there as a self-replica recording
 (`<cell>__<fps>fps_s<seed>.jsonl`, `<cell>_looped__…` for a looped cell; format in
 `crates/avatar/src/replication_sim/dump.rs`), with the rig's own measures of the run in its
 footer, and each cell also prints its 60 fps run's report as an `fps60 <cell> | …` line beside the
@@ -298,7 +299,7 @@ different measures, so compare a live session on the parcel with the rig on `s62
 `s62`.
 
 On `s62` the rig is held to the headed sessions of `reference-local.json`, with no path to a server on
-either side: its jumps on `clean`, and its lag on `clean` and `n3` (`cargo test -p avatar --lib --
+either side: its jumps and median position error on `clean`, and its lag on `clean` and `n3` (`cargo test -p avatar --lib --
 as_the_local_sessions_do`).
 
 A key script's client renders on a live client's frame clock, up to 2 ms either way off the display's

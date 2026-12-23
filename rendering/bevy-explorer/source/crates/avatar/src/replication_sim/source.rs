@@ -634,19 +634,17 @@ impl Flight {
         }
 
         let gliding = self.glide(t, held, touchdown, !grounded && scene, height);
-        flown.rise = if hovers {
+        flown.rise = if hovers || (grounded && !flown.took_off) {
             0.0
         } else if gliding {
             self.sink(dt)
-        } else if !grounded || flown.took_off {
+        } else {
             let slow = if held {
                 self.jumped + JUMP_HOLD_TIME - t
             } else {
                 0.0
             };
             self.rise_and_fall(slow as f32, dt)
-        } else {
-            0.0
         };
         flown
     }
@@ -1117,7 +1115,8 @@ impl Scenario {
     /// between stretches and past the last. A direction key moves the player at the movement
     /// scene's sprint while `Run` is held, else at its walk while the walk is on, else at its jog;
     /// two together move it diagonally at that speed, as the movement scene cuts the move to the
-    /// gait's. The player starts, turns and stops as the scene moves it ([`Axes`]). It plays under
+    /// gait's. The player's velocity starts, turns and stops as the scene's ([`Axes`]); its body
+    /// turns at a constant rate, where the scene's slows toward the heading. It plays under
     /// the movement scene, on a Pulse server that carries the scene's clips, as the live clients do: the scene's
     /// locomotion clip and its speed follow its movement blend ([`Locomotion`]), so its state
     /// keeps changing for a while after a stop. It renders on a live client's frame clock
