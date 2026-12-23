@@ -2,12 +2,15 @@
 //! rate over one connection each while it ran.
 
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::fault::WireBandwidth;
 
 pub const PROCESSOR_MAX: f64 = 35.0;
 pub const GRAPHICS_MAX: f64 = 20.0;
 pub const FPS_MIN: f64 = 58.0;
+/// The longest the observer may go without drawing the sender, past what the case stops.
+pub const UNSEEN_MAX_MS: f64 = 1000.0;
 
 /// How busy the machine is before a load, percent.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -96,13 +99,15 @@ impl Client {
             Some(lines) => refusals.push(format!("the {name}'s recorder dropped {lines} lines")),
             None => refusals.push(format!("the {name}'s recording has no footer")),
         }
-        if let Some(recorded) = self.recorded
-            && recorded != self.frames
-        {
-            refusals.push(format!(
+        match self.recorded {
+            Some(recorded) if recorded != self.frames => refusals.push(format!(
                 "the {name} recorded {recorded} frames and {} arrived",
                 self.frames
-            ));
+            )),
+            None if self.dropped.is_some() => {
+                refusals.push(format!("the {name}'s footer does not count its frames"));
+            }
+            _ => {}
         }
         for Flows {
             during,
@@ -128,6 +133,21 @@ impl Client {
         }
         refusals
     }
+}
+
+/// Why a client's `/pulse_state` as a case ended refuses it.
+pub fn session(name: &str, state: &Value) -> Option<String> {
+    let state = &state["state"];
+    (state != "authenticated").then(|| format!("the {name}'s Pulse session ended {state}"))
+}
+
+/// Why the longest the observer went without drawing the sender refuses a case that stops a hop
+/// for `stopped_ms` at most.
+pub fn drawn(unseen_ms: f64, stopped_ms: f64) -> Option<String> {
+    (unseen_ms > stopped_ms + UNSEEN_MAX_MS).then(|| {
+        let unseen = unseen_ms / 1000.0;
+        format!("the observer did not draw the sender for {unseen:.1} s")
+    })
 }
 
 #[cfg(test)]
@@ -223,6 +243,13 @@ mod tests {
         );
         assert!(
             reason(Client {
+                recorded: None,
+                ..good()
+            })
+            .contains("does not count its frames")
+        );
+        assert!(
+            reason(Client {
                 dropped: Some(3),
                 ..good()
             })
@@ -231,6 +258,7 @@ mod tests {
         assert!(
             reason(Client {
                 dropped: None,
+                recorded: None,
                 ..good()
             })
             .contains("no footer")
@@ -259,6 +287,23 @@ mod tests {
             ..good()
         };
         assert!(slowed.refusals().is_empty());
+    }
+
+    #[test]
+    fn a_case_is_refused_when_a_session_did_not_last() {
+        let state = |state| serde_json::json!({ "state": state, "resyncs": 0 });
+        assert_eq!(session("sender", &state("authenticated")), None);
+        let refused = session("sender", &state("terminal disconnect")).unwrap();
+        assert!(refused.contains("terminal disconnect"), "{refused}");
+        assert!(session("observer", &serde_json::json!({})).is_some());
+    }
+
+    #[test]
+    fn a_case_is_refused_when_the_observer_lost_the_sender_for_longer_than_its_stop() {
+        assert_eq!(drawn(110.0, 0.0), None);
+        assert!(drawn(1500.0, 0.0).unwrap().contains("1.5 s"));
+        assert_eq!(drawn(2900.0, 2000.0), None);
+        assert!(drawn(3100.0, 2000.0).is_some());
     }
 
     #[test]

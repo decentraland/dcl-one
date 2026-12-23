@@ -46,6 +46,10 @@ const STARTS: Duration = Duration::from_secs(15 * 60);
 /// The longest a case may take besides its script: the observer's way to its place, both clients'
 /// new connections, slow answers.
 const AROUND_CASE: Duration = Duration::from_secs(5 * 60);
+/// The longest it may take to bring down what the clients have recorded.
+const DRAINS: Duration = Duration::from_secs(120);
+/// A sender this far from the observer is past the server's area of interest, metres.
+const INTEREST_M: f64 = 200.0;
 /// What a client is asked to draw, frames a second.
 const FULL_RATE: f64 = 60.0;
 
@@ -468,12 +472,18 @@ impl Rig {
             .map(|one| (longest(&one.steps) + one.after + AROUND_CASE) * times(one, reconnects))
             .sum();
         let ended = while_draining(within(limit, "the cases", cases), async || {
-            let (a, b) = tokio::join!(recorders.a.drain(a), recorders.b.drain(b));
-            a.and(b)
+            let drained = async {
+                let (a, b) = tokio::join!(recorders.a.drain(a), recorders.b.drain(b));
+                a.and(b)
+            };
+            within(DRAINS, "a drain", drained).await
         })
         .await;
         // what was recorded up to a failure is kept too
-        let (a_recording, b_recording) = tokio::join!(recorders.a.stop(a), recorders.b.stop(b));
+        let (a_recording, b_recording) = tokio::join!(
+            within(DRAINS, "the last drain", recorders.a.stop(a)),
+            within(DRAINS, "the last drain", recorders.b.stop(b)),
+        );
         ended?;
         let recordings = Pair {
             a: a_recording.context("the sender's recording")?,
@@ -547,9 +557,22 @@ impl Rig {
                 refusals.push(format!("{}: its marks are missing", record.label));
                 continue;
             };
+            let unseen = if goes_out_of_sight(&one.steps) {
+                None
+            } else {
+                gates::drawn(recordings.b.unseen(from, to), longest_stop(&one.case))
+            };
+            let rate = sender_rate(&one.case);
             refusals.extend(
-                single_speed(&one.steps, sender_rate(&one.case), &recordings.a, from, to)
-                    .map(|why| format!("{}: {why}", record.label)),
+                [
+                    single_speed(&one.steps, rate, &recordings.a, from, to),
+                    gates::session("sender", &record.pulse.a),
+                    gates::session("observer", &record.pulse.b),
+                    unseen,
+                ]
+                .into_iter()
+                .flatten()
+                .map(|why| format!("{}: {why}", record.label)),
             );
         }
         meta.drawn = drawn;
@@ -625,6 +648,22 @@ fn steady(profile: &LinkProfile) -> LinkProfile {
 fn stops(profile: &LinkProfile, hold: Option<Hold>, direction: Direction) -> bool {
     profile.stall.is_some_and(|stall| stall.ms >= RECONNECT_MS)
         || hold.is_some_and(|hold| hold.hop.direction() == direction && hold.ms >= RECONNECT_MS)
+}
+
+/// The longest `case` stops either hop at a time, milliseconds.
+fn longest_stop(case: &Case) -> f64 {
+    let stalls = [case.up.stall, case.down.stall].into_iter().flatten();
+    stalls
+        .map(|stall| stall.ms)
+        .chain(case.hold.map(|hold| hold.ms))
+        .fold(0.0, f64::max)
+}
+
+/// Whether a script takes the sender where the server no longer tells the observer of it.
+fn goes_out_of_sight(steps: &[Step]) -> bool {
+    steps.iter().any(|step| {
+        step.until_farther_m.is_some_and(|far| far >= INTEREST_M) || goes_out_of_sight(&step.during)
+    })
 }
 
 /// When the case labelled `label` began and ended.
@@ -1219,6 +1258,28 @@ mod tests {
         assert!(!stops(&quiet, hold(2000.0), Direction::Downlink));
     }
 
+    #[test]
+    fn only_a_stop_or_a_way_out_of_sight_excuses_an_observer_that_loses_the_sender() {
+        let case = |more: &str| -> Case {
+            serde_json::from_str(&format!(
+                r#"{{"name":"x","about":"","layers":[],"up":{{}},"tier":"near","script":"x",{more}}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(longest_stop(&case(r#""down":{}"#)), 0.0);
+        let stall = case(r#""down":{"stall":{"ms":1500,"every_ms":15000}}"#);
+        assert_eq!(longest_stop(&stall), 1500.0);
+        let hold = case(r#""down":{},"hold":{"hop":"up","ms":3000}"#);
+        assert_eq!(longest_stop(&hold), 3000.0);
+
+        let steps = |far: f64| -> Vec<Step> {
+            serde_json::from_str(&format!(r#"[{{"during":[{{"until_farther_m":{far}}}]}}]"#))
+                .unwrap()
+        };
+        assert!(goes_out_of_sight(&steps(225.0)));
+        assert!(!goes_out_of_sight(&steps(60.0)));
+    }
+
     fn walk(speed: f64, every: usize) -> Recording {
         let frames = (0..600).step_by(every).map(|index| {
             let t = usize_f64(index) / 60.0;
@@ -1226,6 +1287,7 @@ mod tests {
                 wall_ms: t * 1000.0,
                 took: usize_f64(every) / 60.0,
                 player: [0.0, 0.0, -speed * t],
+                ghost: true,
             }
         });
         Recording {
@@ -1266,6 +1328,7 @@ mod tests {
                     wall_ms,
                     took,
                     player: [0.0; 3],
+                    ghost: true,
                 });
             }
         }

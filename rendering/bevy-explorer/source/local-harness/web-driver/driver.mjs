@@ -947,7 +947,7 @@ const USAGE = `usage: node driver.mjs --url <url> [--chrome <path>] [--headed] [
 Opens <url> in Chrome, waits for the page's console, and runs each command, printing one JSON
 line {"command", "ok", "output" | "error"} per command. Without commands it reads them from
 stdin, one per line. With --start-screen the page's own commands, such as /hud_click, run before
-the engine has started. A line {"id", "command", "timeout"} runs beside the ones before it, and its
+the engine has started. A line {"id", "command", "timeout"} runs beside other such lines, and its
 answer carries the id. Exits 1 if any command failed.`;
 
 /** Two whole numbers, as `--window-size` and `--window-position` take them. */
@@ -957,7 +957,7 @@ function pair(flag, text, least) {
   return numbers;
 }
 
-/** A line of stdin: a console command, or a JSON request that runs beside the others. */
+/** A line of stdin: a console command, or a JSON request that runs beside other requests. */
 export function parseLine(line) {
   if (!line.startsWith('{')) return { command: line };
   const { id, command, timeout } = JSON.parse(line);

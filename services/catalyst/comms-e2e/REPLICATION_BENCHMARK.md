@@ -64,6 +64,9 @@ Before a load the processor is at most 35 % and the graphics card at most 20 % b
 - each link saw one client flow at the start and one in each case, or more in a case that stops the
   traffic for a second or longer;
 - packets went both ways on each link in every case;
+- both Pulse sessions were up as each case ended, and the observer never went without drawing the
+  sender for more than a second longer than the case stops a hop, unless the script takes the
+  sender out of the server's area of interest;
 - in a script of timed moves at one speed, the sender moved within 10 % of it, and at least half of
   the expected frames show it moving.
 
