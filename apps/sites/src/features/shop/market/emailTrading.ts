@@ -7,6 +7,7 @@ import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { REMOTE_FLAG, useRemoteFlagState } from "@dcl/one-ui/apps/shop/remote-flags";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 
+import { friendlyError } from "@shop/checkout/lib/errors";
 import { emailTradingAccess, emailTradingToken, marketplaceSession, type MarketplaceAccess } from "@shop/market/access-rule";
 
 import { managedSignIn } from "@/data/lib/auth/typed-data";
@@ -34,4 +35,12 @@ export function useEmailTrading(token: { chainId: number; category: string } | n
  */
 export function emailTradingStopped(relaysOnly: boolean, trading: MarketplaceAccess, token: { chainId: number; category: string }): boolean {
   return relaysOnly && trading !== "on" && emailTradingToken(token);
+}
+
+/**
+ * `friendlyError` for a step an email account's in-app wallet signs. Its refusals carry a wallet's "unauthorized" code
+ * (4100), but no wallet is there to unlock: they read as `fallback`, like any other step that didn't go on.
+ */
+export function inAppFailureText(error: unknown, fallback: string): string {
+  return (error as { code?: unknown } | null)?.code === 4100 ? fallback : friendlyError(error, fallback);
 }

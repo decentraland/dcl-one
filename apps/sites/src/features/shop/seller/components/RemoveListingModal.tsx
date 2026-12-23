@@ -20,6 +20,7 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import { sameAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol, isPolygon, type ChainId } from "@shop/model/chain";
+import { parseManaWei } from "@shop/model/money";
 import { liveWhile, ReviewEndedError } from "@shop/model/review";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -41,7 +42,7 @@ import { listingLabel } from "../../market/components/AssetTile";
 import { EnsureQueryClient, useRelaysOnly, useShopProvider } from "../../market/components/kit";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { BlockedBody, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
-import { emailTradingStopped, useEmailTrading } from "../../market/emailTrading";
+import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { MetaTransactionError } from "../../market/lib/metaTx";
 import { cancelTrade, onChainTrade, TradeNotFoundError, type CancelMode } from "../../market/lib/trades";
@@ -99,7 +100,7 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly = false): 
   if (isTxReverted(error)) return { kind: "error", retry: true, message: <>The network rejected it. <TokenNameText token={token} /> may have been sold or taken off sale already.</> };
   if (error instanceof ListingGoneError || error instanceof TradeNotFoundError) return { kind: "error", retry: false, message: "This listing is already gone." };
   if (noFundsForFee(error)) return { kind: "error", retry: true, message: <>You don&apos;t have enough {gasTokenSymbol(token.chainId)} for the network fee. {stillOnSale}</> };
-  return { kind: "error", retry: true, message: <>{friendlyError(error, "Try again in a moment.")} {stillOnSale}</> };
+  return { kind: "error", retry: true, message: <>{(relaysOnly ? inAppFailureText : friendlyError)(error, "Try again in a moment.")} {stillOnSale}</> };
 }
 
 /**
@@ -160,7 +161,10 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   const prepares = managed && relayed && !!selected && book.isSuccess;
   const { prepared, again } = usePreparedListing(prepares ? selected : null, token, account);
   const preparing = prepares && (prepared.kind === "off" || prepared.kind === "reading");
-  const preparedBlock: Block | null = prepares && prepared.kind === "changed" ? {
+  // With one listing the dialog shows the token's own price: the listing taken down has to be at that one.
+  const shown = !multiple && !recovery ? token.listing?.price : undefined;
+  const otherPrice = prepares && shown?.kind === "mana" && parseManaWei(selected.price) !== shown.wei;
+  const preparedBlock: Block | null = prepares && (prepared.kind === "changed" || otherPrice) ? {
     text: <>The listing of {<TokenNameText token={token} />} isn&apos;t the one you were looking at. Open it again to see how it is now.</>,
   } : null;
   const block = signer ?? emailBlock ?? preparedBlock ?? ((book.isError && !fallback) || (prepares && prepared.kind === "unread") ? {

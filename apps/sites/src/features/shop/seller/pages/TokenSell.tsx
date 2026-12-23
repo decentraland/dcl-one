@@ -50,7 +50,7 @@ import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
 import { BlockedBody, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
-import { emailTradingStopped, useEmailTrading } from "../../market/emailTrading";
+import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { MetaTransactionError } from "../../market/lib/metaTx";
@@ -192,8 +192,11 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   }
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);
-  if (isTxReverted(error)) return failed("The network rejected it.");
-  return failed(friendlyError(error, "Try again in a moment."));
+  // A cancellation the network rejects may be of a listing already sold or removed: that one isn't said to be on.
+  if (isTxReverted(error)) return relaysOnly && stillUp && step === "approve" ? unchanged("The network rejected the Marketplace's permission.", true) : failed("The network rejected it.");
+  if (!relaysOnly) return failed(friendlyError(error, "Try again in a moment."));
+  const why = inAppFailureText(error, "Try again in a moment.");
+  return stillUp ? unchanged(why, true) : failed(why);
 }
 
 /**
@@ -530,7 +533,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const stepText = relaysOnly ? IN_APP_STEP_TEXT : STEP_TEXT;
   const status: Partial<Record<Phase["kind"], string>> = {
     working: phase.kind === "working" ? stepText[phase.step] : "",
-    pending: `${chainLabel(chainId)} hasn't confirmed it yet, and nothing was listed.`,
+    pending: `${chainLabel(chainId)} hasn't confirmed it yet, and ${phase.kind === "pending" && phase.step === "approve" && relaysOnly && replaces ? "the price wasn't changed" : "nothing was listed"}.`,
     unknown: "We couldn't tell how it ended.",
     done: `${name} is now on sale.`,
   };
@@ -701,6 +704,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
             phase.step === "cancel" ? (
               <>
                 {chainLabel(chainId)} hasn&apos;t confirmed yet that the current listing of {named} is down, so it wasn&apos;t listed again. Set its new price once it is.
+              </>
+            ) : relaysOnly && replaces ? (
+              // The permission is asked for before the listing on sale is taken down: that one is still on.
+              <>
+                {chainLabel(chainId)} hasn&apos;t confirmed the Marketplace&apos;s permission yet, so the price of {named} wasn&apos;t changed. It&apos;s still for sale at its current price. Set its new price once the permission is confirmed.
               </>
             ) : (
               <>

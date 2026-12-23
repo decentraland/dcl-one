@@ -96,12 +96,12 @@ async function signedOffer(over: Partial<Trade> = {}, by: FakeWallet = bidder): 
   return { ...trade, id: "bid-trade-b1", contract: MARKET, ...over } as Trade;
 }
 
-type Setup = { row?: Partial<Bid>; reads?: Trade[]; onSale?: boolean; orders?: FakeRoute; owner?: () => string; /** How many reads of the offer answer; the later ones fail. */ readable?: number; /** Runs right after the signer's last look at the operation, its signature made: before the page goes on with it. */ onSigned?: () => void };
+type Setup = { row?: Partial<Bid>; reads?: Trade[]; onSale?: boolean; orders?: FakeRoute; owner?: () => string; /** How many reads of the offer answer; the later ones fail. */ readable?: number; /** Runs right after the signer's last look at the operation, its signature made: before the page goes on with it. */ onSigned?: () => void; /** The in-app wallet refuses to sign, with a wallet's "unauthorized" code. */ refuses?: boolean };
 
-async function open({ row, reads, onSale = false, orders, owner, readable = Infinity, onSigned }: Setup = {}) {
+async function open({ row, reads, onSale = false, orders, owner, readable = Infinity, onSigned, refuses = false }: Setup = {}) {
   const wallet = fakeWallet();
   setThirdwebSession({ token: "example-session-1", address: wallet.address });
-  const sign = (typed: unknown, from: string) => wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed, (_k, v) => (typeof v === "bigint" ? v.toString() : v))] }) as Promise<string>;
+  const sign = (typed: unknown, from: string) => refuses ? Promise.reject(Object.assign(new Error("refused"), { code: 4100 })) : wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed, (_k, v) => (typeof v === "bigint" ? v.toString() : v))] }) as Promise<string>;
   const resale: typeof webShopResale = async (...step) => {
     const holds = await webShopResale(...step);
     const before = wallet.signed.length;
@@ -330,6 +330,14 @@ describe("when an email account accepts an offer on its wearable", () => {
       expect(alert).toHaveTextContent(why);
       expect(alert).toHaveTextContent(STAYS);
       expect([relayedCalls(), signatures(page.wallet)]).toEqual([["setApprovalForAll"], 1]);
+    });
+
+    it("should say nothing of a wallet to unlock when its in-app wallet refuses to sign", async () => {
+      await open({ refuses: true });
+      press(await review());
+      await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("Try again in a moment."));
+      expect(screen.getByRole("dialog")).not.toHaveTextContent(/unlock|your wallet/i);
+      expect(relayed).toHaveLength(0);
     });
 
     it.each<[string, () => void, string]>([

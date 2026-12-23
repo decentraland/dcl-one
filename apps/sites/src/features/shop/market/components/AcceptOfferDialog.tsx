@@ -30,7 +30,7 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Er
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { useSellerListings } from "../../seller/components/ActiveListings";
 import { forResale, resaleEnded, resaleHolds, reviewResale } from "../../seller/lib/resaleAuthority";
-import { emailTradingStopped, useEmailTrading } from "../emailTrading";
+import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../emailTrading";
 import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
@@ -116,7 +116,7 @@ function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord
     );
   // Signed in anew, or the page moved on, before the next step was handed over.
   if (error instanceof ReviewEndedError) return failed("Your sign-in changed before the offer was accepted, so it wasn't. Review it and try again.");
-  return failed(friendlyError(error, permissionGiven ? "We couldn't check this offer. Try again in a moment." : "We couldn't check this offer, so nothing was sent. Try again in a moment."));
+  return failed(inAppFailureText(error, permissionGiven ? "We couldn't check this offer. Try again in a moment." : "We couldn't check this offer, so nothing was sent. Try again in a moment."));
 }
 
 /** How accepting it ended when it threw at `step`. */
