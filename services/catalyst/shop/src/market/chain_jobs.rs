@@ -461,9 +461,13 @@ impl NetworkDriver for ShopDriver {
         };
         for &j in others.iter().chain([&i]) {
             if let Some(a) = &slots[j].acquisition {
+                let network = a.index.net().db_name();
                 chain_walk::WALKS
-                    .handle([a.index.indexer(), a.index.net().db_name(), outcome])
+                    .handle([a.index.indexer(), network, outcome])
                     .increment(1);
+                if j == i {
+                    chain_walk::WALK_DISPATCHES.handle([network]).increment(1);
+                }
             }
         }
         if others.is_empty() {
@@ -2652,9 +2656,10 @@ mod tests {
         slots[2].checkpoint = Some(checkpoint(97));
         assert_eq!(because(&config, &slots), "elsewhere");
         slots[2].phase = Phase::Running;
+        assert_eq!(because(&config, &slots), "elsewhere");
+        slots[2].checkpoint = Some(checkpoint(98));
         assert_eq!(because(&config, &slots), "busy");
         slots[2].phase = Phase::Idle;
-        slots[2].checkpoint = Some(checkpoint(98));
         slots[2].due = now + Duration::from_secs(1);
         assert_eq!(because(&config, &slots), "not_due");
         for peer in [1, 2] {

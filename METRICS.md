@@ -190,21 +190,36 @@ Shop uses `network="ethereum"` or `network="matic"`. LAND reports
 unknown registry). The same Ethereum endpoint can appear under two labels.
 To include both on mainnet, use `network=~"ethereum|ethereum-mainnet"`.
 
-`catalyst_index_walks_total{indexer,network,outcome}` counts each walk a
-projection of the index process starts, once per member of a shared walk.
-`shared` had a companion. A solo walk counts its own reason first: `alone`
-owes a walk by itself, such as a backfill or the retry after a failed shared
-walk, and `unplaced` has no recorded position yet. Otherwise it counts the
-peer on its endpoint that came nearest to joining: `not_due` stood at the same
-block, `busy` was still walking or folding, `elsewhere` stood idle at another
-block, `unavailable` lacked its lease, was backing off or owed a solo walk.
-`no_peer` has no other projection on the endpoint. This query gives the share
-of each outcome:
+`catalyst_index_walks_total{indexer,network,outcome}` counts each walk a Shop
+projection starts, once per member of a shared walk. `shared` started with a
+companion. A solo walk counts its own reason first: `alone` owes a walk by
+itself, such as an NFT backfill or the retry after a failed shared walk, and
+`unplaced` has no recorded position, as on its first walk or after a failure.
+Otherwise it counts the peer on its endpoint that came nearest to joining:
+
+| Outcome | Nearest peer |
+| --- | --- |
+| `not_due` | At the same block, waiting for its next pass |
+| `busy` | At the same block, still walking or folding |
+| `elsewhere` | At another block or without a position, idle or walking |
+| `unavailable` | Lacks its lease, is backing off or owes a solo walk |
+| `no_peer` | No other projection uses the endpoint |
+
+A peer that is catching up counts as `elsewhere`, because waiting for it would
+not let the two share a walk. This query gives the share of each outcome:
 
 ```promql
 sum by (network, outcome) (increase(catalyst_index_walks_total[1d]))
 / on (network) group_left
 sum by (network) (increase(catalyst_index_walks_total[1d]))
+```
+
+`catalyst_index_walk_dispatches_total{network}` counts a shared walk once. The
+average number of projections a walk serves is
+
+```promql
+sum by (network) (increase(catalyst_index_walks_total[1d]))
+/ sum by (network) (increase(catalyst_index_walk_dispatches_total[1d]))
 ```
 
 Portal HTTP requests and database work are

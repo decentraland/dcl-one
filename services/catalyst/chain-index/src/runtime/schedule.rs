@@ -58,9 +58,9 @@ enum Next<B> {
 pub enum Apart {
     /// At the walk's position, but neither due nor caught up.
     NotDue,
-    /// Still walking or closing.
+    /// At the walk's position, but still walking or closing.
     Busy,
-    /// Idle at another position.
+    /// At another position, or at none.
     Elsewhere,
     /// Without a healthy lease, or walking alone next.
     Unavailable,
@@ -139,10 +139,10 @@ impl<A, C, B> Slot<A, C, B> {
     {
         if self.must_walk_alone() || !self.acquisition.as_ref().is_some_and(healthy) {
             Some(Apart::Unavailable)
-        } else if self.phase != Phase::Idle {
-            Some(Apart::Busy)
         } else if self.checkpoint.as_ref() != Some(at) {
             Some(Apart::Elsewhere)
+        } else if self.phase != Phase::Idle {
+            Some(Apart::Busy)
         } else if self.due > now && !self.invitable {
             Some(Apart::NotDue)
         } else {
@@ -261,6 +261,9 @@ mod tests {
                 slot.can_join(&1, now, |healthy| *healthy),
                 "{case}"
             );
+            if matches!(apart, Some(Apart::NotDue | Apart::Busy)) {
+                assert_eq!(slot.checkpoint, Some(1), "{case}");
+            }
             reasons.insert(format!("{apart:?}"));
         }
         assert_eq!(reasons.len(), 5, "{reasons:?}");
