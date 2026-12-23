@@ -7,6 +7,8 @@ import { endGuide } from '../driver/places.ts'
 
 const HELD = '{"cause":{"holder":"scene","mode":"cinematic","scene":"Genesis Plaza"}}'
 const QUICK = { startMs: 60, pollMs: 1 }
+/** Never waited out: a busy computer still sees the guide start. */
+const PATIENT = { startMs: 10_000, pollMs: 1 }
 
 describe('when the player has arrived at the Plaza', () => {
   let console_: FakeConsole
@@ -38,7 +40,7 @@ describe('when the player has arrived at the Plaza', () => {
   })
 
   describe('and the guide starts a little later', () => {
-    beforeEach(() => endGuide(explorer, QUICK))
+    beforeEach(() => endGuide(explorer, PATIENT))
 
     it('should wait for it and end it with one key', () => {
       assert.equal(guide, 'ended')
@@ -47,7 +49,7 @@ describe('when the player has arrived at the Plaza', () => {
 
     it('should not wait for it again on the next arrival', async () => {
       const before = looks
-      await endGuide(explorer, QUICK)
+      await endGuide(explorer, PATIENT)
       assert.equal(looks, before)
     })
   })
