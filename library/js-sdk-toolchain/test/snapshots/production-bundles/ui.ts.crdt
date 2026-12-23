@@ -1,4 +1,4 @@
-SCENE_COMPILED_JS_SIZE_PROD=488.1k bytes
+SCENE_COMPILED_JS_SIZE_PROD=490.1k bytes
 (start empty vm 0.21.0-3680274614.commit-1808aa1)
   OPCODES ~= 0k
   MALLOC_COUNT = 1005
@@ -13,8 +13,8 @@ EVAL test/snapshots/production-bundles/ui.js
   REQUIRE: ~system/Runtime
   REQUIRE: ~system/Runtime
   OPCODES ~= 104k
-  MALLOC_COUNT = 28418
-  ALIVE_OBJS_DELTA ~= 5.80k
+  MALLOC_COUNT = 28456
+  ALIVE_OBJS_DELTA ~= 5.81k
 CALL onStart()
   OPCODES ~= 1k
   MALLOC_COUNT = -71
@@ -53,7 +53,7 @@ CALL onUpdate(0)
   Scene: PUT_COMPONENT e=0x202 c=1093 t=1 data={"placeholder":"SARASA","disabled":false}
   Scene: PUT_COMPONENT e=0x209 c=1093 t=1 data={"placeholder":"","disabled":false}
   Scene: PUT_COMPONENT e=0x201 c=1094 t=1 data={"acceptEmpty":false,"options":["BOEDO","CASLA"],"selectedIndex":0,"disabled":false,"color":{"r":1,"g":0,"b":0,"a":1}}
-  OPCODES ~= 168k
+  OPCODES ~= 170k
   MALLOC_COUNT = 1100
   ALIVE_OBJS_DELTA ~= 0.35k
 CALL onUpdate(0.1)
@@ -71,4 +71,4 @@ CALL onUpdate(0.1)
   OPCODES ~= 86k
   MALLOC_COUNT = 0
   ALIVE_OBJS_DELTA ~= 0.00k
-  MEMORY_USAGE_COUNT ~= 2252.48k bytes
+  MEMORY_USAGE_COUNT ~= 2259.63k bytes
