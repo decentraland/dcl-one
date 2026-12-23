@@ -1672,6 +1672,10 @@
           "kind": "regular"
         },
         {
+          "name": "rentalsAbi.ts",
+          "kind": "regular"
+        },
+        {
           "name": "tiles.ts",
           "kind": "regular"
         }
@@ -20347,11 +20351,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "5c7500630b18b8e295992c2772e76b54de319a6c9bd9cde07fb7af36c48d64a4"
+      "sha256": "a9b632988ab0e1529fea97003dced85a1d50ffafef38cf38a664164289614d8b"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "384b0bf991142bb3c481a4a105a33481046ac321d5eb9a1ad4067b30c168cb1d"
+      "sha256": "2cb4356734db1718aadac5af586893337b6d77e122c75492ed70aac918aa5de7"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",

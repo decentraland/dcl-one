@@ -112,7 +112,8 @@ export type TransferReview = { to: string; contract: boolean; onPolygon: boolean
 
 /**
  * Nothing is left to send. `approved`: the allowance covers the offers as they were given, and no purchase is on its way.
- * `cancelled`: the offer can't be accepted any more. `transferred`: the recipient has the token. `unlisted`: nobody can buy the listing any more. `steps`: what was sent
+ * `cancelled`: the offer can't be accepted any more. `transferred`: the recipient has the token. `unlisted`: nobody can take the listing any more.
+ * `taken-back`: the Rentals contract gave the LAND back. `steps`: what was sent
  * here for it, none when nothing had to be.
  */
 export type Done = { kind: "approved" | "cancelled" | "transferred" | ActionDone; steps: readonly ShopEthereumSentStep[] };

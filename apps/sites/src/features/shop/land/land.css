@@ -263,6 +263,7 @@
   height: 260px;
 }
 .shop-land-box {
+  overflow-wrap: anywhere;
   display: grid;
   gap: var(--dcl-space-12);
   padding: var(--dcl-space-16);

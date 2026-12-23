@@ -176,14 +176,16 @@ Code that serves none of these deliverables is removed, not kept for reference:
   `dapps-shop-ethereum-by-email`, the page of a token on Ethereum sells it to an email account that can send the
   transactions from its own address, and takes its offers on it
   ([ADR](docs/adr/2026-12-16-email-accounts-pay-on-ethereum.md)). Such an account also sees the copies on sale of an
-  item on Ethereum, and takes down there a listing it signed. With `dapps-shop-email-trading` on too, it accepts a signed offer on a token it holds there and lists
-  one for sale, each after allowing the marketplace on its collection. Used NAMEs stay out: a buyer needs an ENS record reclaim that the Shop doesn't send yet. Behind
+  item on Ethereum, takes down there a listing it signed, and on the manage page of a LAND it rents out removes its rental listing and
+  claims the LAND back. With `dapps-shop-email-trading` on too, it accepts a signed offer on a token it holds there and lists
+  one for sale, each after allowing the marketplace on its collection, and lists its LAND for rent from its manage page, after
+  allowing the Rentals contract. Used NAMEs stay out: a buyer needs an ENS record reclaim that the Shop doesn't send yet. Behind
   `dapps-shop-email-trading`, an email account sells a Polygon wearable or emote it holds, changes its listing's price,
   takes it down and accepts an offer on it, on the web Shop's pages only; the node can't tell its writes from a wallet's, so that switch holds
   in the page's in-app signer, an exception to the eligibility rule below
   ([ADR](docs/adr/2026-12-22-email-accounts-sell-on-polygon.md)). `everyone` pages take signed-out visitors too; the
   Shop's Marketplace tabs and the site's LAND link show only once signed in.
-  Apart from that page, a web2 account signs only relayed writes, with its in-app signer. Web3 means a web3 sign-in
+  Apart from those pages, a web2 account signs only relayed writes, with its in-app signer. Web3 means a web3 sign-in
   sites recorded (`apps/sites/src/data/lib/auth/signin-kind.ts`) with a wallet here to sign, never an installed extension
   alone. One exception: the in-world HUD outside the web shell (desktop, native) cannot buy or tell the wallet, so a signed-in
   player who is not a guest may browse resales there, and the web Shop decides again. New and migrated Shop code
