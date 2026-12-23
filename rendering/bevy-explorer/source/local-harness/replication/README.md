@@ -329,7 +329,8 @@ the sender or the playback. The recorder below opens the page with `?preview`.
    `decentraland.zone`, parcel 20,40: open, flat ground) and plays every cell, 4 conditions × 6
    scenarios. `--pulse` and `--cert` name the Pulse server the page connects to and its
    self-signed certificate's SHA-256 (`pulseServer`, `pulseCertificateHash`), as the live
-   sessions do. A cell under a case of `cases.json` (`clean` among the four) runs only when
+   sessions do. The page asks before it takes either from a link; the recorder answers that gate
+   for these two values and stops at any other. A cell under a case of `cases.json` (`clean` among the four) runs only when
    `/self_replica start` replies `overPulse: true`: the client's Pulse connection carries the
    scene animation, as the live clients' does, so the clip and its speed go in its Pulse inputs
    and a stop lost on the way to the ghost shows at the next delta. Without it the clips go in
