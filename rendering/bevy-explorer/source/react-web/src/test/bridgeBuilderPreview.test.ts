@@ -249,7 +249,8 @@ describe('mapping builder items', () => {
 
   it('maps statuses to failures', async () => {
     const { builder } = await load(NONE)
-    expect([401, 403, 404, 500, 0].map(builder.listingFailure)).toEqual(['no-access', 'no-access', 'not-found', 'unavailable', 'unavailable'])
+    expect([401, 403, 404, 500, 0].map((status) => builder.listingFailure(status))).toEqual(['no-access', 'no-access', 'not-found', 'unavailable', 'unavailable'])
+    expect(builder.listingFailure(401, '{"ok":false,"error":"Expired signature"}')).toBe('clock')
   })
 
   it('hands the engine every item and lists only those it named', async () => {
@@ -378,6 +379,8 @@ describe('loading builder collections', () => {
     await ask('hello')
     const before = sent.length
     for (const arrival of account.arrivals) arrival()
+    // a resend awaits the engine before it sends
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(sent).toHaveLength(before)
   })
 

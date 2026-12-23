@@ -186,35 +186,48 @@ fn on_the_web_only_the_pages_own_builder_route_gets_a_grant() {
 #[test]
 fn the_pre_check_status_decides_the_outcome() {
     let upstream = "https://builder-api.decentraland.org";
-    assert_eq!(precheck_outcome(200, API), Ok(false));
+    assert_eq!(precheck_outcome(200, API, None), Ok(false));
     assert_eq!(
-        precheck_outcome(401, API),
+        precheck_outcome(401, API, None),
         Err(PreviewFailureReason::NoAccess)
     );
     assert_eq!(
-        precheck_outcome(403, API),
+        precheck_outcome(403, API, None),
         Err(PreviewFailureReason::NoAccess)
     );
     assert_eq!(
-        precheck_outcome(404, API),
+        precheck_outcome(404, API, None),
         Err(PreviewFailureReason::NotFound)
     );
     assert_eq!(
-        precheck_outcome(405, API),
+        precheck_outcome(405, API, None),
         Err(PreviewFailureReason::Unavailable)
     );
     assert_eq!(
-        precheck_outcome(503, API),
+        precheck_outcome(503, API, None),
         Err(PreviewFailureReason::Unavailable)
     );
     assert_eq!(
-        precheck_outcome(404, upstream),
+        precheck_outcome(404, upstream, None),
         Ok(true),
         "files read unsigned"
     );
-    assert_eq!(precheck_outcome(405, upstream), Ok(true));
+    assert_eq!(precheck_outcome(405, upstream, None), Ok(true));
     assert_eq!(
-        precheck_outcome(403, upstream),
+        precheck_outcome(403, upstream, None),
+        Err(PreviewFailureReason::NoAccess)
+    );
+    assert_eq!(
+        precheck_outcome(401, API, Some(-90)),
+        Err(PreviewFailureReason::Clock),
+        "a signature stamped outside the builder's window"
+    );
+    assert_eq!(
+        precheck_outcome(401, API, Some(30)),
+        Err(PreviewFailureReason::NoAccess)
+    );
+    assert_eq!(
+        precheck_outcome(403, API, Some(-90)),
         Err(PreviewFailureReason::NoAccess)
     );
 }
