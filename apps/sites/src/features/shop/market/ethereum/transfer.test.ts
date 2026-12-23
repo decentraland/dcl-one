@@ -648,6 +648,24 @@ describe("a transfer on Ethereum", () => {
       expect(signer.signed).toEqual([]);
     });
 
+    it("should wait for another transfer that turns up while the send is refused for its fee", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      const elsewhere = { purchase: purchaseKey(transfer(BETO), TEST_CHAIN), step: "buy" as const, attempt: "elsewhere", hash: `0x${"b6".repeat(32)}` as Hex, nonce: 4, maxFee: "1", sentAt: clock };
+      // The recipient takes more at the send, which refuses it for its fee; meanwhile another tab sends a transfer to somebody else.
+      chain.estimate = () => {
+        if (!records.read(account).some((r) => r.hash === elsewhere.hash)) {
+          records.write(account, [...records.read(account), elsewhere]);
+          chain.known.add(elsewhere.hash);
+          chain.pendingNonce = 5;
+        }
+        return 300_000n;
+      };
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: elsewhere.hash, earlierTransfer: true }, send: { kind: "failed", reason: "rejected" } });
+      expect(signer.signed).toEqual([]);
+    });
+
     it("should not take its own transfer, sent from another tab at a lost one's nonce, for another one to wait for", async () => {
       const s = store(transfer(ANA));
       await s.refresh();
@@ -1212,6 +1230,15 @@ describe("a transfer on Ethereum", () => {
         { purchase: key, step: "approve", attempt: "first", hash: `0x${"a1".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock - 2 * LOST_AFTER_MS, outcome: "success", block: "99", settledAt: clock, dismissed: true },
         { purchase: key, step: "approve", attempt: "again", hash: `0x${"a2".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock - LOST_AFTER_MS, outcome: "dropped", settledAt: clock, dismissed: true },
       ]);
+      expect(kept()).toEqual({ to: ANA, others: [], halfway: true });
+    });
+
+    it("should go on with one left halfway when a try for somebody else took its record step's nonce, was put away, and the record arrived", () => {
+      records.write(account, [
+        { purchase: purchaseKey(name(), TEST_CHAIN), step: "approve", attempt: "first", hash: `0x${"a1".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock - 2 * LOST_AFTER_MS, outcome: "success", block: "99", settledAt: clock, dismissed: true },
+        { purchase: purchaseKey(name(BETO), TEST_CHAIN), step: "approve", attempt: "instead", hash: `0x${"b1".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock - LOST_AFTER_MS, outcome: "dropped", settledAt: clock, dismissed: true },
+      ]);
+      // The record went to ANA, so ANA controls the NAME, whatever was tried at that nonce since.
       expect(kept()).toEqual({ to: ANA, others: [], halfway: true });
     });
 
