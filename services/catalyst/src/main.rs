@@ -707,6 +707,14 @@ fn schema_layout() -> String {
 }
 
 fn main() -> anyhow::Result<()> {
+    // A renderer consumes only its private pipe. It must install limits
+    // before reading the deck, loading server settings or starting V8.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--cast-render")
+    {
+        return catalyst::comms::cast_presenter::render_once().map_err(Into::into);
+    }
     // The posture writes the environment clap reads, so it expands first.
     // SAFETY: no other thread has started yet.
     #[allow(unsafe_code, reason = "the posture writes the process environment")]

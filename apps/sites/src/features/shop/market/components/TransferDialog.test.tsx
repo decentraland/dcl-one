@@ -145,6 +145,7 @@ describe("TransferDialog", () => {
 
   it.each([
     ["0x0000000000000000000000000000000000000000", "That address can't receive items."],
+    ["0x000000000000000000000000000000000000dEaD", "That address can't receive items."],
     [fakeWallet().address, "That's your own address. Enter a different one."],
   ])("should not go on with %s", async (address, says) => {
     await ready();
@@ -261,8 +262,10 @@ describe("TransferDialog", () => {
   });
 
   describe("what is at the address", () => {
-    const at = (code: Hex, refuses = false): Parameters<typeof fakeChain>[0] => ({
+    const at = (code: Hex, refuses = false, elsewhere?: Hex): Parameters<typeof fakeChain>[0] => ({
+      chainId: 1,
       code: { [TO]: code },
+      elsewhere: elsewhere ? { [TO]: elsewhere } : {},
       contracts: {
         [BOOK.registrar.contract]: {
           abi: ERC721_ABI,
@@ -298,6 +301,24 @@ describe("TransferDialog", () => {
       fireEvent.click(transfer());
       await screen.findByTestId("shop-transfer-done");
       expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("should say that a contract is at the address on the other chain alone, and let it go on", async () => {
+      const { wallet } = await ready({ network: at("0x", false, "0x6001") });
+      await review();
+      expect(await screen.findByTestId("shop-transfer-other-chain")).toHaveTextContent("There is a contract at this address on Polygon, and none on Ethereum. What you send there can be lost.");
+      expect(screen.queryByTestId("shop-transfer-contract")).toBeNull();
+      await waitFor(() => expect(transfer()).toBeEnabled());
+      fireEvent.click(transfer());
+      await screen.findByTestId("shop-transfer-done");
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("should say nothing of the other chain for a contract that is here too", async () => {
+      await ready({ network: at("0x6001", false, "0x6001") });
+      await review();
+      expect(await screen.findByTestId("shop-transfer-contract")).toBeInTheDocument();
+      expect(screen.queryByTestId("shop-transfer-other-chain")).toBeNull();
     });
 
     it("should not let it be confirmed for one that can't receive it, and ask again for another address", async () => {

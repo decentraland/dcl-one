@@ -49,7 +49,7 @@ function intentFor(account: string, venue: EthereumVenue, amount: bigint): Ether
     account,
     chainId: TEST_CHAIN,
     venue,
-    approve: { token: MANA, spender: venue.kind === "name" ? venue.controller : venue.marketplace, amount, reset: false },
+    approve: { token: MANA, spender: venueContract({ venue }), amount, reset: false },
     fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy: 300_000n } },
     clock: venue.kind === "trade" ? { chain: BigInt(NOW / 1000), device: NOW } : null,
   };
@@ -146,6 +146,39 @@ describe("the Ethereum purchase sender", () => {
       const [first, second, third] = records.read(signer.address);
       expect(first!.attempt).toBe(second!.attempt);
       expect(third!.attempt).not.toBe(first!.attempt);
+    });
+  });
+
+  describe("when a token is given away in the place of a lost transfer to somebody else", () => {
+    const LAND = net.land.toLowerCase();
+    const TO = `0x${"d4".repeat(20)}`;
+    const FIRST = { maxFeePerGas: 20_000_000_000n, maxPriorityFeePerGas: 1_000_000_001n };
+    const give = (to = TO): EthereumPurchaseIntent => ({
+      ...intentFor(signer.address, { kind: "transfer", contract: LAND, tokenId: 7n, to, fingerprint: null, record: false }, 0n),
+      approve: null,
+      fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 2_000_000_000n, gas: { approve: null, buy: 300_000n } },
+    });
+    const send = (over: Partial<SendRequest>) => {
+      const intent = give();
+      return sender()(signer.address, requestOf(intent, "buy", over), confirmIntent(intent), "buy", LIVE);
+    };
+    beforeEach(() => {
+      scriptCall(chain, LAND, ERC721_ABI, "ownerOf", signer.address);
+      const lost = record(give(`0x${"e5".repeat(20)}`), { step: "buy", nonce: 4, sentAt: NOW - LOST_AFTER_MS, feePerGas: FIRST.maxFeePerGas.toString(), tipPerGas: FIRST.maxPriorityFeePerGas.toString() });
+      records.write(signer.address, [lost]);
+    });
+
+    it.each([
+      ["the most per gas", { maxFeePerGas: 22_499_999_999n, maxPriorityFeePerGas: 1_125_000_002n }],
+      ["the tip", { maxFeePerGas: 22_500_000_000n, maxPriorityFeePerGas: 1_125_000_001n }],
+    ])("should not sign one that raises %s by less than an eighth", async (_, fees) => {
+      await expect(send(fees)).rejects.toMatchObject({ reason: "fee" });
+      expect(signer.signed).toEqual([]);
+    });
+
+    it("should send one that raises both by an eighth, at the same nonce", async () => {
+      await send({ maxFeePerGas: 22_500_000_000n, maxPriorityFeePerGas: 1_125_000_002n });
+      expect(signer.signed).toEqual([expect.objectContaining({ nonce: 4 })]);
     });
   });
 
@@ -988,6 +1021,7 @@ describe("the Ethereum purchase sender", () => {
       ["reading throws", "[]", true],
       ["it holds something else", "{not a list", false],
       ["one entry can't be read, beside one that can", `[${JSON.stringify(V1.sent)},{"hash":"0x12"}]`, false],
+      ["one says what it offered per gas in no number", `[${JSON.stringify({ ...V1.sent, feePerGas: "0x1", tipPerGas: "1" })}]`, false],
     ])("should leave what the browser holds as it was when %s", async (_, held, blocked) => {
       const key = `dcl:shop:eth-sends:v1:${signer.address}`;
       const data = new Map([[key, held]]);

@@ -87,6 +87,39 @@ of an account goes out at a time.
 - When the node's answer to a signed offer is lost, the offer may be out. The
   dialog says so and sends only the same signed offer again.
 
+## Giving a token away
+
+The same store and sender can give a token of the account's to another address.
+Nobody can undo that, so who it is for is part of what is confirmed.
+
+- The only call is the token's own `safeTransferFrom`. The plain transfer also
+  goes to a contract that can't hold the token, where it is lost.
+- What can be given is a list: LAND, Estates, NAMEs and the wearable
+  collections with tokens on Ethereum
+  ([`sendable.ts`](../../library/shop/market/lib/sendable.ts)).
+- A NAME takes two transactions. A transfer alone leaves its ENS record with the
+  sender, who would keep deciding where the NAME points, so the registrar hands
+  the record over first, and only while the NAME's own transfer would go
+  through. The NAME goes only while the record is still the recipient's. If
+  the second one fails, the NAME is still the sender's, and a new try skips
+  the first while the record is still theirs. The record keeps pointing where
+  it did until the recipient changes it.
+- Each recipient has a review of its own, which shows the address as it will be
+  sent. Addresses where a token is known to be lost are refused, and so are
+  Decentraland's contracts on every chain: one that is only on Polygon has no
+  code on Ethereum, and nobody could move what is sent there. The review tells
+  when any other address is a contract on Polygon alone.
+- An Estate goes only with the parcels its page showed. Its registry would give
+  away whatever it holds by then.
+- Signing can take a while. What a transfer relies on (whose the token is, an
+  Estate's parcels, a NAME's record) is read again once the wallet has signed,
+  and the signature is dropped unsent when it changed.
+- A transfer the network lost can still arrive. One to somebody else takes its
+  nonce, so only one of the two can be mined, and offers at least an eighth more
+  per gas. The review names both recipients, and the end says which one got it.
+  A new try that stops before it is sent says that the earlier one can still go
+  through.
+
 ## Where its state lives
 
 A purchase holds its balances, fee, nonce and progress in one store per account

@@ -425,10 +425,12 @@ describe('embedded auto-boot (?guest=1 / ?systemScene=)', () => {
     await waitFor(() => expect(h.session().phase).toBe('world'))
   })
 
-  it('an editor link drives a guest past the lobby into the world', async () => {
+  it('an editor link keeps a guest in the lobby, where Create opens: no world is entered for it', async () => {
     window.history.replaceState(null, '', '/?guest=1&editor=my-scene')
     const h = renderSession({ userId: null })
-    await waitFor(() => expect(h.session().phase).toBe('entering'))
+    await waitFor(() => expect(h.session().phase).toBe('lobby'))
+    await waitFor(() => expect(h.session().login.busy).toBe(false))
+    expect(h.driver.sentOf('teleport')).toHaveLength(0)
   })
 
   it('?systemScene= boots straight in with no React login at all (the scene owns it)', async () => {

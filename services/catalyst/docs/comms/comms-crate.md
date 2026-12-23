@@ -46,7 +46,7 @@ separate from the current runtime described here.
 | `gatekeeper::room_metadata` | every `serve` | SQL presenter authority scoped to room SID, logical World lobby moderation delivery facts with one-time bootstrap and removal sealing, manual-edit/session guards, full owned-field metadata projection and recurring readback; successor adoption requires an authenticated RM/exact ACTIVE PA plus projection/session SQL guards, never stored inventory alone; the existing pool and short cooperative SQL claims, no SQL transaction across provider calls. Cast commands query membership through `cast_presenter::bot::Rooms` for the SID in cast-bot's private `ready` message. See `DATABASE.md` "Room presenter authority and projection workload" |
 | `gatekeeper::voice`, `streaming`, `streaming_jobs`, `streaming::cast` | `serve` | private and community voice; stream access, LiveKit Ingress, streaming expiry; Cast 2.0 (`/cast/*`): stream links, streamer, watcher and presentation-bot tokens over the same stream credential, durable presenters projected into the scene room's metadata. Unlike the pinned comms-gatekeeper, a stream key is revoked once the wallet that generated it would no longer be given it (scene admin removed, platform ban, world permission or ownership lost): publisher tokens check it, and the key job checks every active key. The same checks, and `GET /scene-stream-access`, revoke a key once the scene of its room is redeployed or gone, where the pinned comms-gatekeeper answers that key and publishes into the old room until the next stream link. The `streaming` flag follows LiveKit's ingress state where the pinned comms-gatekeeper applies `ingress_started` and `ingress_ended` in arrival order: the streaming job raises and lowers it, an `ingress_ended` is ignored while the ingress is live, and a stream link asks before it replaces an idle credential |
 | `gatekeeper::streaming::cast::relay` | every `serve` and a `cast-relay` child per active broadcast | Resolves the access UUID to the current source and audience. Comms authorizes, moderates and renews the relay. The child has only scoped credentials and forwards selected RTP tracks. See [Cast audience isolation](../../../../docs/adr/2026-12-18-cast-audience-isolation.md). |
-| `cast_presenter` | one `serve` (`CAST_PRESENTER_ENABLED` defaults to `FLEET_JOBS_ENABLED`), one `cast-bot` process per session | Cast presentations at `/cast-presenter-service/presentations`: PDF and PPTX slides rendered in `serve` and published into the scene room by a `cast-bot` process (`services/catalyst/cast-bot`), commands from the room's presenters over the data channel, sessions in memory (`/status` says whether there is any), session-scoped Drive authorization on the presenter, embedded media decoded by FFmpeg under the bot |
+| `cast_presenter` | one `serve` (`CAST_PRESENTER_ENABLED` defaults to `FLEET_JOBS_ENABLED`), one `cast-bot` per session, up to four [local renderers](../../../../docs/adr/2026-12-22-cast-document-rendering.md) per presenter | `serve` admits presentations at `/cast-presenter-service/presentations`, downloads documents, authorizes room commands and Drive access, and keeps sessions in memory. `GET /status` reports whether any bot holds a seat, including while starting or shutting down. Short-lived children render PDF and PPTX slides and extract embedded media. The bot publishes to LiveKit and runs FFmpeg for playback. |
 | `gatekeeper::reports` | `serve` | the player report intake at `/report-user` (`/api/reports/players/presign`, the evidence `PUT`s, `/api/reports/players`); the moderator token reads `/api/reports` |
 | `gatekeeper::webhook`, `events` | every `serve` | the LiveKit webhook with PostgreSQL event/session authority, conditional voice SQL and durable effect/handoff recovery, including fleet-disabled replicas; a typed `RoomEvent` to `RoomEventSink` and `RoomEventStore`, with canonical room events published on `comms.room_events.v1`. SQL locks end before provider calls; already admitted calls retain their external uncertainty. See `DATABASE.md` “LiveKit webhook authority and recovery workload” |
 | `gatekeeper::bus` | `serve` | `serve`'s one NATS link |
@@ -1068,9 +1068,21 @@ engine refuses a credits delegation until its parser accepts the claim's `Assign
   leaves the scene unavailable until an operator intervenes or the room drains. Only a
   **supervisor** exit of 78 triggers the fatal-exit cooldown and replacement path.
   Scenes on one node share its kernel, an accepted limit to revisit before hosting arbitrary creators' scenes.
-- Sizing: request 384 MiB and 0.25 CPU, limit 512 MiB, from a one-scene idle run on ARM64 (flat
-  300 to 370 MiB, about 0.11 core); a run with players is pending. One-scene pods pass
-  `--scene-threads 2` (`MULTIPLAYER_SCENE_THREADS`).
+- The controller requests 384 MiB and 250m CPU for the engine by default, limits memory to
+  512 MiB and leaves CPU uncapped. Each engine runs one scene with `--scene-threads 2`
+  (`MULTIPLAYER_SCENE_THREADS`). Allow another 32 MiB and 20m CPU for the supervisor,
+  which has a 64 MiB memory limit.
+- The [hosting trial](https://github.com/decentraland/dcl-one/issues/2779#issuecomment-7866792402)
+  keeps those requests and sets `MULTIPLAYER_MEMORY_LIMIT=1Gi` and `MULTIPLAYER_CPU_LIMIT=1`.
+  A scene exceeded 512 MiB during startup between samples. Check container termination reasons
+  alongside working set measurements when sizing for startup.
+- Check both restart counts and the last exit of each container. A supervisor exit of 75
+  reports `scene-broken` in the controller restart log. The engine can exit cleanly when
+  the supervisor closes its input. A clean engine exit alone cannot establish scene health.
+- Measure from the first non-server RTC join to the supervisor's first `scene-live`.
+  The trial targets p95 within 10 seconds on existing nodes and 60 seconds on newly provisioned
+  nodes, including image pull. Engines start on demand. Count joins that never reach live
+  separately and measure client readiness in the client.
 
 **Code.** The controller is the crate and binary `catalyst-multiplayer`
 (`services/catalyst/multiplayer`, not linked by `serve`), using `kube` and `k8s-openapi`; the
