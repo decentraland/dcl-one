@@ -1,8 +1,9 @@
 import { HydrationBoundary } from "@tanstack/react-query";
 import { useParams, useRouteError, useRouteLoaderData } from "react-router";
 
-import { ProfileError, useProfileCopy, type ProfileCopy } from "@dcl/one-ui";
+import { ProfileError, sitesLanguage, useProfileCopy, type ProfileCopy, type SitesLocale } from "@dcl/one-ui";
 
+import { parseCookies } from "@/core/lib/telemetry/session";
 import { normalizeAddress } from "@/data/lib/catalyst/social/profile";
 import { profileKeys } from "@/data/lib/profile/queries";
 import { isProfileError, profileErrorAddress, profileErrorReason, type ProfileErrorReason } from "@/features/profile/errors";
@@ -36,12 +37,16 @@ export function ProfileRoute({ loaderData }: { loaderData: ProfileLoaderData | n
 
 export const PROFILE_DESCRIPTION = "Meet this Decentraland member: see their creations, communities, places and photos.";
 
-/**
- * A profile's link-preview card, as decentraland.org's: `{name} - Decentraland Profile`, the square
- * face as a small card, every tab canonical to the profile itself. An address that cannot be a
- * wallet is a missing page; any other state (a failed read, a client navigation) is the generic
- * profile card.
- */
+const profileMetadata = {
+  en: { title: "Decentraland Profile", description: PROFILE_DESCRIPTION },
+  es: { title: "Perfil de Decentraland", description: "Conoce a este miembro de Decentraland y descubre sus creaciones, comunidades, lugares y fotos." },
+  fr: { title: "Profil Decentraland", description: "Découvrez ce membre de Decentraland, ses créations, ses communautés, ses lieux et ses photos." },
+  zh: { title: "Decentraland 个人资料", description: "了解这位 Decentraland 成员，探索其创作、社区、地点和照片。" },
+  ko: { title: "Decentraland 프로필", description: "이 Decentraland 회원의 창작물, 커뮤니티, 장소, 사진을 살펴보세요." },
+  ja: { title: "Decentraland プロフィール", description: "このDecentralandメンバーの作品、コミュニティ、スポット、写真をチェックしましょう。" },
+} satisfies Record<SitesLocale, { title: string; description: string }>;
+
+/** Every tab shares the profile's canonical URL and uses the member's own bio when available. */
 export function profileMeta({
   loaderData,
   params,
@@ -54,12 +59,16 @@ export function profileMeta({
   matches: Parameters<typeof publicBase>[0];
 }) {
   if (isProfileError(error) && profileErrorReason(error) === "not-found") return notFoundMeta();
+  const root = matches.find((match) => match?.id === "root")?.loaderData as { locale?: SitesLocale } | undefined;
+  // The footer saves a new language without reloading the root loader.
+  const selected = typeof document === "undefined" ? undefined : parseCookies(document.cookie).lang;
+  const copy = profileMetadata[sitesLanguage(selected ?? root?.locale).code];
   const base = publicBase(matches);
   const card = loaderData?.card;
   const address = loaderData?.address ?? normalizeAddress(params.address);
   return socialMeta({
-    title: card?.name ? `${card.name} - Decentraland Profile` : "Decentraland Profile",
-    description: card?.description ?? PROFILE_DESCRIPTION,
+    title: card?.name ? `${card.name} - ${copy.title}` : copy.title,
+    description: card?.description ?? copy.description,
     image: absoluteImage(base, card?.image),
     smallImage: true,
     type: "profile",

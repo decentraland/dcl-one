@@ -329,6 +329,12 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       A place card opens its detail: Set as Home presses at once and the landing card follows; a
       Genesis City place offers start navigation, which turns to exit navigation, and the route
       shows on the map once in the world; a World offers no navigation.
+- [ ] **Create over the lobby** (`features/editorHost`): with `editor-features=experimental`, the lobby's
+      top bar starts with Create with AI; without it, on a released host, nothing of Create shows. It opens
+      the Create page with no world loaded, and Escape closes it. Opening a scene enters the world with that
+      scene; Back to scenes returns to Create over the lobby, also while the scene loads or after it failed to
+      open. Sign Out from the lobby after that loads the page again on the first screen. A new account, and an
+      `?editor` link, reach Create the same way. Mock has no editor, so no button shows.
 - [ ] **Places grid actions**: in Discover → Places, hover a public place or tab to its title. Verify that the title opens details and Jump In travels directly from the card. With a signed-in account, toggle Like, Dislike and Favorite and check the pressed states. Open Share and, where available, use Set as Home and check the Lobby landing card.
 - [ ] **World entry from the grid**: with an invited account, Jump In opens the World. With an uninvited account, the same restricted card displays Invited only. For a password-protected World, Enter Password opens the prompt and cancelling keeps the grid open. In the destination picker, selecting a card chooses the destination without showing the voting controls.
 - [ ] **Sign-in stage** (`avatarPreview.tsx`, signin region): a new account's look and name screens
@@ -595,7 +601,7 @@ back as `analyticsSession`). Expectations:
   OR SIGNUP a SIGN_IN click; the guest account is created only on that click. After any sign-in,
   Verifying shows until the account's welcome answer (an existing account's terms are accepted for
   it); a new account (AVATAR_NAMING) picks a starting look and a name, deploys on JUMP IN and goes
-  straight in, AUTH_DEPLOY_SUCCESS. LOGIN OR SIGNUP opens the methods screen: Google,
+  straight in, or to Create over the lobby with `editor-features=experimental`, AUTH_DEPLOY_SUCCESS. LOGIN OR SIGNUP opens the methods screen: Google,
   MetaMask and More options leave for the sign-in page with `?loginMethod=` (SIGN_IN, AUTH_BROWSER_OPEN
   {method}). Where the shell's origin has no sign-in page (its `/auth/login` answers 404: a build
   on the package CDN, as a pull request's preview is; Decentraland's own sites are not asked), the
@@ -621,7 +627,7 @@ back as `analyticsSession`). Expectations:
   continues the same login request, and login success waits for engine acceptance.
 - **Welcome / lobby**: WELCOME or AVATAR_NAMING, AUTH_DEPLOY_SUCCESS; click LETS_GO (JUMP IN on the
   name screen); LOBBY, PLACES_PICKER; clicks JUMP_IN {kind, place_id|event_id}, CUSTOMIZE,
-  NOTIFICATIONS, SHOP, CLOSE (`LobbyHome.tsx`). The lobby's own events, named as the Unity explorer
+  CREATE, NOTIFICATIONS, SHOP, CLOSE (`LobbyHome.tsx`). The lobby's own events, named as the Unity explorer
   reports them so both clients' lobby data reads alike (`features/lobby/lobbyAnalytics.ts`):
   `lobby_opened` and `lobby_closed` {source,
   is_startup, duration_sec}; `event_card_clicked` and `event_jumped_in` {event_id,
@@ -883,6 +889,14 @@ A reward's two notifications, on every host. Expectations:
   Enter, and its toast open the Backpack on Wearables (`notifications/summary.ts` `rewardTarget`). The toast
   does not open the notifications panel. The Backpack is opened through `features/backpack/backpackOpener.ts`,
   which the app sets once and the gift-received popup's GO TO BACKPACK uses too.
+- **`events_started`** (an event began): its row and its toast travel to the event, to the World its link names or
+  else to its parcel (`notifications/notificationTarget.ts` `eventStartTarget`). Everything open over the world
+  closes once the travel is under way; a pick the startup lobby refuses leaves it open. An event that is over
+  shows "This event has ended." and travels nowhere. In photo mode and the scene editor the toast's click only
+  dismisses it, and the notification stays in the panel.
+- **`badge_granted`**: its row and its toast open the player's own passport on Badges, at that badge
+  (`badgeTarget`).
+- **`user_banned_from_scene`, `user_unbanned_from_scene`**: the scene's name over what changed; no click.
 - Tests: `library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx`, `notifications.toast.test.tsx`,
   `rewardPopup*.test.tsx`. `?mock=1` delivers one of each a few seconds after the notifications are first read.
 

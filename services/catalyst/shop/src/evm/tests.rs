@@ -9,6 +9,7 @@
 
 mod relay_policy;
 mod takeover;
+mod wallet_kind;
 
 use std::sync::{Arc, Mutex};
 
@@ -4565,6 +4566,53 @@ async fn a_trial_never_reuses_the_relayer_key_on_the_names_chain() {
         Some(500_000_000_000)
     );
     assert_eq!(open.eth_signer.as_ref().unwrap().max_fee_per_gas(), None);
+}
+
+#[tokio::test]
+async fn overlapping_whitelist_reads_share_failure_then_check_each_address() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = axum::Router::new().route(
+        "/addresses.json",
+        axum::routing::get(move || {
+            let first = seen.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if first {
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                Ok(Json(
+                    json!({"matic": {"Market": "0x1111111111111111111111111111111111111111"}}),
+                ))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = state(
+        lazy_pool(),
+        Settings {
+            contract_addresses_url: Some(format!("http://{addr}/addresses.json")),
+            contract_addresses_chain_key: "matic".into(),
+            ..Settings::for_tests()
+        },
+    );
+    let allowed = "0x1111111111111111111111111111111111111111";
+    let other = "0x2222222222222222222222222222222222222222";
+    let contracts = &state.contracts;
+    let (a, b) = tokio::join!(
+        contracts.is_whitelisted(allowed),
+        contracts.is_whitelisted(other)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    for result in [a, b] {
+        assert!(matches!(result, Err(ApiError::Internal(message)) if message.contains("503")));
+    }
+    assert!(contracts.is_whitelisted(allowed).await.unwrap());
+    assert!(!contracts.is_whitelisted(other).await.unwrap());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
 /// A contract map served at a URL, as `CONTRACT_ADDRESSES_URL` points at one.

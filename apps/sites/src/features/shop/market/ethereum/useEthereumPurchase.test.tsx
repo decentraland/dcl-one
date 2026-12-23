@@ -13,13 +13,19 @@ import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { clearIdentity } from "@/data/lib/auth/session";
 import { createEthereumSender } from "./sender";
 import { ERC20_READS, fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import type { EthereumWallet } from "./capability";
 import { keptPurchase, persistedEthereumSend } from "./persisted";
 import { UNCONFIRMED_AFTER_MS } from "./purchase";
 import type { SendRecord } from "./records";
 import { purchaseKey, type EthereumPurchase } from "./venue";
 
-const capability = vi.hoisted(() => ({ on: false }));
-vi.mock("./capability", () => ({ useEthereumByEmail: () => capability.on, holdWallet: () => {}, ethereumWalletNow: () => null }));
+// The account's wallet here (`wallet`), and the one each confirmed operation was held to (`held`).
+const capability = vi.hoisted(() => ({ on: false, wallet: null as object | null, held: new WeakMap<object, object>() }));
+vi.mock("./capability", () => ({
+  useEthereumByEmail: () => capability.on,
+  holdWallet: (confirmed: object, wallet: object | null) => void (wallet && capability.held.set(confirmed, wallet)),
+  ethereumWalletNow: () => capability.wallet,
+}));
 const forgetWalletsExcept = vi.hoisted(() => vi.fn());
 vi.mock("./wallets", async (original) => ({ ...(await original<typeof import("./wallets")>()), forgetWalletsExcept }));
 const wallet = vi.hoisted(() => ({ account: `0x${"a1".repeat(20)}`, host: { provider: () => null as object | null } }));
@@ -48,20 +54,24 @@ describe("useEthereumPurchase", () => {
     resetEthereumPurchasesForTests();
     forgetWalletsExcept.mockClear();
     capability.on = false;
+    capability.wallet = null;
     wallet.account = `0x${"a1".repeat(20)}`;
     wallet.host = { provider: () => null };
   });
 
   describe("when there is a purchase and the page can pay for it", () => {
-    /** A chain that mines what it gets, an account that can pay, and the in-app wallet bound to it. */
-    function paying() {
+    /**
+     * A chain that mines what it gets, an account that can pay, and the in-app wallet bound to it, which signs for what
+     * `held` holds (anything by default).
+     */
+    function paying(held: (intent: object) => boolean = () => true) {
       const signer = testSigner();
       const records = memoryRecords();
       const lock = queueLock();
       let signedInAs: string | null = signer.address;
       const clock = { now: () => 1_800_000_000_000, sleep: async () => {} };
       const provider = { request: async () => Promise.reject(new Error("plain request")) };
-      const send = createEthereumSender({ ...clock, buildChainId: () => TEST_CHAIN, lock, records, signer: async () => signer, held: () => true });
+      const send = createEthereumSender({ ...clock, buildChainId: () => TEST_CHAIN, lock, records, signer: async () => signer, held });
       registerBoundSender(provider, (tx, intent, step, live) => send(signer.address, tx, intent, step, live), () => TEST_CHAIN);
       capability.on = true;
       wallet.account = signer.address;
@@ -97,6 +107,80 @@ describe("useEthereumPurchase", () => {
       expect(chain.sent).toHaveLength(2);
       expect(result.current).toMatchObject({ busy: false, mustStayOpen: false });
       expect(result.current.txUrl).toContain(env.records.read(wallet.account).at(-1)!.hash);
+    });
+
+    describe("and the account may sign in again after a press", () => {
+      // The sender signs only while the account's wallet is still the one the operation was held to.
+      const heldNow = (intent: object) => capability.held.get(intent) === capability.wallet;
+      const PRESSED: EthereumWallet = { kind: "thirdweb", session: "one sign-in" };
+      const AGAIN: EthereumWallet = { kind: "thirdweb", session: "another sign-in" };
+
+      it.each([
+        ["the wallet of the press", true],
+        ["a wallet the account had before it signed in again", false],
+      ])("should send what it confirms with %s, and nothing otherwise", async (_, current) => {
+        const { env } = paying(heldNow);
+        capability.wallet = PRESSED;
+        const { result } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
+        await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "register"]));
+        // Signed in again between the press, which read the wallet, and the confirmation.
+        if (!current) capability.wallet = AGAIN;
+        act(() => void result.current.confirmWith(PRESSED));
+        await waitFor(() => expect(result.current.send?.kind).toBe(current ? "complete" : "failed"));
+        expect(chain.sent).toHaveLength(current ? 2 : 0);
+      });
+
+      it.each([
+        ["the wallet of its press", true],
+        ["a wallet the account had before it signed in again", false],
+      ])("should send the steps left after a new fee confirmed with %s, and nothing more otherwise", async (_, current) => {
+        const { env } = paying(heldNow);
+        capability.wallet = PRESSED;
+        // The fee rises once the first step is mined.
+        const mine = chain.broadcast;
+        chain.broadcast = (raw) => {
+          const hash = mine(raw);
+          chain.baseFee = 50_000_000_000n;
+          return hash;
+        };
+        const { result } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
+        await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "register"]));
+        act(() => void result.current.confirmWith(PRESSED));
+        await waitFor(() => expect(result.current.send?.kind).toBe("fee-moved"));
+        if (!current) capability.wallet = AGAIN;
+        act(() => void result.current.confirmFeeWith(PRESSED));
+        await waitFor(() => expect(result.current.send?.kind).toBe(current ? "complete" : "failed"));
+        expect(chain.sent).toHaveLength(current ? 2 : 1);
+      });
+    });
+
+    it.each([
+      ["stay on what it sent", true],
+      ["go back to idle", false],
+    ])("should %s when the capability goes mid-way (staysOnceSent: %s), and sign nothing more", async (_, staysOnceSent) => {
+      const { env } = paying(() => capability.on);
+      // Its first step waits for its block until `mine`.
+      const mined = chain.broadcast;
+      let mine = () => {};
+      chain.broadcast = (raw) => {
+        const hash = mined(raw);
+        const receipt = chain.receipts.get(hash)!;
+        chain.receipts.delete(hash);
+        mine = () => void chain.receipts.set(hash, receipt);
+        return hash;
+      };
+      const slow = { ...env, sleep: () => new Promise<void>((resolve) => setTimeout(resolve, 5)) };
+      const { result, rerender } = renderHook(() => useEthereumPurchase(NAME, slow, { staysOnceSent }), { wrapper });
+      await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "register"]));
+      act(() => void result.current.confirm());
+      await waitFor(() => expect(chain.sent).toHaveLength(1));
+      capability.on = false;
+      rerender();
+      expect(result.current).toMatchObject(staysOnceSent ? { send: { kind: "sending" }, mustStayOpen: true } : { send: null, mustStayOpen: false });
+      mine();
+      if (staysOnceSent) await waitFor(() => expect(result.current.send?.kind).toBe("failed"));
+      else await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(chain.sent).toHaveLength(1);
     });
 
     it("should forget the in-app wallets of every account but the one signed in, also once the page is left", async () => {
@@ -226,7 +310,7 @@ describe("useEthereumPurchase", () => {
       env.records.write(wallet.account, [{ purchase: `${TEST_CHAIN}:name:another`, step: "buy", attempt: "a1", hash: hash as Hex, nonce: 4, maxFee: "1", sentAt: env.now() }]);
       chain.known.add(hash);
       const { result } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
-      await waitFor(() => expect(result.current.waitsForAnother).toEqual({ txUrl: `https://etherscan.io/tx/${hash}` }));
+      await waitFor(() => expect(result.current.waitsForAnother).toEqual({ txUrl: `https://etherscan.io/tx/${hash}`, earlierTransfer: false }));
       expect(result.current).toMatchObject({ review: null, send: null });
       chain.receipts.set(hash, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
       act(() => void result.current.refresh());

@@ -1408,6 +1408,53 @@ mod tests {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn durable_island_removal_refused_by_a_stopped_livekit_is_sent_once_it_is_back() {
+        let configured =
+            std::env::var("CATALYST_TEST_DATABASE_URL").is_ok_and(|value| !value.trim().is_empty());
+        if !configured {
+            assert_ne!(
+                std::env::var("GITHUB_ACTIONS").as_deref(),
+                Ok("true"),
+                "durable island regressions require CATALYST_TEST_DATABASE_URL in CI"
+            );
+            return;
+        }
+        let pool = crate::db::scratch::pool(4).await.expect("PostgreSQL");
+        let (mut state, fixture, server) = sfu_fixture(pool.clone()).await;
+        state.cluster.self_hosted_token_quarantine = false;
+        state.policy = Arc::new(crate::interfaces::test_support::StubPolicy::default());
+        let actor = wallet();
+        let room = format!("island-{}", Uuid::new_v4());
+        let (_, row) = platform_island_target(&state, &actor, &room).await;
+        fixture.lock().rooms = serde_json::json!({"rooms":[{"name":room,"sid":"ISLAND-SID"}]});
+        let running = state.livekit.api_url.clone();
+        let stopped = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        state.livekit.api_url = format!("http://{}", stopped.local_addr().unwrap());
+        drop(stopped);
+        assert!(
+            remove_island(&state, &row, &actor, &room, actor.as_str())
+                .await
+                .is_err()
+        );
+        assert!(state.island_safety.snapshot(actor.as_str()).await.is_ok());
+
+        state.livekit.api_url = running;
+        remove_island(&state, &row, &actor, &room, actor.as_str())
+            .await
+            .unwrap();
+        assert_eq!(fixture.lock().removed, vec![actor.to_string()]);
+        let states: Vec<String> = sqlx::query_scalar(
+            "SELECT state FROM social.island_cleanup_dispatches WHERE wallet=$1 ORDER BY fence_generation",
+        )
+        .bind(&actor)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(states, ["rejected", "confirmed"]);
+        server.abort();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn durable_late_positive_settlement_survives_lift_and_expired_scheduling_claim() {
         if std::env::var("CATALYST_TEST_DATABASE_URL")
@@ -2240,7 +2287,7 @@ async fn drive_island_dispatch(
         QuarantinePolicy, RemovalOutcome, Settlement, classify_removal,
     };
     let mut dispatch = dispatch.clone();
-    let service = state.room_service();
+    let service = state.island_removals();
     for repair in 0..2 {
         let call = service.remove_participant_with_cutoff(
             room,
@@ -2258,9 +2305,11 @@ async fn drive_island_dispatch(
         };
         let classified = match outcome {
             Ok(_) => RemovalOutcome::Positive,
-            Err(RoomServiceError::RemovalRejected | RoomServiceError::RemovalRoomMissing) => {
-                RemovalOutcome::Rejected
-            }
+            Err(
+                RoomServiceError::RemovalRejected
+                | RoomServiceError::RemovalRoomMissing
+                | RoomServiceError::RemovalNotSent,
+            ) => RemovalOutcome::Rejected,
             Err(_) => RemovalOutcome::Unknown,
         };
         let quarantine = if state.cluster.self_hosted_token_quarantine {

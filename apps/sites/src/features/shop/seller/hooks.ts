@@ -8,6 +8,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { type ShopSigner } from "@shop/api/signer";
+import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { fetchFavoriteStats } from "../market/lib/favoriteStats";
 import { fetchPublishableItems } from "@shop/market/publishableInventory";
@@ -72,7 +73,7 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
   const { days, from, to: now } = range;
   const period = [from ?? null, now];
 
-  const sales = useQuery({ queryKey: ["store-sales", address, ...period], enabled: !!address, queryFn: () => fetchSellerSales({ seller: address!, from, to: now }, {}, shopClient()) });
+  const sales = useQuery({ queryKey: ["store-sales", address, ...period], enabled: !!address, queryFn: ({ signal }) => fetchSellerSales({ seller: address!, from, to: now }, { signal, sleep: defaultSleep }, shopClient()) });
   const summary = useQuery({ queryKey: ["store-summary", address, ...period], enabled: !!address, retry: false, queryFn: () => fetchSalesSummary({ seller: address!, from, to: now }, shopClient()) });
   // Skipped for all time, which has nothing before it to compare against.
   const before = comparisonRange(range, "previous");
@@ -244,7 +245,7 @@ export function useStoreComparison(address: string | null, range: ResolvedRange,
   const query = useQuery({
     queryKey: ["store-sales-compare", address, against?.from ?? null, against?.to ?? null],
     enabled: enabled && !!address && !!against,
-    queryFn: () => fetchSellerSales({ seller: address!, from: against!.from, to: against!.to }, {}, shopClient()),
+    queryFn: ({ signal }) => fetchSellerSales({ seller: address!, from: against!.from, to: against!.to }, { signal, sleep: defaultSleep }, shopClient()),
   });
   return query.data ? { rows: query.data.rows, truncated: query.data.truncated, isFetching: query.isFetching } : null;
 }

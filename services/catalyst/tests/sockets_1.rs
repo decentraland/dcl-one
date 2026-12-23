@@ -41,6 +41,9 @@ mod pulse_generation;
 mod pulse_loopback;
 #[path = "pulse_quantize_differential.rs"]
 mod pulse_quantize_differential;
+#[cfg(all(unix, feature = "test-support"))]
+#[path = "pulse_startup.rs"]
+mod pulse_startup;
 
 #[path = "internal_request_replay.rs"]
 mod internal_request_replay;

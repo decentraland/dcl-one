@@ -2,9 +2,11 @@
 // account's wallet (thirdweb or Magic, `wallets.ts`), held to the one each purchase or offer was confirmed with
 // (`walletHeld`), and its signer of offers. Loaded
 // only when a purchase sends or an offer is signed (`routes/shop/host.tsx`).
+import { REMOTE_FLAG, remoteFlag } from "@dcl/one-ui/apps/shop/remote-flags";
 import { landChainId } from "@/data/lib/shop/land-chain";
-import type { EthereumChainId } from "@shop/market/lib/sendIntent";
+import type { EthereumChainId, EthereumPurchaseIntent } from "@shop/market/lib/sendIntent";
 import { ethereumWalletNow, walletHeld } from "./capability";
+import { actionTrades } from "./actions";
 import { signWithInAppSession } from "@/data/lib/auth/typed-data";
 import { webSendLock } from "./lock";
 import { magicSignTypedData, magicSigner } from "./magic";
@@ -16,6 +18,12 @@ import { createOfferSign, createWalletSigner } from "./wallets";
 
 const buildChainId = () => landChainId() as EthereumChainId;
 
+/** Whether the switch a sale needs beside the wallet's own is on, as this page last read it; anything else needs none. */
+export function tradingAllowed(confirmed: object): boolean {
+  const { venue } = confirmed as Partial<EthereumPurchaseIntent>;
+  return venue?.kind !== "action" || !actionTrades(venue.action) || remoteFlag(REMOTE_FLAG.emailTrading);
+}
+
 export const defaultEthereumSend = createEthereumSender({
   buildChainId,
   now: Date.now,
@@ -23,7 +31,7 @@ export const defaultEthereumSend = createEthereumSender({
   lock: webSendLock,
   records: pageRecords,
   signer: createWalletSigner({ wallet: ethereumWalletNow, thirdweb: thirdwebSigner, magic: magicSigner }),
-  held: walletHeld,
+  held: (confirmed, account) => tradingAllowed(confirmed) && walletHeld(confirmed, account),
 });
 
 export const defaultEthereumOffer = createOfferSigner({
