@@ -7,6 +7,7 @@
 // for the engine module.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { EngineGlobals } from '@explorer-core/engine/engineRpc'
 // boot.js reads window.__serviceUrl as it is evaluated: the host defines it there
 import '../lib/baseDomain'
 
@@ -30,15 +31,8 @@ vi.mock('../../../deploy/web/engine/engine.js', () => ({
   engine_set_scene_loop_mode: vi.fn()
 }))
 
-type PageWindow = Window & {
-  __bevyBootFailure?: { message: string }
-  __bevyReadyToLaunch?: boolean
-  __bevyLaunch?: (realm?: string) => void
-  __bevyBootRan?: boolean
+type PageWindow = Window & EngineGlobals & {
   __engineHeartbeat?: () => void
-  __engineFirstFrame?: boolean
-  __bevyLoadProgress?: number
-  __bevyLoadReports?: number
   setLoadingStepProgress?: (step: string, pct: number) => void
 }
 const page = window as PageWindow

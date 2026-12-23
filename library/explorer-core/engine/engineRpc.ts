@@ -8,7 +8,10 @@
 /** Options the host decides for one launch (delivery `host` in the web param table, never a link's). */
 export type LaunchHostOptions = { holdWorld?: boolean; sessionId?: string; campaignAnonUserId?: string }
 
-type EngineWindow = Window & {
+/** What the engine's page modules (boot.js, engine.js) and the HUD's host publish on the window. The
+ *  host and the start-up tests take the names from here; the modules are plain JavaScript, so those
+ *  tests, which run them, are what notices one renamed on their side. */
+export interface EngineGlobals {
   engine_console_command?: (line: string) => Promise<string>
   __bevyReadyToLaunch?: boolean
   __bevyLaunch?: (realm?: string, position?: string, host?: LaunchHostOptions) => void
@@ -19,9 +22,13 @@ type EngineWindow = Window & {
   __bevyLoadReports?: number
   __bevyPanic?: { message: string }
   __bevyBootFailure?: { message: string }
+  /** False from boot.js's first statement, true from its last. */
+  __bevyBootRan?: boolean
   __engineFirstFrame?: boolean
   __rearmCrashWatchdog?: () => void
 }
+
+type EngineWindow = Window & EngineGlobals
 
 export class EngineRpc {
   private win: EngineWindow | null = null

@@ -10,8 +10,8 @@
 export interface FatalError {
   message: string
   /**
-   * 'launch' = boot panic (fatal), 'runtime' = engine crash (dismissable), 'react' = UI render
-   * crash (fatal), 'realm' = the requested ?realm/world doesn't exist (dismissable → picker),
+   * 'launch' = the engine did not start (fatal), 'runtime' = engine crash (dismissable), 'react' =
+   * UI render crash (fatal), 'realm' = the requested ?realm/world doesn't exist (dismissable → picker),
    * 'bridge' = the HUD bridge scene never answered the handshake (dismissable, world keeps running).
    */
   source: 'launch' | 'runtime' | 'react' | 'realm' | 'bridge'

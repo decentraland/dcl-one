@@ -5,7 +5,7 @@
 
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { render } from '@testing-library/react'
-import { EngineRpc } from '@explorer-core/engine/engineRpc'
+import { EngineRpc, type EngineGlobals } from '@explorer-core/engine/engineRpc'
 
 vi.mock('@hud-host', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -14,8 +14,7 @@ vi.mock('@hud-host', async (importOriginal) => ({
 
 const { EngineHost } = await import('../features/engine/EngineHost')
 
-type BootWindow = Window & { __bevyBootFailure?: { message: string }; __bevyLoadProgress?: number; __bevyBootRan?: boolean }
-const page = window as BootWindow
+const page = window as Window & EngineGlobals
 
 function bootScript(): HTMLScriptElement {
   const script = [...document.head.querySelectorAll('script')].find((s) => s.src.endsWith('engine/boot.js'))

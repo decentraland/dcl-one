@@ -6,7 +6,7 @@
 
 import { preloadEngineBytes } from '@explorer-core/lib/enginePreload'
 import { useEffect } from 'react'
-import type { EngineRpc } from '@explorer-core/engine/engineRpc'
+import type { EngineGlobals, EngineRpc } from '@explorer-core/engine/engineRpc'
 import { bridgeChannelName } from '@explorer-core/engine/protocol'
 import { engineLaunch, PAGE_DIR, seedBridgeSession } from '@hud-host'
 import { inShell, shellRequest } from '@explorer-core/lib/shell'
@@ -91,7 +91,7 @@ function injectEngine(): void {
 }
 
 declare global {
-  interface Window {
+  interface Window extends Pick<EngineGlobals, '__bevyBootFailure' | '__bevyLoadProgress' | '__bevyBootRan'> {
     PUBLIC_URL?: string
     // Forwarded verbatim to the engine's launch options (src/web_options.rs, keyed by the web
     // param table) — an unknown key fails the launch.
@@ -103,12 +103,6 @@ declare global {
     // (deploy/web/engine/sandbox_host.js `sceneJs`).
     __bevySceneJs?: boolean
     __signMessage?: (signer: string, message: string) => Promise<string>
-    // The engine's failure to start, set here or by boot.js (engineRpc bootFailure).
-    __bevyBootFailure?: { message: string }
-    // Published by boot.js as it is evaluated (engineRpc loadProgress).
-    __bevyLoadProgress?: number
-    // False from boot.js's first statement, true from its last.
-    __bevyBootRan?: boolean
   }
 }
 

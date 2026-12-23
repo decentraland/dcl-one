@@ -14430,7 +14430,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootStartupFailure.test.ts",
-      "sha256": "594b4579ce285733cb2f7e41df4be09c3971ef815e127a3f12bcc67d87d43826"
+      "sha256": "2d64ad69f932e8d3a0f6afeffc673727272a1ad0fe890eeb578379e349867f5a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootUrlSync.test.ts",
@@ -14978,7 +14978,7 @@
     },
     {
       "path": "library/explorer-core/engine/engineRpc.ts",
-      "sha256": "bf431c599a074cd64e802d3959c8ba12369d082269adfacab1327366cd7f3be4"
+      "sha256": "39f3f69b67c5ae6c2589cbb9093e2c1247a9540ff7a1964e2ba485832790742a"
     },
     {
       "path": "library/explorer-core/engine/featureFlags.ts",
@@ -15174,7 +15174,7 @@
     },
     {
       "path": "library/explorer-core/features/error/fatalError.ts",
-      "sha256": "1099206c9c9e752c28e6e60b8506f1b0751dc11aab8324f926febdc5a4883965"
+      "sha256": "db9206301ce8a0306052cfbbe2830363d3af3c58bee3c92ae52938f66ef93b7d"
     },
     {
       "path": "library/explorer-core/features/events/eventsApi.ts",
@@ -17982,7 +17982,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineHost.tsx",
-      "sha256": "65c6c7e2d62495daab1041ebb2403ef74f0b9439b9122625516ca86f88f36004"
+      "sha256": "1abb2f2934a39240380b3297960064047fede9f14a3db485a724bcaef93e9195"
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineViewport.module.css",
@@ -18838,7 +18838,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "dc6eec45a986a06e1b42114fd92134597d45327ca0b8457eda0fa9defd933483"
+      "sha256": "6c3e2cee8d1bbd7a098229559d7083c9624e29a5d4d117726aec3b1e1887bd27"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19294,7 +19294,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/engineBootModule.test.tsx",
-      "sha256": "3cd430bcffd4987c82500068a0032e273183d76ee0d1ef06dbd945a3921abd7c"
+      "sha256": "519a9c0d7f98ddf5c33f2fe7c3c74875091906c72cdc70b28e794741b4af2a81"
     },
     {
       "path": "library/ui/apps/hud/test/enginePreload.test.ts",

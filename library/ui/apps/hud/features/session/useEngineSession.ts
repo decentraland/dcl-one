@@ -1531,8 +1531,8 @@ export interface EngineSession {
   /** The loading screen's tips the feature flags list; null until the engine answers, and when
    *  the flags list none (the built-in tips show). */
   loadingTips: LoadingTipAudiences | null
-  /** Fatal engine error → full-screen error popup. 'launch' = boot panic (fatal), 'runtime' =
-   *  post-launch crash bridged from the engine watchdog (dismissable). null when healthy. */
+  /** Fatal engine error → full-screen error popup. 'launch' = the engine did not start (fatal),
+   *  'runtime' = post-launch crash bridged from the engine watchdog (dismissable). null when healthy. */
   fatalError: FatalError | null
   /** Reload the whole page (error-popup action). */
   reload: () => void
@@ -1715,8 +1715,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // for the login footer bar. The engine's own loader is hidden (hideLoader=1).
   const [loadProgress, setLoadProgress] = useState(0)
   const [loadStep, setLoadStep] = useState<string | null>(null)
-  // Fatal engine error → full-screen popup. 'launch' = boot panic (fatal, no dismiss); 'runtime' =
-  // post-launch crash bridged from the engine watchdog (can be a false positive → dismissable).
+  // Fatal engine error → full-screen popup. 'launch' = the engine did not start (fatal, no
+  // dismiss); 'runtime' = post-launch crash bridged from the engine watchdog (can be a false
+  // positive → dismissable).
   // ?simerror=1 (or =launch, =realm) seeds a sample so each surface can be iterated without a real
   // panic — 'realm' matters in mock, where the driver has no launch and the ?realm= pre-flight
   // (below) is skipped entirely.
