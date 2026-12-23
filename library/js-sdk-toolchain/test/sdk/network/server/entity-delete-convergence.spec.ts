@@ -19,6 +19,8 @@ type Peer = {
   NetworkParent: ReturnType<typeof components.NetworkParent>
   SyncComponents: ReturnType<typeof components.SyncComponents>
   UiText: ReturnType<typeof components.UiText>
+  syncEntity: ReturnType<typeof addSyncTransport>['syncEntity']
+  getParent: ReturnType<typeof addSyncTransport>['getParent']
 }
 
 describe('when a client requests deletion through its synchronization transport', () => {
@@ -60,7 +62,7 @@ describe('when a client requests deletion through its synchronization transport'
 
   function createPeer(address: string): Peer {
     const engine = Engine(undefined, { authoritativePuts: true })
-    const peer: Peer = {
+    const peer = {
       address,
       engine,
       inbox: [],
@@ -69,8 +71,8 @@ describe('when a client requests deletion through its synchronization transport'
       NetworkParent: components.NetworkParent(engine),
       SyncComponents: components.SyncComponents(engine),
       UiText: components.UiText(engine)
-    }
-    addSyncTransport(
+    } as Peer
+    const { syncEntity, getParent } = addSyncTransport(
       engine,
       async (message) => {
         for (const packet of message.peerData ?? []) {
@@ -99,6 +101,7 @@ describe('when a client requests deletion through its synchronization transport'
       async () => ({ isServer: address === AUTH_SERVER_PEER_ID }),
       address
     )
+    Object.assign(peer, { syncEntity, getParent })
     peers.push(peer)
     return peer
   }
@@ -613,6 +616,61 @@ describe('when a client requests deletion through its synchronization transport'
       expect(observer.Transform.get(findEntity(observer, 5, 0)).position.x).toBe(2)
     })
 
+    it.each([0, 6])('should sync an enum entity that the server itself removed %i ticks before', async (ticks) => {
+      function create(x: number): Entity {
+        const entity = server.engine.addEntity()
+        server.Transform.create(entity, { position: { x, y: 0, z: 0 } })
+        server.syncEntity(entity, [server.Transform.componentId], 5)
+        return entity
+      }
+      const first = create(1)
+      await tick()
+      server.engine.removeEntity(first)
+      // The entity is released at the end of the tick
+      await server.engine.update(0.1)
+      await tick(ticks)
+      const second = create(2)
+      const child = server.engine.addEntity()
+      server.NetworkParent.create(child, { networkId: 0, entityId: 5 as Entity })
+      expect(server.getParent(child)).toBe(second)
+      await tick()
+      for (const peer of [requester, observer]) {
+        expect(peer.Transform.get(findEntity(peer, 5, 0)).position.x).toBe(2)
+      }
+      requester.Transform.getMutable(findEntity(requester, 5, 0)).position.x = 3
+      await tick()
+      expect(observer.Transform.get(findEntity(observer, 5, 0)).position.x).toBe(3)
+    })
+
+    it('should sync an enum entity that the server removes and creates in one tick', async () => {
+      const first = sync(server, 0, 5, 1)
+      await tick()
+      server.engine.removeEntity(first)
+      sync(server, 0, 5, 2)
+      await tick()
+      for (const peer of [requester, observer]) {
+        expect(peer.Transform.get(findEntity(peer, 5, 0)).position.x).toBe(2)
+      }
+    })
+
+    it('should sync every one of many entities, over several packets', async () => {
+      const ids = Array.from({ length: 300 }, (_, i) => 1000 + i)
+      const first = ids.map((id) => sync(requester, 0, id, 1))
+      await tick()
+      serverMessages = []
+      for (const entity of first) requester.engine.removeEntity(entity)
+      await tick()
+      expect(first.some((entity) => requester.Transform.has(entity))).toBe(false)
+      for (const id of ids) sync(requester, 0, id, 2)
+      await tick()
+      for (const peer of [server, observer]) {
+        const arrived = Array.from(peer.engine.getEntitiesWith(peer.NetworkEntity, peer.Transform)).filter(
+          ([, network, transform]) => ids.includes(network.entityId) && transform.position.x === 2
+        )
+        expect(arrived).toHaveLength(ids.length)
+      }
+    })
+
     it('should sync an enum entity that another client creates again', async () => {
       sync(server, 0, 5, 1)
       await tick()
@@ -675,7 +733,7 @@ describe('when a client requests deletion through its synchronization transport'
     })
   })
 
-  describe('and a peer requests deletion of an unknown network entity', () => {
+  describe('and a peer requests deletion of many unknown network entities', () => {
     let deletion: ReadWriteByteBuffer
     let encodedSender: Uint8Array
     let framedRequest: Uint8Array
@@ -685,7 +743,7 @@ describe('when a client requests deletion through its synchronization transport'
       serverMessages = []
       serverRecipients = []
       deletion = new ReadWriteByteBuffer()
-      DeleteEntityNetwork.write(777 as Entity, 7, deletion)
+      for (let id = 777; id < 1077; id++) DeleteEntityNetwork.write(id as Entity, 7, deletion)
       encodedSender = encodeString(requester.address)
       framedRequest = new Uint8Array(2 + encodedSender.length + deletion.toBinary().length)
       framedRequest[0] = encodedSender.length
@@ -696,7 +754,7 @@ describe('when a client requests deletion through its synchronization transport'
       await tick()
     })
 
-    it('should tell only the peer that asked', () => {
+    it('should tell only the peer that asked, in one packet', () => {
       expect(serverMessages).toHaveLength(1)
       expect(serverRecipients).toEqual([[requester.address]])
     })

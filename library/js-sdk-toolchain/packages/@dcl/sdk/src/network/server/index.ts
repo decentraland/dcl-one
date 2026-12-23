@@ -82,11 +82,12 @@ export function createServerValidator(config: ServerValidationConfig) {
 
   /**
    * Whether the message is of a new entity, not a late update of a removed one with the same id:
-   * the first write of SyncComponents is sent once, by the peer that syncs the entity.
+   * the first write of SyncComponents is sent once, by the peer that syncs the entity, and before
+   * the rest of the entity.
    */
-  function startsOver(message: utils.NetworkMessage): boolean {
+  function startsOver(message: utils.NetworkMessage | utils.RegularMessage): boolean {
     return (
-      message.type === CrdtMessageType.PUT_COMPONENT_NETWORK &&
+      (message.type === CrdtMessageType.PUT_COMPONENT || message.type === CrdtMessageType.PUT_COMPONENT_NETWORK) &&
       message.componentId === SyncComponents.componentId &&
       message.timestamp <= 1
     )
@@ -380,16 +381,10 @@ export function createServerValidator(config: ServerValidationConfig) {
       const messagesToBroadcast: utils.NetworkMessage[] = []
       const regularMessagesBuffer = new ReadWriteByteBuffer()
 
-      const messages = Array.from(utils.readMessages(value))
-      // Read ahead: the message that tells a new entity may come after others of it
-      const newEntities = new Set<string>()
-      for (const message of removedAt.size ? messages : []) {
-        if (utils.isNetworkMessage(message) && startsOver(message as utils.NetworkMessage)) {
-          newEntities.add(networkKey(message as utils.NetworkMessage))
-        }
-      }
+      // The removals of entities the server does not have, to give back to the sender
+      const nothingToRemove = new ReadWriteByteBuffer()
 
-      for (const message of messages) {
+      for (const message of utils.readMessages(value)) {
         try {
           // Only process network messages in server message handler
           if (utils.isNetworkMessage(message)) {
@@ -401,12 +396,10 @@ export function createServerValidator(config: ServerValidationConfig) {
             if (existingEntity === null) {
               if (isRemoval) {
                 // There is nothing to remove here, and the sender waits for the answer to remove its own
-                if (sender && sender !== AUTH_SERVER_PEER_ID) {
-                  binaryMessageBus.emit(CommsMessage.CRDT, networkMessage.messageBuffer, [sender])
-                }
+                nothingToRemove.writeBuffer(networkMessage.messageBuffer, false)
                 continue
               }
-              if (wasJustRemoved(networkMessage) && !newEntities.has(networkKey(networkMessage))) continue
+              if (wasJustRemoved(networkMessage) && !startsOver(networkMessage)) continue
             }
 
             // 0. Refuse what is already unusable before an entity is spent on it. A peer
@@ -445,28 +438,44 @@ export function createServerValidator(config: ServerValidationConfig) {
           DEBUG_NETWORK_MESSAGES() && console.error('Error processing server message:', error)
         }
       }
+      if (sender && sender !== AUTH_SERVER_PEER_ID) {
+        for (const chunk of chunkCrdtMessages(nothingToRemove.toBinary(), LIVEKIT_MAX_SIZE)) {
+          binaryMessageBus.emit(CommsMessage.CRDT, chunk, [sender])
+        }
+      }
       // Batch broadcast all valid messages together
       broadcastBatchedMessages(messagesToBroadcast, sender)
       return regularMessagesBuffer.toBinary()
     },
     // engine changes that needs to be broadcasted.
     convertRegularToNetworkMessage: function convertRegularToNetworkMessage(
-      regularMessage: Uint8Array,
+      regularMessages: Uint8Array | Uint8Array[],
       isServer = false
     ): Uint8Array[] {
-      const groupedBuffer = new ReadWriteByteBuffer()
+      // Everything of the tick is put in order before it is split into packets: the removals, for an id
+      // that is used again at once, and then what tells a new entity (see `startsOver`)
+      const removals = new ReadWriteByteBuffer()
+      const newEntities = new ReadWriteByteBuffer()
+      const updates = new ReadWriteByteBuffer()
 
       // First pass: Convert all regular messages to network format and group them into one big buffer
-      for (const message of utils.readMessages(regularMessage)) {
-        // Only convert regular messages that have network data
-        const networkData = NetworkEntity.getOrNull(message.entityId)
+      for (const buffer of [regularMessages].flat()) {
+        for (const message of utils.readMessages(buffer)) {
+          // Only convert regular messages that have network data
+          const networkData = NetworkEntity.getOrNull(message.entityId)
+          if (!networkData || utils.isNetworkMessage(message)) continue
 
-        if (networkData && !utils.isNetworkMessage(message)) {
-          // Only the server's own removals are final: it may refuse a client's
-          if (isServer && message.type === CrdtMessageType.DELETE_ENTITY) markRemoved(networkData)
-          utils.localMessageToNetwork(message, networkData, groupedBuffer)
+          if (message.type === CrdtMessageType.DELETE_ENTITY) {
+            // Only the server's own removals are final: it may refuse a client's
+            if (isServer) markRemoved(networkData)
+            utils.localMessageToNetwork(message, networkData, removals)
+          } else {
+            utils.localMessageToNetwork(message, networkData, startsOver(message) ? newEntities : updates)
+          }
         }
       }
+      const groupedBuffer = new ReadWriteByteBuffer()
+      for (const group of [removals, newEntities, updates]) groupedBuffer.writeBuffer(group.toBinary(), false)
 
       // Second pass: Use the new chunking function that respects message boundaries
       const totalData = groupedBuffer.toBinary()

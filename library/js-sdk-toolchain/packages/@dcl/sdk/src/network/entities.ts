@@ -1,5 +1,6 @@
 import type { Entity, IEngine, INetowrkEntity, INetowrkParent, TransformComponent, ISyncComponents } from '@dcl/ecs'
 import {
+  EntityState,
   NetworkEntity as _NetworkEntity,
   NetworkParent as _NetworkParent,
   Transform as _Transform,
@@ -15,6 +16,11 @@ export function entityUtils(engine: IEngine, profile: IProfile) {
   const NetworkParent = engine.getComponent(_NetworkParent.componentId) as INetowrkParent
   const Transform = engine.getComponent(_Transform.componentId) as TransformComponent
   const SyncComponents = engine.getComponent(_SyncComponents.componentId) as ISyncComponents
+
+  // An entity removed here keeps its NetworkEntity, and its network id may be of another one by now
+  function isRemoved(entity: Entity): boolean {
+    return engine.getEntityState(entity) === EntityState.Removed
+  }
 
   /**
    * Create a network entity (sync) through comms, and sync the received components
@@ -37,8 +43,12 @@ export function entityUtils(engine: IEngine, profile: IProfile) {
       networkValue.entityId = entityEnumId as Entity
 
       // Check if this enum is already used
-      for (const [_, network] of engine.getEntitiesWith(NetworkEntity)) {
-        if (network.networkId === networkValue.networkId && network.entityId === networkValue.entityId) {
+      for (const [entity, network] of engine.getEntitiesWith(NetworkEntity)) {
+        if (
+          network.networkId === networkValue.networkId &&
+          network.entityId === networkValue.entityId &&
+          !isRemoved(entity)
+        ) {
           throw new Error('syncEntity failed because the id provided is already in use')
         }
       }
@@ -83,7 +93,7 @@ export function entityUtils(engine: IEngine, profile: IProfile) {
     const parent = NetworkParent.getOrNull(child)
     if (!parent) return undefined
     for (const [entity, network] of engine.getEntitiesWith(NetworkEntity)) {
-      if (parent.networkId === network.networkId && parent.entityId === network.entityId) {
+      if (parent.networkId === network.networkId && parent.entityId === network.entityId && !isRemoved(entity)) {
         return entity
       }
     }

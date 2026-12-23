@@ -117,15 +117,13 @@ export function addSyncTransport(
     filter: syncFilter(engine),
     send: async (messages) => {
       if (tick <= TRANSPORT_INITIALIZED_NUMBER) tick++
-      for (const message of tick > TRANSPORT_INITIALIZED_NUMBER ? [messages].flat() : []) {
-        if (message.byteLength) {
-          DEBUG_NETWORK_MESSAGES() &&
-            console.log(...Array.from(serializeCrdtMessages('[NetworkMessage sent]:', message, engine)))
-
-          // Convert regular messages to network messages for broadcasting with chunking
-          for (const chunk of serverValidator.convertRegularToNetworkMessage(message, !!isServerAtom.getOrNull())) {
-            binaryMessageBus.emit(CommsMessage.CRDT, chunk)
-          }
+      if (tick > TRANSPORT_INITIALIZED_NUMBER) {
+        for (const message of DEBUG_NETWORK_MESSAGES() ? [messages].flat() : []) {
+          console.log(...Array.from(serializeCrdtMessages('[NetworkMessage sent]:', message, engine)))
+        }
+        // Convert regular messages to network messages for broadcasting with chunking
+        for (const chunk of serverValidator.convertRegularToNetworkMessage(messages, !!isServerAtom.getOrNull())) {
+          binaryMessageBus.emit(CommsMessage.CRDT, chunk)
         }
       }
       for (const entity of removalAskedAt.keys()) {
@@ -225,14 +223,16 @@ export function addSyncTransport(
       )
     if (isServer) {
       const updates = new ReadWriteByteBuffer()
+      const removals = new ReadWriteByteBuffer()
       for (const message of readMessages(value)) {
         if (message.type === CrdtMessageType.DELETE_ENTITY_NETWORK) {
           // Judged once the engine has applied the updates that came with it
-          pendingServerRemovals.push({ data: message.messageBuffer, sender })
+          removals.writeBuffer(message.messageBuffer, false)
         } else {
           updates.writeBuffer(message.messageBuffer, false)
         }
       }
+      if (removals.currentWriteOffset()) pendingServerRemovals.push({ data: removals.toBinary(), sender })
       transport.onmessage!(serverValidator.processServerMessages(updates.toBinary(), sender))
     } else if (sender === AUTH_SERVER_PEER_ID) {
       // Process network messages from server and convert to regular messages
