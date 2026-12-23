@@ -206,7 +206,7 @@ export function Surface({
 }
 
 /** An icon in a tinted square. */
-export function IconBadge({ name, variant }: { name: IconName; variant: 'magenta' | 'blue' }) {
+function IconBadge({ name, variant }: { name: IconName; variant: 'magenta' | 'blue' }) {
   return (
     <UiEntity
       uiTransform={{

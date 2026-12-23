@@ -40,6 +40,8 @@ const mocks = vi.hoisted(() => ({
     view: { tag: 'none', notice: '', error: '' } as Record<string, unknown>,
     refusal: '',
     sent: [] as unknown[],
+    // What the tab asked to run when the Cast connection closes.
+    closeHooks: [] as (() => void)[],
   },
 }));
 
@@ -67,7 +69,10 @@ vi.mock('../packs/smart_items/assets/admin_toolkit/cast', () => ({
   activeCast: () => mocks.cast.state,
   keyView: () => mocks.cast.view,
   refusal: () => mocks.cast.refusal,
-  onCastClose: () => () => undefined,
+  onCastClose: (fn: () => void) => {
+    mocks.cast.closeHooks.push(fn);
+    return () => undefined;
+  },
   sendCast: (cmd: unknown) => {
     mocks.cast.sent.push(cmd);
     if (mocks.cast.state && (cmd as { do: string }).do === 'present') {
@@ -736,6 +741,39 @@ describe('the DCL Cast room section', () => {
     it('should close the list', () => {
       state.videoControl.showcase!.onClose();
       expect(state.videoControl.showcase).toBeUndefined();
+    });
+
+    /** How many times the list is read in this many seconds. */
+    async function readsIn(seconds: number) {
+      vi.mocked(getActiveVideoStreams).mockClear();
+      await panel!.frames(seconds);
+      return vi.mocked(getActiveVideoStreams).mock.calls.length;
+    }
+
+    it('should read the list again every second, and stop when the admin closes it', async () => {
+      expect(await readsIn(4)).toBe(4);
+      const removed = vi.spyOn(panel!.engine, 'removeSystem');
+      state.videoControl.showcase!.onClose();
+      expect(removed.mock.results).toEqual([{ type: 'return', value: true }]);
+      expect(await readsIn(4)).toBe(0);
+    });
+
+    it('should stop reading the list when the Cast connection closes', async () => {
+      expect(await readsIn(2)).toBe(2);
+      const removed = vi.spyOn(panel!.engine, 'removeSystem');
+      mocks.cast.closeHooks.forEach(close => close());
+      expect(removed.mock.results).toEqual([{ type: 'return', value: true }]);
+      expect(await readsIn(4)).toBe(0);
+    });
+
+    it('should give up a read that never ends after 5 seconds, and read again', async () => {
+      const before = state.videoControl.participants;
+      vi.mocked(getActiveVideoStreams).mockReturnValue(new Promise(() => undefined) as never);
+      expect(await readsIn(4)).toBe(1);
+      expect(state.videoControl.participants).toBe(before);
+      vi.mocked(getActiveVideoStreams).mockResolvedValue({ streams: [streams[0]] } as never);
+      expect(await readsIn(5)).toBeGreaterThan(0);
+      expect(state.videoControl.participants).toHaveLength(1);
     });
   });
 });

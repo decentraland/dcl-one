@@ -706,7 +706,7 @@ let showcaseGen = 0;
 let openingShowcase = false;
 
 // A stream list read that is still pending after this time is given up.
-export const STREAM_READ_DEADLINE_MS = 5000;
+const STREAM_READ_DEADLINE_MS = 5000;
 
 /**
  * Reads the stream list. A read that passes the deadline gives `undefined`, as a read with no
