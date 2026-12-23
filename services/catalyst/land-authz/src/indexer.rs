@@ -34,7 +34,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::chain_index::logs::{LogGroup, LogSource, Read, RpcSource, Window, log_position};
+use crate::chain_index::logs::{
+    LogGroup, LogSource, Read, RpcSource, Window, log_position, requests_for,
+};
 use crate::chain_index::runtime::Budget;
 use crate::chain_index::runtime::walker::{
     BlockEvidence, check_coverage, check_end_evidence, read_window,
@@ -755,7 +757,7 @@ async fn repair_transfer_parties(
     let settings = &state.settings;
     let start = *requests;
     let group = registry_logs(settings, &TRANSFER_TOPICS);
-    let mut chunk = group.addresses.len();
+    let mut chunk = state.filter_addresses.load(Ordering::SeqCst);
     loop {
         let Some((ceiling, checkpoint)): Option<(i64, String)> = sqlx::query_as(
             "SELECT checkpoint_block, checkpoint_hash FROM land_authz.index_cursor \
@@ -780,9 +782,9 @@ async fn repair_transfer_parties(
         let Some(first) = first else {
             return Ok(());
         };
-        // Two reads of the checkpoint block around at least one getLogs.
+        // Two reads of the checkpoint block around the registries' logs.
         let left = budget.saturating_sub(*requests - start);
-        if left < 3 {
+        if left < 2 + requests_for(std::slice::from_ref(&group), chunk) {
             return Ok(());
         }
         let first = u64::try_from(first)
@@ -807,7 +809,7 @@ async fn repair_transfer_parties(
         // returns its budget hint. Keep a smaller retry ready for that case.
         // Only a committed repair clears the hint and advances durable work.
         *state.transfer_retry.lock() = Some((first, first + (upper - first) / 2));
-        let window = match checked_logs(
+        let window = checked_logs(
             rpc,
             first,
             upper,
@@ -815,8 +817,9 @@ async fn repair_transfer_parties(
             &mut chunk,
             left - 2,
         )
-        .await
-        {
+        .await;
+        state.filter_addresses.store(chunk, Ordering::SeqCst);
+        let window = match window {
             Ok(window) => window,
             Err(RpcError::Budget {
                 upper,
@@ -1999,8 +2002,9 @@ fn land_rpc_cost(network: &str, phase: &'static str) -> RpcCost {
     RpcCost::new("land_authz", label, phase)
 }
 
-/// Indexes `[from, to]` with at most `max(request_budget, 2)` log and
-/// timestamp requests. Fork checks are counted outside that allowance.
+/// Indexes `[from, to]` with at most `request_budget` log and timestamp
+/// requests, or the few one range needs if that is more. Fork checks are
+/// counted outside that allowance.
 /// Each answered range commits with its cursor advance.
 pub async fn sync_range(
     state: &LandAuthzState,
@@ -2012,9 +2016,12 @@ pub async fn sync_range(
     outcome: &mut PassOutcome,
 ) -> Result<(), IndexError> {
     let network = &state.settings.network;
-    // Two calls are the smallest useful range: getLogs plus omitted timestamps.
+    let group = registry_logs(&state.settings, &ALL_TOPICS);
+    let mut chunk = state.filter_addresses.load(Ordering::SeqCst);
+    // The smallest useful range takes its log requests plus omitted timestamps.
     // The RPC reader reserves usize::MAX for calls without a retry budget.
-    let request_budget = request_budget.clamp(2, usize::MAX - 1);
+    let smallest = requests_for(std::slice::from_ref(&group), chunk) + 1;
+    let request_budget = request_budget.clamp(smallest, usize::MAX - 1);
     // The hash the block before `from` was committed with: each range
     // checks that it still builds on it.
     let mut committed: Option<String> = sqlx::query_scalar(
@@ -2028,9 +2035,6 @@ pub async fn sync_range(
     .fetch_optional(&state.pool)
     .await?
     .flatten();
-    let group = registry_logs(&state.settings, &ALL_TOPICS);
-    // One request names both registries until the endpoint refuses that.
-    let mut chunk = group.addresses.len();
     let mut next = from;
     while next <= to {
         let budget = Budget::strict(request_budget, outcome.requests);
@@ -2083,6 +2087,7 @@ pub async fn sync_range(
         .await
         .with_context(|| format!("reading blocks {next}..={upper}"))
         .map_err(read_error);
+        state.filter_addresses.store(chunk, Ordering::SeqCst);
         let read = match read {
             Ok(read) => read,
             Err(IndexError::Budget { upper, requests }) => {
