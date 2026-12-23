@@ -302,8 +302,10 @@ describe('LinkedCollectionView', () => {
     renderView()
     await rows()
 
+    expect(screen.getByTestId('linked-filter-draft')).toHaveAttribute('aria-pressed', 'false')
     await userEvent.click(screen.getByTestId('linked-filter-draft'))
 
+    expect(screen.getByTestId('linked-filter-draft')).toHaveAttribute('aria-pressed', 'true')
     await waitFor(() =>
       expect(screen.getAllByTestId('item-row-name').map(name => name.textContent)).toEqual(['Hat 1', 'Hat 2'])
     )

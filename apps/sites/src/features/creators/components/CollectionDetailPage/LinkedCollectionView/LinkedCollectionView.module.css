@@ -93,7 +93,7 @@
 .listHeader {
   display: grid;
   grid-template-columns:
-    36px 74px minmax(0, 1.4fr) minmax(0, 1fr)
+    36px 60px minmax(0, 1.4fr) minmax(0, 1fr)
     minmax(136px, 1fr) minmax(260px, 2fr) minmax(56px, auto);
   align-items: center;
   gap: 16px;
@@ -105,9 +105,6 @@
   line-height: 1.57;
   color: var(--dcl-neutrals-snow);
 
-  & > span {
-    text-align: center;
-  }
   & > span[data-name] {
     grid-column: span 2;
     font-weight: 700;
@@ -167,7 +164,7 @@
 .row {
   display: grid;
   grid-template-columns:
-    36px 74px minmax(0, 1.4fr) minmax(0, 1fr)
+    36px 60px minmax(0, 1.4fr) minmax(0, 1fr)
     minmax(136px, 1fr) minmax(260px, 2fr) minmax(56px, auto);
   align-items: center;
   gap: 16px;
