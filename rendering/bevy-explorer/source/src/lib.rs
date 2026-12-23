@@ -33,7 +33,7 @@ use ban_block::BanBlockPlugin;
 #[cfg(not(target_arch = "wasm32"))]
 use bevy::window::{PresentMode, WindowResolution};
 use bevy::{
-    app::{PluginGroupBuilder, Propagate, TaskPoolThreadAssignmentPolicy},
+    app::{PluginGroupBuilder, Propagate, PropagateStop, TaskPoolThreadAssignmentPolicy},
     core_pipeline::prepass::DepthPrepass,
     log::LogPlugin,
     prelude::*,
@@ -67,7 +67,7 @@ use input_manager::InputManagerPlugin;
 use ipfs::{map_realm_name, IpfsIoPlugin, RealmInitialLocation};
 use livestream_manager::plugin::LivestreamManagerPlugin;
 use nft::{asset_source::NftReaderPlugin, NftShapePlugin};
-use particle_system::plugin::ParticleSystemPlugin;
+use particle_system::plugin::{ParticleEmitter, ParticleSystemPlugin};
 use perf_output::{
     csv::{CsvDestination, CsvPlugin},
     gpu::GpuTimePlugin,
@@ -76,7 +76,7 @@ use platform::default_camera_components;
 use restricted_actions::RestrictedActionsPlugin;
 use restricted_actions::{add_flagged_portables, process_startup_scenes};
 use scene_inspector::SceneInspectorPlugin;
-use scene_material::SceneBoundPlugin;
+use scene_material::{highlight::Highlight, SceneBoundPlugin};
 use scene_runner::{
     automatic_testing::AutomaticTestingPlugin,
     initialize_scene::{TestScenes, TestingData, PARCEL_SIZE},
@@ -861,6 +861,8 @@ impl DecentralandApp {
             .add_plugins(ParticleSystemPlugin)
             .add_plugins(LivestreamManagerPlugin)
             .add_plugins(media::plugin::MediaPlugin);
+
+        app.register_required_components::<ParticleEmitter, PropagateStop<Highlight>>();
 
         if !decentraland_app_config.arguments.launch.preview {
             app.add_plugins(DclImposterPlugin {
