@@ -7,6 +7,7 @@ import type { EthereumAction, EthereumActionArgs, EthereumActionName, SalesPermi
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { onChainTrade, type Trade } from "../lib/trades";
+import type { SendRecord } from "./records";
 import type { VenueState } from "./venue";
 
 /** What an action may read, all at one block. */
@@ -66,7 +67,8 @@ const ACTIONS: { readonly [N in EthereumActionName]: ActionEntry<EthereumActionA
     trades: true,
   },
   acceptOffer: {
-    key: ({ marketplace, trade }) => `${marketplace.toLowerCase()}:${keccak256(trade.signature)}`,
+    // With its token, so that another offer's on the same one is found (`acceptancesOf`).
+    key: ({ marketplace, token, trade }) => `${marketplace.toLowerCase()}:${assetKey(token)}:${keccak256(trade.signature)}`,
     // Never `over`: that the offer was taken doesn't say this account took it. Its own receipt does.
     async state(args, reads) {
       const [signed, now] = await Promise.all([reads.signed(args.marketplace, args.trade), reads.offer(args)]);
@@ -77,7 +79,8 @@ const ACTIONS: { readonly [N in EthereumActionName]: ActionEntry<EthereumActionA
       if (!now.open) return { kind: "ended", cause: null };
       if (!now.parcels) return { kind: "ended", cause: "offer-ended" };
       if (!now.paid) return { kind: "ended", cause: "bidder-short" };
-      return now.allowed && args.trade.checks.effective <= now.time ? { kind: "live" } : { kind: "unknown" };
+      if (args.trade.checks.effective > now.time) return { kind: "unknown" };
+      return now.allowed ? { kind: "live" } : { kind: "unknown", needs: "permission" };
     },
     causes: ["offer-ended", "moved", "bidder-short"],
     step: "accept",
@@ -86,6 +89,9 @@ const ACTIONS: { readonly [N in EthereumActionName]: ActionEntry<EthereumActionA
     trades: true,
   },
 };
+
+/** One token, as an action's record names it. */
+const assetKey = ({ contract, tokenId }: { contract: string; tokenId: bigint }): string => `${contract.toLowerCase()}:${tokenId}`;
 
 const entryOf = (action: EthereumAction): ActionEntry<EthereumActionArgs[EthereumActionName]> => ACTIONS[action.name] as ActionEntry<EthereumActionArgs[EthereumActionName]>;
 
@@ -103,6 +109,10 @@ export const actionDone = (action: EthereumAction): ActionDone => entryOf(action
 export const actionAgain = (action: EthereumAction): boolean => entryOf(action).again === true;
 
 export const actionTrades = (action: EthereumAction): boolean => entryOf(action).trades === true;
+
+/** The records of the acceptances of any offer on a token. */
+export const acceptancesOf = (records: readonly SendRecord[], chainId: number, token: { contract: string; tokenId: bigint }): SendRecord[] =>
+  records.filter(({ purchase }) => purchase.startsWith(`${chainId}:action:acceptOffer:`) && purchase.includes(`:${assetKey(token)}:`));
 
 /** Whether `key` is of an action that waits for nobody. */
 export function isActionAlone(key: string): boolean {

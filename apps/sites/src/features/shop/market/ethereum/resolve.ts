@@ -74,6 +74,17 @@ export async function standingOf(chainId: EthereumChainId, record: SendRecord, n
 }
 
 /**
+ * Whether any of `records` may still be mined: one the chain hasn't settled and the network has, or may be getting now. One
+ * the network lost says no: the next step sent takes its nonce.
+ */
+export async function mayStillLand(chainId: EthereumChainId, account: string, records: readonly SendRecord[], now: number): Promise<boolean> {
+  const open = (await resolveRecords(chainId, account, records, now)).filter((r) => onChain(r, chainId) && unresolved(r));
+  if (open.length === 0) return false;
+  const next = await pendingNonce(chainId, account);
+  return (await Promise.all(open.map((r) => standingOf(chainId, r, next, now)))).some((standing) => standing !== "lost");
+}
+
+/**
  * The nonce a step of `purchase` would be sent at now: the account's next one. A step the node doesn't know leaves a gap
  * nothing above can be mined over, so while one may still be `reaching` it nothing is sent, and once it is lost its nonce is
  * the one used. `taken`: this purchase has a step at another nonce, or one the node knows, so a new one could be mined

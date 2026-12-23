@@ -7,7 +7,7 @@
 
 import { encodeFunctionData, toFunctionSelector, type Hex } from "viem";
 
-import { deployedOffChainMarketplaces, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
+import { deployedOffChainMarketplaces, latestOffChainMarketplace, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { ADDRESS, ASSET_TYPE, HEX, mismatch, ZERO_ADDRESS } from "./intentParts";
 import { soldCollections } from "./sendable";
 import type { EthereumChainId, OnChainTrade } from "./sendIntent";
@@ -86,7 +86,8 @@ const allowSales: EthereumActionEntry<EthereumActionArgs["allowSales"]> = {
   clock: "none",
   check({ owner, marketplace }, chainId, account) {
     if (!same(owner, account)) mismatch("from");
-    if (!marketplaces(chainId).includes(marketplace.toLowerCase())) mismatch("approve");
+    // Only the newest: the older ones are paused, and no offer on them reaches this.
+    if (!same(marketplace, latestOffChainMarketplace(chainId).address)) mismatch("approve");
   },
   call: ({ marketplace }) => encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [marketplace as Hex, true] }),
 };

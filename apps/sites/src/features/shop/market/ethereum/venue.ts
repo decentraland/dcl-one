@@ -364,9 +364,10 @@ export async function recordIsWith(registrar: string, tokenId: bigint, to: strin
  * or a token its recipient already has. What runs out does by
  * the time of `block`, never by this device's clock: one that runs ahead would end a listing that still sells, or call over
  * an offer that can still be accepted. `time`: that time, for a live trade's intent (`ChainClock`). `given`: for a NAME's
- * transfer, whether its recipient already controls its ENS record.
+ * transfer, whether its recipient already controls its ENS record. `needs`: every read answered, and all that an offer's acceptance
+ * lacks is the marketplace's permission over the collection.
  */
-export type VenueState = { kind: "live"; time?: bigint; given?: boolean } | { kind: "ended"; cause: ShopEthereumRefusal | null } | { kind: "over" } | { kind: "unknown" };
+export type VenueState = { kind: "live"; time?: bigint; given?: boolean } | { kind: "ended"; cause: ShopEthereumRefusal | null } | { kind: "over" } | { kind: "unknown"; needs?: "permission" };
 
 export async function venueState(venue: EthereumVenue, account: string, chainId: EthereumChainId, block: bigint, sleep: Sleep): Promise<VenueState> {
   // Any of the nodes behind the RPC may answer, and one that lags doesn't have the block yet.

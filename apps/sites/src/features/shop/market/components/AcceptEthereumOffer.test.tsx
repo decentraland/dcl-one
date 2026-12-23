@@ -8,7 +8,8 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const s = vi.hoisted(() => ({ on: true, views: {} as Record<string, Record<string, unknown>>, seen: [] as { action: { name: string } }[], states: {} as Record<string, unknown>, sent: null as unknown }));
+const s = vi.hoisted(() => ({ on: true, views: {} as Record<string, Record<string, unknown>>, seen: [] as { action: { name: string } }[], states: {} as Record<string, unknown>, sent: null as unknown, land: false, others: [] as unknown[] }));
+vi.mock("../ethereum/resolve", async (original) => ({ ...(await original<object>()), mayStillLand: async (_chain: number, _account: string, records: unknown[]) => ((s.others = records), s.land) }));
 vi.mock("../ethereum/capability", () => ({ useEthereumByEmail: () => s.on, holdWallet: () => {}, ethereumWalletNow: () => null }));
 vi.mock("../emailTrading", async (original) => ({ ...(await original<object>()), useTradesOnEthereum: () => s.on }));
 vi.mock("../ethereum/useEthereumPurchase", async (original) => ({
@@ -32,6 +33,7 @@ import { createBidTrade, type Trade } from "../lib/trades";
 import { isOfferAcceptLocked, reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
 import { fakeChain, fakeShop, fakeWallet } from "../testing";
 import { ERC20_ABI, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { AcceptEthereumOffer } from "./AcceptEthereumOffer";
 
 const LAND = landNetwork(CHAIN.ETHEREUM).land;
@@ -55,7 +57,7 @@ async function offer(over: (trade: Trade) => Trade = (trade) => trade, row: Part
   setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-1$/, reply: () => ({ body: { ok: true, data: stored } }) }], { signer: SELLER }).client);
   return { ...RECEIVED_BIDS[0]!, id: "b-1", tradeId: "t-1", tradeContractAddress: MARKET, bidder: bidder.address, seller: SELLER, price: MANA(8), contractAddress: LAND, tokenId: "7", chainId: CHAIN.ETHEREUM, expiresAt: expiresAtMs, fingerprint: "0x", ...row } as Bid;
 }
-function open(bid: Bid) {
+function open(bid: Bid, env?: EthereumPurchaseEnv) {
   const host: ShopWalletHost = {
     identity: { signer: SELLER, ephemeral: { address: `0x${"00".repeat(19)}01`, privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
     walletKind: "managed",
@@ -67,7 +69,7 @@ function open(bid: Bid) {
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <ShopWalletProvider host={host}>
-          <AcceptEthereumOffer token={token()} bid={bid} onClose={onClose} />
+          <AcceptEthereumOffer token={token()} bid={bid} onClose={onClose} env={env} />
         </ShopWalletProvider>
       </MemoryRouter>
     </QueryClientProvider>
@@ -80,13 +82,13 @@ const type = (amount: string) => fireEvent.change(screen.getByLabelText(/Enter t
 
 beforeEach(() => {
   did = { refresh: vi.fn(async () => false), confirm: vi.fn(async () => true), confirmFee: vi.fn(async () => true) };
-  Object.assign(s, { on: true, seen: [], sent: null, states: { allowSales: { kind: "over" }, acceptOffer: { kind: "live" } }, views: { allowSales: view(), acceptOffer: view() } });
+  Object.assign(s, { on: true, seen: [], sent: null, states: { acceptOffer: { kind: "live" } }, land: false, others: [], views: { allowSales: view(), acceptOffer: view() } });
   resetCancelledOffersForTests();
 });
 
 describe("when an email account accepts an offer on Ethereum", () => {
   it("should ask for the permission first, saying what it covers, and for the sale only once it is given", async () => {
-    s.states = { allowSales: { kind: "live" }, acceptOffer: { kind: "unknown" } };
+    s.states = { acceptOffer: { kind: "unknown", needs: "permission" } };
     const page = open(await offer());
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
     expect(allow.getByText(/Step 1 of 2/)).toBeInTheDocument();
@@ -153,9 +155,45 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(did.confirm).not.toHaveBeenCalled();
   });
 
+  it("should keep holding the token when closed before it is known how the sale ended", async () => {
+    const first = open(await offer());
+    await screen.findByTestId("shop-accept-confirm");
+    type("8");
+    did.confirm.mockImplementation(async () => {
+      s.views.acceptOffer = view({ review: null, send: { kind: "unconfirmed", steps: [{ step: "accept", state: "sent" }] } });
+      first.again();
+      return false;
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+    await screen.findByRole("dialog", { name: "Not confirmed yet" });
+    first.unmount();
+    expect(isOfferAcceptLocked(KEY)).toBe(true);
+    s.views.acceptOffer = view();
+    did.confirm.mockClear();
+    open(await offer());
+    await screen.findByTestId("shop-accept-confirm");
+    type("8");
+    fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+    expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent("is being accepted from this page");
+    expect(did.confirm).not.toHaveBeenCalled();
+  });
+
+  it("should ask for nothing after a reload while another offer it accepted for the token may still go through", async () => {
+    s.land = true;
+    const mine = { purchase: `1:action:acceptOffer:${MARKET.toLowerCase()}:${LAND.toLowerCase()}:7:0xab`, hash: "0x1" };
+    const records = { show: () => [mine, { ...mine, purchase: mine.purchase.replace(":7:", ":77:") }, { ...mine, purchase: mine.purchase.replace("acceptOffer", "unlist") }] };
+    open(await offer(), { records } as never);
+    expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent("You accepted another offer for this item, and it may still go through.");
+    expect(s.others).toEqual([mine]);
+    expect(s.seen).toEqual([]);
+    s.land = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
+  });
+
   it("should follow one this browser sent, whatever the chain says of the offer since", async () => {
     s.sent = [{ outcome: undefined }];
-    s.states = { allowSales: { kind: "live" }, acceptOffer: { kind: "ended", cause: "offer-ended" } };
+    s.states = { acceptOffer: { kind: "ended", cause: "offer-ended" } };
     s.views.acceptOffer = view({ review: null, send: { kind: "unconfirmed" } });
     open(await offer());
     expect(await screen.findByRole("dialog", { name: "Not confirmed yet" })).toBeInTheDocument();
@@ -166,7 +204,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     ["the buyer can't pay it", { kind: "ended", cause: "bidder-short" }, /The buyer can't pay this offer right now/],
     ["its marketplace is paused", { kind: "ended", cause: null }, /can't be accepted right now/],
   ])("should say why, and ask for no permission, when %s", async (_, state, text) => {
-    s.states = { allowSales: { kind: "live" }, acceptOffer: state };
+    s.states = { acceptOffer: state };
     open(await offer());
     expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(text);
     expect(s.seen).toEqual([]);
@@ -186,17 +224,19 @@ describe("when an email account accepts an offer on Ethereum", () => {
 
   it("should review nothing with the switch off", async () => {
     s.on = false;
-    s.states.allowSales = { kind: "live" };
+    s.states.acceptOffer = { kind: "unknown", needs: "permission" };
     open(await offer());
     expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent("isn't available right now");
     expect(s.seen).toEqual([]);
   });
 
   it("should offer to read it again when the chain didn't answer", async () => {
-    s.states.allowSales = { kind: "unknown" };
+    s.states.acceptOffer = { kind: "unknown" };
     open(await offer());
     await screen.findByText(/We couldn't check this offer/);
-    s.states.allowSales = { kind: "over" };
+    // What can't be read never costs the permission.
+    expect(s.seen).toEqual([]);
+    s.states.acceptOffer = { kind: "live" };
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
   });

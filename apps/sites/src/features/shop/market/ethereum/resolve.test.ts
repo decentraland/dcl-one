@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RpcError } from "../lib/rpc";
 import { broadcastOutcome } from "./chain";
 import { liveRecords, localRecordStore, RECORD_TTL_MS, RecordsUnreadableError, settleRecords, type SendRecord } from "./records";
-import { LOST_AFTER_MS, nonceFor, resolveRecords, standingOf } from "./resolve";
+import { LOST_AFTER_MS, mayStillLand, nonceFor, resolveRecords, standingOf } from "./resolve";
 import { fakeChain, installChain, TEST_CHAIN, type FakeChain } from "./testing";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
@@ -15,6 +15,34 @@ const OTHER_HASH = `0x${"ef".repeat(32)}` as Hex;
 
 /** One record, resolved alone. */
 const resolveRecord = async (chainId: typeof TEST_CHAIN, account: string, one: SendRecord) => (await resolveRecords(chainId, account, [one], NOW))[0];
+
+describe("mayStillLand", () => {
+  let chain: FakeChain;
+  let restore: () => void;
+  beforeEach(() => {
+    chain = fakeChain();
+    restore = installChain(chain);
+    chain.minedNonce = 4n;
+    chain.pendingNonce = 4;
+  });
+  afterEach(() => restore());
+  const may = (over: Partial<SendRecord> = {}, now = 1000 + LOST_AFTER_MS) => mayStillLand(TEST_CHAIN, ACCOUNT, [{ ...record, ...over }], now);
+
+  it("should say so of one the network has, or may be getting now", async () => {
+    expect(await may({}, 1000 + LOST_AFTER_MS - 1)).toBe(true);
+    chain.pendingNonce = 5;
+    expect(await may()).toBe(true);
+  });
+
+  it("should not of one the network lost, that ended, or of another chain", async () => {
+    expect(await may()).toBe(false);
+    chain.receipts.set(HASH, { status: 1, gasUsed: 1n, price: 1n, block: 99n });
+    expect(await may({}, 1000)).toBe(false);
+    expect(await may({ outcome: "reverted", settledAt: 1000, block: "9", hash: OTHER_HASH }, 1000)).toBe(false);
+    expect(await may({ purchase: "77:name:x", hash: OTHER_HASH }, 1000)).toBe(false);
+    expect(await mayStillLand(TEST_CHAIN, ACCOUNT, [], 1000)).toBe(false);
+  });
+});
 
 describe("resolveRecords", () => {
   let chain: FakeChain;

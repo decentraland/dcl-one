@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { CHAIN } from "../../model/chain";
 import { landNetwork } from "../../land/contracts";
-import { deployedOffChainMarketplaces, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
+import { deployedOffChainMarketplaces, latestOffChainMarketplace, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { actionCall, actionGasCeiling, ETHEREUM_ACTIONS, type EthereumAction, type EthereumActionArgs, type EthereumActionName } from "./ethereumActions";
 import { IntentMismatchError, type MismatchReason } from "./intentParts";
 import { checkEthereumPurchaseIntent, checkSendIntent, stepsOf, type EthereumPurchaseIntent, isRefusedContract, type OnChainTrade, type SendRequest, type SendStep } from "./sendIntent";
@@ -14,6 +14,7 @@ const OTHER = `0x${"c3".repeat(20)}` as Hex;
 const LAND = landNetwork(CHAIN_ID).land.toLowerCase() as Hex;
 const MANA = manaToken(CHAIN_ID).address.toLowerCase() as Hex;
 const MARKETS = deployedOffChainMarketplaces(CHAIN_ID).map(({ address }) => address.toLowerCase());
+const LATEST = latestOffChainMarketplace(CHAIN_ID).address.toLowerCase();
 const ZERO_WORD = `0x${"00".repeat(32)}` as Hex;
 
 const listing = (over: Partial<OnChainTrade> = {}): OnChainTrade => ({
@@ -28,7 +29,7 @@ const removal = (over: Partial<EthereumActionArgs["unlist"]> = {}): EthereumActi
 const removing = (trade: Partial<OnChainTrade>) => removal({ trade: listing(trade) });
 
 const NET = landNetwork(CHAIN_ID);
-const permission = (over: Partial<EthereumActionArgs["allowSales"]> = {}): EthereumAction => ({ name: "allowSales", args: { owner: ACCOUNT, collection: LAND, marketplace: MARKETS[0]!, ...over } });
+const permission = (over: Partial<EthereumActionArgs["allowSales"]> = {}): EthereumAction => ({ name: "allowSales", args: { owner: ACCOUNT, collection: LAND, marketplace: LATEST, ...over } });
 const offer = (over: Partial<OnChainTrade> = {}): OnChainTrade => ({
   ...listing(),
   signer: OTHER,
@@ -63,11 +64,12 @@ const ROWS: { [N in EthereumActionName]: { good: EthereumAction; call: Hex; else
   },
   allowSales: {
     good: permission(),
-    call: encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [MARKETS[0] as Hex, true] }),
+    call: encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [LATEST as Hex, true] }),
     elsewhere: permission({ collection: OTHER }),
     refused: [
       ["somebody else's tokens", permission({ owner: OTHER }), "from"],
       ["an operator that is no marketplace", permission({ marketplace: OTHER }), "approve"],
+      ...MARKETS.filter((market) => market !== LATEST).map((market): [string, EthereumAction, MismatchReason] => [`the older marketplace ${market}`, permission({ marketplace: market }), "approve"]),
       ["the Rentals contract", permission({ marketplace: NET.rentals }), "approve"],
       ["a marketplace of another chain", permission({ marketplace: deployedOffChainMarketplaces(CHAIN.POLYGON)[0]!.address }), "approve"],
       ["NAMEs", permission({ collection: NET.nameRegistrar }), "venue"],

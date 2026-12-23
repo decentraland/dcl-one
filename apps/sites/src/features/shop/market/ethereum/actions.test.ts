@@ -418,6 +418,18 @@ describe("an account's token sold to an offer on Ethereum", () => {
     expect(chain.sent).toEqual([]);
   });
 
+  it("should tell an offer that lacks only the permission from one it can't say anything of", async () => {
+    const { venueOf, venueState } = await import("./venue");
+    const read = (p = acceptance()) => venueState(venueOf(p, account, TEST_CHAIN)!, account, TEST_CHAIN, chain.block, async () => {});
+    now.allowed = false;
+    expect(await read()).toEqual({ kind: "unknown", needs: "permission" });
+    expect(await read(acceptance({ effective: BigInt(NOW / 1000) + 60n }))).toEqual({ kind: "unknown" });
+    chain.calls.set(`${MANA}:${toFunctionSelector(TOKEN.find((f) => f.name === "balanceOf") as never)}`, () => {
+      throw new Error("no answer");
+    });
+    expect(await read()).toEqual({ kind: "unknown" });
+  });
+
   it.each([permission, acceptance])("should sign nothing once the switch is off", async (purchase) => {
     if (purchase === permission) now.allowed = false;
     const s = store(purchase());

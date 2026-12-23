@@ -149,10 +149,13 @@ token's offers page.
 - The permission is a transaction of its own, with its own review and fee. It
   covers every token the account has in that collection until it is taken back,
   and the review says so. It is asked for only when the chain says that it is
-  missing. It is never given on a NAME.
+  missing and nothing else stands in the way. It goes to the newest marketplace
+  only, and it is never given on a NAME.
 - The acceptance has a second review, where the seller types the amount. It
   sends that signed offer and no other. Only its own receipt says that the
   token was sold.
+- While an accepted offer may still go through, no other offer on that token is
+  accepted from this browser, after a reload too.
 - An offer with conditions of its own, one signed by a contract wallet and one
   of the older kind still need a web3 wallet.
 

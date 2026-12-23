@@ -19,8 +19,11 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Pr
 import { useCollectionName } from "../../discovery/components/filterNames";
 import { useResource } from "../../land/useResource";
 import { useTradesOnEthereum } from "../emailTrading";
+import { acceptancesOf } from "../ethereum/actions";
 import { headBlock } from "../ethereum/chain";
 import { persistedEthereumSend } from "../ethereum/persisted";
+import { pageRecords } from "../ethereum/records";
+import { mayStillLand } from "../ethereum/resolve";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { venueState } from "../ethereum/venue";
 import { acceptablePrice, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, prepareAcceptance } from "../purchase/bids";
@@ -38,6 +41,9 @@ type Read = { accept: Send<"acceptOffer">; allow: Send<"allowSales">; allowed: b
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** Another offer on the token was accepted from this browser, and may still go through. */
+class TokenTakenError extends Error {}
+
 /** The offer as signed, matched to `bid`, with what the chain says of it and of the permission it needs, at one block. */
 async function readOffer(bid: Bid, token: TokenRecord, account: string, env?: EthereumPurchaseEnv): Promise<Read> {
   const { accept, allow } = await prepareAcceptance(bid, token, account);
@@ -47,11 +53,15 @@ async function readOffer(bid: Bid, token: TokenRecord, account: string, env?: Et
   // One this browser sent already is followed to its end, whatever the chain says of the offer since.
   const sent = persistedEthereumSend(account, read.accept.purchase, chainId, env?.records);
   if (sent?.some((record) => record.outcome === undefined || record.outcome === "success")) return { ...read, allowed: true, ended: null };
-  const block = await headBlock(chainId);
-  const [permission, offer] = await Promise.all([allow, accept].map((action) => venueState({ kind: "action", action }, account, chainId, block, pause)));
-  if (offer!.kind === "ended") return { ...read, allowed: false, ended: { cause: offer!.cause } };
-  if (permission!.kind === "unknown") throw new Error("the marketplace's permission couldn't be read");
-  return { ...read, allowed: permission!.kind === "over", ended: null };
+  // Another offer's acceptance may still take the token: this one would revert then, its fee paid.
+  const others = acceptancesOf((env?.records ?? pageRecords).show(account), chainId, accept.args.token);
+  if (await mayStillLand(chainId, account, others, Date.now())) throw new TokenTakenError();
+  const offer = await venueState({ kind: "action", action: accept }, account, chainId, await headBlock(chainId), pause);
+  if (offer.kind === "ended") return { ...read, allowed: false, ended: { cause: offer.cause } };
+  if (offer.kind === "live") return { ...read, allowed: true, ended: null };
+  // Its permission is asked for only when it is all the offer lacks.
+  if (offer.kind === "unknown" && offer.needs === "permission") return { ...read, allowed: false, ended: null };
+  throw new Error("the offer couldn't be read");
 }
 
 type Props = { token: TokenRecord; bid: Bid; onClose: () => void; env?: EthereumPurchaseEnv };
@@ -107,6 +117,7 @@ function whyNot(error: unknown): ReactNode {
   if (error instanceof OfferClosedError) return ENDED["offer-ended"];
   if (error instanceof OfferConditionsError) return "This offer has conditions the Shop can't meet, so it can't be accepted here.";
   if (error instanceof OfferMismatchError) return "This offer changed since this page loaded, or can't be checked, so it can't be accepted. Nothing was sent.";
+  if (error instanceof TokenTakenError) return "You accepted another offer for this item, and it may still go through. Check how it ends first.";
   if (error instanceof OfferNotYetEffectiveError) return "This offer isn't in effect yet. Try again in a few minutes.";
   return "We couldn't check this offer. Try again in a moment.";
 }
