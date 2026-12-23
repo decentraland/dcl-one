@@ -22,7 +22,7 @@ use bevy::{
     },
     prelude::*,
     render::{
-        mesh::{skinning::SkinnedMesh, Indices, VertexAttributeValues},
+        mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh, Indices, VertexAttributeValues},
         render_asset::RenderAssetUsages,
         view::NoFrustumCulling,
     },
@@ -992,13 +992,16 @@ fn mesh_hash(hash_salt: Option<[u8; 16]>, mesh: &Mesh, is_skinned: bool) -> u64 
     hasher.finish()
 }
 
-/// Forgets the meshes whose asset is gone, and converts again a cached mesh that loads again.
+/// Forgets removed meshes and converts reloaded meshes still in use.
 /// Runs in `Update`: bevy replaces a reloaded labeled mesh in `PreUpdate`, and the mesh must be
 /// converted again before extraction.
 fn maintain_shared_meshes(
     mut events: EventReader<AssetEvent<Mesh>>,
     mut shared: ResMut<SharedMeshes>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    morphs: Query<(&Mesh3d, Has<SkinnedMesh>), (With<ContainerEntity>, With<MeshMorphWeights>)>,
+    unweighted: Query<&Mesh3d, Without<MeshMorphWeights>>,
 ) {
     for event in events.read() {
         match *event {
@@ -1024,6 +1027,36 @@ fn maintain_shared_meshes(
             // converted mesh is left alone, as `get_mut` would upload it again
             AssetEvent::LoadedWithDependencies { id } => {
                 let Some(&hash) = shared.hash_by_id.get(&id) else {
+                    // Morph targets are not hashed. Only a processed scene entity still drawing
+                    // this mesh needs it back on the GPU. A preload or collider alone does not.
+                    let Some(target) = meshes
+                        .get(id)
+                        .filter(|mesh| !mesh.asset_usage.contains(RenderAssetUsages::RENDER_WORLD))
+                        .and_then(Mesh::morph_targets)
+                        .map(|image| image.id())
+                    else {
+                        continue;
+                    };
+                    let mut users = morphs.iter().filter(|(mesh, _)| mesh.id() == id);
+                    let Some((mesh, skinned)) = users.next() else {
+                        continue;
+                    };
+                    // Uploading enables every draw of this ID. They must agree on skinning
+                    // and all supply morph weights for the shader's bind group.
+                    if users.any(|(_, skin)| skin != skinned)
+                        || unweighted.iter().any(|mesh| mesh.id() == id)
+                    {
+                        continue;
+                    }
+                    convert_mesh(&mut meshes, &mesh.0, true, skinned);
+                    // A mutable borrow of an extracted render-only image re-uploads missing pixels.
+                    if images.get(target).is_some_and(|image| {
+                        !image.asset_usage.contains(RenderAssetUsages::RENDER_WORLD)
+                    }) {
+                        if let Some(image) = images.get_mut(target) {
+                            image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+                        }
+                    }
                     continue;
                 };
                 for visuals in [true, false] {
