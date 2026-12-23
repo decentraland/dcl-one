@@ -236,7 +236,7 @@ test('a fall into a groove of steep faces sticks there, and a jump and an air ju
 // that rises toward -x, from `start` m off its foot, and the jump key is held over 0.12 s from 0.9 s, 1.7 s and 2.1 s,
 // for 4 s. The engine's frames take a display refresh of 1/60 s, or two of them at `slow` of the frames, picked by
 // `seed`, and it moves the avatar by collide-and-slide against the face and the ground, as jumpAtFace() does. It sends
-// the scene the avatar's position only once that is more than 0.01 m from the one it last sent, and reports the
+// the scene the avatar's position only once that is more than 0.0001 m from the one it last sent, and reports the
 // velocity it applied over the last frame and the one the avatar moved at. The scene ticks once a frame: it takes the
 // slope from the engine's report (updateSlope), runs the vertical model on the positions it was sent, and replies with
 // the jog, cut into the face as the scene cuts it (on the ground by the face ahead, on the face unless the reply
@@ -278,7 +278,7 @@ function liveClimb(deg: number, start: number, seed: number, slow: number) {
     slideOffFaceAndFloor(p, d, n)
     Vector3.addToRef(p, d, p)
     actual = Vector3.scale(d, 1 / dt)
-    if (Vector3.distance(p, sent) > 0.01) sent = Vector3.clone(p)
+    if (Vector3.distance(p, sent) > 0.0001) sent = Vector3.clone(p)
     t += dt
     last = dt
   }
