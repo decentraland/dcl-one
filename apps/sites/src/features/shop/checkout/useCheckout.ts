@@ -41,10 +41,15 @@ import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import type { UsdCents } from "@shop/model/money";
 import { creditsCeil } from "@shop/model/money";
 
+/** `results` without those of a checkout since replaced: its groups are paid another way now. */
+function resultsOf(results: Record<string, GroupResult>, checkout: PurchaseState) {
+  return Object.fromEntries(Object.entries(results).filter(([keyId]) => checkout.groups.some((g) => g.keyId === keyId)));
+}
+
 // A page following a payment can't recover the relay's headers: it keeps the wait until the payment has a transaction, or the
 // relay was asked again (the result names a wait then, even none).
-function watchedResults(prev: Record<string, GroupResult>, next: Record<string, GroupResult>) {
-  const merged = { ...prev, ...next };
+function watchedResults(prev: Record<string, GroupResult>, next: Record<string, GroupResult>, checkout: PurchaseState) {
+  const merged = { ...resultsOf(prev, checkout), ...next };
   for (const [key, result] of Object.entries(next)) {
     const old = prev[key];
     if (result.status === "pending" && !("wait" in result) && !result.txHash && old?.status === "pending" && old.wait) {
@@ -605,7 +610,8 @@ export function useCheckout(
       const ran = new Map(groups.map((g) => [g.keyId, g]));
       const allDone = !!stored && stored.groups.length > 0 && stored.groups.every((g) => g.status === "confirmed");
       const results: Record<string, GroupResult> = { ...next };
-      if (allDone) for (const g of stored.groups) results[g.keyId] ??= { status: "confirmed", txHash: g.txHash };
+      // Whatever this run made of a group: another check of it may have seen it confirmed.
+      if (allDone) for (const g of stored.groups) if (results[g.keyId]?.status !== "confirmed") results[g.keyId] = { status: "confirmed", txHash: g.txHash };
       const confirmedKeys = Object.keys(results).filter((keyId) => results[keyId]?.status === "confirmed");
       if (confirmedKeys.length > 0) invalidateAfterPurchase(qc);
       const purchased: PurchasedLine[] = confirmedKeys.flatMap((keyId) => {
@@ -767,6 +773,8 @@ export function useCheckout(
         const started = services.cart.startCheckout(fresh);
         services.cart.replaceCheckout({ ...started, groups: [...keep, ...started.groups] });
       }
+      const begun = services.cart.getSnapshot().checkout;
+      if (begun) setResults((prev) => resultsOf(prev, begun));
       // One group at a time, none while another is in flight (runGroups).
       const next = await runGroups(d, runnable, resolved, (group, result) => {
         setResults((prev) => ({ ...prev, [group.keyId]: result }));
@@ -791,7 +799,7 @@ export function useCheckout(
       if (!d) return;
       const out: Record<string, GroupResult> = {};
       for (const g of state.groups) if (g.status === "submitted" || g.status === "pending") out[g.keyId] = await watchGroup(d, g);
-      setResults((prev) => watchedResults(prev, out));
+      setResults((prev) => watchedResults(prev, out, state));
       finish(inFlightGroups, out, new Map());
     },
     [deps, inFlightGroups, finish],
@@ -840,7 +848,7 @@ export function useCheckout(
         return;
       }
       const out = await resumeCheckout(d, latest, groups, resolved);
-      setResults((prev) => watchedResults(prev, out));
+      setResults((prev) => watchedResults(prev, out, latest));
       finish(groups, out, resolved);
     } finally {
       reviewedCart.current = null;
@@ -874,7 +882,7 @@ export function useCheckout(
       if ((g.status !== "submitted" && g.status !== "pending") || watched.current.has(attempt)) continue;
       watched.current.add(attempt);
       void watchGroup(d, g).then((r) => {
-        setResults((prev) => watchedResults(prev, { [g.keyId]: r }));
+        setResults((prev) => watchedResults(prev, { [g.keyId]: r }, checkout));
         if (r.status !== "confirmed") return;
         if (runningNow.current) {
           // a run is under way: its own finish receipts the group, from the stored record, and removes its lines

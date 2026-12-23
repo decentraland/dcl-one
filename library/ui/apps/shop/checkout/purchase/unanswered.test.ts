@@ -285,7 +285,7 @@ describe("a MANA payment whose answer was lost", () => {
 
   describe("sent again after the buyer's clock was set back", () => {
     /** Sixteen minutes passed for the relay, which sent the bytes in a second transaction, and twelve by this clock. */
-    async function inTwoTransactionsUnseen() {
+    async function inTwoTransactionsUnseen({ firstRuns = true, secondReverts = true } = {}) {
       const b = await browser({ mint: true });
       b.relay.mines = false;
       b.relay.fate = "lostAnswer";
@@ -300,14 +300,25 @@ describe("a MANA payment whose answer was lost", () => {
       }) as typeof fetch;
       expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
       expect(b.group().payment!.unansweredAt - b.group().payment!.firstSentAt).toBe(12 * MINUTE);
-      b.relay.mine(1);
-      b.chain.receipts.set(hashOf(2), "reverted");
+      if (firstRuns) b.relay.mine(1);
+      if (secondReverts) b.chain.receipts.set(hashOf(2), "reverted");
       return b;
     }
 
     it("ends bought when the first one ran and the second reverted", async () => {
       const b = await inTwoTransactionsUnseen();
       expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+    });
+
+    it("ends bought when the first one ran and the second never shows", async () => {
+      const b = await inTwoTransactionsUnseen({ secondReverts: false });
+      expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+    });
+
+    it("stays pending while neither shows and the nonce is unused", async () => {
+      const b = await inTwoTransactionsUnseen({ firstRuns: false, secondReverts: false });
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+      expect(b.group().status).toBe("pending");
     });
 
     it("stays pending when the second reverted and the nonce can't be read", async () => {
@@ -357,35 +368,76 @@ describe("a MANA payment whose answer was lost", () => {
       expect(await b.checkAgain()).toMatchObject({ status: "confirmed" });
     }
 
-    it("sent and unanswered, leaves the next payment alone", async () => {
-      const b = await browser({ mint: true });
-      b.relay.fate = "lostRequest";
-      await b.pay();
-      b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
-      await paidAgain(b, slowEvidence(b));
+    /** Each way a payment ends, and the read of it that is slow. */
+    const ENDINGS: [string, () => Promise<{ b: Browser; slow: { asked(): Promise<void>; answer(): void } }>][] = [
+      [
+        "sent and unanswered",
+        async () => {
+          const b = await browser({ mint: true });
+          b.relay.fate = "lostRequest";
+          await b.pay();
+          b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
+          return { b, slow: slowEvidence(b) };
+        },
+      ],
+      [
+        "sent in two transactions",
+        async () => {
+          const b = await browser({ mint: true });
+          b.relay.mines = false;
+          b.relay.fate = "lostAnswer";
+          await b.pay();
+          later(16 * MINUTE);
+          b.relay.fate = "answer";
+          await b.checkAgain();
+          b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
+          b.chain.receipts.set(hashOf(2), "reverted");
+          return { b, slow: slowEvidence(b) };
+        },
+      ],
+      [
+        "sent in one transaction that reverted",
+        async () => {
+          const b = await browser({ mint: true });
+          b.relay.mines = false;
+          expect(await b.pay()).toMatchObject({ status: "pending", txHash: hashOf(1) });
+          b.chain.receipts.set(hashOf(1), "reverted");
+          const slow = held(() => b.chain.receipt(137, hashOf(1)));
+          vi.spyOn(b.chain, "receipt").mockImplementationOnce(slow.read);
+          return { b, slow };
+        },
+      ],
+    ];
+
+    it.each(ENDINGS)("%s, leaves the next payment alone", async (_sent, ended) => {
+      const { b, slow } = await ended();
+      await paidAgain(b, slow);
     });
 
-    it("sent in two transactions, leaves the next payment alone", async () => {
+    it.each(ENDINGS)("%s, fails for both of two checks at once", async (_sent, ended) => {
+      const { b, slow } = await ended();
+      const second = b.checkAgain();
+      await slow.asked();
+      const first = await b.checkAgain();
+      expect(first).toMatchObject({ status: "failed" });
+      const stored = b.group();
+      slow.answer();
+      expect(await second).toEqual(first);
+      expect(b.group()).toEqual(stored);
+    });
+
+    it("bought, is bought for both of two checks at once", async () => {
       const b = await browser({ mint: true });
-      b.relay.mines = false;
       b.relay.fate = "lostAnswer";
       await b.pay();
-      later(16 * MINUTE);
-      b.relay.fate = "answer";
-      await b.checkAgain();
-      b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
-      b.chain.receipts.set(hashOf(2), "reverted");
-      await paidAgain(b, slowEvidence(b));
-    });
-
-    it("sent in one transaction that reverted, leaves the next payment alone", async () => {
-      const b = await browser({ mint: true });
-      b.relay.mines = false;
-      expect(await b.pay()).toMatchObject({ status: "pending", txHash: hashOf(1) });
-      b.chain.receipts.set(hashOf(1), "reverted");
-      const slow = held(() => b.chain.receipt(137, hashOf(1)));
-      vi.spyOn(b.chain, "receipt").mockImplementationOnce(slow.read);
-      await paidAgain(b, slow);
+      const slow = slowEvidence(b);
+      const second = b.checkAgain();
+      await slow.asked();
+      expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+      const stored = b.group();
+      slow.answer();
+      expect(await second).toEqual({ status: "confirmed", txHash: hashOf(1) });
+      expect(b.group()).toEqual(stored);
     });
   });
 
@@ -597,6 +649,43 @@ describe("a MANA payment whose answer was lost", () => {
       expect(b.relay.posts).toHaveLength(posts);
       expect(other.store.getSnapshot().checkout).toBeNull();
       expect(b.nonce()).toBe(0n);
+    });
+
+    /** Another tab's check of `b`'s payment, which waits for the account's payment lock until `free()`. */
+    async function checkBeforeTheLock(b: Browser) {
+      let free = () => {};
+      const waiting = new Promise<void>((resolve) => (free = resolve));
+      const asked = vi.fn();
+      const locks = { ...b.locks, request: async (...args: Parameters<LockManager["request"]>) => (asked(), await waiting, b.locks.request(...args)) } as unknown as LockManager;
+      const other = b.tab({ locks });
+      const result = other.checkAgain();
+      await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+      return { ...other, result: () => (free(), result) };
+    }
+
+    it("a payment the other tab saw bought, while this one waited to send it again, is bought here too", async () => {
+      const b = await browser();
+      b.relay.fate = "lostRequest";
+      await b.pay();
+      const other = await checkBeforeTheLock(b);
+      b.relay.fate = "answer";
+      const first = await b.checkAgain();
+      expect(first).toMatchObject({ status: "confirmed" });
+      const posts = b.relay.posts.length;
+      expect(await other.result()).toEqual(first);
+      expect(b.relay.posts).toHaveLength(posts);
+    });
+
+    it("a payment the other tab just sent again, while this one waited to, isn't ended by a refusal: that request may be on its way", async () => {
+      const b = await browser({ mint: true });
+      b.relay.fate = "lostRequest";
+      await b.pay();
+      later(2 * MINUTE);
+      const other = await checkBeforeTheLock(b);
+      await b.checkAgain();
+      b.relay.fate = "refuse";
+      expect(await other.result()).toMatchObject({ status: "pending", txHash: null });
+      expect(other.group()).toMatchObject({ status: "submitted", payment: b.group().payment });
     });
 
     it("a payment the other tab found the transaction of is followed by it, not sent again", async () => {

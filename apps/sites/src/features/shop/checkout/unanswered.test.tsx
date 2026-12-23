@@ -3,13 +3,16 @@ import "../test-setup";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { Hex } from "viem";
 import type { CartStorage } from "@shop/cart/storage";
 import { BOOK, storeMint } from "@shop/payment/fixtures";
+import { decodeExecuteMetaTransaction } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import BuyModal, { resetBuyNowCarts } from "../detail/components/BuyModal";
 import CartPage from "./CartPage";
 import { createDemo, DemoShell, type DemoScenario } from "./demo";
 
 const COLLECTION_STORE = "0x214ffc0f0103735728dc66b61a22e4f163e275ae";
+const RAN: Hex = `0x${"a2".repeat(32)}`;
 const RESEND = /didn't get an answer about this payment\. Check again to send the same payment once more/;
 const WAIT = /Too many fee-free requests/;
 const UNKNOWN = /can't tell whether this payment went through, and it can't be sent again from here/;
@@ -20,8 +23,8 @@ function memoryStorage(): CartStorage {
 }
 
 /** The buyer's cart in one tab of a browser that keeps `storage`: a mint to pay in MANA from their own wallet. */
-function openCart(storage: CartStorage, relay: DemoScenario["relay"], tweak: (demo: ReturnType<typeof createDemo>) => void = () => {}) {
-  const demo = createDemo({ session: "web3", storage, relay, lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat", method: "mana" }] });
+function openCart(storage: CartStorage, relay: DemoScenario["relay"], tweak: (demo: ReturnType<typeof createDemo>) => void = () => {}, over: Partial<DemoScenario> = {}) {
+  const demo = createDemo({ ...over, session: "web3", storage, relay, lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat", method: "mana" }] });
   demo.cart.setQuantity(demo.lines[0]!.id, 1);
   demo.chain.allowances.set(`137:${BOOK.buyer}:${COLLECTION_STORE}`, 10n ** 24n);
   demo.chain.manaBalances.set(`137:${BOOK.buyer}`, 10n ** 24n);
@@ -75,6 +78,65 @@ describe("a cart whose MANA payment got no answer", () => {
     expect(sentCalls(demo)).toEqual(sentCalls(before));
     expect(demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4")).toEqual([]);
     expect(demo.cart.getSnapshot().lines).toEqual([]);
+  });
+
+  it.each(["bought", "replaced by another call"] as const)("%s, and checked by the buyer while the page still checks it, ends the same way in both", async (ending) => {
+    const { demo: before, storage } = await payAndLoseTheAnswer();
+    const { payment } = group(before);
+    cleanup();
+    const reads: (() => void)[] = [];
+    const { demo } = openCart(storage, "ok", (d) => {
+      const bought = ending === "bought";
+      d.evidence.execute(COLLECTION_STORE, BOOK.buyer, bought ? decodeExecuteMetaTransaction("functionSignature", payment!.data as Hex)!.functionData : "0xbeef", RAN);
+      const { finalized } = d.evidence;
+      d.evidence.finalized = async (chainId) => {
+        await new Promise<void>((resolve) => reads.push(resolve));
+        return finalized(chainId);
+      };
+    });
+    await waitFor(() => expect(reads).toHaveLength(1));
+    await press(() => screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => reads.forEach((answer) => answer()));
+    if (ending === "bought") {
+      await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+      expect(demo.cart.getSnapshot()).toMatchObject({ lines: [], checkout: null });
+    } else {
+      await screen.findByText(FAILED);
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+      expect(demo.cart.getSnapshot().lines).toHaveLength(1);
+      expect(group(demo).status).toBe("failed");
+    }
+    expect(demo.relay.posts).toEqual([]);
+  });
+
+  it("sent, seen bought by the page while the buyer's own check finds no receipt, completes the purchase", async () => {
+    const storage = memoryStorage();
+    const { demo: before } = openCart(storage, "ok", (d) => void (d.relay.state.confirm = "none"));
+    await press(() => screen.getByTestId("pay-with-mana"));
+    await waitFor(() => expect(group(before).txHash).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled());
+    const hash = group(before).txHash!.toLowerCase();
+    cleanup();
+    const reads: (() => void)[] = [];
+    const { demo } = openCart(storage, "ok", (d) => {
+      const receipt = d.chain.receipt.bind(d.chain);
+      d.chain.receipt = async (...args) => {
+        const first = reads.length === 0;
+        if (reads.length < 2) await new Promise<void>((resolve) => reads.push(resolve));
+        if (!first) return null;
+        d.chain.receipts.set(hash, "success");
+        return receipt(...args);
+      };
+    });
+    await waitFor(() => expect(reads).toHaveLength(1));
+    await press(() => screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => reads[0]!());
+    await waitFor(() => expect(group(demo).status).toBe("confirmed"));
+    await act(async () => reads[1]!());
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    expect(demo.cart.getSnapshot()).toMatchObject({ lines: [], checkout: null });
   });
 
   it("cleared of its items, still shows the payment and checks it again", async () => {
@@ -155,8 +217,39 @@ describe("a cart whose MANA payment got no answer", () => {
   });
 });
 
+const FAILED = /Oops! Something went wrong/;
+
+describe("a cart whose MANA payment was declined, then paid with Credits", () => {
+  async function declinedThenCredits(relay: DemoScenario["relay"], over: Partial<DemoScenario> = {}) {
+    const { demo } = openCart(memoryStorage(), relay, (d) => void (d.wallet.next = "reject"), over);
+    await press(() => screen.getByTestId("pay-with-mana"));
+    const declined = (await failurePanel()).textContent;
+    fireEvent.click(within(screen.getByTestId("cart-checkout")).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByText(FAILED)).toBeNull());
+    act(() => demo.cart.setMethod(demo.lines[0]!.id, "credits"));
+    await press(() => screen.getByTestId("pay-with-credits"));
+    return { demo, declined };
+  }
+  const failurePanel = async () => (await screen.findByText(FAILED), screen.getByTestId("cart-checkout"));
+
+  it("and unanswered, shows only that it is being confirmed", async () => {
+    await declinedThenCredits("down");
+    await screen.findByText("A purchase from this cart is still being confirmed");
+    const checkAgain = () => screen.getByRole("button", { name: "Check again" });
+    await waitFor(() => expect(checkAgain()).toBeEnabled());
+    expect(screen.queryByText(FAILED)).toBeNull();
+    await press(checkAgain);
+    await waitFor(() => expect(checkAgain()).toBeEnabled());
+    expect(screen.queryByText(FAILED)).toBeNull();
+  });
+
+  it("and refused, shows why the Credits weren't taken, not the decline", async () => {
+    const { declined } = await declinedThenCredits("ok", { authorize: "disabled" });
+    expect((await failurePanel()).textContent).not.toBe(declined);
+  });
+});
+
 describe("a cart whose MANA payment was declined, open in two tabs", () => {
-  const FAILED = /Oops! Something went wrong/;
   const UNFINISHED = "A purchase from this cart didn't finish";
   const CONFIRMING = "A purchase from this cart is still being confirmed";
   const signatures = (demo: ReturnType<typeof createDemo>) => demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4").length;
