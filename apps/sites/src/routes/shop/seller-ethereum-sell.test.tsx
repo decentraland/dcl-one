@@ -2,7 +2,7 @@
 // Putting a token on Ethereum up for sale as an email account: from its page's form to the listing published, over the real
 // in-app wallet, signer and check. The permission's own send is tested over a chain in market/ethereum/actions.test.ts.
 import "@/features/shop/test-setup";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -27,6 +27,7 @@ vi.mock("@/features/shop/market/ethereum/useEthereumPurchase", async (original) 
   useEthereumPurchase: (purchase: unknown) => (s.seen.push(purchase), purchase ? s.view : { ...s.view, review: null, send: null, done: null, funds: "checking" }),
 }));
 vi.mock("@/data/lib/shop/land-chain", () => ({ landChainId: () => 1 }));
+vi.mock("@/features/shop/discovery/pages/Overview", () => ({ default: () => <p>the overview</p> }));
 
 const { land: LAND, nameRegistrar: NAMES } = landNetwork(CHAIN.ETHEREUM);
 const MARKET = latestOffChainMarketplace(CHAIN.ETHEREUM).address;
@@ -212,5 +213,15 @@ describe("when an email account sells its token on Ethereum", () => {
     expect(await screen.findByTestId("shop-sell-blocked")).toBeInTheDocument();
     expect(screen.queryByLabelText("Price")).toBeNull();
     expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("should open the page only with the email trading switch on, whatever the Marketplace's own audience", async () => {
+    mount();
+    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+    cleanup();
+    primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false });
+    const { router } = mount();
+    expect(await screen.findByText("the overview")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/shop/overview");
   });
 });
