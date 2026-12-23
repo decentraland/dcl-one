@@ -20,14 +20,14 @@
 
 .header {
   &[data-table="rescue"] {
-    grid-template-columns: minmax(0, 2fr) minmax(90px, 1fr) minmax(110px, 1fr) minmax(130px, 1fr) minmax(120px, 1fr);
+    grid-template-columns: minmax(0, 2fr) minmax(90px, 1fr) minmax(110px, 1fr) minmax(152px, 1fr) minmax(120px, 1fr);
   }
   &[data-table="deploy"],
   &[data-table="approve"] {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  @media (max-width: 768px) {
+  @media (max-width: 991px) {
     &[data-table="rescue"] {
       grid-template-columns: minmax(0, 1fr) auto;
     }
@@ -55,14 +55,14 @@
   color: var(--dcl-neutrals-snow);
 
   &[data-table="rescue"] {
-    grid-template-columns: minmax(0, 2fr) minmax(90px, 1fr) minmax(110px, 1fr) minmax(130px, 1fr) minmax(120px, 1fr);
+    grid-template-columns: minmax(0, 2fr) minmax(90px, 1fr) minmax(110px, 1fr) minmax(152px, 1fr) minmax(120px, 1fr);
   }
   &[data-table="deploy"],
   &[data-table="approve"] {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  @media (max-width: 768px) {
+  @media (max-width: 991px) {
     &[data-table="rescue"] {
       grid-template-columns: minmax(0, 1fr) auto;
     }
