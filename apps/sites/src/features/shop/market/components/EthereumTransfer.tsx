@@ -1,0 +1,183 @@
+// An email account's transfer of a token on Ethereum, from its own address: the purchase store's `transfer`
+// (market/ethereum), after the dialog's address step (TransferDialog). The address is read once more with the network
+// fee, a NAME's two steps and what the store read of the address; then how it goes, on the Ethereum screens the account's
+// purchases use. What was sent is the store's: closing and opening the dialog again, or a reload, comes back to it.
+import { GeneralVerified, ShopEthereumFundsCheck, ShopEthereumNotice, ShopEthereumSend, formatEth, shopEthereumChecks } from "@dcl/one-ui";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useNavigate } from "react-router";
+
+import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { chainLabel } from "@shop/model/chain";
+import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, DialogWarning, useLeaveHold } from "../../checkout/components/CheckoutDialog";
+import { readsAgainOnOpen } from "../../detail/lib/ethereumPay";
+import { useEthereumFunding } from "../../mana/useEthereumFunding";
+import { patchManageCaches } from "../../seller/lib/manage-cache";
+import { useEthereumPurchase, type EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
+import type { EthereumPurchase } from "../ethereum/venue";
+import { otherChain } from "../purchase/recipient";
+import type { TokenRecord } from "./TokenAction";
+import { AddressCard, AddressName, DialogHint, FeeRow, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText } from "./tokenDialog";
+
+/** Failures the account saw with the dialog open: opening it again reviews the transfer again. */
+const seenFailures = new WeakSet<object>();
+
+/** The addresses as a list in a sentence: "A", "A and B", "A, B and C". */
+function addressList(addresses: readonly string[]) {
+  return addresses.map((address, i) => (
+    <span key={address}>
+      {i === 0 ? null : i === addresses.length - 1 ? " and " : ", "}
+      <AddressName address={address} />
+    </span>
+  ));
+}
+
+export function EthereumTransfer({ token, to, onBack, onClose, env }: { token: TokenRecord; to: string; onBack(): void; onClose(): void; env?: EthereumPurchaseEnv }) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const { account } = useShopWallet();
+  const name = tokenName(token);
+  const named = <TokenNameText token={token} />;
+  const network = chainLabel(token.chainId);
+  const recipient = to.toLowerCase();
+  const purchase = useMemo<EthereumPurchase>(
+    () => ({ kind: "transfer", chainId: token.chainId, contractAddress: token.contractAddress, tokenId: token.tokenId, to: recipient, item: { name: tokenName(token), kind: tokenKind(token), image: token.image } }),
+    // The same transfer while the token and the address are: a new record of the token reuses it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [token.chainId, token.contractAddress, token.tokenId, recipient],
+  );
+  const view = useEthereumPurchase(purchase, env);
+  useLeaveHold(view.mustStayOpen);
+  const opened = useRef(false);
+  useLayoutEffect(() => {
+    if (opened.current) return;
+    opened.current = true;
+    // Before the first paint, so a review left from an earlier opening never shows.
+    if (readsAgainOnOpen(view, view.send !== null && seenFailures.has(view.send))) void view.refresh();
+  }, [view]);
+  useEffect(() => {
+    if (view.send?.kind === "failed") seenFailures.add(view.send);
+  }, [view.send]);
+  const done = view.done?.kind === "transferred";
+  useEffect(() => {
+    if (!done) return;
+    patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
+    void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+  }, [done, qc, account, token.contractAddress, token.tokenId]);
+  const funding = useEthereumFunding({ account, free: view.send === null || view.send.kind === "fee-moved", refresh: () => void view.refresh() });
+  const close = () => {
+    if (!view.mustStayOpen) onClose();
+  };
+
+  if (done)
+    return (
+      <DialogShell title="Transfer complete!" titleIcon={<GeneralVerified size={32} />} subject={name} testId="shop-transfer" busy={false} onClose={onClose} phase="done" status={`Transfer complete. ${name} is on its way.`}>
+        <TokenDoneBody
+          testId="shop-transfer-done"
+          text={
+            <>
+              {named} is on its way to <AddressName address={recipient} />. It can take a few minutes to show up in their items.
+            </>
+          }
+        >
+          <DialogCtas stack>
+            {view.txUrl ? (
+              <DialogLinkButton variant="secondary" href={view.txUrl} target="_blank" rel="noreferrer">
+                View transaction
+              </DialogLinkButton>
+            ) : null}
+            <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([token.category]))}>
+              Go to my items
+            </DialogButton>
+          </DialogCtas>
+        </TokenDoneBody>
+      </DialogShell>
+    );
+  // Nothing of this try went: a step that did (a NAME's record) is the failed screen's, with what it leaves.
+  const nothingSent = view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"));
+  if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" forTransfer={name} onRetry={() => void view.refresh()} onClose={onClose} />;
+  if (view.waitsForAnother && nothingSent)
+    return (
+      <ShopEthereumNotice
+        reason={view.waitsForAnother.earlierTransfer ? "earlier-transfer" : "waits"}
+        forTransfer={name}
+        txUrl={view.waitsForAnother.txUrl}
+        onRetry={() => void view.refresh()}
+        onClose={onClose}
+      />
+    );
+  if (funding.dialog) return funding.dialog;
+  if (view.send)
+    return (
+      <ShopEthereumSend
+        purpose="transfer"
+        state={view.send}
+        txUrl={view.txUrl}
+        usd={view.usd}
+        busy={view.busy}
+        wentTo={view.wentTo}
+        stillOut={view.stillOut}
+        stillHeld={view.stillHeld}
+        stillGiven={view.stillGiven}
+        onConfirmFee={() => void view.confirmFee()}
+        onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
+        ethOnItsWay={funding.onItsWay.eth}
+        onTryAgain={view.tryAgain ?? undefined}
+        onCheckAgain={view.send.kind === "unconfirmed" && !view.tryAgain ? () => void view.refresh() : undefined}
+        onClose={close}
+      />
+    );
+
+  const review = view.review;
+  const read = review?.transfer;
+  const fundsReady = view.funds !== "checking" && shopEthereumChecks(view.funds).eth.state === "ready";
+  const other = chainLabel(otherChain(token.chainId));
+  const twoSteps = review?.steps.length === 2;
+  return (
+    <DialogShell title="Check the address" subject={name} testId="shop-transfer" busy={view.busy} onClose={close} phase="review" status="">
+      <DialogBody testId="shop-transfer-confirm">
+        <TokenAsset token={token} />
+        <AddressCard label="Send to" address={recipient} testId="shop-transfer-address" />
+        {read?.contract ? (
+          <DialogWarning testId="shop-transfer-contract" alert>
+            This address is a smart contract. Only send it if you know who controls it.
+          </DialogWarning>
+        ) : read?.onPolygon ? (
+          <DialogWarning testId="shop-transfer-other-chain" alert>
+            This address is a contract on {other}, but not on {network}. What you send to it on {network} can be lost.
+          </DialogWarning>
+        ) : read?.onPolygon === null ? (
+          <DialogWarning testId="shop-transfer-other-chain-unread">
+            We couldn&apos;t check whether this address is a contract on {other}. If it is, what you send to it on {network} can be lost.
+          </DialogWarning>
+        ) : null}
+        {read && read.earlier.length > 0 ? (
+          <DialogWarning testId="shop-transfer-earlier" alert>
+            What you sent before to {addressList(read.earlier)} can still go through. If it does, this transfer won&apos;t.
+          </DialogWarning>
+        ) : null}
+        {fundsReady ? null : (
+          <ShopEthereumFundsCheck feeOnly funds={view.funds} onBuyEth={funding.onBuyEth} onItsWay={funding.onItsWay} address={account ?? undefined} onRetry={() => void view.refresh()} />
+        )}
+        {/* Short of ETH, its row says the fee already. */}
+        {review && fundsReady ? <FeeRow label="Network fee" value={`about ${formatEth(review.fee.likely, "up")} ETH · up to ${formatEth(review.fee.max, "up")} ETH`} testId="shop-transfer-fee" /> : null}
+        <DialogWarning testId="shop-transfer-warning">
+          A transfer can&apos;t be undone, so check every character of the address. It can take a few minutes to show up in their items.
+        </DialogWarning>
+        {twoSteps ? (
+          <DialogHint testId="shop-transfer-steps">A NAME takes two transactions, each with its own fee: first the other account gets control of it, then the NAME itself.</DialogHint>
+        ) : null}
+        <DialogCtas>
+          <DialogButton variant="secondary" onClick={onBack} disabled={view.busy}>
+            Back
+          </DialogButton>
+          <DialogButton variant="primary" onClick={() => void view.confirm()} disabled={!review || !fundsReady || view.busy}>
+            Transfer
+          </DialogButton>
+        </DialogCtas>
+        {review ? <DialogHint>No wallet pop-up: confirming here sends {twoSteps ? "both" : "it"} from your email account.</DialogHint> : null}
+      </DialogBody>
+    </DialogShell>
+  );
+}

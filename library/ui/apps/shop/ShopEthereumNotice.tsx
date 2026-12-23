@@ -24,6 +24,8 @@ export type ShopEthereumNoticeReason =
   | 'off'
   /** Another purchase of the account, or for its offers any transaction, is on its way: this one waits until it ends. */
   | 'waits'
+  /** A transfer only: an earlier transfer of the same token to someone else may still go through, and may not end by itself. */
+  | 'earlier-transfer'
   /** The offer to cancel couldn't be read. */
   | 'offer-unread'
 
@@ -31,9 +33,11 @@ export type ShopEthereumNoticeProps = {
   reason: ShopEthereumNoticeReason
   /** What couldn't start is about the account's offers, not a purchase: `history` and `waits` say so. */
   forOffers?: boolean
+  /** What couldn't start is a transfer of the token with this name: `history`, `waits` and `earlier-transfer` say so. */
+  forTransfer?: string
   /** Read it again. Without it the notice only closes. */
   onRetry?: () => void
-  /** `waits` only: the other purchase's transaction, on the block explorer. */
+  /** `waits` and `earlier-transfer` only: the other purchase's transaction, on the block explorer. */
   txUrl?: string | null
   onClose(): void
   returnFocusRef?: RefObject<HTMLElement | null>
@@ -50,7 +54,9 @@ const TEXT: Record<ShopEthereumNoticeReason, string> = {
   unsupported: "This listing can't be bought with an email account.",
   off: "Paying on Ethereum with an email account isn't available right now. Nothing was sent.",
   'offer-unread': "This offer couldn't be read. Nothing was sent.",
-  waits: 'Ethereum is still confirming it. You can buy this one once it ends. Nothing was sent for this one.'
+  waits: 'Ethereum is still confirming it. You can buy this one once it ends. Nothing was sent for this one.',
+  'earlier-transfer':
+    "You can't send it to someone else until that's settled. If something you sent before that transfer didn't go through, try it again from the page where you sent it. Nothing was sent for this one."
 }
 
 /** The two that stop an offer's transaction too, in words that fit it. */
@@ -65,12 +71,26 @@ const FOR_OFFERS: Partial<Record<ShopEthereumNoticeReason, { title: string; text
   }
 }
 
+/** The three that stop a transfer, in words that fit it: `name` is the token's. */
+const forTransfer = (name: string): Partial<Record<ShopEthereumNoticeReason, { title: string; text: string }>> => ({
+  history: FOR_OFFERS.history,
+  waits: { title: 'Another transaction is on its way', text: 'You can send this one once it ends. Nothing was sent for this one.' },
+  'earlier-transfer': { title: `An earlier transfer of ${name} may still go through`, text: TEXT['earlier-transfer'] }
+})
+
 const titleOf = (reason: ShopEthereumNoticeReason) =>
-  reason === 'waits' ? 'Another purchase is on its way' : reason === 'offer-unread' ? 'Cancel your offer' : "Can't buy this here"
+  reason === 'waits'
+    ? 'Another purchase is on its way'
+    : reason === 'earlier-transfer'
+      ? 'An earlier transfer may still go through'
+      : reason === 'offer-unread'
+        ? 'Cancel your offer'
+        : "Can't buy this here"
 
 /** A purchase on Ethereum that can't start, or can't go on. */
-export function ShopEthereumNotice({ reason, forOffers = false, onRetry, txUrl, onClose, returnFocusRef }: ShopEthereumNoticeProps) {
-  const words = forOffers ? FOR_OFFERS[reason] : undefined
+export function ShopEthereumNotice({ reason, forOffers = false, forTransfer: name, onRetry, txUrl, onClose, returnFocusRef }: ShopEthereumNoticeProps) {
+  const words = name !== undefined ? forTransfer(name)[reason] : forOffers ? FOR_OFFERS[reason] : undefined
+  const waits = reason === 'waits' || reason === 'earlier-transfer'
   return (
     <Modal layout="titled" title={words?.title ?? titleOf(reason)} onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-notice" data-reason={reason}>
@@ -84,7 +104,7 @@ export function ShopEthereumNotice({ reason, forOffers = false, onRetry, txUrl, 
           <ShopEthereumExplorer txUrl={txUrl} />
           {onRetry ? (
             <Button size="lg" className={dialog.wide} onClick={onRetry}>
-              {reason === 'waits' ? 'Check again' : 'Try again'}
+              {waits ? 'Check again' : 'Try again'}
             </Button>
           ) : null}
           {/* "Done", not "Close": the title bar's close already has that name. */}

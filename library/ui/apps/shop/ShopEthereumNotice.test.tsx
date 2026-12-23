@@ -30,6 +30,35 @@ describe('ShopEthereumNotice', () => {
     expect(onRetry).toHaveBeenCalledOnce()
   })
 
+  describe('for a transfer', () => {
+    it('should say that an earlier transfer of the token may still go through, and look for it again', () => {
+      const onRetry = vi.fn()
+      render(<ShopEthereumNotice reason="earlier-transfer" forTransfer="pepin.dcl.eth" onRetry={onRetry} txUrl="https://etherscan.io/tx/0xa" onClose={() => undefined} />)
+      expect(screen.getByRole('dialog', { name: 'An earlier transfer of pepin.dcl.eth may still go through' })).toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent(
+        "You can't send it to someone else until that's settled. If something you sent before that transfer didn't go through, try it again from the page where you sent it. Nothing was sent for this one."
+      )
+      expect(screen.getByRole('link', { name: 'View on Etherscan' })).toHaveAttribute('href', 'https://etherscan.io/tx/0xa')
+      fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+      expect(onRetry).toHaveBeenCalledOnce()
+    })
+
+    it('should say that another transaction is on its way, with no link when it has no hash', () => {
+      render(<ShopEthereumNotice reason="waits" forTransfer="pepin.dcl.eth" onRetry={() => undefined} txUrl={null} onClose={() => undefined} />)
+      expect(screen.getByRole('dialog', { name: 'Another transaction is on its way' })).toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent('You can send this one once it ends. Nothing was sent for this one.')
+      expect(screen.getByRole('status')).not.toHaveTextContent(/earlier transfer|buy/)
+      expect(screen.queryByRole('link')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
+    })
+
+    it('should say what it sends, not a purchase, when this browser keeps nothing', () => {
+      render(<ShopEthereumNotice reason="history" forTransfer="pepin.dcl.eth" onClose={() => undefined} />)
+      expect(screen.getByRole('dialog', { name: "Can't send this here" })).toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent("This browser can't keep track of what you send")
+    })
+  })
+
   it('should offer to try again when it can be read again', () => {
     const onRetry = vi.fn()
     render(<ShopEthereumNotice reason="listing-unread" onRetry={onRetry} onClose={() => undefined} />)

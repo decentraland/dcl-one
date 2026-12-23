@@ -174,7 +174,7 @@ Code that serves none of these deliverables is removed, not kept for reference:
   web2 account holding Polygon MANA it can spend through the relay) and `web3`
   (anything on Ethereum, which needs gas, and selling, accepting a bid, managing LAND), save one page: behind
   `dapps-shop-ethereum-by-email`, the page of a token on Ethereum sells it to an email account that can send the
-  transactions from its own address, and takes its offers on it
+  transactions from its own address, takes its offers on it, and lets it transfer the token when it holds it
   ([ADR](docs/adr/2026-12-16-email-accounts-pay-on-ethereum.md)). Such an account also sees the copies on sale of an
   item on Ethereum. With `dapps-shop-email-trading` on too, it accepts a signed offer on a token it holds there, after
   allowing the marketplace on its collection. Used NAMEs stay out: a buyer needs an ENS record reclaim that the Shop doesn't send yet. Behind

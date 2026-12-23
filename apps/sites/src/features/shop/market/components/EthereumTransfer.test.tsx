@@ -1,0 +1,269 @@
+// @vitest-environment jsdom
+import "../../test-setup";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
+import { setShopClient } from "@shop/api/document-client";
+import { landNetwork } from "@shop/land/contracts";
+import { BOOK } from "@shop/payment/fixtures";
+import type { EthereumPurchaseEnv, EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
+import type { EthereumPurchase } from "../ethereum/venue";
+import { memoryRecords, TEST_CHAIN } from "../ethereum/testing";
+import { purchaseKey } from "../ethereum/venue";
+import { nftRow } from "../fixtures";
+import { fakeShop, fakeWallet } from "../testing";
+
+const hook = vi.hoisted(() => ({ capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[] }));
+vi.mock("../ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable }));
+vi.mock("../ethereum/useEthereumPurchase", () => ({
+  useEthereumPurchase: (purchase: unknown) => {
+    hook.seen.push(purchase);
+    return hook.view;
+  },
+}));
+vi.mock("../../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }));
+
+const { TransferDialog } = await import("./TransferDialog");
+
+const TO = `0x${"c3".repeat(20)}`;
+const OTHER = `0x${"d4".repeat(20)}`;
+const FUNDS = { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n ** 18n } };
+const REVIEW = { spender: "", price: 0n, approve: null, fee: { likely: 10n ** 15n, max: 3n * 10n ** 15n }, steps: ["record", "transfer"], allowanceLeft: null, transfer: { to: TO, contract: false, onPolygon: false, earlier: [] as string[] } };
+const acts = () => ({ refresh: vi.fn(async () => false), confirm: vi.fn(async () => true), confirmFee: vi.fn(async () => true) });
+let did: ReturnType<typeof acts>;
+const show = (over: Partial<EthereumPurchaseView> = {}) => {
+  hook.view = {
+    funds: FUNDS,
+    review: REVIEW,
+    usd: undefined,
+    send: null,
+    done: null,
+    tryAgain: null,
+    lost: false,
+    dismiss: null,
+    waitsForAnother: null,
+    historyBlocked: false,
+    wentTo: null,
+    stillOut: [],
+    stillHeld: null,
+    stillGiven: null,
+    txUrl: null,
+    mustStayOpen: false,
+    busy: false,
+    ...did,
+    ...over,
+  };
+};
+const lastPurchase = () => hook.seen.at(-1) as Extract<EthereumPurchase, { kind: "transfer" }> | null;
+
+/** A NAME on Ethereum, `category` else, of an email account, with the transfer dialog open over it. */
+function open({ category = "ens", records = memoryRecords(), before }: { category?: "ens" | "parcel" | "wearable"; records?: ReturnType<typeof memoryRecords>; before?: (account: string) => void } = {}) {
+  const wallet = fakeWallet({ chainId: category === "wearable" ? 137 : 1 });
+  before?.(wallet.address);
+  const token = nftRow({ tokenId: "66", name: category === "ens" ? "pepin" : "Thing", category, owner: wallet.address });
+  setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [token], total: 1 } }) }], { signer: wallet.address }).client);
+  onTestFinished(() => setShopClient(null));
+  const host: ShopWalletHost = {
+    identity: { signer: wallet.address, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
+    walletKind: "managed",
+    provider: () => wallet,
+  };
+  const onClose = vi.fn();
+  const env = { chainId: TEST_CHAIN, records } as unknown as EthereumPurchaseEnv;
+  const contract = category === "ens" ? BOOK.registrar.contract : category === "parcel" ? BOOK.land : BOOK.collection;
+  const { unmount } = render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <ShopWalletProvider host={host}>
+          <TransferDialog contractAddress={contract} tokenId="66" onClose={onClose} env={env} />
+        </ShopWalletProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return { wallet, onClose, contract, unmount };
+}
+/** Enters `to` and goes on from the address step. */
+async function toAddress(to = TO) {
+  fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: to } });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+}
+async function toReview(to = TO) {
+  await toAddress(to);
+  return screen.findByTestId("shop-transfer-confirm");
+}
+
+describe("an email account's transfer on Ethereum", () => {
+  beforeEach(() => {
+    hook.capable = true;
+    hook.seen = [];
+    did = acts();
+    show();
+  });
+
+  describe("at the address", () => {
+    it("should ask for no wallet, and review the transfer to that address from the account's own", async () => {
+      const { contract } = open();
+      const review = await toReview(TO.toUpperCase().replace("0X", "0x"));
+      expect(screen.queryByText(/needs a web3 wallet/)).toBeNull();
+      expect(lastPurchase()).toMatchObject({ kind: "transfer", contractAddress: contract, tokenId: "66", to: TO, item: { name: "pepin.dcl.eth", kind: "NAME" } });
+      expect(within(review).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
+    });
+
+    it("should say that an address is one of Decentraland's contracts, and go no further", async () => {
+      open();
+      fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: landNetwork(1).land } });
+      expect(screen.getByText("That address is one of Decentraland's contracts. What you send to it can be lost.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+      expect(lastPurchase() ?? null).toBeNull();
+    });
+
+    it("should keep the wallet's way when the capability is off", async () => {
+      hook.capable = false;
+      open();
+      expect(await screen.findByText(/needs a web3 wallet/)).toBeInTheDocument();
+    });
+
+    it("should open on the transfer this browser sent and hasn't seen end, after a reload", async () => {
+      const kept = { kind: "transfer", chainId: TEST_CHAIN, contractAddress: BOOK.registrar.contract.toLowerCase(), tokenId: "66", to: OTHER, item: { name: "pepin.dcl.eth", kind: "NAME" } } as const;
+      const records = memoryRecords();
+      show({ send: { kind: "sending", steps: [{ step: "transfer", state: "sent" }] }, review: null, mustStayOpen: true });
+      open({
+        records,
+        before: (account) => records.write(account, [{ purchase: purchaseKey(kept, TEST_CHAIN), step: "buy", attempt: "a", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: Date.now() }]),
+      });
+      await waitFor(() => expect(lastPurchase()).toMatchObject({ kind: "transfer", to: OTHER }));
+      expect(screen.queryByPlaceholderText("0x...")).toBeNull();
+    });
+  });
+
+  describe("at its review", () => {
+    it("should show the fee and a NAME's two steps, then send both from the account with no wallet pop-up", async () => {
+      open();
+      const review = await toReview();
+      expect(within(review).getByTestId("shop-transfer-fee")).toHaveTextContent("about 0.001 ETH · up to 0.003 ETH");
+      expect(within(review).getByTestId("shop-transfer-steps")).toHaveTextContent(
+        "A NAME takes two transactions, each with its own fee: first the other account gets control of it, then the NAME itself.",
+      );
+      expect(review).toHaveTextContent("No wallet pop-up: confirming here sends both from your email account.");
+      fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+      expect(did.confirm).toHaveBeenCalledOnce();
+    });
+
+    it("should name no second step for a NAME whose control went before, nor for LAND", async () => {
+      show({ review: { ...REVIEW, steps: ["transfer"] } as never });
+      open({ category: "parcel" });
+      const review = await toReview();
+      expect(within(review).queryByTestId("shop-transfer-steps")).toBeNull();
+      expect(review).toHaveTextContent("No wallet pop-up: confirming here sends it from your email account.");
+    });
+
+    it.each([
+      ["a contract", { contract: true, onPolygon: false }, "shop-transfer-contract", "This address is a smart contract. Only send it if you know who controls it."],
+      ["a contract on Polygon only", { contract: false, onPolygon: true }, "shop-transfer-other-chain", "This address is a contract on Polygon, but not on Ethereum. What you send to it on Ethereum can be lost."],
+      ["unread on Polygon", { contract: false, onPolygon: null }, "shop-transfer-other-chain-unread", "We couldn't check whether this address is a contract on Polygon. If it is, what you send to it on Ethereum can be lost."],
+    ])("should say what the store read of the address when it is %s", async (_, read, testId, text) => {
+      show({ review: { ...REVIEW, transfer: { ...REVIEW.transfer, ...read } } as never });
+      open();
+      const review = await toReview();
+      expect(within(review).getByTestId(testId)).toHaveTextContent(text);
+      expect(within(review).getByRole("button", { name: "Transfer" })).toBeEnabled();
+    });
+
+    it("should name who earlier transfers that can still go through are for", async () => {
+      show({ review: { ...REVIEW, transfer: { ...REVIEW.transfer, earlier: [OTHER] } } as never });
+      open();
+      const review = await toReview();
+      expect(within(review).getByTestId("shop-transfer-earlier")).toHaveTextContent(/What you sent before to 0xd4d4…d4d4 can still go through\. If it does, this transfer won't\./i);
+    });
+
+    it("should hold the transfer while the ETH for its fee is short, with a way to get some", async () => {
+      show({ funds: { ...FUNDS, eth: { likelyFee: 1n, maxFee: 2n, balance: 1n } } });
+      open();
+      const review = await toReview();
+      expect(within(review).getByRole("button", { name: "Transfer" })).toBeDisabled();
+      expect(within(review).getByRole("button", { name: "Buy ETH" })).toBeInTheDocument();
+      expect(within(review).queryByText("MANA on Ethereum")).toBeNull();
+      // Its row says the fee: no second one.
+      expect(within(review).queryByTestId("shop-transfer-fee")).toBeNull();
+    });
+
+    it("should go back to the address it was given", async () => {
+      open();
+      const review = await toReview();
+      fireEvent.click(within(review).getByRole("button", { name: "Back" }));
+      expect(((await screen.findByPlaceholderText("0x...")) as HTMLInputElement).value).toBe(TO);
+    });
+  });
+
+  describe("when it waits for another", () => {
+    it("should say that an earlier transfer of the token may still go through, and look again", async () => {
+      show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xa", earlierTransfer: true } });
+      open();
+      await toAddress();
+      expect(await screen.findByRole("dialog", { name: "An earlier transfer of pepin.dcl.eth may still go through" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "View on Etherscan" })).toHaveAttribute("href", "https://etherscan.io/tx/0xa");
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalled();
+    });
+
+    it("should say that another transaction is on its way, with no link when no hash is known, and never the earlier transfer's words", async () => {
+      show({ review: null, waitsForAnother: { txUrl: null, earlierTransfer: false } });
+      open();
+      await toAddress();
+      expect(await screen.findByRole("dialog", { name: "Another transaction is on its way" })).toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent("You can send this one once it ends. Nothing was sent for this one.");
+      expect(screen.queryByText(/earlier transfer/)).toBeNull();
+      expect(screen.queryByRole("link")).toBeNull();
+    });
+
+    it("should not say that nothing was sent once this try's record went: what that leaves is said instead", async () => {
+      show({
+        review: null,
+        waitsForAnother: { txUrl: null, earlierTransfer: false },
+        send: { kind: "failed", reason: "rejected", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }] },
+        stillHeld: true,
+        stillGiven: true,
+      });
+      open();
+      await toAddress();
+      const status = await screen.findByRole("status");
+      expect(status).toHaveTextContent("The NAME is still yours, but the other account already decides where it points. Trying again takes one step.");
+      expect(status).not.toHaveTextContent(/Nothing was sent/);
+    });
+  });
+
+  describe("once it went", () => {
+    it("should say why a refused one wasn't sent", async () => {
+      show({ review: null, send: { kind: "failed", reason: "rejected", cause: "decentraland-contract", steps: [] } });
+      open();
+      await toAddress();
+      expect(await screen.findByRole("status")).toHaveTextContent("That address is one of Decentraland's contracts and what you send to it can be lost, so nothing was sent. Nothing was charged.");
+    });
+
+    it("should say where it went, with its transaction", async () => {
+      show({ review: null, done: { kind: "transferred", steps: [] }, txUrl: "https://etherscan.io/tx/0xb" });
+      open();
+      await toAddress();
+      const done = await screen.findByTestId("shop-transfer-done");
+      expect(done).toHaveTextContent(/pepin\.dcl\.eth is on its way to 0xc3c3…c3c3/i);
+      expect(within(done).getByRole("link", { name: /View transaction/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
+    });
+
+    it("should review it again when the dialog opens again over a failure that was seen", async () => {
+      const failed = { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed" }] } as const;
+      show({ review: null, send: failed });
+      const first = open();
+      await toAddress();
+      expect(await screen.findByRole("status")).toBeInTheDocument();
+      expect(did.refresh).not.toHaveBeenCalled();
+      first.unmount();
+      open();
+      await toAddress();
+      await waitFor(() => expect(did.refresh).toHaveBeenCalled());
+    });
+  });
+});

@@ -11,8 +11,9 @@ from its address, behind `dapps-shop-ethereum-by-email`.
 ## Where it is offered
 
 The page of one token on Ethereum offers it, and only there: its purchase when
-it is on sale, and an offer on it. The cart, rentals, putting a token on sale
-and the in-world Shop keep asking for a web3 wallet.
+it is on sale, an offer on it, and its transfer when the account holds it. The
+cart, rentals, putting a token on sale and the in-world Shop keep asking for a
+web3 wallet.
 The page counts such an account as one that holds MANA
 (`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),
 by the token's own row. It then shows what a holder of Polygon MANA sees there.
@@ -91,7 +92,11 @@ of an account goes out at a time.
 ## Giving a token away
 
 The same store and sender can give a token of the account's to another address.
-Nobody can undo that, so who it is for is part of what is confirmed.
+Nobody can undo that, so who it is for is part of what is confirmed. The
+token's transfer dialog asks for the address as it does for a wallet, then
+reviews the transfer with its network fee and, for a NAME, its two steps. What
+follows is on the screens of the account's purchases. The dialog opens on a
+transfer this browser sent and hasn't seen end, after a reload too.
 
 - The only call is the token's own `safeTransferFrom`. The plain transfer also
   goes to a contract that can't hold the token, where it is lost.
