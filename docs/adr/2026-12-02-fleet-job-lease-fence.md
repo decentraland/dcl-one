@@ -32,7 +32,7 @@ Some jobs already fence their writes: the chain index projections compare `shop.
 
 - **A generation column per job table.** That is the state this replaces: each job needs its own schema and its own claim, and most never got one.
 - **Writing on the lease session.** It proves the holder for small control statements, but every job shares that one session, and a slow statement on it delays the keeper for all of them.
-- **A session per lease.** About a hundred connections per process that runs fleet jobs.
+- **A session per lease.** About a hundred connections per process that runs fleet jobs. Only the [connector role](2026-12-11-connector-role-lease.md) has its own, because losing it disconnects players.
 
 ## Validation
 

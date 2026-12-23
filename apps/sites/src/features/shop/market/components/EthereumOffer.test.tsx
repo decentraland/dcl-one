@@ -13,6 +13,7 @@ import { landNetwork } from "@shop/land/contracts";
 import { forgetSignIn, recordSignIn } from "@/data/lib/auth/signin-kind";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 import { ethereumWalletNow, holdWallet, walletHeld, type EthereumWallet } from "../ethereum/capability";
+import { SendRefusedError } from "../ethereum/sender";
 import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import type { BidSubject } from "./OfferDialog";
@@ -290,6 +291,21 @@ describe("EthereumOffer", () => {
     expect(api.sign).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["the sign-in or the switch changed", "capability", "The offer wasn't sent. Check that your wallet is still available and try again."],
+    ["the wallet couldn't sign", "signer", "Your wallet couldn't sign the offer, so it wasn't sent. Try again in a moment."],
+    ["the wallet isn't the offer's account", "intent", "Your wallet couldn't sign the offer, so it wasn't sent. Try again in a moment."],
+  ] as const)("should say that the offer wasn't sent, never that nothing was, when %s after the approval went through", async (_what, reason, says) => {
+    api.sign.mockRejectedValue(new SendRefusedError(reason));
+    await mount();
+    await type();
+    await send();
+    expect(await screen.findByText(says)).toBeInTheDocument();
+    expect(screen.queryByText(/nothing was sent/i)).not.toBeInTheDocument();
+    expect(did.confirmWith).toHaveBeenCalledOnce();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
   it("should stop at a fee that rose, and go on from there once it is confirmed", async () => {
     did.confirmWith.mockResolvedValue(false);
     const { update } = await mount();
@@ -432,7 +448,7 @@ describe("EthereumOffer", () => {
   });
 
   it("should wait for another purchase or offer on its way", async () => {
-    show({ review: null, funds: "checking", waitsForAnother: { txUrl: null } });
+    show({ review: null, funds: "checking", waitsForAnother: { txUrl: null, earlierTransfer: false } });
     await mount();
     await type();
     expect(await screen.findByText(/Another purchase or offer of yours is still on its way/)).toBeInTheDocument();
@@ -501,6 +517,23 @@ describe("EthereumOffer", () => {
       api.mine.mockResolvedValue({ results: [bid()], total: 1 });
       await mount({ target } as Partial<BidSubject>);
       expect(await screen.findByRole("button", { name: "Cancel it" })).toBeInTheDocument();
+    });
+
+    it.each([
+      ["its parcels changed", async () => ({ fingerprint: FINGERPRINT, asShown: false }), "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. The offer wasn't sent."],
+      ["they can't be read", async () => Promise.reject(new Error("down")), "We couldn't read this Estate's parcels. The offer wasn't sent; try again in a moment."],
+    ])("should sign nothing when %s while the approval went through, and say only that the offer wasn't sent", async (_what, read, says) => {
+      did.confirmWith.mockImplementation(async () => {
+        api.estate.mockImplementation(read);
+        return true;
+      });
+      await mount({ target } as Partial<BidSubject>);
+      await type();
+      await send();
+      expect(await screen.findByText(says)).toBeInTheDocument();
+      expect(screen.queryByText(/nothing was sent/i)).not.toBeInTheDocument();
+      expect(did.confirmWith).toHaveBeenCalledOnce();
+      expect(api.sign).not.toHaveBeenCalled();
     });
 
     it("should send nothing when its parcels changed", async () => {

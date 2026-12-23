@@ -17,8 +17,20 @@ afterEach(() => {
 });
 
 describe("Discord challenge", () => {
+  const widget = { render: vi.fn().mockReturnValue("id"), remove: vi.fn() };
+  it("waits for an explicit retry after a rate limit", async () => {
+    vi.clearAllMocks();
+    vi.stubGlobal("hcaptcha", widget);
+    render(<DiscordInvite sitekey="test" limited pending={false} submit={vi.fn()} />);
+    expect(screen.getByRole("alert").textContent).toMatch(/wait a moment/);
+    expect(widget.render).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /try again/i }));
+    await waitFor(() => expect(widget.render).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("unmounts expired challenges, retries and opens only the resulting invite", async () => {
-    const widget = { render: vi.fn().mockReturnValue("id"), remove: vi.fn() };
+    vi.clearAllMocks();
     vi.stubGlobal("hcaptcha", widget);
     const submit = vi.fn();
     const props = { sitekey: "test", pending: false, submit };

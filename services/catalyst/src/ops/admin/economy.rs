@@ -35,6 +35,7 @@ use crate::shop::credits::admin::{
 };
 use crate::shop::credits::admin_store::GrantRequest;
 use crate::shop::credits::errors::ApiError as CreditsError;
+use crate::shop::credits::handlers::topup::operator_grant;
 
 /// The credits state behind the credits admin credential and the credits
 /// gate's own predicate, or the answer.
@@ -82,9 +83,7 @@ pub async fn credits_grant(
         let idempotency_key = validate_idempotency_key(&opt_string(&body, "idempotencyKey"))?;
         refuse_studio_name(body.get("studioName"))?;
         let detail = json!({ "address": address, "amount": amount, "reason": reason, "idempotencyKey": idempotency_key, "via": "console" });
-        let outcome = cs
-            .credits
-            .admin_grant_credits(GrantRequest {
+        let outcome = operator_grant(&cs, GrantRequest {
                 address: &address,
                 amount: &amount,
                 kind: "grant",

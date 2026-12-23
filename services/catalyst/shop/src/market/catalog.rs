@@ -3957,12 +3957,30 @@ pub async fn get_catalog_v1(
     catalog_inner(state, headers, pairs, false).await
 }
 
+const V2_SOURCE_REFUSALS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "catalyst_shop_catalog_v2_source_refusals_total",
+    "V2 catalog requests refused by a named source.",
+    Some(dcl_metrics::Unit::Count),
+    &["source"],
+);
+pub const FAMILIES: &[dcl_metrics::Descriptor] = &[V2_SOURCE_REFUSALS.descriptor];
+
+fn observe_v2_refusal(response: &Response) {
+    if response.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE
+        && let Some(source) = response.extensions().get::<super::Source>()
+    {
+        V2_SOURCE_REFUSALS.handle([source.name()]).increment(1);
+    }
+}
+
 pub async fn get_catalog_v2(
     State(state): State<SharedState>,
     headers: HeaderMap,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    catalog_inner(state, headers, pairs, true).await
+    let response = catalog_inner(state, headers, pairs, true).await;
+    observe_v2_refusal(&response);
+    response
 }
 
 #[cfg(test)]
@@ -3984,6 +4002,37 @@ pub(super) async fn fixture_catalog_page(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn v2_refusals_count_only_the_source_and_preserve_the_wire_answer() {
+        let recorder = dcl_metrics::Registry::new(&[FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let response = super::super::unavailable(super::super::Source::TradesMirror, "not ready");
+        observe_v2_refusal(&response);
+        observe_v2_refusal(&axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response());
+        observe_v2_refusal(&Json(json!({})).into_response());
+        let metrics = handle.render();
+        let lines: Vec<_> = metrics
+            .lines()
+            .filter(|line| line.starts_with("catalyst_shop_catalog_v2_source_refusals_total{"))
+            .collect();
+        assert_eq!(
+            lines,
+            [r#"catalyst_shop_catalog_v2_source_refusals_total{source="trades-mirror"} 1"#]
+        );
+        assert_eq!(response.headers()["retry-after"], "60");
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["source"], "trades-mirror");
+        assert_eq!(body["message"], "not ready");
+    }
 
     /// A page that names items by URN bounds both order aggregates, the
     /// off-chain trades and the legacy book (or its projected rows), to the

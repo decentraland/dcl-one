@@ -9,6 +9,7 @@
 
 mod relay_policy;
 mod takeover;
+mod wallet_kind;
 
 use std::sync::{Arc, Mutex};
 

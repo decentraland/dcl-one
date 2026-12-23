@@ -3,11 +3,11 @@
 //! transaction hash at the memoised oracle rate, floored to whole Credits;
 //! `GET /topup/mana/quote` suggests the wei for N Credits with a 2% buffer.
 //!
-//! A transfer mined while no MANA/USD rate was recorded (a price poller down
-//! longer than the freshness window) answers 422 for good. An operator credits
-//! it with `POST /admin/credits/grant` and `idempotencyKey` `mana-topup:<txHash>`
-//! (lowercase): the grant is booked as a purchase, like the claim, and a later
-//! claim of that hash replays it instead of granting again.
+//! When the block rate is missing and the current-rate window has elapsed,
+//! the player's claim returns 422. An operator can request recovery with
+//! `idempotencyKey` `mana-topup:<txHash>`. Both operator handlers verify the
+//! transfer and its payer. Recovery books one purchase under the claim key,
+//! so the player can retrieve it through the ordinary claim.
 
 use axum::Json;
 use axum::extract::{OriginalUri, Query, State};
@@ -23,6 +23,7 @@ use crate::credits::admin_store::GrantRequest;
 use crate::credits::errors::ApiError;
 use crate::credits::mana_payments::{ManaPaymentVerification, TransferBlock};
 use crate::credits::pricing::CREDIT_USD;
+use crate::credits::wallet::GrantOutcome;
 
 const QUOTE_MAX_CREDITS: i64 = 100_000;
 
@@ -75,6 +76,132 @@ pub fn recovered_topup_key(key: &str) -> Option<Result<String, ApiError>> {
         validate_tx_hash(&key[MANA_TOPUP_KEY_PREFIX.len()..])
             .map(|hash| topup_idempotency_key(&hash)),
     )
+}
+
+/// Only the two authenticated operator handlers use this entry point.
+pub async fn operator_grant(
+    state: &SharedState,
+    grant: GrantRequest<'_>,
+) -> Result<GrantOutcome, ApiError> {
+    let Some(key) = grant.idempotency_key.and_then(recovered_topup_key) else {
+        return state.credits.admin_grant_credits(grant).await;
+    };
+    refuse_in_a_trial(state)?;
+    let key = key?;
+    let hash = &key[MANA_TOPUP_KEY_PREFIX.len()..];
+    if state
+        .credits
+        .find_grant_by_idempotency_key(&key)
+        .await?
+        .is_some()
+    {
+        return Err(ApiError::conflict("MANA top-up already settled"));
+    }
+
+    let verification = state.mana_payments.verify_mana_payment(hash).await?;
+    let TopupDecision::Granted { value_wei, block } =
+        decide(verification, grant.address, &state.settings.topup)?
+    else {
+        return Err(ApiError::unprocessable(
+            "MANA payment is pending confirmation",
+        ));
+    };
+    let now = chrono::Utc::now().timestamp();
+    if block.timestamp <= 0 {
+        return Err(ApiError::unprocessable("Invalid MANA payment time"));
+    }
+    if now.saturating_sub(block.timestamp) <= UNPRICED_MAX_AGE_SECS
+        || rate_at(&state.credits.pool, block.timestamp)
+            .await?
+            .is_some()
+    {
+        return Err(ApiError::unprocessable(
+            "Use the player's MANA top-up claim",
+        ));
+    }
+    let spot = state.pricing.fetch_mana_usd().await?;
+    settle_recovery(state, grant, &key, &value_wei, block, &spot).await
+}
+
+/// Recovery requires a historical observation in addition to the current quote.
+const RECOVERY_WINDOW: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+async fn settle_recovery(
+    state: &SharedState,
+    grant: GrantRequest<'_>,
+    key: &str,
+    wei: &str,
+    block: TransferBlock,
+    spot: &str,
+) -> Result<GrantOutcome, ApiError> {
+    use crate::credits::pricing::{charge_is_positive, split_validated_decimal};
+
+    if !charge_is_positive(spot)
+        || !charge_is_positive(wei)
+        || !wei.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(ApiError::unprocessable("Invalid MANA payment or rate"));
+    }
+    let at = chrono::DateTime::from_timestamp(block.timestamp, 0)
+        .ok_or_else(|| ApiError::unprocessable("Invalid MANA payment time"))?;
+    let (rate, earlier, later, source): (String, Option<String>, Option<String>, String) =
+        sqlx::query_as(
+            "WITH rates AS MATERIALIZED (
+                    SELECT
+                      (SELECT mana_usd FROM economy.price_snapshots
+                       WHERE taken_at BETWEEN $1::timestamp - make_interval(secs => $2) AND $1
+                       ORDER BY taken_at DESC, mana_usd LIMIT 1) AS earlier,
+                      (SELECT mana_usd FROM economy.price_snapshots
+                       WHERE taken_at > $1::timestamp AND taken_at <= $1::timestamp + make_interval(secs => $2)
+                         AND taken_at <= timezone('UTC', now())
+                       ORDER BY taken_at, mana_usd LIMIT 1) AS later,
+                      $3::numeric AS current_rate
+                ), priced AS (
+                    SELECT *, least(current_rate, earlier, later) AS rate FROM rates
+                    WHERE (earlier IS NOT NULL OR later IS NOT NULL)
+                      AND least(earlier, later) > 0
+                      AND greatest(earlier, later) < 'Infinity'::numeric
+                )
+                SELECT rate::text, earlier::text, later::text,
+                       CASE rate WHEN current_rate THEN 'current' WHEN earlier THEN 'earlier' ELSE 'later' END
+                FROM priced",
+        )
+        .bind(at.naive_utc())
+        .bind(RECOVERY_WINDOW.as_secs_f64())
+        .bind(spot)
+        .fetch_optional(&state.credits.pool)
+        .await?
+        .ok_or_else(|| ApiError::unprocessable("No usable MANA/USD history within 24 hours"))?;
+    let credits = credits_for_wei(&state.credits.pool, wei, &rate).await?;
+    if !charge_is_positive(&credits) {
+        return Err(ApiError::unprocessable(
+            "Payment worth less than one Credit",
+        ));
+    }
+    if !split_validated_decimal(grant.amount).is_some_and(|(whole, fraction)| {
+        whole.trim_start_matches('0') == credits && fraction.bytes().all(|b| b == b'0')
+    }) {
+        return Err(ApiError::unprocessable(format!(
+            "Confirm {credits} Credits at {rate} USD per MANA ({source}). The current quote may change."
+        )));
+    }
+
+    let mut detail = grant.detail.clone();
+    detail["idempotencyKey"] = json!(key);
+    detail["recovery"] = json!({
+        "valueWei": wei, "blockNumber": block.number, "blockTimestamp": block.timestamp,
+        "current": spot, "earlier": earlier, "later": later, "manaUsd": rate, "source": source,
+    });
+    state
+        .credits
+        .admin_grant_credits(GrantRequest {
+            kind: "purchase",
+            amount: &credits,
+            idempotency_key: Some(key),
+            detail: &detail,
+            ..grant
+        })
+        .await
 }
 
 /// Which confirmed MANA transfers a top-up credits.
