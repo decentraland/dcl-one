@@ -19,7 +19,20 @@ import type { TokenRecord } from "./TokenAction";
 const FINGERPRINT = `0x${"f0".repeat(32)}` as const;
 vi.mock("../ethereum/capability", async (original) => ({ ...(await original<object>()), useEthereumByEmail: () => true }));
 vi.mock("../../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "off" }));
-vi.mock("./useOfferedEstate", async (original) => ({ ...(await original<object>()), useOfferedEstate: () => ({ ready: true, empty: null, retry: null, fingerprint: async () => FINGERPRINT }) }));
+// The Estate as its page reads it: its fingerprint, after `delay` milliseconds.
+const estateRead = vi.hoisted(() => ({ delay: 0 }));
+vi.mock("./useOfferedEstate", async (original) => ({
+  ...(await original<object>()),
+  useOfferedEstate: () => ({
+    ready: true,
+    empty: null,
+    retry: null,
+    fingerprint: async () => {
+      if (estateRead.delay) await new Promise((r) => setTimeout(r, estateRead.delay));
+      return FINGERPRINT;
+    },
+  }),
+}));
 
 const { EthereumTransfer } = await import("./EthereumTransfer");
 
@@ -42,6 +55,7 @@ describe("an email account's transfer of an Estate, on the store", () => {
   let fingerprinted: string[];
 
   beforeEach(() => {
+    estateRead.delay = 0;
     resetEthereumPurchasesForTests();
     chain = fakeChain();
     fingerprinted = [];
@@ -86,7 +100,10 @@ describe("an email account's transfer of an Estate, on the store", () => {
     // The registry was asked about the fingerprint the page read.
     expect(fingerprinted.some((data) => data.includes(FINGERPRINT.slice(2)))).toBe(true);
   });
-  it("should come back to a transfer already on its way after a reload, though the fingerprint is read before what was sent", async () => {
+  it.each([
+    ["before what was sent", 0],
+    ["as slowly as what was sent", 40],
+  ])("should come back to a transfer already on its way after a reload, its fingerprint read %s, and send nothing", async (_, fingerprintDelay) => {
     const token = { id: `${ESTATE}-7`, contractAddress: ESTATE, tokenId: "7", itemId: null, name: "Big Estate", category: "estate", image: "", network: "ETHEREUM", chainId: TEST_CHAIN, isOnSale: false, openRentalId: null, owner: account } as TokenRecord;
     const records = memoryRecords();
     const sent = { kind: "transfer", chainId: TEST_CHAIN, contractAddress: ESTATE, tokenId: "7", to: ANA, item: { name: "Big Estate", kind: "Estate" } } as const;
@@ -94,8 +111,9 @@ describe("an email account's transfer of an Estate, on the store", () => {
     records.write(account, [{ purchase: purchaseKey(sent, TEST_CHAIN), step: "buy", attempt: "a", hash, nonce: 4, maxFee: "1", sentAt: Date.now() }]);
     chain.known.add(hash);
     chain.pendingNonce = 5;
-    // A slow node: the page's fingerprint is there before the store has read what was sent.
+    // A slow node: the page's fingerprint can be there before the store has read what was sent.
     chain.delay = 40;
+    estateRead.delay = fingerprintDelay;
     const env: EthereumPurchaseEnv = { chainId: TEST_CHAIN, signedInAs: () => account, records, lock: queueLock(), turn: pageTurn(), now: Date.now, sleep: async () => {} } as EthereumPurchaseEnv;
     const host: ShopWalletHost = {
       identity: { signer: account, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
@@ -115,5 +133,8 @@ describe("an email account's transfer of an Estate, on the store", () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(screen.queryByTestId("shop-transfer-confirm")).toBeNull();
     expect(screen.queryByRole("button", { name: "Transfer" })).toBeNull();
+    // Nothing was signed or sent again.
+    expect(chain.asked).not.toContain("eth_sendRawTransaction");
+    expect(records.read(account)).toHaveLength(1);
   });
 });
