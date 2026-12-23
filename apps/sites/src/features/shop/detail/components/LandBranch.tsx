@@ -881,8 +881,9 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
             List for sale
           </LinkButton>
         ) : null}
-        {/* Not while it is on sale or the Rentals contract holds it: the transfer dialog refuses it then. */}
-        {isOwner && !web3 && byEmail && nft.chainId === landChainId() && !order && !isHeldByRentals(asset) ? (
+        {/* Not while it is on sale or the Rentals contract holds it: the transfer dialog refuses it then. Nor for an Estate with
+            no parcels, which its registry doesn't transfer. */}
+        {isOwner && !web3 && byEmail && nft.chainId === landChainId() && !order && !noLand && !isHeldByRentals(asset) ? (
           <LinkButton to={shopPath("tokenTransfer", params)} testId="land-transfer" variant="secondary">
             Transfer
           </LinkButton>

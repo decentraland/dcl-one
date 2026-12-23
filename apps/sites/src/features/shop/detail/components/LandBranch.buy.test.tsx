@@ -326,6 +326,16 @@ describe("an email account on a LAND for sale", () => {
       await act(async () => {});
       expect(screen.queryByTestId("land-transfer")).toBeNull();
     });
+
+    it("offers no transfer of an Estate with no parcels, which its registry doesn't transfer", async () => {
+      capability.on = true;
+      const row = owned();
+      const estate = landNetwork(1).estate;
+      page({ ...row, nft: { ...row.nft, category: "estate", contractAddress: estate, name: "Dragon City", data: { estate: { size: 0, parcels: [], description: null } } } }, estate);
+      expect(await screen.findByTestId("land-sale-box")).toBeInTheDocument();
+      await act(async () => {});
+      expect(screen.queryByTestId("land-transfer")).toBeNull();
+    });
   });
 
   it("sees the price and no way to buy it while it can't send on Ethereum", async () => {
