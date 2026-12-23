@@ -142,7 +142,7 @@ fn parties(s: &Settings, e: &Event, lines: &[Value]) -> String {
     let Some(payer) = e.wallet() else { return who };
     if !matches!(
         e.field("method"),
-        "MANA" | "Credits" | "Credits + MANA" | "sharedCredits"
+        "MANA" | "Credits" | "Credits + MANA" | "sharedCredits" | "sharedCreditsWithMana"
     ) {
         return who;
     }

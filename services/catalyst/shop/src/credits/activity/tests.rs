@@ -228,19 +228,29 @@ async fn a_purchase_can_name_the_recipient_even_when_the_payer_has_no_profile() 
         .unwrap();
     assert_eq!(unchanged, 0);
     drop(conn);
-    e.data["method"] = json!("sharedCredits");
-    e.data["payment"] = json!("Credits (20 MANA equivalent)");
-    let card = cards::render(&s, &[e]);
-    let text = card["blocks"][0]["text"]["text"].as_str().unwrap();
-    assert!(text.contains(&format!(
-        "Paid by <{}/shop/accounts/{ADDRESS}|0x12…ab>",
-        s.site
-    )));
-    assert!(text.contains(&format!(
-        "Received by <{}/shop/accounts/{to}|Sky¦&lt;!channel&gt;>",
-        s.site
-    )));
-    assert!(!card.to_string().contains("<!channel>"));
+    for (method, payment) in [
+        ("Credits + MANA", "50 Credits + 10 MANA"),
+        ("sharedCredits", "Credits (20 MANA equivalent)"),
+        (
+            "sharedCreditsWithMana",
+            "Credits (5 MANA equivalent) + 15 MANA",
+        ),
+    ] {
+        e.data["method"] = json!(method);
+        e.data["payment"] = json!(payment);
+        let card = cards::render(&s, std::slice::from_ref(&e));
+        let text = card["blocks"][0]["text"]["text"].as_str().unwrap();
+        assert!(text.contains(payment));
+        assert!(text.contains(&format!(
+            "Paid by <{}/shop/accounts/{ADDRESS}|0x12…ab>",
+            s.site
+        )));
+        assert!(text.contains(&format!(
+            "Received by <{}/shop/accounts/{to}|Sky¦&lt;!channel&gt;>",
+            s.site
+        )));
+        assert!(!card.to_string().contains("<!channel>"));
+    }
 }
 
 #[test]
