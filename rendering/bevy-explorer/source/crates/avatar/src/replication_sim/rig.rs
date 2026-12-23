@@ -315,6 +315,13 @@ mod tests {
             let ahead = exact.z - frame.pos.z;
             assert!((f64::from(ahead) - 8.0 * late).abs() < 1e-3, "{ahead} m");
         }
+        // across its way it has not moved at all, on any frame
+        for i in 1..=300_usize {
+            for late in [-0.002, -0.0013, 0.0007, 0.0015] {
+                let frame = scenario.rendered(i, i as f64 * SOURCE_FRAME + late);
+                assert_eq!(frame.pos.x, exact.x, "frame {i}, {late} s off");
+            }
+        }
         let recording = run(
             &scenario,
             &Net::CLEAN,

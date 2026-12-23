@@ -808,10 +808,12 @@ mod tests {
     /// A run's window as the analyzers read it (`replication_metrics.py`): from 1 s after both
     /// sides start to 1 s before either ends, `n` points of the grid, the source's and the
     /// observer's velocities on it, and the lag `k`, in grid points, the one shift of the source's
-    /// path that lies closest on average to the observer's drawing while the source moves.
+    /// path that lies closest on average to the observer's drawing while the source moves; `off`,
+    /// how far the drawing is from the path so shifted at each of those points, metres.
     struct Window {
         k: usize,
         n: usize,
+        off: Vec<f64>,
         va: Vec<Option<[f64; 2]>>,
         vb: Vec<Option<[f64; 2]>>,
     }
@@ -827,19 +829,19 @@ mod tests {
             .iter()
             .map(|v| v.is_some_and(|[x, z]| x.hypot(z) >= 0.5))
             .collect();
-        let mut best: Option<(usize, f64)> = None;
+        let mut best: Option<(usize, f64, Vec<f64>)> = None;
         for k in 0..54 {
             let d: Vec<f64> = (k..n)
                 .filter(|i| moving[i - k])
                 .map(|i| (pb[i][0] - pa[i - k][0]).hypot(pb[i][1] - pa[i - k][1]))
                 .collect();
             let mean = d.iter().sum::<f64>() / d.len() as f64;
-            if d.len() >= 30 && best.is_none_or(|(_, b)| mean < b) {
-                best = Some((k, mean));
+            if d.len() >= 30 && best.as_ref().is_none_or(|(_, b, _)| mean < *b) {
+                best = Some((k, mean, d));
             }
         }
-        let k = best.expect("the source moves").0;
-        Window { k, n, va, vb }
+        let (k, _, off) = best.expect("the source moves");
+        Window { k, n, off, va, vb }
     }
 
     /// The velocity jumps of a run as the analyzers count them from a recording of the rig
@@ -850,7 +852,7 @@ mod tests {
     /// frame on time, so the analyzers' hitches leave nothing out. The jumps, and the seconds of
     /// steady motion they are counted over.
     fn analyzer_jumps(recording: &Recording) -> (usize, f64) {
-        let Window { k, n, va, vb } = analyzer_window(recording);
+        let Window { k, n, va, vb, .. } = analyzer_window(recording);
         let steady = steady(&va);
         let (mut jumps, mut secs, mut inside) = (0, 0.0, false);
         for i in VEL.max(k)..n {
@@ -938,6 +940,30 @@ mod tests {
         assert!(
             (rate - live).abs() <= (0.2 * live).max(8.0),
             "{rate:.1} jumps a minute, the local sessions {live}"
+        );
+    }
+
+    /// Without impairment the rig's observer draws the player as far off its path as the headed
+    /// sessions' observers do: over ten seeds the median distance at the one lag (the analyzers'
+    /// `pos_p50_cm`) stands within the agreement's 0.6 cm (or a fifth, whichever is more) of
+    /// theirs. Started on a point of the position grid, the player was sent exactly across its way,
+    /// and the median came to 3.6 cm.
+    #[test]
+    fn the_rig_on_clean_draws_the_player_as_far_off_as_the_local_sessions_do() {
+        let clean = link_cases::find("clean").unwrap();
+        let (scenario, net) = scenario(clean, None, local()).unwrap();
+        let mut off: Vec<f64> = (1..=10)
+            .flat_map(|seed| {
+                let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
+                analyzer_window(&run(&scenario, &net, Frames::at(60.0), seed, &mut receiver)).off
+            })
+            .collect();
+        off.sort_by(f64::total_cmp);
+        let median = 100.0 * off[off.len() / 2];
+        let live = recorded("clean", "pos_p50_cm");
+        assert!(
+            (median - live).abs() <= (0.2 * live).max(0.6),
+            "{median:.1} cm off, the local sessions {live}"
         );
     }
 

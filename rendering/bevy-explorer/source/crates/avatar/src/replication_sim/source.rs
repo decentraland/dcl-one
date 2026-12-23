@@ -70,6 +70,10 @@ pub const START: Vec3 = Vec3::new(
     0.0,
     -(640.0 + 127.0 * 16.0 / 255.0),
 );
+/// The middle of parcel 20,40, where the live runner stands the player of a key script: midway
+/// between two points of the Pulse position grid on both axes, so its observer draws it 3.1 cm
+/// off on each.
+const PARCEL_MIDDLE: Vec3 = Vec3::new(328.0, 0.0, -648.0);
 /// North, the way the avatar faces at a yaw of zero.
 const NORTH: Vec3 = Vec3::NEG_Z;
 
@@ -260,6 +264,8 @@ pub struct Scenario {
     pub frames: Vec<SourceFrame>,
     /// What the player does at each moment of one play of the script.
     script: Arc<dyn Fn(f64) -> Input + Send + Sync>,
+    /// Where the player stands as the script starts.
+    start: Vec3,
     /// How long one play of the script takes, seconds.
     period: f64,
     /// The source's client is on a Pulse server that carries the scene-driven animation: its
@@ -340,10 +346,10 @@ impl Track {
     }
 
     /// `frames`, plays of `period` seconds back to back, moved onto the track: each frame's
-    /// horizontal position and velocity are the track's at its time in its play, each play from
-    /// where the one before ended, and its height and vertical velocity the track's ground plus
+    /// horizontal position and velocity are the track's at its time in its play, from `start` and
+    /// each later play from where the one before ended, and its height and vertical velocity the track's ground plus
     /// the body's own above the flat ground (a jump's).
-    fn lay(&self, frames: Vec<SourceFrame>, period: f64) -> Vec<SourceFrame> {
+    fn lay(&self, frames: Vec<SourceFrame>, start: Vec3, period: f64) -> Vec<SourceFrame> {
         let per_play = (period / SOURCE_FRAME).round() as usize;
         let last = frames.len() - 1;
         let lap = self.at(period) - self.at(0.0);
@@ -358,8 +364,8 @@ impl Track {
                 };
                 let t = played as f64 * SOURCE_FRAME;
                 let ground = self.at(t);
-                let mut pos = START + Vec3::new(lap.x, 0.0, lap.z) * play as f32 + ground;
-                pos.y += frame.pos.y - START.y;
+                let mut pos = start + Vec3::new(lap.x, 0.0, lap.z) * play as f32 + ground;
+                pos.y += frame.pos.y - start.y;
                 SourceFrame {
                     pos,
                     vel: self.velocity(t) + Vec3::Y * frame.vel.y,
@@ -605,7 +611,7 @@ impl Scenario {
         duration: f64,
         script: impl Fn(f64) -> Input + Send + Sync + 'static,
     ) -> Self {
-        Self::play(name, duration, 1, Arc::new(script))
+        Self::play(name, START, duration, 1, Arc::new(script))
     }
 
     /// This scenario with its script played `times` over, back to back: each play starts with the
@@ -616,7 +622,13 @@ impl Scenario {
             live_frame_clock: self.live_frame_clock,
             tier: self.tier,
             warm_up: self.warm_up,
-            ..Self::play(self.name, self.period, times, self.script.clone())
+            ..Self::play(
+                self.name,
+                self.start,
+                self.period,
+                times,
+                self.script.clone(),
+            )
         };
         match &self.track {
             Some(track) => played.on_track(track.clone()),
@@ -630,7 +642,7 @@ impl Scenario {
     /// The track's ground under it is no air to the sender ([`SourceFrame::terrain`]).
     pub fn on_track(self, track: Arc<Track>) -> Self {
         Self {
-            frames: track.lay(self.frames, self.period),
+            frames: track.lay(self.frames, self.start, self.period),
             track: Some(track),
             ..self
         }
@@ -659,15 +671,16 @@ impl Scenario {
         Self { tier, ..self }
     }
 
-    /// Run `script`, `period` seconds long, `times` over at the source's frame rate.
+    /// Run `script`, `period` seconds long, from `start`, `times` over at the source's frame rate.
     fn play(
         name: &'static str,
+        start: Vec3,
         period: f64,
         times: usize,
         script: Arc<dyn Fn(f64) -> Input + Send + Sync>,
     ) -> Self {
         let mut body = Body {
-            pos: START,
+            pos: start,
             vel: Vec3::ZERO,
             ground: None,
             damped: Vec3::ZERO,
@@ -698,6 +711,7 @@ impl Scenario {
             duration: period * times as f64,
             frames,
             script,
+            start,
             period,
             clips_over_pulse: false,
             live_frame_clock: false,
@@ -719,7 +733,9 @@ impl Scenario {
             let from = &self.frames[f.floor() as usize];
             let to = &self.frames[f.ceil() as usize];
             let share = f.fract() as f32;
-            frame.pos = from.pos.lerp(to.pos, share);
+            // exact along an axis it does not move on, unlike `Vec3::lerp`: a player midway between
+            // two points of the position grid is sent to one of them on every frame
+            frame.pos = from.pos + (to.pos - from.pos) * share;
             frame.terrain = from.terrain.lerp(to.terrain, share);
         }
         frame
@@ -746,7 +762,8 @@ impl Scenario {
     /// a Pulse server that carries the scene's clips, as the live clients do: the scene's
     /// locomotion clip and its speed follow its movement blend ([`Locomotion`]), so its state
     /// keeps changing for a while after a stop. It renders on a live client's frame clock
-    /// ([`Self::live_frame_clock`]).
+    /// ([`Self::live_frame_clock`]). It starts where the live runner stands its player
+    /// ([`PARCEL_MIDDLE`]).
     pub fn keys(name: &'static str, held: Vec<Held>) -> Self {
         Self::timed(name, held, Vec::new(), Vec::new())
     }
@@ -759,7 +776,7 @@ impl Scenario {
         // a press is one frame's, the nearest
         let frame = |t: f64| (t / SOURCE_FRAME).round() as i64;
         let jumps: Vec<i64> = jumps.into_iter().map(frame).collect();
-        let scenario = Self::record(name, duration, move |t| {
+        let script = move |t| {
             let jump = jumps.contains(&frame(t));
             if let Some(moved) = moves.iter().find(|m| (m.from..m.to).contains(&t)) {
                 return Input {
@@ -815,11 +832,10 @@ impl Scenario {
                 gait,
                 ..Default::default()
             }
-        })
-        .over_pulse();
+        };
         Self {
             live_frame_clock: true,
-            ..scenario
+            ..Self::play(name, PARCEL_MIDDLE, duration, 1, Arc::new(script)).over_pulse()
         }
     }
 
