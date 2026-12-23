@@ -165,6 +165,27 @@ describe('when what a run says holds a credential', () => {
     assert.deepEqual(files.sort(), ['console.txt', 'run.json'])
     for (const file of files) assert.doesNotMatch(await readFile(path.join(dir, file), 'utf8'), /planted/)
   })
+
+  describe('and it is quoted in the error of a measured run', () => {
+    let record: RunRecord
+
+    beforeEach(() => {
+      const error = `the server said {"signature":"fake-planted-${'planted-'.repeat(6)}"}`
+      const phase = { name: 'at plaza', startMs: 0, durationMs: 1, marks: {}, error }
+      const client = { target: 'app', version: 'bevy-web-1', browser: 'Chrome' }
+      const settings = { gpu: 'GPU', view: { width: 1, height: 1, pixelRatio: 1 }, headless: false, holdSeconds: null }
+      record = { schema: 1, kind: 'measure', scenario: 'stand', params: {}, startedAt: '2026-12-23T09:00:00.000Z', settings, client, machine: {}, load: { before: 0, after: 0 }, phases: [phase], invalid: [], notes: [], error } as unknown as RunRecord
+    })
+
+    it('should not keep it in the page either, where quotes are escaped', async () => {
+      await keep(dir, { redact: scrubCredentials }, record, {})
+      assert.match(await readFile(path.join(dir, 'report.html'), 'utf8'), /the server said/)
+      for (const file of ['run.json', 'summary.txt', 'report.html']) {
+        const text = await readFile(path.join(dir, file), 'utf8')
+        assert.equal(text.includes('planted'), false, file)
+      }
+    })
+  })
 })
 
 describe('when a phase is printed', () => {

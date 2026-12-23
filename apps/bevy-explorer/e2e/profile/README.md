@@ -25,8 +25,9 @@ A scenario is a file of yours, or the name of one in `profile/scenarios`:
 A place is `genesis`, a world's name or a parcel such as `-71,-18`.
 
 `doctor` names what is missing and what to do about it: Node, Chrome, a GPU, disk space, a quiet
-computer, the browser's memory and dcl.dev's file limit. It stays in the lobby, so it uses none of that
-limit.
+computer, the browser's memory and dcl.dev's file limit. It asks six times for one scene file's
+headers and loads no scene. A run can still be refused later: each of dcl.dev's servers counts for
+itself.
 
 A build folder is the CI artifact `bevy-explorer-web-<sha>` unpacked, or `apps/bevy-explorer/dist/web`
 after `make web`. The window has to stay visible: a hidden page pauses the engine.

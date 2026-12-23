@@ -138,8 +138,10 @@ export async function loadScenario(name: string): Promise<Scenario> {
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`
 
 /** Everything a run leaves, without credentials. */
-export async function keep(dir: string, client: Pick<DclDevClient, 'redact'>, record: RunRecord, files: RunResult['files']): Promise<void> {
+export async function keep(dir: string, client: Pick<DclDevClient, 'redact'>, said: RunRecord, files: RunResult['files']): Promise<void> {
   await mkdir(dir, { recursive: true })
+  // before it is put into HTML, whose escaped quotes hide a credential's field
+  const record = JSON.parse(JSON.stringify(said), (_, value) => (typeof value === 'string' ? client.redact(value) : value)) as RunRecord
   const all: RunResult['files'] = { ...files, 'run.json': `${JSON.stringify(record, null, 2)}\n` }
   if (record.kind === 'measure') {
     all['summary.txt'] = `${summary(record).join('\n')}\n`
@@ -242,10 +244,14 @@ async function doctor(options: ClientOptions): Promise<number> {
   tell(...machineFindings({ node: process.version, chrome, freeGiB: await freeGiB(slotsDir()), loadPerCore: loadPerCore() }), await contentFinding())
   if (chrome) {
     try {
-      await withClient(options, async (client) => {
-        tell(...clientFindings(await lobby(client)))
+      const status = await withClient(options, async (client, ending) => {
+        const seen = await lobby(client)
+        if (ending.ended) return 1
+        tell(...clientFindings(seen))
         return 0
       })
+      // interrupted: it found nothing out
+      if (status !== 0) return status
     } catch (error) {
       tell({ state: 'problem', what: `the client does not open: ${message(error)}` })
     }

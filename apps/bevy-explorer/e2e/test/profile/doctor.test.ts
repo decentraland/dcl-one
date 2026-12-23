@@ -49,10 +49,18 @@ describe('when the client in the lobby is examined', () => {
     }
   })
 
-  it('should find nothing wrong with a good one, nor with a live page that tells no optimization', () => {
+  it('should find nothing wrong with a good one', () => {
     assert.deepEqual(new Set(states(clientFindings(lobby))), new Set(['ok']))
-    lobby.facts = { ...lobby.facts, optimized: null }
-    assert.deepEqual(new Set(states(clientFindings(lobby))), new Set(['ok']))
+  })
+
+  describe('and it is the live page, which tells no optimization', () => {
+    beforeEach(() => {
+      lobby.facts = { ...lobby.facts, optimized: null }
+    })
+
+    it('should find nothing wrong', () => {
+      assert.deepEqual(new Set(states(clientFindings(lobby))), new Set(['ok']))
+    })
   })
 
   for (const [what, change, state, says] of [

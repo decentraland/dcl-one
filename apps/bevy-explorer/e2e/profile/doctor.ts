@@ -63,7 +63,7 @@ export function clientFindings({ facts, display, memory, notes }: Lobby): Findin
   ]
 }
 
-/** Whether dcl.dev gives this network scene files now. */
+/** Whether dcl.dev refuses this network scene files now, as far as six requests for one file's headers tell. */
 export async function contentFinding(): Promise<Finding> {
   try {
     const response = await fetch(`${DCL_DEV}/content/entities/active`, {
@@ -74,7 +74,7 @@ export async function contentFinding(): Promise<Finding> {
     })
     const [scene] = (await response.json()) as { content: { hash: string }[] }[]
     const until = await refusedUntil(`${DCL_DEV}/content/contents/${scene!.content[0]!.hash}`)
-    return until ? { state: 'problem', what: 'dcl.dev refuses this network more scene files', fix: until } : { state: 'ok', what: 'dcl.dev gives this network scene files' }
+    return until ? { state: 'problem', what: 'dcl.dev refuses this network more scene files', fix: until } : { state: 'ok', what: 'dcl.dev does not refuse this network scene files' }
   } catch {
     return { state: 'problem', what: 'dcl.dev does not answer', fix: 'check the network' }
   }
@@ -92,7 +92,7 @@ export async function freeGiB(folder: string): Promise<number> {
   }
 }
 
-/** What the client in the lobby says: it enters no place, so it asks for no scene file. */
+/** What the client in the lobby says: it enters no place, so it loads no scene. */
 export async function lobby(client: DclDevClient): Promise<Lobby> {
   const notes: string[] = []
   const memory = await browserMemory(await client.processes(), (problem) => notes.push(problem))
