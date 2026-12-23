@@ -259,6 +259,27 @@ describe('ShopEthereumSend for a transfer', () => {
       )
     })
 
+    it.each([
+      ['changed', false],
+      ["couldn't be read", null]
+    ] as const)('should say once that control of a NAME changed, and keep what a new try takes, when who controls it %s', (_, stillGiven) => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillOut={[BETO]}
+          stillHeld
+          stillGiven={stillGiven}
+          halfway
+          state={{ kind: 'failed', reason: 'rejected', cause: 'record-moved', steps: [{ step: 'transfer', state: 'waiting' }] }}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(
+        `Control of the NAME changed after it was handed over, so this try wasn't sent. What you sent before to ${BETO} can still go through. The NAME is still yours. Trying again hands over control first.`
+      )
+      expect(screen.getByRole('status')).not.toHaveTextContent(/control of it changed|couldn't check/)
+    })
+
     it('should name each of them', () => {
       out({}, [BETO, ANA])
       expect(screen.getByRole('status')).toHaveTextContent(`What you sent before to ${BETO} and to ${ANA} can still go through.`)
