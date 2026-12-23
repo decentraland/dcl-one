@@ -729,7 +729,7 @@ const postingWith =
   };
 
 /** `onPosted`: the relay was handed the signed cancellation, which may land whatever it answers. */
-export async function cancelTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; mode?: CancelMode; wait?: WaitOptions; onPosted?: () => void }): Promise<string> {
+export async function cancelTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; mode?: CancelMode; wait?: WaitOptions; reserveNonce?: (nonce: bigint) => void; onSubmitted?: (hash: string) => void; onPosted?: () => void }): Promise<string> {
   const { provider, trade, mode = "auto" } = opts;
   const readTimeoutMs = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const signer = await bounded(walletAccount(provider), readTimeoutMs);
@@ -741,7 +741,10 @@ export async function cancelTrade(opts: { provider: Eip1193Provider; review: Rev
   if (isPolygon(trade.chainId) && mode !== "direct") {
     try {
       const data = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args });
-      const hash = await sendMetaTransaction({ review: opts.review, provider, contract: marketplace, kind: "offchain", functionData: data, fetchImpl: postingWith(opts.onPosted), ...bound });
+      const nonce = opts.reserveNonce ? await bounded(readNonce(marketplace, signer), readTimeoutMs) : undefined;
+      if (nonce !== undefined) opts.reserveNonce?.(nonce);
+      const hash = await sendMetaTransaction({ review: opts.review, provider, contract: marketplace, kind: "offchain", functionData: data, nonce, fetchImpl: postingWith(opts.onPosted), ...bound });
+      opts.onSubmitted?.(hash);
       return await waitForReceipt(trade.chainId, hash, "The cancellation", opts.wait);
     } catch (e) {
       if (declined(e)) throw e;
@@ -752,6 +755,7 @@ export async function cancelTrade(opts: { provider: Eip1193Provider; review: Rev
   }
   // sendCall reads the wallet's network itself, within the read bound: a wallet that never answers ends the cancellation unsent.
   const hash = await sendCall(provider, { review: opts.review, chainId: trade.chainId, to: marketplace.address, abi: MARKETPLACE_ABI, functionName: "cancelSignature", args, ...bound });
+  opts.onSubmitted?.(hash);
   return waitForReceipt(trade.chainId, hash, "The cancellation", opts.wait);
 }
 

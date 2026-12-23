@@ -9,7 +9,7 @@ import type { WalletKind } from "@dcl/one-ui/apps/shop/session";
 import { registerBoundSender, registerBoundSigner, typedDataSnapshot, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import { isEthereumChain, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
 import { intentClass, type IntentClass } from "@shop/market/lib/resaleIntent";
-import { boundKind, checkSigningIntent, type BidIntent, type SigningIntent } from "@shop/market/lib/signingIntent";
+import { boundKind, checkSigningIntent, type BidIntent, type ListingIntent, type SigningIntent } from "@shop/market/lib/signingIntent";
 
 import { landChainId } from "../shop/land-chain";
 import { magicSigningKeyFor } from "./magic-session";
@@ -80,11 +80,11 @@ const noSend: EthereumSend = async () => {
   throw new WalletError("The in-app wallet does not send purchases on Ethereum here.", 4200);
 };
 
-/** Signs `account`'s confirmed offer on a token on Ethereum (`features/shop/market/ethereum/offerSigner.ts`). */
-export type EthereumOfferSign = (account: string, typedData: unknown, intent: BidIntent, live: () => boolean) => Promise<string>;
+/** Signs `account`'s confirmed offer on a token on Ethereum, or its listing of one (`features/shop/market/ethereum/offerSigner.ts`). */
+export type EthereumOfferSign = (account: string, typedData: unknown, intent: BidIntent | ListingIntent, live: () => boolean) => Promise<string>;
 
 const noOffer: EthereumOfferSign = async () => {
-  throw new WalletError("The in-app wallet does not sign offers on Ethereum here.", 4200);
+  throw new WalletError("The in-app wallet does not sign offers or listings on Ethereum here.", 4200);
 };
 
 /**
@@ -138,9 +138,9 @@ const managedCheck: ManagedTypedDataCheck = async (typedData) => {
  * account's assets on terms only its screen knows, so it is signed only through the screen's confirmed intent
  * (`@shop/market/lib/intentProvider`), never on a plain request. Likewise it sends nothing on a plain request: a
  * purchase on Ethereum paid from the account's own ETH and MANA is sent only through the screen's confirmed intent, by
- * `send`, a step at a time, which the host hands it (none: it sends nothing). And an offer on a token there is signed only
+ * `send`, a step at a time, which the host hands it (none: it sends nothing). And an offer on a token there, or its listing, is signed only
  * by `signOffer`, with a check of its own: `check` takes nothing on Ethereum, so nothing else is ever signed there.
- * A step of a resale (a marketplace's permission, a resale listing or its cancellation, an offer's acceptance) is signed only as `resale`
+ * On Polygon, a step of a resale (a marketplace's permission, a resale listing or its cancellation, an offer's acceptance) is signed only as `resale`
  * allows, which the web Shop's host alone hands it (none: never), for as long as it holds.
  */
 export function managedShopProvider(
@@ -191,6 +191,9 @@ export function managedShopProvider(
     // Checked again here, by the signer: the intent is the screen's, the typed data the builder's.
     checkSigningIntent(intent, typed);
     if (intent.account.toLowerCase() !== self) throw new WalletError("The in-app wallet signs only for its own account.", 4100);
+    // On Ethereum, an offer or a listing of a token has a check and a signer of its own.
+    const trades = intent.kind === "bid" || (intent.kind === "listing" && intent.asset.kind === "token");
+    if (trades && isEthereumChain(intent.chainId) && from.toLowerCase() === self) return signOffer(self, typed, intent, live);
     const step = classOf(intent);
     // A resale step holds only while the web Shop's operation does: read with the confirmation at every point the signer
     // reads it, the check's and Magic's waits included, and once more before the signature is handed back.
@@ -199,7 +202,6 @@ export function managedShopProvider(
       const holds = await resale(self, intent, typed, step);
       held = () => live() && holds();
     }
-    if (intent.kind === "bid" && isEthereumChain(intent.chainId) && from.toLowerCase() === self) return signOffer(self, typed, intent, live);
     return signChecked(from, typed, held);
   });
   registerBoundSender(

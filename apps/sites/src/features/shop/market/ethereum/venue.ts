@@ -1,20 +1,25 @@
 // What an email account buys on Ethereum, from what the item page already holds for a browser wallet: a legacy order
 // (an L1 resale, a LAND parcel, an Estate with the fingerprint read on open), a signed trade, or a NAME. Beside them, the
-// two things its own offers take, the approval they share and a cancel, and a token it gives away. From each come the
+// two things its own offers take, the approval they share and a cancel, a token it gives away, and the actions of `actions.ts`. From each come the
 // venue the guard checks (`@shop/market/lib/sendIntent`), the key its records are kept under, and the reads that tell,
 // before anything is sent, whether the venue would still sell: a cause is given only on positive evidence.
-import { encodeAbiParameters, hashTypedData, keccak256, parseAbi, type Abi, type Hex } from "viem";
+import { keccak256, parseAbi, type Abi, type Hex } from "viem";
 
 import type { ShopEthereumItem, ShopEthereumRefusal, ShopEthereumStep } from "@dcl/one-ui";
 import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
 import { ASSET_TYPE } from "@shop/market/lib/intentParts";
-import { ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
+import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { ensRegistryAbi, nameRecordOf, registrarAbi } from "@shop/names/name";
+import { actionCall, type EthereumAction } from "@shop/market/lib/ethereumActions";
 import { OFFERS_CEILING, type EthereumChainId, type EthereumPurchaseIntent, type EthereumVenue, type OnChainTrade } from "@shop/market/lib/sendIntent";
-import { OFFCHAIN_MARKETPLACE_TYPES, onChainTrade, TRADE_ASSET, tradeDomain, type Trade } from "../lib/trades";
+import { tradeSignatureKeys } from "../lib/tradeSignatureKeys";
+import { onChainTrade, TRADE_ASSET, type Trade } from "../lib/trades";
+import { actionKey, actionProves, actionState, actionStep, isActionAlone } from "./actions";
 import { blockTime, callAt, codeAt, isRevert, onceBlockIsThere, type Sleep } from "./chain";
 import { onChain, type SendRecord } from "./records";
+
+export { tradeSignatureKeys };
 
 /** A legacy order as the item page holds it. */
 export type LegacyOrderInput = { contractAddress: string; tokenId: string; price: string; chainId: number; marketplaceAddress?: string | null };
@@ -42,7 +47,9 @@ export type EthereumPurchase =
    * (`readEstateAsShown`); none for anything else, nor for one only followed from its records. Another recipient is another
    * purchase: nothing changes who this one is for.
    */
-  | { kind: "transfer"; chainId: number; contractAddress: string; tokenId: string; to: string; fingerprint?: Hex | null; item: ShopEthereumItem };
+  | { kind: "transfer"; chainId: number; contractAddress: string; tokenId: string; to: string; fingerprint?: Hex | null; item: ShopEthereumItem }
+  /** One of `ethereumActions.ts`, with what its page showed. */
+  | { kind: "action"; chainId: number; action: EthereumAction; item: ShopEthereumItem };
 
 /** The chain a purchase settles on. */
 export function purchaseChain(purchase: EthereumPurchase, buildChainId: EthereumChainId): number {
@@ -60,6 +67,7 @@ export function purchaseChain(purchase: EthereumPurchase, buildChainId: Ethereum
     case "cancel":
       return purchase.trade.chainId;
     case "transfer":
+    case "action":
       return purchase.chainId;
   }
 }
@@ -72,13 +80,26 @@ const keyOf = {
   offer: (chain: number, marketplace: string) => `${chain}:offer:${marketplace.toLowerCase()}`,
   cancel: (chain: number, marketplace: string, signature: Hex) => `${chain}:cancel:${marketplace.toLowerCase()}:${keccak256(signature)}`,
   transfer: (chain: number, contract: string, tokenId: string, to: string) => `${chain}:transfer:${tokenOf(contract, tokenId)}:${to.toLowerCase()}`,
+  action: (chain: number, action: EthereumAction) => `${chain}:${actionKey(action)}`,
 };
 
-/** Whether a key is a cancel's. It takes no MANA, so it waits for no purchase and none waits for it. */
-export const isCancel = (key: string): boolean => /^\d+:cancel:/.test(key);
+/** Whether a key is a cancel's, or an action's like it. It takes no MANA, so it waits for no purchase and none waits for it. */
+export const waitsForNobody = (key: string): boolean => /^\d+:cancel:/.test(key) || isActionAlone(key);
 
 /** The recipient a transfer's key names; null for any other key. */
 const recipientOf = (key: string): string | null => /^\d+:transfer:0x[0-9a-f]{40}:\d+:(0x[0-9a-f]{40})$/.exec(key)?.[1] ?? null;
+
+/** The token a transfer's key is for, whoever it goes to (`<chain>:transfer:<contract>:<id>:`); null for any other key. */
+export const transferredToken = (key: string): string | null => /^(\d+:transfer:0x[0-9a-f]{40}:\d+:)0x[0-9a-f]{40}$/.exec(key)?.[1] ?? null;
+
+/** The token a key's send takes out of the account, given or sold to an offer (`<chain>:<contract>:<id>`); null for any other key. */
+export function leavingToken(key: string): string | null {
+  const found = /^(\d+):(?:transfer|action:acceptOffer:0x[0-9a-f]{40}):(0x[0-9a-f]{40}:\d+):0x[0-9a-f]+$/.exec(key);
+  return found && `${found[1]}:${found[2]}`;
+}
+
+/** Whether two purchases both take the same token out of the account: once one is mined, the other reverts. */
+export const rivals = (one: string, other: string): boolean => one !== other && leavingToken(one) !== null && leavingToken(one) === leavingToken(other);
 
 /** The account's transfers of one token in its records, each with who it was for. */
 export function transfersOf(records: readonly SendRecord[], chainId: number, contract: string, tokenId: string): { record: SendRecord; to: string }[] {
@@ -107,6 +128,8 @@ export function purchaseKey(purchase: EthereumPurchase, buildChainId: EthereumCh
       return keyOf.cancel(chain, purchase.trade.contract, purchase.trade.signature as Hex);
     case "transfer":
       return keyOf.transfer(chain, purchase.contractAddress, purchase.tokenId, purchase.to);
+    case "action":
+      return keyOf.action(chain, purchase.action);
   }
 }
 
@@ -136,17 +159,20 @@ export function intentPurchaseKey({ chainId, venue }: Pick<EthereumPurchaseInten
       return keyOf.cancel(chainId, venue.marketplace, venue.trade.signature);
     case "transfer":
       return keyOf.transfer(chainId, venue.contract, venue.tokenId.toString(), venue.to);
+    case "action":
+      return keyOf.action(chainId, venue.action);
   }
 }
 
-const TRANSFER_CAUSES: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(["moved", "cannot-receive", "estate-empty", "estate-changed", "record-moved"]);
+const TRANSFER_CAUSES: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(["moved", "cannot-receive", "too-many-tries", "decentraland-contract", "estate-empty", "estate-changed", "record-moved"]);
 
-/** A cause fits its step: a listing's for a purchase, the NAME's for a registration, an acceptance for a cancel, its own for a transfer. */
+/** A cause fits its step: a listing's for a purchase, the NAME's for a registration, an acceptance for a cancel, its own for a transfer or an action. */
 export function pairedCause(cause: ShopEthereumRefusal | null, venue: EthereumVenue): ShopEthereumRefusal | null {
   if (cause === null) return null;
   if (venue.kind === "name") return cause === "name-taken" ? cause : null;
   if (venue.kind === "cancel") return cause === "accepted" ? cause : null;
   if (venue.kind === "transfer") return TRANSFER_CAUSES.has(cause) ? cause : null;
+  if (venue.kind === "action") return actionProves(venue.action, cause) ? cause : null;
   return cause === "sold" || cause === "listing-ended" ? cause : null;
 }
 
@@ -162,6 +188,7 @@ export function decimalTokenId(id: string): string {
 /** The step names the screens use: a NAME's own step is its registration, a cancel's the cancel, a transfer's the transfer, after a NAME's record. */
 export function screenStep(purchase: EthereumPurchase, step: "approve" | "buy"): ShopEthereumStep {
   if (step === "approve") return purchase.kind === "transfer" ? "record" : "approve";
+  if (purchase.kind === "action") return actionStep(purchase.action);
   return purchase.kind === "name" ? "register" : purchase.kind === "cancel" || purchase.kind === "transfer" ? purchase.kind : "buy";
 }
 
@@ -220,6 +247,18 @@ export function venueOf(purchase: EthereumPurchase, account: string, chainId: Et
       const record = contract === landNetwork(chainId).nameRegistrar.toLowerCase();
       return { kind: "transfer", contract, tokenId: BigInt(purchase.tokenId), to: purchase.to.toLowerCase(), fingerprint, record };
     }
+    case "action":
+      return isAllowedAction(purchase.action, account, chainId) ? { kind: "action", action: purchase.action } : null;
+  }
+}
+
+/** Whether the guard would let the account send `action`: asked first, so a page never reviews one it would refuse. */
+function isAllowedAction(action: EthereumAction, account: string, chainId: EthereumChainId): boolean {
+  try {
+    actionCall(action, chainId, account.toLowerCase());
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -270,42 +309,6 @@ const TRADES_STATE_ABI = parseAbi([
   "function signerSignatureIndex(address) view returns (uint256)",
 ]);
 
-/**
- * The keys a Decentraland marketplace may record a trade's uses and cancellation under, one per generation of the
- * contract: the signature's hash (the first), `keccak256(abi.encode(signer, keccak256(signature)))` (since the
- * contract keyed them per signer), and `keccak256(abi.encode(signer, digest))` on the EIP-712 digest of the trade (the
- * newest). A trade is recorded under one of them only, so reading all three always answers: a hit in any is the trade's.
- */
-export function tradeSignatureKeys(trade: OnChainTrade, marketplace: string, chainId: EthereumChainId): Hex[] {
-  const market = marketplaceForTrade({ contract: marketplace, chainId });
-  const hashed = keccak256(trade.signature);
-  const perSigner = (handle: Hex) => keccak256(encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [trade.signer, handle]));
-  const keys: Hex[] = [hashed, perSigner(hashed)];
-  if (market) {
-    const digest = hashTypedData({
-      domain: tradeDomain(market),
-      types: OFFCHAIN_MARKETPLACE_TYPES,
-      primaryType: "Trade",
-      message: {
-        checks: {
-          uses: trade.checks.uses,
-          expiration: trade.checks.expiration,
-          effective: trade.checks.effective,
-          salt: trade.checks.salt,
-          contractSignatureIndex: trade.checks.contractSignatureIndex,
-          signerSignatureIndex: trade.checks.signerSignatureIndex,
-          allowedRoot: trade.checks.allowedRoot,
-          externalChecks: trade.checks.externalChecks,
-        },
-        sent: trade.sent.map((a) => ({ assetType: a.assetType, contractAddress: a.contractAddress, value: a.value, extra: a.extra })),
-        received: trade.received.map((a) => ({ assetType: a.assetType, contractAddress: a.contractAddress, value: a.value, extra: a.extra, beneficiary: a.beneficiary })),
-      },
-    } as never);
-    keys.push(perSigner(digest));
-  }
-  return keys;
-}
-
 type ReadAt = (call: { address: string; abi: Abi; functionName: string; args?: readonly unknown[] }) => Promise<unknown>;
 
 /** Who controls the ENS record of the NAME `tokenId` of `registrar`, at the block `at` reads. */
@@ -337,9 +340,10 @@ export async function recordIsWith(registrar: string, tokenId: bigint, to: strin
  * or a token its recipient already has. What runs out does by
  * the time of `block`, never by this device's clock: one that runs ahead would end a listing that still sells, or call over
  * an offer that can still be accepted. `time`: that time, for a live trade's intent (`ChainClock`). `given`: for a NAME's
- * transfer, whether its recipient already controls its ENS record.
+ * transfer, whether its recipient already controls its ENS record. `needs`: every read answered, and all that an offer's acceptance
+ * lacks is the marketplace's permission over the collection.
  */
-export type VenueState = { kind: "live"; time?: bigint; given?: boolean } | { kind: "ended"; cause: ShopEthereumRefusal | null } | { kind: "over" } | { kind: "unknown" };
+export type VenueState = { kind: "live"; time?: bigint; given?: boolean } | { kind: "ended"; cause: ShopEthereumRefusal | null } | { kind: "over" } | { kind: "unknown"; needs?: "permission" };
 
 export async function venueState(venue: EthereumVenue, account: string, chainId: EthereumChainId, block: bigint, sleep: Sleep): Promise<VenueState> {
   // Any of the nodes behind the RPC may answer, and one that lags doesn't have the block yet.
@@ -425,6 +429,25 @@ export async function venueState(venue: EthereumVenue, account: string, chainId:
         if (size === 0n) return { kind: "ended", cause: "estate-empty" };
         return same ? { kind: "live" } : { kind: "ended", cause: "estate-changed" };
       }
+      case "action":
+        return await actionState(venue.action, {
+          signed: (marketplace, trade) => venueState({ kind: "cancel", marketplace, trade }, account, chainId, block, sleep),
+          allowed: ({ owner, collection, marketplace }) => at({ address: collection, abi: ERC721_ABI, functionName: "isApprovedForAll", args: [owner, marketplace] }) as Promise<boolean>,
+          offer: async ({ marketplace, token, price, trade }) => {
+            const mana = (functionName: "balanceOf" | "allowance", args: readonly unknown[]) => at({ address: ethereumMana(chainId), abi: ERC20_ABI, functionName, args }) as Promise<bigint>;
+            const held = trade.received[0]!.extra;
+            const [paused, owner, allowed, balance, allowance, parcels, time] = await Promise.all([
+              at({ address: marketplace, abi: TRADES_STATE_ABI, functionName: "paused" }) as Promise<boolean>,
+              at({ address: token.contract, abi: ERC721_ABI, functionName: "ownerOf", args: [token.tokenId] }) as Promise<string>,
+              at({ address: token.contract, abi: ERC721_ABI, functionName: "isApprovedForAll", args: [account, marketplace] }) as Promise<boolean>,
+              mana("balanceOf", [trade.signer]),
+              mana("allowance", [trade.signer, marketplace]),
+              token.contract === landNetwork(chainId).estate.toLowerCase() ? (at({ address: token.contract, abi: ESTATE_REGISTRY_ABI, functionName: "verifyFingerprint", args: [token.tokenId, held] }) as Promise<boolean>) : true,
+              timeOf(),
+            ]);
+            return { open: !paused, owner: owner.toLowerCase(), allowed, paid: balance >= price && allowance >= price, parcels, time };
+          },
+        });
     }
   } catch {
     return { kind: "unknown" };

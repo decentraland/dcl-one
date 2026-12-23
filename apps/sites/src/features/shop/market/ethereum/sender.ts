@@ -37,7 +37,7 @@ import { SendLockUnavailableError, type SendLock } from "./lock";
 import { feeFloor, minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { nonceFor, resolveRecords } from "./resolve";
 import { SignInEndedError, type SignerFactory } from "./thirdweb";
-import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, recordToken, transfersOf, venueState, whyItFailed } from "./venue";
+import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, recordToken, rivals, venueState, whyItFailed } from "./venue";
 
 /** How long the in-app wallet may take to load, connect and sign. A signature that comes later is dropped, never sent. */
 export const SIGNER_DEADLINE_MS = 60_000;
@@ -63,6 +63,8 @@ export class SendRefusedError extends Error {
     readonly cause: ShopEthereumRefusal | null = null,
     /** `behind` only: the other purchase's step. */
     readonly another: Hex | null = null,
+    /** `behind` only: that step is of an earlier transfer of the same token to someone else (`nonceFor`). */
+    readonly earlierTransfer = false,
   ) {
     super(reason === "pending" ? "Your earlier transaction for this purchase is still on its way." : "Nothing was sent.");
   }
@@ -162,10 +164,10 @@ export function createEthereumSender(deps: SenderDeps) {
       // Simulated where every step of the account that was mined shows, whichever node answers.
       const block = await readable(() => headAtLeast(chainId, minedFloor(all, chainId), deps.sleep));
       if (block === null) throw new SendRefusedError("unreadable");
-      // Before the first step: a purchase's own call is simulated below, but a cancel's goes through even when it is late.
+      // Before the first step: a purchase's own call is simulated below, but a cancel's or an action's can go through even when it is late.
       // A transfer is read before each of its steps (`transferHolds`).
       if (intent.venue.kind === "transfer") await transferHolds(intent, step, self, chainId, block, deps.sleep);
-      else if (step === order[0] && (step !== "buy" || intent.venue.kind === "cancel")) {
+      else if (step === order[0] && (step !== "buy" || intent.venue.kind === "cancel" || intent.venue.kind === "action")) {
         const state = await venueState(intent.venue, self, chainId, block, deps.sleep);
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         if (state.kind === "over") throw new SendRefusedError("simulation");
@@ -189,13 +191,9 @@ export function createEthereumSender(deps: SenderDeps) {
       if (estimate > tx.gas) throw new SendRefusedError("fee");
 
       const nonce = await readable(() => nextNonce(self, chainId, all, purchase, deps));
-      // In the place of a lost transfer of this token to somebody else, it has to be the one a node would rather take.
-      if (intent.venue.kind === "transfer") {
-        const { contract, tokenId } = intent.venue;
-        const lost = transfersOf(all, chainId, contract, tokenId.toString()).flatMap(({ record }) => (record.nonce === nonce && record.purchase !== purchase && unresolved(record) ? [record] : []));
-        const floor = feeFloor(lost);
-        if (floor && (tx.maxFeePerGas < floor.maxFeePerGas || tx.maxPriorityFeePerGas < floor.maxPriorityFeePerGas)) throw new SendRefusedError("fee");
-      }
+      // In the place of another lost send of this token, it has to be the one a node would rather take.
+      const floor = feeFloor(all.filter((r) => r.nonce === nonce && unresolved(r) && rivals(r.purchase, purchase)));
+      if (floor && (tx.maxFeePerGas < floor.maxFeePerGas || tx.maxPriorityFeePerGas < floor.maxPriorityFeePerGas)) throw new SendRefusedError("fee");
       const expected = stepCall(intent, step);
       if (!expected || expected.data.toLowerCase() !== tx.data.toLowerCase() || expected.to !== tx.to) throw new SendRefusedError("intent");
       const signable = { chainId, nonce, to: tx.to as Hex, data: tx.data, value: 0n, gas: tx.gas, maxFeePerGas: tx.maxFeePerGas, maxPriorityFeePerGas: tx.maxPriorityFeePerGas };
@@ -308,7 +306,7 @@ async function nextNonce(account: string, chainId: EthereumChainId, all: readonl
   for (let tries = 1; ; tries++) {
     const found = await nonceFor(chainId, account, all, purchase, deps.now());
     if (found.kind === "free") return found.nonce;
-    if (found.kind === "behind") throw new SendRefusedError("behind", null, found.hash);
+    if (found.kind === "behind") throw new SendRefusedError("behind", null, found.hash, found.earlierTransfer);
     if (found.kind === "taken" || tries >= REACHING_TRIES) throw new SendRefusedError("pending");
     await deps.sleep(REACHING_WAIT_MS);
   }

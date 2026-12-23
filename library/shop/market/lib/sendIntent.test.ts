@@ -10,7 +10,10 @@ import {
   approveCallData,
   checkEthereumPurchaseIntent,
   checkSendIntent,
+  isRefusedContract,
+  MAX_PRIORITY_FEE_PER_GAS,
   MAX_TRANSFER_PRIORITY_FEE_PER_GAS,
+  maxPriorityFee,
   OFFERS_CEILING,
   resetCallData,
   stepsOf,
@@ -655,6 +658,11 @@ describe("a transfer", () => {
     expect(check(transfer({ to }))).toBe("to");
   });
 
+  it("should tell the contracts it refuses, whatever their capitals, from an account", () => {
+    for (const to of [LAND, WEARABLE, MANA, manaToken(CHAIN.POLYGON).address, deployedOffChainMarketplaces(CHAIN.POLYGON)[0]!.address, LAND.toUpperCase().replace("0X", "0x"), MANA.toUpperCase().replace("0X", "0x")]) expect(isRefusedContract(to)).toBe(true);
+    expect(isRefusedContract(TO)).toBe(false);
+  });
+
   it.each<[string, EthereumPurchaseIntent, MismatchReason]>([
     ["an Estate without its fingerprint", transfer({ contract: ESTATE }), "intent"],
     ["an Estate with half a fingerprint", transfer({ contract: ESTATE, fingerprint: "0xf0" }), "intent"],
@@ -727,4 +735,10 @@ describe("a transfer", () => {
       expect(check(i)).toBe(expected);
     });
   });
+});
+
+it("should let only what takes a token out offer the higher tip", () => {
+  const action = (name: string) => maxPriorityFee({ kind: "action", action: { name } } as never);
+  expect([maxPriorityFee({ kind: "transfer" } as never), action("acceptOffer")]).toEqual([MAX_TRANSFER_PRIORITY_FEE_PER_GAS, MAX_TRANSFER_PRIORITY_FEE_PER_GAS]);
+  expect([maxPriorityFee({ kind: "trade" } as never), action("allowSales"), action("unlist")]).toEqual(Array(3).fill(MAX_PRIORITY_FEE_PER_GAS));
 });

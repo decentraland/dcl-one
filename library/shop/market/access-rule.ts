@@ -79,8 +79,9 @@ export function relayedTransfer(token: { chainId: number; category: string }): b
   return isPolygon(token.chainId) && (token.category === "wearable" || token.category === "emote");
 }
 
-/** What an email account may do with a resale of its own behind `dapps-shop-email-trading`: list a token it holds, change
- * the price of its listing, take the listing down, or accept an offer on it. Anything on Ethereum stays a web3 wallet's. */
+/** What an email account may do with a resale of its own on Polygon behind `dapps-shop-email-trading`: list a token it holds,
+ * change the price of its listing, take the listing down, or accept an offer on it. What it does on Ethereum is in
+ * `lib/ethereumActions.ts`. */
 export type EmailTradeOp = "sell" | "editPrice" | "removeListing" | "acceptOffer";
 
 /**

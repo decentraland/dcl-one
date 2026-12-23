@@ -968,16 +968,16 @@ describe("what is at the address a token goes to", () => {
     throw new RpcError("execution reverted: ERC721: transfer to non ERC721Receiver implementer", 3);
   };
   /** A collection that answers each transfer as told, with `code` at the recipient. */
-  /** `code`: what is at the recipient; null for a chain that doesn't answer it. */
-  const collection = (answers: { safe?: () => unknown; plain?: () => unknown; code?: Hex | null; elsewhere?: Hex }) =>
+  /** `code`: what is at the recipient; null for a chain that doesn't answer it. `elsewhere`: the same on the other chain. */
+  const collection = (answers: { safe?: () => unknown; plain?: () => unknown; code?: Hex | null; elsewhere?: Hex | null }) =>
     (restore = fakeChain({
       chainId: CHAIN.POLYGON,
       ...(answers.code === null ? {} : { code: answers.code ? { [TO.toLowerCase()]: answers.code } : {} }),
-      elsewhere: answers.elsewhere ? { [TO.toLowerCase()]: answers.elsewhere } : {},
+      ...(answers.elsewhere === null ? {} : { elsewhere: answers.elsewhere ? { [TO.toLowerCase()]: answers.elsewhere } : {} }),
       contracts: { [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "safeTransferFrom" ? answers.safe?.() : fn === "transferFrom" ? answers.plain?.() : 0n) } },
     }));
 
-  it.each<[string, Parameters<typeof collection>[0], { contract: boolean | null; refuses: boolean | null; onOtherChain: boolean }]>([
+  it.each<[string, Parameters<typeof collection>[0], { contract: boolean | null; refuses: boolean | null; onOtherChain: boolean | null }]>([
     ["an account", {}, { contract: false, refuses: false, onOtherChain: false }],
     ["a contract that takes it", { code: "0x6001" }, { contract: true, refuses: false, onOtherChain: false }],
     ["a contract that can't", { code: "0x6001", safe: reverts }, { contract: true, refuses: true, onOtherChain: false }],
@@ -998,13 +998,16 @@ describe("what is at the address a token goes to", () => {
   const down = () => {
     throw new RpcError("RPC eth_call answered 502", 502);
   };
-  it.each<[string, Parameters<typeof collection>[0], { contract: boolean | null; refuses: boolean | null; onOtherChain: boolean }]>([
+  it.each<[string, Parameters<typeof collection>[0], { contract: boolean | null; refuses: boolean | null; onOtherChain: boolean | null }]>([
     ["the code, and still tells a refusal", { code: null, safe: reverts }, { contract: null, refuses: true, onOtherChain: false }],
     ["the code, and still tells it takes it", { code: null }, { contract: null, refuses: false, onOtherChain: false }],
     ["the calls, and still tells a contract", { code: "0x6001", safe: down, plain: down }, { contract: true, refuses: null, onOtherChain: false }],
     ["the safe call alone", { code: "0x6001", safe: down }, { contract: true, refuses: null, onOtherChain: false }],
     ["the plain call, after the safe one reverted", { code: "0x6001", safe: reverts, plain: down }, { contract: true, refuses: null, onOtherChain: false }],
     ["anything", { code: null, safe: down, plain: down }, { contract: null, refuses: null, onOtherChain: false }],
+    // Nothing is here, so a contract there may be the only one: that it is unknown is told.
+    ["the other chain, with nothing here", { elsewhere: null }, { contract: false, refuses: false, onOtherChain: null }],
+    ["the other chain, with a contract here", { code: "0x6001", elsewhere: null }, { contract: true, refuses: false, onOtherChain: false }],
   ])("tells what it read when the chain doesn't answer %s", async (_, answers, expected) => {
     collection(answers);
     expect(await readRecipient(terms)).toEqual(expected);

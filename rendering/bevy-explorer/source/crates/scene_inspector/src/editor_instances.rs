@@ -53,7 +53,7 @@ use bevy::{
     picking::Pickable,
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::mesh::skinning::SkinnedMesh,
+    render::mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh},
     scene::{InstanceId, SceneSpawner},
 };
 use bevy_console::{ConsoleCommand, ConsoleSet};
@@ -206,6 +206,8 @@ enum SetState {
 /// One drawn mesh primitive of a model, ready to draw in every copy.
 struct Part {
     mesh: Handle<Mesh>,
+    /// The weights the model gives a mesh with morph targets, which is not drawn without any.
+    morph_weights: Option<MeshMorphWeights>,
     material: Handle<SceneMaterial>,
     /// Where the primitive sits in the model, under the copy.
     transform: Transform,
@@ -278,6 +280,9 @@ fn spawn_parts(
             Pickable::IGNORE,
             ChildOf(copy),
         ));
+        if let Some(morph_weights) = part.morph_weights.clone() {
+            entity.insert(morph_weights);
+        }
         insert_gltf_scene_material(&mut entity, part.material.clone(), materials);
     }
 }
@@ -650,6 +655,7 @@ type ModelMesh = (
     &'static Mesh3d,
     Option<&'static MeshMaterial3d<StandardMaterial>>,
     Has<SkinnedMesh>,
+    Option<&'static MeshMorphWeights>,
 );
 
 /// What a template is made from and into.
@@ -658,7 +664,7 @@ struct TemplateInputs<'a, 'w, 's> {
     model_meshes: &'a Query<'w, 's, ModelMesh>,
     meshes: &'a mut Assets<Mesh>,
     base_materials: &'a Assets<StandardMaterial>,
-    images: &'a Assets<Image>,
+    images: &'a mut Assets<Image>,
     materials: &'a mut Assets<SceneMaterial>,
     shared_meshes: &'a mut SharedMeshes,
     asset_server: &'a AssetServer,
@@ -704,7 +710,7 @@ fn build_template(
     let mut parts = Vec::new();
     let mut fallback: Option<Handle<SceneMaterial>> = None;
     for entity in entities {
-        let Ok((mesh, material, skinned)) = inputs.model_meshes.get(entity) else {
+        let Ok((mesh, material, skinned, morph_weights)) = inputs.model_meshes.get(entity) else {
             continue;
         };
         if skinned {
@@ -733,10 +739,16 @@ fn build_template(
             &mesh.0,
             inputs.lookup,
             inputs.meshes,
+            inputs.images,
             inputs.asset_server,
         ) else {
             continue;
         };
+        let morph_weights = inputs
+            .meshes
+            .get(&mesh)
+            .is_some_and(Mesh::has_morph_targets)
+            .then(|| morph_weights.cloned().unwrap_or_default());
         let scene_material = material.and_then(|material| {
             scene_gltf_material(
                 inputs.lookup,
@@ -762,6 +774,7 @@ fn build_template(
         };
         parts.push(Part {
             mesh,
+            morph_weights,
             material,
             transform,
         });
@@ -817,7 +830,7 @@ fn realize_sets(
     nodes: Query<ModelNode>,
     model_meshes: Query<ModelMesh>,
     mut meshes: ResMut<Assets<Mesh>>,
-    (base_materials, images): (Res<Assets<StandardMaterial>>, Res<Assets<Image>>),
+    (base_materials, mut images): (Res<Assets<StandardMaterial>>, ResMut<Assets<Image>>),
     mut materials: ResMut<Assets<SceneMaterial>>,
     mut shared_meshes: ResMut<SharedMeshes>,
 ) {
@@ -892,7 +905,7 @@ fn realize_sets(
                     model_meshes: &model_meshes,
                     meshes: &mut meshes,
                     base_materials: &base_materials,
-                    images: &images,
+                    images: &mut images,
                     materials: &mut materials,
                     shared_meshes: &mut shared_meshes,
                     asset_server: ipfas.asset_server(),
@@ -1035,6 +1048,7 @@ mod tests {
             (0..2)
                 .map(|_| Part {
                     mesh: Handle::default(),
+                    morph_weights: None,
                     material: Handle::default(),
                     transform: Transform::IDENTITY,
                 })
@@ -1179,5 +1193,105 @@ mod tests {
             .mul_transform(Transform::from_xyz(0.0, 2.0, 0.0));
         assert!(at.translation.abs_diff_eq(expected.translation, 1e-6));
         assert!(at.translation.abs_diff_eq(Vec3::new(-1.0, 2.0, 0.0), 1e-6));
+    }
+
+    /// A model with an unskinned mesh that has a morph target, loaded cpu-side as scenes load
+    /// theirs, and a mesh without: each copy draws the first with the model's weights.
+    #[test]
+    fn copies_draw_a_morph_mesh_with_the_models_weights() {
+        use bevy::{
+            asset::RenderAssetUsages,
+            render::mesh::morph::{MorphAttributes, MorphTargetImage},
+        };
+
+        let mut app = app();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_resource::<SharedMeshes>();
+        let mut plain = Mesh::from(Cuboid::default());
+        plain.asset_usage = RenderAssetUsages::MAIN_WORLD;
+        let vertices = plain.count_vertices();
+        let target = MorphTargetImage::new(
+            [(0..vertices).map(|_| MorphAttributes::new(Vec3::Y, Vec3::ZERO, Vec3::ZERO))]
+                .into_iter(),
+            vertices,
+            RenderAssetUsages::MAIN_WORLD,
+            RenderAssetTransferPriority::default(),
+        )
+        .unwrap();
+        let server = app.world().resource::<AssetServer>().clone();
+        let target = server.add(target.0);
+        let mut morphed = plain.clone();
+        morphed.set_morph_targets(target.clone());
+        let (plain, morphed) = (server.add(plain), server.add(morphed));
+        // the server's assets arrive in the next frame
+        app.update();
+
+        let world = app.world_mut();
+        let holder = world.spawn(Transform::IDENTITY).id();
+        let mut spawn = |mesh| {
+            world
+                .spawn((Mesh3d(mesh), Transform::IDENTITY, ChildOf(holder)))
+                .id()
+        };
+        let (morphed, plain) = (spawn(morphed), spawn(plain));
+        world
+            .entity_mut(morphed)
+            .insert(MeshMorphWeights::new(vec![0.25]).unwrap());
+
+        world
+            .run_system_once(
+                move |mut commands: Commands,
+                      nodes: Query<ModelNode>,
+                      model_meshes: Query<ModelMesh>,
+                      mut meshes: ResMut<Assets<Mesh>>,
+                      base_materials: Res<Assets<StandardMaterial>>,
+                      mut images: ResMut<Assets<Image>>,
+                      mut materials: ResMut<Assets<SceneMaterial>>,
+                      mut shared_meshes: ResMut<SharedMeshes>,
+                      asset_server: Res<AssetServer>| {
+                    let parts = build_template(
+                        holder,
+                        [morphed, plain].into_iter(),
+                        TemplateInputs {
+                            nodes: &nodes,
+                            model_meshes: &model_meshes,
+                            meshes: &mut meshes,
+                            base_materials: &base_materials,
+                            images: &mut images,
+                            materials: &mut materials,
+                            shared_meshes: &mut shared_meshes,
+                            asset_server: &asset_server,
+                            lookup: &mut SceneResourceLookup::default(),
+                            bounds: &SceneBounds::default(),
+                            oob: 0.0,
+                        },
+                        false,
+                    )
+                    .expect("a template");
+                    for _ in 0..2 {
+                        let copy = commands.spawn_empty().id();
+                        spawn_parts(&mut commands, copy, &parts, &materials);
+                    }
+                    commands.entity(holder).despawn();
+                },
+            )
+            .unwrap();
+
+        let world = app.world_mut();
+        let mut drawn = world.query::<(&Mesh3d, Option<&MeshMorphWeights>)>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let mut weights = Vec::new();
+        for (mesh, morph_weights) in drawn.iter(world) {
+            let mesh = meshes.get(&mesh.0).unwrap();
+            assert_eq!(mesh.has_morph_targets(), morph_weights.is_some());
+            weights.extend(morph_weights.map(|weights| weights.weights().to_vec()));
+        }
+        assert_eq!(drawn.iter(world).count(), 2 * 2);
+        assert_eq!(weights, [[0.25], [0.25]]);
+        let image = world.resource::<Assets<Image>>().get(&target).unwrap();
+        assert_eq!(image.asset_usage, RenderAssetUsages::RENDER_WORLD);
     }
 }

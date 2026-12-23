@@ -8,7 +8,7 @@
 
 import { frozenCopy } from "@shop/market/lib/intentProvider";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
-import { isShopApiError } from "@shop/api/client";
+import { isShopApiError, raisedBeforeTransport } from "@shop/api/client";
 import { type ShopClient } from "@shop/api/shop";
 import type { ImportableListing } from "@catalyst-api/market/ImportableListing";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -91,6 +91,15 @@ const CLEAR_RETRY_DELAYS_MS = [3000, 3000, 4000, 5000, 6000, 8000, 8000];
 
 export function legacyConflict(error: unknown): boolean {
   return isShopApiError(error) && error.status === 409 && error.code === "legacy_order_open";
+}
+
+/**
+ * The Shop's own word that it took no listing: it read the signed one and refused it. Not a 409, which it also answers for a
+ * signature it already holds, nor what a gateway answers for it.
+ */
+export function listingRefused(error: unknown): boolean {
+  if (raisedBeforeTransport(error)) return true;
+  return isShopApiError(error) && [400, 401, 403].includes(error.status) && (error.body as { ok?: unknown } | null)?.ok === false;
 }
 
 export type CancelledOrder = { id: string; marketplaceAddress: string };

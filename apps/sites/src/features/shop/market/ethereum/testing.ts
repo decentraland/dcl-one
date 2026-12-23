@@ -10,7 +10,8 @@ import { TurnTakenError, type Turn } from "./lock";
 import type { RecordStore, SendRecord } from "./records";
 import type { SignableTransaction, TransactionSigner } from "./thirdweb";
 
-export type ChainCall = { to: string; data: Hex };
+/** `block`: the one an eth_call reads at, when it names one. */
+export type ChainCall = { to: string; data: Hex; block?: bigint };
 
 export type FakeChain = {
   block: bigint;
@@ -75,7 +76,8 @@ export function installChain(chain: FakeChain): () => void {
         // Null past the newest one, as a node that is behind answers.
         return BigInt(params[0] as string) > chain.block ? null : { number: params[0], timestamp: hex(chain.time) };
       case "eth_call": {
-        const call = params[0] as ChainCall;
+        const tag = params[1];
+        const call = { ...(params[0] as ChainCall), ...(typeof tag === "string" && tag.startsWith("0x") ? { block: BigInt(tag) } : {}) };
         const answer = chain.calls.get(`${call.to.toLowerCase()}:${call.data.slice(0, 10)}`);
         if (answer === undefined) throw new RpcError(`no call scripted for ${call.to} ${call.data.slice(0, 10)}`, -32000);
         return typeof answer === "function" ? answer(call) : answer;

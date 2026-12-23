@@ -3,8 +3,8 @@
 //! per-route list of metadata keys that switches the folded-payload fallback
 //! on, empty = the 6.x payload only, as upstream keeps the owner routes, and
 //! the scene-signer gate that answers before any signature work) lives in
-//! `comms::signed_fetch`, shared with the world comms mints in comms, and is
-//! re-exported here; this module keeps the permissions route's key list and
+//! `comms::signed_fetch`, shared with the world comms mints in comms (which
+//! alone serve a request signed as a comms handshake), and is re-exported here; this module keeps the permissions route's key list and
 //! the operator bearer. A refusal is a `SignedFetchRefusal`: the shared
 //! `SignedFetchError` (the 400/401/503 split) and the crypto-middleware text.
 
@@ -140,7 +140,7 @@ mod tests {
     use super::test_support::*;
     use super::*;
     use crate::comms::signed_fetch::SIGNED_FETCH_EXPIRATION_SECS;
-    use crate::comms::signed_fetch::SignedFetchRefusal;
+    use crate::comms::signed_fetch::{SignedFetchRefusal, require_verified_handshake};
     use crate::shared::signed_fetch::{
         AUTH_TIMESTAMP_HEADER, ORIGINAL_PATH_HEADER, SCENE_SIGNER as KERNEL_SCENE_SIGNER,
         SignedFetchError, SignedPath, build_legacy_payload, build_payload_v6, is_refused_signer,
@@ -173,12 +173,18 @@ mod tests {
         .to_string()
     }
 
+    /// The comms mint's verifier on its path, the worlds routes' one elsewhere.
     async fn verify(
         headers: &HeaderMap,
         path: &str,
         keys: &[&str],
     ) -> Result<VerifiedAuth, SignedFetchRefusal> {
-        require_verified(headers, METHOD, &SignedPath::local(path), keys, None).await
+        let signed = SignedPath::local(path);
+        if path == COMMS_PATH {
+            require_verified_handshake(headers, METHOD, &signed, keys, None).await
+        } else {
+            require_verified(headers, METHOD, &signed, keys, None).await
+        }
     }
 
     #[test]
@@ -481,6 +487,53 @@ mod tests {
             matches!(err.cause, SignedFetchError::Expired { signed_at: 0, .. }),
             "an empty timestamp produced {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_comms_handshake_is_served_by_the_comms_mint_alone() {
+        let wallet = Wallet::from_hex(EXPLORER_KEY);
+        let canonical = explorer_metadata("dcl:explorer");
+        let respelled = canonical.replace("\"intent\"", "\"Intent\"");
+        let upper = canonical.replace("comms-handshake", "COMMS-HANDSHAKE");
+        for (metadata, v6) in [
+            (&canonical, true),
+            (&canonical, false),
+            (&respelled, true),
+            (&upper, false),
+        ] {
+            for (path, keys) in [
+                (PERMISSIONS_PATH, PERMISSIONS_METADATA_KEYS),
+                (SETTINGS_PATH, &[][..]),
+            ] {
+                let ts = now_ms();
+                let payload = if v6 {
+                    build_payload_v6(METHOD, path, &ts, metadata)
+                } else {
+                    build_legacy_payload(METHOD, path, &ts, metadata)
+                };
+                let err = verify(
+                    &headers_for(&wallet, &payload, &ts, metadata).await,
+                    path,
+                    keys,
+                )
+                .await
+                .expect_err("a comms handshake must not act on a worlds route");
+                assert_eq!(err.status(), 400, "{path} {metadata}");
+                assert!(
+                    message(&err).starts_with("Invalid metadata content: {"),
+                    "{path}: {err:?}"
+                );
+            }
+        }
+        let ts = now_ms();
+        let payload = build_payload_v6(METHOD, COMMS_PATH, &ts, &canonical);
+        verify(
+            &headers_for(&wallet, &payload, &ts, &canonical).await,
+            COMMS_PATH,
+            EXPLORER_METADATA_KEYS,
+        )
+        .await
+        .expect("the comms mint still serves the handshake");
     }
 
     #[tokio::test]
