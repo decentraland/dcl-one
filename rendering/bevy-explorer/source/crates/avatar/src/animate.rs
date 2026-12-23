@@ -2120,7 +2120,8 @@ const MAX_CLIP_NODES: usize = 16;
 
 /// `urn`'s clip node in the avatar graph, stamped as played at `now`. A new urn gets `clip` under
 /// `mask` on a new node or, at `MAX_CLIP_NODES`, on the least recently played node that's off the
-/// player. `None` if the graph isn't loaded.
+/// player; a known urn whose clip changed (an edited builder draft) gets `clip` on its node.
+/// `None` if the graph isn't loaded.
 fn clip_node(
     nodes: &mut HashMap<String, (AnimationNodeIndex, f32)>,
     urn: &str,
@@ -2134,7 +2135,16 @@ fn clip_node(
     // look up by &str first — the entry api would allocate a String per call
     if let Some((ix, played)) = nodes.get_mut(urn) {
         *played = now;
-        return Some(*ix);
+        let ix = *ix;
+        let same = graphs.get(graph).and_then(|g| g.get(ix)).is_some_and(
+            |node| matches!(&node.node_type, AnimationNodeType::Clip(c) if *c == clip),
+        );
+        if !same {
+            let node = graphs.get_mut(graph)?.get_mut(ix)?;
+            node.node_type = AnimationNodeType::Clip(clip);
+            node.mask = mask;
+        }
+        return Some(ix);
     }
 
     // only mutate the graph when it changes: `get_mut` re-threads it
@@ -2996,6 +3006,43 @@ mod tests {
         graph::AnimationNodeIndex,
         transition::{advance_transitions, expire_completed_transitions},
     };
+
+    #[test]
+    fn a_urn_whose_clip_changed_plays_the_new_clip_on_its_node() {
+        let mut graphs = Assets::<AnimationGraph>::default();
+        let graph = AnimationGraphHandle(graphs.add(AnimationGraph::new()));
+        let player = AnimationPlayer::default();
+        let mut nodes = HashMap::new();
+        let old = Handle::<AnimationClip>::weak_from_u128(1);
+        let new = Handle::<AnimationClip>::weak_from_u128(2);
+        let ix = clip_node(
+            &mut nodes,
+            "urn:draft",
+            0.0,
+            &player,
+            &mut graphs,
+            &graph,
+            old,
+            0,
+        )
+        .unwrap();
+        let again = clip_node(
+            &mut nodes,
+            "urn:draft",
+            1.0,
+            &player,
+            &mut graphs,
+            &graph,
+            new.clone(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(again, ix);
+        assert!(matches!(
+            &graphs.get(&graph).unwrap().get(ix).unwrap().node_type,
+            AnimationNodeType::Clip(c) if *c == new
+        ));
+    }
 
     const IDLE: usize = 1;
     const WALK: usize = 2;

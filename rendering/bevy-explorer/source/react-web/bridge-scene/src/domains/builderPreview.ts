@@ -499,7 +499,8 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
   }
   for (const itemId of withNewFiles) watch.unconfirmed.set(itemId, refreshTiming.rereads)
   if (why === 'nudge' && first) watch.unnudged.clear()
-  else for (const itemId of withNewFiles) watch.unnudged.add(itemId)
+  // a nudge for another item can apply this one before its own upload ends
+  for (const itemId of withNewFiles) watch.unnudged.add(itemId)
   // the engine decides which drafts are gone: one another collection holds stays
   await unequip(dropped)
   if (started !== generation || !loaded.includes(current)) return
@@ -511,8 +512,9 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
   const rereadIds = new Set(reread)
   for (const [key, url] of thumbnails) {
     const itemId = key.slice(0, key.indexOf(':'))
-    // a picture read before its upload ended is read again with its files
-    if (appliedIds.has(itemId) || (rereadIds.has(itemId) && url == null) || gone.some((k) => k.item.id === itemId)) thumbnails.delete(key)
+    // the key holds the picture's hash, so a changed picture misses by itself; a missing one may
+    // have been read before its upload ended
+    if (((appliedIds.has(itemId) || rereadIds.has(itemId)) && url == null) || gone.some((k) => k.item.id === itemId)) thumbnails.delete(key)
   }
   // the new definitions keep the pictures already read, so the worn drafts keep theirs
   for (const k of kept) withThumbnail(k)

@@ -769,6 +769,24 @@ describe('refreshing a collection', () => {
     expect(registered).toHaveLength(5)
   })
 
+  it("reads an item again on its own nudge after another item's nudge applied it", async () => {
+    const s = await session([wearable(ITEM_A, 'Hat'), wearable(ITEM_B, 'Shirt', 'upper_body')])
+    // the first nudge rereads the first load
+    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
+    await vi.waitFor(() => expect(registered).toHaveLength(2))
+    s.answer(listing(wearable(ITEM_A, 'Hat'), wearable(ITEM_B, 'Shirt', 'upper_body', { 'model.glb': 'bafynewb' })))
+    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
+    await vi.waitFor(() => expect(registered).toHaveLength(3))
+    expect(registered[2].reread).toBeUndefined()
+    // the timed rereads run out before the upload ends
+    await s.poll()
+    await s.poll()
+    expect(registered.slice(3).map((c) => c.reread)).toEqual([[ITEM_B], [ITEM_B]])
+    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
+    await vi.waitFor(() => expect(registered).toHaveLength(6))
+    expect(registered[5].reread).toEqual([ITEM_B])
+  })
+
   it('polls nothing while no player is signed in', async () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
     const calls = http.signedBody.mock.calls.length
