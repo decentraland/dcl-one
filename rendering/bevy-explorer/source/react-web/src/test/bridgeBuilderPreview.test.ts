@@ -922,6 +922,26 @@ describe('refreshing a collection', () => {
     expect(last?.kind === 'emotes' ? last.emotes.at(-1)?.name : null).toBe('Bow Draft')
   })
 
+  it('keeps a picture another list was reading when that list is dropped as older', async () => {
+    const s = await session([emote(ITEM_E)])
+    let arrive = () => {}
+    api.BevyApi.getPreviewThumbnail = async () =>
+      await new Promise<string>((resolve) => {
+        arrive = () => resolve(PICTURE)
+      })
+    const list = s.page.ask('getEmotes')
+    await vi.waitFor(() => expect(clock.waits).toHaveLength(1))
+    s.answer(listing({ ...emote(ITEM_E), name: 'Bow Draft' }))
+    await s.poll()
+    await vi.waitFor(() => expect(clock.waits).toHaveLength(2))
+    arrive()
+    await list
+    await vi.waitFor(() => {
+      const last = s.page.sent.filter((m) => m.kind === 'emotes').at(-1)
+      expect(last?.kind === 'emotes' ? last.emotes.at(-1) : null).toMatchObject({ name: 'Bow Draft', thumbnail: PICTURE })
+    })
+  })
+
   it('never refreshes before the first load ends', async () => {
     const { builder } = await load({ ...NONE, builderCollections: [C1] })
     builder.pollBuilderCollections()

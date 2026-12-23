@@ -2143,8 +2143,9 @@ const MAX_CLIP_NODES: usize = 16;
 
 /// `urn`'s clip node in the avatar graph, stamped as played at `now`. A new urn gets `clip` under
 /// `mask` on a new node or, at `MAX_CLIP_NODES`, on the least recently played node that's off the
-/// player; a known urn whose clip changed (an edited builder draft) gets `clip` on its node.
-/// `None` if the graph isn't loaded.
+/// player; a known urn whose clip changed (an edited builder draft) gets `clip` on its node, and
+/// `true` so the slot restarts with its new prop and sound in step. `None` if the graph isn't
+/// loaded.
 fn clip_node(
     nodes: &mut HashMap<String, (AnimationNodeIndex, f32)>,
     urn: &str,
@@ -2154,7 +2155,7 @@ fn clip_node(
     graph: &AnimationGraphHandle,
     clip: Handle<AnimationClip>,
     mask: AnimationMask,
-) -> Option<AnimationNodeIndex> {
+) -> Option<(AnimationNodeIndex, bool)> {
     // look up by &str first — the entry api would allocate a String per call
     if let Some((ix, played)) = nodes.get_mut(urn) {
         *played = now;
@@ -2167,7 +2168,7 @@ fn clip_node(
             node.node_type = AnimationNodeType::Clip(clip);
             node.mask = mask;
         }
-        return Some(ix);
+        return Some((ix, !same));
     }
 
     // only mutate the graph when it changes: `get_mut` re-threads it
@@ -2196,7 +2197,7 @@ fn clip_node(
         }
     };
     nodes.insert(urn.to_owned(), (ix, now));
-    Some(ix)
+    Some((ix, false))
 }
 
 /// Retire the extras of a clip that stopped: its audio stops now; its prop stays up until the
@@ -2317,7 +2318,7 @@ fn play_slot(
         Slot::FullBody { .. } => {
             let mut clips = clips.unwrap();
             // the avatar's `Clips` durations (unused here) hold when each node was last played
-            let clip_ix = graph
+            let (clip_ix, swapped) = graph
                 .and_then(|graph| {
                     clip_node(
                         &mut clips.named,
@@ -2330,15 +2331,15 @@ fn play_slot(
                         0,
                     )
                 })
-                .unwrap_or(AnimationNodeIndex::new(u32::MAX as usize));
+                .unwrap_or((AnimationNodeIndex::new(u32::MAX as usize), false));
             let running = match &transitions {
                 Some(transitions) => transitions.get_main_animation() == Some(clip_ix),
                 None => player.is_playing_animation(clip_ix),
             };
-            (clip_ix, playback.restart || !running)
+            (clip_ix, playback.restart || !running || swapped)
         }
         Slot::UpperBody { clips, .. } => {
-            let Some(clip_ix) = graph.and_then(|graph| {
+            let Some((clip_ix, swapped)) = graph.and_then(|graph| {
                 clip_node(
                     clips,
                     playback.urn.as_str(),
@@ -2354,7 +2355,7 @@ fn play_slot(
             };
             (
                 clip_ix,
-                playback.restart || !player.is_playing_animation(clip_ix),
+                playback.restart || !player.is_playing_animation(clip_ix) || swapped,
             )
         }
     };
@@ -3071,6 +3072,7 @@ mod tests {
             0,
         )
         .unwrap();
+        assert!(!ix.1, "a new node is no swap");
         let again = clip_node(
             &mut nodes,
             "urn:draft",
@@ -3082,11 +3084,23 @@ mod tests {
             0,
         )
         .unwrap();
-        assert_eq!(again, ix);
+        assert_eq!(again, (ix.0, true), "the slot restarts on the new clip");
         assert!(matches!(
-            &graphs.get(&graph).unwrap().get(ix).unwrap().node_type,
+            &graphs.get(&graph).unwrap().get(ix.0).unwrap().node_type,
             AnimationNodeType::Clip(c) if *c == new
         ));
+        let same = clip_node(
+            &mut nodes,
+            "urn:draft",
+            2.0,
+            &player,
+            &mut graphs,
+            &graph,
+            new,
+            0,
+        )
+        .unwrap();
+        assert_eq!(same, (ix.0, false), "a clip already swapped plays on");
     }
 
     const IDLE: usize = 1;

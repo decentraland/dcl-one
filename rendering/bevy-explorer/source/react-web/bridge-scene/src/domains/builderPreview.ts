@@ -595,7 +595,12 @@ async function fetchThumbnails(mapped: Kept[]): Promise<void> {
       await fetching
     }
   }
-  await Promise.all(Array.from({ length: Math.min(THUMBNAILS_AT_ONCE, missing.length) }, worker))
+  // a picture another list is reading counts too: that list may be dropped as older
+  const reading = mapped.flatMap((m) => {
+    const fetching = fetchingThumbnails.get(thumbnailKey(m))
+    return fetching != null ? [fetching] : []
+  })
+  await Promise.all([...reading, ...Array.from({ length: Math.min(THUMBNAILS_AT_ONCE, missing.length) }, worker)])
 }
 
 /** The drafts of `kind`, collections in launch order and items in the builder's order. Pictures not

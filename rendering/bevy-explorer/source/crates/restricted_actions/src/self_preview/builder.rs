@@ -34,8 +34,8 @@ use ipfs::{
 };
 use serde_json::{json, Value};
 use system_bridge::{
-    PortableState, PreviewCollection, PreviewCollectionResult, PreviewFailureReason, PreviewItem,
-    PreviewItemKind, SelfPreviewEvent, SelfPreviewEventKind, SystemApi,
+    PreviewCollection, PreviewCollectionResult, PreviewFailureReason, PreviewItem, PreviewItemKind,
+    SelfPreviewEvent, SelfPreviewEventKind, SystemApi,
 };
 use wallet::{
     preview_grant::{self, GrantError},
@@ -130,8 +130,8 @@ pub(super) struct Held {
     /// The hash of the registration before, kept until the next one: a build of it may still be
     /// reading its files, and dropping them under it would record a failure for the urn.
     retired: Option<String>,
-    /// Whether a read of this registration's files, or its smart wearable scene, failed; only
-    /// such an unchanged item is registered again on a repeat.
+    /// Whether a read of this registration's files failed; only such an unchanged item, or one
+    /// whose smart wearable scene from this registration failed, is registered again on a repeat.
     failed: bool,
 }
 
@@ -842,34 +842,48 @@ pub(super) fn note_failed_reads(
 ) {
     for event in failed.read() {
         let path = event.path.to_string();
-        mark_failed(&mut state, |held| path.contains(&held.hash));
+        for held in state
+            .collections
+            .iter_mut()
+            .flat_map(|entry| entry.registered.iter_mut())
+        {
+            held.failed |= path.contains(&held.hash);
+        }
     }
 }
 
-/// Marks the drafts whose smart wearable scene failed.
+/// Before a repeat is applied, marks the drafts it names whose smart wearable scene from their
+/// current registration failed.
 pub(super) fn note_failed_scenes(
+    mut events: EventReader<SystemApi>,
     smart_wearables: Res<SmartWearables>,
     view: PortableScenesView,
     mut state: ResMut<PreviewCollections>,
 ) {
-    mark_failed(&mut state, |held| {
-        held.kind == PreviewItemKind::Wearable
-            && smart_wearables
-                .model
-                .state_of(&builder_preview_urn(&held.id), |id| view.scene_state(id))
-                .is_some_and(|(state, _)| matches!(state, PortableState::Failed))
-    });
-}
-
-fn mark_failed(state: &mut PreviewCollections, failed: impl Fn(&Held) -> bool) {
-    for held in state
-        .collections
-        .iter_mut()
-        .flat_map(|entry| entry.registered.iter_mut())
-        .filter(|held| !held.failed)
-    {
-        if failed(held) {
-            held.failed = true;
+    for event in events.read() {
+        let SystemApi::SetPreviewCollection(collection, _) = event else {
+            continue;
+        };
+        let Some(reread) = &collection.reread else {
+            continue;
+        };
+        let Some(entry) = state
+            .collections
+            .iter_mut()
+            .find(|entry| entry.id == collection.collection_id)
+        else {
+            continue;
+        };
+        for held in entry
+            .registered
+            .iter_mut()
+            .filter(|held| held.kind == PreviewItemKind::Wearable && reread.contains(&held.id))
+        {
+            held.failed |= smart_wearables.model.failed_from(
+                &builder_preview_urn(&held.id),
+                &held.hash,
+                |id| view.scene_state(id),
+            );
         }
     }
 }
