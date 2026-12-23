@@ -61,7 +61,8 @@ deployed one. `path_ms` there is the one-way delay of that path, half the round 
 deployed server. It belongs to the reference, so no case has it, and only a comparison with
 that reference adds it. `settle` is the start that a position error leaves out: the first `ms` of a
 window of `window_ms` or longer, as the observer's delay still settles from the case before. Both reference
-files were measured with it, and the rig's tests read it from here to measure a run the same way.
+files were measured with it, and the rig's tests read it from here to measure a run the same way. Both
+leave out the sessions whose sender began the case on a faster path that the server still remembered.
 
 | Network | Sender's hop | Observer's hop | Meant for |
 | --- | --- | --- | --- |
