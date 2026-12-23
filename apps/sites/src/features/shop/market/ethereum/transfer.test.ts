@@ -536,6 +536,29 @@ describe("a transfer on Ethereum", () => {
       expect([controller, owner]).toEqual([ANA, ANA]);
     });
 
+    it.each([
+      ["a new fee", 300_000n, null],
+      ["that the address can't receive it", 600_000n, "cannot-receive"],
+    ] as const)("should say %s when a NAME's own transfer takes more at its record step's send", async (_, estimate, cause) => {
+      const name = transfer(ANA, { contractAddress: REGISTRAR, tokenId: "9", item: { name: "pepin.dcl.eth", kind: "NAME" } });
+      const reclaim = toFunctionSelector("reclaim(uint256,address)");
+      chain.estimate = ({ data }) => (data.startsWith(reclaim) ? 44_000n : 130_000n);
+      const s = store(name);
+      await s.refresh();
+      // The NAME takes more now; its record step doesn't.
+      chain.estimate = ({ data }) => (data.startsWith(reclaim) ? 44_000n : estimate);
+      expect(await s.confirm()).toBe(false);
+      expect(signer.signed).toEqual([]);
+      if (cause) {
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause });
+        return;
+      }
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "record", state: "waiting" }, { step: "transfer", state: "waiting" }], fee: { max: (52_800n + 360_000n) * 21n * GWEI } });
+      expect(await s.confirmFee()).toBe(true);
+      expect(parseTransaction(raws.at(-1)!).gas).toBe(360_000n);
+      expect([controller, owner]).toEqual([ANA, ANA]);
+    });
+
     it("should offer more than a transfer lost since the review, at its nonce", async () => {
       const s = store(transfer(ANA));
       await s.refresh();

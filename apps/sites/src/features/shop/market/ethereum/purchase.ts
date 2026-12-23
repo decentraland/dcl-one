@@ -843,6 +843,8 @@ export class EthereumPurchaseStore {
     }
     let terms: FeeTerms;
     let gas: bigint;
+    // A NAME's own transfer, estimated again with its record step: null when it isn't.
+    let nameGas: bigint | null = null;
     const { to, data } = stepCall(intent, step)!;
     const ceiling = step === "buy" ? intent.fee.gas.buy : intent.fee.gas.approve!;
     try {
@@ -862,6 +864,13 @@ export class EthereumPurchaseStore {
           if (fits === null) return { kind: "failed", cause: "cannot-receive" };
           gas = fits;
         }
+        // The sender refuses a NAME's record step for its fee when the NAME's own transfer no longer fits what was confirmed
+        // for it: the record doesn't go without it. That transfer is estimated again too, under a transfer's own rule.
+        if (again && step !== "buy" && handsRecord(intent.venue)) {
+          const name = stepCall(intent, "buy")!;
+          nameGas = transferGas(await onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to: name.to, data: name.data }, block), this.deps.sleep));
+          if (nameGas === null) return { kind: "failed", cause: "cannot-receive" };
+        }
       } else gas = ceiling;
     } catch (e) {
       const block = await this.head().catch(() => null);
@@ -873,10 +882,12 @@ export class EthereumPurchaseStore {
     // The lost tries it takes the place of: a node that still has one takes this only if it offers more than they did.
     const floor = feeFloor(this.othersLost().map(({ record }) => record));
     const belowFloor = floor !== null && (floor.maxPriorityFeePerGas > mostTip || floor.maxFeePerGas > most);
-    if (gas > ceiling || belowFloor || inTwoBlocks(terms.baseFeePerGas) + tip > most) {
+    const nameMoved = nameGas !== null && nameGas > intent.fee.gas.buy;
+    if (gas > ceiling || nameMoved || belowFloor || inTwoBlocks(terms.baseFeePerGas) + tip > most) {
       // The steps before it may have been paid since the review, and the new fee is held against what is left.
       const ethBalance = (await this.ethNow()) ?? plan.ethBalance;
-      return { kind: "moved", plan: { ...plan, terms, ethBalance, gas: { approve: step === "buy" ? plan.gas.approve : maxOf(gas, plan.gas.approve ?? 0n), buy: step === "buy" ? gas : plan.gas.buy } } };
+      const buy = step === "buy" ? gas : maxOf(nameGas ?? 0n, plan.gas.buy);
+      return { kind: "moved", plan: { ...plan, terms, ethBalance, gas: { approve: step === "buy" ? plan.gas.approve : maxOf(gas, plan.gas.approve ?? 0n), buy } } };
     }
     return { kind: "send", request: { chainId, from: account.toLowerCase(), to, data, value: 0n, gas, maxFeePerGas: minOf(terms.maxFeePerGas, most), maxPriorityFeePerGas: tip } };
   }
