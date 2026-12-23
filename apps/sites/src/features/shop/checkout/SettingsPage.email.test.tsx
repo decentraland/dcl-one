@@ -365,14 +365,42 @@ describe("the settings page of an email account", () => {
     expect(demo.methods).not.toContain("eth_sendTransaction");
   });
 
-  it("says it is still on when the network rejected it, on that press and on a later one", async () => {
+  it("says it is still on when the network rejected it and the chain still has it, though it may land later", async () => {
     const demo = settings({ confirm: "reverted" });
     await press();
     expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't turn this off right now. Try again later. It's still on.");
     expect(demo.relay.posts).toHaveLength(1);
+    // Its signature can still run: a later press that stops early doesn't say how it ended.
     demo.signer.gone = true;
     await press();
-    expect(await screen.findByText("Sign in again to turn this off. It's still on.")).toBeInTheDocument();
+    expect(await screen.findByText(/We couldn't tell whether this was turned off\./)).toBeInTheDocument();
+  });
+
+  it("doesn't claim either way when the network rejected it and the chain can't be read", async () => {
+    const demo = settings({
+      confirm: "reverted",
+      before: ({ services, relay }) => {
+        const reader = services.reader!;
+        const call = reader.call.bind(reader);
+        reader.call = async (...args) => {
+          if (relay.posts.length) throw new Error("down");
+          return call(...args);
+        };
+      },
+    });
+    await press();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.");
+    expect(alert).not.toHaveTextContent("still on");
+    expect(demo.relay.posts).toHaveLength(1);
+  });
+
+  it("says nothing of a permission that is off though the network rejected this press, as when another one got there first", async () => {
+    const demo = settings({ confirm: "reverted", before: ({ chain }) => (duringSignature = () => void chain.approvals.set(approvalKey(HELD), false)) });
+    await press();
+    await gone();
+    expect(demo.relay.posts).toHaveLength(1);
+    expect(screen.queryByText(/still on/)).toBeNull();
   });
 
   it.each([

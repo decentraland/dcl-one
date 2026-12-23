@@ -140,8 +140,8 @@ type Control = "change" | "revoke" | "none";
 
 const SIGN_IN_AGAIN = "Sign in again to turn this off. It's still on.";
 
-/** Whether a revocation that failed with `e` may still land. A confirmation that ended is read right before the relay is asked: nothing was handed over. One the network rejected changed nothing. */
-const mayHaveLanded = (e: unknown, signed: boolean) => signed && !provedNotSent(e) && !isRevertedTxError(e) && !(e instanceof ReviewEndedError);
+/** Whether a revocation that failed with `e` may still land. A confirmation that ended is read right before the relay is asked: nothing was handed over. One the network rejected may still land: its nonce isn't spent, or another one ran at it. */
+const mayHaveLanded = (e: unknown, signed: boolean) => signed && !provedNotSent(e) && !(e instanceof ReviewEndedError);
 
 /** Why an email account's permission wasn't turned off. `sent`: this press, or one before it, may have reached the relay. */
 function revokeFailure(e: unknown, sent: boolean, signedIn: boolean): string {
@@ -205,7 +205,9 @@ function Authorization({ grant, account, control }: { grant: Grant; account: str
       });
     } catch (e) {
       sent.current ||= mayHaveLanded(e, signed);
-      setError({ text: revokeFailure(e, sent.current, signedIn() && !ended) });
+      // Rejected by the network, the chain says whether it is still on now; unread, that is unknown as for any other.
+      const stillOn = isRevertedTxError(e) && (await getAuthorizationStatus(grant, account, undefined, services.reader).catch(() => null)) === true;
+      setError({ text: revokeFailure(e, sent.current && !stillOn, stillOn || (signedIn() && !ended)) });
     } finally {
       // Whatever the relay answered, the chain says whether it is still on: once it isn't, its row goes.
       if (signed) await qc.invalidateQueries({ queryKey: ["shop-authorization", grant.id] });

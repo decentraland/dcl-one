@@ -90,7 +90,9 @@ reported as it is, unknown included.
 An offer goes through the same five moments: it is read and matched to its row
 (the bidder, the token, the MANA and the second it ends) as the dialog opens, and
 read again, with the token's owner, before the permission and before the
-acceptance.
+acceptance. So are the bidder's MANA balance and how much of it the Marketplace
+may take: when either is below the offer, or can't be read, no more signatures
+are requested.
 
 ## What the switch can't do
 
@@ -118,7 +120,7 @@ operation, and one that comes back late is discarded. The screen says what
 happened:
 
 - Nothing sent yet: nothing was listed. A price change says the item is still
-  for sale at its current price.
+  for sale at its current price, when this attempt read that listing on sale.
 - The permission went through: it stays on, and the same holds.
 - The old listing came down: it stays down, nothing new is listed, and the
   screen points to My items for any other listings.

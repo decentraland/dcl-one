@@ -41,10 +41,10 @@ import { ItemDetailRoute } from "../../detail/ItemDetail";
 import { listingLabel } from "../../market/components/AssetTile";
 import { EnsureQueryClient, useRelaysOnly, useShopProvider } from "../../market/components/kit";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
-import { BlockedBody, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { BlockedBody, CancelRejectedText, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
-import { MetaTransactionError, relayRejectsCall } from "../../market/lib/metaTx";
+import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
 import { cancelTrade, onChainTrade, TradeNotFoundError, type CancelMode } from "../../market/lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
@@ -87,7 +87,7 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly = false): 
       <TokenNameText token={token} /> is still for sale.
     </>
   );
-  const rejected: Phase = { kind: "error", retry: true, message: <>The network rejected it. <TokenNameText token={token} /> may have been sold or taken off sale already.</> };
+  const rejected: Phase = { kind: "error", retry: true, message: <CancelRejectedText token={token} /> };
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
   if (error instanceof EmailTradingOffError) return { kind: "error", retry: false, message: <>Removing listings from this account isn&apos;t available right now. {stillOnSale}</> };
@@ -95,7 +95,7 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly = false): 
   const throttle = relayThrottleText(error);
   if (throttle) return { kind: "error", retry: true, message: relaysOnly ? <>{throttle} {stillOnSale}</> : throttle };
   // The relay's word that it would fail on chain reads as the network's own.
-  if (relaysOnly && error instanceof MetaTransactionError && relayRejectsCall(error)) return rejected;
+  if (relaysOnly && callRejected(error)) return rejected;
   if (error instanceof MetaTransactionError && relaysOnly) return { kind: "error", retry: true, message: <>Removing it with no network fee isn&apos;t available right now. {stillOnSale}</> };
   if (error instanceof MetaTransactionError) return { kind: "pays" };
   if (declined(error)) return { kind: "error", retry: true, message: <>You cancelled the request in your wallet. {stillOnSale}</> };
@@ -252,7 +252,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       }
     } catch (error) {
       // Another try starts from the token as it is now.
-      if (isTxReverted(error) || (error instanceof MetaTransactionError && relayRejectsCall(error))) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+      if (callRejected(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       // The web Shop stopped letting this account take listings down, and the in-app wallet signed nothing for it: that is
       // what it says. A cancellation that went out, or may have, still says so.
       const refused = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;
