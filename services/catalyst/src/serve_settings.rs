@@ -188,8 +188,10 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
         allow_local_preview: config.social.allow_local_preview,
         realm_name: non_empty(&config.node.realm_name),
         public_url: non_empty(&config.node.public_url),
+        gateway_domain: non_empty(&config.node.gateway_domain),
+        gateway_host_aliases: non_empty(&config.node.gateway_host_aliases),
     })
-    .context("LIVEKIT_* / COMMS_* configuration")?;
+    .context("LIVEKIT_* / COMMS_* / GATEWAY_* configuration")?;
     // A process that can hold the Comms cleanup leases without LiveKit would
     // delete expired voice rows and skip their rooms, and hold the ban-removal
     // lease while removing nobody.

@@ -181,10 +181,16 @@ A difference not listed here is a gap, not a decision.
   web Explorer) or `worlds-content-server.<domain>` alone, with or without
   a scheme and a trailing `/` (the Unity client); this node's `REALM_NAME`
   signed there keeps its shared reading. On a node whose `PUBLIC_URL` names
-  a host that is not loopback, a scene's moderation, screen and stream
-  request answers 400 when its signed realm host is not that host, a
-  subdomain of it or a loopback address; a request that signs no realm host
-  is read as before.
+  a host that is not loopback, a scene's request for scene admins, bans,
+  screens, stream access (`DELETE /scene-stream-access` included), Cast
+  stream links and presenters answers 400 when its signed realm host is not
+  one the node serves: the `PUBLIC_URL` host or a subdomain of it, a
+  loopback address, or, when the API is given the gateway's settings, the
+  `GATEWAY_DOMAIN` host or a subdomain of it, or one of
+  `GATEWAY_HOST_ALIASES` alone. A gateway whose domain or host aliases
+  differ from the `PUBLIC_URL` host needs those two settings on the API
+  too. A request that signs no realm host is read as before, and so is
+  every request on a node whose `PUBLIC_URL` is unset or not a URL.
 - **Owner admission.** The owner is the name authority's current holder,
   memoized for 30 seconds per DCL NAME (60 seconds per ENS name; upstream
   one minute). It is asked only when the world's access setting refuses,

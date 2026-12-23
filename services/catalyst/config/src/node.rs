@@ -163,6 +163,18 @@ pub struct NodeConfig {
     #[arg(long, env = "PUBLIC_URL")]
     pub public_url: Option<String>,
 
+    /// The gateway's base domain, as the gateway is given it. With a public
+    /// `PUBLIC_URL`, scene requests signed for this host or a subdomain of it
+    /// are accepted beside those signed for the `PUBLIC_URL` host.
+    #[arg(long, env = "GATEWAY_DOMAIN")]
+    pub gateway_domain: Option<String>,
+
+    /// The gateway's extra apex hosts, as the gateway is given them (words
+    /// separated by spaces or commas). With a public `PUBLIC_URL`, scene
+    /// requests signed for one of these hosts are accepted too.
+    #[arg(long, env = "GATEWAY_HOST_ALIASES")]
+    pub gateway_host_aliases: Option<String>,
+
     #[arg(long, env = "CONTENT_URL")]
     pub content_url: Option<String>,
 
