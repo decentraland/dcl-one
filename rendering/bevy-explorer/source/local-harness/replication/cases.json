@@ -469,8 +469,7 @@
       "livekit": {},
       "tier": "near",
       "distance_m": 17,
-      "script": "s62",
-      "model_gap": "the link model repeats a stall at a fixed period from a set start"
+      "script": "s62"
     },
     {
       "name": "dl-burst",
@@ -519,8 +518,7 @@
       "livekit": {},
       "tier": "near",
       "distance_m": 17,
-      "script": "s62",
-      "model_gap": "the link model repeats a stall at a fixed period from a set start"
+      "script": "s62"
     },
     {
       "name": "bloat-up",
@@ -569,8 +567,7 @@
       "livekit": {},
       "tier": "near",
       "distance_m": 17,
-      "script": "s62",
-      "model_gap": "the link model repeats a stall at a fixed period from a set start"
+      "script": "s62"
     },
     {
       "name": "pause-0.5",

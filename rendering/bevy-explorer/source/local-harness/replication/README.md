@@ -27,12 +27,15 @@ order sent) or `nr` (a σ, in the order sent), `loss_pct` with `burst` (the mean
 over the first copy), `rate_kbps` with `queue_ms` (a bottleneck and the longest a send waits in its
 queue; past it the send is dropped), `tail` (`pct`,
 `mean_ms`, `max_ms`) and `stall` (`ms`, `at_ms` from when the conditions take effect, `every_ms`,
-`spread_ms`). `hold` blocks one hop for `ms` from the script's `hold` step. `sender_fps` is a weak
-sender's frame rates, `tier` and `distance_m` the observer's, and `script` a key script of the
-file's `scripts` or `scenarios` (the rig's and the recorder's own; a live run plays `s62` for
-it). `model_gap` says what the rig and the self replica cannot model of a case; one that still runs is
-read with that limit, which the recorder writes into the recording's `.meta.json`. A field the file does
-not define fails the parse.
+`spread_ms`). A stall without `at_ms` starts at a random point of its first period, and each
+repeat comes up to `spread_ms` either way from a period after the one before, never within 100 ms
+of the stall before, as the live relay places them; the models draw those points from the run's
+seed, so a seed stalls at the same times on every run. `hold` blocks one hop for `ms` from the
+script's `hold` step. `sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
+observer's, and `script` a key script of the file's `scripts` or `scenarios` (the rig's and the
+recorder's own; a live run plays `s62` for it). `model_gap` says what the rig and the self replica
+cannot model of a case; one that still runs is read with that limit, which the recorder writes into
+the recording's `.meta.json`. A field the file does not define fails the parse.
 
 A stall holds what it blocks and releases it at once; an outage that loses it is another fault, and no
 case has one. A script's step presses `keys`, taps one, waits `ms`, plays steps `during` it, or moves the
@@ -125,18 +128,43 @@ that reference adds it.
 The moving platforms of the rig (`platform_ride`, `platform_walk`) have no case: keys move no platform.
 A rig cell whose network or scenario is missing here fails.
 
+`hosts` runs the live rig's sending browser and its connection under a case's network in the
+models, as the live tools meet them under every case: a browser client hands each Pulse input to
+its network some milliseconds after the frame that made it (a Gaussian of σ 1.6 ms, and 11 % of
+the inputs held a further 6 ms on average), measured from the relays' logs of five clean headed
+sessions (`crates/avatar/src/link_sim.rs`, `HostPath`), and the clients' WebTransport connection
+probes on both Pulse hops: when no other datagram follows a lost one within the probe timeout (the
+round trip, which is the impaired hop as the way back is clean, and 25 ms), QUIC sends two probes, and a burst of losses spends itself on them as the
+relay's loss chain meets every datagram; a lost reliable message goes again once the probes are
+acknowledged, a hop past the probe timeout (on the live relay a lost full state goes again 91 ms
+after it at the median under a 30 ms hop). The observer's client runs on one thread, so a resync
+request it makes on a frame leaves on its next: on the live relay a request leaves 20 to 25 ms
+after the delta that made it at the median, and the server's next tick answers it 43 to 44 ms
+later. It is on for the cases the live tools play and off for
+the models' own (`scenarios`); `/net_impair <conditions> --hosts on|off` sets it in the self
+replica, where `clean` names the rig's profile, so the live case is `clean --hosts on`.
+A local Pulse server on the default Windows timer also sends each tick's messages when that
+timer wakes, up to 15.625 ms late; the live rig's server raises its timer resolution, so the
+models leave this out unless `--server-timer on` (`Net::with_server_timer`) puts it back to
+compare with recordings of such a server.
+
+The live tools' relay impairs only the way down to the observer, so in a case they play, and
+under the hosts in any case (`--hosts on`), the models send the observer's resync requests up
+clean and unstalled; the models' own cases without the hosts send them up a hop of the
+downlink's conditions, as the rig's cells do.
+
 The `shuttle` script sprints 40 m back and forth at 10 m/s and `shuttle-6` covers 24 m at 6 m/s, both
 turning every 4 s, so read their Δv split into the straight and after a turn: most of their samples lie
 within 2 s of a turn. The engine zeroes the player's velocity at the end of each `shuttle-6` leg.
 
 Every network a rig cell runs under is the case of the same name (`n0` to `n10`, `weak-sender`,
 `drifting-sender`, `u150-up`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --
-link_cases every_network_of_the_cells` fails when the two differ or a case the models should run
-does not map to the link model. `/net_impair <case>` sets a case's network in the self replica,
-so `self-replica.mjs --profiles` takes case names too, and serves the ghost at the case's `tier`. It refuses
-the cases the self replica cannot run (a deployed realm, a wait for a distance, a stall at random times),
-a case with a `hold` under a script without the step (`--scenarios j4p` has it), and a single stall (`n4`,
-`gap-2s`) under a script that stays in place.
+link_cases every_network_of_the_cells` fails when the two differ (the cells run no hosts) or a
+case the models should run does not map to the link model. `/net_impair <case>` sets a case's
+network in the self replica, so `self-replica.mjs --profiles` takes case names too, and serves the
+ghost at the case's `tier`. It refuses the cases the self replica cannot run (a deployed realm, a
+wait for a distance), a case with a `hold` under a script without the step (`--scenarios j4p`
+has it), and a single stall (`n4`, `gap-2s`) under a script that stays in place.
 
 ## Reproducing the measurements
 

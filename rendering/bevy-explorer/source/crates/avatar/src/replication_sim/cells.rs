@@ -38,7 +38,7 @@ use std::f32::consts::{PI, TAU};
 
 use crate::{
     foreign_dynamics::{remote_playback::edges_name, PlaybackProbe},
-    link_sim::LinkSpec,
+    link_sim::{LinkSpec, Stall},
     remote_timeline::curve::EdgeMode,
     self_replica::server::{Tier, CLOCK_START_MS},
 };
@@ -840,7 +840,7 @@ const U150_UP: Net = Net {
 /// leaves together at the end.
 const GAP_2S: Net = Net {
     name: "N1 with the observer's hop out 2 s",
-    observer_stall: Some((1500.0, 3500.0)),
+    observer_stall: Some(Stall::once(1500.0, 3500.0)),
     ..Net::N1
 };
 
@@ -852,9 +852,10 @@ const LOOPS: usize = 10;
 fn print_looped(name: &str, scenario: Scenario, net: Net) {
     assert_in_the_spec(&scenario, &net);
     let net = Net {
-        observer_stall_every_ms: net
-            .observer_stall_every_ms
-            .or(net.observer_stall.map(|_| scenario.duration * 1000.0)),
+        observer_stall: net.observer_stall.map(|stall| Stall {
+            every_ms: stall.every_ms.or(Some(scenario.duration * 1000.0)),
+            ..stall
+        }),
         ..net
     };
     print_cell(
@@ -1646,7 +1647,7 @@ fn a_clip_offset_one_frame_off_holds() {
 
 /// The networks the rig's cells run under, each with the name of its case in the shared spec
 /// (`local-harness/replication/cases.json`).
-const NETWORKS: [(&str, Net); 17] = [
+static NETWORKS: [(&str, Net); 17] = [
     ("clean", Net::CLEAN),
     ("n0", Net::N0),
     ("n1", Net::N1),
@@ -1672,14 +1673,25 @@ const NETWORKS: [(&str, Net); 17] = [
 /// without this failing.
 #[test]
 fn every_network_of_the_cells_is_its_case_in_the_spec() {
-    for (case, net) in NETWORKS {
+    for &(case, net) in &NETWORKS {
         let spec = crate::link_cases::find(case)
             .unwrap_or_else(|| panic!("no case `{case}` in the spec"))
             .net()
             .unwrap_or_else(|error| panic!("{error}"));
+        // the cells run no host path under their network, and send the observer's resync
+        // requests up a hop of its downlink's conditions: the same clean way up as a live case's
+        // when that hop is clean and never stalls
+        let spec = spec.with_hosts(false);
+        assert!(
+            spec.observer_up.is_none()
+                || (spec.observer_up == Some(net.pulse) && net.observer_stall.is_none()),
+            "the cells' `{}` sends its resync requests up another way than the spec's `{case}`",
+            net.name
+        );
         assert_eq!(
             Net {
                 name: net.name,
+                observer_up: net.observer_up,
                 ..spec
             },
             net,

@@ -57,9 +57,6 @@ const unplayed = (steps) => stepsOf(steps).some((s) => s.until_farther_m != null
 export function unrun(c) {
   if (c.real_realm) return "its network and server are a deployed realm's, and the ghost's are modelled"
   if (SPEC.scripts[c.script] && unplayed(SPEC.scripts[c.script])) return unplayed(SPEC.scripts[c.script])
-  if ([c.up, c.down].some((hop) => hop.stall && (hop.stall.at_ms == null || hop.stall.spread_ms))) {
-    return 'its stall comes at random times, and the link model repeats a stall exactly'
-  }
 }
 
 /** Whether a profile blocks a hop once, at a set time: `restall` aims it at the first motion. */
