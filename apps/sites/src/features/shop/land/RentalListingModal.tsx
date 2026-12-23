@@ -16,7 +16,7 @@ import { Button, CheckboxLabel, InputWebCreatorTools, Modal } from "@dcl/one-ui"
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ShopClient } from "@shop/api/shop";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
-import { addressHref, ensureOperatorApproval, erc721Abi, readContract, walletReader, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { addressHref, ensureOperatorApproval, erc721Abi, readContract, txHref, walletReader, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { Mana } from "./format";
 import {
   daysByPeriod,
@@ -97,6 +97,8 @@ export default function RentalListingModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stepOneDone, setStepOneDone] = useState(false);
+  /** The removal, once it was sent: it is never offered again, whatever its wait ends in. */
+  const [removalHash, setRemovalHash] = useState<string | null>(null);
 
   const oldPrice = rental ? weiToMana(maxPriceOfPeriods(rental)) : "";
   const oldPeriods = useMemo(() => (rental ? rental.periods.map((p) => periodsByDays[p.maxDays]).filter((p): p is PeriodOption => !!p) : []), [rental]);
@@ -192,6 +194,7 @@ export default function RentalListingModal({
         account,
         asset: { chainId: asset.chainId, contractAddress: asset.contractAddress, tokenId: asset.tokenId, openRentalId: asset.openRentalId },
         client,
+        onSubmitted: setRemovalHash,
         poll: timing?.poll,
         wait: timing?.wait,
       });
@@ -366,7 +369,7 @@ export default function RentalListingModal({
                 1. Remove the previous listing (for security reasons).{" "}
                 {stepOneDone ? (
                   <span>Done</span>
-                ) : (
+                ) : removalHash && !busy ? null : (
                   <Button size="sm" onClick={removeOld} disabled={busy}>
                     {busy ? "Confirming…" : "Confirm transaction"}
                   </Button>
@@ -379,10 +382,17 @@ export default function RentalListingModal({
                 </Button>
               </li>
             </ol>
+            {removalHash ? (
+              <p>
+                <a href={txHref(asset.chainId, removalHash)} target="_blank" rel="noreferrer">
+                  View transaction
+                </a>
+              </p>
+            ) : null}
             {!stepOneDone ? (
               <div className="shop-land-actions">
-                <Button size="md" variant="secondary" onClick={() => setStep("form")} disabled={busy}>
-                  Back
+                <Button size="md" variant="secondary" onClick={removalHash ? onClose : () => setStep("form")} disabled={busy}>
+                  {removalHash ? "Close" : "Back"}
                 </Button>
               </div>
             ) : null}

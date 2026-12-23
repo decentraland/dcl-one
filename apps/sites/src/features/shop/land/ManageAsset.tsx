@@ -125,9 +125,11 @@ export default function ManageAsset(props: ManageAssetProps) {
 
   if (!land) return <NonLandManage result={result} tokenHref={tokenHref} />;
 
-  const rental = result.rental;
   const owner = { chainId: result.nft.chainId, contractAddress, tokenId, owner: result.nft.owner };
   const account = wallet.account;
+  // A LAND back in its account after its rental ended was claimed: the rental can show as claimed a moment later.
+  const claimedBack = isRentalExecuted(result.rental) && !!result.rental && hasRentalEnded(result.rental, now) && sameAddress(owner.owner, account);
+  const rental = claimedBack ? null : result.rental;
   if (!account) return <ManageSignIn onSignIn={wallet.host?.onSignIn} />;
   // No rental says whose it is: one claimed back shows as claimed a moment before the LAND shows back in its account.
   if (!rental && isHeldByRentals(owner)) {
@@ -168,6 +170,10 @@ export default function ManageAsset(props: ManageAssetProps) {
     dialogOpener.current = opener;
     setNotice(null);
     setDialog(next);
+  };
+  const openByEmail = (next: { kind: RentalTxKind; rental: RentalListing }) => {
+    setNotice(null);
+    setByEmail(next);
   };
   const finished = (text: string, { reads = true } = {}) => {
     setDialog(null);
@@ -322,14 +328,14 @@ export default function ManageAsset(props: ManageAssetProps) {
             now={now}
             tokenHref={tokenHref}
             disabled={!sendsHere && (!canTransact || wrongNetwork)}
-            onRemove={sendsHere ? () => rental && setByEmail({ kind: "remove", rental }) : undefined}
+            onRemove={sendsHere ? () => rental && openByEmail({ kind: "remove", rental }) : undefined}
             lists={!sendsHere || tradesHere}
             onList={(event) => {
               if (!sendsHere) return openDialog({ kind: "list", again: listAgain }, event.currentTarget);
               setNotice(null);
               setRenting(true);
             }}
-            onClaim={(event) => (sendsHere && rental ? setByEmail({ kind: "claim", rental }) : openDialog({ kind: "claim" }, event.currentTarget))}
+            onClaim={(event) => (sendsHere && rental ? openByEmail({ kind: "claim", rental }) : openDialog({ kind: "claim" }, event.currentTarget))}
           />
 
           {d.kind === "estate" ? <EstateParcels parcels={d.parcels} total={d.size} /> : null}
@@ -387,7 +393,7 @@ export default function ManageAsset(props: ManageAssetProps) {
             client={props.client}
             returnFocusRef={dialogOpener}
             timing={props.timing}
-            onClose={dialog.kind === "remove" ? dismissed : () => setDialog(null)}
+            onClose={dismissed}
             onDone={() => finished(dialog.kind === "claim" ? `${result.nft.name} is back in your wallet.` : "The rental listing was removed.")}
           />
         ) : null
