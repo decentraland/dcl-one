@@ -19,6 +19,7 @@ import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { marketplaceSession, relayedTransfer } from "@shop/market/access-rule";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { isRefusedContract } from "@shop/market/lib/sendIntent";
+import { isSendable } from "@shop/market/lib/sendable";
 import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
 import { landChainId } from "@/data/lib/shop/land-chain";
@@ -150,7 +151,8 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
   const web3 = marketplaceSession(session, host?.web3Usable !== false).kind === "web3";
   const [to, setTo] = useState("");
   const [phase, setPhase] = useState<Phase>({ kind: "address" });
-  const byEmail = useEthereumByEmail() && !relayed && token.chainId === landChainId();
+  // Only what the signing guard sends from an email account (`isSendable`): anything else keeps the wallet's way.
+  const byEmail = useEthereumByEmail() && !relayed && token.chainId === landChainId() && isSendable(token.contractAddress, token.chainId);
   // A transfer this browser sent and hasn't seen end, or a NAME's left halfway: the dialog opens on it, once.
   const resumed = useRef(false);
   useEffect(() => {

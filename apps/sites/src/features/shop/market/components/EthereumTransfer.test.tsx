@@ -26,6 +26,9 @@ vi.mock("../ethereum/useEthereumPurchase", () => ({
   },
 }));
 vi.mock("../../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }));
+// An Estate as its page shows it: its parcels read, then its fingerprint with them.
+const estateHook = vi.hoisted(() => ({ ready: true, empty: null as string | null, retry: null as (() => void) | null, fingerprint: async (): Promise<`0x${string}` | undefined> => undefined }));
+vi.mock("./useOfferedEstate", async (original) => ({ ...(await original<object>()), useOfferedEstate: () => estateHook }));
 
 const { TransferDialog } = await import("./TransferDialog");
 
@@ -61,12 +64,13 @@ const show = (over: Partial<EthereumPurchaseView> = {}) => {
 const lastPurchase = () => hook.seen.at(-1) as Extract<EthereumPurchase, { kind: "transfer" }> | null;
 
 /** A NAME on Ethereum, `category` else, of an email account, with the transfer dialog open over it. */
-function open({ category = "ens", records = memoryRecords(), before, onSale = false }: { category?: "ens" | "parcel" | "wearable"; records?: ReturnType<typeof memoryRecords>; before?: (account: string) => void; onSale?: boolean } = {}) {
-  // A token of its own when it is on sale: the shop's reads of the other one are kept between tests.
-  const tokenId = onSale ? "67" : "66";
-  const wallet = fakeWallet({ chainId: category === "wearable" ? 137 : 1 });
+function open({ category = "ens", records = memoryRecords(), before, onSale = false, chainId }: { category?: "ens" | "parcel" | "estate" | "wearable"; records?: ReturnType<typeof memoryRecords>; before?: (account: string) => void; onSale?: boolean; chainId?: number } = {}) {
+  // A token of its own when it is on sale or on another chain: the shop's reads of the other one are kept between tests.
+  const tokenId = onSale ? "67" : chainId ? "68" : "66";
+  const wallet = fakeWallet({ chainId: chainId ?? (category === "wearable" ? 137 : 1) });
   before?.(wallet.address);
-  const token = nftRow({ tokenId, name: category === "ens" ? "pepin" : "Thing", category, owner: wallet.address, onSale: onSale ? { price: "1000000000000000000" } : null });
+  // LAND's own registry: the Shop sends only what the signing guard knows (`isSendable`).
+  const token = nftRow({ tokenId, name: category === "ens" ? "pepin" : "Thing", category, owner: wallet.address, onSale: onSale ? { price: "1000000000000000000" } : null, ...(category === "parcel" ? { contract: landNetwork(1).land } : category === "estate" ? { contract: landNetwork(1).estate } : {}), ...(chainId ? { chainId } : {}) });
   setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [token], total: 1 } }) }], { signer: wallet.address }).client);
   onTestFinished(() => setShopClient(null));
   const host: ShopWalletHost = {
@@ -76,7 +80,7 @@ function open({ category = "ens", records = memoryRecords(), before, onSale = fa
   };
   const onClose = vi.fn();
   const env = { chainId: TEST_CHAIN, records } as unknown as EthereumPurchaseEnv;
-  const contract = category === "ens" ? BOOK.registrar.contract : category === "parcel" ? BOOK.land : BOOK.collection;
+  const contract = category === "ens" ? BOOK.registrar.contract : category === "parcel" ? landNetwork(1).land : category === "estate" ? landNetwork(1).estate : BOOK.collection;
   const { unmount } = render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
@@ -121,6 +125,12 @@ describe("an email account's transfer on Ethereum", () => {
       expect(screen.getByText("That address is one of Decentraland's contracts. What you send to it can be lost.")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
       expect(lastPurchase() ?? null).toBeNull();
+    });
+
+    it("should keep the wallet's way for a collection on Ethereum that the signing guard doesn't send", async () => {
+      open({ category: "wearable", chainId: 1 });
+      expect(await screen.findByText(/needs a web3 wallet/)).toBeInTheDocument();
+      expect(screen.queryByPlaceholderText("0x...")).toBeNull();
     });
 
     it("should keep the wallet's way when the capability is off", async () => {
@@ -227,6 +237,41 @@ describe("an email account's transfer on Ethereum", () => {
       expect(within(review).queryByTestId("shop-transfer-fee")).toBeNull();
     });
 
+    describe("of an Estate", () => {
+      const FINGERPRINT = `0x${"f0".repeat(32)}` as const;
+      beforeEach(() => {
+        estateHook.ready = true;
+        estateHook.empty = null;
+        estateHook.retry = null;
+        estateHook.fingerprint = async () => FINGERPRINT;
+      });
+
+      it("should review it with the parcels its page shows, once they are read with its fingerprint", async () => {
+        show({ review: null, funds: "checking" });
+        open({ category: "estate" });
+        await toAddress();
+        await waitFor(() => expect(lastPurchase()).toMatchObject({ kind: "transfer", fingerprint: FINGERPRINT }));
+        // The store read it first with no fingerprint to review it with: it reviews it again now.
+        await waitFor(() => expect(did.refresh).toHaveBeenCalledOnce());
+      });
+
+      it("should hold it, with why, when the Estate isn't the one its page shows, and read it again on Try again", async () => {
+        const { EstateCheckError } = await vi.importActual<typeof import("./useOfferedEstate")>("./useOfferedEstate");
+        let reads = 0;
+        estateHook.fingerprint = async () => {
+          reads++;
+          throw new EstateCheckError("This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now.");
+        };
+        open({ category: "estate" });
+        const review = await toReview();
+        expect(await within(review).findByTestId("shop-transfer-estate")).toHaveTextContent("This Estate's parcels changed, so it isn't the one this page shows.");
+        expect(within(review).getByRole("button", { name: "Transfer" })).toBeDisabled();
+        expect(lastPurchase()).toMatchObject({ fingerprint: null });
+        fireEvent.click(within(review).getByRole("button", { name: "Try again" }));
+        await waitFor(() => expect(reads).toBe(2));
+      });
+    });
+
     it("should go back to the address it was given", async () => {
       open();
       const review = await toReview();
@@ -321,6 +366,20 @@ describe("an email account's transfer on Ethereum", () => {
       const leaving = new Event("beforeunload", { cancelable: true });
       window.dispatchEvent(leaving);
       expect(leaving.defaultPrevented).toBe(true);
+    });
+
+    it("should keep the send screen while a step must stay open, even with every step waiting and the token now listed", async () => {
+      const kept = { kind: "transfer", chainId: TEST_CHAIN, contractAddress: BOOK.registrar.contract.toLowerCase(), tokenId: "67", to: OTHER, item: { name: "pepin.dcl.eth", kind: "NAME" } } as const;
+      const records = memoryRecords();
+      // Nothing of this try went, and the dialog still has to stay open (the store is about to say more).
+      show({ review: null, send: { kind: "failed", reason: "rejected", steps: [{ step: "record", state: "waiting" }, { step: "transfer", state: "waiting" }] }, mustStayOpen: true });
+      open({
+        records,
+        onSale: true,
+        before: (account) => records.write(account, [{ purchase: purchaseKey(kept, TEST_CHAIN), step: "buy", attempt: "a", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: Date.now() }]),
+      });
+      expect(await screen.findByRole("dialog", { name: "The transfer didn't go through" })).toBeInTheDocument();
+      expect(screen.queryByTestId("shop-transfer-blocked")).toBeNull();
     });
 
     it("should say where it went, with its transaction", async () => {

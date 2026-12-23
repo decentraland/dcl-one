@@ -54,6 +54,7 @@ import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { useEthereumPay, useSendsOnEthereum } from "./lib/useEthereumPay";
 import { useEthereumByEmail } from "../market/ethereum/capability";
 import { landChainId } from "@/data/lib/shop/land-chain";
+import { isSendable } from "@shop/market/lib/sendable";
 import { useReadOnClose } from "./lib/useReadOnClose";
 import {
   fetchClassicItemOrders,
@@ -832,7 +833,7 @@ export default function ItemDetail() {
   // An owner transfers on Polygon through the relay whatever the account, on Ethereum from a web3 wallet or, with the
   // switch, from an email account's own address; selling, editing and taking a listing down are a web3 wallet's, and an
   // email account's where it may trade (`emailTrades`).
-  const transfersByEmail = byEmail && current.chainId === landChainId();
+  const transfersByEmail = byEmail && current.chainId === landChainId() && isSendable(contractAddress, current.chainId);
   const canTransfer = marketplaceWeb3 || (marketplacePublic && (transfersByEmail || relayedTransfer({ chainId: current.chainId, category: current.category })));
   const canSell = marketplaceWeb3 || emailTrades;
   const canAccept = canSell || tradesOnEthereum;

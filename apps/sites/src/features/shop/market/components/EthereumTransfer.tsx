@@ -5,10 +5,12 @@
 import { GeneralVerified, ShopEthereumFundsCheck, ShopEthereumNotice, ShopEthereumSend, formatEth, shopEthereumChecks, type ShopEthereumRefusal } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Hex } from "viem";
 import { useNavigate } from "react-router";
 
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { landCategoryOf } from "@shop/land/contracts";
 import { chainLabel } from "@shop/model/chain";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, DialogWarning, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { readsAgainOnOpen } from "../../detail/lib/ethereumPay";
@@ -18,6 +20,7 @@ import { useEthereumPurchase, type EthereumPurchaseEnv } from "../ethereum/useEt
 import type { EthereumPurchase } from "../ethereum/venue";
 import { otherChain } from "../purchase/recipient";
 import type { TokenRecord } from "./TokenAction";
+import { EstateCheckError, useOfferedEstate } from "./useOfferedEstate";
 import { AddressCard, AddressName, BlockedBody, DialogHint, FeeRow, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, type Block } from "./tokenDialog";
 
 /** Failures the account saw with the dialog open: opening it again reviews the transfer again. */
@@ -48,13 +51,45 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   const named = <TokenNameText token={token} />;
   const network = chainLabel(token.chainId);
   const recipient = to.toLowerCase();
+  // An Estate goes only with the parcels its page shows: they are read again with its fingerprint, which the review needs.
+  const isEstate = landCategoryOf(token.contractAddress)?.category === "estate";
+  const estate = useOfferedEstate({ contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId }, isEstate, "transfer");
+  const [estateRead, setEstateRead] = useState<{ fingerprint: Hex } | { why: string } | null>(null);
+  // One read at a time: a new one only once the last has answered and was put aside (Try again).
+  const reading = useRef(false);
+  useEffect(() => {
+    if (!isEstate || !estate.ready || estateRead !== null || reading.current) return;
+    reading.current = true;
+    estate.fingerprint().then(
+      (fingerprint) => setEstateRead(fingerprint ? { fingerprint } : { why: "We couldn't read this Estate's parcels." }),
+      (error: unknown) => setEstateRead({ why: error instanceof EstateCheckError ? error.why : "We couldn't read this Estate's parcels." }),
+    ).finally(() => {
+      reading.current = false;
+    });
+  }, [isEstate, estate, estateRead]);
+  const fingerprint = estateRead && "fingerprint" in estateRead ? estateRead.fingerprint : null;
   const purchase = useMemo<EthereumPurchase>(
-    () => ({ kind: "transfer", chainId: token.chainId, contractAddress: token.contractAddress, tokenId: token.tokenId, to: recipient, item: { name: tokenName(token), kind: tokenKind(token), image: token.image } }),
+    () => ({
+      kind: "transfer",
+      chainId: token.chainId,
+      contractAddress: token.contractAddress,
+      tokenId: token.tokenId,
+      to: recipient,
+      item: { name: tokenName(token), kind: tokenKind(token), image: token.image },
+      ...(isEstate ? { fingerprint } : {}),
+    }),
     // The same transfer while the token and the address are: a new record of the token reuses it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [token.chainId, token.contractAddress, token.tokenId, recipient],
+    [token.chainId, token.contractAddress, token.tokenId, recipient, isEstate, fingerprint],
   );
   const view = useEthereumPurchase(purchase, env);
+  // Read before its fingerprint, an Estate's transfer has no review yet: it is made once the Estate is read.
+  const reviewed = useRef(false);
+  useEffect(() => {
+    if (!fingerprint || reviewed.current || view.send !== null || view.review !== null || view.busy) return;
+    reviewed.current = true;
+    void view.refresh();
+  }, [fingerprint, view]);
   useLeaveHold(view.mustStayOpen);
   const opened = useRef(false);
   useLayoutEffect(() => {
@@ -178,6 +213,16 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
             )}
           </DialogWarning>
         ) : null}
+        {isEstate && (estate.empty || estateRead !== null) && !fingerprint ? (
+          <DialogWarning testId="shop-transfer-estate" alert>
+            {estate.empty ?? (estateRead && "why" in estateRead ? estateRead.why : null)}
+          </DialogWarning>
+        ) : null}
+        {isEstate && estate.retry ? (
+          <DialogWarning testId="shop-transfer-estate" alert>
+            We couldn&apos;t read this Estate&apos;s parcels.
+          </DialogWarning>
+        ) : null}
         {fundsReady ? null : (
           <ShopEthereumFundsCheck feeOnly funds={view.funds} onBuyEth={funding.onBuyEth} onItsWay={funding.onItsWay} address={account ?? undefined} onRetry={() => void view.refresh()} />
         )}
@@ -193,7 +238,18 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
           <DialogButton variant="secondary" onClick={onBack} disabled={view.busy}>
             Back
           </DialogButton>
-          <DialogButton variant="primary" onClick={() => void view.confirm()} disabled={!review || !fundsReady || view.busy}>
+          {isEstate && (estate.retry || (estateRead && "why" in estateRead)) ? (
+            <DialogButton
+              variant="secondary"
+              onClick={() => {
+                estate.retry?.();
+                setEstateRead(null);
+              }}
+            >
+              Try again
+            </DialogButton>
+          ) : null}
+          <DialogButton variant="primary" onClick={() => void view.confirm()} disabled={!review || !fundsReady || view.busy || (isEstate && !fingerprint)}>
             Transfer
           </DialogButton>
         </DialogCtas>
