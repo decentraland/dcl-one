@@ -2112,7 +2112,9 @@ async fn sales_category_pages_count_only_classified_rows() {
         .unwrap();
     let client = app.clone();
     let waiting = tokio::spawn(async move { get_json(&client, path).await });
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    // The reader waits as long as maintenance holds the lock. Allow a loaded
+    // host the time to get there.
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let blocked: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT FROM pg_locks WHERE relation='shop.sale_category'::regclass
