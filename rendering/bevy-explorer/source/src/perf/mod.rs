@@ -113,7 +113,13 @@ impl Plugin for PerformanceMonitoringPlugin {
                     ("System (OS / CPU / cores / RAM)", "system.info"),
                     ("Engine memory (MiB)", "engineMemoryMiB"),
                 ],
-                actions: &[],
+                actions: &[
+                    #[cfg(target_arch = "wasm32")]
+                    (
+                        "Restore saved background setting",
+                        "/session_graphics run_in_background",
+                    ),
+                ],
             });
         #[cfg(feature = "performance-profiler")]
         {

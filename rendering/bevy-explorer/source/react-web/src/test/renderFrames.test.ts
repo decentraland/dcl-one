@@ -14,7 +14,7 @@ function renderWorker() {
     },
     cancelAnimationFrame(id: number) { frames.delete(id) }
   })
-  installRenderFrames(10, worker)
+  installRenderFrames(worker)
   const background = (backgroundFrames: boolean) =>
     worker.dispatchEvent(new MessageEvent('message', { data: { backgroundFrames } }))
   return { worker, frames, background }
@@ -25,18 +25,18 @@ afterEach(() => vi.useRealTimers())
 it('keeps hidden play paused by default and applies changes without another tab switch', () => {
   const document = Object.assign(new EventTarget(), { hidden: true })
   const page = { document, __bevySetRunInBackground: vi.fn<(on: boolean) => void>() }
-  const setActive = vi.fn()
+  const setFpsCap = vi.fn()
   const postMessage = vi.fn()
-  installViewport(page, { postMessage }, setActive)
-  expect(setActive).toHaveBeenLastCalledWith(false, false)
+  installViewport(page, { postMessage }, setFpsCap, vi.fn())
+  expect(setFpsCap).toHaveBeenLastCalledWith(5)
   expect(postMessage).not.toHaveBeenCalled()
   page.__bevySetRunInBackground(true)
   document.dispatchEvent(new Event('visibilitychange'))
-  expect(setActive).toHaveBeenLastCalledWith(false, true)
+  expect(setFpsCap).toHaveBeenLastCalledWith(10)
   expect(postMessage).toHaveBeenCalledExactlyOnceWith({ backgroundFrames: true })
   page.__bevySetRunInBackground(false)
   expect(postMessage).toHaveBeenLastCalledWith({ backgroundFrames: false })
-  expect(setActive).toHaveBeenLastCalledWith(false, false)
+  expect(setFpsCap).toHaveBeenLastCalledWith(5)
 })
 
 it('advances pending frames at 10 FPS only during background work', () => {
@@ -77,49 +77,84 @@ it('lets a native frame win without leaving a timer behind', () => {
   expect(vi.getTimerCount()).toBe(0)
 })
 
-it.each([false, true])('wakes an already hidden editor for a tool and restores the player setting (%s)', (enabled) => {
-  const { worker, frames, background } = renderWorker()
+it.each([false, true])('applies the first override while asleep and restores the saved setting (%s)', async (saved) => {
+  const { worker, background } = renderWorker()
   const document = Object.assign(new EventTarget(), { hidden: false })
   const page = {
     document,
     __bevySetRunInBackground: vi.fn<(on: boolean) => void>(),
-    __bevySetViewportActive: vi.fn<(active: boolean, tool?: boolean) => void>()
+    __bevySetViewportActive: vi.fn<(active: boolean) => void>()
   }
-  const setActive = vi.fn()
+  const setFpsCap = vi.fn()
   const postMessage = vi.fn(({ backgroundFrames }: { backgroundFrames: boolean }) => background(backgroundFrames))
-  installViewport(page, { postMessage }, setActive)
-  expect(setActive).toHaveBeenLastCalledWith(true, false)
-  page.__bevySetRunInBackground(enabled)
-  page.__bevySetViewportActive(false, false)
-  expect(setActive).toHaveBeenLastCalledWith(false, false)
-  expect(postMessage).not.toHaveBeenCalled()
-
-  const draw = vi.fn()
-  worker.requestAnimationFrame(draw)
+  const setting = '/session_graphics run_in_background'
+  const command = vi.fn((line: string) => new Promise<string>((resolve) => {
+    worker.requestAnimationFrame(() => {
+      page.__bevySetRunInBackground(line === setting ? saved : line.endsWith(' true'))
+      resolve('applied')
+    })
+  }))
+  const run = installViewport(page, { postMessage }, setFpsCap, command)
+  page.__bevySetViewportActive(false)
+  expect(setFpsCap).toHaveBeenLastCalledWith(5)
   document.hidden = true
   document.dispatchEvent(new Event('visibilitychange'))
-  vi.advanceTimersByTime(1000)
-  expect(draw).not.toHaveBeenCalled()
-  page.__bevySetViewportActive(true, true)
-  expect(setActive).toHaveBeenLastCalledWith(false, true)
-  vi.advanceTimersByTime(50)
-  page.__bevySetViewportActive(true, true)
-  vi.advanceTimersByTime(50)
-  expect(draw).toHaveBeenCalledOnce()
-  expect(postMessage).toHaveBeenCalledTimes(1)
-
-  const id = worker.requestAnimationFrame(draw)
-  page.__bevySetViewportActive(true, false)
-  vi.advanceTimersByTime(1000)
-  expect(draw).toHaveBeenCalledOnce()
   page.__bevySetViewportActive(true)
-  expect(setActive).toHaveBeenLastCalledWith(false, enabled)
+  vi.advanceTimersByTime(1000)
+  expect(postMessage).not.toHaveBeenCalled()
+
+  const enable = run(setting + ' true')
+  expect(setFpsCap).toHaveBeenLastCalledWith(10)
   vi.advanceTimersByTime(100)
-  expect(draw).toHaveBeenCalledTimes(enabled ? 2 : 1)
+  await expect(enable).resolves.toBe('applied')
+  expect(postMessage).toHaveBeenCalledExactlyOnceWith({ backgroundFrames: true })
+  const disable = run(setting + ' false')
+  vi.advanceTimersByTime(100)
+  await disable
+  expect(setFpsCap).toHaveBeenLastCalledWith(5)
+  const restore = run(setting)
+  vi.advanceTimersByTime(100)
+  await restore
+  expect(setFpsCap).toHaveBeenLastCalledWith(saved ? 10 : 5)
   document.hidden = false
   document.dispatchEvent(new Event('visibilitychange'))
-  expect(setActive).toHaveBeenLastCalledWith(true, false)
-  frames.get(id)?.(3000)
-  expect(draw).toHaveBeenCalledTimes(2)
+  expect(setFpsCap).toHaveBeenLastCalledWith(undefined)
   expect(vi.getTimerCount()).toBe(0)
+})
+
+it('continues rendering when Bevy publishes the new value after the command reply', async () => {
+  const { worker, background } = renderWorker()
+  const document = Object.assign(new EventTarget(), { hidden: true })
+  const page = { document, __bevySetRunInBackground: vi.fn<(on: boolean) => void>() }
+  const postMessage = ({ backgroundFrames }: { backgroundFrames: boolean }) => background(backgroundFrames)
+  const run = installViewport(page, { postMessage }, vi.fn(), async () => 'ok')
+  const draw = vi.fn()
+  worker.requestAnimationFrame(draw)
+  await run('/session_graphics run_in_background true')
+  page.__bevySetRunInBackground(true)
+  vi.advanceTimersByTime(100)
+  expect(draw).toHaveBeenCalledOnce()
+})
+
+it('keeps the worker awake until overlapping overrides settle, including errors', async () => {
+  const document = Object.assign(new EventTarget(), { hidden: true })
+  const postMessage = vi.fn()
+  let finish!: () => void
+  const command = vi.fn().mockResolvedValueOnce('ok')
+    .mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    .mockRejectedValueOnce(new Error('refused'))
+  const run = installViewport({ document }, { postMessage }, vi.fn(), command)
+  await run('/session_graphics fps 60')
+  expect(postMessage).not.toHaveBeenCalled()
+  document.hidden = false
+  document.dispatchEvent(new Event('visibilitychange'))
+  const first = run('/session_graphics run_in_background true')
+  expect(postMessage).not.toHaveBeenCalled()
+  document.hidden = true
+  document.dispatchEvent(new Event('visibilitychange'))
+  await expect(run('/session_graphics run_in_background false')).rejects.toThrow('refused')
+  expect(postMessage).toHaveBeenCalledExactlyOnceWith({ backgroundFrames: true })
+  finish()
+  await first
+  expect(postMessage).toHaveBeenLastCalledWith({ backgroundFrames: false })
 })

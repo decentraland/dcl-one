@@ -1,14 +1,17 @@
-export function installViewport(page, renderWorker, setActive) {
+const BACKGROUND_FPS = 10;
+const COVERED_FPS = 5;
+
+export function installViewport(page, renderWorker, setFpsCap, engineCommand) {
   let viewportActive = true;
   let runInBackground = false;
-  let editorFrames;
+  let pendingOverrides = 0;
   let background = false;
 
   function update() {
     const hidden = page.document.hidden;
-    // An open editor requests frames only during a tool. Leaving restores the player's choice.
-    const next = hidden && (editorFrames ?? runInBackground);
-    setActive(viewportActive && !hidden, next);
+    const next = hidden && (runInBackground || pendingOverrides > 0);
+    const cap = next ? BACKGROUND_FPS : COVERED_FPS;
+    setFpsCap(viewportActive && !hidden ? undefined : cap);
     if (background !== next) {
       background = next;
       renderWorker.postMessage({ backgroundFrames: next });
@@ -19,17 +22,29 @@ export function installViewport(page, renderWorker, setActive) {
     runInBackground = enabled;
     update();
   };
-  page.__bevySetViewportActive = (active, needsFrames) => {
+  page.__bevySetViewportActive = (active) => {
     viewportActive = active;
-    editorFrames = needsFrames;
     update();
   };
   page.document.addEventListener("visibilitychange", update);
   update();
+
+  return async (line) => {
+    if (!/^\s*\/?session_graphics\s+run_in_background(?:\s|$)/.test(line)) return engineCommand(line);
+    // A suspended engine needs frames to apply the override, including a restore on exit.
+    pendingOverrides++;
+    update();
+    try {
+      return await engineCommand(line);
+    } finally {
+      pendingOverrides--;
+      update();
+    }
+  };
 }
 
 // Bevy awaits one frame at a time. The tab can hide with that request already pending.
-export function installRenderFrames(backgroundFps, worker = self) {
+export function installRenderFrames(worker = self) {
   const request = worker.requestAnimationFrame.bind(worker);
   let background = false;
   let frame;
@@ -44,7 +59,7 @@ export function installRenderFrames(backgroundFps, worker = self) {
       timer = worker.setTimeout(() => {
         worker.cancelAnimationFrame(frame);
         pending(worker.performance.now());
-      }, 1000 / backgroundFps);
+      }, 1000 / BACKGROUND_FPS);
     }
   }
 

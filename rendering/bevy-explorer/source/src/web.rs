@@ -48,21 +48,13 @@ static CONSOLE_BRIDGE_SENDER: OnceCell<tokio::sync::mpsc::UnboundedSender<System
 /// The options the page launched with; the url sync echoes them back with the live values
 /// (realm, position, …) swapped in.
 static LAUNCH_OPTIONS: OnceCell<EngineRunOptions> = OnceCell::new();
-const BACKGROUND_FPS: usize = 10;
 static VIEWPORT_FPS_CAP: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// The `perfStream` page param and whether `perfCsv` was set, before `engine_run`.
 static PERF_STREAM: OnceCell<(String, bool)> = OnceCell::new();
 
 #[wasm_bindgen]
-pub fn engine_set_viewport_active(active: bool, background_frames: bool) {
-    let cap = if active {
-        usize::MAX
-    } else if background_frames {
-        BACKGROUND_FPS
-    } else {
-        5
-    };
-    VIEWPORT_FPS_CAP.store(cap, Ordering::Relaxed);
+pub fn engine_set_viewport_fps_cap(fps: Option<usize>) {
+    VIEWPORT_FPS_CAP.store(fps.unwrap_or(usize::MAX).max(1), Ordering::Relaxed);
 }
 
 static PAGE_HAS_FOCUS: AtomicBool = AtomicBool::new(true);
@@ -294,7 +286,7 @@ fn write_clipboard(text: String) -> copypwasmta::wasm_clipboard::ClipboardFuture
 #[wasm_bindgen(module = "/deploy/web/engine/render_frames.js")]
 extern "C" {
     #[wasm_bindgen(js_name = installRenderFrames)]
-    fn install_render_frames(background_fps: usize);
+    fn install_render_frames();
 }
 
 // gpu_cache.js: the device-level cache and async pipeline creation, run on the render worker
@@ -590,7 +582,7 @@ pub fn engine_spawn_worker(
 #[wasm_bindgen]
 pub async fn engine_render_setup(_canvas: OffscreenCanvas) -> Result<(), JsValue> {
     console_error_panic_hook::set_once();
-    install_render_frames(BACKGROUND_FPS);
+    install_render_frames();
     wasm_bindgen_futures::JsFuture::from(init_gpu_cache(&assets::gpu_cache_hash())).await?;
     gpu_cache_ready();
     Ok(())
@@ -678,7 +670,8 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
     // The systems that call the page hooks take `JsThread` so the multi-threaded
     // executor keeps them on this thread, off the compute workers (see `JsThread`).
     app.insert_non_send_resource(());
-    app.add_systems(Update, update_winit_fps)
+    // Publish session overrides after console commands. A hidden tab may never get another frame.
+    app.add_systems(PostUpdate, update_winit_fps)
         .add_systems(Update, update_url_params)
         .add_systems(Update, update_text_focus)
         // in the frame of the Cancel (the sets are chained, `Input` first): the HUD hears of it
