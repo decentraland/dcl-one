@@ -6672,11 +6672,17 @@ Invariants:
   a blob, which counts once and whose rows go together. Over the budget, a sweep drops the blobs
   of which no entity has a live `content.deployments` row (`entity_id`, `deleter_deployment IS
   NULL`) first, oldest first, then the oldest of the rest, down to 90%. Every `NODE_POSTURE` sets
-  it to 5 GiB; without one it is 0, unbounded, and every profile ever drawn keeps its two rows
+  it to 5 GiB; without one it is 0, unbounded, and every current profile drawn keeps its two rows
   and blobs (the blob collector counts `blob_cid` as a reference). Each process sweeps only after
   its own writes, once per 64 MiB: the worker after the pictures it draws, `serve` after the
   origin's pictures it copies. The budget bounds bytes, not rows: a profile deployed again with
-  the same avatar adds two rows, which stay until their picture goes. A sweep under the budget
+  the same avatar adds two rows and no blob. The handler above therefore also walks the primary
+  key once a day, up to 5,000 rows a batch, and deletes the rows stored more than 30 days ago
+  whose profile was replaced more than 30 days ago (`local_timestamp` of the deployment its
+  `deleter_deployment` names) or has no `content.deployments` row, whatever the budget. After
+  that `/profile-images` answers 404 for such a profile unless the origin has its picture. The
+  walk's position is in memory: a process that takes the job over starts from the first row.
+  On 240,000 generated rows a batch took 20 ms. A sweep under the budget
   reads `social.profile_images` once and no deployment; one over it also reads every live row of
   `content.deployments`. On generated data with 60,000 pictures that took 0.3 to 1.0 s with
   200,000 live deployments, read from `deployments_active_entity_timestamp_idx`, and 0.7 to 1.1 s

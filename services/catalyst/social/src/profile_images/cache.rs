@@ -1,7 +1,8 @@
 //! Rendered and proxied avatars, kept in the ONE blob store: each image's
 //! bytes are a blob under their CIDv1 and `social.profile_images` names it
 //! per (entity, kind), with an optional TTL and a byte budget swept in the
-//! background, replaced profiles first, then oldest first. Images served straight from the profile
+//! background, replaced profiles first, then oldest first; a replaced profile's
+//! rows also go after [`REPLACED_RETENTION`]. Images served straight from the profile
 //! entity's own content files never enter it: those already live in the
 //! blob store under the entity's own rows.
 
@@ -71,6 +72,13 @@ const SWEEP_AFTER_BYTES: u64 = 64 * 1024 * 1024;
 /// Evict down to this fraction of the budget, so a sweep reclaims a useful
 /// amount instead of one image per subsequent write.
 const LOW_WATER: f64 = 0.9;
+
+/// How long a picture outlives its profile: a client may still hold the
+/// replaced entity's address.
+const REPLACED_RETENTION: Duration = Duration::from_secs(30 * 86_400);
+
+/// How often [`ReplacedSweep`] walks the pictures.
+const REPLACED_SWEEP_EVERY: Duration = Duration::from_secs(86_400);
 
 #[derive(Clone)]
 pub struct ImageCache {
@@ -232,6 +240,77 @@ impl ImageCache {
             }
             sweeping.store(false, Ordering::Release);
         });
+    }
+}
+
+/// A daily walk over the primary key that drops the rows of profiles replaced,
+/// or not held here, for [`REPLACED_RETENTION`]. The byte budget counts blobs,
+/// so rows that share a current profile's picture would otherwise stay for good.
+/// The position is this process's own: one that starts again walks from the
+/// beginning.
+#[derive(Default)]
+pub struct ReplacedSweep {
+    after: String,
+    rests_until: Option<tokio::time::Instant>,
+}
+
+impl ReplacedSweep {
+    /// Reads up to `limit` rows on; answers the rows dropped and whether more
+    /// are left to read. Each old row costs one probe of
+    /// `deployments_entity_id_key` and, for a replaced profile, one of
+    /// `deployments_pkey`.
+    pub async fn step(
+        &mut self,
+        pool: &PgPool,
+        now: NaiveDateTime,
+        limit: i64,
+    ) -> Result<(u64, bool), sqlx::Error> {
+        let clock = tokio::time::Instant::now();
+        if self.rests_until.is_some_and(|until| clock < until) {
+            return Ok((0, false));
+        }
+        let (rows, last): (i64, Option<String>) = sqlx::query_as(
+            "SELECT count(*), max(entity_id) FROM ( \
+                 SELECT entity_id FROM social.profile_images \
+                 WHERE entity_id > $1 ORDER BY entity_id LIMIT $2) page",
+        )
+        .bind(&self.after)
+        .bind(limit)
+        .fetch_one(pool)
+        .await?;
+        let mut dropped = 0;
+        if let Some(last) = &last {
+            // A scalar subquery, never a join: it runs for the old rows only.
+            dropped = sqlx::query(
+                "DELETE FROM social.profile_images i \
+                 WHERE i.entity_id > $1 AND i.entity_id <= $2 \
+                   AND i.stored_at < $3 - make_interval(secs => $4) \
+                   AND COALESCE(( \
+                       SELECT d.deleter_deployment IS NOT NULL \
+                          AND COALESCE(r.local_timestamp < $3 - make_interval(secs => $4), true) \
+                       FROM content.deployments d \
+                       LEFT JOIN content.deployments r ON r.id = d.deleter_deployment \
+                       WHERE d.entity_id = i.entity_id), true)",
+            )
+            .bind(&self.after)
+            .bind(last)
+            .bind(now)
+            .bind(REPLACED_RETENTION.as_secs_f64())
+            .execute(pool)
+            .await?
+            .rows_affected();
+        }
+        match last {
+            Some(last) if rows == limit => {
+                self.after = last;
+                Ok((dropped, true))
+            }
+            _ => {
+                self.after.clear();
+                self.rests_until = Some(clock + REPLACED_SWEEP_EVERY);
+                Ok((dropped, false))
+            }
+        }
     }
 }
 

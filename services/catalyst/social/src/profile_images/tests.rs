@@ -18,7 +18,7 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
-use super::cache::{ImageCache, ImageKind, ImageSource, sweep_to_budget};
+use super::cache::{ImageCache, ImageKind, ImageSource, ReplacedSweep, sweep_to_budget};
 use super::jobs;
 use super::render::{AvatarRenderer, RenderBackend, RenderSettings};
 use super::worker::tests::{self as drawing, Stub};
@@ -733,6 +733,98 @@ async fn a_picture_profiles_share_counts_once_against_the_budget() {
             .await
             .unwrap();
     assert_eq!(left, [&entities[..3], &entities[4..]].concat());
+    db.drop().await;
+}
+
+/// A replaced profile's rows go 30 days after both the picture and its
+/// successor, under any budget and with any picture; a current profile's stay.
+#[tokio::test]
+async fn replaced_profiles_lose_their_pictures_after_a_month() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("profile_images_retired", Schema::Full, 2).await else {
+        return;
+    };
+    let now = jobs::now();
+    let days = |n: i64| now - chrono::Duration::days(n);
+    let deploy = async |entity: &str, stored: i64, replaced_by: Option<i32>| -> i32 {
+        sqlx::query_scalar(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
+             VALUES ('0x1', 'v3', 'profile', $1, now(), '{}', $2, '[]', $3) RETURNING id",
+        )
+        .bind(entity)
+        .bind(days(stored))
+        .bind(replaced_by)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    let draw = async |entity: &str, age: i64| {
+        for kind in ["face", "body"] {
+            sqlx::query(
+                "INSERT INTO social.profile_images (entity_id, kind, blob_cid, byte_size, source, stored_at) \
+                 VALUES ($1, $2, 'one shared picture', 1000, 'render', $3)",
+            )
+            .bind(entity)
+            .bind(kind)
+            .bind(days(age))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+    };
+    let ids: Vec<String> = (0..6).map(|_| fake_cid()).collect();
+    let [current, successor, retired, just_replaced, redrawn, unheld] = &ids[..] else {
+        unreachable!()
+    };
+    deploy(current, 90, None).await;
+    let old = deploy(successor, 40, None).await;
+    let new = deploy(&fake_cid(), 2, None).await;
+    deploy(retired, 90, Some(old)).await;
+    deploy(just_replaced, 90, Some(new)).await;
+    deploy(redrawn, 90, Some(old)).await;
+    for (entity, age) in [
+        (current, 90),
+        (successor, 40),
+        (retired, 90),
+        (just_replaced, 90),
+        (redrawn, 2),
+        (unheld, 40),
+    ] {
+        draw(entity, age).await;
+    }
+
+    // Pages of three rows, which can end between a profile's two.
+    let mut sweep = ReplacedSweep::default();
+    let (mut dropped, mut steps) = (0, 0);
+    loop {
+        let (rows, more) = sweep.step(&db.pool, now, 3).await.unwrap();
+        dropped += rows;
+        steps += 1;
+        assert!(steps < 10, "the walk ends");
+        if !more {
+            break;
+        }
+    }
+    assert_eq!(dropped, 4);
+    let left: std::collections::HashSet<String> =
+        sqlx::query_scalar("SELECT entity_id FROM social.profile_images")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+    let kept = [current, successor, just_replaced, redrawn];
+    assert_eq!(left, kept.into_iter().cloned().collect());
+
+    // It rests a day; a process that starts again walks at once.
+    draw(retired, 90).await;
+    assert_eq!(sweep.step(&db.pool, now, 100).await.unwrap(), (0, false));
+    let mut restarted = ReplacedSweep::default();
+    assert_eq!(
+        restarted.step(&db.pool, now, 100).await.unwrap(),
+        (2, false)
+    );
     db.drop().await;
 }
 
